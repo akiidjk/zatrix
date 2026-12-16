@@ -1,0 +1,13 @@
+.{
+    .name = .zatrix,
+    .version = "0.1.0-dev",
+    .dependencies = .{
+        .nanoui = .{
+            .url = "git+https://github.com/justrach/nanoui#0528aaa5a9fe2b2041b3ac8f6df0291acd1f5edc",
+            .hash = "nanoui-0.15.0-we0KMa4VeQC9jXmvwfN20_BAii-vOuMgwQj2u5ZLhXRb",
+        },
+    },
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "LICENSE", "README.md" },
+    .fingerprint = 0xe6e073ecd5da9557,
+}
