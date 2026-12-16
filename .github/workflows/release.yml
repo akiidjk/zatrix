@@ -5,46 +5,73 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      snapshot:
+        description: 'Run a snapshot dry-run without publishing a GitHub release'
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
   verify:
+    name: Verify
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
           version: '0.17.1'
-      - name: Verify tag matches build.zig.zon version
+
+      - name: Validate release tag and build.zig.zon version
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
+          set -euo pipefail
           TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [[ ! "$TAG_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag '$GITHUB_REF_NAME' is not a valid SemVer tag (expected vMAJOR.MINOR.PATCH[-prerelease])" >&2
+            exit 1
+          fi
           ZON_VERSION="$(sed -n 's/^[[:space:]]*\.version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' build.zig.zon)"
           if [ "$TAG_VERSION" != "$ZON_VERSION" ]; then
             echo "Tag version ($TAG_VERSION) does not match build.zig.zon ($ZON_VERSION)" >&2
             exit 1
           fi
-      - run: zig build ci
-      - run: zig build ci -Doptimize=ReleaseSafe
+
+      - name: Run CI checks (Debug)
+        run: zig build ci
+
+      - name: Run CI checks (ReleaseSafe)
+        run: zig build ci -Doptimize=ReleaseSafe
 
   # nanoui links Apple system frameworks (AppKit, Metal, WebKit, etc.) via Xcode SDK,
   # so macOS binaries must be built on a macOS runner rather than cross-compiled on Linux.
   build-macos:
+    name: Build macOS
     needs: verify
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
           version: '0.17.1'
+
       - name: Build and package macOS binaries
         run: |
+          set -euo pipefail
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
           else
@@ -54,13 +81,19 @@ jobs:
           for PAIR in "aarch64-macos:arm64" "x86_64-macos:amd64"; do
             TARGET="${PAIR%%:*}"
             ARCH="${PAIR##*:}"
+            ARCHIVE_NAME="zatrix_${VERSION}_darwin_${ARCH}"
             rm -rf zig-out
             zig build -Doptimize=ReleaseSafe -Dtarget="${TARGET}"
+            test -x zig-out/bin/zatrix
+            file zig-out/bin/zatrix
             STAGE="$(mktemp -d)"
-            cp zig-out/bin/zatrix LICENSE README.md CHANGELOG.md "${STAGE}/"
-            tar -czf "dist-macos/zatrix_${VERSION}_darwin_${ARCH}.tar.gz" -C "${STAGE}" .
+            mkdir -p "${STAGE}/${ARCHIVE_NAME}"
+            cp zig-out/bin/zatrix LICENSE README.md CHANGELOG.md "${STAGE}/${ARCHIVE_NAME}/"
+            COPYFILE_DISABLE=1 tar -czf "dist-macos/${ARCHIVE_NAME}.tar.gz" -C "${STAGE}" "${ARCHIVE_NAME}"
             rm -rf "${STAGE}"
           done
+          shasum -a 256 dist-macos/*.tar.gz
+
       - uses: actions/upload-artifact@v4
         with:
           name: macos-archives
@@ -68,26 +101,55 @@ jobs:
           retention-days: 1
 
   release:
+    name: Release
     needs: [verify, build-macos]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           fetch-depth: 0
           persist-credentials: false
+
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
           version: '0.17.1'
+
       - uses: actions/download-artifact@v4
         with:
           name: macos-archives
           path: dist-macos
-      - uses: goreleaser/goreleaser-action@v6
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
           version: '~> v2'
           args: ${{ startsWith(github.ref, 'refs/tags/v') && 'release --clean' || 'release --snapshot --clean' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist-macos/*.tar.gz
+            dist/checksums.txt
+
+      - name: Publish job summary
+        if: always() && hashFiles('dist/checksums.txt') != ''
+        run: |
+          {
+            echo "## Release Artifacts (${GITHUB_REF_NAME})"
+            echo ""
+            echo '```'
+            cat dist/checksums.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

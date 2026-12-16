@@ -2,6 +2,11 @@ version: 2
 
 project_name: zatrix
 
+report_sizes: true
+
+metadata:
+  mod_timestamp: "{{ .CommitTimestamp }}"
+
 before:
   hooks:
     - zig build ci
@@ -26,6 +31,7 @@ archives:
       - goos: windows
         formats:
           - zip
+    wrap_in_directory: true
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE
@@ -38,34 +44,103 @@ checksum:
   extra_files:
     - glob: "dist-macos/*.tar.gz"
 
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
 changelog:
   sort: asc
   use: github
+  abbrev: 7
   filters:
     exclude:
-      - "^docs:"
-      - "^test:"
-      - "^chore:"
-      - "Merge pull request"
-      - "Merge branch"
+      - "^docs(\\(.*\\))?:"
+      - "^test(\\(.*\\))?:"
+      - "^chore(\\(.*\\))?:"
+      - "^ci(\\(.*\\))?:"
+      - "^style(\\(.*\\))?:"
+      - "^Merge pull request"
+      - "^Merge branch"
+      - "^Revert"
   groups:
-    - title: Features
-      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
+    - title: "Breaking Changes"
+      regexp: '^.*?(\([[:word:]-]+\))?!:.+$'
       order: 0
-    - title: Bug Fixes
-      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+    - title: "Security"
+      regexp: '^.*?sec(\([[:word:]-]+\))?:.+$'
       order: 1
-    - title: Performance
-      regexp: '^.*?perf(\([[:word:]]+\))??!?:.+$'
+    - title: "Features"
+      regexp: '^.*?feat(\([[:word:]-]+\))?:.+$'
       order: 2
-    - title: Other
+    - title: "Bug Fixes"
+      regexp: '^.*?fix(\([[:word:]-]+\))?:.+$'
+      order: 3
+    - title: "Performance"
+      regexp: '^.*?perf(\([[:word:]-]+\))?:.+$'
+      order: 4
+    - title: "Refactoring"
+      regexp: '^.*?refactor(\([[:word:]-]+\))?:.+$'
+      order: 5
+    - title: "Dependencies & Build"
+      regexp: '^.*?(build|deps)(\([[:word:]-]+\))?:.+$'
+      order: 6
+    - title: "Other Changes"
       order: 999
 
 release:
   github:
     owner: akiidjk
     name: zatrix
+  name_template: "v{{ .Version }}"
   draft: false
   prerelease: auto
+  mode: replace
   extra_files:
     - glob: "dist-macos/*.tar.gz"
+  header: |
+    ## Zatrix {{ .Tag }}
+
+    Prebuilt release archives for Linux, macOS, and Windows.
+
+    | Platform | Architecture | Archive |
+    | --- | --- | --- |
+    | Linux | `x86_64` (`amd64`) | `zatrix_{{ .Version }}_linux_amd64.tar.gz` |
+    | Linux | `aarch64` (`arm64`) | `zatrix_{{ .Version }}_linux_arm64.tar.gz` |
+    | macOS | Apple Silicon (`arm64`) | `zatrix_{{ .Version }}_darwin_arm64.tar.gz` |
+    | macOS | Intel (`amd64`) | `zatrix_{{ .Version }}_darwin_amd64.tar.gz` |
+    | Windows | `x86_64` (`amd64`) | `zatrix_{{ .Version }}_windows_amd64.zip` |
+    | Windows | `aarch64` (`arm64`) | `zatrix_{{ .Version }}_windows_arm64.zip` |
+  footer: |
+    ---
+
+    ### Quick Install
+
+    Download the archive for your platform from the **Assets** section below, then extract it:
+
+    ```sh
+    # Linux / macOS
+    tar -xzf zatrix_{{ .Version }}_<os>_<arch>.tar.gz
+    ```
+
+    ### Verify Integrity & Provenance
+
+    Verify the SHA-256 checksum of your downloaded archive:
+
+    ```sh
+    # Linux
+    sha256sum -c checksums.txt --ignore-missing
+
+    # macOS
+    shasum -a 256 -c checksums.txt --ignore-missing
+    ```
+
+    Verify the GitHub SLSA build provenance attestation (requires [GitHub CLI](https://cli.github.com/)):
+
+    ```sh
+    gh attestation verify zatrix_{{ .Version }}_<os>_<arch>.tar.gz --repo akiidjk/zatrix
+    ```
+
+    ### Resources
+
+    - [Changelog](https://github.com/akiidjk/zatrix/blob/{{ .Tag }}/CHANGELOG.md)
+    - [Security Policy](https://github.com/akiidjk/zatrix/blob/{{ .Tag }}/SECURITY.md)
+    - [Issues & Discussions](https://github.com/akiidjk/zatrix/issues)
