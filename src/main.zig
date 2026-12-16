@@ -4,7 +4,6 @@ const ui = nanoui.ui;
 
 pub const panic = nanoui.panic;
 pub const std_options = nanoui.std_options;
-pub const std_options_debug_threaded_io = nanoui.std_options_debug_threaded_io;
 
 pub fn main(init: nanoui.Init) !void {
     const app = try nanoui.App.create(init, .{ .name = "Zatrix" });
