@@ -1,0 +1,71 @@
+version: 2
+
+project_name: zatrix
+
+before:
+  hooks:
+    - zig build ci
+
+builds:
+  - id: zatrix
+    builder: zig
+    binary: zatrix
+    flags:
+      - -Doptimize=ReleaseSafe
+    targets:
+      - x86_64-linux-gnu
+      - aarch64-linux-gnu
+      - x86_64-windows-gnu
+      - aarch64-windows-gnu
+
+archives:
+  - id: zatrix
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+  extra_files:
+    - glob: "dist-macos/*.tar.gz"
+
+changelog:
+  sort: asc
+  use: github
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - "Merge pull request"
+      - "Merge branch"
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
+      order: 0
+    - title: Bug Fixes
+      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+      order: 1
+    - title: Performance
+      regexp: '^.*?perf(\([[:word:]]+\))??!?:.+$'
+      order: 2
+    - title: Other
+      order: 999
+
+release:
+  github:
+    owner: akiidjk
+    name: zatrix
+  draft: false
+  prerelease: auto
+  extra_files:
+    - glob: "dist-macos/*.tar.gz"
