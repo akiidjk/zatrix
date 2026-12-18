@@ -165,37 +165,40 @@ const Request = union(enum) {
                 };
             },
             .local_logout => |ctx| {
-                var clear_failed = false;
                 if (ctx.remembered) {
                     ctx.store.clear(io) catch {
-                        clear_failed = true;
+                        return .{ .logout_failed = "Could not remove saved credentials from the system keyring. Try again." };
                     };
                 }
                 return .{ .signed_out = .{
-                    .warning = if (clear_failed)
-                        "Signed out on this device, but could not remove saved credentials from the system keyring."
-                    else
-                        "Signed out on this device. Could not notify the server.",
+                    .warning = "Signed out on this device. Could not notify the server.",
                 } };
             },
         }
     }
 
     fn restoreSession(client: *matrix.HttpClient, io: std.Io, store: SecretStore) Result {
-        const loaded = store.load(io, gpa) catch return .{ .restored_store_error = "Could not read saved session from the system keyring. Sessions stay in memory." };
+        return restoreSessionWithAllocator(client, io, gpa, store);
+    }
+
+    fn restoreSessionWithAllocator(client: *matrix.HttpClient, io: std.Io, allocator: std.mem.Allocator, store: SecretStore) Result {
+        const loaded = store.load(io, allocator) catch return .{ .restored_store_error = "Could not read saved session from the system keyring. Sessions stay in memory." };
         const payload = switch (loaded) {
             .unavailable => return .restored_unavailable,
             .empty => return .restored_empty,
             .failed => return .{ .restored_store_error = "Could not read saved session from the system keyring. Sessions stay in memory." },
             .found => |bytes| bytes,
         };
-        defer session_mod.freeSecret(gpa, payload);
+        defer session_mod.freeSecret(allocator, payload);
 
-        var session = session_mod.decode(gpa, payload) catch {
-            store.clear(io) catch {};
-            return .{ .restored_invalid = session_mod.corrupt_session_message };
+        var session = session_mod.decode(allocator, payload) catch |err| switch (err) {
+            error.InvalidPayload => {
+                store.clear(io) catch {};
+                return .{ .restored_invalid = session_mod.corrupt_session_message };
+            },
+            error.OutOfMemory => return .{ .restored_store_error = "Not enough memory to restore saved session. Sessions stay in memory." },
         };
-        const verified = session_mod.verify(client, io, gpa, &session, store, true) catch {
+        const verified = session_mod.verify(client, io, allocator, &session, store, true) catch {
             return .{ .restored_offline = .{ .session = session } };
         };
         return switch (verified) {
@@ -208,7 +211,7 @@ const Request = union(enum) {
                 .warning = if (o.save_failed) session_mod.save_warning_message else null,
             } },
             .invalid => |msg| {
-                session.deinit(gpa);
+                session.deinit(allocator);
                 store.clear(io) catch {};
                 return .{ .restored_invalid = msg };
             },
@@ -256,6 +259,8 @@ pub const State = struct {
     restore_checked: bool = false,
     remember: bool = false,
     remembered: bool = false,
+    session_verified: bool = false,
+    workspace_offline: bool = false,
     logout_offline_failed: bool = false,
     preview: bool = false,
     data_root: []const u8 = "",
@@ -297,6 +302,23 @@ pub const State = struct {
         self.session = next;
     }
 
+    fn restoreWorkspaceSessionState(self: *State) void {
+        if (self.session == null) return;
+        if (!self.session_verified) {
+            self.workspace.worker.startOffline();
+        } else if (self.workspace_offline) {
+            self.workspace.worker.offline = true;
+        }
+    }
+
+    fn beginLogout(self: *State, req: Request, kind: PendingKind) void {
+        if (!self.workspace.worker.verified) self.session_verified = false;
+        self.workspace_offline = self.workspace.worker.offline or !self.session_verified;
+        self.workspace.deinit(self.io);
+        self.start(req, kind);
+        if (self.pending == null) self.restoreWorkspaceSessionState();
+    }
+
     fn finish(self: *State, result: Result) void {
         self.pending = null;
         self.pending_kind = .none;
@@ -320,6 +342,8 @@ pub const State = struct {
             .restored_online => |r| {
                 self.store_state = .available;
                 self.setSession(r.session);
+                self.session_verified = true;
+                self.workspace_offline = false;
                 self.remembered = true;
                 self.logout_offline_failed = false;
                 self.message = r.warning;
@@ -327,13 +351,17 @@ pub const State = struct {
             .restored_offline => |r| {
                 self.store_state = .available;
                 self.setSession(r.session);
+                self.session_verified = false;
+                self.workspace_offline = true;
                 self.remembered = true;
                 self.logout_offline_failed = false;
                 self.message = r.warning;
-                self.workspace.worker.startOffline();
+                self.restoreWorkspaceSessionState();
             },
             .signed_in => |r| {
                 self.setSession(r.session);
+                self.session_verified = true;
+                self.workspace_offline = false;
                 self.remembered = r.remembered;
                 self.registering = false;
                 self.logout_offline_failed = false;
@@ -342,6 +370,8 @@ pub const State = struct {
             .signed_out => |r| {
                 if (self.session) |*s| s.deinit(gpa);
                 self.session = null;
+                self.session_verified = false;
+                self.workspace_offline = false;
                 self.remembered = false;
                 self.logout_offline_failed = false;
                 self.message = r.warning;
@@ -349,6 +379,7 @@ pub const State = struct {
             .logout_failed => |msg| {
                 self.logout_offline_failed = true;
                 self.message = msg;
+                self.restoreWorkspaceSessionState();
             },
             .failure => |message| self.message = message,
         }
@@ -425,10 +456,15 @@ pub const State = struct {
                 self.workspace.deinit(self.io);
                 s.deinit(gpa);
                 self.session = null;
+                self.session_verified = false;
+                self.workspace_offline = false;
                 self.remembered = false;
                 self.logout_offline_failed = false;
                 self.message = reason;
                 c.changed = true;
+            } else {
+                if (self.workspace.worker.verified) self.session_verified = true;
+                self.workspace_offline = self.workspace.worker.offline;
             }
         };
 
@@ -443,8 +479,7 @@ pub const State = struct {
             if (self.session != null and self.pending == null) {
                 ui.text(c, self.session.?.user_id, .{ .size = 14, .truncate = .ellipsis });
                 if (design.link(c, "Sign out")) {
-                    self.workspace.deinit(self.io);
-                    self.start(.{ .logout = .{
+                    self.beginLogout(.{ .logout = .{
                         .session = &self.session.?,
                         .store = self.secret_store,
                         .remembered = self.remembered,
@@ -466,18 +501,19 @@ pub const State = struct {
         if (self.pending == null and (self.preview or self.session != null)) {
             if (self.message != null or self.logout_offline_failed) {
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(18);
+                defer notice.end();
                 if (self.message) |msg| ui.text(c, msg, .{ .size = 14 });
                 if (self.logout_offline_failed and design.link(c, "Sign out on this device")) {
-                    self.workspace.deinit(self.io);
-                    self.start(.{ .local_logout = .{
+                    self.beginLogout(.{ .local_logout = .{
                         .store = self.secret_store,
                         .remembered = self.remembered,
                     } }, .local_logout);
-                    notice.end();
-                    c.animating = true;
-                    return;
+                    if (self.pending != null) {
+                        c.animating = true;
+                        return;
+                    }
+                    c.changed = true;
                 }
-                notice.end();
             }
             return self.workspace.view(c, system, self.io, self.data_root, if (self.session) |*s| s else null);
         }
@@ -1129,4 +1165,236 @@ test "invalid saved session clears credentials and returns to sign-in" {
         try std.testing.expect(!fake.hasSaved(io));
         try std.testing.expect(tester.hasText(session_mod.mismatched_session_message));
     }
+}
+
+test "failed logout and task-start failure preserve offline unverified state and block sync until whoami verifies" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            const mode = s.mode.load(.acquire);
+            if (std.mem.endsWith(u8, target, "/whoami")) {
+                _ = s.whoami_calls.fetchAdd(1, .monotonic);
+                if (mode == 0) return .{ .status = "503 Service Unavailable", .body = "{}" };
+                return .{ .status = "200 OK", .body = "{\"user_id\":\"@alice:matrix.test\",\"device_id\":\"OTHER\"}" };
+            }
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                _ = s.sync_calls.fetchAdd(1, .monotonic);
+                return .{ .status = "200 OK", .body = "{\"next_batch\":\"b1\"}" };
+            }
+            if (std.mem.endsWith(u8, target, "/logout")) {
+                _ = s.logout_calls.fetchAdd(1, .monotonic);
+                return .{ .status = "503 Service Unavailable", .body = "{}" };
+            }
+            return .{ .status = "404 Not Found", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+
+    var url_buf: [64]u8 = undefined;
+    const base_url = try server.baseUrl(&url_buf);
+    var fake: SecretStore.Fake = .{};
+    defer fake.deinit();
+
+    var seed_session = try auth.Session.init(gpa, .{
+        .base_url = base_url,
+        .scheme_policy = session_mod.scheme_policy,
+        .user_id = "@alice:matrix.test",
+        .device_id = "DEV1",
+        .access_token = "tok_offline_unverified",
+    });
+    defer seed_session.deinit(gpa);
+    try session_mod.save(fake.store(), io, gpa, &seed_session);
+
+    var state: State = .{ .io = io, .data_root = root, .secret_store = fake.store() };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 960, .height = 680 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Offline — showing cached rooms");
+    try std.testing.expectEqual(@as(usize, 0), server.sync_calls.load(.acquire));
+
+    // 1. Task-start failure on Sign out must keep offline/unverified state and never start /sync.
+    var failing_vtable = io.vtable.*;
+    failing_vtable.concurrent = struct {
+        fn fail(_: ?*anyopaque, _: usize, _: std.mem.Alignment, _: []const u8, _: std.mem.Alignment, _: *const fn (*const anyopaque, *anyopaque) void) std.Io.ConcurrentError!*std.Io.AnyFuture {
+            return error.ConcurrencyUnavailable;
+        }
+    }.fail;
+    const failing_io: std.Io = .{ .userdata = io.userdata, .vtable = &failing_vtable };
+    state.io = failing_io;
+    try tester.clickText("Sign out");
+    tester.settle(0.1);
+    try std.testing.expect(state.pending == null);
+    try std.testing.expect(state.session != null);
+    state.io = io;
+    try waitText(&state, &tester, "Offline — showing cached rooms");
+    try std.testing.expect(!state.workspace.worker.verified);
+    try std.testing.expectEqual(@as(usize, 0), server.sync_calls.load(.acquire));
+
+    // 2. Transient server logout failure must also preserve offline/unverified state and never start /sync.
+    try tester.clickText("Sign out");
+    try settleRequest(&state, &tester);
+    try std.testing.expect(state.session != null);
+    try waitText(&state, &tester, "Offline — showing cached rooms");
+    try std.testing.expect(tester.hasText("Sign out on this device"));
+    try std.testing.expect(!state.workspace.worker.verified);
+    try std.testing.expectEqual(@as(usize, 0), server.sync_calls.load(.acquire));
+
+    // 3. Task-start failure on Sign out on this device must also preserve offline/unverified state.
+    state.io = failing_io;
+    try tester.clickText("Sign out on this device");
+    tester.settle(0.1);
+    try std.testing.expect(state.pending == null);
+    try std.testing.expect(state.session != null);
+    state.io = io;
+    try waitText(&state, &tester, "Offline — showing cached rooms");
+    try std.testing.expect(!state.workspace.worker.verified);
+    try std.testing.expectEqual(@as(usize, 0), server.sync_calls.load(.acquire));
+
+    // 4. Retrying sync must run whoami first; mismatched device invalidates without ever calling /sync.
+    const whoami_before_retry = server.whoami_calls.load(.acquire);
+    server.mode.store(1, .release);
+    try tester.clickText("Retry");
+    try waitText(&state, &tester, session_mod.mismatched_session_message);
+    try std.testing.expect(state.session == null);
+    try std.testing.expect(server.whoami_calls.load(.acquire) > whoami_before_retry);
+    try std.testing.expectEqual(@as(usize, 0), server.sync_calls.load(.acquire));
+}
+
+test "remembered local logout retains session when keyring clear fails and succeeds on retry" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            if (std.mem.endsWith(u8, target, "/whoami")) {
+                return .{ .status = "503 Service Unavailable", .body = "{}" };
+            }
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                _ = s.sync_calls.fetchAdd(1, .monotonic);
+                return .{ .status = "200 OK", .body = "{\"next_batch\":\"b1\"}" };
+            }
+            if (std.mem.endsWith(u8, target, "/logout")) {
+                return .{ .status = "503 Service Unavailable", .body = "{}" };
+            }
+            return .{ .status = "404 Not Found", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+
+    var url_buf: [64]u8 = undefined;
+    const base_url = try server.baseUrl(&url_buf);
+    var fake: SecretStore.Fake = .{};
+    defer fake.deinit();
+
+    var seed_session = try auth.Session.init(gpa, .{
+        .base_url = base_url,
+        .scheme_policy = session_mod.scheme_policy,
+        .user_id = "@alice:matrix.test",
+        .device_id = "DEV1",
+        .access_token = "tok_local_retry",
+    });
+    defer seed_session.deinit(gpa);
+    try session_mod.save(fake.store(), io, gpa, &seed_session);
+
+    var state: State = .{ .io = io, .data_root = root, .secret_store = fake.store() };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 960, .height = 680 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Offline — showing cached rooms");
+
+    try tester.clickText("Sign out");
+    try settleRequest(&state, &tester);
+    try std.testing.expect(tester.hasText("Sign out on this device"));
+
+    fake.fail_clear = true;
+    try tester.clickText("Sign out on this device");
+    try settleRequest(&state, &tester);
+    try std.testing.expect(state.session != null);
+    try std.testing.expect(state.logout_offline_failed);
+    try std.testing.expect(fake.hasSaved(io));
+    try std.testing.expect(tester.hasText("Sign out on this device"));
+    try waitText(&state, &tester, "Offline — showing cached rooms");
+    try std.testing.expect(!state.workspace.worker.verified);
+    try std.testing.expectEqual(@as(usize, 0), server.sync_calls.load(.acquire));
+
+    // Once clearing the keyring succeeds, retrying local sign-out completes cleanly.
+    fake.fail_clear = false;
+    try tester.clickText("Sign out on this device");
+    try settleRequest(&state, &tester);
+    try std.testing.expect(state.session == null);
+    try std.testing.expect(!fake.hasSaved(io));
+    try std.testing.expect(tester.hasText("Sign in to Matrix"));
+}
+
+test "restoreSession clears only on InvalidPayload and never on OutOfMemory" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var client = matrix.HttpClient.init(a, io);
+    defer client.deinit();
+
+    var fake: SecretStore.Fake = .{ .allocator = a };
+    defer fake.deinit();
+
+    var seed_session = try auth.Session.init(a, .{
+        .base_url = "https://matrix.example.org",
+        .scheme_policy = session_mod.scheme_policy,
+        .user_id = "@alice:example.org",
+        .device_id = "DEV1",
+        .access_token = "tok_oom",
+        .refresh_token = "ref_oom",
+    });
+    defer seed_session.deinit(a);
+    try session_mod.save(fake.store(), io, a, &seed_session);
+
+    // Measure allocations used by store.load + session_mod.decode so we fail every single one.
+    var probe = std.testing.FailingAllocator.init(a, .{});
+    const probe_alloc = probe.allocator();
+    const loaded = (try fake.store().load(io, probe_alloc)).found;
+    defer session_mod.freeSecret(probe_alloc, loaded);
+    var decoded = try session_mod.decode(probe_alloc, loaded);
+    decoded.deinit(probe_alloc);
+    const decode_alloc_count = probe.alloc_index;
+    try std.testing.expect(decode_alloc_count > 1);
+
+    for (0..decode_alloc_count) |fail_idx| {
+        var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_idx });
+        const result = Request.restoreSessionWithAllocator(&client, io, failing.allocator(), fake.store());
+        switch (result) {
+            .restored_store_error => {},
+            .restored_online => |r| {
+                var s = r.session;
+                s.deinit(failing.allocator());
+                return error.ExpectedStoreError;
+            },
+            .restored_offline => |r| {
+                var s = r.session;
+                s.deinit(failing.allocator());
+                return error.ExpectedStoreError;
+            },
+            else => return error.ExpectedStoreError,
+        }
+        try std.testing.expectEqual(@as(usize, 0), fake.clear_calls);
+        try std.testing.expect(fake.hasSaved(io));
+    }
+
+    // Corrupt payload must still be cleared and reported as invalid.
+    try fake.seed(io, "{}");
+    const invalid = Request.restoreSessionWithAllocator(&client, io, a, fake.store());
+    try std.testing.expect(invalid == .restored_invalid);
+    try std.testing.expectEqual(@as(usize, 1), fake.clear_calls);
+    try std.testing.expect(!fake.hasSaved(io));
 }
