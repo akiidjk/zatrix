@@ -34,4 +34,22 @@ pub fn main(init: std.process.Init) !void {
     try tester.clickText("Sign out");
     try desktop.settleRequest(&state, &tester);
     if (!tester.hasText("Sign in") or state.session != null) return error.ExpectedSignOut;
+
+    try tester.clickText("Create account");
+    tester.settle(0.2);
+    state.user.set("charlie");
+    state.password.set(password);
+    tester.settle(0.2);
+    try tester.clickText("Create account");
+    try desktop.settleRequest(&state, &tester);
+    if (!tester.hasText("@charlie:matrix.test") or state.password.text().len != 0) return error.ExpectedNewAccount;
+    try tester.clickText("Sign out");
+    try desktop.settleRequest(&state, &tester);
+    try tester.clickText("Create account");
+    tester.settle(0.2);
+    state.password.set(password);
+    tester.settle(0.2);
+    try tester.clickText("Create account");
+    try desktop.settleRequest(&state, &tester);
+    if (!tester.hasText("That username is already taken.")) return error.ExpectedUsernameConflict;
 }

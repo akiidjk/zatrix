@@ -4,6 +4,8 @@ A native Matrix desktop client written in Zig with [NanoUI](https://github.com/j
 
 **Experimental Matrix sign-in.** Enter the trusted homeserver base URL, username or Matrix ID and password for a disposable test account. Zatrix checks for password support through [matrix-sdk-zig](https://github.com/akiidjk/matrix-sdk-zig) before submitting credentials. Use HTTPS except for local loopback tests.
 
+Select **Create account** to register on a trusted homeserver. Enter a local username such as `alice` and a password. Add a registration token if the server requires one. Zatrix checks username availability when supported and signs in after registration. For email, CAPTCHA, terms or other verification steps, complete signup on the server's website.
+
 Sign out before closing to revoke the session on the server. Closing the window discards the in-memory session locally. Account restoration, OAuth, messaging and encryption are unavailable in this preview.
 
 ## Appearance

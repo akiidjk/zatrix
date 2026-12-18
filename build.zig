@@ -38,10 +38,11 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const synapse = b.addSystemCommand(&.{"sh"});
-    synapse.addFileArg(sdk.path("infra/synapse/check.sh"));
+    synapse.addFileArg(b.path("src/synapse.sh"));
+    synapse.addDirectoryArg(sdk.path("infra/synapse"));
     synapse.addArtifactArg(probe);
     synapse.has_side_effects = true;
-    b.step("synapse", "Exercise sign-in against disposable Synapse").dependOn(&synapse.step);
+    b.step("synapse", "Exercise registration and sign-in against disposable Synapse").dependOn(&synapse.step);
     const ci = b.step("ci", "Run all foundation checks");
     ci.dependOn(check);
     ci.dependOn(test_step);

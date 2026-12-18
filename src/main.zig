@@ -37,8 +37,23 @@ const Result = union(enum) {
     failure: []const u8,
 };
 
+const Credentials = struct {
+    server: []const u8,
+    user: []const u8,
+    password: []u8,
+    token: []u8,
+    registering: bool,
+
+    fn deinit(self: Credentials) void {
+        for ([_][]u8{ self.password, self.token }) |buf| {
+            std.crypto.secureZero(u8, buf);
+            gpa.free(buf);
+        }
+    }
+};
+
 const Request = union(enum) {
-    login: struct { server: []const u8, user: []const u8, password: []u8 },
+    authenticate: Credentials,
     logout: auth.Session,
 
     fn run(req: Request, io: std.Io, done: *std.atomic.Value(bool)) Result {
@@ -46,10 +61,15 @@ const Request = union(enum) {
         var client = matrix.HttpClient.init(gpa, io);
         defer client.deinit();
         switch (req) {
-            .login => |fields| {
-                defer {
-                    std.crypto.secureZero(u8, fields.password);
-                    gpa.free(fields.password);
+            .authenticate => |fields| {
+                defer fields.deinit();
+                if (fields.registering) {
+                    const result = @import("registration.zig").create(&client, gpa, io, fields.server, fields.user, fields.password, fields.token) catch
+                        return .{ .failure = "Could not complete registration." };
+                    return switch (result) {
+                        .success => |session| .{ .signed_in = session },
+                        .failure => |message| .{ .failure = message },
+                    };
                 }
                 return signIn(&client, io, fields.server, fields.user, fields.password) catch
                     .{ .failure = "Could not complete sign-in." };
@@ -97,22 +117,27 @@ pub const State = struct {
     details: bool = false,
     server: ui.TextBuffer = .{},
     user: ui.TextBuffer = .{},
+    registering: bool = false,
+    token: ui.TextBuffer = .{},
     password: ui.TextBuffer = .{},
     message: ?[]const u8 = null,
     session: ?auth.Session = null,
     pending: ?std.Io.Future(Result) = null,
     done: std.atomic.Value(bool) = .init(false),
 
-    fn clearPassword(self: *State) void {
+    fn clearSecrets(self: *State) void {
         std.crypto.secureZero(u8, self.password.buf.allocatedSlice());
         self.password.set("");
+        std.crypto.secureZero(u8, self.token.buf.allocatedSlice());
+        self.token.set("");
     }
 
     pub fn deinit(self: *State) void {
         if (self.pending) |*job| self.finish(job.cancel(self.io));
         if (self.session) |*s| s.deinit(gpa);
-        self.clearPassword();
+        self.clearSecrets();
         self.password.deinit();
+        self.token.deinit();
         self.gallery.query.deinit();
         self.server.deinit();
         self.user.deinit();
@@ -121,7 +146,10 @@ pub const State = struct {
     fn finish(self: *State, result: Result) void {
         self.pending = null;
         switch (result) {
-            .signed_in => |s| self.session = s,
+            .signed_in => |s| {
+                self.session = s;
+                self.registering = false;
+            },
             .signed_out => {
                 self.session.?.deinit(gpa);
                 self.session = null;
@@ -138,16 +166,26 @@ pub const State = struct {
             self.message = "Enter your homeserver, username and password.";
             return;
         }
-        if (server.len > 2048 or user.len > 255 or password.len > 4096) {
+        if (self.registering and std.mem.findAny(u8, user, "@:") != null) {
+            self.message = "Enter a username without @ or a server name.";
+            return;
+        }
+        if (server.len > 2048 or user.len > 255 or password.len > 4096 or self.token.text().len > 4096) {
             self.message = "One of the fields is too long.";
             return;
         }
         const secret = gpa.dupe(u8, password) catch {
-            self.message = "Not enough memory to sign in.";
+            self.message = "Not enough memory.";
             return;
         };
-        self.clearPassword();
-        self.start(.{ .login = .{ .server = server, .user = user, .password = secret } });
+        const token = gpa.dupe(u8, self.token.text()) catch {
+            std.crypto.secureZero(u8, secret);
+            gpa.free(secret);
+            self.message = "Not enough memory.";
+            return;
+        };
+        self.clearSecrets();
+        self.start(.{ .authenticate = .{ .server = server, .user = user, .password = secret, .token = token, .registering = self.registering } });
     }
 
     // The form stays hidden and its buffers remain alive until the job joins.
@@ -155,10 +193,7 @@ pub const State = struct {
         self.message = null;
         self.done.store(false, .monotonic);
         self.pending = self.io.concurrent(Request.run, .{ req, self.io, &self.done }) catch {
-            if (req == .login) {
-                std.crypto.secureZero(u8, req.login.password);
-                gpa.free(req.login.password);
-            }
+            if (req == .authenticate) req.authenticate.deinit();
             self.message = "Cannot start a background task.";
             return;
         };
@@ -175,7 +210,7 @@ pub const State = struct {
             design.brand(c);
             if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
                 self.components = !self.components;
-                self.clearPassword();
+                self.clearSecrets();
             }
         }
         ui.divider(c);
@@ -199,7 +234,7 @@ pub const State = struct {
         if (self.pending) |*job| {
             if (!self.done.load(.acquire)) {
                 c.animating = true;
-                ui.text(c, if (self.session == null) "Signing in…" else "Signing out…", .{});
+                ui.text(c, if (self.registering) "Creating account…" else if (self.session == null) "Signing in…" else "Signing out…", .{});
                 return;
             }
             self.finish(job.await(self.io));
@@ -213,19 +248,31 @@ pub const State = struct {
             {
                 const intro = ui.div(c).column().gap(6).pb(6);
                 defer intro.end();
-                system.heading(c, "Sign in to Matrix");
-                ui.text(c, "Use your existing Matrix account.", .{ .color = c.theme.muted, .size = 14 });
+                system.heading(c, if (self.registering) "Create a Matrix account" else "Sign in to Matrix");
+                ui.text(c, if (self.registering) "Choose a username on your homeserver." else "Use your existing Matrix account.", .{ .color = c.theme.muted, .size = 14 });
             }
-            if (system.field(c, &self.server, "Homeserver", "https://matrix.example.org", false)) self.user.focus();
-            if (system.field(c, &self.user, "Username or Matrix ID", "@name:example.org", false)) self.password.focus();
+            const server_enter = system.field(c, &self.server, "Homeserver", "https://matrix.example.org", false);
+            const user_enter = system.field(c, &self.user, if (self.registering) "Username" else "Username or Matrix ID", if (self.registering) "name" else "@name:example.org", false);
             const submitted = system.field(c, &self.password, "Password", "Enter password", true);
-            if (system.primary(c, "Sign in") or submitted) self.submit();
+            const token_submitted = self.registering and system.field(c, &self.token, "Registration token (optional)", "Invitation token", true);
+            // Move focus after building all fields so Enter reaches only one field.
+            if (server_enter) self.user.focus();
+            if (user_enter) self.password.focus();
+            if (self.registering and submitted) self.token.focus();
+            if (server_enter or user_enter or (self.registering and submitted)) c.changed = true;
+            if (system.primary(c, if (self.registering) "Create account" else "Sign in") or (submitted and !self.registering) or token_submitted) self.submit();
         }
         if (self.pending != null) c.animating = true;
         if (self.message) |message| ui.text(c, message, .{});
         if (self.details) ui.text(c, "Experimental password login. Sessions stay in memory.", .{ .color = c.theme.muted });
         const footer = ui.div(c).row().wFull().justifyCenter();
         defer footer.end();
+        if (self.session == null and self.pending == null and design.link(c, if (self.registering) "Back to sign in" else "Create account")) {
+            self.registering = !self.registering;
+            self.message = null;
+            self.details = false;
+            self.clearSecrets();
+        }
         if (design.link(c, if (self.details) "Close" else "About this build")) self.details = !self.details;
     }
 };
@@ -338,4 +385,46 @@ test "component examples filter rooms and remain reachable on narrow windows" {
     try tester.clickText("Sign in");
     tester.settle(0.2);
     try std.testing.expect(state.message != null);
+}
+
+test "registration uses a local username and never carries secrets across forms" {
+    var state: State = .{ .io = std.testing.io };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 375, .height = 640 });
+    defer tester.deinit();
+    state.server.set("https://matrix.test");
+    state.user.set("@alice:matrix.test");
+    state.password.set("synthetic");
+    tester.settle(0.2);
+    try tester.clickText("Create account");
+    tester.settle(0.2);
+    try std.testing.expect(state.password.text().len == 0);
+    state.password.set("synthetic");
+    try tester.clickText("Create account");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Enter a username without @ or a server name."));
+    try tester.clickText("Back to sign in");
+    tester.settle(0.2);
+    try std.testing.expect(state.password.text().len == 0);
+    try std.testing.expect(tester.hasText("Sign in"));
+}
+
+test "Enter advances from the registration password to the invitation token" {
+    var state: State = .{ .io = std.testing.io, .registering = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    try tester.clickText("Enter password");
+    tester.typeText("synthetic");
+    tester.key(.enter);
+    tester.settle(0.2);
+    try std.testing.expect(state.message == null);
+    tester.typeText("invitation");
+    try std.testing.expect(state.token.text().len == 10);
+    try tester.clickText("Back to sign in");
+    tester.settle(0.2);
+    try std.testing.expect(state.token.text().len == 0);
 }
