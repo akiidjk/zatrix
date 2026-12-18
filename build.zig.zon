@@ -6,6 +6,10 @@
             .url = "git+https://github.com/justrach/nanoui#0528aaa5a9fe2b2041b3ac8f6df0291acd1f5edc",
             .hash = "nanoui-0.15.0-we0KMa4VeQC9jXmvwfN20_BAii-vOuMgwQj2u5ZLhXRb",
         },
+        .matrix_sdk = .{
+            .url = "git+https://github.com/akiidjk/matrix-sdk-zig#92f01031200d3383fb50ffe38b62ea3769f64f57",
+            .hash = "matrix_sdk-0.1.0-dev-Q1Eoc0ZDCgCfeTxylViaN6z-AqoX9agUT8slobr8dPTf",
+        },
     },
     .minimum_zig_version = "0.17.0",
     .paths = .{ "build.zig", "build.zig.zon", "src", "LICENSE", "README.md" },

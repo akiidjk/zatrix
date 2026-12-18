@@ -3,6 +3,7 @@
 | Feature | Desktop status | SDK dependency | Evidence |
 | --- | --- | --- | --- |
 | Native preview | Experimental | None | Headless details interaction |
+| Password sign-in and logout | Experimental | Matrix v1.19 SDK auth | Headless interaction and disposable Synapse |
 | Account and room navigation | Planned Z2–Z3 | Auth and sync | Missing |
 | Offline conversation | Planned Z4–Z5 | Timeline, SQLite and outbox | Missing |
 | Encrypted chat | Planned Z6 | E2EE | Missing |
