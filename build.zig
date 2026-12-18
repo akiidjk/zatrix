@@ -47,6 +47,20 @@ pub fn build(b: *std.Build) void {
     synapse.addArtifactArg(probe);
     synapse.has_side_effects = true;
     b.step("synapse", "Exercise registration and sign-in against disposable Synapse").dependOn(&synapse.step);
+    const secret_probe = b.addExecutable(.{
+        .name = "zatrix-secret-store-probe",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/secret_store_probe.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    const secret_store_test = b.addSystemCommand(&.{"sh"});
+    secret_store_test.addFileArg(b.path("src/secret_store_test.sh"));
+    secret_store_test.addArtifactArg(secret_probe);
+    secret_store_test.has_side_effects = true;
+    b.step("test-secret-store", "Exercise live Linux Secret Service adapter in an isolated keyring").dependOn(&secret_store_test.step);
     const ci = b.step("ci", "Run all foundation checks");
     ci.dependOn(check);
     ci.dependOn(test_step);

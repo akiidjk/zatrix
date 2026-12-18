@@ -22,7 +22,15 @@ Headless tests cover the dark default, switching presets, keeping the username a
 
 ## Read-only workspace and session restoration
 
-Headless tests cover filtering, selection, compact navigation, failed timeline refresh with cached content, opt-in "Remember this device", keyring-unavailable memory-only UI, locked-keyring retry, `Session.init` + `whoami` identity checks, transient offline cache restore without sending network requests, serialized sync and token refresh with rotated-token persistence, invalid-session credential clearing, offline local sign-out, and raw SQLite inspection confirming passwords and tokens never reach disk. All tests use an in-memory fake secret store and never interact with personal keyrings.
+Headless tests cover filtering, selection, compact navigation, failed timeline refresh with cached content, opt-in "Remember this device", keyring-unavailable memory-only UI, locked-keyring retry, `Session.init` + `whoami` identity checks, transient offline cache restore without sending network requests, preserving offline/unverified state across failed logout and task-start failures, serialized sync and token refresh with rotated-token persistence, invalid-session credential clearing without clearing on `OutOfMemory`, offline local sign-out with retry when keyring clearing fails, and raw SQLite inspection confirming passwords and tokens never reach disk. All default tests use an in-memory fake secret store and never interact with personal keyrings.
+
+To verify the live Linux Secret Service adapter (`SecretStore.platform(true)` via `libsecret-1.so.0`) without touching personal keyrings, run the opt-in integration test on Linux with `dbus-run-session` and `gnome-keyring-daemon` installed:
+
+```sh
+zig build test-secret-store
+```
+
+`src/secret_store_test.sh` runs `src/secret_store_probe.zig` inside a clean environment (`env -i`) with temporary `HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, and `XDG_RUNTIME_DIR`, a private `dbus-run-session`, and a private headlessly unlocked `gnome-keyring-daemon`. The probe refuses to run unless those isolation markers are present, uses synthetic JSON payloads only, verifies `save`, `load`, `replace`, and `clear`, logs no secrets, and removes all temporary files and daemons on exit.
 
 The Synapse probe creates a room after initial remembered sign-in, sends a random marker using the [Matrix send endpoint](https://spec.matrix.org/latest/client-server-api/#put_matrixclientv3roomsroomidsendeventtypetxnid), verifies SQLite cache files contain no passwords or tokens, restarts `State` to verify automatic `Session.init` + `whoami` restoration with the same user and device, verifies logout clears saved credentials so the next start stays signed out, and tests registration with duplicate-username rejection. The fixture removes its temporary cache on exit.
 

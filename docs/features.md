@@ -5,7 +5,7 @@
 | Native preview | Experimental | None | Headless details interaction |
 | Account registration | Experimental | Username availability, registration and UIA | Disposable Synapse signup and duplicate username. One-use token tested manually on isolated Synapse |
 | Password sign-in and logout | Experimental | Matrix v1.19 SDK auth | Headless interaction and disposable Synapse |
-| Single-account session restore | Experimental | `Session.init`, `whoami`, `refresh`, `logout`, SQLite cache | Fake secret store offline suite (Linux Secret Service runtime adapter; memory-only elsewhere) and disposable Synapse restart probe |
+| Single-account session restore | Experimental | `Session.init`, `whoami`, `refresh`, `logout`, SQLite cache | Fake secret store offline suite, opt-in isolated Linux Secret Service integration test (`zig build test-secret-store`; memory-only on non-Linux targets), and disposable Synapse restart probe |
 | Account and room navigation | Experimental (single account, read-only) | Auth, sync and SQLite cache | Headless UI suite and disposable Synapse |
 | Offline conversation | Planned Z4–Z5 | Timeline, SQLite and outbox | Missing |
 | Encrypted chat | Planned Z6 | E2EE | Missing |
