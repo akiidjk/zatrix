@@ -34,7 +34,7 @@ pub fn create(client: *matrix.HttpClient, gpa: std.mem.Allocator, io: std.Io, se
         .failed => |err| if (!check.legacyAuthUnsupported() and !(err == .http_status and err.http_status == 404)) return .{ .failure = failure(err) },
     }
 
-    var request: auth.RegisterRequest = .{ .username = user, .password = password, .initial_device_display_name = "Zatrix" };
+    var request: auth.RegisterRequest = .{ .username = user, .password = password, .initial_device_display_name = "Zatrix", .refresh_token = true };
     const options: auth.RegisterOptions = .{ .scheme_policy = policy, .timeout = deadline };
     var result = try auth.register(client, gpa, server, request, options);
     defer result.deinit(gpa);

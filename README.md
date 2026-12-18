@@ -6,9 +6,9 @@ A native Matrix desktop client written in Zig with [NanoUI](https://github.com/j
 
 Select **Create account** to register on a trusted homeserver. Enter a local username such as `alice` and a password. Add a registration token if the server requires one. Zatrix checks username availability when supported and signs in after registration. For email, CAPTCHA, terms or other verification steps, complete signup on the server's website.
 
-Sign out before closing to revoke the session on the server. Closing the window discards the in-memory session locally. After sign-in, filter joined rooms and select one to read messages from its latest 100 cached events. New events arrive through Matrix sync. Encrypted messages show a placeholder. Sending, older server history, account restoration and decryption are unavailable.
+Sign out before closing to revoke the session on the server and remove any remembered credentials. By default, sessions stay in memory only and are discarded when you close the window. When an OS secret store is available (Linux Secret Service via `libsecret-1.so.0`), check **Remember this device** to persist a single account across restarts; macOS, Windows, and headless environments without a session D-Bus stay memory-only. On startup, Zatrix verifies a remembered session with the homeserver (refreshing expired tokens automatically) and opens cached rooms read-only if the server is temporarily unreachable. After sign-in, filter joined rooms and select one to read messages from its latest 100 cached events. New events arrive through Matrix sync. Encrypted messages show a placeholder. Sending, older server history, multi-account and decryption are unavailable.
 
-**Local data** — SQLite stores unencrypted events and room state separately for each homeserver, user and device. Closing the window or signing out leaves these files on disk. A fresh login may use a different device and start a new cache. The application uses the `zatrix` folder under `LOCALAPPDATA`, `XDG_DATA_HOME` or `~/.local/share`. Use a disposable account on a trusted device.
+**Local data** — SQLite stores unencrypted events and room state separately for each homeserver, user and device, and never stores passwords or access tokens. Closing the window or signing out leaves these cache files on disk. A fresh login may use a different device and start a new cache. The application uses the `zatrix` folder under `LOCALAPPDATA`, `XDG_DATA_HOME` or `~/.local/share`. Use a disposable account on a trusted device.
 
 ## Appearance
 
@@ -28,6 +28,6 @@ zig build ci
 zig build ci -Doptimize=ReleaseSafe
 ```
 
-The test runs without a display. For an offscreen render on Linux run `zig build run -- --nanoui-snapshot=zig-out/preview.png` after building.
+The default test suite runs without a display or system keyring. On Linux with `dbus-run-session`, `gnome-keyring-daemon`, and `libsecret-1.so.0`, run `zig build test-secret-store` to exercise the live Secret Service adapter in an isolated temporary keyring. For an offscreen render on Linux run `zig build run -- --nanoui-snapshot=zig-out/preview.png` after building.
 
 [Architecture](ARCHITECTURE.md) · [Design](docs/design.md) · [Roadmap](docs/roadmap.md) · [Features](docs/features.md) · [Tests](docs/testing.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
