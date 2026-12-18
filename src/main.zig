@@ -11,10 +11,19 @@ pub fn main(init: nanoui.Init) !void {
     const app = try nanoui.App.create(init, .{ .name = "Zatrix" });
     defer app.destroy();
     var state: State = .{ .io = app.io };
+    const env = if (nanoui.Init == std.process.Init) init.minimal.environ else init.environ;
+    var vars = try env.createMap(gpa);
+    defer vars.deinit();
+    state.data_root = vars.get("LOCALAPPDATA") orelse vars.get("XDG_DATA_HOME") orelse "";
+    const fallback = if (state.data_root.len == 0) try std.fs.path.join(gpa, &.{ vars.get("HOME") orelse "", ".local", "share" }) else null;
+    defer if (fallback) |path| gpa.free(path);
+    if (fallback) |path| state.data_root = path;
     const args = if (nanoui.Init == std.process.Init) init.minimal.args else init.args;
     var iter = try args.iterateAllocator(gpa);
     defer iter.deinit();
     while (iter.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--preview")) state.preview = true;
+        if (std.mem.eql(u8, arg, "--paper")) state.gallery.preset = 1;
         if (std.mem.eql(u8, arg, "--components")) state.components = true;
     }
     defer state.deinit();
@@ -112,6 +121,9 @@ const Request = union(enum) {
 
 pub const State = struct {
     io: std.Io,
+    workspace: @import("Workspace.zig") = .{},
+    preview: bool = false,
+    data_root: []const u8 = "",
     gallery: Gallery = .{},
     components: bool = false,
     details: bool = false,
@@ -133,6 +145,7 @@ pub const State = struct {
     }
 
     pub fn deinit(self: *State) void {
+        self.workspace.deinit(self.io);
         if (self.pending) |*job| self.finish(job.cancel(self.io));
         if (self.session) |*s| s.deinit(gpa);
         self.clearSecrets();
@@ -200,6 +213,9 @@ pub const State = struct {
     }
 
     pub fn view(self: *State, c: *ui.Context) void {
+        if (self.pending) |*job| if (self.done.load(.acquire)) {
+            self.finish(job.await(self.io));
+        };
         const system = design.presets[self.gallery.preset];
         system.apply(c);
         const root = ui.div(c).column().sizeFull().bg(c.theme.background);
@@ -208,13 +224,29 @@ pub const State = struct {
             const bar = ui.div(c).row().wFull().itemsCenter().justifyBetween().px(if (c.size.w < 600) 14 else 28).py(15);
             defer bar.end();
             design.brand(c);
-            if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
+            if (self.session != null and self.pending == null) {
+                ui.text(c, self.session.?.user_id, .{ .size = 14, .truncate = .ellipsis });
+                if (design.link(c, "Sign out")) {
+                    self.workspace.deinit(self.io);
+                    self.start(.{ .logout = self.session.? });
+                }
+            } else if (self.preview) {
+                ui.text(c, "@alex:example.org", .{ .size = 14 });
+                if (design.link(c, "Exit preview")) {
+                    self.workspace.deinit(self.io);
+                    self.preview = false;
+                }
+            } else if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
                 self.components = !self.components;
                 self.clearSecrets();
             }
         }
         ui.divider(c);
         if (self.components) return self.gallery.view(c);
+        if (self.pending == null and (self.preview or self.session != null)) {
+            if (self.message) |msg| ui.text(c, msg, .{});
+            return self.workspace.view(c, system, self.io, self.data_root, if (self.session) |*s| s else null);
+        }
         const content = ui.div(c).row().wFull().grow();
         defer content.end();
         if (c.size.w >= 780) {
@@ -231,20 +263,12 @@ pub const State = struct {
             form.end();
             ui.spacer(c);
         }
-        if (self.pending) |*job| {
-            if (!self.done.load(.acquire)) {
-                c.animating = true;
-                ui.text(c, if (self.registering) "Creating account…" else if (self.session == null) "Signing in…" else "Signing out…", .{});
-                return;
-            }
-            self.finish(job.await(self.io));
+        if (self.pending != null) {
+            c.animating = true;
+            ui.text(c, if (self.registering) "Creating account…" else if (self.session == null) "Signing in…" else "Signing out…", .{});
+            return;
         }
-        if (self.session) |s| {
-            ui.text(c, "Signed in as", .{ .color = c.theme.muted });
-            ui.text(c, s.user_id, .{});
-            ui.text(c, "Sign out before closing to revoke this session.", .{ .color = c.theme.muted });
-            if (ui.button(c, "Sign out", .{}).clicked) self.start(.{ .logout = s });
-        } else {
+        {
             {
                 const intro = ui.div(c).column().gap(6).pb(6);
                 defer intro.end();
@@ -427,4 +451,21 @@ test "Enter advances from the registration password to the invitation token" {
     try tester.clickText("Back to sign in");
     tester.settle(0.2);
     try std.testing.expect(state.token.text().len == 0);
+}
+
+test "workspace opens a selected room and filters the list" {
+    var state: State = .{ .io = std.testing.io };
+    defer state.deinit();
+    state.preview = true;
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Conversations"));
+    try tester.clickText("Engineering");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Encrypted message"));
+    state.workspace.query.set("engin");
+    tester.settle(0.2);
+    try std.testing.expect(!tester.hasText("Zatrix design"));
 }
