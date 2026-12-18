@@ -1,7 +1,6 @@
 const std = @import("std");
 const matrix = @import("matrix");
 const Store = @import("matrix_sqlite").Store;
-const Inbox = @This();
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
 const Session = matrix.auth.Session;
@@ -55,8 +54,10 @@ fn message(a: std.mem.Allocator, raw: Text) !?Message {
     const kind = string(event, "type") orelse return null;
     const body = if (std.mem.eql(u8, kind, "m.room.encrypted")) "Encrypted message" else if (std.mem.eql(u8, kind, "m.room.message")) string(field(event, "content") orelse return null, "body") orelse return null else return null;
     const stamp = field(event, "origin_server_ts") orelse return null;
-    if (stamp != .integer or stamp.integer < 0) return null;
-    const minutes: u64 = @intCast(@divTrunc(stamp.integer, 60000));
+    // The SDK preserves JSON numbers as their original tokens.
+    if (stamp != .number_string) return null;
+    const millis = std.fmt.parseInt(u64, stamp.number_string, 10) catch return null;
+    const minutes = millis / 60000;
     return .{ .sender = try a.dupe(u8, string(event, "sender") orelse return null), .body = try a.dupe(u8, body), .time = try std.fmt.allocPrint(a, "{d:0>2}:{d:0>2}", .{ minutes / 60 % 24, minutes % 60 }) };
 }
 
@@ -69,7 +70,10 @@ const Cache = struct {
         if (!std.fs.path.isAbsolute(self.root)) return error.NoDataDir;
         const dir = try std.fs.path.join(gpa, &.{ self.root, "zatrix" });
         defer gpa.free(dir);
-        try std.Io.Dir.cwd().createDirPath(io, dir);
+        const permissions: std.Io.Dir.Permissions = if (@hasDecl(std.Io.Dir.Permissions, "fromMode")) .fromMode(0o700) else .default_dir;
+        const directory = try std.Io.Dir.cwd().createDirPathOpen(io, dir, .{ .permissions = permissions, .open_options = .{ .follow_symlinks = false, .iterate = true } });
+        defer directory.close(io);
+        if (@hasDecl(std.Io.Dir.Permissions, "fromMode")) try directory.setPermissions(io, permissions);
         var hash = std.crypto.hash.sha2.Sha256.init(.{});
         for ([_]Text{ s.base_url, s.user_id, device }) |part| {
             hash.update(part);
@@ -146,7 +150,11 @@ pub const Worker = struct {
                 self.ready = self.ready or self.loaded;
                 self.loaded = true;
                 changed = true;
-            } else self.failed = true;
+            } else {
+                self.failed = true;
+                self.loaded = false;
+                self.ready = false;
+            }
         }
         if (!self.failed) {
             self.done.store(false, .monotonic);
@@ -233,3 +241,13 @@ pub const Reader = struct {
         self.* = .{};
     }
 };
+
+test "Matrix numeric timestamps survive decoding and encrypted content stays hidden" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const item = (try message(arena.allocator(),
+        \\{"type":"m.room.encrypted","sender":"@test:example.org","origin_server_ts":3720000,"content":{}}
+    )).?;
+    try std.testing.expectEqualStrings("01:02", item.time);
+    try std.testing.expectEqualStrings("Encrypted message", item.body);
+}

@@ -42,7 +42,6 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
     const compact = c.size.w < 700;
     if (session) |s| {
         if (self.worker.poll(io, root, s)) self.reader.dirty = true;
-        c.frameIn(if (self.reader.job != null or !self.worker.ready) 0.05 else 0.25);
     }
     const rooms = if (session == null) &sample_rooms else self.worker.rooms.items;
     const active: ?Inbox.Room = for (rooms) |room| {
@@ -53,6 +52,7 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
     } else if (self.selected != null) self.select(io, null);
     if (session) |s| if (self.selected) |id| self.reader.poll(io, root, s, id);
 
+    if (self.reader.job != null or self.worker.job != null) c.frameIn(if (self.reader.job != null or !self.worker.ready) 0.05 else 0.25);
     if (self.worker.failed) {
         const alert = ui.div(c).row().wFull().itemsCenter().gap(10).px(18);
         ui.text(c, "Sync or storage unavailable", .{ .size = 14 });
@@ -93,7 +93,7 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
         if (count == 0) ui.text(c, if (rooms.len > 0) "No matching rooms" else if (self.worker.rooms.items.len == 0 and self.worker.job != null and !self.worker.ready) "Loading rooms…" else "No joined rooms", .{ .color = c.theme.muted });
         list.end();
         ui.divider(c);
-        ui.text(c, if (session == null) "Preview" else if (self.worker.failed) "Offline" else if (self.worker.ready) "Synced" else "Syncing…", .{ .color = c.theme.muted, .size = 13 });
+        ui.text(c, if (session == null) "Preview" else if (self.worker.failed) "Offline" else if (self.reader.failed) "Showing cached messages" else if (self.worker.ready) "Synced" else "Syncing…", .{ .color = c.theme.muted, .size = 13 });
         if (compact) return;
     }
     if (!compact) ui.div(c).w(1).hFull().bg(c.theme.border).end();
@@ -112,10 +112,19 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
     ui.text(c, "Read only", .{ .size = 13, .color = c.theme.muted });
     header.end();
     ui.divider(c);
+    if (self.reader.failed) {
+        const warning = ui.div(c).row().wFull().itemsCenter().px(18).gap(8);
+        ui.text(c, "Could not refresh messages", .{ .size = 14 });
+        if (design.link(c, "Reload")) {
+            self.reader.dirty = true;
+            c.changed = true;
+        }
+        warning.end();
+    }
     const messages: []const Inbox.Message = if (session != null) self.reader.messages.items else if (std.mem.eql(u8, room.id, "design")) &sample_messages else &.{.{ .sender = "@morgan:example.org", .time = "10:24", .body = "Encrypted message" }};
     _ = c.open(.{ .width = .fill, .grow = 1, .scroll = true, .follow_end = true, .padding = .all(22), .gap = 22 }, room.id);
     defer c.end();
-    if (messages.len == 0) ui.text(c, if (self.reader.failed) "Could not read conversation" else if (self.reader.job != null) "Loading messages…" else "No recent messages", .{ .color = c.theme.muted });
+    if (messages.len == 0 and !self.reader.failed) ui.text(c, if (self.reader.job != null) "Loading messages…" else "No recent messages", .{ .color = c.theme.muted });
     for (messages) |m| {
         const row = ui.div(c).row().wFull().gap(14);
         defer row.end();

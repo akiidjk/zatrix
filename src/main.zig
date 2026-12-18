@@ -284,6 +284,7 @@ pub const State = struct {
             if (user_enter) self.password.focus();
             if (self.registering and submitted) self.token.focus();
             if (server_enter or user_enter or (self.registering and submitted)) c.changed = true;
+            ui.text(c, "Messages are cached unencrypted on this device, even after sign-out.", .{ .size = 13, .color = c.theme.muted, .wrap = true });
             if (system.primary(c, if (self.registering) "Create account" else "Sign in") or (submitted and !self.registering) or token_submitted) self.submit();
         }
         if (self.pending != null) c.animating = true;
@@ -468,4 +469,32 @@ test "workspace opens a selected room and filters the list" {
     state.workspace.query.set("engin");
     tester.settle(0.2);
     try std.testing.expect(!tester.hasText("Zatrix design"));
+}
+
+test "failed refresh warns even when a cached message remains visible" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 960, .height = 680 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    state.workspace.reader.failed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Could not refresh messages"));
+}
+
+test "compact workspace navigates between rooms and timeline" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 375, .height = 680 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    try tester.clickText("Engineering");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Encrypted message"));
+    try tester.clickText("Rooms");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Conversations"));
+    try std.testing.expect(!tester.hasText("Encrypted message"));
 }

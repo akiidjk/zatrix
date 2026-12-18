@@ -6,9 +6,13 @@ A native Matrix desktop client written in Zig with [NanoUI](https://github.com/j
 
 Select **Create account** to register on a trusted homeserver. Enter a local username such as `alice` and a password. Add a registration token if the server requires one. Zatrix checks username availability when supported and signs in after registration. For email, CAPTCHA, terms or other verification steps, complete signup on the server's website.
 
-Sign out before closing to revoke the session on the server. Closing the window discards the in-memory session locally. Account restoration, OAuth, messaging and encryption are unavailable in this preview.
+Sign out before closing to revoke the session on the server. Closing the window discards the in-memory session locally. After sign-in, filter joined rooms and select one to read messages from its latest 100 cached events. New events arrive through Matrix sync. Encrypted messages show a placeholder. Sending, older server history, account restoration and decryption are unavailable.
+
+**Local data** — SQLite stores unencrypted events and room state separately for each homeserver, user and device. Closing the window or signing out leaves these files on disk. A fresh login may use a different device and start a new cache. The application uses the `zatrix` folder under `LOCALAPPDATA`, `XDG_DATA_HOME` or `~/.local/share`. Use a disposable account on a trusted device.
 
 ## Appearance
+
+Run `zig build run -- --preview` for a synthetic read-only workspace without signing in. Add `--paper` for the light theme.
 
 Zatrix starts in Mono, a dark monochrome theme. Open **UI components** to try Paper or Cobalt and explore the controls. Run `zig build run -- --components` to open the catalog directly. The selection lasts until you quit.
 
