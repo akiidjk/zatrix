@@ -19,3 +19,9 @@ The SDK targets Matrix v1.19. The desktop uses the [Matrix v1.20 legacy login fl
 ## Appearance
 
 Headless tests cover the dark default, switching presets, keeping the username across navigation, filtering sample rooms and returning to sign-in at 375 points wide. Capture the catalog on Linux with `zig build run -- --components --nanoui-snapshot=zig-out/components.png`.
+
+## Read-only workspace
+
+Headless tests cover filtering, selection, compact navigation and a failed refresh with cached content. The Synapse probe creates a room after initial sync, sends a random marker using the [Matrix send endpoint](https://spec.matrix.org/latest/client-server-api/#put_matrixclientv3roomsroomidsendeventtypetxnid) and checks the timeline before and after reopening the workspace with the same session. The fixture removes its temporary cache on exit.
+
+Capture the offline workspace with `zig build run -- --preview --nanoui-snapshot=zig-out/rooms.png`. Add `--paper` for a light capture or `--nanoui-script=click:Engineering` to see the encrypted placeholder.

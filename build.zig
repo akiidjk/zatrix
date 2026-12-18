@@ -4,7 +4,9 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize });
-    const sdk = b.dependency("matrix_sdk", .{ .target = target, .optimize = optimize });
+    const sdk = b.dependency("matrix_sdk", .{ .sqlite = true, .target = target, .optimize = optimize });
+    // Zig 0.17.0 panics in Dependency.module before retrying missing lazy SDK dependencies.
+    if (b.graph.needed_lazy_dependencies.count() != 0) return;
     const module = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -12,6 +14,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "nanoui", .module = nanoui.module("nanoui") }},
     });
     module.addImport("matrix", sdk.module("matrix"));
+    module.addImport("matrix_sqlite", sdk.module("matrix_sqlite"));
     const exe = b.addExecutable(.{ .name = "zatrix", .root_module = module });
     if (target.result.os.tag == .windows) exe.subsystem = .windows;
     b.installArtifact(exe);
@@ -34,6 +37,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "nanoui", .module = nanoui.module("nanoui") },
                 .{ .name = "matrix", .module = sdk.module("matrix") },
+                .{ .name = "matrix_sqlite", .module = sdk.module("matrix_sqlite") },
             },
         }),
     });
