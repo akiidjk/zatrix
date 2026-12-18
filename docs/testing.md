@@ -8,11 +8,13 @@ As features land, add state tests, representative snapshots, SDK integration and
 
 Record hardware, build mode, display, dataset and cache state with benchmarks. Initial goals are a restored window under 500 ms, idle CPU under 1%, light session memory under 150 MB, 60 FPS scrolling, cached room changes under 50 ms and typing feedback within one frame. These are unverified targets.
 
-## Password sign-in
+## Password sign-in and registration
 
-The offline suite checks required fields, remote HTTP rejection, masking and password undo history. Run `zig build synapse` on Linux with Docker Compose and OpenSSL for the live headless test. The pinned SDK fixture starts isolated Synapse and PostgreSQL containers, registers disposable users and passes a random password on stdin. The test checks a rejected password, a successful retry, the displayed Matrix ID and logout. The fixture removes its containers and volumes on exit.
+The offline suite checks required fields, remote HTTP rejection, masking and password undo history. Run `zig build synapse` on Linux with Docker Compose and OpenSSL for the live headless test. The pinned SDK fixture starts isolated Synapse and PostgreSQL containers, registers disposable users and passes a random password on stdin. The test checks a rejected password, a successful retry, the displayed Matrix ID and logout. The desktop test enables registration only in a temporary copy of the loopback fixture. It creates a new account, checks the signed-in identity, signs out and tries the same username again. The fixture removes its containers and volumes on exit.
 
 The SDK targets Matrix v1.19. The desktop uses the [Matrix v1.20 legacy login flow](https://spec.matrix.org/v1.20/client-server-api/#login) with an explicit homeserver URL.
+
+[Matrix v1.20 registration](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3register) supports several verification flows. Zatrix handles direct success, dummy verification and an invitation token with an optional final dummy stage. The offline suite checks stage selection, unsupported terms, keyboard navigation and clearing secrets when switching forms.
 
 ## Appearance
 

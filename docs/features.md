@@ -3,6 +3,7 @@
 | Feature | Desktop status | SDK dependency | Evidence |
 | --- | --- | --- | --- |
 | Native preview | Experimental | None | Headless details interaction |
+| Account registration | Experimental | Username availability, registration and UIA | Disposable Synapse signup and duplicate username. One-use token tested manually on isolated Synapse |
 | Password sign-in and logout | Experimental | Matrix v1.19 SDK auth | Headless interaction and disposable Synapse |
 | Account and room navigation | Planned Z2–Z3 | Auth and sync | Missing |
 | Offline conversation | Planned Z4–Z5 | Timeline, SQLite and outbox | Missing |
