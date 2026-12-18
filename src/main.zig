@@ -289,16 +289,18 @@ pub const State = struct {
         }
         if (self.pending != null) c.animating = true;
         if (self.message) |message| ui.text(c, message, .{});
-        if (self.details) ui.text(c, "Experimental password login. Sessions stay in memory.", .{ .color = c.theme.muted });
-        const footer = ui.div(c).row().wFull().justifyCenter();
-        defer footer.end();
-        if (self.session == null and self.pending == null and design.link(c, if (self.registering) "Back to sign in" else "Create account")) {
-            self.registering = !self.registering;
-            self.message = null;
-            self.details = false;
-            self.clearSecrets();
+        {
+            const footer = ui.div(c).row().wFull().justifyCenter();
+            defer footer.end();
+            if (self.session == null and self.pending == null and design.link(c, if (self.registering) "Back to sign in" else "Create account")) {
+                self.registering = !self.registering;
+                self.message = null;
+                self.details = false;
+                self.clearSecrets();
+            }
+            if (design.link(c, if (self.details) "Close" else "About this build")) self.details = !self.details;
         }
-        if (design.link(c, if (self.details) "Close" else "About this build")) self.details = !self.details;
+        if (self.details) ui.text(c, "Experimental password login. Sessions stay in memory.", .{ .size = 13, .color = c.theme.muted, .wrap = true });
     }
 };
 
@@ -310,6 +312,25 @@ test "build details open and close without a session" {
     defer tester.deinit();
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Zatrix"));
+    try tester.clickText("About this build");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Experimental password login. Sessions stay in memory."));
+    try tester.clickText("Close");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("About this build"));
+    try std.testing.expect(!state.details);
+}
+
+test "build details Close link stays reachable near the bottom edge" {
+    var state: State = .{ .io = std.testing.io };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 800, .height = 400 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    const about = tester.findText("About this build") orelse return error.TextNotFound;
+    tester.resize(800, @ceil(about.y + about.h + 8));
+    tester.settle(0.2);
     try tester.clickText("About this build");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Experimental password login. Sessions stay in memory."));

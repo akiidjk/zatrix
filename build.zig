@@ -5,6 +5,8 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize });
     const sdk = b.dependency("matrix_sdk", .{ .sqlite = true, .target = target, .optimize = optimize });
+    // Zig 0.17.0 panics in Dependency.module before retrying missing lazy SDK dependencies.
+    if (b.graph.needed_lazy_dependencies.count() != 0) return;
     const module = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
