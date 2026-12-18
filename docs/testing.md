@@ -20,8 +20,10 @@ The SDK targets Matrix v1.19. The desktop uses the [Matrix v1.20 legacy login fl
 
 Headless tests cover the dark default, switching presets, keeping the username across navigation, filtering sample rooms and returning to sign-in at 375 points wide. Capture the catalog on Linux with `zig build run -- --components --nanoui-snapshot=zig-out/components.png`.
 
-## Read-only workspace
+## Read-only workspace and session restoration
 
-Headless tests cover filtering, selection, compact navigation and a failed refresh with cached content. The Synapse probe creates a room after initial sync, sends a random marker using the [Matrix send endpoint](https://spec.matrix.org/latest/client-server-api/#put_matrixclientv3roomsroomidsendeventtypetxnid) and checks the timeline before and after reopening the workspace with the same session. The fixture removes its temporary cache on exit.
+Headless tests cover filtering, selection, compact navigation, failed timeline refresh with cached content, opt-in "Remember this device", keyring-unavailable memory-only UI, locked-keyring retry, `Session.init` + `whoami` identity checks, transient offline cache restore without sending network requests, serialized sync and token refresh with rotated-token persistence, invalid-session credential clearing, offline local sign-out, and raw SQLite inspection confirming passwords and tokens never reach disk. All tests use an in-memory fake secret store and never interact with personal keyrings.
+
+The Synapse probe creates a room after initial remembered sign-in, sends a random marker using the [Matrix send endpoint](https://spec.matrix.org/latest/client-server-api/#put_matrixclientv3roomsroomidsendeventtypetxnid), verifies SQLite cache files contain no passwords or tokens, restarts `State` to verify automatic `Session.init` + `whoami` restoration with the same user and device, verifies logout clears saved credentials so the next start stays signed out, and tests registration with duplicate-username rejection. The fixture removes its temporary cache on exit.
 
 Capture the offline workspace with `zig build run -- --preview --nanoui-snapshot=zig-out/rooms.png`. Add `--paper` for a light capture or `--nanoui-script=click:Engineering` to see the encrypted placeholder.

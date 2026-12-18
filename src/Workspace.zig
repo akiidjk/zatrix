@@ -2,6 +2,8 @@ const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("design.zig");
 const Inbox = @import("Inbox.zig");
+const SecretStore = @import("SecretStore.zig");
+const session_mod = @import("session.zig");
 const Workspace = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
@@ -38,11 +40,13 @@ fn initial(name: Text) Text {
     return name[start..@min(name.len, start + len)];
 }
 
+pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("matrix").auth.Session, store: SecretStore, remembered: bool) ?Text {
+    if (self.worker.poll(io, root, session, store, remembered)) self.reader.dirty = true;
+    return self.worker.invalid_reason;
+}
+
 pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io, root: Text, session: ?*const @import("matrix").auth.Session) void {
     const compact = c.size.w < 700;
-    if (session) |s| {
-        if (self.worker.poll(io, root, s)) self.reader.dirty = true;
-    }
     const rooms = if (session == null) &sample_rooms else self.worker.rooms.items;
     const active: ?Inbox.Room = for (rooms) |room| {
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break room;
@@ -53,14 +57,19 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
     if (session) |s| if (self.selected) |id| self.reader.poll(io, root, s, id);
 
     if (self.reader.job != null or self.worker.job != null) c.frameIn(if (self.reader.job != null or !self.worker.ready) 0.05 else 0.25);
-    if (self.worker.failed) {
+    if (self.worker.storage_failed or self.worker.offline) {
         const alert = ui.div(c).row().wFull().itemsCenter().gap(10).px(18);
-        ui.text(c, "Sync or storage unavailable", .{ .size = 14 });
+        ui.text(c, if (self.worker.storage_failed) "Local storage unavailable" else "Offline — showing cached rooms", .{ .size = 14 });
         if (design.link(c, "Retry")) {
-            self.worker.failed = false;
+            self.worker.retry();
             c.changed = true;
         }
         alert.end();
+    }
+    if (self.worker.save_warning) {
+        const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(18);
+        ui.text(c, session_mod.save_warning_message, .{ .size = 13, .color = c.theme.muted });
+        notice.end();
     }
     const body = ui.div(c).row().wFull().grow();
     defer body.end();
@@ -93,7 +102,7 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
         if (count == 0) ui.text(c, if (rooms.len > 0) "No matching rooms" else if (self.worker.rooms.items.len == 0 and self.worker.job != null and !self.worker.ready) "Loading rooms…" else "No joined rooms", .{ .color = c.theme.muted });
         list.end();
         ui.divider(c);
-        ui.text(c, if (session == null) "Preview" else if (self.worker.failed) "Offline" else if (self.reader.failed) "Showing cached messages" else if (self.worker.ready) "Synced" else "Syncing…", .{ .color = c.theme.muted, .size = 13 });
+        ui.text(c, if (session == null) "Preview" else if (self.worker.storage_failed) "Storage unavailable" else if (self.worker.offline) "Offline" else if (self.reader.failed) "Showing cached messages" else if (self.worker.ready) "Synced" else "Syncing…", .{ .color = c.theme.muted, .size = 13 });
         if (compact) return;
     }
     if (!compact) ui.div(c).w(1).hFull().bg(c.theme.border).end();
