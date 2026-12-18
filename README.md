@@ -2,7 +2,13 @@
 
 A native Matrix desktop client written in Zig with [NanoUI](https://github.com/justrach/nanoui/tree/v0.15.0). Licensed under [AGPL-3.0](LICENSE).
 
-**Z0 · Offline technical preview.** Open a native window and toggle build information. No account, server connection, messaging or encryption is available yet. [matrix-sdk-zig](https://github.com/akiidjk/matrix-sdk-zig) will supply the protocol layer.
+**Experimental Matrix sign-in.** Enter the trusted homeserver base URL, username or Matrix ID and password for a disposable test account. Zatrix checks for password support through [matrix-sdk-zig](https://github.com/akiidjk/matrix-sdk-zig) before submitting credentials. Use HTTPS except for local loopback tests.
+
+Sign out before closing to revoke the session on the server. Closing the window discards the in-memory session locally. Account restoration, OAuth, messaging and encryption are unavailable in this preview.
+
+## Appearance
+
+Zatrix starts in Mono, a dark monochrome theme. Open **UI components** to try Paper or Cobalt and explore the controls. Run `zig build run -- --components` to open the catalog directly. The selection lasts until you quit.
 
 ## Build and run
 

@@ -4,12 +4,14 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize });
+    const sdk = b.dependency("matrix_sdk", .{ .target = target, .optimize = optimize });
     const module = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{.{ .name = "nanoui", .module = nanoui.module("nanoui") }},
     });
+    module.addImport("matrix", sdk.module("matrix"));
     const exe = b.addExecutable(.{ .name = "zatrix", .root_module = module });
     if (target.result.os.tag == .windows) exe.subsystem = .windows;
     b.installArtifact(exe);
@@ -23,6 +25,23 @@ pub fn build(b: *std.Build) void {
     const tests = b.addTest(.{ .root_module = module });
     const test_step = b.step("test", "Run headless interaction tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
+    const probe = b.addExecutable(.{
+        .name = "zatrix-synapse",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/synapse.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "nanoui", .module = nanoui.module("nanoui") },
+                .{ .name = "matrix", .module = sdk.module("matrix") },
+            },
+        }),
+    });
+    const synapse = b.addSystemCommand(&.{"sh"});
+    synapse.addFileArg(sdk.path("infra/synapse/check.sh"));
+    synapse.addArtifactArg(probe);
+    synapse.has_side_effects = true;
+    b.step("synapse", "Exercise sign-in against disposable Synapse").dependOn(&synapse.step);
     const ci = b.step("ci", "Run all foundation checks");
     ci.dependOn(check);
     ci.dependOn(test_step);

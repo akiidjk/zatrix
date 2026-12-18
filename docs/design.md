@@ -1,6 +1,12 @@
-# Minimal Desktop
+# Desktop design
 
-Use the visual restraint of Linear and Zed. Keep typography compact, colors neutral, separators fine and accents reserved for focus, selection and important activity. Avoid decorative gradients, glass and motion. Centralize typography, spacing, radii, density and color tokens when components start sharing them.
+Zatrix opens in Mono, a dark grayscale theme. Black frames the line artwork, charcoal separates fields from the page, and white marks the primary action. Below 780 points the artwork drops out to keep the form usable.
+
+## Presets and components
+
+Open **UI components** in the window header or run `zig build run -- --components`. Choose Mono, Paper or Cobalt to preview the whole app. Back returns to the previous screen. Theme choices last until quit. The catalog uses local examples and never sends Matrix requests.
+
+Add a preset to `presets` in [design.zig](../src/design.zig). Each entry supplies a NanoUI palette, spacing, heading and control sizes, and a swatch radius. NanoUI owns the shape of its standard controls. Keep shared components in the same module and demo data in [Gallery.zig](../src/Gallery.zig). Use text or shape as a second cue for status. Keep focus, hover and disabled states legible in every preset.
 
 ## Workspace
 

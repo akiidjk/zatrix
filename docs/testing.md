@@ -7,3 +7,13 @@ CI targets Linux, macOS and Windows. A green build on one runner does not verify
 As features land, add state tests, representative snapshots, SDK integration and end-to-end sessions with disposable users. Exercise switching rooms during sync, media loading above the viewport and incoming messages while reading history. Isolate live credentials from fork builds. Use deterministic clocks, bounded waits and regression cases for every reproduced bug. Never mask failures with retries.
 
 Record hardware, build mode, display, dataset and cache state with benchmarks. Initial goals are a restored window under 500 ms, idle CPU under 1%, light session memory under 150 MB, 60 FPS scrolling, cached room changes under 50 ms and typing feedback within one frame. These are unverified targets.
+
+## Password sign-in
+
+The offline suite checks required fields, remote HTTP rejection, masking and password undo history. Run `zig build synapse` on Linux with Docker Compose and OpenSSL for the live headless test. The pinned SDK fixture starts isolated Synapse and PostgreSQL containers, registers disposable users and passes a random password on stdin. The test checks a rejected password, a successful retry, the displayed Matrix ID and logout. The fixture removes its containers and volumes on exit.
+
+The SDK targets Matrix v1.19. The desktop uses the [Matrix v1.20 legacy login flow](https://spec.matrix.org/v1.20/client-server-api/#login) with an explicit homeserver URL.
+
+## Appearance
+
+Headless tests cover the dark default, switching presets, keeping the username across navigation, filtering sample rooms and returning to sign-in at 375 points wide. Capture the catalog on Linux with `zig build run -- --components --nanoui-snapshot=zig-out/components.png`.
