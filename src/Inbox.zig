@@ -1181,6 +1181,7 @@ pub const Worker = struct {
 pub const Reader = struct {
     pub const default_page_size: usize = 50;
     pub const page_step: usize = 50;
+    pub const max_pinned_limit: usize = 4096;
     const max_batch_rows: u32 = 50;
 
     const ReadResult = struct {
@@ -1194,6 +1195,7 @@ pub const Reader = struct {
     messages: Messages = .{},
     limit: usize = default_page_size,
     requested_limit: ?usize = null,
+    pinned_min_pos: ?i64 = null,
     has_older: bool = false,
     loading_older: bool = false,
     failed: bool = false,
@@ -1215,11 +1217,17 @@ pub const Reader = struct {
         self.requested_limit = null;
     }
 
+    /// Pins a minimum SQLite timeline position that live refreshes keep inside the loaded window
+    /// so large incoming sync bursts cannot evict the messages the user is reading.
+    pub fn setPinnedMinPos(self: *Reader, pos: ?i64) void {
+        self.pinned_min_pos = pos;
+    }
+
     fn effectiveLimit(self: *const Reader) usize {
         return self.requested_limit orelse self.limit;
     }
 
-    fn read(io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize) !ReadResult {
+    fn read(io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize, pinned_min_pos: ?i64) !ReadResult {
         var db = try key.open(io);
         defer db.close();
         var result: Messages = .{};
@@ -1235,11 +1243,19 @@ pub const Reader = struct {
         var seen_events: std.StringHashMapUnmanaged(void) = .empty;
         var seen_txns: std.StringHashMapUnmanaged(void) = .empty;
         var before: ?i64 = null;
-        var remaining = limit;
-        var has_older = false;
-        while (remaining > 0) {
+        var loaded_rows: usize = 0;
+        var exhausted = false;
+        while (true) {
+            const need_limit = loaded_rows < limit;
+            const need_pin = if (pinned_min_pos) |min_pos|
+                loaded_rows < max_pinned_limit and (before == null or before.? > min_pos)
+            else
+                false;
+            if (!need_limit and !need_pin) break;
             try io.checkCancel();
-            const batch: u32 = @intCast(@min(remaining, max_batch_rows));
+            const want: usize = if (need_limit) limit - loaded_rows else @min(max_batch_rows, max_pinned_limit - loaded_rows);
+            const batch: u32 = @intCast(@min(want, max_batch_rows));
+            if (batch == 0) break;
             var rows = try db.timeline(gpa, id, before, batch);
             defer rows.deinit();
             for (rows.items) |row| {
@@ -1256,10 +1272,14 @@ pub const Reader = struct {
                     try list.append(a, with_id);
                 }
             }
-            if (rows.items.len < batch) break;
-            remaining -= rows.items.len;
+            loaded_rows += rows.items.len;
+            if (rows.items.len < batch) {
+                exhausted = true;
+                break;
+            }
         }
-        if (remaining == 0 and before != null) {
+        var has_older = false;
+        if (!exhausted and before != null) {
             try io.checkCancel();
             var probe = try db.timeline(gpa, id, before, 1);
             defer probe.deinit();
@@ -1285,12 +1305,12 @@ pub const Reader = struct {
             });
         }
         result.items = list.items;
-        return .{ .messages = result, .has_older = has_older, .applied_limit = limit };
+        return .{ .messages = result, .has_older = has_older, .applied_limit = @max(limit, loaded_rows) };
     }
 
-    fn run(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize) ?ReadResult {
+    fn run(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize, pinned_min_pos: ?i64) ?ReadResult {
         defer self.done.store(true, .release);
-        return read(io, key, id, offline, limit) catch null;
+        return read(io, key, id, offline, limit, pinned_min_pos) catch null;
     }
 
     pub fn poll(self: *Reader, io: std.Io, root: Text, s: *const Session, id: Text, offline: bool) void {
@@ -1327,7 +1347,7 @@ pub const Reader = struct {
                 return;
             };
             self.done.store(false, .monotonic);
-            self.job = io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit() }) catch {
+            self.job = io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos }) catch {
                 self.failed = true;
                 self.requested_limit = null;
                 self.loading_older = false;

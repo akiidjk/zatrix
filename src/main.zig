@@ -54,7 +54,7 @@ pub fn main(init: nanoui.Init) !void {
         .title = "Zatrix",
         .width = 1040,
         .height = 720,
-        .content = .{ .view = .init(&state, State.view) },
+        .content = .{ .view = state.uiView() },
     });
     try app.run();
 }
@@ -277,6 +277,23 @@ pub const State = struct {
     pending: ?std.Io.Future(Result) = null,
     pending_kind: PendingKind = .none,
     done: std.atomic.Value(bool) = .init(false),
+
+    pub fn uiView(self: *State) ui.View {
+        var v = ui.View.init(self, State.view);
+        v.after_frame = struct {
+            fn call(p: *anyopaque, c: *ui.Context) void {
+                const s: *State = @ptrCast(@alignCast(p));
+                s.afterFrame(c);
+            }
+        }.call;
+        return v;
+    }
+
+    fn afterFrame(self: *State, c: *ui.Context) void {
+        if (!self.components and (self.preview or self.session != null)) {
+            self.workspace.afterFrame(c);
+        }
+    }
 
     fn clearSecrets(self: *State) void {
         std.crypto.secureZero(u8, self.password.buf.allocatedSlice());
@@ -2078,10 +2095,15 @@ test "timeline preserves scroll and unread across room switches, compact resize,
     try std.testing.expectEqual(scroll_id_a, state.workspace.room_states.getPtr("!rooma:matrix.test").?.scroll_id);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id_a));
 
-    // Switch to Room B and back to Room A -> Room A preserves scroll offset and unread boundary.
+    // Switch to Room B, then let the first read back in Room A fail; Reload must restore
+    // Room A's saved scroll offset and unread boundary intact.
     try tester.clickText("Room B");
     try waitText(&state, &tester, "RoomB hello");
+    state.data_root = "relative/bad/path";
     try tester.clickText("Room A");
+    try waitText(&state, &tester, "Could not refresh messages");
+    state.data_root = root;
+    try tester.clickText("Reload");
     try waitText(&state, &tester, "RoomA msg 39");
     tester.settle(0.2);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id_a));
@@ -2089,13 +2111,157 @@ test "timeline preserves scroll and unread across room switches, compact resize,
     try std.testing.expect(tester.hasText("New messages"));
     try std.testing.expect(tester.hasText("Jump to latest (2 new)"));
 
-    // Sign-out purges scroll + overscroll maps for all visited timeline IDs.
-    try tester.ctx.overscroll.put(tester.ctx.gpa, scroll_id_a, -12.0);
+    // Sign-out purges scroll + overscroll maps for all visited timeline and conversation-list IDs.
+    var tracked_ids: std.ArrayList(u64) = .empty;
+    defer tracked_ids.deinit(gpa);
+    var seen_it = state.workspace.seen_scroll_ids.keyIterator();
+    while (seen_it.next()) |id| try tracked_ids.append(gpa, id.*);
+    try std.testing.expect(tracked_ids.items.len >= 2);
+    for (tracked_ids.items) |id| try tester.ctx.overscroll.put(tester.ctx.gpa, id, -12.0);
     try tester.clickText("Sign out");
     try settleRequest(&state, &tester);
-    try std.testing.expect(!tester.ctx.scroll.contains(scroll_id_a));
-    try std.testing.expect(!tester.ctx.scroll_max.contains(scroll_id_a));
-    try std.testing.expect(!tester.ctx.scroll_follow.contains(scroll_id_a));
-    try std.testing.expect(!tester.ctx.scroll_seen.contains(scroll_id_a));
-    try std.testing.expect(!tester.ctx.overscroll.contains(scroll_id_a));
+    for (tracked_ids.items) |id| {
+        try std.testing.expect(!tester.ctx.scroll.contains(id));
+        try std.testing.expect(!tester.ctx.scroll_max.contains(id));
+        try std.testing.expect(!tester.ctx.scroll_follow.contains(id));
+        try std.testing.expect(!tester.ctx.scroll_seen.contains(id));
+        try std.testing.expect(!tester.ctx.overscroll.contains(id));
+    }
+}
+
+test "live sync burst of 55 messages keeps scrolled-up anchor without eviction and counts all 55" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    // Pre-build a 55-event live sync batch (> default 50-event window).
+    var burst_json: std.ArrayList(u8) = .empty;
+    defer burst_json.deinit(gpa);
+    try burst_json.appendSlice(gpa, "{\"next_batch\":\"burst_2\",\"rooms\":{\"join\":{\"!burst:matrix.test\":{\"timeline\":{\"events\":[");
+    for (0..55) |i| {
+        if (i > 0) try burst_json.append(gpa, ',');
+        const ts: u64 = 1_700_010_000_000 + @as(u64, i) * 60_000;
+        const ev = try std.fmt.allocPrint(gpa, "{{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$burst_{d:0>3}\",\"origin_server_ts\":{d},\"content\":{{\"msgtype\":\"m.text\",\"body\":\"Burst {d}\"}}}}", .{ i, ts, i });
+        defer gpa.free(ev);
+        try burst_json.appendSlice(gpa, ev);
+    }
+    try burst_json.appendSlice(gpa, "]}}}}}");
+
+    const BurstCtx = struct { body: []const u8 };
+    var burst_ctx: BurstCtx = .{ .body = burst_json.items };
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            const ctx: *const BurstCtx = @ptrCast(@alignCast(s.userdata.?));
+            const mode = s.mode.load(.acquire);
+            if (std.mem.endsWith(u8, target, "/login")) {
+                return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\",\"access_token\":\"tok_burst\"}" };
+            }
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                if (mode == 1) {
+                    s.mode.store(2, .release);
+                    return .{ .status = "200 OK", .body = ctx.body };
+                }
+                return .{ .status = "200 OK", .body = "{\"next_batch\":\"z4_1\"}" };
+            }
+            return .{ .status = "404 Not Found", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+    server.userdata = &burst_ctx;
+
+    var url_buf: [64]u8 = undefined;
+    const base_url = try server.baseUrl(&url_buf);
+    var seed_session = try auth.Session.init(gpa, .{
+        .base_url = base_url,
+        .scheme_policy = session_mod.scheme_policy,
+        .user_id = "@alice:matrix.test",
+        .device_id = "DEV1",
+        .access_token = "tok_burst",
+    });
+    defer seed_session.deinit(gpa);
+    try seedVariableHeightTimeline(io, root, &seed_session, "!burst:matrix.test", 60);
+
+    var state: State = .{ .io = io, .data_root = root };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, state.uiView(), .{ .width = 1040, .height = 500 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    state.server.set(base_url);
+    state.user.set("alice");
+    state.password.set("synthetic");
+    try tester.clickText("Sign in");
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Msg 59");
+
+    // Stay on default 50-event window (Msg 10..59) and scroll up to Msg 20.
+    const rs = state.workspace.room_states.getPtr("!burst:matrix.test") orelse return error.MissingRoomState;
+    const scroll_id = rs.scroll_id;
+    const box_rect = tester.ctx.rects.get(scroll_id) orelse return error.MissingScrollRect;
+    const msg20_init = tester.findText("Msg 20") orelse return error.TextNotFound;
+    const cur_scroll = ui.scrollOffset(&tester.ctx, scroll_id, .y);
+    ui.setScrollOffset(&tester.ctx, scroll_id, .y, @max(0, cur_scroll + (msg20_init.y - (box_rect.y + 40))));
+    tester.settle(0.2);
+    try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
+    const anchor_before = tester.findText("Msg 20") orelse return error.TextNotFound;
+
+    // Deliver 55 new messages (> 50-event default window); Msg 20 must remain visible and anchored.
+    server.mode.store(1, .release);
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (state.workspace.reader.messages.items.len >= 100) break;
+        try std.Io.sleep(io, .fromMilliseconds(15), .awake);
+    }
+    tester.settle(0.2);
+    const anchor_after = tester.findText("Msg 20") orelse return error.TextNotFound;
+    try std.testing.expect(@abs(anchor_after.y - anchor_before.y) <= 2.0);
+    try std.testing.expect(tester.hasText("New messages"));
+    try std.testing.expect(tester.hasText("Jump to latest (55 new)"));
+}
+
+test "single wheel scroll in idle offline room immediately shows Jump to latest" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var fake: SecretStore.Fake = .{};
+    defer fake.deinit();
+
+    var seed_session = try auth.Session.init(gpa, .{
+        .base_url = "https://127.0.0.1:1",
+        .scheme_policy = session_mod.scheme_policy,
+        .user_id = "@alice:matrix.test",
+        .device_id = "DEV1",
+        .access_token = "tok_idle_wheel",
+    });
+    defer seed_session.deinit(gpa);
+    try session_mod.save(fake.store(), io, gpa, &seed_session);
+    try seedVariableHeightTimeline(io, root, &seed_session, "!offline:matrix.test", 40);
+
+    var state: State = .{ .io = io, .data_root = root, .secret_store = fake.store() };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, state.uiView(), .{ .width = 620, .height = 460 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Timeline room");
+    try tester.clickText("Timeline room");
+    try waitText(&state, &tester, "Msg 38");
+    tester.settle(0.3);
+
+    // Confirm room is completely idle offline at the bottom without Jump to latest.
+    try std.testing.expect(state.workspace.worker.offline);
+    try std.testing.expect(!tester.hasText("Jump to latest"));
+    const rs = state.workspace.room_states.getPtr("!offline:matrix.test") orelse return error.MissingRoomState;
+    const box_rect = tester.ctx.rects.get(rs.scroll_id) orelse return error.MissingScrollRect;
+
+    // A SINGLE wheel scroll up with NO follow-up settle() must show Jump to latest immediately.
+    tester.scroll(box_rect.x + box_rect.w * 0.5, box_rect.y + box_rect.h * 0.5, 60);
+    try std.testing.expect(tester.hasText("Jump to latest"));
 }
