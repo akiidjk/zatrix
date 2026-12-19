@@ -658,14 +658,6 @@ pub const Worker = struct {
             };
             self.client = matrix.SyncClient.init(gpa, &self.http.?, ctx.session);
             self.client.?.store = saved;
-            if (ctx.reconcile_needed) {
-                if (reconcileAllOutbox(&db)) |deleted| {
-                    if (deleted) outbox_changed = true;
-                    reconcile_needed_update = .clear;
-                } else |_| {
-                    reconcile_needed_update = .set;
-                }
-            }
             if (ctx.local_only or ctx.cache_only or !self.loaded) {
                 const rooms = snapshotRooms(&self.client.?) catch {
                     if (ctx.sync_update != null) self.dropClient();
@@ -683,7 +675,10 @@ pub const Worker = struct {
                     .reconcile_needed_update = reconcile_needed_update,
                 };
             }
-        } else if (ctx.reconcile_needed and ctx.sync_update == null) {
+        }
+        // Run full outbox recovery only in non-local work steps so `local_only` stays bounded
+        // and `deinit()` never waits on a history scan.
+        if (!ctx.local_only and ctx.reconcile_needed and ctx.sync_update == null) {
             if (reconcileAllOutbox(&db)) |deleted| {
                 if (deleted) outbox_changed = true;
                 reconcile_needed_update = .clear;
@@ -929,6 +924,23 @@ pub const Worker = struct {
                 self.storage_failed = true;
                 self.loaded = false;
                 self.ready = false;
+                // Surface any commands queued while the failed batch was in flight back to the UI
+                // as failed so their drafts are preserved and composers never lock.
+                if (self.commands.items.len > 0) {
+                    markAllCommandsFailed(self.commands.items);
+                    if (self.completed_commands.items.len == 0) {
+                        self.completed_commands = self.commands;
+                        self.commands = .empty;
+                    } else {
+                        self.completed_commands.appendSlice(gpa, self.commands.items) catch {
+                            freeCommandList(&self.commands);
+                        };
+                        if (self.commands.items.len > 0) {
+                            self.commands.deinit(gpa);
+                            self.commands = .empty;
+                        }
+                    }
+                }
                 return false;
             },
             .session_invalid => |reason| {
@@ -1039,10 +1051,11 @@ pub const Worker = struct {
         if (self.offline and self.loaded) return changed;
 
         const need_proactive_refresh = s.refresh_token != null and session_mod.shouldRefreshProactively(io, self.token_expires_at);
+        // Do not include `reconcile_needed` here: if outbox cleanup fails persistently, `/sync`
+        // must still advance between recovery attempts (which run on subsequent work steps or Retry).
         const need_online_work = self.pending_sync_failure != null or
             !self.verified or
             self.outbox_dirty or
-            self.reconcile_needed or
             need_proactive_refresh or
             self.client == null;
         if (need_online_work) {
@@ -1079,6 +1092,12 @@ pub const Worker = struct {
         return changed;
     }
 
+    fn drainCommandsOffUi(io: std.Io, key: CacheKey, commands: []PendingCommand) void {
+        var db = key.open(io) catch return;
+        defer db.close();
+        _ = applyCommands(io, &db, commands);
+    }
+
     pub fn deinit(self: *Worker, io: std.Io) void {
         switch (self.active_job) {
             .none => {},
@@ -1093,13 +1112,12 @@ pub const Worker = struct {
             },
         }
         self.active_job = .none;
-        // Drain any accepted commands that have not yet reached SQLite before tearing down.
-        if (self.commands.items.len > 0 and !self.storage_failed) {
+        // Drain any accepted commands off the UI thread before tearing down.
+        if (self.commands.items.len > 0) {
             if (self.last_key) |*owned_key| {
-                if (owned_key.asKey().open(io)) |db_open| {
-                    var db = db_open;
-                    defer db.close();
-                    _ = applyCommands(io, &db, self.commands.items);
+                if (io.concurrent(drainCommandsOffUi, .{ io, owned_key.asKey(), self.commands.items })) |job_val| {
+                    var job = job_val;
+                    job.await(io);
                 } else |_| {}
             }
         }
