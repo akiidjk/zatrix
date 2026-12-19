@@ -50,7 +50,9 @@ pub const RoomState = struct {
             if (self.last_seen_pos) |s| return @min(a, s);
             return a;
         }
-        return self.last_seen_pos;
+        if (self.last_seen_pos) |s| return s;
+        if (self.has_seen_messages) return 0;
+        return null;
     }
 };
 
@@ -315,13 +317,17 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
     // Run anchor compensation BEFORE considering `rs.following = true`, so a layout clamp
     // (e.g. widening the window and shortening wrapped messages above the viewport) pulls the
     // offset back to the anchored message instead of erasing the anchor and unread boundary.
+    // Preserve any user wheel delta (`prev_scroll - scroll_seen`) that arrived after the last
+    // full layout so anchor compensation never undoes concurrent wheel input.
     var adjusted = false;
     if (rs.anchor_body_id != 0 and prev_box_rect != null and (!rs.following or rs.loading_older_anchor) and !dragging_thumb and !overscrolling and !settling_overscroll) {
         if (c.rects.get(rs.anchor_body_id)) |anchor_rect| {
             const new_content_y = (anchor_rect.y - prev_box_rect.?.y) + rect_scroll;
             const delta = new_content_y - rs.anchor_content_y;
             if (@abs(delta) > 0.5) {
-                const desired_scroll = @max(0, new_content_y - rs.anchor_viewport_y);
+                const layout_scroll = c.scroll_seen.get(scroll_id) orelse prev_scroll;
+                const user_wheel_delta = prev_scroll - layout_scroll;
+                const desired_scroll = @max(0, new_content_y - rs.anchor_viewport_y + user_wheel_delta);
                 if (@abs(desired_scroll - prev_scroll) > 0.5) {
                     ui.setScrollOffset(c, scroll_id, .y, desired_scroll);
                     c.scroll_follow.put(c.gpa, scroll_id, false) catch {};
@@ -329,6 +335,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
                     c.frameIn(0);
                 }
                 rs.anchor_content_y = new_content_y;
+                rs.anchor_viewport_y = new_content_y - desired_scroll;
             }
         }
     }
@@ -645,7 +652,26 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
     if (active) |room| {
         if (!std.mem.eql(u8, self.selected orelse "", room.id)) self.select(io, room.id);
     } else if (self.selected != null) self.select(io, null);
-    if (session) |s| if (self.selected) |id| self.reader.poll(io, root, s, id, self.worker.offline);
+    if (session) |s| if (self.selected) |id| {
+        if (self.room_states.getPtr(id)) |rs| {
+            var pin = rs.pinnedMinPos();
+            if (pin == null and rs.scroll_id != 0 and ui.scrollMax(c, rs.scroll_id) > 0 and !ui.scrollAtEnd(c, rs.scroll_id)) {
+                // If the user scrolled away from the bottom on the same frame a sync refresh
+                // triggers, pin the oldest currently loaded synced row (or 0 for outbox-only
+                // rooms) BEFORE `reader.poll` starts so a 50+ burst cannot evict visible history.
+                for (self.reader.messages.items) |m| {
+                    if (m.delivery == .synced) {
+                        if (m.position) |pos| {
+                            pin = if (pin) |cur| @min(cur, pos) else pos;
+                        }
+                    }
+                }
+                if (pin == null) pin = rs.last_seen_pos orelse if (rs.has_seen_messages) @as(i64, 0) else null;
+            }
+            self.reader.setPinnedMinPos(pin);
+        }
+        self.reader.poll(io, root, s, id, self.worker.offline);
+    };
 
     if (self.worker.hasPendingCommands() or self.pending_select != null) {
         c.frameIn(0.01);
@@ -1100,4 +1126,63 @@ test "timeline detects incoming synced messages after scrolling up on an outbox-
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("New messages"));
     try std.testing.expect(tester.hasText("Jump to latest (1 new)"));
+}
+
+test "anchor compensation preserves concurrent user wheel input during above-viewport height change" {
+    const Scene = struct {
+        ws: Workspace = .{},
+        messages: [24]Inbox.Message = undefined,
+        expanded: bool = false,
+
+        fn view(self: *@This(), c: *ui.Context) void {
+            self.messages[2].body = if (self.expanded)
+                "Expanded multiline block.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLine 6.\nLine 7.\nLine 8."
+            else
+                "Short";
+            const root = ui.div(c).column().sizeFull().bg(c.theme.background);
+            defer root.end();
+            self.ws.viewTimeline(c, .{ .id = "!wheel-grow:test", .title = "WheelGrow" }, &self.messages, false, null);
+        }
+    };
+
+    var scene: Scene = .{};
+    defer scene.ws.deinit(std.testing.io);
+    var id_bufs: [24][16]u8 = undefined;
+    for (0..24) |i| {
+        const eid = try std.fmt.bufPrint(&id_bufs[i], "$wg_{d:0>2}", .{i});
+        scene.messages[i] = .{
+            .sender = if (i % 2 == 0) "@alice:test" else "@bob:test",
+            .time = "10:00",
+            .timestamp_ms = 1_700_000_000_000 + @as(u64, i) * 120_000,
+            .body = if (i == 2) "Short" else if (i == 12) "Wheel grow anchor" else "Row content",
+            .event_id = eid,
+        };
+    }
+
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&scene, Scene.view), .{ .width = 640, .height = 360 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    const rs = scene.ws.room_states.getPtr("!wheel-grow:test") orelse return error.MissingRoomState;
+    const scroll_id = rs.scroll_id;
+    const box_rect = tester.ctx.rects.get(scroll_id) orelse return error.MissingScrollRect;
+    const anchor_init = tester.findText("Wheel grow anchor") orelse return error.TextNotFound;
+    ui.setScrollOffset(&tester.ctx, scroll_id, .y, @max(0, ui.scrollOffset(&tester.ctx, scroll_id, .y) + (anchor_init.y - (box_rect.y + 80))));
+    tester.settle(0.2);
+    const anchor_before = tester.findText("Wheel grow anchor") orelse return error.TextNotFound;
+
+    // Frame 1: expand message 2 above viewport (layout runs and shifts anchor content Y,
+    // scheduling the compensating frame).
+    scene.expanded = true;
+    tester.ctx.changed = true;
+    tester.frame();
+
+    // Before the compensating frame runs, user wheels UP by 40 points (moving content DOWN +40pt).
+    tester.scroll(box_rect.x + box_rect.w * 0.5, box_rect.y + box_rect.h * 0.5, 40);
+    tester.settle(0.2);
+
+    // Final anchor Y must reflect the user's +40pt downward shift rather than snapping back to `anchor_before.y`.
+    const anchor_after = tester.findText("Wheel grow anchor") orelse return error.TextNotFound;
+    try std.testing.expect(@abs((anchor_after.y - anchor_before.y) - 40.0) <= 3.0);
 }

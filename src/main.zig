@@ -2265,3 +2265,113 @@ test "single wheel scroll in idle offline room immediately shows Jump to latest"
     tester.scroll(box_rect.x + box_rect.w * 0.5, box_rect.y + box_rect.h * 0.5, 60);
     try std.testing.expect(tester.hasText("Jump to latest"));
 }
+
+test "outbox-only scrolled-up room counts all 55 arriving remote synced messages" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var burst_json: std.ArrayList(u8) = .empty;
+    defer burst_json.deinit(gpa);
+    try burst_json.appendSlice(gpa, "{\"next_batch\":\"ob_2\",\"rooms\":{\"join\":{\"!ob:matrix.test\":{\"timeline\":{\"events\":[");
+    for (0..55) |i| {
+        if (i > 0) try burst_json.append(gpa, ',');
+        const ts: u64 = 1_700_020_000_000 + @as(u64, i) * 60_000;
+        const ev = try std.fmt.allocPrint(gpa, "{{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$ob_{d:0>3}\",\"origin_server_ts\":{d},\"content\":{{\"msgtype\":\"m.text\",\"body\":\"Remote {d}\"}}}}", .{ i, ts, i });
+        defer gpa.free(ev);
+        try burst_json.appendSlice(gpa, ev);
+    }
+    try burst_json.appendSlice(gpa, "]}}}}}");
+
+    const BurstCtx = struct { body: []const u8 };
+    var burst_ctx: BurstCtx = .{ .body = burst_json.items };
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            const ctx: *const BurstCtx = @ptrCast(@alignCast(s.userdata.?));
+            const mode = s.mode.load(.acquire);
+            if (std.mem.endsWith(u8, target, "/login")) {
+                return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\",\"access_token\":\"tok_ob\"}" };
+            }
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                if (mode == 1) {
+                    s.mode.store(2, .release);
+                    return .{ .status = "200 OK", .body = ctx.body };
+                }
+                return .{ .status = "200 OK", .body = "{\"next_batch\":\"ob_1\"}" };
+            }
+            return .{ .status = "404 Not Found", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+    server.userdata = &burst_ctx;
+
+    var url_buf: [64]u8 = undefined;
+    const base_url = try server.baseUrl(&url_buf);
+    var seed_session = try auth.Session.init(gpa, .{
+        .base_url = base_url,
+        .scheme_policy = session_mod.scheme_policy,
+        .user_id = "@alice:matrix.test",
+        .device_id = "DEV1",
+        .access_token = "tok_ob",
+    });
+    defer seed_session.deinit(gpa);
+
+    // Seed room with zero synced timeline messages and 16 failed outbox entries so it scrolls.
+    {
+        const key = try Inbox.CacheKey.fromSession(root, &seed_session);
+        var db = try key.open(io);
+        defer db.close();
+        var parsed = try matrix.sync.parseBatch(gpa, "{\"next_batch\":\"ob_1\",\"rooms\":{\"join\":{\"!ob:matrix.test\":{\"state_after\":{\"events\":[{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$obn\",\"origin_server_ts\":1000,\"content\":{\"name\":\"Outbox Room\"}}]}}}}}");
+        defer parsed.deinit();
+        var store = matrix.SyncStore.init(gpa);
+        defer store.deinit();
+        var changes = try store.apply(null, &parsed.value);
+        defer changes.deinit();
+        try db.save(changes);
+        var txn_buf: [32]u8 = undefined;
+        var body_buf: [32]u8 = undefined;
+        for (0..16) |i| {
+            const txn = try std.fmt.bufPrint(&txn_buf, "ob_txn_{d:0>2}", .{i});
+            const msg = try std.fmt.bufPrint(&body_buf, "Echo {d}", .{i});
+            _ = try db.enqueueOutbox(.{
+                .room_id = "!ob:matrix.test",
+                .transaction_id = txn,
+                .body = msg,
+            });
+            try db.markOutboxFailed(txn);
+        }
+    }
+
+    var state: State = .{ .io = io, .data_root = root };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, state.uiView(), .{ .width = 1040, .height = 500 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    state.server.set(base_url);
+    state.user.set("alice");
+    state.password.set("synthetic");
+    try tester.clickText("Sign in");
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Echo 15");
+
+    const rs = state.workspace.room_states.getPtr("!ob:matrix.test") orelse return error.MissingRoomState;
+    ui.setScrollOffset(&tester.ctx, rs.scroll_id, .y, 0);
+    tester.settle(0.2);
+    try std.testing.expect(!rs.following);
+
+    // Deliver 55 remote synced messages (> 50 default page): all 55 must be loaded and counted.
+    server.mode.store(1, .release);
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (state.workspace.reader.messages.items.len >= 55) break;
+        try std.Io.sleep(io, .fromMilliseconds(15), .awake);
+    }
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("New messages"));
+    try std.testing.expect(tester.hasText("Jump to latest (55 new)"));
+}
