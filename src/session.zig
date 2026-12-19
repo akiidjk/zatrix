@@ -404,6 +404,7 @@ pub const TestServer = struct {
     io: std.Io,
     listener: std.Io.net.Server,
     task: std.Io.Future(void) = undefined,
+    group: std.Io.Group = .init,
     stopping: std.atomic.Value(bool) = .init(false),
     handler: Handler,
     in_flight: std.atomic.Value(usize) = .init(0),
@@ -431,6 +432,7 @@ pub const TestServer = struct {
     pub fn deinit(self: *TestServer) void {
         self.stopping.store(true, .release);
         self.task.cancel(self.io);
+        self.group.cancel(self.io);
         self.listener.deinit(self.io);
     }
 
@@ -441,9 +443,15 @@ pub const TestServer = struct {
     fn loop(self: *TestServer) void {
         while (!self.stopping.load(.acquire)) {
             const stream = self.listener.accept(self.io) catch return;
-            defer stream.close(self.io);
-            handleConn(self, stream) catch {};
+            self.group.concurrent(self.io, handleConnTask, .{ self, stream }) catch {
+                stream.close(self.io);
+            };
         }
+    }
+
+    fn handleConnTask(self: *TestServer, stream: std.Io.net.Stream) void {
+        defer stream.close(self.io);
+        handleConn(self, stream) catch {};
     }
 
     fn handleConn(self: *TestServer, stream: std.Io.net.Stream) !void {

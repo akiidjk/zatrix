@@ -8,33 +8,79 @@ const Workspace = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
 
+pub const Draft = struct {
+    buffer: ui.TextBuffer = .{},
+    pending_request: ?u64 = null,
+    pending_text: ?[]u8 = null,
+
+    fn clearPending(self: *Draft) void {
+        if (self.pending_text) |txt| gpa.free(txt);
+        self.pending_text = null;
+        self.pending_request = null;
+    }
+
+    fn deinit(self: *Draft) void {
+        self.clearPending();
+        self.buffer.deinit();
+    }
+};
+
 query: ui.TextBuffer = .{},
-drafts: std.StringHashMapUnmanaged(ui.TextBuffer) = .empty,
+drafts: std.StringHashMapUnmanaged(Draft) = .empty,
 worker: Inbox.Worker = .{},
 reader: Inbox.Reader = .{},
 selected: ?Text = null,
 show_room: bool = false,
 send_error: bool = false,
+session_generation: u64 = 1,
 
-pub fn draftFor(self: *Workspace, room_id: Text) ?*ui.TextBuffer {
-    if (self.drafts.getPtr(room_id)) |buf| return buf;
-    const key = gpa.dupe(u8, room_id) catch return null;
+fn draftEntryAlloc(self: *Workspace, room_id: Text) !*Draft {
+    if (self.drafts.getPtr(room_id)) |entry| return entry;
+    const key = try gpa.dupe(u8, room_id);
     errdefer gpa.free(key);
-    self.drafts.put(gpa, key, .{}) catch return null;
-    return self.drafts.getPtr(key);
+    try self.drafts.put(gpa, key, .{});
+    return self.drafts.getPtr(key).?;
 }
 
-pub fn deinit(self: *Workspace, io: std.Io) void {
+pub fn draftFor(self: *Workspace, room_id: Text) ?*ui.TextBuffer {
+    const entry = self.draftEntryAlloc(room_id) catch return null;
+    return &entry.buffer;
+}
+
+fn purgeEditId(c: *ui.Context, id: u64) void {
+    if (id == 0) return;
+    if (c.focus == id) c.focus = 0;
+    if (c.edits.fetchRemove(id)) |kv| {
+        var undo = kv.value.undo;
+        undo.deinit(c.gpa);
+    }
+}
+
+fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.reader.deinit(io);
     self.worker.deinit(io);
+    if (c) |ctx| purgeEditId(ctx, self.query.last_id);
     var iter = self.drafts.iterator();
     while (iter.next()) |entry| {
+        if (c) |ctx| purgeEditId(ctx, entry.value_ptr.buffer.last_id);
         gpa.free(entry.key_ptr.*);
         entry.value_ptr.deinit();
     }
     self.drafts.deinit(gpa);
     if (self.selected) |id| gpa.free(id);
     self.query.deinit();
+}
+
+/// Resets workspace state for a new session, purging NanoUI composer undo history and
+/// advancing the composer session generation so old edits cannot leak across sign-out.
+pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
+    const next_gen = self.session_generation + 1;
+    self.clearBuffers(io, c);
+    self.* = .{ .session_generation = next_gen };
+}
+
+pub fn deinit(self: *Workspace, io: std.Io) void {
+    self.clearBuffers(io, null);
     self.* = .{};
 }
 
@@ -57,8 +103,46 @@ fn initial(name: Text) Text {
     return name[start..@min(name.len, start + len)];
 }
 
+fn applyDraftAcknowledgements(self: *Workspace) bool {
+    var any = false;
+    for (self.worker.acked_enqueues.items) |req_id| {
+        var iter = self.drafts.valueIterator();
+        while (iter.next()) |draft| {
+            if (draft.pending_request == req_id) {
+                if (draft.pending_text) |submitted| {
+                    if (std.mem.eql(u8, draft.buffer.text(), submitted)) {
+                        draft.buffer.set("");
+                    }
+                }
+                draft.clearPending();
+                self.send_error = false;
+                any = true;
+                break;
+            }
+        }
+    }
+    self.worker.acked_enqueues.clearRetainingCapacity();
+
+    for (self.worker.failed_enqueues.items) |req_id| {
+        var iter = self.drafts.valueIterator();
+        while (iter.next()) |draft| {
+            if (draft.pending_request == req_id) {
+                // Keep draft.buffer intact so user text is never lost on SQLite failure.
+                draft.clearPending();
+                self.send_error = true;
+                any = true;
+                break;
+            }
+        }
+    }
+    self.worker.failed_enqueues.clearRetainingCapacity();
+    return any;
+}
+
 pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("matrix").auth.Session, store: SecretStore, remembered: bool) ?Text {
-    if (self.worker.poll(io, root, session, store, remembered)) self.reader.dirty = true;
+    const worker_changed = self.worker.poll(io, root, session, store, remembered);
+    const drafts_changed = self.applyDraftAcknowledgements();
+    if (worker_changed or drafts_changed) self.reader.dirty = true;
     return self.worker.invalid_reason;
 }
 
@@ -75,7 +159,7 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
 
     if (self.worker.hasPendingCommands()) {
         c.frameIn(0.01);
-    } else if (self.reader.job != null or self.worker.job != null) {
+    } else if (self.reader.job != null or self.worker.isBusy()) {
         c.frameIn(if (self.reader.job != null or !self.worker.ready) 0.05 else 0.25);
     }
     if (self.worker.storage_failed or self.worker.offline) {
@@ -121,7 +205,7 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
                 c.changed = true;
             }
         }
-        if (count == 0) ui.text(c, if (rooms.len > 0) "No matching rooms" else if (self.worker.rooms.items.len == 0 and self.worker.job != null and !self.worker.ready) "Loading rooms…" else "No joined rooms", .{ .color = c.theme.muted });
+        if (count == 0) ui.text(c, if (rooms.len > 0) "No matching rooms" else if (self.worker.rooms.items.len == 0 and self.worker.isBusy() and !self.worker.ready) "Loading rooms…" else "No joined rooms", .{ .color = c.theme.muted });
         list.end();
         ui.divider(c);
         ui.text(c, if (session == null) "Preview" else if (self.worker.storage_failed) "Storage unavailable" else if (self.worker.offline) "Offline" else if (self.reader.failed) "Showing cached messages" else if (self.worker.ready) "Synced" else "Syncing…", .{ .color = c.theme.muted, .size = 13 });
@@ -158,7 +242,14 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
         _ = c.open(.{ .width = .fill, .grow = 1, .scroll = true, .follow_end = true, .padding = .all(22), .gap = 22 }, room.id);
         defer c.end();
         if (messages.len == 0 and !self.reader.failed) ui.text(c, if (self.reader.job != null) "Loading messages…" else "No recent messages", .{ .color = c.theme.muted });
-        for (messages) |m| {
+        for (messages, 0..) |m, idx| {
+            if (m.transaction_id) |txn_id| {
+                ui.key(c, txn_id);
+            } else if (m.event_id) |eid| {
+                ui.key(c, eid);
+            } else {
+                ui.key(c, c.print("msg:{d}", .{idx}));
+            }
             const row = ui.div(c).row().wFull().gap(14);
             defer row.end();
             const avatar = ui.div(c).size(38, 38).roundedFull().bg(c.theme.surface_hover).center();
@@ -195,20 +286,37 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
         ui.text(c, if (room.encrypted) "Encrypted rooms are read-only until E2EE is available" else "Preview mode — sign in to send messages", .{ .size = 13, .color = c.theme.muted, .wrap = true });
     } else if (room.encrypted) {
         ui.text(c, "Encrypted rooms are read-only until E2EE is available", .{ .size = 13, .color = c.theme.muted, .wrap = true });
-    } else if (self.draftFor(room.id)) |draft| {
-        if (self.send_error) ui.text(c, "Could not queue message. Check your text and try again.", .{ .size = 12, .color = c.theme.text });
+    } else if (self.draftEntryAlloc(room.id) catch null) |draft| {
+        if (self.worker.storage_failed) {
+            ui.text(c, "Local storage unavailable — cannot queue messages.", .{ .size = 12, .color = c.theme.text });
+        } else if (self.send_error) {
+            ui.text(c, "Could not queue message. Check your text and try again.", .{ .size = 12, .color = c.theme.text });
+        }
         const bar = ui.div(c).row().wFull().itemsCenter().gap(10);
         defer bar.end();
-        ui.key(c, room.id);
-        const submitted = ui.textField(c, draft, .{ .placeholder = "Write a message", .width = .fill, .size = system.control }).submitted;
+        ui.key(c, c.print("composer:{d}:{s}", .{ self.session_generation, room.id }));
+        const submitted = ui.textField(c, &draft.buffer, .{
+            .placeholder = "Write a message",
+            .width = .fill,
+            .size = system.control,
+            .multiline = true,
+        }).submitted;
         const clicked = ui.button(c, "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
         if (submitted or clicked) {
-            const text = draft.text();
-            if (std.mem.trim(u8, text, " \t\r\n").len > 0) {
-                if (self.worker.enqueueText(io, room.id, text)) {
-                    draft.set("");
-                    self.send_error = false;
-                } else {
+            const text = draft.buffer.text();
+            if (std.mem.trim(u8, text, " \t\r\n").len > 0 and draft.pending_request == null) {
+                if (self.worker.storage_failed) {
+                    self.send_error = true;
+                } else if (gpa.dupe(u8, text)) |copy| {
+                    if (self.worker.enqueueText(room.id, text)) |req_id| {
+                        draft.pending_request = req_id;
+                        draft.pending_text = copy;
+                        self.send_error = false;
+                    } else {
+                        gpa.free(copy);
+                        self.send_error = true;
+                    }
+                } else |_| {
                     self.send_error = true;
                 }
                 c.changed = true;
