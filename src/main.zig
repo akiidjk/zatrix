@@ -1398,3 +1398,241 @@ test "restoreSession clears only on InvalidPayload and never on OutOfMemory" {
     try std.testing.expectEqual(@as(usize, 1), fake.clear_calls);
     try std.testing.expect(!fake.hasSaved(io));
 }
+
+fn findTestTxn(target: []const u8) ?[]const u8 {
+    const marker = "/send/m.room.message/";
+    const idx = std.mem.find(u8, target, marker) orelse return null;
+    const raw = target[idx + marker.len ..];
+    const q = std.mem.findScalar(u8, raw, '?') orelse raw.len;
+    return if (q > 0) raw[0..q] else null;
+}
+
+test "per-room drafts survive switching rooms and are cleared on sign-out" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            if (std.mem.endsWith(u8, target, "/login")) {
+                return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\",\"access_token\":\"tok_draft\"}" };
+            }
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                return .{
+                    .status = "200 OK",
+                    .body = "{\"next_batch\":\"b1\",\"rooms\":{\"join\":{\"!a:matrix.test\":{\"state_after\":{\"events\":[{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$a1\",\"origin_server_ts\":1000,\"content\":{\"name\":\"Alpha\"}}]}},\"!b:matrix.test\":{\"state_after\":{\"events\":[{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$b1\",\"origin_server_ts\":1000,\"content\":{\"name\":\"Beta\"}}]}}}}}",
+                };
+            }
+            if (findTestTxn(target) != null) {
+                _ = s.send_calls.fetchAdd(1, .monotonic);
+                return .{ .status = "200 OK", .body = "{\"event_id\":\"$nope\"}" };
+            }
+            if (std.mem.endsWith(u8, target, "/logout")) {
+                return .{ .status = "200 OK", .body = "{}" };
+            }
+            return .{ .status = "404 Not Found", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+
+    var url_buf: [64]u8 = undefined;
+    const base_url = try server.baseUrl(&url_buf);
+
+    var state: State = .{ .io = io, .data_root = root };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    state.server.set(base_url);
+    state.user.set("alice");
+    state.password.set("synthetic");
+    try tester.clickText("Sign in");
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Alpha");
+    try waitText(&state, &tester, "Beta");
+
+    try tester.clickText("Alpha");
+    tester.settle(0.1);
+    try tester.clickText("Write a message");
+    tester.typeText("Draft for Alpha");
+    tester.settle(0.1);
+
+    try tester.clickText("Beta");
+    tester.settle(0.1);
+    try std.testing.expect(!tester.hasText("Draft for Alpha"));
+    try tester.clickText("Write a message");
+    tester.typeText("Draft for Beta");
+    tester.settle(0.1);
+
+    try tester.clickText("Alpha");
+    tester.settle(0.1);
+    try std.testing.expect(tester.hasText("Draft for Alpha"));
+    try std.testing.expect(!tester.hasText("Draft for Beta"));
+
+    try tester.clickText("Beta");
+    tester.settle(0.1);
+    try std.testing.expect(tester.hasText("Draft for Beta"));
+    try std.testing.expectEqual(@as(usize, 0), server.send_calls.load(.acquire));
+
+    // Whitespace-only Enter/Send must be ignored.
+    try tester.clickText("Alpha");
+    tester.settle(0.1);
+    state.workspace.draftFor("!a:matrix.test").?.set("   ");
+    tester.settle(0.1);
+    try tester.clickText("Send");
+    tester.settle(0.2);
+    try std.testing.expectEqual(@as(usize, 0), server.send_calls.load(.acquire));
+
+    try tester.clickText("Sign out");
+    try settleRequest(&state, &tester);
+    try std.testing.expectEqual(@as(usize, 0), state.workspace.drafts.count());
+}
+
+test "encrypted room hides composer and never sends plaintext" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            if (std.mem.endsWith(u8, target, "/login")) {
+                return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\",\"access_token\":\"tok_enc\"}" };
+            }
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                return .{
+                    .status = "200 OK",
+                    .body = "{\"next_batch\":\"b1\",\"rooms\":{\"join\":{\"!enc:matrix.test\":{\"state_after\":{\"events\":[{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$n1\",\"origin_server_ts\":1000,\"content\":{\"name\":\"Secret room\"}},{\"type\":\"m.room.encryption\",\"state_key\":\"\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$e1\",\"origin_server_ts\":1000,\"content\":{\"algorithm\":\"m.megolm.v1.aes-sha2\"}}]}}}}}",
+                };
+            }
+            if (findTestTxn(target) != null) {
+                _ = s.send_calls.fetchAdd(1, .monotonic);
+                return .{ .status = "200 OK", .body = "{\"event_id\":\"$bad\"}" };
+            }
+            return .{ .status = "404 Not Found", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+
+    var url_buf: [64]u8 = undefined;
+    const base_url = try server.baseUrl(&url_buf);
+
+    var state: State = .{ .io = io, .data_root = root };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    state.server.set(base_url);
+    state.user.set("alice");
+    state.password.set("synthetic");
+    try tester.clickText("Sign in");
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Secret room");
+    try std.testing.expect(tester.hasText("Encrypted · Read only"));
+    try std.testing.expect(tester.hasText("Encrypted rooms are read-only until E2EE is available"));
+    try std.testing.expect(!tester.hasText("Send"));
+    try std.testing.expect(!tester.hasText("Write a message"));
+    try std.testing.expectEqual(@as(usize, 0), server.send_calls.load(.acquire));
+}
+
+test "UI send enqueues, sends, reconciles without duplicates, and handles failed dismiss" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    const Capture = struct {
+        txn_buf: [64]u8 = undefined,
+        txn_len: usize = 0,
+        sync_buf: [512]u8 = undefined,
+        synced_echo: bool = false,
+    };
+    var cap: Capture = .{};
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            const c: *Capture = @ptrCast(@alignCast(s.userdata.?));
+            const mode = s.mode.load(.acquire);
+            if (std.mem.endsWith(u8, target, "/login")) {
+                return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\",\"access_token\":\"tok_ui_send\"}" };
+            }
+            if (std.mem.endsWith(u8, target, "/state/m.room.encryption/")) {
+                return .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"not encrypted\"}" };
+            }
+            if (findTestTxn(target)) |txn| {
+                _ = s.send_calls.fetchAdd(1, .monotonic);
+                if (mode == 2) {
+                    return .{ .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"denied\"}" };
+                }
+                @memcpy(c.txn_buf[0..txn.len], txn);
+                c.txn_len = txn.len;
+                return .{ .status = "200 OK", .body = "{\"event_id\":\"$ui_sent_1\"}" };
+            }
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                if (c.txn_len > 0 and !c.synced_echo) {
+                    c.synced_echo = true;
+                    const out = std.fmt.bufPrint(&c.sync_buf, "{{\"next_batch\":\"b2\",\"rooms\":{{\"join\":{{\"!u:matrix.test\":{{\"timeline\":{{\"events\":[{{\"type\":\"m.room.message\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$ui_sent_1\",\"origin_server_ts\":3720000,\"unsigned\":{{\"transaction_id\":\"{s}\"}},\"content\":{{\"msgtype\":\"m.text\",\"body\":\"Hello UI\"}}}}]}}}}}}}}}}", .{c.txn_buf[0..c.txn_len]}) catch return .{ .status = "500 Internal Server Error", .body = "{}" };
+                    return .{ .status = "200 OK", .body = out };
+                }
+                return .{
+                    .status = "200 OK",
+                    .body = "{\"next_batch\":\"b1\",\"rooms\":{\"join\":{\"!u:matrix.test\":{\"state_after\":{\"events\":[{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$u1\",\"origin_server_ts\":1000,\"content\":{\"name\":\"Chat\"}}]}}}}}",
+                };
+            }
+            return .{ .status = "404 Not Found", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+    server.userdata = &cap;
+
+    var url_buf: [64]u8 = undefined;
+    const base_url = try server.baseUrl(&url_buf);
+
+    var state: State = .{ .io = io, .data_root = root };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    state.server.set(base_url);
+    state.user.set("alice");
+    state.password.set("synthetic");
+    try tester.clickText("Sign in");
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Chat");
+    try std.testing.expect(tester.hasText("Unencrypted"));
+
+    // Send via composer + Send button -> reconciles with zero duplicate echoes.
+    try tester.clickText("Write a message");
+    tester.typeText("Hello UI");
+    try tester.clickText("Send");
+    try waitText(&state, &tester, "Hello UI");
+    try waitText(&state, &tester, "01:02 UTC");
+    try std.testing.expectEqual(@as(usize, 1), state.workspace.reader.messages.items.len);
+    try std.testing.expectEqual(Inbox.Delivery.synced, state.workspace.reader.messages.items[0].delivery);
+    try std.testing.expectEqualStrings("", state.workspace.draftFor("!u:matrix.test").?.text());
+
+    // Terminal failure shows Failed to send and Dismiss removes it.
+    server.mode.store(2, .release);
+    try tester.clickText("Write a message");
+    tester.typeText("Will fail");
+    tester.key(.enter);
+    try waitText(&state, &tester, "Failed to send");
+    try std.testing.expect(tester.hasText("Dismiss"));
+    try tester.clickText("Dismiss");
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (!tester.hasText("Will fail")) break;
+        try std.Io.sleep(io, .fromMilliseconds(15), .awake);
+    }
+    try std.testing.expect(!tester.hasText("Will fail"));
+}

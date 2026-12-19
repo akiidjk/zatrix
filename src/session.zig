@@ -143,13 +143,17 @@ fn hasSoftLogout(err: auth.MatrixHttpError) bool {
     return flag == .bool and flag.bool;
 }
 
-fn isPermanentAuthMatrixError(err: auth.MatrixHttpError) bool {
+fn isInvalidSessionMatrixError(err: auth.MatrixHttpError) bool {
     const code = err.value.errcode;
     if (err.value.status == 401) return true;
-    if (std.mem.eql(u8, code, "M_UNKNOWN_TOKEN") or
+    return std.mem.eql(u8, code, "M_UNKNOWN_TOKEN") or
         std.mem.eql(u8, code, "M_MISSING_TOKEN") or
-        std.mem.eql(u8, code, "M_USER_DEACTIVATED")) return true;
-    if (err.value.status == 403 and std.mem.eql(u8, code, "M_FORBIDDEN")) return true;
+        std.mem.eql(u8, code, "M_USER_DEACTIVATED");
+}
+
+fn isPermanentAuthMatrixError(err: auth.MatrixHttpError) bool {
+    if (isInvalidSessionMatrixError(err)) return true;
+    if (err.value.status == 403 and std.mem.eql(u8, err.value.errcode, "M_FORBIDDEN")) return true;
     return false;
 }
 
@@ -159,6 +163,28 @@ pub fn canRefreshAfter(reason: anytype) bool {
             !std.mem.eql(u8, e.value.errcode, "M_USER_DEACTIVATED") and
             !hasSoftLogout(e),
         .http_status => |code| code == 401,
+        else => false,
+    };
+}
+
+pub fn canRefreshSendFailure(reason: matrix.send.Failure) bool {
+    return switch (reason) {
+        .encryption_check => |c| canRefreshAfter(c),
+        else => canRefreshAfter(reason),
+    };
+}
+
+/// Distinguishes revoked/expired sessions from room-level 403 M_FORBIDDEN send denials.
+pub fn isInvalidSessionSendFailure(reason: matrix.send.Failure) bool {
+    return switch (reason) {
+        .invalid_base_url, .insecure_base_url, .invalid_access_token => true,
+        .matrix_error => |e| isInvalidSessionMatrixError(e),
+        .http_status => |code| code == 401,
+        .encryption_check => |c| switch (c) {
+            .matrix_error => |e| isInvalidSessionMatrixError(e),
+            .http_status => |code| code == 401,
+            else => false,
+        },
         else => false,
     };
 }
@@ -387,7 +413,9 @@ pub const TestServer = struct {
     sync_calls: std.atomic.Value(usize) = .init(0),
     refresh_calls: std.atomic.Value(usize) = .init(0),
     logout_calls: std.atomic.Value(usize) = .init(0),
+    send_calls: std.atomic.Value(usize) = .init(0),
     mode: std.atomic.Value(u8) = .init(0),
+    userdata: ?*anyopaque = null,
 
     pub fn start(self: *TestServer, io: std.Io, handler: Handler) !void {
         const addr = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
