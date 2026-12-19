@@ -119,9 +119,13 @@ pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usiz
     ui.text(c, title, .{ .weight = if (unread > 0 or highlight > 0) .semibold else .regular, .truncate = .ellipsis });
     ui.spacer(c);
     // Use `@` text prefix alongside accent fill so mentions never rely on color alone.
+    // Cap displayed counts at 99+ and use contrasting foreground so badges stay legible on hover/selected rows.
     if (highlight > 0) {
-        ui.badge(c, c.print("@ {d}", .{@max(unread, highlight)}), c.theme.accent);
+        const count = @max(unread, highlight);
+        const label = if (count > 99) "@ 99+" else c.print("@ {d}", .{count});
+        ui.badge(c, label, c.theme.accent);
     } else if (unread > 0) {
-        ui.badge(c, c.print("{d}", .{unread}), c.theme.surface_hover);
+        const label = if (unread > 99) "99+" else c.print("{d}", .{unread});
+        ui.badge(c, label, c.theme.muted);
     }
 }

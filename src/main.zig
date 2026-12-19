@@ -1959,3 +1959,143 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
     try std.testing.expectEqual(@as(usize, 0), state.workspace.room_states.count());
     try std.testing.expect(!tester.ctx.scroll.contains(scroll_id));
 }
+
+test "timeline preserves scroll and unread across room switches, compact resize, own sends, and purges overscroll" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            const mode = s.mode.load(.acquire);
+            if (std.mem.endsWith(u8, target, "/login")) {
+                return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\",\"access_token\":\"tok_sw\"}" };
+            }
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                if (mode == 1) {
+                    s.mode.store(2, .release);
+                    // Deliver 1 own message (@alice) + 2 messages from @bob: only @bob's 2 count as unread.
+                    return .{
+                        .status = "200 OK",
+                        .body = "{\"next_batch\":\"sw_2\",\"rooms\":{\"join\":{\"!rooma:matrix.test\":{\"timeline\":{\"events\":[{\"type\":\"m.room.message\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$own_1\",\"origin_server_ts\":1700005000000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Own echo\"}},{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$bob_1\",\"origin_server_ts\":1700005060000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Bob new 1\"}},{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$bob_2\",\"origin_server_ts\":1700005120000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Bob new 2\"}}]}}}}}",
+                    };
+                }
+                return .{ .status = "200 OK", .body = "{\"next_batch\":\"sw_1\"}" };
+            }
+            if (std.mem.endsWith(u8, target, "/logout")) {
+                return .{ .status = "200 OK", .body = "{}" };
+            }
+            return .{ .status = "404 Not Found", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+
+    var url_buf: [64]u8 = undefined;
+    const base_url = try server.baseUrl(&url_buf);
+    var seed_session = try auth.Session.init(gpa, .{
+        .base_url = base_url,
+        .scheme_policy = session_mod.scheme_policy,
+        .user_id = "@alice:matrix.test",
+        .device_id = "DEV1",
+        .access_token = "tok_sw",
+    });
+    defer seed_session.deinit(gpa);
+
+    // Seed Room A (40 messages) and Room B (3 messages) in one sync batch.
+    {
+        const key = try Inbox.CacheKey.fromSession(root, &seed_session);
+        var db = try key.open(io);
+        defer db.close();
+
+        var body: std.ArrayList(u8) = .empty;
+        defer body.deinit(gpa);
+        try body.appendSlice(gpa, "{\"next_batch\":\"sw_1\",\"rooms\":{\"join\":{\"!rooma:matrix.test\":{\"state_after\":{\"events\":[{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$an\",\"origin_server_ts\":1000,\"content\":{\"name\":\"Room A\"}}]},\"timeline\":{\"events\":[");
+        for (0..40) |i| {
+            if (i > 0) try body.append(gpa, ',');
+            const ts: u64 = 1_700_000_000_000 + @as(u64, i) * 60_000;
+            const ev = try std.fmt.allocPrint(gpa, "{{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$ra_{d:0>2}\",\"origin_server_ts\":{d},\"content\":{{\"msgtype\":\"m.text\",\"body\":\"RoomA msg {d}\"}}}}", .{ i, ts, i });
+            defer gpa.free(ev);
+            try body.appendSlice(gpa, ev);
+        }
+        try body.appendSlice(gpa, "]}},\"!roomb:matrix.test\":{\"state_after\":{\"events\":[{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$bn\",\"origin_server_ts\":1000,\"content\":{\"name\":\"Room B\"}}]},\"timeline\":{\"events\":[{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$rb_0\",\"origin_server_ts\":1700000100000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"RoomB hello\"}}]}}}}}");
+        var parsed = try matrix.sync.parseBatch(gpa, body.items);
+        defer parsed.deinit();
+        var store = matrix.SyncStore.init(gpa);
+        defer store.deinit();
+        var changes = try store.apply(null, &parsed.value);
+        defer changes.deinit();
+        try db.save(changes);
+    }
+
+    var state: State = .{ .io = io, .data_root = root };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 500 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    state.server.set(base_url);
+    state.user.set("alice");
+    state.password.set("synthetic");
+    try tester.clickText("Sign in");
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Room A");
+    try waitText(&state, &tester, "Room B");
+    try tester.clickText("Room A");
+    try waitText(&state, &tester, "RoomA msg 39");
+
+    const rs_a = state.workspace.room_states.getPtr("!rooma:matrix.test") orelse return error.MissingRoomState;
+    const scroll_id_a = rs_a.scroll_id;
+    const mid = ui.scrollMax(&tester.ctx, scroll_id_a) * 0.4;
+    ui.setScrollOffset(&tester.ctx, scroll_id_a, .y, mid);
+    tester.settle(0.2);
+    const saved_offset = ui.scrollOffset(&tester.ctx, scroll_id_a, .y);
+    try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id_a));
+
+    // Deliver 1 own message + 2 remote messages -> own message is excluded from unread count.
+    server.mode.store(1, .release);
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (state.workspace.reader.messages.items.len == 43) break;
+        try std.Io.sleep(io, .fromMilliseconds(15), .awake);
+    }
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("New messages"));
+    try std.testing.expect(tester.hasText("Jump to latest (2 new)"));
+
+    // Resize into compact mode (< 700) and back (>= 700): scroll_id and reading state stay intact.
+    state.workspace.show_room = true;
+    tester.resize(620, 500);
+    tester.settle(0.2);
+    try std.testing.expectEqual(scroll_id_a, state.workspace.room_states.getPtr("!rooma:matrix.test").?.scroll_id);
+    try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id_a));
+    try std.testing.expect(tester.hasText("Jump to latest (2 new)"));
+
+    tester.resize(1040, 500);
+    tester.settle(0.2);
+    try std.testing.expectEqual(scroll_id_a, state.workspace.room_states.getPtr("!rooma:matrix.test").?.scroll_id);
+    try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id_a));
+
+    // Switch to Room B and back to Room A -> Room A preserves scroll offset and unread boundary.
+    try tester.clickText("Room B");
+    try waitText(&state, &tester, "RoomB hello");
+    try tester.clickText("Room A");
+    try waitText(&state, &tester, "RoomA msg 39");
+    tester.settle(0.2);
+    try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id_a));
+    try std.testing.expect(@abs(ui.scrollOffset(&tester.ctx, scroll_id_a, .y) - saved_offset) <= 2.0);
+    try std.testing.expect(tester.hasText("New messages"));
+    try std.testing.expect(tester.hasText("Jump to latest (2 new)"));
+
+    // Sign-out purges scroll + overscroll maps for all visited timeline IDs.
+    try tester.ctx.overscroll.put(tester.ctx.gpa, scroll_id_a, -12.0);
+    try tester.clickText("Sign out");
+    try settleRequest(&state, &tester);
+    try std.testing.expect(!tester.ctx.scroll.contains(scroll_id_a));
+    try std.testing.expect(!tester.ctx.scroll_max.contains(scroll_id_a));
+    try std.testing.expect(!tester.ctx.scroll_follow.contains(scroll_id_a));
+    try std.testing.expect(!tester.ctx.scroll_seen.contains(scroll_id_a));
+    try std.testing.expect(!tester.ctx.overscroll.contains(scroll_id_a));
+}

@@ -23,6 +23,7 @@ pub const Message = struct {
     body: Text,
     time: Text,
     timestamp_ms: ?u64 = null,
+    position: ?i64 = null,
     delivery: Delivery = .synced,
     event_id: ?Text = null,
     transaction_id: ?Text = null,
@@ -1185,22 +1186,25 @@ pub const Reader = struct {
     const ReadResult = struct {
         messages: Messages,
         has_older: bool,
+        applied_limit: usize,
     };
 
     job: ?std.Io.Future(?ReadResult) = null,
     done: std.atomic.Value(bool) = .init(false),
     messages: Messages = .{},
     limit: usize = default_page_size,
+    requested_limit: ?usize = null,
     has_older: bool = false,
     loading_older: bool = false,
     failed: bool = false,
     dirty: bool = false,
 
     /// Expands the cached history window by one page without clearing currently displayed messages.
+    /// Keeps `limit` unchanged until the expanded read succeeds so failures do not double-increment.
     pub fn loadOlder(self: *Reader) bool {
         if (self.loading_older or !self.has_older) return false;
         const next_limit = std.math.add(usize, self.limit, page_step) catch return false;
-        self.limit = next_limit;
+        self.requested_limit = next_limit;
         self.loading_older = true;
         self.dirty = true;
         return true;
@@ -1208,6 +1212,11 @@ pub const Reader = struct {
 
     pub fn setLimit(self: *Reader, limit: usize) void {
         self.limit = @max(default_page_size, limit);
+        self.requested_limit = null;
+    }
+
+    fn effectiveLimit(self: *const Reader) usize {
+        return self.requested_limit orelse self.limit;
     }
 
     fn read(io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize) !ReadResult {
@@ -1241,6 +1250,7 @@ pub const Reader = struct {
                 if (decoded.txn_id) |txn| try seen_txns.put(a, txn, {});
                 if (decoded.message) |m| {
                     var with_id = m;
+                    with_id.position = row.position;
                     with_id.event_id = eid;
                     with_id.transaction_id = decoded.txn_id;
                     try list.append(a, with_id);
@@ -1275,7 +1285,7 @@ pub const Reader = struct {
             });
         }
         result.items = list.items;
-        return .{ .messages = result, .has_older = has_older };
+        return .{ .messages = result, .has_older = has_older, .applied_limit = limit };
     }
 
     fn run(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize) ?ReadResult {
@@ -1293,19 +1303,33 @@ pub const Reader = struct {
                 self.messages.deinit();
                 self.messages = res.messages;
                 self.has_older = res.has_older;
+                self.limit = res.applied_limit;
+                if (self.requested_limit) |req| {
+                    if (res.applied_limit >= req) {
+                        self.requested_limit = null;
+                        self.loading_older = false;
+                    }
+                } else {
+                    self.loading_older = false;
+                }
+            } else {
+                // Revert pending limit expansion on failure so Retry/next click does not double-increment.
+                self.requested_limit = null;
+                self.loading_older = false;
             }
-            if (!self.dirty or result == null) self.loading_older = false;
         }
         if (self.dirty) {
             self.dirty = false;
             const key = CacheKey.fromSession(root, s) catch {
                 self.failed = true;
+                self.requested_limit = null;
                 self.loading_older = false;
                 return;
             };
             self.done.store(false, .monotonic);
-            self.job = io.concurrent(run, .{ self, io, key, id, offline, self.limit }) catch {
+            self.job = io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit() }) catch {
                 self.failed = true;
+                self.requested_limit = null;
                 self.loading_older = false;
                 return;
             };
@@ -2296,4 +2320,53 @@ test "Reader reports has_older false when cached count equals exact page boundar
     try std.testing.expectEqual(@as(usize, 50), reader.messages.items.len);
     try std.testing.expect(!reader.has_older);
     try std.testing.expect(!reader.loadOlder());
+}
+
+test "Reader reverts requested_limit on failed loadOlder so next retry does not double-increment" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var s = try Session.init(gpa, .{
+        .base_url = "https://matrix.test",
+        .scheme_policy = session_mod.scheme_policy,
+        .user_id = "@alice:matrix.test",
+        .device_id = "DEV1",
+        .access_token = "tok_retry_limit",
+    });
+    defer s.deinit(gpa);
+    try seedPagedRoom(io, root, &s, "!failpage:matrix.test", 120);
+
+    var reader: Reader = .{};
+    defer reader.deinit(io);
+    try readTimeline(&reader, io, root, &s, "!failpage:matrix.test", true);
+    try std.testing.expectEqual(@as(usize, 50), reader.limit);
+    try std.testing.expect(reader.has_older);
+
+    // Fail the expanded read using an invalid root path; applied limit must remain 50.
+    try std.testing.expect(reader.loadOlder());
+    for (0..300) |_| {
+        reader.poll(io, "relative/bad/path", &s, "!failpage:matrix.test", true);
+        if (reader.job == null and !reader.dirty) break;
+        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+    }
+    try std.testing.expect(reader.failed);
+    try std.testing.expect(!reader.loading_older);
+    try std.testing.expectEqual(@as(usize, 50), reader.limit);
+    try std.testing.expect(reader.requested_limit == null);
+
+    // Subsequent loadOlder advances by exactly one page (50 -> 100), not 150.
+    try std.testing.expect(reader.loadOlder());
+    for (0..300) |_| {
+        reader.poll(io, root, &s, "!failpage:matrix.test", true);
+        if (reader.job == null and !reader.dirty) break;
+        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+    }
+    try std.testing.expect(!reader.failed);
+    try std.testing.expect(!reader.loading_older);
+    try std.testing.expectEqual(@as(usize, 100), reader.limit);
+    try std.testing.expectEqual(@as(usize, 100), reader.messages.items.len);
+    try std.testing.expect(reader.has_older);
 }

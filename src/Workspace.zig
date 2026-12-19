@@ -28,42 +28,30 @@ pub const Draft = struct {
 pub const RoomState = struct {
     scroll_id: u64 = 0,
     loaded_limit: usize = Inbox.Reader.default_page_size,
-    anchor_id: u64 = 0,
+    following: bool = true,
+    anchor_body_id: u64 = 0,
     anchor_content_y: f32 = 0,
+    was_overscrolling: bool = false,
     loading_older_anchor: bool = false,
+    older_load_settled: bool = false,
     has_seen_messages: bool = false,
-    last_seen_key: ?[]u8 = null,
-    known_last_key: ?[]u8 = null,
+    last_seen_pos: ?i64 = null,
     unread_below_count: usize = 0,
     last_content_hash: u64 = 0,
     last_box_w: f32 = 0,
-
-    fn replaceOwned(slot: *?[]u8, value: ?Text) void {
-        if (slot.*) |old| gpa.free(old);
-        slot.* = if (value) |v| gpa.dupe(u8, v) catch null else null;
-    }
-
-    fn setLastSeen(self: *RoomState, value: ?Text) void {
-        replaceOwned(&self.last_seen_key, value);
-    }
-
-    fn setKnownLast(self: *RoomState, value: ?Text) void {
-        replaceOwned(&self.known_last_key, value);
-    }
-
-    fn deinit(self: *RoomState) void {
-        self.setLastSeen(null);
-        self.setKnownLast(null);
-    }
+    last_window_w: f32 = 0,
+    last_show_load_older: bool = false,
 };
 
 query: ui.TextBuffer = .{},
 drafts: std.StringHashMapUnmanaged(Draft) = .empty,
 room_states: std.StringHashMapUnmanaged(RoomState) = .empty,
 seen_edit_ids: std.AutoHashMapUnmanaged(u64, void) = .empty,
+seen_scroll_ids: std.AutoHashMapUnmanaged(u64, void) = .empty,
 worker: Inbox.Worker = .{},
 reader: Inbox.Reader = .{},
 selected: ?Text = null,
+pending_select: ?[]u8 = null,
 show_room: bool = false,
 send_error: bool = false,
 session_generation: u64 = 1,
@@ -104,11 +92,20 @@ fn purgeScrollId(c: *ui.Context, id: u64) void {
     _ = c.scroll_max.remove(id);
     _ = c.scroll_follow.remove(id);
     _ = c.scroll_seen.remove(id);
+    _ = c.overscroll.remove(id);
+    if (c.scrollbar_drag) |d| {
+        if (d.id == id) c.scrollbar_drag = null;
+    }
 }
 
 fn trackEditId(self: *Workspace, id: u64) void {
     if (id == 0) return;
     self.seen_edit_ids.put(gpa, id, {}) catch {};
+}
+
+fn trackScrollId(self: *Workspace, id: u64) void {
+    if (id == 0) return;
+    self.seen_scroll_ids.put(gpa, id, {}) catch {};
 }
 
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
@@ -118,13 +115,15 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         purgeEditId(ctx, self.query.last_id);
         var seen_iter = self.seen_edit_ids.keyIterator();
         while (seen_iter.next()) |id| purgeEditId(ctx, id.*);
+        var scroll_iter = self.seen_scroll_ids.keyIterator();
+        while (scroll_iter.next()) |id| purgeScrollId(ctx, id.*);
     }
     self.seen_edit_ids.deinit(gpa);
+    self.seen_scroll_ids.deinit(gpa);
     var rs_iter = self.room_states.iterator();
     while (rs_iter.next()) |entry| {
         if (c) |ctx| purgeScrollId(ctx, entry.value_ptr.scroll_id);
         gpa.free(entry.key_ptr.*);
-        entry.value_ptr.deinit();
     }
     self.room_states.deinit(gpa);
     var iter = self.drafts.iterator();
@@ -134,6 +133,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         entry.value_ptr.deinit();
     }
     self.drafts.deinit(gpa);
+    if (self.pending_select) |id| gpa.free(id);
     if (self.selected) |id| gpa.free(id);
     self.query.deinit();
 }
@@ -200,20 +200,38 @@ fn renderSectionDivider(c: *ui.Context, key_str: Text, label: Text, emphasized: 
     ui.div(c).grow().h(1).bg(if (emphasized) c.theme.accent else c.theme.border).end();
 }
 
-fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []const Inbox.Message, allow_load_older: bool) void {
-    const rs = self.roomStateEntryAlloc(room.id) catch {
-        const scroll_id = ui.scrollBox(c, .{
-            .width = .fill,
-            .grow = 1,
-            .follow_end = true,
-            .padding = .all(22),
-            .gap = 0,
-        }, c.print("timeline:{d}:{s}", .{ self.session_generation, room.id }));
-        defer ui.end(c);
-        _ = scroll_id;
-        if (messages.len == 0 and !self.reader.failed) ui.text(c, "No recent messages", .{ .color = c.theme.muted });
+fn queueSelect(self: *Workspace, id: Text) void {
+    const copy = gpa.dupe(u8, id) catch return;
+    if (self.pending_select) |old| gpa.free(old);
+    self.pending_select = copy;
+}
+
+/// Returns the vertical scroll offset that produced the current `c.rects` entries,
+/// accounting for NanoUI's retained wheel fast path (`c.retain.scroll_offsets`) and overscroll.
+fn rectScrollOffset(c: *const ui.Context, id: u64) f32 {
+    var retained_y: ?f32 = null;
+    for (c.retain.scroll_offsets.items) |saved| {
+        if (saved.id == id) {
+            retained_y = saved.y;
+            break;
+        }
+    }
+    const base = retained_y orelse c.scroll_seen.get(id) orelse ui.scrollOffset(c, id, .y);
+    return base + (c.overscroll.get(id) orelse 0);
+}
+
+fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []const Inbox.Message, allow_load_older: bool, current_user: ?Text) void {
+    // While switching rooms or doing an initial load, keep the loading placeholder outside the
+    // room's `scrollBox` so NanoUI never clamps the room's saved scroll offset to 0.
+    if (allow_load_older and messages.len == 0 and (self.reader.job != null or self.reader.dirty)) {
+        const loading = ui.div(c).column().wFull().grow().p(22);
+        ui.text(c, "Loading messages…", .{ .color = c.theme.muted });
+        loading.end();
         return;
-    };
+    }
+
+    var fallback_state: RoomState = .{};
+    const rs: *RoomState = self.roomStateEntryAlloc(room.id) catch &fallback_state;
 
     const scroll_key = c.print("timeline:{d}:{s}", .{ self.session_generation, room.id });
     const scroll_id = ui.scrollBox(c, .{
@@ -224,100 +242,153 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
         .gap = 0,
     }, scroll_key);
     rs.scroll_id = scroll_id;
+    self.trackScrollId(scroll_id);
 
     const prev_box_rect = c.rects.get(scroll_id);
     const prev_scroll = ui.scrollOffset(c, scroll_id, .y);
     const prev_max = ui.scrollMax(c, scroll_id);
-    const at_end = ui.scrollAtEnd(c, scroll_id);
-    const layout_scroll = c.scroll_seen.get(scroll_id) orelse prev_scroll;
+    const at_end_geom = ui.scrollAtEnd(c, scroll_id);
+    const rect_scroll = rectScrollOffset(c, scroll_id);
+    const dragging_thumb = if (c.scrollbar_drag) |d| d.id == scroll_id else false;
+    const overscrolling = @abs(c.overscroll.get(scroll_id) orelse 0) > 0.05;
 
-    // Preserve the reading anchor when older history is prepended or content above the viewport
-    // changes height. Using content coordinates (rel_y + layout_scroll) keeps user wheel scrolling
-    // completely separate from layout shifts so we never fight the user or oscillate.
-    if (self.reader.failed and !self.reader.loading_older) rs.loading_older_anchor = false;
+    // Keep explicit follow intent synchronized with NanoUI's `scroll_follow`.
+    if (prev_max > 0 and !at_end_geom) {
+        rs.following = false;
+    } else if (at_end_geom and !rs.loading_older_anchor) {
+        rs.following = true;
+        c.scroll_follow.put(c.gpa, scroll_id, true) catch {};
+    }
+    const at_end = rs.following;
+
+    if (!self.reader.loading_older and !self.reader.failed and rs.loaded_limit != self.reader.limit and allow_load_older) {
+        rs.loaded_limit = self.reader.limit;
+    }
+    if (self.reader.failed and !self.reader.loading_older) {
+        rs.loading_older_anchor = false;
+        rs.older_load_settled = false;
+    }
+
+    // While actively scrubbing the scrollbar or rubber-banding, discard the old anchor so we
+    // recapture cleanly from the user's final position without applying a stale pre-gesture delta.
+    const settling_overscroll = !overscrolling and rs.was_overscrolling;
+    if (dragging_thumb or overscrolling) {
+        rs.anchor_body_id = 0;
+    }
+    rs.was_overscrolling = overscrolling;
+    if (settling_overscroll) {
+        rs.anchor_body_id = 0;
+        c.frameIn(0);
+    }
+
+    // Preserve the reading anchor in content coordinates paired with the exact offset that laid
+    // out `c.rects`. Give active thumb drags and rubber-band overscroll precedence.
     var adjusted = false;
-    if (rs.anchor_id != 0 and prev_box_rect != null and (!at_end or rs.loading_older_anchor)) {
-        if (c.rects.get(rs.anchor_id)) |anchor_rect| {
-            const new_content_y = (anchor_rect.y - prev_box_rect.?.y) + layout_scroll;
+    if (rs.anchor_body_id != 0 and prev_box_rect != null and (!at_end or rs.loading_older_anchor) and !dragging_thumb and !overscrolling and !settling_overscroll) {
+        if (c.rects.get(rs.anchor_body_id)) |anchor_rect| {
+            const new_content_y = (anchor_rect.y - prev_box_rect.?.y) + rect_scroll;
             const delta = new_content_y - rs.anchor_content_y;
             if (@abs(delta) > 0.5) {
-                const desired_scroll = prev_scroll + delta;
-                const clamped_scroll = @max(0, desired_scroll);
-                ui.setScrollOffset(c, scroll_id, .y, clamped_scroll);
+                const desired_scroll = @max(0, prev_scroll + delta);
+                ui.setScrollOffset(c, scroll_id, .y, desired_scroll);
                 rs.anchor_content_y = new_content_y;
-                if (!self.reader.loading_older) rs.loading_older_anchor = false;
                 adjusted = true;
                 c.frameIn(0);
             }
         }
     }
+    // Always complete `loading_older_anchor` after one post-load layout pass (even on 0-delta or missing anchor).
+    if (rs.loading_older_anchor and !self.reader.loading_older) {
+        if (rs.older_load_settled or adjusted) {
+            rs.loading_older_anchor = false;
+            rs.older_load_settled = false;
+        } else {
+            rs.older_load_settled = true;
+            c.frameIn(0);
+        }
+    }
 
+    const show_load_older = allow_load_older and (self.reader.has_older or self.reader.loading_older);
+    const show_history_start = allow_load_older and !show_load_older and rs.loaded_limit > Inbox.Reader.default_page_size and messages.len > 0;
     const content_hash = hashMessages(messages);
     const box_w: f32 = if (prev_box_rect) |r| r.w else 0;
-    if (rs.anchor_id != 0 and (!at_end or rs.loading_older_anchor)) {
-        if (content_hash != rs.last_content_hash or (box_w > 0 and rs.last_box_w > 0 and @abs(box_w - rs.last_box_w) > 0.5)) {
+    const win_w: f32 = c.size.w;
+    if (rs.anchor_body_id != 0 and (!at_end or rs.loading_older_anchor) and !dragging_thumb) {
+        const width_changed = (box_w > 0 and rs.last_box_w > 0 and @abs(box_w - rs.last_box_w) > 0.5) or
+            (win_w > 0 and rs.last_window_w > 0 and @abs(win_w - rs.last_window_w) > 0.5);
+        if (content_hash != rs.last_content_hash or width_changed or show_load_older != rs.last_show_load_older) {
             c.frameIn(0);
         }
     }
     rs.last_content_hash = content_hash;
     rs.last_box_w = box_w;
+    rs.last_window_w = win_w;
+    rs.last_show_load_older = show_load_older;
 
-    var newest_buf: [64]u8 = undefined;
+    // Unread tracking by monotonic synced SQLite `position` (zero allocations, survives reconciliation
+    // and window eviction, and never counts local outbox echoes or the user's own sends as unread).
     var unread_boundary_idx: ?usize = null;
-    if (messages.len == 0) {
-        rs.has_seen_messages = false;
-        rs.unread_below_count = 0;
-        rs.setLastSeen(null);
-        rs.setKnownLast(null);
-    } else {
-        const newest_key = messageKey(&newest_buf, messages[messages.len - 1], messages.len - 1);
-        if (!rs.has_seen_messages or (at_end and !rs.loading_older_anchor)) {
-            rs.has_seen_messages = true;
-            rs.unread_below_count = 0;
-            rs.setLastSeen(newest_key);
-            rs.setKnownLast(newest_key);
-        } else {
-            if (rs.last_seen_key) |seen_key| {
-                var key_buf: [64]u8 = undefined;
-                for (messages, 0..) |m, idx| {
-                    if (std.mem.eql(u8, messageKey(&key_buf, m, idx), seen_key)) {
-                        var new_synced: usize = 0;
-                        var first_new: ?usize = null;
-                        for (messages[idx + 1 ..], idx + 1..) |later, later_idx| {
-                            if (later.delivery == .synced) {
-                                if (first_new == null) first_new = later_idx;
-                                new_synced += 1;
-                            }
-                        }
-                        unread_boundary_idx = first_new;
-                        rs.unread_below_count = new_synced;
-                        break;
-                    }
-                }
-            }
-            if (rs.known_last_key == null or !std.mem.eql(u8, rs.known_last_key.?, newest_key)) {
-                rs.setKnownLast(newest_key);
+    var latest_synced_pos: ?i64 = null;
+    for (messages) |m| {
+        if (m.delivery == .synced) {
+            if (m.position) |pos| {
+                if (latest_synced_pos == null or pos > latest_synced_pos.?) latest_synced_pos = pos;
             }
         }
     }
+    if (messages.len == 0) {
+        if (!allow_load_older or (!self.reader.dirty and self.reader.job == null)) {
+            rs.has_seen_messages = false;
+            rs.unread_below_count = 0;
+            rs.last_seen_pos = null;
+        }
+    } else if (!rs.has_seen_messages or (at_end and !rs.loading_older_anchor)) {
+        rs.has_seen_messages = true;
+        rs.unread_below_count = 0;
+        if (latest_synced_pos) |pos| rs.last_seen_pos = pos;
+    } else if (rs.last_seen_pos) |seen_pos| {
+        var new_synced: usize = 0;
+        var first_new: ?usize = null;
+        for (messages, 0..) |m, idx| {
+            if (m.delivery != .synced) continue;
+            const pos = m.position orelse continue;
+            if (pos <= seen_pos) continue;
+            if (current_user) |me| {
+                if (std.mem.eql(u8, m.sender, me)) continue;
+            }
+            if (first_new == null) first_new = idx;
+            new_synced += 1;
+        }
+        unread_boundary_idx = first_new;
+        rs.unread_below_count = new_synced;
+    }
 
-    if (allow_load_older and (self.reader.has_older or self.reader.loading_older)) {
+    if (show_load_older) {
         ui.key(c, "load-older");
         const top_bar = ui.div(c).row().wFull().h(36).itemsCenter().justifyCenter().pb(6);
         if (self.reader.loading_older) {
             ui.text(c, "Loading older messages…", .{ .size = 13, .color = c.theme.muted });
         } else if (design.link(c, "Load older messages")) {
             if (self.reader.loadOlder()) {
-                rs.loaded_limit = self.reader.limit;
+                rs.following = false;
+                c.scroll_follow.put(c.gpa, scroll_id, false) catch {};
                 rs.loading_older_anchor = true;
+                rs.older_load_settled = false;
                 c.changed = true;
             }
         }
         top_bar.end();
+    } else if (show_history_start) {
+        // Reserve the same 36pt slot at the top once pagination reaches the beginning of cached history
+        // so non-renderable final pages never shift message bodies upward even at scroll offset 0.
+        ui.key(c, "load-older");
+        const top_bar = ui.div(c).row().wFull().h(36).itemsCenter().justifyCenter().pb(6);
+        ui.text(c, "Beginning of cached history", .{ .size = 12, .color = c.theme.muted });
+        top_bar.end();
     }
 
     if (messages.len == 0 and !self.reader.failed) {
-        ui.text(c, if (self.reader.job != null) "Loading messages…" else "No recent messages", .{ .color = c.theme.muted });
+        ui.text(c, "No recent messages", .{ .color = c.theme.muted });
     }
 
     var next_anchor_id: u64 = 0;
@@ -356,9 +427,8 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
         ui.key(c, row_key);
         const top_pad: f32 = if (idx == 0 or date_changed or is_unread_boundary) 0 else if (grouped) 4 else 18;
         const item = ui.div(c).column().wFull().pt(top_pad);
-        // Anchor the inner row (excluding `top_pad`) so prepend/group-spacing transitions never shift text.
         const row = ui.div(c).row().wFull().gap(14);
-        const row_id = row.c.node(row.index).id;
+        var body_id: u64 = 0;
         if (!grouped) {
             const avatar = ui.div(c).size(38, 38).roundedFull().bg(c.theme.surface_hover).center();
             ui.text(c, initial(m.sender), .{ .weight = .bold });
@@ -383,22 +453,30 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
                 }
             }
             meta.end();
+            ui.key(c, "body");
+            const body_wrap = ui.div(c).wFull();
+            body_id = body_wrap.c.node(body_wrap.index).id;
             ui.text(c, m.body, .{ .size = 15, .wrap = true });
+            body_wrap.end();
             block.end();
         } else {
             ui.div(c).w(38).h(1).end();
             const block = ui.div(c).column().grow();
+            ui.key(c, "body");
+            const body_wrap = ui.div(c).wFull();
+            body_id = body_wrap.c.node(body_wrap.index).id;
             ui.text(c, m.body, .{ .size = 15, .wrap = true });
+            body_wrap.end();
             block.end();
         }
         row.end();
         item.end();
 
         if (!adjusted and next_anchor_id == 0 and prev_box_rect != null and (!at_end or rs.loading_older_anchor)) {
-            if (c.rects.get(row_id)) |rr| {
-                if (rr.y + rr.h > prev_box_rect.?.y) {
-                    next_anchor_id = row_id;
-                    next_anchor_content_y = (rr.y - prev_box_rect.?.y) + layout_scroll;
+            if (c.rects.get(body_id)) |br| {
+                if (br.y + br.h > prev_box_rect.?.y) {
+                    next_anchor_id = body_id;
+                    next_anchor_content_y = (br.y - prev_box_rect.?.y) + rect_scroll;
                 }
             }
         }
@@ -406,11 +484,11 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
     ui.end(c);
 
     if (at_end and !rs.loading_older_anchor) {
-        rs.anchor_id = 0;
-    } else if (!adjusted and next_anchor_id != 0) {
-        rs.anchor_id = next_anchor_id;
+        rs.anchor_body_id = 0;
+    } else if (!adjusted and !dragging_thumb and !overscrolling and !settling_overscroll and next_anchor_id != 0) {
+        rs.anchor_body_id = next_anchor_id;
         rs.anchor_content_y = next_anchor_content_y;
-    } else if (rs.anchor_id == 0 and prev_max > 0) {
+    } else if (rs.anchor_body_id == 0 and prev_max > 0 and !at_end) {
         // Schedule one immediate frame so a fresh scroll-up transition captures its reading anchor.
         c.frameIn(0);
     }
@@ -423,13 +501,13 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
             "Jump to latest";
         if (ui.button(c, jump_label, .{ .size = 13, .focusable = true }).clicked) {
             ui.scrollToEnd(c, scroll_id);
-            rs.anchor_id = 0;
+            c.scroll_follow.put(c.gpa, scroll_id, true) catch {};
+            rs.following = true;
+            rs.anchor_body_id = 0;
             rs.loading_older_anchor = false;
+            rs.older_load_settled = false;
             rs.unread_below_count = 0;
-            if (messages.len > 0) {
-                var last_buf: [64]u8 = undefined;
-                rs.setLastSeen(messageKey(&last_buf, messages[messages.len - 1], messages.len - 1));
-            }
+            if (latest_synced_pos) |pos| rs.last_seen_pos = pos;
             c.changed = true;
         }
         jump_bar.end();
@@ -492,6 +570,13 @@ pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("m
 }
 
 pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io, root: Text, session: ?*const @import("matrix").auth.Session) void {
+    // Apply deferred room selection between build passes so the previous room's state is never
+    // rendered against a freshly cleared reader in the same frame.
+    if (self.pending_select) |next_id| {
+        self.pending_select = null;
+        defer gpa.free(next_id);
+        self.select(io, next_id);
+    }
     const compact = c.size.w < 700;
     const rooms = if (session == null) &sample_rooms else self.worker.rooms.items;
     const active: ?Inbox.Room = for (rooms) |room| {
@@ -502,7 +587,7 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
     } else if (self.selected != null) self.select(io, null);
     if (session) |s| if (self.selected) |id| self.reader.poll(io, root, s, id, self.worker.offline);
 
-    if (self.worker.hasPendingCommands()) {
+    if (self.worker.hasPendingCommands() or self.pending_select != null) {
         c.frameIn(0.01);
     } else if (self.reader.job != null or self.worker.isBusy()) {
         c.frameIn(if (self.reader.job != null or !self.worker.ready) 0.05 else 0.25);
@@ -522,9 +607,12 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
         ui.text(c, session_mod.save_warning_message, .{ .size = 13, .color = c.theme.muted });
         notice.end();
     }
+    // Explicit keys on body and chat keep timeline scroll IDs stable across compact toggles and banners.
+    ui.key(c, "ws-body");
     const body = ui.div(c).row().wFull().grow();
     defer body.end();
     if (!compact or !self.show_room or active == null) {
+        ui.key(c, "ws-side");
         const side = ui.div(c).column().w(if (compact) c.size.w else 282).hFull().bg(c.theme.surface).p(16).gap(16);
         defer side.end();
         {
@@ -546,8 +634,9 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
             design.room(c, initial(room.title), room.title, room.notification_count, room.highlight_count);
             row.end();
             if (row.clicked()) {
-                self.select(io, room.id);
+                if (!current) self.queueSelect(room.id);
                 self.show_room = true;
+                c.frameIn(0);
                 c.changed = true;
             }
         }
@@ -558,6 +647,7 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
         if (compact) return;
     }
     if (!compact) ui.div(c).w(1).hFull().bg(c.theme.border).end();
+    ui.key(c, "ws-chat");
     const chat = ui.div(c).column().grow().hFull().clip();
     defer chat.end();
     const room = active orelse {
@@ -584,8 +674,9 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
         warning.end();
     }
     const messages: []const Inbox.Message = if (session != null) self.reader.messages.items else if (std.mem.eql(u8, room.id, "design")) &sample_messages else &.{.{ .sender = "@morgan:example.org", .time = "10:24", .body = "Encrypted message" }};
-    self.viewTimeline(c, room, messages, session != null);
+    self.viewTimeline(c, room, messages, session != null, if (session) |s| s.user_id else null);
     ui.divider(c);
+    ui.key(c, "ws-composer");
     const composer = ui.div(c).column().wFull().px(18).py(12).gap(6).bg(c.theme.surface);
     defer composer.end();
     if (session == null) {
@@ -598,6 +689,7 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
         } else if (self.send_error) {
             ui.text(c, "Could not queue message. Check your text and try again.", .{ .size = 12, .color = c.theme.text });
         }
+        ui.key(c, "ws-composer-bar");
         const bar = ui.div(c).row().wFull().itemsCenter().gap(10);
         defer bar.end();
         ui.key(c, c.print("composer:{d}:{s}", .{ self.session_generation, room.id }));
@@ -662,7 +754,7 @@ test "timeline keeps anchored message steady when an above-viewport message expa
             }
             const root = ui.div(c).column().sizeFull().bg(c.theme.background);
             defer root.end();
-            self.ws.viewTimeline(c, .{ .id = "!var:test", .title = "Var" }, &self.messages, false);
+            self.ws.viewTimeline(c, .{ .id = "!var:test", .title = "Var" }, &self.messages, false, null);
         }
     };
 
@@ -709,4 +801,113 @@ test "timeline keeps anchored message steady when an above-viewport message expa
     const anchor_after = tester.findText("Anchor message body") orelse return error.TextNotFound;
     try std.testing.expect(@abs(anchor_after.y - anchor_before.y) <= 2.0);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
+}
+
+test "timeline keeps wheel scroll position across retained frame and next full build" {
+    const Scene = struct {
+        ws: Workspace = .{},
+        messages: [30]Inbox.Message = undefined,
+        tick: usize = 0,
+
+        fn view(self: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).column().sizeFull().bg(c.theme.background);
+            defer root.end();
+            ui.text(c, c.print("tick:{d}", .{self.tick}), .{ .size = 12 });
+            self.ws.viewTimeline(c, .{ .id = "!wheel:test", .title = "Wheel" }, &self.messages, false, null);
+        }
+    };
+
+    var scene: Scene = .{};
+    defer scene.ws.deinit(std.testing.io);
+    var id_bufs: [30][16]u8 = undefined;
+    for (0..30) |i| {
+        const eid = try std.fmt.bufPrint(&id_bufs[i], "$w_{d:0>2}", .{i});
+        scene.messages[i] = .{
+            .sender = if (i % 2 == 0) "@alice:test" else "@bob:test",
+            .time = "10:00",
+            .timestamp_ms = 1_700_000_000_000 + @as(u64, i) * 120_000,
+            .body = "Scrollable timeline row body",
+            .event_id = eid,
+        };
+    }
+
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&scene, Scene.view), .{ .width = 640, .height = 360 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    const rs = scene.ws.room_states.getPtr("!wheel:test") orelse return error.MissingRoomState;
+    const scroll_id = rs.scroll_id;
+    const box_rect = tester.ctx.rects.get(scroll_id) orelse return error.MissingScrollRect;
+    const cx = box_rect.x + box_rect.w * 0.5;
+    const cy = box_rect.y + box_rect.h * 0.5;
+
+    // First wheel up leaves end and establishes an anchor.
+    tester.scroll(cx, cy, 120);
+    tester.settle(0.2);
+    try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
+    try std.testing.expect(rs.anchor_body_id != 0);
+
+    // Second wheel up exercises NanoUI's retained scroll path (translating rects without full rebuild).
+    const before_wheel = ui.scrollOffset(&tester.ctx, scroll_id, .y);
+    tester.scroll(cx, cy, 60);
+    const after_wheel = ui.scrollOffset(&tester.ctx, scroll_id, .y);
+    try std.testing.expect(after_wheel < before_wheel - 10);
+
+    // Trigger a full rebuild; anchor compensation must NOT undo the user's wheel scroll.
+    scene.tick += 1;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    const after_rebuild = ui.scrollOffset(&tester.ctx, scroll_id, .y);
+    try std.testing.expect(@abs(after_rebuild - after_wheel) <= 1.0);
+}
+
+test "timeline keeps anchored message body steady when same-author prepend merges it into a group" {
+    const Scene = struct {
+        ws: Workspace = .{},
+        all: [30]Inbox.Message = undefined,
+        start: usize = 10,
+
+        fn view(self: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).column().sizeFull().bg(c.theme.background);
+            defer root.end();
+            self.ws.viewTimeline(c, .{ .id = "!grp-pre:test", .title = "Grp" }, self.all[self.start..], false, null);
+        }
+    };
+
+    var scene: Scene = .{};
+    defer scene.ws.deinit(std.testing.io);
+    var id_bufs: [30][16]u8 = undefined;
+    var body_bufs: [30][32]u8 = undefined;
+    for (0..30) |i| {
+        const eid = try std.fmt.bufPrint(&id_bufs[i], "$gp_{d:0>2}", .{i});
+        const body = try std.fmt.bufPrint(&body_bufs[i], "Same author msg {d}", .{i});
+        scene.all[i] = .{
+            .sender = "@alice:test",
+            .time = "10:00",
+            .timestamp_ms = 1_700_000_000_000 + @as(u64, i) * 60_000,
+            .body = body,
+            .event_id = eid,
+        };
+    }
+
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&scene, Scene.view), .{ .width = 640, .height = 240 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    const rs = scene.ws.room_states.getPtr("!grp-pre:test") orelse return error.MissingRoomState;
+    const scroll_id = rs.scroll_id;
+    ui.setScrollOffset(&tester.ctx, scroll_id, .y, 0);
+    tester.settle(0.2);
+    try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
+
+    // Message 10 currently renders ungrouped (with sender header). Prepending messages 0..9 from
+    // @alice:test 1 minute earlier merges message 10 into a grouped continuation row.
+    const body_before = tester.findText("Same author msg 10") orelse return error.TextNotFound;
+    scene.start = 0;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    const body_after = tester.findText("Same author msg 10") orelse return error.TextNotFound;
+    try std.testing.expect(@abs(body_after.y - body_before.y) <= 2.0);
 }
