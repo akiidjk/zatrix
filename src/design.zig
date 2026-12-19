@@ -108,7 +108,14 @@ pub fn artwork(c: *ui.Context) void {
     }
 }
 
-pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usize) void {
+fn pill(c: *ui.Context, label: []const u8, bg: Color, fg: Color, border_color: ?Color) void {
+    var box = ui.div(c).px(8).py(2).rounded(10).bg(bg);
+    if (border_color) |b| box = box.border(b);
+    defer box.end();
+    ui.text(c, label, .{ .size = 11, .weight = .semibold, .color = fg });
+}
+
+pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usize, highlight: usize) void {
     const row = ui.div(c).row().wFull().itemsCenter().gap(12);
     defer row.end();
     {
@@ -116,7 +123,16 @@ pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usiz
         defer avatar.end();
         ui.text(c, initial, .{ .weight = .bold });
     }
-    ui.text(c, title, .{ .weight = if (unread > 0) .semibold else .regular });
+    ui.text(c, title, .{ .weight = if (unread > 0 or highlight > 0) .semibold else .regular, .truncate = .ellipsis });
     ui.spacer(c);
-    if (unread > 0) ui.badge(c, c.print("{d}", .{unread}), c.theme.accent);
+    // Use `@` text prefix alongside solid accent fill (`accent_text` on `accent` >= 4.5:1 in all
+    // presets including Cobalt) so mentions never rely on color alone and remain legible on hover.
+    if (highlight > 0) {
+        const count = @max(unread, highlight);
+        const label = if (count > 99) "@ 99+" else c.print("@ {d}", .{count});
+        pill(c, label, c.theme.accent, c.theme.accent_text, null);
+    } else if (unread > 0) {
+        const label = if (unread > 99) "99+" else c.print("{d}", .{unread});
+        pill(c, label, c.theme.background, c.theme.text, c.theme.border);
+    }
 }
