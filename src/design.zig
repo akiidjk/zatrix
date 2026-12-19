@@ -108,7 +108,7 @@ pub fn artwork(c: *ui.Context) void {
     }
 }
 
-pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usize) void {
+pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usize, highlight: usize) void {
     const row = ui.div(c).row().wFull().itemsCenter().gap(12);
     defer row.end();
     {
@@ -116,7 +116,12 @@ pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usiz
         defer avatar.end();
         ui.text(c, initial, .{ .weight = .bold });
     }
-    ui.text(c, title, .{ .weight = if (unread > 0) .semibold else .regular });
+    ui.text(c, title, .{ .weight = if (unread > 0 or highlight > 0) .semibold else .regular, .truncate = .ellipsis });
     ui.spacer(c);
-    if (unread > 0) ui.badge(c, c.print("{d}", .{unread}), c.theme.accent);
+    // Use `@` text prefix alongside accent fill so mentions never rely on color alone.
+    if (highlight > 0) {
+        ui.badge(c, c.print("@ {d}", .{@max(unread, highlight)}), c.theme.accent);
+    } else if (unread > 0) {
+        ui.badge(c, c.print("{d}", .{unread}), c.theme.surface_hover);
+    }
 }

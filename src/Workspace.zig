@@ -25,8 +25,41 @@ pub const Draft = struct {
     }
 };
 
+pub const RoomState = struct {
+    scroll_id: u64 = 0,
+    loaded_limit: usize = Inbox.Reader.default_page_size,
+    anchor_id: u64 = 0,
+    anchor_content_y: f32 = 0,
+    loading_older_anchor: bool = false,
+    has_seen_messages: bool = false,
+    last_seen_key: ?[]u8 = null,
+    known_last_key: ?[]u8 = null,
+    unread_below_count: usize = 0,
+    last_content_hash: u64 = 0,
+    last_box_w: f32 = 0,
+
+    fn replaceOwned(slot: *?[]u8, value: ?Text) void {
+        if (slot.*) |old| gpa.free(old);
+        slot.* = if (value) |v| gpa.dupe(u8, v) catch null else null;
+    }
+
+    fn setLastSeen(self: *RoomState, value: ?Text) void {
+        replaceOwned(&self.last_seen_key, value);
+    }
+
+    fn setKnownLast(self: *RoomState, value: ?Text) void {
+        replaceOwned(&self.known_last_key, value);
+    }
+
+    fn deinit(self: *RoomState) void {
+        self.setLastSeen(null);
+        self.setKnownLast(null);
+    }
+};
+
 query: ui.TextBuffer = .{},
 drafts: std.StringHashMapUnmanaged(Draft) = .empty,
+room_states: std.StringHashMapUnmanaged(RoomState) = .empty,
 seen_edit_ids: std.AutoHashMapUnmanaged(u64, void) = .empty,
 worker: Inbox.Worker = .{},
 reader: Inbox.Reader = .{},
@@ -43,6 +76,14 @@ fn draftEntryAlloc(self: *Workspace, room_id: Text) !*Draft {
     return self.drafts.getPtr(key).?;
 }
 
+fn roomStateEntryAlloc(self: *Workspace, room_id: Text) !*RoomState {
+    if (self.room_states.getPtr(room_id)) |entry| return entry;
+    const key = try gpa.dupe(u8, room_id);
+    errdefer gpa.free(key);
+    try self.room_states.put(gpa, key, .{});
+    return self.room_states.getPtr(key).?;
+}
+
 pub fn draftFor(self: *Workspace, room_id: Text) ?*ui.TextBuffer {
     const entry = self.draftEntryAlloc(room_id) catch return null;
     return &entry.buffer;
@@ -55,6 +96,14 @@ fn purgeEditId(c: *ui.Context, id: u64) void {
         var undo = kv.value.undo;
         undo.deinit(c.gpa);
     }
+}
+
+fn purgeScrollId(c: *ui.Context, id: u64) void {
+    if (id == 0) return;
+    _ = c.scroll.remove(id);
+    _ = c.scroll_max.remove(id);
+    _ = c.scroll_follow.remove(id);
+    _ = c.scroll_seen.remove(id);
 }
 
 fn trackEditId(self: *Workspace, id: u64) void {
@@ -71,6 +120,13 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         while (seen_iter.next()) |id| purgeEditId(ctx, id.*);
     }
     self.seen_edit_ids.deinit(gpa);
+    var rs_iter = self.room_states.iterator();
+    while (rs_iter.next()) |entry| {
+        if (c) |ctx| purgeScrollId(ctx, entry.value_ptr.scroll_id);
+        gpa.free(entry.key_ptr.*);
+        entry.value_ptr.deinit();
+    }
+    self.room_states.deinit(gpa);
     var iter = self.drafts.iterator();
     while (iter.next()) |entry| {
         if (c) |ctx| purgeEditId(ctx, entry.value_ptr.buffer.last_id);
@@ -103,8 +159,281 @@ fn select(self: *Workspace, io: std.Io, id: ?Text) void {
     self.reader.deinit(io);
     if (self.selected) |old| gpa.free(old);
     self.selected = next;
+    if (next) |key| {
+        if (self.room_states.getPtr(key)) |rs| {
+            self.reader.setLimit(rs.loaded_limit);
+        }
+    }
     self.reader.dirty = next != null;
     self.send_error = false;
+}
+
+fn messageKey(buf: *[64]u8, m: Inbox.Message, idx: usize) Text {
+    if (m.transaction_id) |txn_id| return txn_id;
+    if (m.event_id) |eid| return eid;
+    return std.fmt.bufPrint(buf, "msg:{d}", .{idx}) catch "msg";
+}
+
+fn hashMessages(messages: []const Inbox.Message) u64 {
+    var hasher = std.hash.Wyhash.init(messages.len);
+    for (messages) |m| {
+        if (m.event_id) |eid| hasher.update(eid);
+        if (m.transaction_id) |txn| hasher.update(txn);
+        hasher.update(m.sender);
+        hasher.update(&.{0});
+        hasher.update(m.body);
+        hasher.update(&.{@backingInt(m.delivery)});
+    }
+    return hasher.final();
+}
+
+fn renderSectionDivider(c: *ui.Context, key_str: Text, label: Text, emphasized: bool) void {
+    ui.key(c, key_str);
+    const bar = ui.div(c).row().wFull().itemsCenter().gap(10).py(12);
+    defer bar.end();
+    ui.div(c).grow().h(1).bg(if (emphasized) c.theme.accent else c.theme.border).end();
+    ui.text(c, label, .{
+        .size = 12,
+        .weight = if (emphasized) .semibold else .medium,
+        .color = if (emphasized) c.theme.text else c.theme.muted,
+    });
+    ui.div(c).grow().h(1).bg(if (emphasized) c.theme.accent else c.theme.border).end();
+}
+
+fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []const Inbox.Message, allow_load_older: bool) void {
+    const rs = self.roomStateEntryAlloc(room.id) catch {
+        const scroll_id = ui.scrollBox(c, .{
+            .width = .fill,
+            .grow = 1,
+            .follow_end = true,
+            .padding = .all(22),
+            .gap = 0,
+        }, c.print("timeline:{d}:{s}", .{ self.session_generation, room.id }));
+        defer ui.end(c);
+        _ = scroll_id;
+        if (messages.len == 0 and !self.reader.failed) ui.text(c, "No recent messages", .{ .color = c.theme.muted });
+        return;
+    };
+
+    const scroll_key = c.print("timeline:{d}:{s}", .{ self.session_generation, room.id });
+    const scroll_id = ui.scrollBox(c, .{
+        .width = .fill,
+        .grow = 1,
+        .follow_end = true,
+        .padding = .all(22),
+        .gap = 0,
+    }, scroll_key);
+    rs.scroll_id = scroll_id;
+
+    const prev_box_rect = c.rects.get(scroll_id);
+    const prev_scroll = ui.scrollOffset(c, scroll_id, .y);
+    const prev_max = ui.scrollMax(c, scroll_id);
+    const at_end = ui.scrollAtEnd(c, scroll_id);
+    const layout_scroll = c.scroll_seen.get(scroll_id) orelse prev_scroll;
+
+    // Preserve the reading anchor when older history is prepended or content above the viewport
+    // changes height. Using content coordinates (rel_y + layout_scroll) keeps user wheel scrolling
+    // completely separate from layout shifts so we never fight the user or oscillate.
+    if (self.reader.failed and !self.reader.loading_older) rs.loading_older_anchor = false;
+    var adjusted = false;
+    if (rs.anchor_id != 0 and prev_box_rect != null and (!at_end or rs.loading_older_anchor)) {
+        if (c.rects.get(rs.anchor_id)) |anchor_rect| {
+            const new_content_y = (anchor_rect.y - prev_box_rect.?.y) + layout_scroll;
+            const delta = new_content_y - rs.anchor_content_y;
+            if (@abs(delta) > 0.5) {
+                const desired_scroll = prev_scroll + delta;
+                const clamped_scroll = @max(0, desired_scroll);
+                ui.setScrollOffset(c, scroll_id, .y, clamped_scroll);
+                rs.anchor_content_y = new_content_y;
+                if (!self.reader.loading_older) rs.loading_older_anchor = false;
+                adjusted = true;
+                c.frameIn(0);
+            }
+        }
+    }
+
+    const content_hash = hashMessages(messages);
+    const box_w: f32 = if (prev_box_rect) |r| r.w else 0;
+    if (rs.anchor_id != 0 and (!at_end or rs.loading_older_anchor)) {
+        if (content_hash != rs.last_content_hash or (box_w > 0 and rs.last_box_w > 0 and @abs(box_w - rs.last_box_w) > 0.5)) {
+            c.frameIn(0);
+        }
+    }
+    rs.last_content_hash = content_hash;
+    rs.last_box_w = box_w;
+
+    var newest_buf: [64]u8 = undefined;
+    var unread_boundary_idx: ?usize = null;
+    if (messages.len == 0) {
+        rs.has_seen_messages = false;
+        rs.unread_below_count = 0;
+        rs.setLastSeen(null);
+        rs.setKnownLast(null);
+    } else {
+        const newest_key = messageKey(&newest_buf, messages[messages.len - 1], messages.len - 1);
+        if (!rs.has_seen_messages or (at_end and !rs.loading_older_anchor)) {
+            rs.has_seen_messages = true;
+            rs.unread_below_count = 0;
+            rs.setLastSeen(newest_key);
+            rs.setKnownLast(newest_key);
+        } else {
+            if (rs.last_seen_key) |seen_key| {
+                var key_buf: [64]u8 = undefined;
+                for (messages, 0..) |m, idx| {
+                    if (std.mem.eql(u8, messageKey(&key_buf, m, idx), seen_key)) {
+                        var new_synced: usize = 0;
+                        var first_new: ?usize = null;
+                        for (messages[idx + 1 ..], idx + 1..) |later, later_idx| {
+                            if (later.delivery == .synced) {
+                                if (first_new == null) first_new = later_idx;
+                                new_synced += 1;
+                            }
+                        }
+                        unread_boundary_idx = first_new;
+                        rs.unread_below_count = new_synced;
+                        break;
+                    }
+                }
+            }
+            if (rs.known_last_key == null or !std.mem.eql(u8, rs.known_last_key.?, newest_key)) {
+                rs.setKnownLast(newest_key);
+            }
+        }
+    }
+
+    if (allow_load_older and (self.reader.has_older or self.reader.loading_older)) {
+        ui.key(c, "load-older");
+        const top_bar = ui.div(c).row().wFull().h(36).itemsCenter().justifyCenter().pb(6);
+        if (self.reader.loading_older) {
+            ui.text(c, "Loading older messages…", .{ .size = 13, .color = c.theme.muted });
+        } else if (design.link(c, "Load older messages")) {
+            if (self.reader.loadOlder()) {
+                rs.loaded_limit = self.reader.limit;
+                rs.loading_older_anchor = true;
+                c.changed = true;
+            }
+        }
+        top_bar.end();
+    }
+
+    if (messages.len == 0 and !self.reader.failed) {
+        ui.text(c, if (self.reader.job != null) "Loading messages…" else "No recent messages", .{ .color = c.theme.muted });
+    }
+
+    var next_anchor_id: u64 = 0;
+    var next_anchor_content_y: f32 = 0;
+    for (messages, 0..) |m, idx| {
+        const date_changed = blk: {
+            const ts = m.timestamp_ms orelse break :blk false;
+            if (idx == 0) break :blk true;
+            const prev_ts = messages[idx - 1].timestamp_ms orelse break :blk true;
+            break :blk Inbox.utcDay(ts) != Inbox.utcDay(prev_ts);
+        };
+        if (date_changed) {
+            const day = Inbox.utcDay(m.timestamp_ms.?);
+            var date_buf: [14]u8 = undefined;
+            const label = Inbox.formatUtcDate(day, &date_buf);
+            renderSectionDivider(c, c.print("date:{d}", .{day}), label, false);
+        }
+
+        const is_unread_boundary = unread_boundary_idx != null and unread_boundary_idx.? == idx;
+        if (is_unread_boundary) {
+            renderSectionDivider(c, "unread-boundary", "New messages", true);
+        }
+
+        const grouped = blk: {
+            if (idx == 0 or date_changed or is_unread_boundary) break :blk false;
+            const prev = messages[idx - 1];
+            if (prev.delivery != .synced or m.delivery != .synced) break :blk false;
+            if (!std.mem.eql(u8, prev.sender, m.sender)) break :blk false;
+            const prev_ts = prev.timestamp_ms orelse break :blk false;
+            const curr_ts = m.timestamp_ms orelse break :blk false;
+            break :blk curr_ts >= prev_ts and (curr_ts - prev_ts) <= Inbox.group_window_ms;
+        };
+
+        var key_buf: [64]u8 = undefined;
+        const row_key = messageKey(&key_buf, m, idx);
+        ui.key(c, row_key);
+        const top_pad: f32 = if (idx == 0 or date_changed or is_unread_boundary) 0 else if (grouped) 4 else 18;
+        const item = ui.div(c).column().wFull().pt(top_pad);
+        // Anchor the inner row (excluding `top_pad`) so prepend/group-spacing transitions never shift text.
+        const row = ui.div(c).row().wFull().gap(14);
+        const row_id = row.c.node(row.index).id;
+        if (!grouped) {
+            const avatar = ui.div(c).size(38, 38).roundedFull().bg(c.theme.surface_hover).center();
+            ui.text(c, initial(m.sender), .{ .weight = .bold });
+            avatar.end();
+            const block = ui.div(c).column().grow().gap(6);
+            const meta = ui.div(c).row().wFull().itemsCenter().gap(10);
+            ui.text(c, m.sender, .{ .size = 14, .weight = .semibold, .truncate = .ellipsis });
+            const status_label = switch (m.delivery) {
+                .synced => c.print("{s} UTC", .{m.time}),
+                .pending => "Sending…",
+                .queued_offline => "Queued offline",
+                .sent => "Sent",
+                .failed => "Failed to send",
+            };
+            ui.text(c, status_label, .{ .size = 12, .color = if (m.delivery == .failed) c.theme.text else c.theme.muted });
+            if (m.delivery == .failed) {
+                if (m.transaction_id) |txn_id| {
+                    ui.key(c, txn_id);
+                    if (design.link(c, "Dismiss")) {
+                        if (self.worker.dismissOutbox(txn_id)) c.changed = true;
+                    }
+                }
+            }
+            meta.end();
+            ui.text(c, m.body, .{ .size = 15, .wrap = true });
+            block.end();
+        } else {
+            ui.div(c).w(38).h(1).end();
+            const block = ui.div(c).column().grow();
+            ui.text(c, m.body, .{ .size = 15, .wrap = true });
+            block.end();
+        }
+        row.end();
+        item.end();
+
+        if (!adjusted and next_anchor_id == 0 and prev_box_rect != null and (!at_end or rs.loading_older_anchor)) {
+            if (c.rects.get(row_id)) |rr| {
+                if (rr.y + rr.h > prev_box_rect.?.y) {
+                    next_anchor_id = row_id;
+                    next_anchor_content_y = (rr.y - prev_box_rect.?.y) + layout_scroll;
+                }
+            }
+        }
+    }
+    ui.end(c);
+
+    if (at_end and !rs.loading_older_anchor) {
+        rs.anchor_id = 0;
+    } else if (!adjusted and next_anchor_id != 0) {
+        rs.anchor_id = next_anchor_id;
+        rs.anchor_content_y = next_anchor_content_y;
+    } else if (rs.anchor_id == 0 and prev_max > 0) {
+        // Schedule one immediate frame so a fresh scroll-up transition captures its reading anchor.
+        c.frameIn(0);
+    }
+
+    if (!at_end and prev_max > 0) {
+        const jump_bar = ui.div(c).row().wFull().center().px(18).py(6).bg(c.theme.surface);
+        const jump_label = if (rs.unread_below_count > 0)
+            c.print("Jump to latest ({d} new)", .{rs.unread_below_count})
+        else
+            "Jump to latest";
+        if (ui.button(c, jump_label, .{ .size = 13, .focusable = true }).clicked) {
+            ui.scrollToEnd(c, scroll_id);
+            rs.anchor_id = 0;
+            rs.loading_older_anchor = false;
+            rs.unread_below_count = 0;
+            if (messages.len > 0) {
+                var last_buf: [64]u8 = undefined;
+                rs.setLastSeen(messageKey(&last_buf, messages[messages.len - 1], messages.len - 1));
+            }
+            c.changed = true;
+        }
+        jump_bar.end();
+    }
 }
 
 fn initial(name: Text) Text {
@@ -214,7 +543,7 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
             const current = std.mem.eql(u8, self.selected orelse "", room.id);
             ui.key(c, room.id);
             const row = ui.div(c).wFull().p(10).rounded(system.radius).clip().bg(if (current) c.theme.surface_hover else c.theme.surface).hover(c.theme.surface_hover);
-            design.room(c, initial(room.title), room.title, 0);
+            design.room(c, initial(room.title), room.title, room.notification_count, room.highlight_count);
             row.end();
             if (row.clicked()) {
                 self.select(io, room.id);
@@ -255,47 +584,7 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
         warning.end();
     }
     const messages: []const Inbox.Message = if (session != null) self.reader.messages.items else if (std.mem.eql(u8, room.id, "design")) &sample_messages else &.{.{ .sender = "@morgan:example.org", .time = "10:24", .body = "Encrypted message" }};
-    {
-        _ = c.open(.{ .width = .fill, .grow = 1, .scroll = true, .follow_end = true, .padding = .all(22), .gap = 22 }, room.id);
-        defer c.end();
-        if (messages.len == 0 and !self.reader.failed) ui.text(c, if (self.reader.job != null) "Loading messages…" else "No recent messages", .{ .color = c.theme.muted });
-        for (messages, 0..) |m, idx| {
-            if (m.transaction_id) |txn_id| {
-                ui.key(c, txn_id);
-            } else if (m.event_id) |eid| {
-                ui.key(c, eid);
-            } else {
-                ui.key(c, c.print("msg:{d}", .{idx}));
-            }
-            const row = ui.div(c).row().wFull().gap(14);
-            defer row.end();
-            const avatar = ui.div(c).size(38, 38).roundedFull().bg(c.theme.surface_hover).center();
-            ui.text(c, initial(m.sender), .{ .weight = .bold });
-            avatar.end();
-            const block = ui.div(c).column().grow().gap(6);
-            defer block.end();
-            const meta = ui.div(c).row().wFull().itemsCenter().gap(10);
-            ui.text(c, m.sender, .{ .size = 14, .weight = .semibold, .truncate = .ellipsis });
-            const status_label = switch (m.delivery) {
-                .synced => c.print("{s} UTC", .{m.time}),
-                .pending => "Sending…",
-                .queued_offline => "Queued offline",
-                .sent => "Sent",
-                .failed => "Failed to send",
-            };
-            ui.text(c, status_label, .{ .size = 12, .color = if (m.delivery == .failed) c.theme.text else c.theme.muted });
-            if (m.delivery == .failed) {
-                if (m.transaction_id) |txn_id| {
-                    ui.key(c, txn_id);
-                    if (design.link(c, "Dismiss")) {
-                        if (self.worker.dismissOutbox(txn_id)) c.changed = true;
-                    }
-                }
-            }
-            meta.end();
-            ui.text(c, m.body, .{ .size = 15, .wrap = true });
-        }
-    }
+    self.viewTimeline(c, room, messages, session != null);
     ui.divider(c);
     const composer = ui.div(c).column().wFull().px(18).py(12).gap(6).bg(c.theme.surface);
     defer composer.end();
@@ -344,16 +633,80 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
 }
 
 const sample_rooms = [_]Inbox.Room{
-    .{ .id = "design", .title = "Zatrix design" },
+    .{ .id = "design", .title = "Zatrix design", .notification_count = 3, .highlight_count = 1 },
     .{ .id = "dev", .title = "Engineering", .encrypted = true },
-    .{ .id = "m", .title = "Morgan" },
+    .{ .id = "m", .title = "Morgan", .notification_count = 2 },
     .{ .id = "general", .title = "General" },
     .{ .id = "docs", .title = "Documentation" },
 };
 const sample_messages = [_]Inbox.Message{
-    .{ .sender = "@morgan:example.org", .time = "09:12", .body = "I put the first set of sketches in the design room." },
-    .{ .sender = "@alex:example.org", .time = "09:16", .body = "The narrow layout looks good. Can we keep the room search visible when the window gets smaller?" },
-    .{ .sender = "@morgan:example.org", .time = "09:18", .body = "Yes. The room list gets its own view on small screens." },
-    .{ .sender = "@sam:example.org", .time = "09:31", .body = "I tried the Paper theme this morning. It works well in daylight." },
-    .{ .sender = "@alex:example.org", .time = "09:42", .body = "Let’s compare both versions at the next design review." },
+    .{ .event_id = "$s1", .sender = "@morgan:example.org", .time = "23:52", .timestamp_ms = 1_700_005_920_000, .body = "I put the first set of sketches in the design room." },
+    .{ .event_id = "$s2", .sender = "@morgan:example.org", .time = "23:54", .timestamp_ms = 1_700_006_040_000, .body = "Consecutive notes from the same author group tightly while keeping the message body aligned." },
+    .{ .event_id = "$s3", .sender = "@alex:example.org", .time = "00:06", .timestamp_ms = 1_700_006_760_000, .body = "The narrow layout looks good.\nCan we keep the room search visible when the window gets smaller?" },
+    .{ .event_id = "$s4", .sender = "@morgan:example.org", .time = "00:08", .timestamp_ms = 1_700_006_880_000, .body = "Yes. The room list gets its own view on small screens." },
+    .{ .event_id = "$s5", .sender = "@sam:example.org", .time = "00:21", .timestamp_ms = 1_700_007_660_000, .body = "I tried the Paper theme this morning. It works well in daylight and high-contrast rooms." },
+    .{ .event_id = "$s6", .sender = "@alex:example.org", .time = "00:32", .timestamp_ms = 1_700_008_320_000, .body = "Let’s compare both versions at the next design review." },
 };
+
+test "timeline keeps anchored message steady when an above-viewport message expands" {
+    const Scene = struct {
+        ws: Workspace = .{},
+        messages: [24]Inbox.Message = undefined,
+        expanded: bool = false,
+
+        fn view(self: *@This(), c: *ui.Context) void {
+            if (self.expanded) {
+                self.messages[2].body = "Expanded multiline media preview placeholder.\nLine 2 with extra details about the attachment.\nLine 3 describing dimensions and layout metrics.\nLine 4 confirming anchor preservation.\nLine 5 keeping the reading position steady.\nLine 6 preventing any viewport jump.\nLine 7 testing variable height growth.\nLine 8 ending the expanded block.";
+            } else {
+                self.messages[2].body = "Short placeholder";
+            }
+            const root = ui.div(c).column().sizeFull().bg(c.theme.background);
+            defer root.end();
+            self.ws.viewTimeline(c, .{ .id = "!var:test", .title = "Var" }, &self.messages, false);
+        }
+    };
+
+    var scene: Scene = .{};
+    defer scene.ws.deinit(std.testing.io);
+    var id_bufs: [24][16]u8 = undefined;
+    for (0..24) |i| {
+        const eid = try std.fmt.bufPrint(&id_bufs[i], "$v_{d:0>2}", .{i});
+        scene.messages[i] = .{
+            .sender = if (i % 2 == 0) "@alice:test" else "@bob:test",
+            .time = "10:00",
+            .timestamp_ms = 1_700_000_000_000 + @as(u64, i) * 120_000,
+            .body = if (i == 2) "Short placeholder" else if (i == 12) "Anchor message body" else "Row content for scrolling",
+            .event_id = eid,
+        };
+    }
+
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&scene, Scene.view), .{ .width = 640, .height = 360 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    const rs = scene.ws.room_states.getPtr("!var:test") orelse return error.MissingRoomState;
+    const scroll_id = rs.scroll_id;
+    const box_rect = tester.ctx.rects.get(scroll_id) orelse return error.MissingScrollRect;
+
+    // Scroll so "Anchor message body" (index 12) sits near the top/middle of the viewport,
+    // with message index 2 strictly above the viewport.
+    const anchor_at_end = tester.findText("Anchor message body") orelse return error.TextNotFound;
+    const cur_scroll = ui.scrollOffset(&tester.ctx, scroll_id, .y);
+    const desired_scroll = @max(0, cur_scroll + (anchor_at_end.y - (box_rect.y + 80)));
+    ui.setScrollOffset(&tester.ctx, scroll_id, .y, desired_scroll);
+    tester.settle(0.2);
+    try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
+
+    const above_before = tester.findText("Short placeholder") orelse return error.TextNotFound;
+    try std.testing.expect(above_before.y + above_before.h < box_rect.y);
+    const anchor_before = tester.findText("Anchor message body") orelse return error.TextNotFound;
+
+    // Expand message 2 above the viewport from 1 line to 8 lines.
+    scene.expanded = true;
+    tester.settle(0.2);
+
+    const anchor_after = tester.findText("Anchor message body") orelse return error.TextNotFound;
+    try std.testing.expect(@abs(anchor_after.y - anchor_before.y) <= 2.0);
+    try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
+}

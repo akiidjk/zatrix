@@ -7,16 +7,46 @@ const gpa = std.heap.c_allocator;
 const Text = []const u8;
 const Session = matrix.auth.Session;
 
+pub const ms_per_day: u64 = 86_400_000;
+pub const group_window_ms: u64 = 300_000;
+
 pub const Delivery = enum { synced, pending, queued_offline, sent, failed };
-pub const Room = struct { id: Text, title: Text, encrypted: bool = false };
+pub const Room = struct {
+    id: Text,
+    title: Text,
+    encrypted: bool = false,
+    notification_count: u64 = 0,
+    highlight_count: u64 = 0,
+};
 pub const Message = struct {
     sender: Text,
     body: Text,
     time: Text,
+    timestamp_ms: ?u64 = null,
     delivery: Delivery = .synced,
     event_id: ?Text = null,
     transaction_id: ?Text = null,
 };
+
+pub fn utcDay(timestamp_ms: u64) u64 {
+    return timestamp_ms / ms_per_day;
+}
+
+/// Formats a UTC day count since 1970-01-01 as `YYYY-MM-DD UTC` without external dependencies.
+pub fn formatUtcDate(day: u64, buf: *[14]u8) Text {
+    const safe_day = @min(day, 2_932_896); // 9999-12-31
+    const z = safe_day + 719_468;
+    const era = z / 146_097;
+    const doe = z - era * 146_097;
+    const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    const y = yoe + era * 400;
+    const doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const mp = (5 * doy + 2) / 153;
+    const d = doy - (153 * mp + 2) / 5 + 1;
+    const m = if (mp < 10) mp + 3 else mp - 9;
+    const year = if (m <= 2) y + 1 else y;
+    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2} UTC", .{ year, m, d }) catch unreachable;
+}
 
 fn Snapshot(comptime T: type) type {
     return struct {
@@ -62,7 +92,12 @@ fn messageFromValue(a: std.mem.Allocator, event: std.json.Value) !?Message {
     if (stamp != .number_string) return null;
     const millis = std.fmt.parseInt(u64, stamp.number_string, 10) catch return null;
     const minutes = millis / 60000;
-    return .{ .sender = try a.dupe(u8, string(event, "sender") orelse return null), .body = try a.dupe(u8, body), .time = try std.fmt.allocPrint(a, "{d:0>2}:{d:0>2}", .{ minutes / 60 % 24, minutes % 60 }) };
+    return .{
+        .sender = try a.dupe(u8, string(event, "sender") orelse return null),
+        .body = try a.dupe(u8, body),
+        .time = try std.fmt.allocPrint(a, "{d:0>2}:{d:0>2}", .{ minutes / 60 % 24, minutes % 60 }),
+        .timestamp_ms = millis,
+    };
 }
 
 fn message(a: std.mem.Allocator, raw: Text) !?Message {
@@ -373,7 +408,13 @@ pub const Worker = struct {
             if (entry.value_ptr.membership != .join) continue;
             const id = try a.dupe(u8, entry.key_ptr.*);
             const encrypted = entry.value_ptr.stateEvent("m.room.encryption", "") != null;
-            try list.append(a, .{ .id = id, .title = try title(a, entry.value_ptr, id), .encrypted = encrypted });
+            try list.append(a, .{
+                .id = id,
+                .title = try title(a, entry.value_ptr, id),
+                .encrypted = encrypted,
+                .notification_count = entry.value_ptr.notification_count,
+                .highlight_count = entry.value_ptr.highlight_count,
+            });
         }
         std.mem.sort(Room, list.items, {}, struct {
             fn less(_: void, x: Room, y: Room) bool {
@@ -1137,13 +1178,39 @@ pub const Worker = struct {
 };
 
 pub const Reader = struct {
-    job: ?std.Io.Future(?Messages) = null,
+    pub const default_page_size: usize = 50;
+    pub const page_step: usize = 50;
+    const max_batch_rows: u32 = 50;
+
+    const ReadResult = struct {
+        messages: Messages,
+        has_older: bool,
+    };
+
+    job: ?std.Io.Future(?ReadResult) = null,
     done: std.atomic.Value(bool) = .init(false),
     messages: Messages = .{},
+    limit: usize = default_page_size,
+    has_older: bool = false,
+    loading_older: bool = false,
     failed: bool = false,
     dirty: bool = false,
 
-    fn read(io: std.Io, key: CacheKey, id: Text, offline: bool) !Messages {
+    /// Expands the cached history window by one page without clearing currently displayed messages.
+    pub fn loadOlder(self: *Reader) bool {
+        if (self.loading_older or !self.has_older) return false;
+        const next_limit = std.math.add(usize, self.limit, page_step) catch return false;
+        self.limit = next_limit;
+        self.loading_older = true;
+        self.dirty = true;
+        return true;
+    }
+
+    pub fn setLimit(self: *Reader, limit: usize) void {
+        self.limit = @max(default_page_size, limit);
+    }
+
+    fn read(io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize) !ReadResult {
         var db = try key.open(io);
         defer db.close();
         var result: Messages = .{};
@@ -1159,8 +1226,12 @@ pub const Reader = struct {
         var seen_events: std.StringHashMapUnmanaged(void) = .empty;
         var seen_txns: std.StringHashMapUnmanaged(void) = .empty;
         var before: ?i64 = null;
-        for (0..10) |_| {
-            var rows = try db.timeline(gpa, id, before, 10);
+        var remaining = limit;
+        var has_older = false;
+        while (remaining > 0) {
+            try io.checkCancel();
+            const batch: u32 = @intCast(@min(remaining, max_batch_rows));
+            var rows = try db.timeline(gpa, id, before, batch);
             defer rows.deinit();
             for (rows.items) |row| {
                 before = row.position;
@@ -1175,7 +1246,14 @@ pub const Reader = struct {
                     try list.append(a, with_id);
                 }
             }
-            if (rows.items.len < 10) break;
+            if (rows.items.len < batch) break;
+            remaining -= rows.items.len;
+        }
+        if (remaining == 0 and before != null) {
+            try io.checkCancel();
+            var probe = try db.timeline(gpa, id, before, 1);
+            defer probe.deinit();
+            has_older = probe.items.len > 0;
         }
         std.mem.reverse(Message, list.items);
 
@@ -1191,17 +1269,18 @@ pub const Reader = struct {
                 .sender = try a.dupe(u8, key.user_id),
                 .body = try a.dupe(u8, entry.body),
                 .time = "",
+                .timestamp_ms = null,
                 .delivery = delivery,
                 .transaction_id = try a.dupe(u8, entry.transaction_id),
             });
         }
         result.items = list.items;
-        return result;
+        return .{ .messages = result, .has_older = has_older };
     }
 
-    fn run(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool) ?Messages {
+    fn run(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize) ?ReadResult {
         defer self.done.store(true, .release);
-        return read(io, key, id, offline) catch null;
+        return read(io, key, id, offline, limit) catch null;
     }
 
     pub fn poll(self: *Reader, io: std.Io, root: Text, s: *const Session, id: Text, offline: bool) void {
@@ -1210,28 +1289,32 @@ pub const Reader = struct {
             const result = job.await(io);
             self.job = null;
             self.failed = result == null;
-            if (result) |messages| {
+            if (result) |res| {
                 self.messages.deinit();
-                self.messages = messages;
+                self.messages = res.messages;
+                self.has_older = res.has_older;
             }
+            if (!self.dirty or result == null) self.loading_older = false;
         }
         if (self.dirty) {
             self.dirty = false;
             const key = CacheKey.fromSession(root, s) catch {
                 self.failed = true;
+                self.loading_older = false;
                 return;
             };
             self.done.store(false, .monotonic);
-            self.job = io.concurrent(run, .{ self, io, key, id, offline }) catch {
+            self.job = io.concurrent(run, .{ self, io, key, id, offline, self.limit }) catch {
                 self.failed = true;
+                self.loading_older = false;
                 return;
             };
         }
     }
     pub fn deinit(self: *Reader, io: std.Io) void {
         if (self.job) |*job| if (job.cancel(io)) |result| {
-            var messages = result;
-            messages.deinit();
+            var res = result;
+            res.messages.deinit();
         };
         self.messages.deinit();
         self.* = .{};
@@ -2104,4 +2187,113 @@ test "deinit drains accepted enqueues to SQLite and storage failure drops advanc
     try runSyncCycle(&worker, io, root, &s, .unavailable, false);
     try std.testing.expect(worker.ready);
     try std.testing.expect(!worker.storage_failed);
+}
+
+fn seedPagedRoom(io: std.Io, root: Text, s: *const Session, room_id: Text, total: usize) !void {
+    const key = try CacheKey.fromSession(root, s);
+    var db = try key.open(io);
+    defer db.close();
+
+    var body: std.ArrayList(u8) = .empty;
+    defer body.deinit(gpa);
+    try body.appendSlice(gpa, "{\"next_batch\":\"p1\",\"rooms\":{\"join\":{\"");
+    try body.appendSlice(gpa, room_id);
+    try body.appendSlice(gpa, "\":{\"state_after\":{\"events\":[{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$sn\",\"origin_server_ts\":1000,\"content\":{\"name\":\"Paged room\"}}]},\"unread_notifications\":{\"notification_count\":4,\"highlight_count\":2},\"timeline\":{\"events\":[");
+    for (0..total) |i| {
+        if (i > 0) try body.append(gpa, ',');
+        const ts: u64 = 1_700_000_000_000 + @as(u64, i) * 60_000;
+        const ev = try std.fmt.allocPrint(gpa, "{{\"type\":\"m.room.message\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$ev_{d:0>3}\",\"origin_server_ts\":{d},\"content\":{{\"msgtype\":\"m.text\",\"body\":\"Message {d}\"}}}}", .{ i, ts, i });
+        defer gpa.free(ev);
+        try body.appendSlice(gpa, ev);
+    }
+    try body.appendSlice(gpa, "]}}}}}");
+
+    var parsed = try matrix.sync.parseBatch(gpa, body.items);
+    defer parsed.deinit();
+    var store = matrix.SyncStore.init(gpa);
+    defer store.deinit();
+    var changes = try store.apply(null, &parsed.value);
+    defer changes.deinit();
+    try db.save(changes);
+}
+
+test "Reader paginates cached history, preserves messages while loading older, and exposes room unread counts" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var s = try Session.init(gpa, .{
+        .base_url = "https://matrix.test",
+        .scheme_policy = session_mod.scheme_policy,
+        .user_id = "@alice:matrix.test",
+        .device_id = "DEV1",
+        .access_token = "tok_page",
+    });
+    defer s.deinit(gpa);
+    try seedPagedRoom(io, root, &s, "!paged:matrix.test", 75);
+
+    var worker: Worker = .{};
+    defer worker.deinit(io);
+    worker.startOffline();
+    try pollWorkerOnce(&worker, io, root, &s, .unavailable, false);
+    try std.testing.expectEqual(@as(usize, 1), worker.rooms.items.len);
+    try std.testing.expectEqual(@as(u64, 4), worker.rooms.items[0].notification_count);
+    try std.testing.expectEqual(@as(u64, 2), worker.rooms.items[0].highlight_count);
+
+    var reader: Reader = .{};
+    defer reader.deinit(io);
+    try readTimeline(&reader, io, root, &s, "!paged:matrix.test", true);
+    try std.testing.expect(!reader.failed);
+    try std.testing.expect(reader.has_older);
+    try std.testing.expectEqual(@as(usize, 50), reader.messages.items.len);
+    // Chronological order: latest 50 events are indices 25..74.
+    try std.testing.expectEqualStrings("Message 25", reader.messages.items[0].body);
+    try std.testing.expectEqualStrings("Message 74", reader.messages.items[49].body);
+    try std.testing.expect(reader.messages.items[0].timestamp_ms != null);
+
+    var date_buf: [14]u8 = undefined;
+    try std.testing.expectEqualStrings("1970-01-01 UTC", formatUtcDate(0, &date_buf));
+    try std.testing.expectEqualStrings("2023-11-14 UTC", formatUtcDate(utcDay(1_700_000_000_000), &date_buf));
+
+    // Request older page: existing messages stay visible while loading_older is true.
+    try std.testing.expect(reader.loadOlder());
+    try std.testing.expect(reader.loading_older);
+    try std.testing.expectEqual(@as(usize, 50), reader.messages.items.len);
+    for (0..300) |_| {
+        reader.poll(io, root, &s, "!paged:matrix.test", true);
+        if (reader.job == null and !reader.dirty) break;
+        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+    }
+    try std.testing.expect(!reader.loading_older);
+    try std.testing.expect(!reader.has_older);
+    try std.testing.expectEqual(@as(usize, 75), reader.messages.items.len);
+    try std.testing.expectEqualStrings("Message 0", reader.messages.items[0].body);
+    try std.testing.expectEqualStrings("Message 74", reader.messages.items[74].body);
+}
+
+test "Reader reports has_older false when cached count equals exact page boundary" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var s = try Session.init(gpa, .{
+        .base_url = "https://matrix.test",
+        .scheme_policy = session_mod.scheme_policy,
+        .user_id = "@alice:matrix.test",
+        .device_id = "DEV1",
+        .access_token = "tok_exact",
+    });
+    defer s.deinit(gpa);
+    try seedPagedRoom(io, root, &s, "!exact:matrix.test", 50);
+
+    var reader: Reader = .{};
+    defer reader.deinit(io);
+    try readTimeline(&reader, io, root, &s, "!exact:matrix.test", true);
+    try std.testing.expectEqual(@as(usize, 50), reader.messages.items.len);
+    try std.testing.expect(!reader.has_older);
+    try std.testing.expect(!reader.loadOlder());
 }

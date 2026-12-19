@@ -86,8 +86,8 @@ pub fn view(self: *Gallery, c: *ui.Context) void {
         const find = @import("std").ascii.findIgnoreCase;
         const group = self.filter != 1 and find("Zatrix design", self.query.text()) != null;
         const direct = self.filter != 2 and !self.unread and find("Morgan", self.query.text()) != null;
-        if (group) design.room(c, "Z", "Zatrix design", 3);
-        if (direct) design.room(c, "M", "Morgan", 0);
+        if (group) design.room(c, "Z", "Zatrix design", 3, 1);
+        if (direct) design.room(c, "M", "Morgan", 0, 0);
         if (!group and !direct) ui.text(c, "No matching rooms", .{ .color = c.theme.muted });
     }
 }
