@@ -140,6 +140,18 @@ fn applyDraftAcknowledgements(self: *Workspace) bool {
             break;
         }
     }
+    if (self.worker.storage_failed) {
+        // Unconditionally unlock any remaining pending drafts on storage failure, even if
+        // an allocation prevented copying their failure receipts, while keeping draft text intact.
+        var iter = self.drafts.valueIterator();
+        while (iter.next()) |draft| {
+            if (draft.pending_request != null) {
+                draft.clearPending();
+                self.send_error = true;
+                any = true;
+            }
+        }
+    }
     return any;
 }
 

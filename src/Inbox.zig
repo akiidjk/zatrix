@@ -448,7 +448,7 @@ pub const Worker = struct {
         };
     }
 
-    fn reconcileOutboxForRoom(db: *Store, room_id: Text, entries: []const matrix.Outbox.Entry) !bool {
+    fn reconcileOutboxForRoom(io: std.Io, db: *Store, room_id: Text, entries: []const matrix.Outbox.Entry) !bool {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -456,6 +456,7 @@ pub const Worker = struct {
         var seen_txns: std.StringHashMapUnmanaged(void) = .empty;
         var before: ?i64 = null;
         while (true) {
+            try io.checkCancel();
             var rows = try db.timeline(gpa, room_id, before, 50);
             defer rows.deinit();
             for (rows.items) |row| {
@@ -469,6 +470,7 @@ pub const Worker = struct {
         }
         var deleted = false;
         for (entries) |entry| {
+            try io.checkCancel();
             if (!std.mem.eql(u8, entry.room_id, room_id)) continue;
             const matched_txn = seen_txns.contains(entry.transaction_id);
             const matched_event = if (entry.event_id) |eid| seen_events.contains(eid) else false;
@@ -479,7 +481,7 @@ pub const Worker = struct {
         return deleted;
     }
 
-    fn reconcileAllOutbox(db: *Store) !bool {
+    fn reconcileAllOutbox(io: std.Io, db: *Store) !bool {
         var all = try db.outbox(gpa);
         defer all.deinit();
         if (all.items.len == 0) return false;
@@ -489,9 +491,10 @@ pub const Worker = struct {
         var checked: std.StringHashMapUnmanaged(void) = .empty;
         var deleted = false;
         for (all.items) |entry| {
+            try io.checkCancel();
             if (checked.contains(entry.room_id)) continue;
             try checked.put(a, entry.room_id, {});
-            if (try reconcileOutboxForRoom(db, entry.room_id, all.items)) deleted = true;
+            if (try reconcileOutboxForRoom(io, db, entry.room_id, all.items)) deleted = true;
         }
         return deleted;
     }
@@ -677,9 +680,9 @@ pub const Worker = struct {
             }
         }
         // Run full outbox recovery only in non-local work steps so `local_only` stays bounded
-        // and `deinit()` never waits on a history scan.
+        // and `deinit()` cancels between pages via `io.checkCancel()`.
         if (!ctx.local_only and ctx.reconcile_needed and ctx.sync_update == null) {
-            if (reconcileAllOutbox(&db)) |deleted| {
+            if (reconcileAllOutbox(io, &db)) |deleted| {
                 if (deleted) outbox_changed = true;
                 reconcile_needed_update = .clear;
             } else |_| {
