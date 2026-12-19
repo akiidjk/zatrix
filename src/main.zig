@@ -2000,6 +2000,15 @@ test "timeline preserves scroll and unread across room switches, compact resize,
                         .body = "{\"next_batch\":\"sw_2\",\"rooms\":{\"join\":{\"!rooma:matrix.test\":{\"timeline\":{\"events\":[{\"type\":\"m.room.message\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$own_1\",\"origin_server_ts\":1700005000000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Own echo\"}},{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$bob_1\",\"origin_server_ts\":1700005060000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Bob new 1\"}},{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$bob_2\",\"origin_server_ts\":1700005120000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Bob new 2\"}}]}}}}}",
                     };
                 }
+                if (mode == 2) {
+                    // Hold steady as an idle long-poll after sw_2 so worker does not spin db.save
+                    // while the test injects a Reader-only cache failure on room return.
+                    for (0..300) |_| {
+                        if (s.stopping.load(.acquire) or s.mode.load(.acquire) != 2) break;
+                        std.Io.sleep(s.io, .fromMilliseconds(50), .awake) catch break;
+                    }
+                    return .{ .status = "200 OK", .body = "{\"next_batch\":\"sw_2\"}" };
+                }
                 return .{ .status = "200 OK", .body = "{\"next_batch\":\"sw_1\"}" };
             }
             if (std.mem.endsWith(u8, target, "/logout")) {
@@ -2285,8 +2294,20 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
     }
     try burst_json.appendSlice(gpa, "]}}}}}");
 
-    const BurstCtx = struct { body: []const u8 };
-    var burst_ctx: BurstCtx = .{ .body = burst_json.items };
+    var burst2_json: std.ArrayList(u8) = .empty;
+    defer burst2_json.deinit(gpa);
+    try burst2_json.appendSlice(gpa, "{\"next_batch\":\"ob_3\",\"rooms\":{\"join\":{\"!ob:matrix.test\":{\"timeline\":{\"events\":[");
+    for (55..110) |i| {
+        if (i > 55) try burst2_json.append(gpa, ',');
+        const ts: u64 = 1_700_020_000_000 + @as(u64, i) * 60_000;
+        const ev = try std.fmt.allocPrint(gpa, "{{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$ob_{d:0>3}\",\"origin_server_ts\":{d},\"content\":{{\"msgtype\":\"m.text\",\"body\":\"Remote {d}\"}}}}", .{ i, ts, i });
+        defer gpa.free(ev);
+        try burst2_json.appendSlice(gpa, ev);
+    }
+    try burst2_json.appendSlice(gpa, "]}}}}}");
+
+    const BurstCtx = struct { body1: []const u8, body2: []const u8 };
+    var burst_ctx: BurstCtx = .{ .body1 = burst_json.items, .body2 = burst2_json.items };
 
     var server: session_mod.TestServer = undefined;
     try server.start(io, struct {
@@ -2299,9 +2320,13 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
             if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
                 if (mode == 1) {
                     s.mode.store(2, .release);
-                    return .{ .status = "200 OK", .body = ctx.body };
+                    return .{ .status = "200 OK", .body = ctx.body1 };
                 }
-                return .{ .status = "200 OK", .body = "{\"next_batch\":\"ob_1\"}" };
+                if (mode == 3) {
+                    s.mode.store(4, .release);
+                    return .{ .status = "200 OK", .body = ctx.body2 };
+                }
+                return .{ .status = "200 OK", .body = if (mode >= 2) "{\"next_batch\":\"ob_2\"}" else "{\"next_batch\":\"ob_1\"}" };
             }
             return .{ .status = "404 Not Found", .body = "{}" };
         }
@@ -2374,4 +2399,19 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("New messages"));
     try std.testing.expect(tester.hasText("Jump to latest (55 new)"));
+
+    // Scroll onto a synced message from the first burst (setting `anchor_pos` while `last_seen_pos`
+    // is still null), then deliver a second 55-message burst: all 110 must stay loaded and counted.
+    const synced_pos = ui.scrollMax(&tester.ctx, rs.scroll_id) * 0.4;
+    ui.setScrollOffset(&tester.ctx, rs.scroll_id, .y, synced_pos);
+    tester.settle(0.2);
+    try std.testing.expect(rs.anchor_pos != null and rs.last_seen_pos == null);
+    server.mode.store(3, .release);
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (state.workspace.reader.messages.items.len >= 110) break;
+        try std.Io.sleep(io, .fromMilliseconds(15), .awake);
+    }
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Jump to latest (110 new)"));
 }

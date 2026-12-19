@@ -46,13 +46,12 @@ pub const RoomState = struct {
 
     fn pinnedMinPos(self: *const RoomState) ?i64 {
         if (self.following) return null;
+        const unread_pin: ?i64 = self.last_seen_pos orelse if (self.has_seen_messages) @as(i64, 0) else null;
         if (self.anchor_pos) |a| {
-            if (self.last_seen_pos) |s| return @min(a, s);
+            if (unread_pin) |s| return @min(a, s);
             return a;
         }
-        if (self.last_seen_pos) |s| return s;
-        if (self.has_seen_messages) return 0;
-        return null;
+        return unread_pin;
     }
 };
 
@@ -533,8 +532,10 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
             if (c.rects.get(body_id)) |br| {
                 if (br.y + br.h > prev_box_rect.?.y) {
                     next_anchor_id = body_id;
-                    next_anchor_viewport_y = br.y - prev_box_rect.?.y;
-                    next_anchor_content_y = next_anchor_viewport_y + rect_scroll;
+                    next_anchor_content_y = (br.y - prev_box_rect.?.y) + rect_scroll;
+                    // Pair viewport Y with `prev_scroll` (not `rect_scroll`) so a wheel scroll
+                    // arriving on the same frame as a height change is preserved by compensation.
+                    next_anchor_viewport_y = next_anchor_content_y - prev_scroll;
                     next_anchor_pos = m.position;
                 }
             }
@@ -1172,17 +1173,23 @@ test "anchor compensation preserves concurrent user wheel input during above-vie
     tester.settle(0.2);
     const anchor_before = tester.findText("Wheel grow anchor") orelse return error.TextNotFound;
 
-    // Frame 1: expand message 2 above viewport (layout runs and shifts anchor content Y,
-    // scheduling the compensating frame).
+    // Same-frame test: expand message 2 AND wheel UP by 40 points on the EXACT same frame.
     scene.expanded = true;
     tester.ctx.changed = true;
-    tester.frame();
-
-    // Before the compensating frame runs, user wheels UP by 40 points (moving content DOWN +40pt).
     tester.scroll(box_rect.x + box_rect.w * 0.5, box_rect.y + box_rect.h * 0.5, 40);
     tester.settle(0.2);
 
     // Final anchor Y must reflect the user's +40pt downward shift rather than snapping back to `anchor_before.y`.
     const anchor_after = tester.findText("Wheel grow anchor") orelse return error.TextNotFound;
     try std.testing.expect(@abs((anchor_after.y - anchor_before.y) - 40.0) <= 3.0);
+
+    // Next-frame test: collapse message 2 on frame 1, then wheel UP 40pt before compensation on frame 2.
+    const anchor_mid = anchor_after;
+    scene.expanded = false;
+    tester.ctx.changed = true;
+    tester.frame();
+    tester.scroll(box_rect.x + box_rect.w * 0.5, box_rect.y + box_rect.h * 0.5, 40);
+    tester.settle(0.2);
+    const anchor_final = tester.findText("Wheel grow anchor") orelse return error.TextNotFound;
+    try std.testing.expect(@abs((anchor_final.y - anchor_mid.y) - 40.0) <= 3.0);
 }
