@@ -141,12 +141,46 @@ pub const CacheKey = struct {
 
 pub const Worker = struct {
     const SaveStatus = enum { unchanged, saved, failed };
+    const FlagUpdate = enum { unchanged, set, clear };
 
-    const PendingCommand = union(enum) {
+    const OwnedCacheKey = struct {
+        root: []u8,
+        base_url: []u8,
+        user_id: []u8,
+        device_id: []u8,
+
+        fn fromKey(key: CacheKey) !OwnedCacheKey {
+            const root = try gpa.dupe(u8, key.root);
+            errdefer gpa.free(root);
+            const base_url = try gpa.dupe(u8, key.base_url);
+            errdefer gpa.free(base_url);
+            const user_id = try gpa.dupe(u8, key.user_id);
+            errdefer gpa.free(user_id);
+            const device_id = try gpa.dupe(u8, key.device_id);
+            return .{ .root = root, .base_url = base_url, .user_id = user_id, .device_id = device_id };
+        }
+
+        fn asKey(self: *const OwnedCacheKey) CacheKey {
+            return .{ .root = self.root, .base_url = self.base_url, .user_id = self.user_id, .device_id = self.device_id };
+        }
+
+        fn deinit(self: *OwnedCacheKey) void {
+            gpa.free(self.root);
+            gpa.free(self.base_url);
+            gpa.free(self.user_id);
+            gpa.free(self.device_id);
+            self.* = undefined;
+        }
+    };
+
+    pub const EnqueueStatus = enum { pending, acked, failed };
+
+    pub const PendingCommand = union(enum) {
         enqueue: struct {
             request_id: u64,
             room_id: []u8,
             body: []u8,
+            status: EnqueueStatus = .pending,
         },
         dismiss: []u8,
 
@@ -194,13 +228,13 @@ pub const Worker = struct {
             retry_sync,
         },
         save_status: SaveStatus = .unchanged,
-        acked_enqueues: []const u64 = &.{},
-        failed_enqueues: []const u64 = &.{},
+        outbox_dirty_update: FlagUpdate = .unchanged,
+        reconcile_needed_update: FlagUpdate = .unchanged,
+        completed_commands: std.ArrayList(PendingCommand) = .empty,
 
         fn deinit(self: *WorkResult) void {
             if (self.kind == .rooms) self.kind.rooms.snapshot.deinit();
-            if (self.acked_enqueues.len > 0) gpa.free(self.acked_enqueues);
-            if (self.failed_enqueues.len > 0) gpa.free(self.failed_enqueues);
+            freeCommandList(&self.completed_commands);
             self.* = .{ .kind = .storage_failed };
         }
     };
@@ -223,6 +257,8 @@ pub const Worker = struct {
         cache_only: bool,
         need_verify: bool,
         retry_token_save: bool,
+        reconcile_needed: bool,
+        sync_retried_after_refresh: bool = false,
         commands: std.ArrayList(PendingCommand) = .empty,
         sync_update: ?matrix.SyncClient.Update = null,
         sync_failure: ?matrix.sync.Failure = null,
@@ -230,17 +266,19 @@ pub const Worker = struct {
 
     http: ?matrix.HttpClient = null,
     client: ?matrix.SyncClient = null,
+    last_key: ?OwnedCacheKey = null,
     done: std.atomic.Value(bool) = .init(false),
     active_job: ActiveJob = .none,
     commands: std.ArrayList(PendingCommand) = .empty,
     next_request_id: u64 = 1,
-    acked_enqueues: std.ArrayList(u64) = .empty,
-    failed_enqueues: std.ArrayList(u64) = .empty,
+    completed_commands: std.ArrayList(PendingCommand) = .empty,
     pending_sync_update: ?matrix.SyncClient.Update = null,
     pending_sync_failure: ?matrix.sync.Failure = null,
     sync_retried_after_refresh: bool = false,
-    initial_reconciled: bool = false,
+    reconcile_needed: bool = true,
+    // Single-owner (UI thread only): updated solely in `retry()` and `applyWorkResult()`.
     outbox_dirty: bool = true,
+    retry_requested: bool = false,
     rooms: Rooms = .{},
     ready: bool = false,
     loaded: bool = false,
@@ -261,6 +299,12 @@ pub const Worker = struct {
         return self.commands.items.len > 0 or self.pending_sync_update != null or self.pending_sync_failure != null;
     }
 
+    pub fn takeCompletedCommands(self: *Worker) std.ArrayList(PendingCommand) {
+        const out = self.completed_commands;
+        self.completed_commands = .empty;
+        return out;
+    }
+
     pub fn isBusy(self: *const Worker) bool {
         return self.active_job != .none;
     }
@@ -278,6 +322,8 @@ pub const Worker = struct {
         self.offline = false;
         self.storage_failed = false;
         self.outbox_dirty = true;
+        self.sync_retried_after_refresh = false;
+        if (self.active_job != .none) self.retry_requested = true;
     }
 
     fn enqueueTextAlloc(self: *Worker, room_id: Text, body: Text) !u64 {
@@ -352,30 +398,21 @@ pub const Worker = struct {
     const ApplyOutcome = struct {
         changed: bool = false,
         storage_failed: bool = false,
-        acked: []const u64 = &.{},
-        failed: []const u64 = &.{},
     };
 
-    fn collectFailedEnqueues(commands: []const PendingCommand) []const u64 {
-        var failed: std.ArrayList(u64) = .empty;
-        for (commands) |cmd| {
-            if (cmd == .enqueue) failed.append(gpa, cmd.enqueue.request_id) catch break;
+    fn markAllCommandsFailed(commands: []PendingCommand) void {
+        for (commands) |*cmd| {
+            if (cmd.* == .enqueue) cmd.enqueue.status = .failed;
         }
-        return failed.toOwnedSlice(gpa) catch blk: {
-            failed.deinit(gpa);
-            break :blk &.{};
-        };
     }
 
-    fn applyCommands(io: std.Io, db: *Store, commands: []const PendingCommand) ApplyOutcome {
-        var acked: std.ArrayList(u64) = .empty;
-        var failed: std.ArrayList(u64) = .empty;
+    fn applyCommands(io: std.Io, db: *Store, commands: []PendingCommand) ApplyOutcome {
         var changed = false;
         var storage_failed = false;
 
-        for (commands, 0..) |cmd, idx| {
-            switch (cmd) {
-                .enqueue => |e| {
+        for (commands, 0..) |*cmd, idx| {
+            switch (cmd.*) {
+                .enqueue => |*e| {
                     const txn_id = matrix.send.newTransactionId(io);
                     _ = db.enqueueOutbox(.{
                         .room_id = e.room_id,
@@ -383,50 +420,33 @@ pub const Worker = struct {
                         .body = e.body,
                     }) catch |err| switch (err) {
                         error.DuplicateTransactionId, error.InvalidMessage => {
-                            failed.append(gpa, e.request_id) catch {};
+                            e.status = .failed;
                             continue;
                         },
                         else => {
                             storage_failed = true;
-                            for (commands[idx..]) |rem| {
-                                if (rem == .enqueue) failed.append(gpa, rem.enqueue.request_id) catch {};
-                            }
+                            markAllCommandsFailed(commands[idx..]);
                             break;
                         },
                     };
-                    acked.append(gpa, e.request_id) catch {};
+                    e.status = .acked;
                     changed = true;
                 },
                 .dismiss => |txn| {
                     const deleted = db.deleteOutbox(txn) catch {
                         storage_failed = true;
-                        for (commands[idx + 1 ..]) |rem| {
-                            if (rem == .enqueue) failed.append(gpa, rem.enqueue.request_id) catch {};
-                        }
+                        markAllCommandsFailed(commands[idx + 1 ..]);
                         break;
                     };
                     if (deleted) changed = true;
                 },
             }
         }
-        const acked_slice: []const u64 = acked.toOwnedSlice(gpa) catch blk: {
-            acked.deinit(gpa);
-            break :blk &.{};
-        };
-        const failed_slice: []const u64 = failed.toOwnedSlice(gpa) catch blk: {
-            failed.deinit(gpa);
-            break :blk &.{};
-        };
         return .{
             .changed = changed,
             .storage_failed = storage_failed,
-            .acked = acked_slice,
-            .failed = failed_slice,
         };
     }
-
-    // Bounded recovery pass on initial open (latest 500 events per room with outbox entries).
-    const max_recovery_pages = 10;
 
     fn reconcileOutboxForRoom(db: *Store, room_id: Text, entries: []const matrix.Outbox.Entry) !bool {
         var arena = std.heap.ArenaAllocator.init(gpa);
@@ -435,7 +455,7 @@ pub const Worker = struct {
         var seen_events: std.StringHashMapUnmanaged(void) = .empty;
         var seen_txns: std.StringHashMapUnmanaged(void) = .empty;
         var before: ?i64 = null;
-        for (0..max_recovery_pages) |_| {
+        while (true) {
             var rows = try db.timeline(gpa, room_id, before, 50);
             defer rows.deinit();
             for (rows.items) |row| {
@@ -459,7 +479,7 @@ pub const Worker = struct {
         return deleted;
     }
 
-    fn reconcileAllOutboxBounded(db: *Store) !bool {
+    fn reconcileAllOutbox(db: *Store) !bool {
         var all = try db.outbox(gpa);
         defer all.deinit();
         if (all.items.len == 0) return false;
@@ -577,17 +597,19 @@ pub const Worker = struct {
                 }
             }
         }
-        self.outbox_dirty = false;
         if (!outbox_changed) return null;
         const rooms = snapshotRooms(&self.client.?) catch return .{ .kind = .storage_failed, .save_status = save_status.* };
         return .{
             .kind = .{ .rooms = .{ .snapshot = rooms, .synced = false, .verified = true, .outbox_changed = true } },
             .save_status = save_status.*,
+            .outbox_dirty_update = .clear,
         };
     }
 
     fn workStep(self: *Worker, io: std.Io, ctx: *WorkContext) WorkResult {
         var save_status: SaveStatus = .unchanged;
+        var outbox_dirty_update: FlagUpdate = .unchanged;
+        var reconcile_needed_update: FlagUpdate = .unchanged;
         if (ctx.retry_token_save and ctx.remembered) {
             if (session_mod.save(ctx.store, io, gpa, ctx.session)) |_| {
                 save_status = .saved;
@@ -597,67 +619,76 @@ pub const Worker = struct {
         }
 
         const key = CacheKey.fromSession(ctx.root, ctx.session) catch {
-            return .{
-                .kind = .storage_failed,
-                .save_status = save_status,
-                .failed_enqueues = collectFailedEnqueues(ctx.commands.items),
-            };
+            // Drop any advanced in-memory sync client if an unsaved batch could not be committed.
+            if (ctx.sync_update != null) self.dropClient();
+            markAllCommandsFailed(ctx.commands.items);
+            return .{ .kind = .storage_failed, .save_status = save_status };
         };
         var db = key.open(io) catch {
-            return .{
-                .kind = .storage_failed,
-                .save_status = save_status,
-                .failed_enqueues = collectFailedEnqueues(ctx.commands.items),
-            };
+            if (ctx.sync_update != null) self.dropClient();
+            markAllCommandsFailed(ctx.commands.items);
+            return .{ .kind = .storage_failed, .save_status = save_status };
         };
         defer db.close();
 
         var outbox_changed = false;
-        var acked_enqueues: []const u64 = &.{};
-        var failed_enqueues: []const u64 = &.{};
         if (ctx.commands.items.len > 0) {
             const outcome = applyCommands(io, &db, ctx.commands.items);
             outbox_changed = outcome.changed;
-            acked_enqueues = outcome.acked;
-            failed_enqueues = outcome.failed;
-            if (outcome.changed) self.outbox_dirty = true;
+            if (outcome.changed) outbox_dirty_update = .set;
             if (outcome.storage_failed) {
+                if (ctx.sync_update != null) self.dropClient();
                 return .{
                     .kind = .storage_failed,
                     .save_status = save_status,
-                    .acked_enqueues = acked_enqueues,
-                    .failed_enqueues = failed_enqueues,
+                    .outbox_dirty_update = outbox_dirty_update,
                 };
             }
         }
 
         if (self.http == null) self.http = matrix.HttpClient.init(gpa, io);
         if (self.client == null) {
-            const saved = db.load(gpa) catch return .{
-                .kind = .storage_failed,
-                .save_status = save_status,
-                .acked_enqueues = acked_enqueues,
-                .failed_enqueues = failed_enqueues,
+            const saved = db.load(gpa) catch {
+                if (ctx.sync_update != null) self.dropClient();
+                return .{
+                    .kind = .storage_failed,
+                    .save_status = save_status,
+                    .outbox_dirty_update = outbox_dirty_update,
+                };
             };
             self.client = matrix.SyncClient.init(gpa, &self.http.?, ctx.session);
             self.client.?.store = saved;
-            if (!self.initial_reconciled) {
-                if (reconcileAllOutboxBounded(&db) catch false) outbox_changed = true;
-                self.initial_reconciled = true;
+            if (ctx.reconcile_needed) {
+                if (reconcileAllOutbox(&db)) |deleted| {
+                    if (deleted) outbox_changed = true;
+                    reconcile_needed_update = .clear;
+                } else |_| {
+                    reconcile_needed_update = .set;
+                }
             }
             if (ctx.local_only or ctx.cache_only or !self.loaded) {
-                const rooms = snapshotRooms(&self.client.?) catch return .{
-                    .kind = .storage_failed,
-                    .save_status = save_status,
-                    .acked_enqueues = acked_enqueues,
-                    .failed_enqueues = failed_enqueues,
+                const rooms = snapshotRooms(&self.client.?) catch {
+                    if (ctx.sync_update != null) self.dropClient();
+                    return .{
+                        .kind = .storage_failed,
+                        .save_status = save_status,
+                        .outbox_dirty_update = outbox_dirty_update,
+                        .reconcile_needed_update = reconcile_needed_update,
+                    };
                 };
                 return .{
                     .kind = .{ .rooms = .{ .snapshot = rooms, .synced = false, .verified = !ctx.need_verify, .outbox_changed = outbox_changed } },
                     .save_status = save_status,
-                    .acked_enqueues = acked_enqueues,
-                    .failed_enqueues = failed_enqueues,
+                    .outbox_dirty_update = outbox_dirty_update,
+                    .reconcile_needed_update = reconcile_needed_update,
                 };
+            }
+        } else if (ctx.reconcile_needed and ctx.sync_update == null) {
+            if (reconcileAllOutbox(&db)) |deleted| {
+                if (deleted) outbox_changed = true;
+                reconcile_needed_update = .clear;
+            } else |_| {
+                reconcile_needed_update = .set;
             }
         }
 
@@ -667,25 +698,29 @@ pub const Worker = struct {
                 return .{
                     .kind = .storage_failed,
                     .save_status = save_status,
-                    .acked_enqueues = acked_enqueues,
-                    .failed_enqueues = failed_enqueues,
+                    .outbox_dirty_update = outbox_dirty_update,
                 };
             };
-            if (reconcileChangesOutbox(&db, update.changes) catch false) outbox_changed = true;
+            if (reconcileChangesOutbox(&db, update.changes)) |deleted| {
+                if (deleted) outbox_changed = true;
+            } else |_| {
+                // Keep a recovery pass scheduled so a transient delete error cannot strand a stale echo.
+                reconcile_needed_update = .set;
+            }
             const rooms = snapshotRooms(&self.client.?) catch {
                 self.dropClient();
                 return .{
                     .kind = .storage_failed,
                     .save_status = save_status,
-                    .acked_enqueues = acked_enqueues,
-                    .failed_enqueues = failed_enqueues,
+                    .outbox_dirty_update = outbox_dirty_update,
+                    .reconcile_needed_update = reconcile_needed_update,
                 };
             };
             return .{
                 .kind = .{ .rooms = .{ .snapshot = rooms, .synced = true, .verified = true, .outbox_changed = outbox_changed } },
                 .save_status = save_status,
-                .acked_enqueues = acked_enqueues,
-                .failed_enqueues = failed_enqueues,
+                .outbox_dirty_update = outbox_dirty_update,
+                .reconcile_needed_update = reconcile_needed_update,
             };
         }
 
@@ -693,33 +728,32 @@ pub const Worker = struct {
             const rooms = snapshotRooms(&self.client.?) catch return .{
                 .kind = .storage_failed,
                 .save_status = save_status,
-                .acked_enqueues = acked_enqueues,
-                .failed_enqueues = failed_enqueues,
+                .outbox_dirty_update = outbox_dirty_update,
+                .reconcile_needed_update = reconcile_needed_update,
             };
             return .{
                 .kind = .{ .rooms = .{ .snapshot = rooms, .synced = false, .verified = !ctx.need_verify, .outbox_changed = outbox_changed } },
                 .save_status = save_status,
-                .acked_enqueues = acked_enqueues,
-                .failed_enqueues = failed_enqueues,
+                .outbox_dirty_update = outbox_dirty_update,
+                .reconcile_needed_update = reconcile_needed_update,
             };
         }
 
         if (ctx.sync_failure) |reason| {
-            if (!self.sync_retried_after_refresh and session_mod.canRefreshAfter(reason) and ctx.session.refresh_token != null) {
-                self.sync_retried_after_refresh = true;
+            if (!ctx.sync_retried_after_refresh and session_mod.canRefreshAfter(reason) and ctx.session.refresh_token != null) {
                 const refreshed = session_mod.refreshAndSave(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered) catch {
                     self.dropClient();
-                    return .{ .kind = .{ .offline = .{} }, .save_status = save_status };
+                    return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
                 };
                 switch (refreshed) {
                     .refreshed => |r| {
                         save_status = if (r.save_failed) .failed else .saved;
                         self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
-                        return .{ .kind = .retry_sync, .save_status = save_status };
+                        return .{ .kind = .retry_sync, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
                     },
                     .offline => {
                         self.dropClient();
-                        return .{ .kind = .{ .offline = .{} }, .save_status = save_status };
+                        return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
                     },
                     .invalid => return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status),
                 }
@@ -728,13 +762,13 @@ pub const Worker = struct {
                 return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status);
             }
             self.dropClient();
-            return .{ .kind = .{ .offline = .{} }, .save_status = save_status };
+            return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
         }
 
         if (ctx.need_verify) {
             const verified = session_mod.verify(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered) catch {
                 self.dropClient();
-                return .{ .kind = .{ .offline = .{} }, .save_status = save_status };
+                return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
             };
             switch (verified) {
                 .verified => |v| {
@@ -749,7 +783,7 @@ pub const Worker = struct {
                         self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
                     }
                     self.dropClient();
-                    return .{ .kind = .{ .offline = .{} }, .save_status = save_status };
+                    return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
                 },
                 .invalid => |msg| return self.invalidate(io, ctx, msg, save_status),
             }
@@ -759,7 +793,7 @@ pub const Worker = struct {
         if (ctx.session.refresh_token != null and session_mod.shouldRefreshProactively(io, self.token_expires_at)) {
             const refreshed = session_mod.refreshAndSave(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered) catch {
                 self.dropClient();
-                return .{ .kind = .{ .offline = .{} }, .save_status = save_status };
+                return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
             };
             switch (refreshed) {
                 .refreshed => |r| {
@@ -768,35 +802,49 @@ pub const Worker = struct {
                 },
                 .offline => {
                     self.dropClient();
-                    return .{ .kind = .{ .offline = .{} }, .save_status = save_status };
+                    return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
                 },
                 .invalid => return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status),
             }
         }
 
-        if (self.flushOutbox(io, &db, ctx, &save_status)) |res| return res;
+        if (self.flushOutbox(io, &db, ctx, &save_status)) |res| {
+            var owned = res;
+            if (reconcile_needed_update != .unchanged) owned.reconcile_needed_update = reconcile_needed_update;
+            return owned;
+        }
 
-        const rooms = snapshotRooms(&self.client.?) catch return .{ .kind = .storage_failed, .save_status = save_status };
+        const rooms = snapshotRooms(&self.client.?) catch return .{
+            .kind = .storage_failed,
+            .save_status = save_status,
+            .reconcile_needed_update = reconcile_needed_update,
+        };
         return .{
             .kind = .{ .rooms = .{ .snapshot = rooms, .synced = false, .verified = true, .outbox_changed = outbox_changed } },
             .save_status = save_status,
+            .outbox_dirty_update = .clear,
+            .reconcile_needed_update = reconcile_needed_update,
         };
     }
 
-    fn freeCommandList(commands: *std.ArrayList(PendingCommand)) void {
+    pub fn freeCommandList(commands: *std.ArrayList(PendingCommand)) void {
         for (commands.items) |*cmd| cmd.deinit();
         commands.deinit(gpa);
+        commands.* = .empty;
     }
 
     fn runWork(self: *Worker, io: std.Io, ctx_in: WorkContext) WorkResult {
         var ctx = ctx_in;
         defer {
-            freeCommandList(&ctx.commands);
             if (ctx.sync_update) |*u| u.deinit(gpa);
             if (ctx.sync_failure) |*f| f.deinit();
             self.done.store(true, .release);
         }
-        return self.workStep(io, &ctx);
+        var result = self.workStep(io, &ctx);
+        // Transfer the processed command list back with zero allocation so no receipt can be lost on OOM.
+        result.completed_commands = ctx.commands;
+        ctx.commands = .empty;
+        return result;
     }
 
     /// Runs ONLY `SyncClient.next`. Isolated from SQLite, `sendText`, and `refreshAndSave` so
@@ -826,20 +874,37 @@ pub const Worker = struct {
         }
     }
 
-    fn recordCommandResults(self: *Worker, acked: []const u64, failed: []const u64) void {
-        if (acked.len > 0) {
-            self.acked_enqueues.appendSlice(gpa, acked) catch {};
-            gpa.free(acked);
-        }
-        if (failed.len > 0) {
-            self.failed_enqueues.appendSlice(gpa, failed) catch {};
-            gpa.free(failed);
-        }
-    }
-
-    fn applyWorkResult(self: *Worker, result: WorkResult, remembered: bool) bool {
+    fn applyWorkResult(self: *Worker, result_in: WorkResult, remembered: bool) bool {
+        var result = result_in;
         self.applySaveStatus(result.save_status, remembered);
-        self.recordCommandResults(result.acked_enqueues, result.failed_enqueues);
+        switch (result.reconcile_needed_update) {
+            .set => self.reconcile_needed = true,
+            .clear => self.reconcile_needed = false,
+            .unchanged => {},
+        }
+        switch (result.outbox_dirty_update) {
+            .set => self.outbox_dirty = true,
+            .clear => if (!self.retry_requested) {
+                self.outbox_dirty = false;
+            },
+            .unchanged => {},
+        }
+        self.retry_requested = false;
+        if (result.completed_commands.items.len > 0) {
+            if (self.completed_commands.items.len == 0) {
+                self.completed_commands = result.completed_commands;
+                result.completed_commands = .empty;
+            } else {
+                // Only hit if caller did not drain between steps; append then release source buffer.
+                self.completed_commands.appendSlice(gpa, result.completed_commands.items) catch {
+                    freeCommandList(&result.completed_commands);
+                };
+                if (result.completed_commands.items.len > 0) {
+                    result.completed_commands.deinit(gpa);
+                    result.completed_commands = .empty;
+                }
+            }
+        }
         switch (result.kind) {
             .rooms => |r| {
                 self.rooms.deinit();
@@ -853,9 +918,13 @@ pub const Worker = struct {
                 const was_offline = self.offline;
                 self.offline = true;
                 self.ready = false;
+                self.sync_retried_after_refresh = false;
                 return !was_offline or o.outbox_changed;
             },
-            .retry_sync => return false,
+            .retry_sync => {
+                self.sync_retried_after_refresh = true;
+                return false;
+            },
             .storage_failed => {
                 self.storage_failed = true;
                 self.loaded = false;
@@ -895,6 +964,7 @@ pub const Worker = struct {
                 const was_offline = self.offline;
                 self.offline = true;
                 self.ready = false;
+                self.sync_retried_after_refresh = false;
                 return !was_offline;
             },
         }
@@ -904,6 +974,11 @@ pub const Worker = struct {
         if (!self.deadline_initialized) {
             self.deadline_initialized = true;
             self.token_expires_at = session_mod.nextRefreshDeadline(io, s.expires_in_ms);
+        }
+        if (self.last_key == null) {
+            if (CacheKey.fromSession(root, s)) |key| {
+                self.last_key = OwnedCacheKey.fromKey(key) catch null;
+            } else |_| {}
         }
         var changed = false;
         switch (self.active_job) {
@@ -947,6 +1022,7 @@ pub const Worker = struct {
                 .cache_only = self.offline,
                 .need_verify = !self.verified,
                 .retry_token_save = self.pending_token_save,
+                .reconcile_needed = self.reconcile_needed,
                 .commands = moved_commands,
                 .sync_update = moved_update,
             } }) catch {
@@ -966,6 +1042,7 @@ pub const Worker = struct {
         const need_online_work = self.pending_sync_failure != null or
             !self.verified or
             self.outbox_dirty or
+            self.reconcile_needed or
             need_proactive_refresh or
             self.client == null;
         if (need_online_work) {
@@ -981,6 +1058,8 @@ pub const Worker = struct {
                 .cache_only = false,
                 .need_verify = !self.verified,
                 .retry_token_save = self.pending_token_save,
+                .reconcile_needed = self.reconcile_needed,
+                .sync_retried_after_refresh = self.sync_retried_after_refresh,
                 .sync_failure = moved_failure,
             } }) catch {
                 self.pending_sync_failure = moved_failure;
@@ -1014,11 +1093,21 @@ pub const Worker = struct {
             },
         }
         self.active_job = .none;
+        // Drain any accepted commands that have not yet reached SQLite before tearing down.
+        if (self.commands.items.len > 0 and !self.storage_failed) {
+            if (self.last_key) |*owned_key| {
+                if (owned_key.asKey().open(io)) |db_open| {
+                    var db = db_open;
+                    defer db.close();
+                    _ = applyCommands(io, &db, self.commands.items);
+                } else |_| {}
+            }
+        }
+        if (self.last_key) |*k| k.deinit();
         if (self.pending_sync_update) |*u| u.deinit(gpa);
         if (self.pending_sync_failure) |*f| f.deinit();
         freeCommandList(&self.commands);
-        self.acked_enqueues.deinit(gpa);
-        self.failed_enqueues.deinit(gpa);
+        freeCommandList(&self.completed_commands);
         self.dropClient();
         if (self.http) |*http| http.deinit();
         self.rooms.deinit();
@@ -1061,6 +1150,7 @@ pub const Reader = struct {
                 if (decoded.message) |m| {
                     var with_id = m;
                     with_id.event_id = eid;
+                    with_id.transaction_id = decoded.txn_id;
                     try list.append(a, with_id);
                 }
             }
@@ -1527,9 +1617,13 @@ test "outbox enqueue, send, local echo, and sync reconciliation produce zero dup
     // 1. Enqueue durably off the UI thread; local echo appears immediately as pending.
     const req1 = worker.enqueueText("!r1:matrix.test", "Hello outbox") orelse return error.EnqueueFailed;
     try runOneStep(&worker, io, root, &s, .unavailable, false);
-    try std.testing.expectEqual(@as(usize, 1), worker.acked_enqueues.items.len);
-    try std.testing.expectEqual(req1, worker.acked_enqueues.items[0]);
-    worker.acked_enqueues.clearRetainingCapacity();
+    {
+        var done_cmds = worker.takeCompletedCommands();
+        defer Worker.freeCommandList(&done_cmds);
+        try std.testing.expectEqual(@as(usize, 1), done_cmds.items.len);
+        try std.testing.expectEqual(req1, done_cmds.items[0].enqueue.request_id);
+        try std.testing.expectEqual(Worker.EnqueueStatus.acked, done_cmds.items[0].enqueue.status);
+    }
     try readTimeline(&reader, io, root, &s, "!r1:matrix.test", false);
     try std.testing.expectEqual(@as(usize, 1), reader.messages.items.len);
     try std.testing.expectEqualStrings("Hello outbox", reader.messages.items[0].body);
@@ -1914,4 +2008,79 @@ test "queuing a message cancels an idle long-poll sync promptly" {
     try std.testing.expectEqual(@as(usize, 1), server.send_calls.load(.acquire));
     try std.testing.expect(elapsed_ms < 5000);
     server.mode.store(1, .release);
+}
+
+test "deinit drains accepted enqueues to SQLite and storage failure drops advanced sync client" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(srv: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                const mode = srv.mode.load(.acquire);
+                if (mode == 0) return .{ .status = "200 OK", .body = "{\"next_batch\":\"s2\"}" };
+                // After retry from s1, server sees since=s1 again and returns s2 cleanly.
+                if (std.mem.find(u8, target, "since=s1") != null) {
+                    return .{ .status = "200 OK", .body = "{\"next_batch\":\"s2\"}" };
+                }
+                return .{ .status = "500 Internal Server Error", .body = "{}" };
+            }
+            return .{ .status = "404 Not Found", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+
+    var url_buf: [64]u8 = undefined;
+    const base_url = try server.baseUrl(&url_buf);
+    var s = try Session.init(gpa, .{
+        .base_url = base_url,
+        .scheme_policy = session_mod.scheme_policy,
+        .user_id = "@alice:matrix.test",
+        .device_id = "DEV1",
+        .access_token = "tok_drain",
+    });
+    defer s.deinit(gpa);
+    try seedCachedRoom(io, root, &s);
+
+    // 1. Enqueue and immediately close Worker before polling -> deinit drains to SQLite.
+    {
+        var worker: Worker = .{};
+        defer worker.deinit(io);
+        try runOneStep(&worker, io, root, &s, .unavailable, false); // populates last_key
+        try std.testing.expect(worker.enqueueText("!cached:matrix.test", "Sent right before close") != null);
+    }
+    {
+        const key = try CacheKey.fromSession(root, &s);
+        var db = try key.open(io);
+        defer db.close();
+        var entries = try db.outbox(gpa);
+        defer entries.deinit();
+        try std.testing.expectEqual(@as(usize, 1), entries.items.len);
+        try std.testing.expectEqualStrings("Sent right before close", entries.items[0].body);
+        _ = try db.deleteOutbox(entries.items[0].transaction_id);
+    }
+
+    // 2. Sync poll advances client to s2, then SQLite open fails -> client is dropped so Retry reloads s1.
+    var worker: Worker = .{};
+    defer worker.deinit(io);
+    try runOneStep(&worker, io, root, &s, .unavailable, false); // load cache (s1)
+    try runOneStep(&worker, io, root, &s, .unavailable, false); // empty outbox flush
+    try runOneStep(&worker, io, root, &s, .unavailable, false); // sync_poll returns s2
+    try std.testing.expect(worker.pending_sync_update != null);
+    // Fail SQLite open during the save step.
+    try runOneStep(&worker, io, "relative/bad/path", &s, .unavailable, false);
+    try std.testing.expect(worker.storage_failed);
+    try std.testing.expect(worker.client == null);
+
+    // Retry with valid root reloads durable checkpoint s1 and syncs cleanly to s2.
+    server.mode.store(1, .release);
+    worker.retry();
+    try runOneStep(&worker, io, root, &s, .unavailable, false);
+    try runSyncCycle(&worker, io, root, &s, .unavailable, false);
+    try std.testing.expect(worker.ready);
+    try std.testing.expect(!worker.storage_failed);
 }

@@ -27,6 +27,7 @@ pub const Draft = struct {
 
 query: ui.TextBuffer = .{},
 drafts: std.StringHashMapUnmanaged(Draft) = .empty,
+seen_edit_ids: std.AutoHashMapUnmanaged(u64, void) = .empty,
 worker: Inbox.Worker = .{},
 reader: Inbox.Reader = .{},
 selected: ?Text = null,
@@ -56,10 +57,20 @@ fn purgeEditId(c: *ui.Context, id: u64) void {
     }
 }
 
+fn trackEditId(self: *Workspace, id: u64) void {
+    if (id == 0) return;
+    self.seen_edit_ids.put(gpa, id, {}) catch {};
+}
+
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.reader.deinit(io);
     self.worker.deinit(io);
-    if (c) |ctx| purgeEditId(ctx, self.query.last_id);
+    if (c) |ctx| {
+        purgeEditId(ctx, self.query.last_id);
+        var seen_iter = self.seen_edit_ids.keyIterator();
+        while (seen_iter.next()) |id| purgeEditId(ctx, id.*);
+    }
+    self.seen_edit_ids.deinit(gpa);
     var iter = self.drafts.iterator();
     while (iter.next()) |entry| {
         if (c) |ctx| purgeEditId(ctx, entry.value_ptr.buffer.last_id);
@@ -105,37 +116,30 @@ fn initial(name: Text) Text {
 
 fn applyDraftAcknowledgements(self: *Workspace) bool {
     var any = false;
-    for (self.worker.acked_enqueues.items) |req_id| {
+    var completed = self.worker.takeCompletedCommands();
+    defer Inbox.Worker.freeCommandList(&completed);
+    for (completed.items) |cmd| {
+        if (cmd != .enqueue) continue;
+        const e = cmd.enqueue;
         var iter = self.drafts.valueIterator();
         while (iter.next()) |draft| {
-            if (draft.pending_request == req_id) {
+            if (draft.pending_request != e.request_id) continue;
+            if (e.status == .acked) {
                 if (draft.pending_text) |submitted| {
                     if (std.mem.eql(u8, draft.buffer.text(), submitted)) {
                         draft.buffer.set("");
                     }
                 }
-                draft.clearPending();
                 self.send_error = false;
-                any = true;
-                break;
-            }
-        }
-    }
-    self.worker.acked_enqueues.clearRetainingCapacity();
-
-    for (self.worker.failed_enqueues.items) |req_id| {
-        var iter = self.drafts.valueIterator();
-        while (iter.next()) |draft| {
-            if (draft.pending_request == req_id) {
+            } else {
                 // Keep draft.buffer intact so user text is never lost on SQLite failure.
-                draft.clearPending();
                 self.send_error = true;
-                any = true;
-                break;
             }
+            draft.clearPending();
+            any = true;
+            break;
         }
     }
-    self.worker.failed_enqueues.clearRetainingCapacity();
     return any;
 }
 
@@ -189,6 +193,7 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
             heading.end();
         }
         _ = ui.textField(c, &self.query, .{ .placeholder = "Find a room", .width = .fill, .size = system.control });
+        self.trackEditId(self.query.last_id);
         const list = ui.div(c).column().wFull().grow().scrollY().gap(4);
         var count: usize = 0;
         for (rooms) |room| {
@@ -301,6 +306,7 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
             .size = system.control,
             .multiline = true,
         }).submitted;
+        self.trackEditId(draft.buffer.last_id);
         const clicked = ui.button(c, "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
         if (submitted or clicked) {
             const text = draft.buffer.text();

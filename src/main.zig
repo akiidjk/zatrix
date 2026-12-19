@@ -1583,6 +1583,7 @@ test "UI send enqueues, sends, reconciles without duplicates, and handles failed
     defer gpa.free(root);
 
     const Capture = struct {
+        mutex: std.Io.Mutex = .init,
         txn_buf: [64]u8 = undefined,
         txn_len: usize = 0,
         sync_buf: [512]u8 = undefined,
@@ -1606,11 +1607,15 @@ test "UI send enqueues, sends, reconciles without duplicates, and handles failed
                 if (mode == 2) {
                     return .{ .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"denied\"}" };
                 }
+                c.mutex.lockUncancelable(s.io);
+                defer c.mutex.unlock(s.io);
                 @memcpy(c.txn_buf[0..txn.len], txn);
                 c.txn_len = txn.len;
                 return .{ .status = "200 OK", .body = "{\"event_id\":\"$ui_sent_1\"}" };
             }
             if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                c.mutex.lockUncancelable(s.io);
+                defer c.mutex.unlock(s.io);
                 if (c.txn_len > 0 and !c.synced_echo) {
                     c.synced_echo = true;
                     const out = std.fmt.bufPrint(&c.sync_buf, "{{\"next_batch\":\"b2\",\"rooms\":{{\"join\":{{\"!u:matrix.test\":{{\"timeline\":{{\"events\":[{{\"type\":\"m.room.message\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$ui_sent_1\",\"origin_server_ts\":3720000,\"unsigned\":{{\"transaction_id\":\"{s}\"}},\"content\":{{\"msgtype\":\"m.text\",\"body\":\"Hello UI\"}}}}]}}}}}}}}}}", .{c.txn_buf[0..c.txn_len]}) catch return .{ .status = "500 Internal Server Error", .body = "{}" };
