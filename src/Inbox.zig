@@ -3,6 +3,10 @@ const matrix = @import("matrix");
 const Store = @import("matrix_sqlite").Store;
 const SecretStore = @import("SecretStore.zig");
 const session_mod = @import("session.zig");
+pub const Action = @import("client/Action.zig");
+pub const Crypto = @import("client/Crypto.zig");
+pub const Media = @import("client/Media.zig");
+pub const RoomActions = @import("client/Rooms.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
 const Session = matrix.auth.Session;
@@ -27,6 +31,16 @@ pub const Message = struct {
     delivery: Delivery = .synced,
     event_id: ?Text = null,
     transaction_id: ?Text = null,
+    /// The event was sent encrypted.
+    encrypted: bool = false,
+    /// `body` and `media` hold decrypted content. Otherwise an encrypted message has a placeholder body.
+    decrypted: bool = false,
+    decrypt_error: ?Crypto.DecryptError = null,
+    /// Same as `trust_state == .verified`.
+    verified: bool = false,
+    trust_state: Crypto.Trust = .none,
+    /// Set for images, files, audio and video. Pass its source to `Action.Request.fetch_media`.
+    media: ?matrix.media_events.MediaContent = null,
 };
 
 pub fn utcDay(timestamp_ms: u64) u64 {
@@ -51,7 +65,8 @@ pub fn formatUtcDate(day: u64, buf: *[14]u8) Text {
 
 fn Snapshot(comptime T: type) type {
     return struct {
-        arena: std.heap.ArenaAllocator = .init(gpa),
+        // Wiped when freed: messages can hold decrypted text and media keys.
+        arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa),
         items: []const T = &.{},
         pub fn deinit(self: *@This()) void {
             self.arena.deinit();
@@ -61,12 +76,13 @@ fn Snapshot(comptime T: type) type {
 }
 const Rooms = Snapshot(Room);
 const Messages = Snapshot(Message);
+const Verifications = Snapshot(Crypto.Verification);
 
-fn field(value: std.json.Value, key: Text) ?std.json.Value {
+pub fn field(value: std.json.Value, key: Text) ?std.json.Value {
     return if (value == .object) value.object.get(key) else null;
 }
 
-fn string(value: std.json.Value, key: Text) ?Text {
+pub fn string(value: std.json.Value, key: Text) ?Text {
     const v = field(value, key) orelse return null;
     return if (v == .string and v.string.len != 0) v.string else null;
 }
@@ -87,7 +103,22 @@ fn title(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text) !Te
 
 fn messageFromValue(a: std.mem.Allocator, event: std.json.Value) !?Message {
     const kind = string(event, "type") orelse return null;
-    const body = if (std.mem.eql(u8, kind, "m.room.encrypted")) "Encrypted message" else if (std.mem.eql(u8, kind, "m.room.message")) string(field(event, "content") orelse return null, "body") orelse return null else return null;
+    if (std.mem.eql(u8, kind, "m.room.encrypted")) {
+        var result = try messageEnvelope(a, event, "Encrypted message") orelse return null;
+        result.encrypted = true;
+        return result;
+    }
+    if (!std.mem.eql(u8, kind, "m.room.message")) return null;
+    return messageWithContent(a, event, field(event, "content") orelse return null);
+}
+
+fn messageWithContent(a: std.mem.Allocator, event: std.json.Value, content: std.json.Value) !?Message {
+    var result = try messageEnvelope(a, event, string(content, "body") orelse return null) orelse return null;
+    result.media = try Media.parse(a, content);
+    return result;
+}
+
+fn messageEnvelope(a: std.mem.Allocator, event: std.json.Value, body: Text) !?Message {
     const stamp = field(event, "origin_server_ts") orelse return null;
     // The SDK preserves JSON numbers as their original tokens.
     if (stamp != .number_string) return null;
@@ -115,8 +146,10 @@ const DecodedEvent = struct {
     txn_id: ?Text = null,
 };
 
-fn decodeTimelineEvent(a: std.mem.Allocator, raw: Text) !DecodedEvent {
-    var doc = matrix.parseJson(gpa, raw) catch |err| switch (err) {
+const Source = struct { io: std.Io, crypto: ?*Crypto, room_id: Text, event_id: Text };
+
+fn decodeTimelineEvent(a: std.mem.Allocator, source: Source, raw: matrix.sync.RawEvent) !DecodedEvent {
+    var doc = matrix.parseJson(gpa, raw.bytes) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => return .{},
     };
@@ -125,7 +158,33 @@ fn decodeTimelineEvent(a: std.mem.Allocator, raw: Text) !DecodedEvent {
         if (string(u, "transaction_id")) |t| try a.dupe(u8, t) else null
     else
         null;
-    return .{ .message = try messageFromValue(a, doc.value), .txn_id = txn_id };
+    const result = try messageFromValue(a, doc.value) orelse return .{ .txn_id = txn_id };
+    return .{ .message = if (result.encrypted) try decryptMessage(a, source, raw, doc.value, result) else result, .txn_id = txn_id };
+}
+
+/// Null if the encrypted event is not a message, like a reaction.
+fn decryptMessage(a: std.mem.Allocator, source: Source, raw: matrix.sync.RawEvent, event: std.json.Value, placeholder: Message) !?Message {
+    var result = placeholder;
+    const crypto = source.crypto orelse {
+        result.decrypt_error = if (Crypto.enabled) .crypto_unavailable else .crypto_disabled;
+        return result;
+    };
+    var arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa);
+    defer arena.deinit();
+    const inner = switch (try crypto.decrypt(source.io, arena.allocator(), source.room_id, source.event_id, raw)) {
+        .failed => |reason| {
+            result.decrypt_error = reason;
+            return result;
+        },
+        .event => |inner| inner,
+    };
+    if (!std.mem.eql(u8, string(inner.value, "type") orelse return null, "m.room.message")) return null;
+    result = try messageWithContent(a, event, field(inner.value, "content") orelse return null) orelse return null;
+    result.encrypted = true;
+    result.decrypted = true;
+    result.trust_state = inner.trust;
+    result.verified = inner.trust == .verified;
+    return result;
 }
 
 fn unsignedTransactionId(a: std.mem.Allocator, raw: Text) !?Text {
@@ -155,6 +214,19 @@ pub const CacheKey = struct {
         };
     }
 
+    /// `<root>/zatrix/<device hash><suffix>`, allocated with `c_allocator`.
+    pub fn path(self: CacheKey, suffix: Text) error{OutOfMemory}![]u8 {
+        var hash = std.crypto.hash.sha2.Sha256.init(.{});
+        for ([_]Text{ self.base_url, self.user_id, self.device_id }) |part| {
+            hash.update(part);
+            hash.update(&.{0});
+        }
+        const name = std.fmt.bytesToHex(hash.finalResult(), .lower);
+        const file = try std.mem.concat(gpa, u8, &.{ &name, suffix });
+        defer gpa.free(file);
+        return std.fs.path.join(gpa, &.{ self.root, "zatrix", file });
+    }
+
     pub fn open(self: CacheKey, io: std.Io) !Store {
         if (!std.fs.path.isAbsolute(self.root)) return error.NoDataDir;
         const dir = try std.fs.path.join(gpa, &.{ self.root, "zatrix" });
@@ -163,15 +235,9 @@ pub const CacheKey = struct {
         const directory = try std.Io.Dir.cwd().createDirPathOpen(io, dir, .{ .permissions = permissions, .open_options = .{ .follow_symlinks = false, .iterate = true } });
         defer directory.close(io);
         if (@hasDecl(std.Io.Dir.Permissions, "fromMode")) try directory.setPermissions(io, permissions);
-        var hash = std.crypto.hash.sha2.Sha256.init(.{});
-        for ([_]Text{ self.base_url, self.user_id, self.device_id }) |part| {
-            hash.update(part);
-            hash.update(&.{0});
-        }
-        const file = std.fmt.bytesToHex(hash.finalResult(), .lower) ++ ".sqlite";
-        const path = try std.fs.path.join(gpa, &.{ dir, file });
-        defer gpa.free(path);
-        return Store.open(io, gpa, path, .{ .user_id = self.user_id, .device_id = self.device_id });
+        const file = try self.path(".sqlite");
+        defer gpa.free(file);
+        return Store.open(io, gpa, file, .{ .user_id = self.user_id, .device_id = self.device_id });
     }
 };
 
@@ -238,7 +304,7 @@ pub const Worker = struct {
         canceled,
         transport_failed,
 
-        fn deinit(self: *SyncPollResult) void {
+        pub fn deinit(self: *SyncPollResult) void {
             switch (self.*) {
                 .updated => |*u| u.deinit(gpa),
                 .failed => |*f| f.deinit(),
@@ -247,6 +313,9 @@ pub const Worker = struct {
             self.* = .canceled;
         }
     };
+
+    /// Result of sending the outbox: why messages had to stay in it, if they did.
+    const OutboxReport = union(enum) { unchanged, finished: ?Action.Failure };
 
     const WorkResult = struct {
         kind: union(enum) {
@@ -267,10 +336,15 @@ pub const Worker = struct {
         outbox_dirty_update: FlagUpdate = .unchanged,
         reconcile_needed_update: FlagUpdate = .unchanged,
         completed_commands: std.ArrayList(PendingCommand) = .empty,
+        completed_actions: std.ArrayList(Action) = .empty,
+        verifications: ?Verifications = null,
+        outbox_report: OutboxReport = .unchanged,
 
         fn deinit(self: *WorkResult) void {
             if (self.kind == .rooms) self.kind.rooms.snapshot.deinit();
             freeCommandList(&self.completed_commands);
+            freeActionList(&self.completed_actions);
+            if (self.verifications) |*snapshot| snapshot.deinit();
             self.* = .{ .kind = .storage_failed };
         }
     };
@@ -295,9 +369,12 @@ pub const Worker = struct {
         retry_token_save: bool,
         reconcile_needed: bool,
         sync_retried_after_refresh: bool = false,
+        refresh: bool = false,
         commands: std.ArrayList(PendingCommand) = .empty,
+        actions: std.ArrayList(Action) = .empty,
         sync_update: ?matrix.SyncClient.Update = null,
         sync_failure: ?matrix.sync.Failure = null,
+        outbox_report: OutboxReport = .unchanged,
     };
 
     http: ?matrix.HttpClient = null,
@@ -308,6 +385,17 @@ pub const Worker = struct {
     commands: std.ArrayList(PendingCommand) = .empty,
     next_request_id: u64 = 1,
     completed_commands: std.ArrayList(PendingCommand) = .empty,
+    actions: std.ArrayList(Action) = .empty,
+    completed_actions: std.ArrayList(Action) = .empty,
+    /// Keys of this device. Set `Reader.crypto` to it, so that timelines are decrypted.
+    crypto: Crypto = .{},
+    media: Media = .{},
+    /// Known verification flows. Show `received` ones to the user.
+    verifications: Verifications = .{},
+    /// Why queued messages wait, with the delay that the server asked for. Cleared by `retry`.
+    outbox_failure: ?Action.Failure = null,
+    /// A media transfer found that the access token expired.
+    refresh_needed: bool = false,
     pending_sync_update: ?matrix.SyncClient.Update = null,
     pending_sync_failure: ?matrix.sync.Failure = null,
     sync_retried_after_refresh: bool = false,
@@ -332,7 +420,7 @@ pub const Worker = struct {
     }
 
     pub fn hasPendingCommands(self: *const Worker) bool {
-        return self.commands.items.len > 0 or self.pending_sync_update != null or self.pending_sync_failure != null;
+        return self.commands.items.len > 0 or self.actions.items.len > 0 or self.pending_sync_update != null or self.pending_sync_failure != null;
     }
 
     pub fn takeCompletedCommands(self: *Worker) std.ArrayList(PendingCommand) {
@@ -341,8 +429,102 @@ pub const Worker = struct {
         return out;
     }
 
+    /// Finished actions in no particular order. Read `outcome`, then free them with `freeActionList`.
+    pub fn takeCompletedActions(self: *Worker) std.ArrayList(Action) {
+        const out = self.completed_actions;
+        self.completed_actions = .empty;
+        return out;
+    }
+
+    pub fn freeActionList(actions: *std.ArrayList(Action)) void {
+        for (actions.items) |*action| action.deinit();
+        actions.deinit(gpa);
+        actions.* = .empty;
+    }
+
+    /// Queues `request`, which is copied, and returns the ID of its action.
+    /// ponytail: each action interrupts the sync long poll. Batch receipts if that costs too much.
+    pub fn submit(self: *Worker, request: Action.Request) ?u64 {
+        if (self.storage_failed or self.invalid_reason != null) return null;
+        var action = Action.init(self.next_request_id, request) catch return null;
+        self.enqueueAction(action) catch {
+            action.deinit();
+            return null;
+        };
+        self.next_request_id += 1;
+        return action.id;
+    }
+
+    fn enqueueAction(self: *Worker, action: Action) !void {
+        if (action.request.isTransfer()) try self.media.submit(action) else try self.actions.append(gpa, action);
+    }
+
+    /// Queues a failed action again. An uploaded file is not uploaded twice, and its event keeps its
+    /// transaction ID. Returns false, and leaves the action to the caller, if its secrets are wiped.
+    pub fn retryAction(self: *Worker, action: Action) bool {
+        if (action.hasSecrets()) return false;
+        var again = action;
+        again.outcome = null;
+        self.enqueueAction(again) catch return false;
+        return true;
+    }
+
+    /// Stops a waiting action or a media transfer, which then completes as canceled.
+    pub fn cancelAction(self: *Worker, io: std.Io, id: u64) bool {
+        for (self.actions.items, 0..) |action, index| if (action.id == id) {
+            var canceled = self.actions.orderedRemove(index);
+            canceled.fail(.canceled);
+            self.completeAction(canceled);
+            return true;
+        };
+        return self.media.cancel(io, id);
+    }
+
+    fn completeAction(self: *Worker, action: Action) void {
+        var owned = action;
+        owned.wipeSecrets();
+        self.completed_actions.append(gpa, owned) catch owned.deinit();
+    }
+
+    pub fn createRoom(self: *Worker, request: Action.CreateRoom) ?u64 {
+        return self.submit(.{ .create_room = request });
+    }
+
+    pub fn joinRoom(self: *Worker, request: matrix.rooms.JoinRequest) ?u64 {
+        return self.submit(.{ .join_room = request });
+    }
+
+    pub fn leaveRoom(self: *Worker, room_id: Text) ?u64 {
+        return self.submit(.{ .leave_room = .{ .room_id = room_id } });
+    }
+
+    pub fn inviteUser(self: *Worker, room_id: Text, user_id: Text) ?u64 {
+        return self.submit(.{ .invite_user = .{ .room_id = room_id, .user_id = user_id } });
+    }
+
+    pub fn setTyping(self: *Worker, room_id: Text, typing: bool) ?u64 {
+        return self.submit(.{ .set_typing = .{ .room_id = room_id, .typing = typing } });
+    }
+
+    pub fn sendReceipt(self: *Worker, receipt: matrix.rooms.Receipt) ?u64 {
+        return self.submit(.{ .send_receipt = receipt });
+    }
+
+    pub fn setReadMarkers(self: *Worker, markers: matrix.rooms.ReadMarkers) ?u64 {
+        return self.submit(.{ .set_read_markers = markers });
+    }
+
+    pub fn uploadFilter(self: *Worker, filter_json: Text) ?u64 {
+        return self.submit(.{ .upload_filter = filter_json });
+    }
+
+    /// Fetches one page of the newest gap that `Reader.has_server_gap` reports.
+    pub fn backfillRoom(self: *Worker, room_id: Text) ?u64 {
+        return self.submit(.{ .backfill_room = .{ .room_id = room_id } });
+    }
+
     pub fn isBusy(self: *const Worker) bool {
-        return self.active_job != .none;
+        return self.active_job != .none or self.media.isBusy();
     }
 
     pub fn isSyncWaiting(self: *const Worker) bool {
@@ -359,6 +541,8 @@ pub const Worker = struct {
         self.storage_failed = false;
         self.outbox_dirty = true;
         self.sync_retried_after_refresh = false;
+        self.outbox_failure = null;
+        self.crypto.retry();
         if (self.active_job != .none) self.retry_requested = true;
     }
 
@@ -408,7 +592,7 @@ pub const Worker = struct {
         while (iter.next()) |entry| {
             if (entry.value_ptr.membership != .join) continue;
             const id = try a.dupe(u8, entry.key_ptr.*);
-            const encrypted = entry.value_ptr.stateEvent("m.room.encryption", "") != null;
+            const encrypted = Crypto.isEncrypted(entry.value_ptr);
             try list.append(a, .{
                 .id = id,
                 .title = try title(a, entry.value_ptr, id),
@@ -541,107 +725,104 @@ pub const Worker = struct {
         return deleted;
     }
 
-    fn reconcileChangesOutbox(db: *Store, changes: matrix.SyncStore.Changes) !bool {
-        var all = try db.outbox(gpa);
-        defer all.deinit();
-        if (all.items.len == 0) return false;
-        var arena = std.heap.ArenaAllocator.init(gpa);
-        defer arena.deinit();
-        const a = arena.allocator();
-        var seen_events: std.StringHashMapUnmanaged(void) = .empty;
-        var seen_txns: std.StringHashMapUnmanaged(void) = .empty;
-        var deleted = false;
-        for (changes.rooms) |room_change| {
-            var room_has_outbox = false;
-            for (all.items) |entry| {
-                if (std.mem.eql(u8, entry.room_id, room_change.room_id)) {
-                    room_has_outbox = true;
-                    break;
-                }
-            }
-            if (!room_has_outbox) continue;
-            seen_events.clearRetainingCapacity();
-            seen_txns.clearRetainingCapacity();
-            for (room_change.timeline) |ev| {
-                try seen_events.put(a, ev.event_id, {});
-                if (try unsignedTransactionId(a, ev.event.bytes)) |txn| {
-                    try seen_txns.put(a, txn, {});
-                }
-            }
-            for (all.items) |entry| {
-                if (!std.mem.eql(u8, entry.room_id, room_change.room_id)) continue;
-                const matched_txn = seen_txns.contains(entry.transaction_id);
-                const matched_event = if (entry.event_id) |eid| seen_events.contains(eid) else false;
-                if (matched_txn or matched_event) {
-                    if (try db.deleteOutbox(entry.transaction_id)) deleted = true;
-                }
-            }
+    /// Refreshes the token once. Returns the result that ends the step if that failed.
+    fn refreshSession(self: *Worker, io: std.Io, ctx: *const WorkContext, save_status: *SaveStatus) ?WorkResult {
+        const refreshed = session_mod.refreshAndSave(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered) catch return self.goOffline(save_status.*);
+        switch (refreshed) {
+            .refreshed => |r| {
+                save_status.* = if (r.save_failed) .failed else .saved;
+                self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
+                return null;
+            },
+            .offline => return self.goOffline(save_status.*),
+            .invalid => return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status.*),
         }
-        return deleted;
     }
 
-    fn flushOutbox(self: *Worker, io: std.Io, db: *Store, ctx: *const WorkContext, save_status: *SaveStatus) ?WorkResult {
+    fn goOffline(self: *Worker, save_status: SaveStatus) WorkResult {
+        self.dropClient();
+        return .{ .kind = .{ .offline = .{} }, .save_status = save_status };
+    }
+
+    /// Encrypts the message if the room is encrypted. Never sends it in plaintext then.
+    fn sendEntry(self: *Worker, io: std.Io, ctx: *const WorkContext, entry: matrix.Outbox.Entry) !Crypto.SendResult {
+        const client = &self.client.?;
+        const room = client.store.rooms.getPtr(entry.room_id);
+        if (!Crypto.enabled or room == null or !Crypto.isEncrypted(room.?)) {
+            var out = try client.sendText(gpa, entry.textMessage(), .{});
+            const reason = switch (out) {
+                .sent => |sent| return .{ .sent = sent.event_id },
+                .failed => |reason| reason,
+            };
+            defer out.deinit(gpa);
+            if (!Crypto.enabled or reason != .encrypted_room) {
+                var failure: Action.Failure = .from(reason, io);
+                failure.refreshable = session_mod.canRefreshSendFailure(reason);
+                failure.session_ended = session_mod.isInvalidSessionSendFailure(reason);
+                failure.retryable = matrix.Outbox.classifyFailure(reason) == .retryable;
+                failure.retry_after_ms = Crypto.retryDelay(matrix.Outbox, reason, io) orelse 0;
+                return .{ .failed = failure };
+            }
+        }
+        return self.crypto.sendEntry(io, &self.http.?, ctx.session, entry);
+    }
+
+    fn flushOutbox(self: *Worker, io: std.Io, db: *Store, ctx: *WorkContext, save_status: *SaveStatus) ?WorkResult {
         var outbox_changed = false;
+        var waiting: ?Action.Failure = null;
         var pending = db.pendingOutbox(gpa) catch return .{ .kind = .storage_failed, .save_status = save_status.* };
         defer pending.deinit();
         for (pending.items) |entry| {
             var retried_after_refresh = false;
             while (true) {
-                var out = self.client.?.sendText(gpa, entry.textMessage(), .{}) catch {
+                const result = self.sendEntry(io, ctx, entry) catch {
                     self.dropClient();
                     return .{ .kind = .{ .offline = .{ .outbox_changed = outbox_changed } }, .save_status = save_status.* };
                 };
-                defer out.deinit(gpa);
-                switch (out) {
-                    .sent => |sent| {
-                        db.markOutboxSent(entry.transaction_id, sent.event_id) catch |err| switch (err) {
+                switch (result) {
+                    .sent => |event_id| {
+                        defer gpa.free(event_id);
+                        db.markOutboxSent(entry.transaction_id, event_id) catch |err| switch (err) {
                             error.UnknownTransactionId, error.InvalidTransition, error.InvalidEventId => {},
                             else => return .{ .kind = .storage_failed, .save_status = save_status.* },
                         };
                         outbox_changed = true;
                         break;
                     },
-                    .failed => |reason| {
-                        if (!retried_after_refresh and session_mod.canRefreshSendFailure(reason) and ctx.session.refresh_token != null) {
+                    .unavailable => {
+                        waiting = .{ .kind = .crypto_unavailable, .retryable = true };
+                        break;
+                    },
+                    .failed => |failure| {
+                        if (!retried_after_refresh and failure.refreshable and ctx.session.refresh_token != null) {
                             retried_after_refresh = true;
-                            const refreshed = session_mod.refreshAndSave(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered) catch {
-                                self.dropClient();
-                                return .{ .kind = .{ .offline = .{ .outbox_changed = outbox_changed } }, .save_status = save_status.* };
-                            };
-                            switch (refreshed) {
-                                .refreshed => |r| {
-                                    save_status.* = if (r.save_failed) .failed else .saved;
-                                    self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
-                                    continue;
-                                },
-                                .offline => {
-                                    self.dropClient();
-                                    return .{ .kind = .{ .offline = .{ .outbox_changed = outbox_changed } }, .save_status = save_status.* };
-                                },
-                                .invalid => return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status.*),
-                            }
+                            var stopped = self.refreshSession(io, ctx, save_status) orelse continue;
+                            if (stopped.kind == .offline) stopped.kind.offline.outbox_changed = outbox_changed;
+                            return stopped;
                         }
-                        if (session_mod.isInvalidSessionSendFailure(reason)) {
+                        if (failure.session_ended) {
                             return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status.*);
                         }
-                        switch (matrix.Outbox.classifyFailure(reason)) {
-                            .terminal => {
-                                db.markOutboxFailed(entry.transaction_id) catch |err| switch (err) {
-                                    error.UnknownTransactionId, error.InvalidTransition => {},
-                                    else => return .{ .kind = .storage_failed, .save_status = save_status.* },
-                                };
-                                outbox_changed = true;
-                                break;
-                            },
-                            .retryable => {
-                                self.dropClient();
-                                return .{ .kind = .{ .offline = .{ .outbox_changed = outbox_changed } }, .save_status = save_status.* };
-                            },
+                        if (!failure.retryable) {
+                            db.markOutboxFailed(entry.transaction_id) catch |err| switch (err) {
+                                error.UnknownTransactionId, error.InvalidTransition => {},
+                                else => return .{ .kind = .storage_failed, .save_status = save_status.* },
+                            };
+                            outbox_changed = true;
+                            break;
                         }
+                        if (failure.retry_after_ms == null) {
+                            waiting = failure;
+                            break;
+                        }
+                        ctx.outbox_report = .{ .finished = failure };
+                        self.dropClient();
+                        return .{ .kind = .{ .offline = .{ .outbox_changed = outbox_changed } }, .save_status = save_status.* };
                     },
                 }
             }
         }
+        ctx.outbox_report = .{ .finished = waiting };
         if (!outbox_changed) return null;
         const rooms = snapshotRooms(&self.client.?) catch return .{ .kind = .storage_failed, .save_status = save_status.* };
         return .{
@@ -651,12 +832,91 @@ pub const Worker = struct {
         };
     }
 
+    /// Returns a result only if the session or the connection is lost.
+    fn flushCrypto(self: *Worker, io: std.Io, ctx: *const WorkContext, save_status: *SaveStatus) ?WorkResult {
+        if (!self.crypto.wantsFlush(io)) return null;
+        for (0..2) |attempt| {
+            const failure = self.crypto.flush(io, &self.http.?, ctx.session) catch return self.goOffline(save_status.*);
+            const reason = failure orelse return null;
+            if (attempt == 0 and reason.refreshable and ctx.session.refresh_token != null) {
+                if (self.refreshSession(io, ctx, save_status)) |stopped| return stopped;
+                continue;
+            }
+            if (reason.session_ended) return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status.*);
+            return null;
+        }
+        return null;
+    }
+
+    fn runAction(self: *Worker, io: std.Io, ctx: *const WorkContext, db: *Store, action: *Action) !Action.Outcome {
+        const a = action.arena.allocator();
+        const http = &self.http.?;
+        if (action.request == .send_media) return self.sendMediaEvent(io, a, ctx, action.request.send_media);
+        if (try RoomActions.run(io, a, http, ctx.session.*, db, action.request)) |outcome| return outcome;
+        return self.crypto.run(.{ .io = io, .a = a, .http = http, .session = ctx.session, .rooms = &self.client.?.store }, action.request);
+    }
+
+    fn sendMediaEvent(self: *Worker, io: std.Io, a: std.mem.Allocator, ctx: *const WorkContext, media: Action.SendMedia) !Action.Outcome {
+        const content = media.uploaded.?;
+        if (content.source == .encrypted) switch (try self.crypto.sendMedia(io, &self.http.?, ctx.session, media.room_id, &media.transaction_id, content)) {
+            .sent => |event_id| {
+                defer gpa.free(event_id);
+                return .{ .sent = .{ .event_id = try a.dupe(u8, event_id) } };
+            },
+            .failed => |failure| return .{ .failed = failure },
+            .unavailable => return .{ .failed = .{ .kind = .crypto_unavailable, .retryable = true } },
+        };
+        // Refused by the SDK if the room became encrypted since the upload.
+        return switch (try self.client.?.sendMedia(a, .{ .room_id = media.room_id, .transaction_id = &media.transaction_id, .content = content }, .{})) {
+            .sent => |sent| .{ .sent = .{ .event_id = sent.event_id } },
+            .failed => |reason| .{ .failed = .from(reason, io) },
+        };
+    }
+
+    /// Gives every action an outcome. Returns a result only if the step cannot go on.
+    fn runActions(self: *Worker, io: std.Io, ctx: *WorkContext, db: *Store, save_status: *SaveStatus) ?WorkResult {
+        var refreshed = false;
+        for (ctx.actions.items) |*action| {
+            while (true) {
+                const outcome: Action.Outcome = self.runAction(io, ctx, db, action) catch |err| .{ .failed = .fromError(err) };
+                action.outcome = outcome;
+                if (outcome != .failed) break;
+                // A step is canceled only to shut down.
+                if (outcome.failed.kind == .canceled) return self.goOffline(save_status.*);
+                if (outcome.failed.refreshable and !refreshed and ctx.session.refresh_token != null) {
+                    refreshed = true;
+                    if (self.refreshSession(io, ctx, save_status)) |stopped| return stopped;
+                    continue;
+                }
+                if (outcome.failed.session_ended) return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status.*);
+                break;
+            }
+        }
+        return null;
+    }
+
+    fn runLocalActions(self: *Worker, io: std.Io, ctx: *WorkContext) void {
+        for (ctx.actions.items) |*action| {
+            if (!action.request.isLocal()) {
+                action.fail(.offline);
+                continue;
+            }
+            action.outcome = self.crypto.run(.{
+                .io = io,
+                .a = action.arena.allocator(),
+                .http = null,
+                .session = ctx.session,
+                .rooms = &self.client.?.store,
+            }, action.request) catch |err| .{ .failed = .fromError(err) };
+        }
+    }
+
     fn workStep(self: *Worker, io: std.Io, ctx: *WorkContext) WorkResult {
         var save_status: SaveStatus = .unchanged;
         var outbox_dirty_update: FlagUpdate = .unchanged;
         var reconcile_needed_update: FlagUpdate = .unchanged;
         if (ctx.retry_token_save and ctx.remembered) {
-            if (session_mod.save(ctx.store, io, gpa, ctx.session)) |_| {
+            if (session_mod.saveRotated(ctx.store, io, gpa, ctx.session)) |_| {
                 save_status = .saved;
             } else |_| {
                 save_status = .failed;
@@ -692,6 +952,7 @@ pub const Worker = struct {
         }
 
         if (self.http == null) self.http = matrix.HttpClient.init(gpa, io);
+        var is_new_client = false;
         if (self.client == null) {
             const saved = db.load(gpa) catch {
                 if (ctx.sync_update != null) self.dropClient();
@@ -703,6 +964,18 @@ pub const Worker = struct {
             };
             self.client = matrix.SyncClient.init(gpa, &self.http.?, ctx.session);
             self.client.?.store = saved;
+            is_new_client = true;
+        }
+        self.crypto.open(io, .{
+            .key = key,
+            .session = ctx.session,
+            .secrets = ctx.store,
+            .remembered = ctx.remembered,
+            .db = &db,
+            .rooms = &self.client.?.store,
+        });
+        if (ctx.local_only) self.runLocalActions(io, ctx);
+        if (is_new_client) {
             if (ctx.local_only or ctx.cache_only or !self.loaded) {
                 const rooms = snapshotRooms(&self.client.?) catch {
                     if (ctx.sync_update != null) self.dropClient();
@@ -733,7 +1006,8 @@ pub const Worker = struct {
         }
 
         if (ctx.sync_update) |*update| {
-            db.save(gpa, update.changes) catch {
+            // Also removes the outbox entries whose events came back, in the same transaction.
+            self.crypto.commit(io, &db, update, &self.client.?.store) catch {
                 self.dropClient();
                 return .{
                     .kind = .storage_failed,
@@ -741,12 +1015,6 @@ pub const Worker = struct {
                     .outbox_dirty_update = outbox_dirty_update,
                 };
             };
-            if (reconcileChangesOutbox(&db, update.changes)) |deleted| {
-                if (deleted) outbox_changed = true;
-            } else |_| {
-                // Keep a recovery pass scheduled so a transient delete error cannot strand a stale echo.
-                reconcile_needed_update = .set;
-            }
             const rooms = snapshotRooms(&self.client.?) catch {
                 self.dropClient();
                 return .{
@@ -781,22 +1049,9 @@ pub const Worker = struct {
 
         if (ctx.sync_failure) |reason| {
             if (!ctx.sync_retried_after_refresh and session_mod.canRefreshAfter(reason) and ctx.session.refresh_token != null) {
-                const refreshed = session_mod.refreshAndSave(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered) catch {
-                    self.dropClient();
-                    return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
-                };
-                switch (refreshed) {
-                    .refreshed => |r| {
-                        save_status = if (r.save_failed) .failed else .saved;
-                        self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
-                        return .{ .kind = .retry_sync, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
-                    },
-                    .offline => {
-                        self.dropClient();
-                        return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
-                    },
-                    .invalid => return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status),
-                }
+                var result = self.refreshSession(io, ctx, &save_status) orelse WorkResult{ .kind = .retry_sync, .save_status = save_status };
+                result.reconcile_needed_update = reconcile_needed_update;
+                return result;
             }
             if (session_mod.classifySyncFailure(reason) == .invalid_session) {
                 return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status);
@@ -830,25 +1085,15 @@ pub const Worker = struct {
         }
 
         // Refresh is serialized inside the work phase so it never overlaps `SyncClient.next` or `sendText`.
-        if (ctx.session.refresh_token != null and session_mod.shouldRefreshProactively(io, self.token_expires_at)) {
-            const refreshed = session_mod.refreshAndSave(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered) catch {
-                self.dropClient();
-                return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
-            };
-            switch (refreshed) {
-                .refreshed => |r| {
-                    save_status = if (r.save_failed) .failed else .saved;
-                    self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
-                },
-                .offline => {
-                    self.dropClient();
-                    return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
-                },
-                .invalid => return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status),
+        const stopped = blk: {
+            if (ctx.session.refresh_token != null and (ctx.refresh or session_mod.shouldRefreshProactively(io, self.token_expires_at))) {
+                if (self.refreshSession(io, ctx, &save_status)) |result| break :blk result;
             }
-        }
-
-        if (self.flushOutbox(io, &db, ctx, &save_status)) |res| {
+            if (self.flushCrypto(io, ctx, &save_status)) |result| break :blk result;
+            if (self.runActions(io, ctx, &db, &save_status)) |result| break :blk result;
+            break :blk self.flushOutbox(io, &db, ctx, &save_status);
+        };
+        if (stopped) |res| {
             var owned = res;
             if (reconcile_needed_update != .unchanged) owned.reconcile_needed_update = reconcile_needed_update;
             return owned;
@@ -884,6 +1129,23 @@ pub const Worker = struct {
         // Transfer the processed command list back with zero allocation so no receipt can be lost on OOM.
         result.completed_commands = ctx.commands;
         ctx.commands = .empty;
+        for (ctx.actions.items) |*action| {
+            if (action.outcome == null) action.fail(switch (result.kind) {
+                .offline => .offline,
+                .storage_failed => .storage,
+                .session_invalid => .unauthorized,
+                .rooms, .retry_sync => .internal,
+            });
+            action.wipeSecrets();
+        }
+        result.completed_actions = ctx.actions;
+        ctx.actions = .empty;
+        result.outbox_report = ctx.outbox_report;
+        var verifications: Verifications = .{};
+        if (self.crypto.verifications(io, verifications.arena.allocator())) |items| {
+            verifications.items = items;
+            result.verifications = verifications;
+        } else |_| verifications.deinit();
         return result;
     }
 
@@ -930,6 +1192,16 @@ pub const Worker = struct {
             .unchanged => {},
         }
         self.retry_requested = false;
+        switch (result.outbox_report) {
+            .finished => |failure| self.outbox_failure = failure,
+            .unchanged => {},
+        }
+        if (result.verifications) |snapshot| {
+            self.verifications.deinit();
+            self.verifications = snapshot;
+        }
+        for (result.completed_actions.items) |action| self.completeAction(action);
+        result.completed_actions.deinit(gpa);
         if (result.completed_commands.items.len > 0) {
             if (self.completed_commands.items.len == 0) {
                 self.completed_commands = result.completed_commands;
@@ -1028,6 +1300,40 @@ pub const Worker = struct {
     }
 
     pub fn poll(self: *Worker, io: std.Io, root: Text, s: *Session, store: SecretStore, remembered: bool) bool {
+        const changed = self.pollWork(io, root, s, store, remembered);
+        if (self.invalid_reason != null or self.storage_failed) {
+            const kind: Action.Failure.Kind = if (self.storage_failed) .storage else .unauthorized;
+            self.media.failQueued(kind);
+            while (self.actions.pop()) |action| {
+                var owned = action;
+                owned.fail(kind);
+                self.completeAction(owned);
+            }
+        }
+        const key = if (self.last_key) |*key| key.asKey() else return changed;
+        var finished = self.media.poll(io, .{
+            .key = key,
+            // A work step may replace the tokens of the session.
+            .session = if (self.active_job != .work and self.loaded and !self.refresh_needed) s else null,
+            .http = if (self.http) |*http| http else null,
+            .offline = self.offline,
+            .rooms = self.rooms.items,
+            .crypto = self.crypto.getStatus(),
+        });
+        defer finished.actions.deinit(gpa);
+        if (finished.needs_refresh) self.refresh_needed = true;
+        for (finished.actions.items) |action| {
+            if (action.outcome != null) {
+                self.completeAction(action);
+            } else self.actions.append(gpa, action) catch {
+                var owned = action;
+                owned.deinit();
+            };
+        }
+        return changed;
+    }
+
+    fn pollWork(self: *Worker, io: std.Io, root: Text, s: *Session, store: SecretStore, remembered: bool) bool {
         if (!self.deadline_initialized) {
             self.deadline_initialized = true;
             self.token_expires_at = session_mod.nextRefreshDeadline(io, s.expires_in_ms);
@@ -1051,7 +1357,7 @@ pub const Worker = struct {
                     const result = job.await(io);
                     self.active_job = .none;
                     if (self.applySyncPollResult(result, false)) changed = true;
-                } else if (self.commands.items.len > 0) {
+                } else if (self.commands.items.len > 0 or self.actions.items.len > 0 or self.refresh_needed) {
                     // Only the pure `/sync` long-poll future can be cancelled by UI commands.
                     const result = job.cancel(io);
                     self.active_job = .none;
@@ -1063,12 +1369,15 @@ pub const Worker = struct {
         }
         if (self.invalid_reason != null or self.storage_failed) return changed;
 
-        const need_local_work = self.commands.items.len > 0 or self.pending_sync_update != null or !self.loaded;
+        const actions_offline = self.offline and self.loaded and self.actions.items.len > 0 and self.pending_sync_update == null;
+        const need_local_work = self.commands.items.len > 0 or self.pending_sync_update != null or !self.loaded or actions_offline;
         if (need_local_work) {
             const moved_commands = self.commands;
             self.commands = .empty;
             const moved_update = self.pending_sync_update;
             self.pending_sync_update = null;
+            const moved_actions: std.ArrayList(Action) = if (actions_offline) self.actions else .empty;
+            if (actions_offline) self.actions = .empty;
             self.done.store(false, .monotonic);
             const future = io.concurrent(runWork, .{ self, io, WorkContext{
                 .root = root,
@@ -1081,11 +1390,13 @@ pub const Worker = struct {
                 .retry_token_save = self.pending_token_save,
                 .reconcile_needed = self.reconcile_needed,
                 .commands = moved_commands,
+                .actions = moved_actions,
                 .sync_update = moved_update,
             } }) catch {
                 // Restore moved state with zero allocation.
                 self.commands = moved_commands;
                 self.pending_sync_update = moved_update;
+                if (actions_offline) self.actions = moved_actions;
                 self.offline = true;
                 return changed;
             };
@@ -1102,10 +1413,18 @@ pub const Worker = struct {
             !self.verified or
             self.outbox_dirty or
             need_proactive_refresh or
+            self.refresh_needed or
+            self.actions.items.len > 0 or
+            self.crypto.wantsFlush(io) or
             self.client == null;
         if (need_online_work) {
             const moved_failure = self.pending_sync_failure;
             self.pending_sync_failure = null;
+            // A step that handles a failed sync ends early.
+            const moved_actions: std.ArrayList(Action) = if (moved_failure == null) self.actions else .empty;
+            if (moved_failure == null) self.actions = .empty;
+            const refresh = self.refresh_needed;
+            self.refresh_needed = false;
             self.done.store(false, .monotonic);
             const future = io.concurrent(runWork, .{ self, io, WorkContext{
                 .root = root,
@@ -1118,9 +1437,13 @@ pub const Worker = struct {
                 .retry_token_save = self.pending_token_save,
                 .reconcile_needed = self.reconcile_needed,
                 .sync_retried_after_refresh = self.sync_retried_after_refresh,
+                .refresh = refresh,
+                .actions = moved_actions,
                 .sync_failure = moved_failure,
             } }) catch {
                 self.pending_sync_failure = moved_failure;
+                self.refresh_needed = refresh;
+                if (moved_failure == null) self.actions = moved_actions;
                 self.offline = true;
                 return changed;
             };
@@ -1143,7 +1466,9 @@ pub const Worker = struct {
         _ = applyCommands(io, &db, commands);
     }
 
+    /// Deinitialize every `Reader` that uses `crypto` first.
     pub fn deinit(self: *Worker, io: std.Io) void {
+        self.media.deinit(io);
         switch (self.active_job) {
             .none => {},
             .sync_poll => |*job| {
@@ -1171,6 +1496,10 @@ pub const Worker = struct {
         if (self.pending_sync_failure) |*f| f.deinit();
         freeCommandList(&self.commands);
         freeCommandList(&self.completed_commands);
+        freeActionList(&self.actions);
+        freeActionList(&self.completed_actions);
+        self.verifications.deinit();
+        self.crypto.deinit();
         self.dropClient();
         if (self.http) |*http| http.deinit();
         self.rooms.deinit();
@@ -1188,8 +1517,26 @@ pub const Reader = struct {
         messages: Messages,
         has_older: bool,
         applied_limit: usize,
+        gap: ?Store.Gap = null,
     };
 
+    pub const Filter = enum {
+        all,
+        /// Only messages with `media`, for a media and files browser.
+        media,
+    };
+    /// Events searched per wanted media message.
+    const media_scan_factor = 40;
+
+    /// Decrypts encrypted messages. Set it to `&worker.crypto`, and deinitialize the reader before the worker.
+    crypto: ?*Crypto = null,
+    filter: Filter = .all,
+    /// The server has older or missed messages that `Worker.backfillRoom` can fetch.
+    has_server_gap: bool = false,
+    /// Where the newest missing range ends. Borrows `messages`.
+    gap_token: ?Text = null,
+    /// The missing messages belong before the first message whose `position` is at least this.
+    gap_position: ?i64 = null,
     job: ?std.Io.Future(?ReadResult) = null,
     done: std.atomic.Value(bool) = .init(false),
     messages: Messages = .{},
@@ -1227,7 +1574,9 @@ pub const Reader = struct {
         return self.requested_limit orelse self.limit;
     }
 
-    fn read(io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize, pinned_min_pos: ?i64) !ReadResult {
+    const ReadOptions = struct { crypto: ?*Crypto, filter: Filter };
+
+    fn read(io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize, pinned_min_pos: ?i64, options: ReadOptions) !ReadResult {
         var db = try key.open(io);
         defer db.close();
         var result: Messages = .{};
@@ -1246,14 +1595,17 @@ pub const Reader = struct {
         var loaded_rows: usize = 0;
         var exhausted = false;
         while (true) {
-            const need_limit = loaded_rows < limit;
-            const need_pin = if (pinned_min_pos) |min_pos|
+            const need_limit = switch (options.filter) {
+                .all => loaded_rows < limit,
+                .media => list.items.len < limit and loaded_rows < limit *| media_scan_factor,
+            };
+            const need_pin = if (options.filter == .media) false else if (pinned_min_pos) |min_pos|
                 loaded_rows < max_pinned_limit and (before == null or before.? > min_pos)
             else
                 false;
             if (!need_limit and !need_pin) break;
             try io.checkCancel();
-            const want: usize = if (need_limit) limit - loaded_rows else @min(max_batch_rows, max_pinned_limit - loaded_rows);
+            const want: usize = if (options.filter == .media) max_batch_rows else if (need_limit) limit - loaded_rows else @min(max_batch_rows, max_pinned_limit - loaded_rows);
             const batch: u32 = @intCast(@min(want, max_batch_rows));
             if (batch == 0) break;
             var rows = try db.timeline(gpa, id, before, batch);
@@ -1262,9 +1614,10 @@ pub const Reader = struct {
                 before = row.position;
                 const eid = try a.dupe(u8, row.event_id);
                 try seen_events.put(a, eid, {});
-                const decoded = try decodeTimelineEvent(a, row.event.bytes);
+                const decoded = try decodeTimelineEvent(a, .{ .io = io, .crypto = options.crypto, .room_id = id, .event_id = row.event_id }, row.event);
                 if (decoded.txn_id) |txn| try seen_txns.put(a, txn, {});
                 if (decoded.message) |m| {
+                    if (options.filter == .media and m.media == null) continue;
                     var with_id = m;
                     with_id.position = row.position;
                     with_id.event_id = eid;
@@ -1287,7 +1640,7 @@ pub const Reader = struct {
         }
         std.mem.reverse(Message, list.items);
 
-        for (outbox_entries.items) |entry| {
+        if (options.filter == .all) for (outbox_entries.items) |entry| {
             if (seen_txns.contains(entry.transaction_id)) continue;
             if (entry.event_id) |eid| if (seen_events.contains(eid)) continue;
             const delivery: Delivery = switch (entry.status) {
@@ -1303,14 +1656,20 @@ pub const Reader = struct {
                 .delivery = delivery,
                 .transaction_id = try a.dupe(u8, entry.transaction_id),
             });
-        }
+        };
         result.items = list.items;
-        return .{ .messages = result, .has_older = has_older, .applied_limit = @max(limit, loaded_rows) };
+        const gap = RoomActions.newestGap((try db.gaps(a, id)).items);
+        return .{
+            .messages = result,
+            .has_older = has_older,
+            .applied_limit = if (options.filter == .media) limit else @max(limit, loaded_rows),
+            .gap = gap,
+        };
     }
 
-    fn run(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize, pinned_min_pos: ?i64) ?ReadResult {
+    fn run(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize, pinned_min_pos: ?i64, options: ReadOptions) ?ReadResult {
         defer self.done.store(true, .release);
-        return read(io, key, id, offline, limit, pinned_min_pos) catch null;
+        return read(io, key, id, offline, limit, pinned_min_pos, options) catch null;
     }
 
     pub fn poll(self: *Reader, io: std.Io, root: Text, s: *const Session, id: Text, offline: bool) void {
@@ -1323,6 +1682,9 @@ pub const Reader = struct {
                 self.messages.deinit();
                 self.messages = res.messages;
                 self.has_older = res.has_older;
+                self.has_server_gap = res.gap != null;
+                self.gap_token = if (res.gap) |gap| gap.to else null;
+                self.gap_position = if (res.gap) |gap| gap.position else null;
                 self.limit = res.applied_limit;
                 if (self.requested_limit) |req| {
                     if (res.applied_limit >= req) {
@@ -1347,7 +1709,7 @@ pub const Reader = struct {
                 return;
             };
             self.done.store(false, .monotonic);
-            self.job = io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos }) catch {
+            self.job = io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos, ReadOptions{ .crypto = self.crypto, .filter = self.filter } }) catch {
                 self.failed = true;
                 self.requested_limit = null;
                 self.loading_older = false;
@@ -1361,9 +1723,17 @@ pub const Reader = struct {
             res.messages.deinit();
         };
         self.messages.deinit();
-        self.* = .{};
+        self.* = .{ .crypto = self.crypto, .filter = self.filter };
     }
 };
+
+test {
+    std.testing.refAllDecls(Action);
+    std.testing.refAllDecls(Crypto);
+    std.testing.refAllDecls(Media);
+    std.testing.refAllDecls(RoomActions);
+    _ = @import("client/tests.zig");
+}
 
 test "Matrix numeric timestamps survive decoding and encrypted content stays hidden" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

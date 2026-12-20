@@ -45,6 +45,10 @@ const ZeroingAllocator = struct {
     }
 };
 
+const zeroing_instance: ZeroingAllocator = .{ .child = std.heap.c_allocator };
+/// C allocator that wipes every buffer before freeing it.
+pub const zeroing_gpa: std.mem.Allocator = @constCast(&zeroing_instance).allocator();
+
 const StoredRecord = struct {
     v: u32,
     base_url: []const u8,
@@ -52,6 +56,8 @@ const StoredRecord = struct {
     device_id: []const u8,
     access_token: []const u8,
     refresh_token: ?[]const u8 = null,
+    /// Protects the crypto store of this device. Absent in records saved by older versions.
+    crypto_passphrase: ?[]const u8 = null,
 };
 
 fn writeRecordJson(record: StoredRecord, writer: *std.Io.Writer) std.json.Stringify.Error!void {
@@ -71,12 +77,20 @@ fn writeRecordJson(record: StoredRecord, writer: *std.Io.Writer) std.json.String
         try w.objectField("refresh_token");
         try w.write(token);
     }
+    if (record.crypto_passphrase) |passphrase| {
+        try w.objectField("crypto_passphrase");
+        try w.write(passphrase);
+    }
     try w.endObject();
 }
 
 /// Serializes a session into an exact-sized JSON buffer so no realloc leaves unzeroed copies.
 /// Caller must release the returned slice with `freeSecret`.
 pub fn encodeAlloc(allocator: std.mem.Allocator, s: *const auth.Session) error{ MissingDeviceId, OutOfMemory }![]u8 {
+    return encodeWithPassphrase(allocator, s, null);
+}
+
+fn encodeWithPassphrase(allocator: std.mem.Allocator, s: *const auth.Session, passphrase: ?[]const u8) error{ MissingDeviceId, OutOfMemory }![]u8 {
     const device_id = s.device_id orelse return error.MissingDeviceId;
     const record: StoredRecord = .{
         .v = 1,
@@ -85,6 +99,7 @@ pub fn encodeAlloc(allocator: std.mem.Allocator, s: *const auth.Session) error{ 
         .device_id = device_id,
         .access_token = s.access_token,
         .refresh_token = s.refresh_token,
+        .crypto_passphrase = passphrase,
     };
     var counter: std.Io.Writer.Discarding = .init(&.{});
     writeRecordJson(record, &counter.writer) catch unreachable;
@@ -123,8 +138,27 @@ pub fn decode(allocator: std.mem.Allocator, payload: []const u8) error{ InvalidP
     };
 }
 
+/// Saves a new sign-in. Keeps the crypto store passphrase if one is readable for the same device,
+/// but a new device has none yet, so an unreadable record does not matter.
 pub fn save(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError!void {
-    const payload = encodeAlloc(allocator, s) catch |err| switch (err) {
+    const passphrase = loadCryptoPassphrase(store, io, allocator, s) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => null,
+    };
+    defer if (passphrase) |bytes| freeSecret(allocator, bytes);
+    return saveWithPassphrase(store, io, allocator, s, passphrase);
+}
+
+/// Saves the rotated tokens of a remembered session. Fails without writing if the saved record
+/// cannot be read, because losing its passphrase would make the crypto store unreadable.
+pub fn saveRotated(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError!void {
+    const passphrase = try loadCryptoPassphrase(store, io, allocator, s);
+    defer if (passphrase) |bytes| freeSecret(allocator, bytes);
+    return saveWithPassphrase(store, io, allocator, s, passphrase);
+}
+
+fn saveWithPassphrase(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session, passphrase: ?[]const u8) SecretStore.StoreError!void {
+    const payload = encodeWithPassphrase(allocator, s, passphrase) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.MissingDeviceId => return error.InvalidPayload,
     };
@@ -132,18 +166,62 @@ pub fn save(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *co
     try store.save(io, payload);
 }
 
+/// Null if no passphrase is saved for the device of `s`. Release the result with `freeSecret`.
+fn loadCryptoPassphrase(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError!?[]u8 {
+    const payload = switch (try store.load(io, allocator)) {
+        .found => |payload| payload,
+        .empty => return null,
+        .unavailable => return error.Unavailable,
+        .failed => return error.Failed,
+    };
+    defer freeSecret(allocator, payload);
+    var zeroing: ZeroingAllocator = .{ .child = allocator };
+    const doc = std.json.parseFromSlice(StoredRecord, zeroing.allocator(), payload, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    defer doc.deinit();
+    const record = doc.value;
+    const device_id = s.device_id orelse return null;
+    if (!std.mem.eql(u8, record.base_url, s.base_url) or
+        !std.mem.eql(u8, record.user_id, s.user_id) or
+        !std.mem.eql(u8, record.device_id, device_id)) return null;
+    const passphrase = record.crypto_passphrase orelse return null;
+    return if (passphrase.len == 0) null else try allocator.dupe(u8, passphrase);
+}
+
+/// Returns the crypto store passphrase of the device of `s`. Creates one if none is saved, and
+/// saves it before returning, so that a store encrypted with it can always be opened again.
+/// Release the result with `freeSecret`.
+pub fn cryptoPassphrase(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError![]u8 {
+    if (try loadCryptoPassphrase(store, io, allocator, s)) |saved| return saved;
+    var random: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &random);
+    io.randomSecure(&random) catch return error.Failed;
+    var hex = std.fmt.bytesToHex(random, .lower);
+    defer std.crypto.secureZero(u8, &hex);
+    const passphrase = try allocator.dupe(u8, &hex);
+    errdefer freeSecret(allocator, passphrase);
+    try saveWithPassphrase(store, io, allocator, s, passphrase);
+    return passphrase;
+}
+
 pub const AuthClass = enum {
     invalid_session,
     transient,
 };
 
-fn hasSoftLogout(err: auth.MatrixHttpError) bool {
+/// `err` is the `MatrixHttpError` of `matrix` or of `matrix_crypto`.
+pub fn hasSoftLogout(err: anytype) bool {
     if (err.value.raw != .object) return false;
     const flag = err.value.raw.object.get("soft_logout") orelse return false;
     return flag == .bool and flag.bool;
 }
 
-fn isInvalidSessionMatrixError(err: auth.MatrixHttpError) bool {
+pub fn isInvalidSessionMatrixError(err: anytype) bool {
     const code = err.value.errcode;
     if (err.value.status == 401) return true;
     return std.mem.eql(u8, code, "M_UNKNOWN_TOKEN") or
@@ -157,15 +235,19 @@ fn isPermanentAuthMatrixError(err: auth.MatrixHttpError) bool {
     return false;
 }
 
-fn httpStatusCode(http_status: anytype) u16 {
+pub fn httpStatusCode(http_status: anytype) u16 {
     return if (@typeInfo(@TypeOf(http_status)) == .@"struct") http_status.status else http_status;
+}
+
+pub fn isRefreshableMatrixError(err: anytype) bool {
+    return (err.value.status == 401 or std.mem.eql(u8, err.value.errcode, "M_UNKNOWN_TOKEN")) and
+        !std.mem.eql(u8, err.value.errcode, "M_USER_DEACTIVATED") and
+        !hasSoftLogout(err);
 }
 
 pub fn canRefreshAfter(reason: anytype) bool {
     return switch (reason) {
-        .matrix_error => |e| (e.value.status == 401 or std.mem.eql(u8, e.value.errcode, "M_UNKNOWN_TOKEN")) and
-            !std.mem.eql(u8, e.value.errcode, "M_USER_DEACTIVATED") and
-            !hasSoftLogout(e),
+        .matrix_error => |e| isRefreshableMatrixError(e),
         .http_status => |code| httpStatusCode(code) == 401,
         else => false,
     };
@@ -266,7 +348,7 @@ pub fn refreshAndSave(
         .refreshed => {
             var save_failed = false;
             if (remembered) {
-                save(store, io, allocator, s) catch {
+                saveRotated(store, io, allocator, s) catch {
                     save_failed = true;
                 };
             }
@@ -402,7 +484,11 @@ pub const TestServer = struct {
     pub const Reply = struct {
         status: []const u8,
         body: []const u8,
+        content_type: []const u8 = "application/json",
     };
+    pub const Request = struct { method: []const u8, target: []const u8, auth: []const u8, body: []const u8 };
+    /// Alternative to `Handler` that also sees the method.
+    pub const RequestHandler = *const fn (*TestServer, Request) Reply;
     pub const Handler = *const fn (*TestServer, []const u8, []const u8, []const u8) Reply;
 
     io: std.Io,
@@ -411,6 +497,7 @@ pub const TestServer = struct {
     group: std.Io.Group = .init,
     stopping: std.atomic.Value(bool) = .init(false),
     handler: Handler,
+    request_handler: ?RequestHandler = null,
     in_flight: std.atomic.Value(usize) = .init(0),
     overlap_detected: std.atomic.Value(bool) = .init(false),
     requests: std.atomic.Value(usize) = .init(0),
@@ -480,7 +567,7 @@ pub const TestServer = struct {
         }
         const first_line_end = std.mem.find(u8, head[0..head_len], "\r\n") orelse return;
         var parts = std.mem.splitScalar(u8, head[0..first_line_end], ' ');
-        _ = parts.next() orelse return;
+        const method = parts.next() orelse return;
         const target = parts.next() orelse return;
         var auth_header: []const u8 = "";
         var content_len: usize = 0;
@@ -492,12 +579,17 @@ pub const TestServer = struct {
             if (std.ascii.eqlIgnoreCase(name, "authorization")) auth_header = val;
             if (std.ascii.eqlIgnoreCase(name, "content-length")) content_len = std.fmt.parseInt(usize, val, 10) catch 0;
         }
-        var body_buf: [4096]u8 = undefined;
-        if (content_len > body_buf.len) return;
-        if (content_len > 0) reader.interface.readSliceAll(body_buf[0..content_len]) catch return;
-        const reply = self.handler(self, target, auth_header, body_buf[0..content_len]);
-        try writer.interface.print("HTTP/1.1 {s}\r\nContent-Type: application/json\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{
+        if (content_len > 4 * 1024 * 1024) return;
+        const body = try std.heap.c_allocator.alloc(u8, content_len);
+        defer std.heap.c_allocator.free(body);
+        reader.interface.readSliceAll(body) catch return;
+        const reply = if (self.request_handler) |handle|
+            handle(self, .{ .method = method, .target = target, .auth = auth_header, .body = body })
+        else
+            self.handler(self, target, auth_header, body);
+        try writer.interface.print("HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{
             reply.status,
+            reply.content_type,
             reply.body.len,
             reply.body,
         });
@@ -541,6 +633,64 @@ test "session encode and decode roundtrip through Session.init and reject invali
     try std.testing.expectError(error.InvalidPayload, decode(a,
         \\{"v":1,"base_url":"https://matrix.example.org","user_id":"@a:e.org","device_id":"","access_token":"tok"}
     ));
+}
+
+test "crypto passphrase is created once, survives token saves, and is bound to its device" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var fake: SecretStore.Fake = .{ .allocator = a };
+    defer fake.deinit();
+    var s = try auth.Session.init(a, .{
+        .base_url = "https://matrix.example.org",
+        .scheme_policy = scheme_policy,
+        .user_id = "@alice:example.org",
+        .device_id = "DEV1",
+        .access_token = "tok_access_1",
+    });
+    defer s.deinit(a);
+    // A record written by a version without encryption support.
+    const legacy = try encodeAlloc(a, &s);
+    defer freeSecret(a, legacy);
+    try std.testing.expect(std.mem.find(u8, legacy, "crypto_passphrase") == null);
+    try fake.seed(io, legacy);
+
+    // Without a durable copy, the passphrase must not be used.
+    fake.fail_save = true;
+    try std.testing.expectError(error.Failed, cryptoPassphrase(fake.store(), io, a, &s));
+    fake.fail_save = false;
+
+    const first = try cryptoPassphrase(fake.store(), io, a, &s);
+    defer freeSecret(a, first);
+    try std.testing.expectEqual(64, first.len);
+    try save(fake.store(), io, a, &s);
+    try saveRotated(fake.store(), io, a, &s);
+    const second = try cryptoPassphrase(fake.store(), io, a, &s);
+    defer freeSecret(a, second);
+    try std.testing.expectEqualStrings(first, second);
+
+    // The record still restores the session.
+    const payload = (try fake.readCopyAlloc(io, a)).?;
+    defer freeSecret(a, payload);
+    var restored = try decode(a, payload);
+    defer restored.deinit(a);
+    try std.testing.expectEqualStrings("tok_access_1", restored.access_token);
+
+    // An unreadable record must not be overwritten, which would lose the passphrase.
+    fake.fail_load = true;
+    try std.testing.expectError(error.Failed, saveRotated(fake.store(), io, a, &s));
+    fake.fail_load = false;
+
+    var other = try auth.Session.init(a, .{
+        .base_url = "https://matrix.example.org",
+        .scheme_policy = scheme_policy,
+        .user_id = "@alice:example.org",
+        .device_id = "DEV2",
+        .access_token = "tok_access_2",
+    });
+    defer other.deinit(a);
+    const third = try cryptoPassphrase(fake.store(), io, a, &other);
+    defer freeSecret(a, third);
+    try std.testing.expect(!std.mem.eql(u8, first, third));
 }
 
 test "verify matches identity, rejects mismatched device or user, and separates offline from invalid" {

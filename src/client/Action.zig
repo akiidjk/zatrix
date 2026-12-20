@@ -1,0 +1,341 @@
+//! One request of the UI to `Inbox.Worker` beyond queued text messages. It runs off the UI thread
+//! and returns through `Worker.takeCompletedActions` with its outcome.
+const std = @import("std");
+const matrix = @import("matrix");
+const session_mod = @import("../session.zig");
+const Crypto = @import("Crypto.zig");
+const Action = @This();
+const Text = []const u8;
+
+id: u64,
+/// Owns the request and the outcome. Wiped when freed.
+arena: std.heap.ArenaAllocator,
+request: Request,
+/// Set once the action is returned by `Worker.takeCompletedActions`.
+outcome: ?Outcome = null,
+
+pub const Request = union(enum) {
+    create_room: CreateRoom,
+    join_room: matrix.rooms.JoinRequest,
+    leave_room: struct { room_id: Text, reason: ?Text = null },
+    invite_user: matrix.rooms.InviteRequest,
+    set_typing: matrix.rooms.Typing,
+    send_receipt: matrix.rooms.Receipt,
+    set_read_markers: matrix.rooms.ReadMarkers,
+    /// JSON object of a sync filter.
+    upload_filter: Text,
+    backfill_room: struct { room_id: Text },
+
+    cross_signing_status,
+    user_identity: struct { user_id: Text },
+    user_devices: struct { user_id: Text },
+    set_device_trust: struct { user_id: Text, device_id: Text, trust: Crypto.LocalTrust },
+    set_user_trust: struct { user_id: Text, trust: Crypto.UserTrust },
+    bootstrap_cross_signing: Crypto.Bootstrap,
+    /// Asks a device over to-device messages. Null asks every other device of the own account, and other users need a device or a room.
+    request_verification: struct { user_id: Text, device_id: ?Text = null },
+    request_room_verification: struct { user_id: Text, room_id: Text },
+    verification_action: struct { user_id: Text, flow_id: Text, action: Crypto.VerificationAction },
+    backup_status,
+    enable_backup: Crypto.EnableBackup,
+    back_up_room_keys,
+    disable_backup,
+    recover: struct { recovery_key: Text },
+    export_room_keys: struct { path: Text, passphrase: Text, room_id: ?Text = null },
+    import_room_keys: struct { path: Text, passphrase: Text },
+
+    fetch_media: struct { source: matrix.media_events.Source, content_type: ?Text = null },
+    fetch_thumbnail: Thumbnail,
+    save_media: struct { source: matrix.media_events.Source, path: Text, overwrite: bool = false },
+    send_media: SendMedia,
+
+    /// Transfers run beside the sync loop, and everything else runs inside the work step.
+    pub fn isTransfer(self: Request) bool {
+        return switch (self) {
+            .fetch_media, .fetch_thumbnail, .save_media => true,
+            .send_media => |media| media.uploaded == null,
+            else => false,
+        };
+    }
+
+    /// Needs no server, so it also runs while offline.
+    pub fn isLocal(self: Request) bool {
+        return switch (self) {
+            .cross_signing_status, .user_identity, .user_devices, .export_room_keys, .import_room_keys, .disable_backup => true,
+            else => false,
+        };
+    }
+};
+
+pub const CreateRoom = struct {
+    options: matrix.rooms.CreateRequest = .{},
+    /// Enables encryption in the initial state, so no message can precede it.
+    encrypted: bool = false,
+};
+
+pub const Thumbnail = struct {
+    content: matrix.media_events.MediaContent,
+    width: u32,
+    height: u32,
+    method: matrix.media.ThumbnailMethod = .scale,
+};
+
+pub const SendMedia = struct {
+    room_id: Text,
+    /// Local file to upload.
+    path: Text,
+    msgtype: matrix.media_events.MediaMsgType = .file,
+    content_type: Text = "application/octet-stream",
+    caption: ?Text = null,
+    width: ?u64 = null,
+    height: ?u64 = null,
+    duration_ms: ?u64 = null,
+    /// Set by the worker once the file is uploaded. A retried action then sends only the event.
+    uploaded: ?matrix.media_events.MediaContent = null,
+    transaction_id: [32]u8 = @splat('0'),
+};
+
+pub const Outcome = union(enum) {
+    done,
+    room_id: Text,
+    filter_id: Text,
+    backfilled: struct {
+        saved: usize,
+        /// The room has another gap that can be fetched with the same request.
+        more: bool,
+    },
+    cross_signing: Crypto.CrossSigningStatus,
+    /// Null while the user has no known cross-signing identity.
+    identity: ?Crypto.UserIdentity,
+    devices: []const Crypto.Device,
+    /// Repeat the request with the account password.
+    password_required: struct { wrong_password: bool },
+    /// The server asks for a login stage other than the password.
+    unsupported_uia,
+    verification: struct { flow_id: Text },
+    backup: Crypto.BackupStatus,
+    backup_enabled: struct {
+        version: Text,
+        /// New recovery key. Show it once and free the action: it is not stored anywhere.
+        recovery_key: ?Text,
+    },
+    /// Another client set up a backup. Recover it, or enable with `replace`.
+    backup_exists,
+    /// The account has secret storage. Pass its recovery key, or enable with `replace`.
+    secret_storage_exists,
+    no_backup,
+    no_secret_storage,
+    recovered: Crypto.Recovered,
+    imported: Crypto.ImportResult,
+    media: struct { bytes: Text, content_type: ?Text },
+    sent: struct { event_id: Text },
+    failed: Failure,
+};
+
+/// A failure without server text, tokens or message content, safe to show and log.
+pub const Failure = struct {
+    kind: Kind,
+    status: ?u16 = null,
+    /// How long the server asked to wait.
+    retry_after_ms: ?u64 = null,
+    /// Repeating the same request can succeed.
+    retryable: bool = false,
+    /// A token refresh can fix it.
+    refreshable: bool = false,
+    /// The server no longer accepts the session.
+    session_ended: bool = false,
+
+    pub const Kind = enum {
+        invalid_request,
+        offline,
+        canceled,
+        network,
+        unauthorized,
+        forbidden,
+        not_found,
+        rate_limited,
+        server,
+        invalid_response,
+        too_large,
+        storage,
+        /// This build has no encryption support.
+        crypto_disabled,
+        /// The crypto store is not open. See `Crypto.Status`.
+        crypto_unavailable,
+        crypto,
+        /// The room is encrypted, and plaintext is never sent to it.
+        encrypted_room,
+        /// The server did not confirm whether the room is encrypted.
+        encryption_unknown,
+        /// The verification is unknown or out of order, or another device holds the cross-signing identity.
+        invalid_state,
+        wrong_recovery_key,
+        hash_mismatch,
+        file,
+        file_exists,
+        no_thumbnail,
+        internal,
+    };
+
+    /// Converts a failure union of `matrix` or `matrix_crypto`.
+    pub fn from(reason: anytype, io: std.Io) Failure {
+        return switch (reason) {
+            inline else => |payload, tag| convert(@tagName(tag), payload, io),
+        };
+    }
+
+    fn convert(comptime name: []const u8, payload: anytype, io: std.Io) Failure {
+        const eql = std.mem.eql;
+        if (comptime eql(u8, name, "matrix_error")) {
+            const code = payload.value.errcode;
+            var out = fromStatus(payload.value.status, payload.retry_after, io);
+            if (out.retry_after_ms == null) out.retry_after_ms = payload.value.retry_after_ms;
+            if (eql(u8, code, "M_LIMIT_EXCEEDED")) out.kind = .rate_limited;
+            out.refreshable = session_mod.isRefreshableMatrixError(payload);
+            out.session_ended = session_mod.isInvalidSessionMatrixError(payload);
+            if (out.session_ended) out.kind = .unauthorized;
+            return out;
+        }
+        if (comptime eql(u8, name, "http_status")) {
+            const header = if (@typeInfo(@TypeOf(payload)) == .@"struct") payload.retry_after else null;
+            return fromStatus(session_mod.httpStatusCode(payload), header, io);
+        }
+        if (comptime eql(u8, name, "transport")) return .{ .kind = .network, .retryable = true };
+        if (comptime eql(u8, name, "flush")) return from(payload.reason, io);
+        if (comptime eql(u8, name, "http")) return from(payload, io);
+        if (comptime eql(u8, name, "encryption_check")) {
+            var out = from(payload, io);
+            if (!out.session_ended and out.kind != .network) out.kind = .encryption_unknown;
+            return out;
+        }
+        const map = .{
+            .{ "response_too_large", Kind.too_large },
+            .{ "file_too_large", Kind.too_large },
+            .{ "hash_mismatch", Kind.hash_mismatch },
+            .{ "read_failed", Kind.file },
+            .{ "unexpected_end_of_stream", Kind.file },
+            .{ "write_failed", Kind.file },
+            .{ "encrypted_room", Kind.encrypted_room },
+            .{ "wrong_recovery_key", Kind.wrong_recovery_key },
+            .{ "session_mismatch", Kind.crypto },
+            .{ "invalid_membership", Kind.forbidden },
+            .{ "not_joined", Kind.forbidden },
+            .{ "unsupported_request", Kind.crypto },
+            .{ "signatures_rejected", Kind.crypto },
+            .{ "unsupported_secret_storage", Kind.crypto },
+            .{ "invalid_secret", Kind.crypto },
+            .{ "not_encrypted", Kind.encryption_unknown },
+            .{ "unsupported_encryption", Kind.crypto },
+        };
+        inline for (map) |entry| if (comptime eql(u8, name, entry[0])) return .{ .kind = entry[1] };
+        if (comptime eql(u8, name, "invalid_access_token")) return .{ .kind = .unauthorized, .session_ended = true };
+        if (comptime std.mem.endsWith(u8, name, "_response")) return .{ .kind = .invalid_response, .retryable = true };
+        return .{ .kind = .invalid_request };
+    }
+
+    pub fn fromStatus(status: u16, retry_after: ?Text, io: std.Io) Failure {
+        const unauthorized = status == 401;
+        return .{
+            .kind = switch (status) {
+                401 => .unauthorized,
+                403 => .forbidden,
+                404 => .not_found,
+                413 => .too_large,
+                429 => .rate_limited,
+                500...599 => .server,
+                else => .invalid_request,
+            },
+            .status = status,
+            .retry_after_ms = if (retry_after) |value| matrix.RetryPolicy.parseRetryAfterMs(value, std.Io.Clock.real.now(io).toMilliseconds()) else null,
+            .retryable = matrix.Outbox.classifyHttpStatus(status) == .retryable,
+            .refreshable = unauthorized,
+            .session_ended = unauthorized,
+        };
+    }
+
+    /// Converts a Zig error of an SDK call.
+    pub fn fromError(err: anyerror) Failure {
+        return switch (err) {
+            error.Canceled => .{ .kind = .canceled, .retryable = true },
+            error.ConcurrencyUnavailable, error.OutOfMemory => .{ .kind = .internal, .retryable = true },
+            else => .{ .kind = .crypto },
+        };
+    }
+};
+
+/// Copies `request`, so the caller keeps its slices.
+pub fn init(id: u64, request: Request) error{OutOfMemory}!Action {
+    var arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa);
+    errdefer arena.deinit();
+    const copy = try clone(arena.allocator(), request);
+    return .{ .id = id, .arena = arena, .request = copy };
+}
+
+pub fn deinit(self: *Action) void {
+    self.arena.deinit();
+    self.* = undefined;
+}
+
+pub fn fail(self: *Action, kind: Failure.Kind) void {
+    self.outcome = .{ .failed = .{ .kind = kind, .retryable = kind == .offline or kind == .canceled } };
+}
+
+/// Secrets that the request carries. They live in this action's arena.
+fn secrets(self: *const Action) [1]?Text {
+    return .{switch (self.request) {
+        .bootstrap_cross_signing => |r| r.password,
+        .enable_backup => |r| r.recovery_key,
+        .recover => |r| r.recovery_key,
+        inline .export_room_keys, .import_room_keys => |r| r.passphrase,
+        else => null,
+    }};
+}
+
+/// Wipes passwords, passphrases and recovery keys as soon as they were used.
+pub fn wipeSecrets(self: *Action) void {
+    for (self.secrets()) |secret| if (secret) |bytes| std.crypto.secureZero(u8, @constCast(bytes));
+}
+
+pub fn hasSecrets(self: *const Action) bool {
+    for (self.secrets()) |secret| if (secret != null) return true;
+    return false;
+}
+
+/// Deep copy of plain data: slices, optionals, structs and tagged unions.
+pub fn clone(a: std.mem.Allocator, value: anytype) error{OutOfMemory}!@TypeOf(value) {
+    const T = @TypeOf(value);
+    switch (@typeInfo(T)) {
+        .pointer => |pointer| {
+            comptime std.debug.assert(pointer.size == .slice);
+            const copy = try a.alloc(pointer.child, value.len);
+            for (copy, value) |*to, from| to.* = if (pointer.child == u8) from else try clone(a, from);
+            return copy;
+        },
+        .optional => return if (value) |inner| try clone(a, inner) else null,
+        .@"struct" => |info| {
+            var copy: T = undefined;
+            inline for (info.field_names) |name| @field(copy, name) = try clone(a, @field(value, name));
+            return copy;
+        },
+        .@"union" => switch (value) {
+            inline else => |payload, tag| return @unionInit(T, @tagName(tag), try clone(a, payload)),
+        },
+        else => return value,
+    }
+}
+
+test "cloned requests own their slices and wipe their secrets" {
+    var key = "recovery key".*;
+    var action = try init(1, .{ .recover = .{ .recovery_key = &key } });
+    defer action.deinit();
+    @memset(&key, 'x');
+    try std.testing.expectEqualStrings("recovery key", action.request.recover.recovery_key);
+    try std.testing.expect(action.hasSecrets());
+    action.wipeSecrets();
+    try std.testing.expect(std.mem.allEqual(u8, action.request.recover.recovery_key, 0));
+
+    var create = try init(2, .{ .create_room = .{ .options = .{ .invite = &.{ "@bob:matrix.test", "@eve:matrix.test" } }, .encrypted = true } });
+    defer create.deinit();
+    try std.testing.expectEqualStrings("@eve:matrix.test", create.request.create_room.options.invite[1]);
+    try std.testing.expect(!create.hasSecrets());
+}
