@@ -157,12 +157,16 @@ fn isPermanentAuthMatrixError(err: auth.MatrixHttpError) bool {
     return false;
 }
 
+fn httpStatusCode(http_status: anytype) u16 {
+    return if (@typeInfo(@TypeOf(http_status)) == .@"struct") http_status.status else http_status;
+}
+
 pub fn canRefreshAfter(reason: anytype) bool {
     return switch (reason) {
         .matrix_error => |e| (e.value.status == 401 or std.mem.eql(u8, e.value.errcode, "M_UNKNOWN_TOKEN")) and
             !std.mem.eql(u8, e.value.errcode, "M_USER_DEACTIVATED") and
             !hasSoftLogout(e),
-        .http_status => |code| code == 401,
+        .http_status => |code| httpStatusCode(code) == 401,
         else => false,
     };
 }
@@ -179,10 +183,10 @@ pub fn isInvalidSessionSendFailure(reason: matrix.send.Failure) bool {
     return switch (reason) {
         .invalid_base_url, .insecure_base_url, .invalid_access_token => true,
         .matrix_error => |e| isInvalidSessionMatrixError(e),
-        .http_status => |code| code == 401,
+        .http_status => |code| httpStatusCode(code) == 401,
         .encryption_check => |c| switch (c) {
             .matrix_error => |e| isInvalidSessionMatrixError(e),
-            .http_status => |code| code == 401,
+            .http_status => |code| httpStatusCode(code) == 401,
             else => false,
         },
         else => false,
@@ -193,7 +197,7 @@ pub fn classifyWhoamiFailure(reason: auth.WhoamiFailure) AuthClass {
     return switch (reason) {
         .invalid_base_url, .insecure_base_url, .invalid_access_token => .invalid_session,
         .matrix_error => |e| if (isPermanentAuthMatrixError(e)) .invalid_session else .transient,
-        .http_status => |code| if (code == 401) .invalid_session else .transient,
+        .http_status => |code| if (httpStatusCode(code) == 401) .invalid_session else .transient,
         .transport, .response_too_large, .invalid_whoami_response => .transient,
     };
 }
@@ -202,7 +206,7 @@ pub fn classifySyncFailure(reason: matrix.sync.Failure) AuthClass {
     return switch (reason) {
         .invalid_base_url, .insecure_base_url, .invalid_access_token => .invalid_session,
         .matrix_error => |e| if (isPermanentAuthMatrixError(e)) .invalid_session else .transient,
-        .http_status => |code| if (code == 401) .invalid_session else .transient,
+        .http_status => |code| if (httpStatusCode(code) == 401) .invalid_session else .transient,
         .transport, .response_too_large, .invalid_sync_response => .transient,
     };
 }
@@ -215,7 +219,7 @@ pub fn classifyRefreshFailure(reason: auth.RefreshFailure) AuthClass {
             .invalid_session
         else
             .transient,
-        .http_status => |code| if (code == 401 or code == 403 or code == 404) .invalid_session else .transient,
+        .http_status => |code| if (httpStatusCode(code) == 401 or httpStatusCode(code) == 403 or httpStatusCode(code) == 404) .invalid_session else .transient,
         .transport, .response_too_large, .invalid_refresh_response => .transient,
     };
 }
@@ -226,7 +230,7 @@ fn isAlreadyInvalidLogout(reason: auth.LogoutFailure) bool {
             std.mem.eql(u8, e.value.errcode, "M_UNKNOWN_TOKEN") or
             std.mem.eql(u8, e.value.errcode, "M_MISSING_TOKEN") or
             std.mem.eql(u8, e.value.errcode, "M_USER_DEACTIVATED"),
-        .http_status => |code| code == 401,
+        .http_status => |code| httpStatusCode(code) == 401,
         else => false,
     };
 }

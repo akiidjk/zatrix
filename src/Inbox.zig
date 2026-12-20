@@ -733,7 +733,7 @@ pub const Worker = struct {
         }
 
         if (ctx.sync_update) |*update| {
-            db.save(update.changes) catch {
+            db.save(gpa, update.changes) catch {
                 self.dropClient();
                 return .{
                     .kind = .storage_failed,
@@ -1388,7 +1388,7 @@ fn seedCachedRoom(io: std.Io, root: Text, s: *const Session) !void {
     defer store.deinit();
     var changes = try store.apply(null, &parsed.value);
     defer changes.deinit();
-    try db.save(changes);
+    try db.save(gpa, changes);
 }
 
 fn finishActiveJob(worker: *Worker, io: std.Io, remembered: bool) !bool {
@@ -2258,7 +2258,7 @@ fn seedPagedRoom(io: std.Io, root: Text, s: *const Session, room_id: Text, total
     defer store.deinit();
     var changes = try store.apply(null, &parsed.value);
     defer changes.deinit();
-    try db.save(changes);
+    try db.save(gpa, changes);
 }
 
 test "Reader paginates cached history, preserves messages while loading older, and exposes room unread counts" {

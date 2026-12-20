@@ -1784,7 +1784,7 @@ fn seedVariableHeightTimeline(io: std.Io, root: []const u8, s: *const auth.Sessi
     defer store.deinit();
     var changes = try store.apply(null, &parsed.value);
     defer changes.deinit();
-    try db.save(changes);
+    try db.save(gpa, changes);
 }
 
 test "timeline groups adjacent messages within 5 minutes and shows UTC date dividers" {
@@ -2053,7 +2053,7 @@ test "timeline preserves scroll and unread across room switches, compact resize,
         defer store.deinit();
         var changes = try store.apply(null, &parsed.value);
         defer changes.deinit();
-        try db.save(changes);
+        try db.save(gpa, changes);
     }
 
     var state: State = .{ .io = io, .data_root = root };
@@ -2356,7 +2356,7 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
         defer store.deinit();
         var changes = try store.apply(null, &parsed.value);
         defer changes.deinit();
-        try db.save(changes);
+        try db.save(gpa, changes);
         var txn_buf: [32]u8 = undefined;
         var body_buf: [32]u8 = undefined;
         for (0..16) |i| {

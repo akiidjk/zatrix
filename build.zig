@@ -3,22 +3,49 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const crypto_enabled = b.option(bool, "crypto", "Enable E2EE via matrix_crypto") orelse false;
     const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize });
-    const sdk = b.dependency("matrix_sdk", .{ .sqlite = true, .target = target, .optimize = optimize });
+    const sdk = b.dependency("matrix_sdk", .{ .sqlite = true, .crypto = crypto_enabled, .target = target, .optimize = optimize });
     // Zig 0.17.0 panics in Dependency.module before retrying missing lazy SDK dependencies.
     if (b.graph.needed_lazy_dependencies.count() != 0) return;
+    const build_options = b.addOptions();
+    build_options.addOption(bool, "crypto_enabled", crypto_enabled);
+    const build_options_mod = build_options.createModule();
     const module = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "nanoui", .module = nanoui.module("nanoui") }},
+        .imports = &.{
+            .{ .name = "nanoui", .module = nanoui.module("nanoui") },
+            .{ .name = "build_options", .module = build_options_mod },
+        },
     });
     module.addImport("matrix", sdk.module("matrix"));
     module.addImport("matrix_sqlite", sdk.module("matrix_sqlite"));
+    const crypto_lib_name: []const u8 = switch (target.result.os.tag) {
+        .macos => "libmatrix_crypto.dylib",
+        .windows => "matrix_crypto.dll",
+        else => "libmatrix_crypto.so",
+    };
+    const crypto_lib: ?std.Build.LazyPath = if (crypto_enabled) blk: {
+        module.addImport("matrix_crypto", sdk.module("matrix_crypto"));
+        const lib = sdk.namedLazyPath("matrix_crypto_library");
+        if (target.result.os.tag == .windows) {
+            b.getInstallStep().dependOn(&b.addInstallBinFile(lib, crypto_lib_name).step);
+        } else {
+            b.getInstallStep().dependOn(&b.addInstallLibFile(lib, crypto_lib_name).step);
+        }
+        break :blk lib;
+    } else null;
     const exe = b.addExecutable(.{ .name = "zatrix", .root_module = module });
     if (target.result.os.tag == .windows) exe.subsystem = .windows;
     b.installArtifact(exe);
-    const run = b.addRunArtifact(exe);
+    const run = if (crypto_lib) |lib| blk: {
+        const run_files = b.addWriteFiles();
+        _ = run_files.addCopyFile(lib, crypto_lib_name);
+        const run_bin = run_files.addCopyFile(exe.getEmittedBin(), b.fmt("zatrix{s}", .{target.result.exeFileExt()}));
+        break :blk b.addRunFile(run_bin);
+    } else b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("run", "Open Zatrix").dependOn(&run.step);
     const check = b.step("check", "Check formatting and compile Zatrix");
@@ -27,19 +54,31 @@ pub fn build(b: *std.Build) void {
     check.dependOn(&exe.step);
     const tests = b.addTest(.{ .root_module = module });
     const test_step = b.step("test", "Run headless interaction tests");
-    test_step.dependOn(&b.addRunArtifact(tests).step);
+    if (crypto_lib) |lib| {
+        const test_files = b.addWriteFiles();
+        _ = test_files.addCopyFile(lib, crypto_lib_name);
+        const test_bin = test_files.addCopyFile(tests.getEmittedBin(), b.fmt("zatrix-test{s}", .{target.result.exeFileExt()}));
+        const run_tests = b.addRunFile(test_bin);
+        run_tests.enableTestRunnerMode();
+        test_step.dependOn(&run_tests.step);
+    } else {
+        test_step.dependOn(&b.addRunArtifact(tests).step);
+    }
+    const probe_mod = b.createModule(.{
+        .root_source_file = b.path("src/synapse.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "nanoui", .module = nanoui.module("nanoui") },
+            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "matrix", .module = sdk.module("matrix") },
+            .{ .name = "matrix_sqlite", .module = sdk.module("matrix_sqlite") },
+        },
+    });
+    if (crypto_enabled) probe_mod.addImport("matrix_crypto", sdk.module("matrix_crypto"));
     const probe = b.addExecutable(.{
         .name = "zatrix-synapse",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/synapse.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "nanoui", .module = nanoui.module("nanoui") },
-                .{ .name = "matrix", .module = sdk.module("matrix") },
-                .{ .name = "matrix_sqlite", .module = sdk.module("matrix_sqlite") },
-            },
-        }),
+        .root_module = probe_mod,
     });
     const synapse = b.addSystemCommand(&.{"sh"});
     synapse.addFileArg(b.path("src/synapse.sh"));
