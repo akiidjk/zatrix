@@ -1,0 +1,430 @@
+//! Loopback homeserver for the tests of this directory. It stores device keys, to-device messages,
+//! rooms, key backups, account data and media, and never understands what it stores.
+const std = @import("std");
+const session_mod = @import("../session.zig");
+const TestHomeserver = @This();
+const TestServer = session_mod.TestServer;
+const Value = std.json.Value;
+const ObjectMap = std.json.ObjectMap;
+const Text = []const u8;
+const gpa = std.heap.c_allocator;
+
+const client_path = "/_matrix/client/v3/";
+
+server: TestServer = undefined,
+mutex: std.Io.Mutex = .init,
+arena: std.heap.ArenaAllocator = .init(gpa),
+/// Access tokens are `tok-<device>`.
+users: std.StringArrayHashMapUnmanaged(Text) = .empty,
+devices: std.ArrayList(Device) = .empty,
+identities: std.StringArrayHashMapUnmanaged(ObjectMap) = .empty,
+to_device: std.ArrayList(struct { device: Text, event: Value }) = .empty,
+rooms: std.ArrayList(Room) = .empty,
+events: std.ArrayList(Event) = .empty,
+account_data: std.StringArrayHashMapUnmanaged(Value) = .empty,
+backups: std.ArrayList(Backup) = .empty,
+media: std.ArrayList(struct { bytes: Text, content_type: Text }) = .empty,
+max_upload: usize = 1024 * 1024,
+/// Account password, asked for when an identity is replaced.
+password: Text = "synthetic-password",
+/// Grows with every change of device or cross-signing keys.
+key_changes: usize = 0,
+/// "METHOD target" and body of every request.
+log: std.ArrayList(Text) = .empty,
+bodies: std.ArrayList(Text) = .empty,
+/// Answers the next `count` requests whose log line contains `match`, with `after` once they took effect.
+fault: ?struct { match: Text, status: Text, body: Text = "{}", count: usize = 1, after: bool = false } = null,
+/// Delays media downloads.
+hold_media: std.atomic.Value(bool) = .init(false),
+
+const Device = struct { user: Text, device: Text, keys: Value, one_time_keys: ObjectMap = .empty };
+const Event = struct { room: Text, value: Value, transaction_id: Text };
+const Backup = struct { info: ObjectMap, rooms: ObjectMap = .empty };
+pub const Room = struct { id: Text, encrypted: bool, members: []const Text };
+
+pub fn start(self: *TestHomeserver, rooms: []const Room) !void {
+    self.* = .{};
+    try self.rooms.appendSlice(self.arena.allocator(), rooms);
+    try self.server.start(std.testing.io, unused);
+    self.server.request_handler = handle;
+}
+
+pub fn deinit(self: *TestHomeserver) void {
+    self.server.deinit();
+    self.arena.deinit();
+}
+
+pub fn register(self: *TestHomeserver, user: Text, device: Text) !void {
+    try self.users.put(self.arena.allocator(), device, user);
+}
+
+/// Adds a message that another user sent.
+pub fn receiveMessage(self: *TestHomeserver, room: Text, sender: Text, content: Text) !void {
+    self.mutex.lockUncancelable(self.server.io);
+    defer self.mutex.unlock(self.server.io);
+    const a = self.arena.allocator();
+    const event_id = try std.fmt.allocPrint(a, "$event{d}", .{self.events.items.len});
+    try self.events.append(a, .{ .room = room, .transaction_id = event_id, .value = try toValue(a, .{
+        .type = "m.room.message",
+        .sender = sender,
+        .event_id = event_id,
+        .origin_server_ts = 1,
+        .content = try parse(a, content),
+    }) });
+}
+
+pub fn addMedia(self: *TestHomeserver, bytes: Text) !Text {
+    self.mutex.lockUncancelable(self.server.io);
+    defer self.mutex.unlock(self.server.io);
+    const a = self.arena.allocator();
+    try self.media.append(a, .{ .bytes = bytes, .content_type = "image/png" });
+    return std.fmt.allocPrint(a, "mxc://matrix.test/media{d}", .{self.media.items.len - 1});
+}
+
+/// Counts requests whose log line contains `part`.
+pub fn count(self: *TestHomeserver, part: Text) usize {
+    self.mutex.lockUncancelable(self.server.io);
+    defer self.mutex.unlock(self.server.io);
+    var total: usize = 0;
+    for (self.log.items) |line| total += @intFromBool(std.mem.find(u8, line, part) != null);
+    return total;
+}
+
+pub fn expectNeverReceived(self: *TestHomeserver, secret: Text) !void {
+    self.mutex.lockUncancelable(self.server.io);
+    defer self.mutex.unlock(self.server.io);
+    for (self.bodies.items) |body| try std.testing.expect(std.mem.find(u8, body, secret) == null);
+    for (self.log.items) |line| try std.testing.expect(std.mem.find(u8, line, secret) == null);
+}
+
+fn unused(_: *TestServer, _: Text, _: Text, _: Text) TestServer.Reply {
+    unreachable;
+}
+
+const not_found: TestServer.Reply = .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"none\"}" };
+const empty: TestServer.Reply = .{ .status = "200 OK", .body = "{}" };
+
+fn handle(server: *TestServer, request: TestServer.Request) TestServer.Reply {
+    const self: *TestHomeserver = @fieldParentPtr("server", server);
+    while (self.hold_media.load(.acquire) and std.mem.find(u8, request.target, "/media/download/") != null) {
+        std.Io.sleep(server.io, .fromMilliseconds(1), .awake) catch break;
+    }
+    self.mutex.lockUncancelable(server.io);
+    defer self.mutex.unlock(server.io);
+    return self.answer(request) catch |err| {
+        std.debug.print("test homeserver: {s} {s}: {t}\n", .{ request.method, request.target, err });
+        return .{ .status = "500 Internal Server Error", .body = "{}" };
+    };
+}
+
+fn answer(self: *TestHomeserver, request: TestServer.Request) !TestServer.Reply {
+    const a = self.arena.allocator();
+    const target = try a.dupe(u8, request.target);
+    const line = try std.fmt.allocPrint(a, "{s} {s}", .{ request.method, target });
+    try self.log.append(a, line);
+    const bytes = try a.dupe(u8, request.body);
+    try self.bodies.append(a, bytes);
+    if (self.fault) |*fault| if (fault.count > 0 and std.mem.find(u8, line, fault.match) != null) {
+        fault.count -= 1;
+        if (fault.after) _ = try self.route(request, target, bytes);
+        return .{ .status = fault.status, .body = fault.body };
+    };
+    return self.route(request, target, bytes);
+}
+
+fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes: Text) !TestServer.Reply {
+    const a = self.arena.allocator();
+    const is_get = std.mem.eql(u8, request.method, "GET");
+    if (std.mem.endsWith(u8, target, "/refresh")) {
+        const old = (try parse(a, bytes)).object.get("refresh_token").?.string;
+        return reply(a, .{ .access_token = try std.mem.concat(a, u8, &.{ "tok-", old["ref-".len..] }), .refresh_token = old });
+    }
+    const prefix = "Bearer tok-";
+    if (!std.mem.startsWith(u8, request.auth, prefix)) return error.MissingToken;
+    const device = try a.dupe(u8, request.auth[prefix.len..]);
+    const user = self.users.get(device) orelse return .{ .status = "401 Unauthorized", .body = "{\"errcode\":\"M_UNKNOWN_TOKEN\",\"error\":\"synthetic\"}" };
+
+    if (std.mem.startsWith(u8, target, "/_matrix/media/v3/upload")) {
+        try self.media.append(a, .{ .bytes = bytes, .content_type = "image/png" });
+        return reply(a, .{ .content_uri = try std.fmt.allocPrint(a, "mxc://matrix.test/media{d}", .{self.media.items.len - 1}) });
+    }
+    if (std.mem.eql(u8, target, "/_matrix/client/v1/media/config")) return reply(a, .{ .@"m.upload.size" = self.max_upload });
+    for ([_]Text{ "/_matrix/client/v1/media/download/matrix.test/media", "/_matrix/client/v1/media/thumbnail/matrix.test/media" }) |path| {
+        if (!std.mem.startsWith(u8, target, path)) continue;
+        const digits = std.mem.sliceTo(target[path.len..], '?');
+        const stored = self.media.items[try std.fmt.parseInt(usize, digits, 10)];
+        return .{ .status = "200 OK", .body = stored.bytes, .content_type = stored.content_type };
+    }
+
+    const body: Value = if (bytes.len == 0) .null else try parse(a, bytes);
+    if (!std.mem.startsWith(u8, target, client_path)) return error.UnexpectedTarget;
+    const path = target[client_path.len..];
+    if (std.mem.startsWith(u8, path, "account/whoami")) return reply(a, .{ .user_id = user, .device_id = device });
+    if (std.mem.startsWith(u8, path, "sync")) return self.sync(user, device, path);
+    if (std.mem.eql(u8, path, "keys/upload")) return self.uploadKeys(user, device, body);
+    if (std.mem.eql(u8, path, "keys/query")) return self.queryKeys(body);
+    if (std.mem.eql(u8, path, "keys/claim")) return self.claimKeys(body);
+    if (std.mem.eql(u8, path, "keys/device_signing/upload")) return self.uploadIdentity(user, body);
+    if (std.mem.eql(u8, path, "keys/signatures/upload")) return self.uploadSignatures(body);
+    if (std.mem.startsWith(u8, path, "sendToDevice/")) return self.sendToDevice(user, path, body);
+    if (std.mem.startsWith(u8, path, "room_keys/")) return self.roomKeys(request.method, path["room_keys/".len..], body);
+    if (std.mem.startsWith(u8, path, "user/")) {
+        if (!is_get) {
+            try self.account_data.put(a, path, body);
+            return empty;
+        }
+        return reply(a, self.account_data.get(path) orelse return not_found);
+    }
+    if (std.mem.startsWith(u8, path, "rooms/")) return self.roomRequest(user, device, path["rooms/".len..], body);
+    return error.UnexpectedTarget;
+}
+
+fn roomRequest(self: *TestHomeserver, user: Text, device: Text, path: Text, body: Value) !TestServer.Reply {
+    const a = self.arena.allocator();
+    const slash = std.mem.findScalar(u8, path, '/') orelse return error.UnexpectedTarget;
+    const id = std.Uri.percentDecodeInPlace(try a.dupe(u8, path[0..slash]));
+    const room = for (self.rooms.items) |room| {
+        if (std.mem.eql(u8, room.id, id)) break room;
+    } else return not_found;
+    const action = path[slash + 1 ..];
+    if (std.mem.startsWith(u8, action, "state/m.room.encryption")) {
+        return if (room.encrypted) .{ .status = "200 OK", .body = "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}" } else not_found;
+    }
+    if (std.mem.eql(u8, action, "joined_members")) {
+        var joined: ObjectMap = .empty;
+        for (room.members) |member| try joined.put(a, member, .{ .object = .empty });
+        return reply(a, .{ .joined = Value{ .object = joined } });
+    }
+    if (!std.mem.startsWith(u8, action, "send/")) return error.UnexpectedTarget;
+    var parts = std.mem.splitScalar(u8, action["send/".len..], '/');
+    const kind = parts.next().?;
+    const transaction_id = try std.mem.concat(a, u8, &.{ device, "/", parts.next().? });
+    for (self.events.items) |event| {
+        if (std.mem.eql(u8, event.transaction_id, transaction_id)) return reply(a, .{ .event_id = event.value.object.get("event_id").? });
+    }
+    const event_id = try std.fmt.allocPrint(a, "$event{d}", .{self.events.items.len});
+    try self.events.append(a, .{ .room = room.id, .transaction_id = transaction_id, .value = try toValue(a, .{
+        .type = kind,
+        .sender = user,
+        .event_id = event_id,
+        .origin_server_ts = std.Io.Clock.real.now(self.server.io).toMilliseconds(),
+        .content = body,
+    }) });
+    return reply(a, .{ .event_id = event_id });
+}
+
+/// The position of a sync is `<events>_<to-device messages>_<key changes>`.
+fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer.Reply {
+    const a = self.arena.allocator();
+    var since: [3]usize = @splat(0);
+    var is_first = true;
+    if (std.mem.find(u8, path, "since=")) |index| {
+        is_first = false;
+        var parts = std.mem.splitScalar(u8, std.mem.sliceTo(path[index + "since=".len ..], '&'), '_');
+        for (&since) |*number| number.* = try std.fmt.parseInt(usize, parts.next().?, 10);
+    }
+    var join: ObjectMap = .empty;
+    for (self.rooms.items) |room| {
+        const is_member = for (room.members) |member| {
+            if (std.mem.eql(u8, member, user)) break true;
+        } else false;
+        if (!is_member) continue;
+        var state: std.ArrayList(Value) = .empty;
+        if (is_first) {
+            for (room.members, 0..) |member, index| try state.append(a, try toValue(a, .{
+                .type = "m.room.member",
+                .state_key = member,
+                .sender = member,
+                .event_id = try std.fmt.allocPrint(a, "$member{d}", .{index}),
+                .origin_server_ts = 1,
+                .content = .{ .membership = "join" },
+            }));
+            if (room.encrypted) try state.append(a, try toValue(a, .{
+                .type = "m.room.encryption",
+                .state_key = "",
+                .sender = room.members[0],
+                .event_id = "$encryption",
+                .origin_server_ts = 1,
+                .content = .{ .algorithm = "m.megolm.v1.aes-sha2" },
+            }));
+        }
+        var timeline: std.ArrayList(Value) = .empty;
+        for (self.events.items[since[0]..]) |event| if (std.mem.eql(u8, event.room, room.id)) {
+            var value = event.value;
+            if (std.mem.startsWith(u8, event.transaction_id, device) and event.transaction_id[device.len] == '/') {
+                value.object = try value.object.clone(a);
+                try value.object.put(a, "unsigned", try toValue(a, .{ .transaction_id = event.transaction_id[device.len + 1 ..] }));
+            }
+            try timeline.append(a, value);
+        };
+        if (state.items.len == 0 and timeline.items.len == 0) continue;
+        try join.put(a, room.id, try toValue(a, .{ .state = .{ .events = state.items }, .timeline = .{ .events = timeline.items } }));
+    }
+    var messages: std.ArrayList(Value) = .empty;
+    for (self.to_device.items[since[1]..]) |message| {
+        if (std.mem.eql(u8, message.device, device)) try messages.append(a, message.event);
+    }
+    const changed: []const Text = if (self.key_changes > since[2]) blk: {
+        var changed: std.StringArrayHashMapUnmanaged(void) = .empty;
+        for (self.users.values()) |name| try changed.put(a, name, {});
+        break :blk changed.keys();
+    } else &.{};
+    const key_count = if (self.find(device)) |entry| entry.one_time_keys.count() else 0;
+    return reply(a, .{
+        .next_batch = try std.fmt.allocPrint(a, "{d}_{d}_{d}", .{ self.events.items.len, self.to_device.items.len, self.key_changes }),
+        .rooms = .{ .join = Value{ .object = join } },
+        .to_device = .{ .events = messages.items },
+        .device_lists = .{ .changed = changed },
+        .device_one_time_keys_count = .{ .signed_curve25519 = key_count },
+    });
+}
+
+fn find(self: *TestHomeserver, device: Text) ?*Device {
+    for (self.devices.items) |*entry| if (std.mem.eql(u8, entry.device, device)) return entry;
+    return null;
+}
+
+fn uploadKeys(self: *TestHomeserver, user: Text, device: Text, body: Value) !TestServer.Reply {
+    const a = self.arena.allocator();
+    if (body.object.get("device_keys")) |keys| {
+        self.key_changes += 1;
+        if (self.find(device)) |entry| entry.keys = keys else try self.devices.append(a, .{ .user = user, .device = device, .keys = keys });
+    }
+    const entry = self.find(device) orelse return error.UnknownDevice;
+    if (body.object.get("one_time_keys")) |keys| {
+        for (keys.object.keys(), keys.object.values()) |id, key| try entry.one_time_keys.put(a, id, key);
+    }
+    return reply(a, .{ .one_time_key_counts = .{ .signed_curve25519 = entry.one_time_keys.count() } });
+}
+
+fn queryKeys(self: *TestHomeserver, body: Value) !TestServer.Reply {
+    const a = self.arena.allocator();
+    var out: ObjectMap = .empty;
+    var device_keys: ObjectMap = .empty;
+    for (body.object.get("device_keys").?.object.keys()) |user| {
+        var devices: ObjectMap = .empty;
+        for (self.devices.items) |entry| {
+            if (std.mem.eql(u8, entry.user, user)) try devices.put(a, entry.device, entry.keys);
+        }
+        try device_keys.put(a, user, .{ .object = devices });
+        const identity = self.identities.get(user) orelse continue;
+        for ([_]Text{ "master_key", "self_signing_key", "user_signing_key" }) |name| {
+            const all = try out.getOrPutValue(a, try std.mem.concat(a, u8, &.{ name, "s" }), .{ .object = .empty });
+            try all.value_ptr.object.put(a, user, identity.get(name).?);
+        }
+    }
+    try out.put(a, "device_keys", .{ .object = device_keys });
+    return reply(a, Value{ .object = out });
+}
+
+fn claimKeys(self: *TestHomeserver, body: Value) !TestServer.Reply {
+    const a = self.arena.allocator();
+    var out: ObjectMap = .empty;
+    const wanted = body.object.get("one_time_keys").?.object;
+    for (wanted.keys(), wanted.values()) |user, devices| {
+        var claimed: ObjectMap = .empty;
+        for (devices.object.keys()) |device| {
+            const entry = self.find(device) orelse continue;
+            const key = entry.one_time_keys.pop() orelse continue;
+            var keys: ObjectMap = .empty;
+            try keys.put(a, key.key, key.value);
+            try claimed.put(a, device, .{ .object = keys });
+        }
+        try out.put(a, user, .{ .object = claimed });
+    }
+    return reply(a, .{ .one_time_keys = Value{ .object = out } });
+}
+
+fn sendToDevice(self: *TestHomeserver, sender: Text, path: Text, body: Value) !TestServer.Reply {
+    const a = self.arena.allocator();
+    var parts = std.mem.splitScalar(u8, path, '/');
+    _ = parts.next();
+    const kind = parts.next().?;
+    for (body.object.get("messages").?.object.keys(), body.object.get("messages").?.object.values()) |user, devices| {
+        for (devices.object.keys(), devices.object.values()) |device, content| {
+            const event = try toValue(a, .{ .type = kind, .sender = sender, .content = content });
+            for (self.users.keys(), self.users.values()) |known, owner| {
+                if (!std.mem.eql(u8, owner, user)) continue;
+                if (std.mem.eql(u8, device, "*") or std.mem.eql(u8, device, known)) try self.to_device.append(a, .{ .device = known, .event = event });
+            }
+        }
+    }
+    return empty;
+}
+
+fn uploadIdentity(self: *TestHomeserver, user: Text, body: Value) !TestServer.Reply {
+    const a = self.arena.allocator();
+    if (self.identities.get(user)) |identity| {
+        const old = identity.get("master_key").?.object.get("keys").?.object.keys()[0];
+        if (std.mem.eql(u8, old, body.object.get("master_key").?.object.get("keys").?.object.keys()[0])) return empty;
+        const challenge = "\"flows\":[{\"stages\":[\"m.login.password\"]}],\"params\":{},\"session\":\"uia\"}";
+        const auth = body.object.get("auth") orelse return .{ .status = "401 Unauthorized", .body = "{" ++ challenge };
+        if (!std.mem.eql(u8, auth.object.get("password").?.string, self.password)) {
+            return .{ .status = "401 Unauthorized", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"synthetic\"," ++ challenge };
+        }
+    }
+    var identity = body.object;
+    _ = identity.orderedRemove("auth");
+    try self.identities.put(a, user, identity);
+    self.key_changes += 1;
+    return empty;
+}
+
+fn uploadSignatures(self: *TestHomeserver, body: Value) !TestServer.Reply {
+    const a = self.arena.allocator();
+    self.key_changes += 1;
+    for (body.object.keys(), body.object.values()) |user, objects| {
+        for (objects.object.keys(), objects.object.values()) |id, signed| {
+            const target: *Value = if (self.find(id)) |entry| &entry.keys else self.identities.getPtr(user).?.getPtr("master_key").?;
+            const all = try target.object.getOrPutValue(a, "signatures", .{ .object = .empty });
+            const signers = signed.object.get("signatures").?.object;
+            for (signers.keys(), signers.values()) |signer, signatures| {
+                const merged = try all.value_ptr.object.getOrPutValue(a, signer, .{ .object = .empty });
+                for (signatures.object.keys(), signatures.object.values()) |key, signature| try merged.value_ptr.object.put(a, key, signature);
+            }
+        }
+    }
+    return .{ .status = "200 OK", .body = "{\"failures\":{}}" };
+}
+
+fn roomKeys(self: *TestHomeserver, method: Text, path: Text, body: Value) !TestServer.Reply {
+    const a = self.arena.allocator();
+    const is_get = std.mem.eql(u8, method, "GET");
+    if (std.mem.eql(u8, path, "version") and !is_get) {
+        try self.backups.append(a, .{ .info = body.object });
+        return reply(a, .{ .version = try std.fmt.allocPrint(a, "{d}", .{self.backups.items.len}) });
+    }
+    if (self.backups.items.len == 0) return not_found;
+    const version = try std.fmt.allocPrint(a, "{d}", .{self.backups.items.len});
+    const current = &self.backups.items[self.backups.items.len - 1];
+    var keys: usize = 0;
+    for (current.rooms.values()) |room| keys += room.object.get("sessions").?.object.count();
+    if (std.mem.startsWith(u8, path, "version")) return reply(a, .{
+        .version = version,
+        .algorithm = current.info.get("algorithm").?,
+        .auth_data = current.info.get("auth_data").?,
+        .count = keys,
+        .etag = version,
+    });
+    const asked = path[(std.mem.find(u8, path, "?version=") orelse return error.UnexpectedTarget) + "?version=".len ..];
+    if (!std.mem.eql(u8, asked, version)) return .{ .status = "403 Forbidden", .body = "{\"errcode\":\"M_WRONG_ROOM_KEYS_VERSION\",\"error\":\"synthetic\"}" };
+    if (is_get) return reply(a, .{ .rooms = Value{ .object = current.rooms } });
+    for (body.object.get("rooms").?.object.keys(), body.object.get("rooms").?.object.values()) |id, room| {
+        const stored = try current.rooms.getOrPutValue(a, id, try parse(a, "{\"sessions\":{}}"));
+        const sessions = room.object.get("sessions").?.object;
+        for (sessions.keys(), sessions.values()) |session, key| try stored.value_ptr.object.getPtr("sessions").?.object.put(a, session, key);
+    }
+    return reply(a, .{ .count = keys, .etag = version });
+}
+
+fn parse(a: std.mem.Allocator, bytes: Text) !Value {
+    return std.json.parseFromSliceLeaky(Value, a, bytes, .{ .allocate = .alloc_always });
+}
+
+fn toValue(a: std.mem.Allocator, value: anytype) !Value {
+    return parse(a, try std.json.Stringify.valueAlloc(a, value, .{}));
+}
+
+fn reply(a: std.mem.Allocator, value: anytype) !TestServer.Reply {
+    return .{ .status = "200 OK", .body = try std.json.Stringify.valueAlloc(a, value, .{}) };
+}
