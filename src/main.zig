@@ -490,39 +490,20 @@ pub const State = struct {
         const tk = system.tokens;
         const root = ui.div(c).column().sizeFull().bg(c.theme.background);
         defer root.end();
-        {
+        const in_workspace = !self.components and self.pending == null and (self.preview or self.session != null);
+        if (!in_workspace) {
             const compact_bar = c.size.w < design.space.compact_breakpoint;
             const bar = ui.div(c).row().wFull().h(46).itemsCenter().justifyBetween().px(if (compact_bar) 12 else 20).bg(tk.surface_lowest);
             defer bar.end();
             design.brand(c);
-            if (self.session != null and self.pending == null) {
-                const right = ui.div(c).row().itemsCenter().gap(10);
-                ui.text(c, self.session.?.user_id, .{ .size = 13, .color = tk.on_surface_variant, .truncate = .ellipsis });
-                if (design.link(c, "Sign out")) {
-                    self.beginLogout(c, .{ .logout = .{
-                        .session = &self.session.?,
-                        .store = self.secret_store,
-                        .remembered = self.remembered,
-                    } }, .logout);
-                }
-                right.end();
-            } else if (self.preview) {
-                const right = ui.div(c).row().itemsCenter().gap(10);
-                design.statusChip(c, system, "Preview", .neutral);
-                ui.text(c, "@alex:example.org", .{ .size = 13, .color = tk.on_surface_variant, .truncate = .ellipsis });
-                if (design.link(c, "Exit preview")) {
-                    self.workspace.resetSession(self.io, c);
-                    self.preview = false;
-                }
-                right.end();
-            } else if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
+            if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
                 self.components = !self.components;
                 self.clearSecrets();
             }
         }
-        design.hLine(c, tk.outline_variant);
+        if (!in_workspace) design.hLine(c, tk.outline_variant);
         if (self.components) return self.gallery.view(c);
-        if (self.pending == null and (self.preview or self.session != null)) {
+        if (in_workspace) {
             if (self.message != null or self.logout_offline_failed) {
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(6).bg(tk.warning_container);
                 defer notice.end();
@@ -2487,8 +2468,8 @@ test "Stitch spaces rail, space overview, media files, and diagnostics views" {
     // Space Overview via rail monogram
     try tester.clickText("ZC");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Zatrix Core — Space Directory"));
-    try std.testing.expect(tester.hasText("Rooms & Sub-spaces"));
+    try std.testing.expect(tester.hasText("Zatrix Core / Space directory"));
+    try std.testing.expect(tester.hasText("Rooms & sub-spaces"));
     try tester.clickText("Join room");
     tester.settle(0.2);
     try std.testing.expect(state.workspace.spaces.joined_override[4]);
@@ -2505,19 +2486,19 @@ test "Stitch spaces rail, space overview, media files, and diagnostics views" {
 
     try tester.clickText("Files");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Shared Media"));
-    try std.testing.expect(tester.hasText("Shared Files"));
+    try std.testing.expect(tester.hasText("Shared media"));
+    try std.testing.expect(tester.hasText("Shared files"));
     try tester.clickText("Open full browser");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Media & Files — Zatrix design"));
+    try std.testing.expect(tester.hasText("Media & files / Zatrix design"));
 
     // Diagnostics screen
     state.workspace.main_view = .diagnostics;
     tester.ctx.changed = true;
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Sync & Connection Diagnostics"));
+    try std.testing.expect(tester.hasText("Sync & connection diagnostics"));
     try std.testing.expect(tester.hasText("Updating conversations"));
-    try std.testing.expect(tester.hasText("Queued Outgoing Messages (0)"));
+    try std.testing.expect(tester.hasText("Queued outgoing messages (0)"));
 
     // Home welcome view
     state.workspace.main_view = .home;
@@ -2543,7 +2524,7 @@ test "Stitch settings switches presets, customizes density and accent, and reset
     _ = tester.shortcut(.{ .key = ',', .cmd = true });
     tester.settle(0.2);
     try std.testing.expectEqual(@import("Workspace.zig").MainView.settings, state.workspace.main_view);
-    try std.testing.expect(tester.hasText("Settings — Appearance & Theme"));
+    try std.testing.expect(tester.hasText("Settings / Appearance & theme"));
 
     // Switch to Paper preset
     try tester.clickText("Paper");
@@ -2565,7 +2546,7 @@ test "Stitch settings switches presets, customizes density and accent, and reset
     // Check Security & Shortcuts tabs
     try tester.clickText("Security");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("End-to-End Encryption & Verification"));
+    try std.testing.expect(tester.hasText("End-to-end encryption & verification"));
     try tester.clickText("Shortcuts");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Ctrl+Shift+P"));
@@ -2672,7 +2653,7 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     state.workspace.main_view = .space_overview;
     tester.ctx.changed = true;
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Rooms & Directory"));
+    try std.testing.expect(tester.hasText("Rooms & directory"));
     try std.testing.expect(tester.hasText("Join a room"));
     try std.testing.expect(tester.hasText("Live Room"));
     try std.testing.expect(!tester.hasText("Zatrix Core"));
@@ -2683,8 +2664,8 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     tester.ctx.changed = true;
     tester.settle(0.2);
     if (Inbox.Crypto.enabled) {
-        try std.testing.expect(tester.hasText("E2EE Ready"));
+        try std.testing.expect(tester.hasText("E2EE ready"));
     } else {
-        try std.testing.expect(tester.hasText("Crypto Disabled"));
+        try std.testing.expect(tester.hasText("Crypto disabled"));
     }
 }
