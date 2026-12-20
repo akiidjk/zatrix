@@ -1045,3 +1045,87 @@ test "Inbox extracts live members, joined count, pinned event IDs, and ephemeral
     try p.sync(1);
     try std.testing.expectEqual(@as(usize, 0), p.worker.roomTyping("!r:matrix.test").len);
 }
+
+test "Inbox.Reader reconciles M9 replies, edits, redactions, reactions, and threads" {
+    var server: TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *TestServer, target: []const u8, _: []const u8, _: []const u8) TestServer.Reply {
+            if (!std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                return .{ .status = "404 Not Found", .body = "{}" };
+            }
+            const step = s.sync_calls.fetchAdd(1, .monotonic);
+            if (step == 0) {
+                return .{
+                    .status = "200 OK",
+                    .body =
+                    \\{"next_batch":"rel1","rooms":{"join":{"!rel:matrix.test":{"state_after":{"events":[
+                    \\{"type":"m.room.name","state_key":"","sender":"@alice:matrix.test","event_id":"$n","origin_server_ts":1000,"content":{"name":"Relations"}}
+                    \\]},"timeline":{"events":[
+                    \\{"type":"m.room.message","sender":"@alice:matrix.test","event_id":"$m1","origin_server_ts":1700000100000,"content":{"msgtype":"m.text","body":"Original draft"}},
+                    \\{"type":"m.room.message","sender":"@alice:matrix.test","event_id":"$e1","origin_server_ts":1700000110000,"content":{"msgtype":"m.text","body":"* Revised message","m.new_content":{"msgtype":"m.text","body":"Revised message"},"m.relates_to":{"rel_type":"m.replace","event_id":"$m1"}}},
+                    \\{"type":"m.reaction","sender":"@alice:matrix.test","event_id":"$rx1","origin_server_ts":1700000115000,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$m1","key":"👍"}}},
+                    \\{"type":"m.reaction","sender":"@bob:matrix.test","event_id":"$rx2","origin_server_ts":1700000116000,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$m1","key":"👍"}}},
+                    \\{"type":"m.reaction","sender":"@bob:matrix.test","event_id":"$rx3","origin_server_ts":1700000117000,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$m1","key":"🚀"}}},
+                    \\{"type":"m.room.message","sender":"@bob:matrix.test","event_id":"$r1","origin_server_ts":1700000120000,"content":{"msgtype":"m.text","body":"Agree with this","m.relates_to":{"m.in_reply_to":{"event_id":"$m1"}}}},
+                    \\{"type":"m.room.message","sender":"@bob:matrix.test","event_id":"$m2","origin_server_ts":1700000130000,"content":{"msgtype":"m.text","body":"Secret mistake"}},
+                    \\{"type":"m.room.redaction","sender":"@bob:matrix.test","event_id":"$red1","origin_server_ts":1700000140000,"content":{"redacts":"$m2"}},
+                    \\{"type":"m.room.message","sender":"@bob:matrix.test","event_id":"$t1","origin_server_ts":1700000150000,"content":{"msgtype":"m.text","body":"First thread reply","m.relates_to":{"rel_type":"m.thread","event_id":"$m1","is_falling_back":true,"m.in_reply_to":{"event_id":"$m1"}}}},
+                    \\{"type":"m.room.message","sender":"@alice:matrix.test","event_id":"$t2","origin_server_ts":1700000160000,"content":{"msgtype":"m.text","body":"Follow-up in thread","m.relates_to":{"rel_type":"m.thread","event_id":"$m1","is_falling_back":false,"m.in_reply_to":{"event_id":"$t1"}}}}
+                    \\]}}}}}
+                    ,
+                };
+            }
+            return .{ .status = "200 OK", .body = "{\"next_batch\":\"rel2\"}" };
+        }
+    }.handle);
+    defer server.deinit();
+
+    var p: Party = undefined;
+    try p.start(&server, alice, "D1", false);
+    defer p.deinit();
+
+    try p.sync(1);
+    var reader = try p.read("!rel:matrix.test", .all);
+    defer reader.deinit(io);
+    const msgs = reader.messages.items;
+    // Expect 5 visible/thread message events: $m1 (edited), $r1 (reply), $m2 (redacted), $t1, $t2.
+    // Edit ($e1), reactions ($rx1..3), and redaction ($red1) are folded onto their targets.
+    try std.testing.expectEqual(@as(usize, 5), msgs.len);
+
+    // $m1: edited body, reactions sorted by count desc, thread_reply_count == 2
+    try std.testing.expectEqualStrings("$m1", msgs[0].event_id.?);
+    try std.testing.expectEqualStrings("Revised message", msgs[0].body);
+    try std.testing.expect(msgs[0].edited);
+    try std.testing.expect(!msgs[0].redacted);
+    try std.testing.expectEqual(@as(usize, 2), msgs[0].thread_reply_count);
+    try std.testing.expectEqual(@as(usize, 2), msgs[0].reactions.len);
+    try std.testing.expectEqualStrings("👍", msgs[0].reactions[0].key);
+    try std.testing.expectEqual(@as(usize, 2), msgs[0].reactions[0].count);
+    try std.testing.expect(msgs[0].reactions[0].reacted_by_me);
+    try std.testing.expectEqualStrings("🚀", msgs[0].reactions[1].key);
+    try std.testing.expectEqual(@as(usize, 1), msgs[0].reactions[1].count);
+    try std.testing.expect(!msgs[0].reactions[1].reacted_by_me);
+
+    // $r1: reply preview reflects edited body of $m1
+    try std.testing.expectEqualStrings("$r1", msgs[1].event_id.?);
+    try std.testing.expect(msgs[1].reply_to != null);
+    try std.testing.expectEqualStrings("$m1", msgs[1].reply_to.?.event_id);
+    try std.testing.expectEqualStrings("Revised message", msgs[1].reply_to.?.body.?);
+
+    // $m2: redacted message replaced with placeholder
+    try std.testing.expectEqualStrings("$m2", msgs[2].event_id.?);
+    try std.testing.expect(msgs[2].redacted);
+    try std.testing.expectEqualStrings("Message deleted", msgs[2].body);
+
+    // $t1: thread reply with fallback reply stripped
+    try std.testing.expectEqualStrings("$t1", msgs[3].event_id.?);
+    try std.testing.expectEqualStrings("$m1", msgs[3].thread_root_id.?);
+    try std.testing.expect(msgs[3].reply_to == null);
+
+    // $t2: thread reply with genuine nested reply to $t1
+    try std.testing.expectEqualStrings("$t2", msgs[4].event_id.?);
+    try std.testing.expectEqualStrings("$m1", msgs[4].thread_root_id.?);
+    try std.testing.expect(msgs[4].reply_to != null);
+    try std.testing.expectEqualStrings("$t1", msgs[4].reply_to.?.event_id);
+    try std.testing.expectEqualStrings("First thread reply", msgs[4].reply_to.?.body.?);
+}

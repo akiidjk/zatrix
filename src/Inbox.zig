@@ -30,6 +30,19 @@ pub const Room = struct {
     members: []const RoomMember = &.{},
     pinned_event_ids: []const Text = &.{},
 };
+pub const Reaction = struct {
+    key: Text,
+    count: usize,
+    reacted_by_me: bool = false,
+};
+
+pub const ReplyPreview = struct {
+    event_id: Text,
+    sender: ?Text = null,
+    body: ?Text = null,
+    redacted: bool = false,
+};
+
 pub const Message = struct {
     sender: Text,
     body: Text,
@@ -49,6 +62,13 @@ pub const Message = struct {
     trust_state: Crypto.Trust = .none,
     /// Set for images, files, audio and video. Pass its source to `Action.Request.fetch_media`.
     media: ?matrix.media_events.MediaContent = null,
+    /// Reconciled M9 relationship metadata.
+    edited: bool = false,
+    redacted: bool = false,
+    reactions: []const Reaction = &.{},
+    reply_to: ?ReplyPreview = null,
+    thread_root_id: ?Text = null,
+    thread_reply_count: usize = 0,
 };
 
 pub fn utcDay(timestamp_ms: u64) u64 {
@@ -147,52 +167,6 @@ fn message(a: std.mem.Allocator, raw: Text) !?Message {
     };
     defer doc.deinit();
     return messageFromValue(a, doc.value);
-}
-
-const DecodedEvent = struct {
-    message: ?Message = null,
-    txn_id: ?Text = null,
-};
-
-const Source = struct { io: std.Io, crypto: ?*Crypto, room_id: Text, event_id: Text };
-
-fn decodeTimelineEvent(a: std.mem.Allocator, source: Source, raw: matrix.sync.RawEvent) !DecodedEvent {
-    var doc = matrix.parseJson(gpa, raw.bytes) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => return .{},
-    };
-    defer doc.deinit();
-    const txn_id = if (field(doc.value, "unsigned")) |u|
-        if (string(u, "transaction_id")) |t| try a.dupe(u8, t) else null
-    else
-        null;
-    const result = try messageFromValue(a, doc.value) orelse return .{ .txn_id = txn_id };
-    return .{ .message = if (result.encrypted) try decryptMessage(a, source, raw, doc.value, result) else result, .txn_id = txn_id };
-}
-
-/// Null if the encrypted event is not a message, like a reaction.
-fn decryptMessage(a: std.mem.Allocator, source: Source, raw: matrix.sync.RawEvent, event: std.json.Value, placeholder: Message) !?Message {
-    var result = placeholder;
-    const crypto = source.crypto orelse {
-        result.decrypt_error = if (Crypto.enabled) .crypto_unavailable else .crypto_disabled;
-        return result;
-    };
-    var arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa);
-    defer arena.deinit();
-    const inner = switch (try crypto.decrypt(source.io, arena.allocator(), source.room_id, source.event_id, raw)) {
-        .failed => |reason| {
-            result.decrypt_error = reason;
-            return result;
-        },
-        .event => |inner| inner,
-    };
-    if (!std.mem.eql(u8, string(inner.value, "type") orelse return null, "m.room.message")) return null;
-    result = try messageWithContent(a, event, field(inner.value, "content") orelse return null) orelse return null;
-    result.encrypted = true;
-    result.decrypted = true;
-    result.trust_state = inner.trust;
-    result.verified = inner.trust == .verified;
-    return result;
 }
 
 fn unsignedTransactionId(a: std.mem.Allocator, raw: Text) !?Text {
@@ -1754,6 +1728,67 @@ pub const Reader = struct {
 
     const ReadOptions = struct { crypto: ?*Crypto, filter: Filter };
 
+    const LoadedRow = struct {
+        position: i64,
+        event_id: Text,
+        txn_id: ?Text,
+        value: std.json.Value,
+        encrypted: bool = false,
+        decrypted: bool = false,
+        decrypt_error: ?Crypto.DecryptError = null,
+        trust_state: Crypto.Trust = .none,
+    };
+
+    fn normalizeDecryptedEvent(wa: std.mem.Allocator, outer: std.json.Value, inner: std.json.Value, event_id: Text) !std.json.Value {
+        if (outer != .object or inner != .object) return inner;
+        var merged = try outer.object.clone(wa);
+        if (inner.object.get("type")) |t| try merged.put(wa, "type", t);
+        if (inner.object.get("content")) |c| try merged.put(wa, "content", c);
+        if (!merged.contains("event_id")) try merged.put(wa, "event_id", .{ .string = event_id });
+        return .{ .object = merged };
+    }
+
+    fn extractReactions(a: std.mem.Allocator, rel_view: *const matrix.RelationView, event_id: Text, self_user: Text) ![]const Reaction {
+        const keys = rel_view.reactions.get(event_id) orelse return &.{};
+        if (keys.count() == 0) return &.{};
+        var out: std.ArrayList(Reaction) = .empty;
+        var iter = keys.iterator();
+        while (iter.next()) |entry| {
+            const count = entry.value_ptr.count();
+            if (count == 0) continue;
+            try out.append(a, .{
+                .key = try a.dupe(u8, entry.key_ptr.*),
+                .count = count,
+                .reacted_by_me = entry.value_ptr.contains(self_user),
+            });
+        }
+        std.mem.sort(Reaction, out.items, {}, struct {
+            fn less(_: void, x: Reaction, y: Reaction) bool {
+                if (x.count != y.count) return x.count > y.count;
+                return std.mem.lessThan(u8, x.key, y.key);
+            }
+        }.less);
+        return out.items;
+    }
+
+    fn buildReplyPreview(a: std.mem.Allocator, rel_view: *const matrix.RelationView, target_id: Text) !ReplyPreview {
+        const dup_id = try a.dupe(u8, target_id);
+        if (rel_view.redacted.contains(target_id)) {
+            const sender = if (rel_view.events.get(target_id)) |entry|
+                if (entry.event.get("sender")) |s| if (s == .string) try a.dupe(u8, s.string) else null else null
+            else
+                null;
+            return .{ .event_id = dup_id, .sender = sender, .body = "Message deleted", .redacted = true };
+        }
+        const entry = rel_view.events.get(target_id) orelse return .{ .event_id = dup_id };
+        const sender = if (entry.event.get("sender")) |s| if (s == .string) try a.dupe(u8, s.string) else null else null;
+        const body = if (rel_view.content(target_id)) |eff|
+            if (string(eff, "body")) |b| try a.dupe(u8, b) else null
+        else
+            null;
+        return .{ .event_id = dup_id, .sender = sender, .body = body, .redacted = false };
+    }
+
     fn read(io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize, pinned_min_pos: ?i64, options: ReadOptions) !ReadResult {
         var db = try key.open(io);
         defer db.close();
@@ -1761,21 +1796,28 @@ pub const Reader = struct {
         errdefer result.deinit();
         const a = result.arena.allocator();
 
+        // Zeroing scratch arena for raw/decrypted JSON trees and RelationView.
+        var work_arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa);
+        defer work_arena.deinit();
+        const wa = work_arena.allocator();
+
         // Read outbox BEFORE timeline so a concurrent `db.save` + outbox delete between queries
         // can at most return both copies (deduplicated below) and never hide a message briefly.
         var outbox_entries = try db.roomOutbox(gpa, id);
         defer outbox_entries.deinit();
 
-        var list: std.ArrayList(Message) = .empty;
+        var loaded: std.ArrayList(LoadedRow) = .empty;
+        var relation_events: std.ArrayList(std.json.Value) = .empty;
         var seen_events: std.StringHashMapUnmanaged(void) = .empty;
         var seen_txns: std.StringHashMapUnmanaged(void) = .empty;
         var before: ?i64 = null;
         var loaded_rows: usize = 0;
+        var media_candidates: usize = 0;
         var exhausted = false;
         while (true) {
             const need_limit = switch (options.filter) {
                 .all => loaded_rows < limit,
-                .media => list.items.len < limit and loaded_rows < limit *| media_scan_factor,
+                .media => media_candidates < limit and loaded_rows < limit *| media_scan_factor,
             };
             const need_pin = if (options.filter == .media) false else if (pinned_min_pos) |min_pos|
                 loaded_rows < max_pinned_limit and (before == null or before.? > min_pos)
@@ -1792,16 +1834,46 @@ pub const Reader = struct {
                 before = row.position;
                 const eid = try a.dupe(u8, row.event_id);
                 try seen_events.put(a, eid, {});
-                const decoded = try decodeTimelineEvent(a, .{ .io = io, .crypto = options.crypto, .room_id = id, .event_id = row.event_id }, row.event);
-                if (decoded.txn_id) |txn| try seen_txns.put(a, txn, {});
-                if (decoded.message) |m| {
-                    if (options.filter == .media and m.media == null) continue;
-                    var with_id = m;
-                    with_id.position = row.position;
-                    with_id.event_id = eid;
-                    with_id.transaction_id = decoded.txn_id;
-                    try list.append(a, with_id);
+                const raw_copy = try wa.dupe(u8, row.event.bytes);
+                const parsed = matrix.parseJson(wa, raw_copy) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => continue,
+                };
+                const txn_id = if (field(parsed.value, "unsigned")) |u|
+                    if (string(u, "transaction_id")) |t| try a.dupe(u8, t) else null
+                else
+                    null;
+                if (txn_id) |txn| try seen_txns.put(a, txn, {});
+
+                var item: LoadedRow = .{
+                    .position = row.position,
+                    .event_id = eid,
+                    .txn_id = txn_id,
+                    .value = parsed.value,
+                };
+                const kind = string(parsed.value, "type") orelse "";
+                if (std.mem.eql(u8, kind, "m.room.encrypted")) {
+                    item.encrypted = true;
+                    if (options.crypto) |crypto| {
+                        switch (try crypto.decrypt(io, wa, id, row.event_id, row.event)) {
+                            .failed => |reason| item.decrypt_error = reason,
+                            .event => |inner| {
+                                item.decrypted = true;
+                                item.trust_state = inner.trust;
+                                item.value = try normalizeDecryptedEvent(wa, parsed.value, inner.value, eid);
+                            },
+                        }
+                    } else {
+                        item.decrypt_error = if (Crypto.enabled) .crypto_unavailable else .crypto_disabled;
+                    }
                 }
+                if (options.filter == .media) {
+                    if (field(item.value, "content")) |c_val| {
+                        if (try Media.parse(wa, c_val) != null) media_candidates += 1;
+                    }
+                }
+                try relation_events.append(wa, item.value);
+                try loaded.append(wa, item);
             }
             loaded_rows += rows.items.len;
             if (rows.items.len < batch) {
@@ -1816,7 +1888,64 @@ pub const Reader = struct {
             defer probe.deinit();
             has_older = probe.items.len > 0;
         }
-        std.mem.reverse(Message, list.items);
+
+        var rel_view = try matrix.RelationView.init(wa, relation_events.items);
+        defer rel_view.deinit();
+
+        var list: std.ArrayList(Message) = .empty;
+        // Iterate oldest -> newest (loaded was queried newest -> oldest).
+        var idx = loaded.items.len;
+        while (idx > 0) {
+            idx -= 1;
+            const row = loaded.items[idx];
+            const kind = string(row.value, "type") orelse continue;
+            const relation = matrix.relations.decode(row.value);
+            if (relation == .redaction or relation == .reaction or relation == .edit) continue;
+
+            const is_message = std.mem.eql(u8, kind, "m.room.message");
+            const is_undecrypted = row.encrypted and !row.decrypted;
+            if (!is_message and !is_undecrypted) continue;
+
+            const is_redacted = rel_view.redacted.contains(row.event_id);
+            var msg: Message = if (is_redacted) blk: {
+                if (options.filter == .media) continue;
+                var env = try messageEnvelope(a, row.value, "Message deleted") orelse continue;
+                env.redacted = true;
+                break :blk env;
+            } else if (is_undecrypted) blk: {
+                if (options.filter == .media) continue;
+                break :blk try messageEnvelope(a, row.value, "Encrypted message") orelse continue;
+            } else blk: {
+                const eff = rel_view.content(row.event_id) orelse field(row.value, "content") orelse continue;
+                break :blk try messageWithContent(a, row.value, eff) orelse continue;
+            };
+
+            if (options.filter == .media and msg.media == null) continue;
+
+            msg.position = row.position;
+            msg.event_id = row.event_id;
+            msg.transaction_id = row.txn_id;
+            msg.encrypted = row.encrypted;
+            msg.decrypted = row.decrypted;
+            msg.decrypt_error = row.decrypt_error;
+            msg.trust_state = row.trust_state;
+            msg.verified = row.trust_state == .verified;
+
+            if (!is_redacted) {
+                if (rel_view.events.get(row.event_id)) |entry| {
+                    msg.edited = entry.edit != null;
+                }
+                msg.reactions = try extractReactions(a, &rel_view, row.event_id, key.user_id);
+                if (rel_view.replyTo(row.event_id)) |target_id| {
+                    msg.reply_to = try buildReplyPreview(a, &rel_view, target_id);
+                }
+                if (relation == .thread) {
+                    msg.thread_root_id = try a.dupe(u8, relation.thread.root);
+                }
+                msg.thread_reply_count = rel_view.threadCount(row.event_id);
+            }
+            try list.append(a, msg);
+        }
 
         if (options.filter == .all) for (outbox_entries.items) |entry| {
             if (seen_txns.contains(entry.transaction_id)) continue;

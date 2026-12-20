@@ -417,7 +417,8 @@ fn decryptLocked(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text,
         error.StoreError, error.RuntimeError => .{ .failed = .crypto_unavailable },
         else => .{ .failed = .invalid },
     };
-    self.remember(io, room_id, event_id, result.json) catch {};
+    const cached_json = std.json.Stringify.valueAlloc(a, result.doc.value, .{}) catch result.json;
+    self.remember(io, room_id, event_id, cached_json) catch {};
     return .{ .event = .{ .value = result.event, .trust = trustOf(result.encryption_info) } };
 }
 

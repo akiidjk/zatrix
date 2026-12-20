@@ -1,14 +1,22 @@
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
+const Inbox = @import("../Inbox.zig");
 const ThreadView = @This();
 
-/// View-model types ready to be wired to Matrix `m.thread` relations in M6/M7.
 pub const Reply = struct {
     sender: []const u8,
     initials: []const u8,
     time: []const u8,
     body: []const u8,
+    edited: bool = false,
+    redacted: bool = false,
+};
+
+pub const Action = union(enum) {
+    none,
+    select_thread: []const u8,
+    back_to_list,
 };
 
 draft: ui.TextBuffer = .{},
@@ -49,11 +57,17 @@ pub fn view(
     current_user: []const u8,
     read_only: bool,
     is_preview: bool,
-) void {
+    live_messages: []const Inbox.Message,
+    active_root_id: ?[]const u8,
+) Action {
     const tk = sys.tokens;
 
     const wrap = ui.div(c).column().wFull().grow().bg(tk.surface_low);
     defer wrap.end();
+
+    if (!is_preview) {
+        return viewLive(c, sys, room_title, live_messages, active_root_id);
+    }
 
     {
         const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
@@ -62,15 +76,6 @@ pub fn view(
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
-
-    if (!is_preview) {
-        const empty = ui.div(c).column().wFull().grow().p(20).itemsCenter().justifyCenter().gap(8);
-        design.icon(c, .forum, 22, tk.on_surface_variant);
-        ui.text(c, "No active threads", .{ .size = sys.scaleFont(14), .weight = .semibold });
-        ui.text(c, "Matrix threads are not supported yet. Replies stay in the main timeline.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
-        empty.end();
-        return;
-    }
 
     {
         const root_box = ui.div(c).column().wFull().p(12).gap(6).bg(tk.surface);
@@ -100,7 +105,7 @@ pub fn view(
 
     design.hLine(c, tk.outline_variant);
 
-    // Thread reply composer
+    // Thread reply composer (preview only)
     {
         const comp = ui.div(c).column().wFull().p(10).gap(6).bg(tk.surface);
         if (read_only) {
@@ -131,6 +136,187 @@ pub fn view(
         }
         comp.end();
     }
+    return .none;
+}
+
+fn viewLive(
+    c: *ui.Context,
+    sys: design.System,
+    room_title: []const u8,
+    messages: []const Inbox.Message,
+    active_root_id: ?[]const u8,
+) Action {
+    const tk = sys.tokens;
+    var action: Action = .none;
+
+    if (active_root_id) |root_id| {
+        {
+            const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
+            if (ui.button(c, "All threads", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                action = .back_to_list;
+            }
+            ui.text(c, c.print("Thread in {s}", .{room_title}), .{ .size = sys.scaleFont(12), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+            hdr.end();
+        }
+        design.hLine(c, tk.outline_variant);
+
+        // Root message card
+        {
+            const root_box = ui.div(c).column().wFull().p(12).gap(6).bg(tk.surface);
+            var root_msg: ?Inbox.Message = null;
+            for (messages) |m| {
+                if (m.event_id) |eid| {
+                    if (std.mem.eql(u8, eid, root_id)) {
+                        root_msg = m;
+                        break;
+                    }
+                }
+            }
+            if (root_msg) |rm| {
+                renderLiveMessage(c, sys, rm);
+            } else {
+                ui.text(c, root_id, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.text(c, "Thread root is outside the loaded message window.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+            }
+            root_box.end();
+        }
+        design.hLine(c, tk.outline_variant);
+
+        // Replies stream
+        {
+            var reply_count: usize = 0;
+            for (messages) |m| {
+                if (m.thread_root_id) |rid| {
+                    if (std.mem.eql(u8, rid, root_id)) reply_count += 1;
+                }
+            }
+            ui.key(c, c.print("live-thread:{s}", .{root_id}));
+            const stream = ui.div(c).column().wFull().grow().scrollY().p(12).gap(12);
+            ui.text(c, c.print("{d} {s}", .{ reply_count, if (reply_count == 1) "reply" else "replies" }), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            if (reply_count == 0) {
+                ui.text(c, "No thread replies in the loaded history.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+            } else {
+                for (messages, 0..) |m, idx| {
+                    const rid = m.thread_root_id orelse continue;
+                    if (!std.mem.eql(u8, rid, root_id)) continue;
+                    ui.key(c, c.print("tmsg:{d}", .{idx}));
+                    renderLiveMessage(c, sys, m);
+                }
+            }
+            stream.end();
+        }
+
+        design.hLine(c, tk.outline_variant);
+        {
+            const comp = ui.div(c).column().wFull().p(10).gap(4).bg(tk.surface);
+            ui.text(c, "Read-only thread view. Sending thread replies will be enabled once SDK relation sending is added.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+            comp.end();
+        }
+        return action;
+    }
+
+    // Thread list view
+    {
+        const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
+        design.icon(c, .forum, 14, tk.on_surface_variant);
+        ui.text(c, c.print("Threads in {s}", .{room_title}), .{ .size = sys.scaleFont(12), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        hdr.end();
+    }
+    design.hLine(c, tk.outline_variant);
+
+    var thread_roots: usize = 0;
+    for (messages) |m| {
+        if (m.thread_reply_count > 0) thread_roots += 1;
+    }
+
+    if (thread_roots == 0) {
+        // Also check for orphan thread replies whose root is older than loaded history.
+        var orphan_root: ?[]const u8 = null;
+        for (messages) |m| {
+            if (m.thread_root_id) |rid| {
+                orphan_root = rid;
+                break;
+            }
+        }
+        if (orphan_root) |rid| {
+            const list = ui.div(c).column().wFull().grow().scrollY().p(12).gap(8);
+            const card = design.sectionCard(c, sys);
+            ui.text(c, "Thread with earlier root", .{ .size = 12, .weight = .semibold });
+            ui.text(c, rid, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+            if (ui.button(c, "Open thread", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                action = .{ .select_thread = rid };
+            }
+            card.end();
+            list.end();
+            return action;
+        }
+        const empty = ui.div(c).column().wFull().grow().p(20).itemsCenter().justifyCenter().gap(8);
+        design.icon(c, .forum, 22, tk.on_surface_variant);
+        ui.text(c, "No active threads", .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, "Threads in loaded room history will appear here.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        empty.end();
+        return action;
+    }
+
+    ui.key(c, "live-thread-list");
+    const list = ui.div(c).column().wFull().grow().scrollY().p(12).gap(8);
+    for (messages, 0..) |m, idx| {
+        if (m.thread_reply_count == 0) continue;
+        const eid = m.event_id orelse continue;
+        ui.key(c, c.print("troot:{d}", .{idx}));
+        const card = design.sectionCard(c, sys);
+        const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
+        ui.text(c, m.sender, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, c.print("{s} UTC", .{m.time}), .{ .size = 11, .color = tk.on_surface_variant });
+        top.end();
+        ui.text(c, m.body, .{ .size = 12, .color = if (m.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
+        const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
+        design.statusChip(c, sys, c.print("{d} {s}", .{ m.thread_reply_count, if (m.thread_reply_count == 1) "reply" else "replies" }), .neutral);
+        if (ui.button(c, "Open thread", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            action = .{ .select_thread = eid };
+        }
+        foot.end();
+        card.end();
+    }
+    list.end();
+    return action;
+}
+
+fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message) void {
+    const tk = sys.tokens;
+    const col = ui.div(c).column().wFull().gap(4);
+    if (m.reply_to) |rep| {
+        const q = ui.div(c).row().wFull().px(8).py(4).gap(6).rounded(design.radii.sm).bg(tk.surface_lowest).border(tk.outline_variant).borderW(1);
+        ui.text(c, rep.sender orelse "Reply", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, rep.body orelse "Earlier message", .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        q.end();
+    }
+    renderReplyRow(c, sys, .{
+        .sender = m.sender,
+        .initials = senderInitial(m.sender),
+        .time = c.print("{s} UTC", .{m.time}),
+        .body = m.body,
+        .edited = m.edited,
+        .redacted = m.redacted,
+    });
+    if (m.reactions.len > 0) {
+        const rrow = ui.div(c).row().wFull().pl(34).gap(4).wrapRows(4);
+        for (m.reactions) |r| {
+            const bg = if (r.reacted_by_me) tk.primary_container else tk.surface_high;
+            const fg = if (r.reacted_by_me) tk.on_primary_container else sys.theme.text;
+            const bd = if (r.reacted_by_me) tk.outline else tk.outline_variant;
+            design.badge(c, c.print("{s} {d}", .{ r.key, r.count }), bg, fg, bd);
+        }
+        rrow.end();
+    }
+    col.end();
+}
+
+fn senderInitial(sender: []const u8) []const u8 {
+    for (sender, 0..) |ch, i| {
+        if (std.ascii.isAlphanumeric(ch)) return sender[i .. i + 1];
+    }
+    return if (sender.len > 0) sender[0..1] else "?";
 }
 
 fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply) void {
@@ -146,8 +332,11 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply) void {
         const meta = ui.div(c).row().wFull().itemsCenter().gap(6);
         ui.text(c, rep.sender, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
         ui.text(c, rep.time, .{ .size = 11, .color = tk.on_surface_variant });
+        if (rep.edited) {
+            ui.text(c, "(edited)", .{ .size = 10, .color = tk.on_surface_variant });
+        }
         meta.end();
-        ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = sys.theme.text, .wrap = true });
+        ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = if (rep.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
         col.end();
     }
     row.end();
