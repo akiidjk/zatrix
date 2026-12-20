@@ -1,0 +1,328 @@
+//! Bounded in-memory cache for fetched decodable images (PNG, JPEG, GIF) plus
+//! small attachment helpers. All cached image bytes use `session.zeroing_gpa`
+//! so decrypted bytes are wiped on eviction and sign-out.
+const std = @import("std");
+const matrix = @import("matrix");
+const ui = @import("nanoui").ui;
+const session_mod = @import("../session.zig");
+const ImageCache = @This();
+const Text = []const u8;
+
+pub const max_bytes: usize = 32 * 1024 * 1024;
+pub const max_entries: usize = 64;
+pub const max_entry_bytes: usize = 8 * 1024 * 1024;
+
+pub const Entry = struct {
+    bytes: []u8,
+    content_type: ?[]u8,
+    last_used: u64,
+};
+
+pub const AttachmentInfo = struct {
+    msgtype: matrix.media_events.MediaMsgType,
+    content_type: Text,
+};
+
+pub const StagedAttachment = struct {
+    path: []u8,
+    filename: []u8,
+    size: u64,
+    msgtype: matrix.media_events.MediaMsgType,
+    content_type: Text,
+    width: ?u64 = null,
+    height: ?u64 = null,
+
+    pub fn deinit(self: *StagedAttachment, gpa: std.mem.Allocator) void {
+        gpa.free(self.path);
+        gpa.free(self.filename);
+        self.* = undefined;
+    }
+};
+
+entries: std.StringArrayHashMapUnmanaged(Entry) = .empty,
+total_bytes: usize = 0,
+clock: u64 = 0,
+cap_bytes: usize = max_bytes,
+cap_entries: usize = max_entries,
+
+pub fn deinit(self: *ImageCache) void {
+    self.clear();
+    self.entries.deinit(session_mod.zeroing_gpa);
+    self.* = .{ .cap_bytes = self.cap_bytes, .cap_entries = self.cap_entries };
+}
+
+pub fn clear(self: *ImageCache) void {
+    const z = session_mod.zeroing_gpa;
+    for (self.entries.keys(), self.entries.values()) |k, v| {
+        z.free(k);
+        z.free(v.bytes);
+        if (v.content_type) |ct| z.free(ct);
+    }
+    self.entries.clearRetainingCapacity();
+    self.total_bytes = 0;
+}
+
+pub fn get(self: *ImageCache, key: Text) ?Text {
+    const entry = self.entries.getPtr(key) orelse return null;
+    self.clock +%= 1;
+    entry.last_used = self.clock;
+    return entry.bytes;
+}
+
+pub fn contains(self: *const ImageCache, key: Text) bool {
+    return self.entries.contains(key);
+}
+
+/// Inserts a copy of `bytes` into the cache if it is a supported image format
+/// and within `max_entry_bytes`. Evicts least-recently-used entries as needed.
+pub fn put(self: *ImageCache, key: Text, bytes: Text, content_type: ?Text) bool {
+    if (key.len == 0 or bytes.len == 0 or bytes.len > max_entry_bytes or bytes.len > self.cap_bytes) return false;
+    if (!looksLikeSupportedImage(bytes, content_type)) return false;
+
+    const z = session_mod.zeroing_gpa;
+    if (self.entries.getPtr(key)) |existing| {
+        const next_total = self.total_bytes - existing.bytes.len + bytes.len;
+        const copy = z.dupe(u8, bytes) catch return false;
+        const ct_copy: ?[]u8 = if (content_type) |ct| (z.dupe(u8, ct) catch {
+            z.free(copy);
+            return false;
+        }) else null;
+        z.free(existing.bytes);
+        if (existing.content_type) |old_ct| z.free(old_ct);
+        existing.bytes = copy;
+        existing.content_type = ct_copy;
+        self.total_bytes = next_total;
+        self.clock +%= 1;
+        existing.last_used = self.clock;
+        self.evict(key);
+        return true;
+    }
+
+    const key_copy = z.dupe(u8, key) catch return false;
+    errdefer z.free(key_copy);
+    const bytes_copy = z.dupe(u8, bytes) catch return false;
+    errdefer z.free(bytes_copy);
+    const ct_copy: ?[]u8 = if (content_type) |ct| (z.dupe(u8, ct) catch return false) else null;
+    errdefer if (ct_copy) |c| z.free(c);
+
+    self.clock +%= 1;
+    self.entries.put(z, key_copy, .{
+        .bytes = bytes_copy,
+        .content_type = ct_copy,
+        .last_used = self.clock,
+    }) catch return false;
+    self.total_bytes += bytes_copy.len;
+    self.evict(key_copy);
+    return true;
+}
+
+fn evict(self: *ImageCache, keep_key: Text) void {
+    const z = session_mod.zeroing_gpa;
+    while (self.entries.count() > self.cap_entries or self.total_bytes > self.cap_bytes) {
+        var oldest_idx: ?usize = null;
+        var oldest_tick: u64 = std.math.maxInt(u64);
+        for (self.entries.keys(), self.entries.values(), 0..) |k, v, idx| {
+            if (std.mem.eql(u8, k, keep_key)) continue;
+            if (oldest_idx == null or v.last_used < oldest_tick) {
+                oldest_idx = idx;
+                oldest_tick = v.last_used;
+            }
+        }
+        const idx = oldest_idx orelse break;
+        const k = self.entries.keys()[idx];
+        const v = self.entries.values()[idx];
+        self.total_bytes -= v.bytes.len;
+        z.free(k);
+        z.free(v.bytes);
+        if (v.content_type) |ct| z.free(ct);
+        self.entries.swapRemoveAt(idx);
+    }
+}
+
+/// Stable cache key for a plain or encrypted media source.
+pub fn sourceKey(buf: []u8, source: matrix.media_events.Source) ?Text {
+    return switch (source) {
+        .plain => |uri| if (uri.bytes.len <= buf.len) blk: {
+            @memcpy(buf[0..uri.bytes.len], uri.bytes);
+            break :blk buf[0..uri.bytes.len];
+        } else null,
+        .encrypted => |file| blk: {
+            const hex = std.fmt.bytesToHex(file.sha256, .lower);
+            break :blk std.fmt.bufPrint(buf, "enc:{s}:{s}", .{ file.url, &hex }) catch null;
+        },
+    };
+}
+
+pub fn looksLikeSupportedImage(bytes: Text, content_type: ?Text) bool {
+    _ = content_type;
+    return isPng(bytes) or isJpeg(bytes) or isGif(bytes);
+}
+
+pub fn isSupportedImageContent(content: matrix.media_events.MediaContent) bool {
+    if (content.msgtype == .image) {
+        if (content.info) |info| if (info.mimetype) |ct| {
+            const base = std.mem.trim(u8, std.mem.sliceTo(ct, ';'), " \t\r\n");
+            return std.ascii.eqlIgnoreCase(base, "image/png") or
+                std.ascii.eqlIgnoreCase(base, "image/jpeg") or
+                std.ascii.eqlIgnoreCase(base, "image/jpg") or
+                std.ascii.eqlIgnoreCase(base, "image/gif");
+        };
+        return true;
+    }
+    return false;
+}
+
+fn isPng(bytes: Text) bool {
+    return bytes.len >= 24 and std.mem.startsWith(u8, bytes, "\x89PNG\r\n\x1a\n") and std.mem.eql(u8, bytes[12..16], "IHDR");
+}
+
+fn isJpeg(bytes: Text) bool {
+    return bytes.len >= 4 and bytes[0] == 0xff and bytes[1] == 0xd8 and bytes[2] == 0xff;
+}
+
+fn isGif(bytes: Text) bool {
+    return bytes.len >= 6 and (std.mem.startsWith(u8, bytes, "GIF87a") or std.mem.startsWith(u8, bytes, "GIF89a"));
+}
+
+/// Computes a bounded display box preserving aspect ratio when dimensions are known.
+pub fn fittedBox(raw_w: ?u64, raw_h: ?u64, max_w: f32, max_h: f32) ui.Size {
+    const w_u = raw_w orelse return .{ .w = @min(max_w, 240), .h = @min(max_h, 140) };
+    const h_u = raw_h orelse return .{ .w = @min(max_w, 240), .h = @min(max_h, 140) };
+    if (w_u == 0 or h_u == 0) return .{ .w = @min(max_w, 240), .h = @min(max_h, 140) };
+    const w: f32 = @floatFromInt(@min(w_u, 16_384));
+    const h: f32 = @floatFromInt(@min(h_u, 16_384));
+    const scale = @min(1.0, @min(max_w / w, max_h / h));
+    return .{
+        .w = @max(40, @round(w * scale)),
+        .h = @max(40, @round(h * scale)),
+    };
+}
+
+pub fn inferAttachment(path: Text) AttachmentInfo {
+    const ext_raw = std.fs.path.extension(path);
+    const ext = if (ext_raw.len > 0 and ext_raw[0] == '.') ext_raw[1..] else ext_raw;
+    const Map = struct { ext: Text, info: AttachmentInfo };
+    const entries = [_]Map{
+        .{ .ext = "png", .info = .{ .msgtype = .image, .content_type = "image/png" } },
+        .{ .ext = "jpg", .info = .{ .msgtype = .image, .content_type = "image/jpeg" } },
+        .{ .ext = "jpeg", .info = .{ .msgtype = .image, .content_type = "image/jpeg" } },
+        .{ .ext = "gif", .info = .{ .msgtype = .image, .content_type = "image/gif" } },
+        .{ .ext = "webp", .info = .{ .msgtype = .image, .content_type = "image/webp" } },
+        .{ .ext = "svg", .info = .{ .msgtype = .image, .content_type = "image/svg+xml" } },
+        .{ .ext = "bmp", .info = .{ .msgtype = .image, .content_type = "image/bmp" } },
+        .{ .ext = "mp4", .info = .{ .msgtype = .video, .content_type = "video/mp4" } },
+        .{ .ext = "webm", .info = .{ .msgtype = .video, .content_type = "video/webm" } },
+        .{ .ext = "mov", .info = .{ .msgtype = .video, .content_type = "video/quicktime" } },
+        .{ .ext = "mkv", .info = .{ .msgtype = .video, .content_type = "video/x-matroska" } },
+        .{ .ext = "mp3", .info = .{ .msgtype = .audio, .content_type = "audio/mpeg" } },
+        .{ .ext = "ogg", .info = .{ .msgtype = .audio, .content_type = "audio/ogg" } },
+        .{ .ext = "opus", .info = .{ .msgtype = .audio, .content_type = "audio/opus" } },
+        .{ .ext = "flac", .info = .{ .msgtype = .audio, .content_type = "audio/flac" } },
+        .{ .ext = "wav", .info = .{ .msgtype = .audio, .content_type = "audio/wav" } },
+        .{ .ext = "m4a", .info = .{ .msgtype = .audio, .content_type = "audio/mp4" } },
+        .{ .ext = "pdf", .info = .{ .msgtype = .file, .content_type = "application/pdf" } },
+        .{ .ext = "txt", .info = .{ .msgtype = .file, .content_type = "text/plain" } },
+        .{ .ext = "md", .info = .{ .msgtype = .file, .content_type = "text/markdown" } },
+        .{ .ext = "json", .info = .{ .msgtype = .file, .content_type = "application/json" } },
+        .{ .ext = "zip", .info = .{ .msgtype = .file, .content_type = "application/zip" } },
+    };
+    for (entries) |item| {
+        if (std.ascii.eqlIgnoreCase(ext, item.ext)) return item.info;
+    }
+    return .{ .msgtype = .file, .content_type = "application/octet-stream" };
+}
+
+pub fn readFileSize(io: std.Io, path: Text) !u64 {
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+    const stat = try file.stat(io);
+    if (stat.kind != .file) return error.NotRegularFile;
+    return stat.size;
+}
+
+/// Converts a `file://` URL from a drop event into a local path, decoding `%XX`.
+/// Returns null for non-file URLs or malformed input.
+pub fn pathFromDropUrl(gpa: std.mem.Allocator, raw: Text) !?[]u8 {
+    if (raw.len == 0) return null;
+    if (!std.mem.startsWith(u8, raw, "file://")) {
+        if (std.fs.path.isAbsolute(raw)) return try gpa.dupe(u8, raw);
+        return null;
+    }
+    var rest = raw["file://".len..];
+    if (std.mem.startsWith(u8, rest, "localhost/")) rest = rest["localhost".len..];
+    if (rest.len == 0 or rest[0] != '/') return null;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var i: usize = 0;
+    while (i < rest.len) : (i += 1) {
+        if (rest[i] == '%') {
+            if (i + 2 >= rest.len) return error.InvalidUri;
+            const hi = std.fmt.charToDigit(rest[i + 1], 16) catch return error.InvalidUri;
+            const lo = std.fmt.charToDigit(rest[i + 2], 16) catch return error.InvalidUri;
+            const decoded = (hi << 4) | lo;
+            if (decoded == 0) return error.InvalidUri;
+            try out.append(gpa, decoded);
+            i += 2;
+        } else {
+            if (rest[i] == 0) return error.InvalidUri;
+            try out.append(gpa, rest[i]);
+        }
+    }
+    return try out.toOwnedSlice(gpa);
+}
+
+test "ImageCache enforces byte and entry caps with LRU eviction and wipes on clear" {
+    var px = [_]u8{ 255, 0, 0, 255 };
+    const png_1 = try ui.png.encode(std.testing.allocator, .{ .bytes = &px, .width = 1, .height = 1 });
+    defer std.testing.allocator.free(png_1);
+
+    var cache: ImageCache = .{ .cap_bytes = png_1.len * 2, .cap_entries = 2 };
+    defer cache.deinit();
+
+    try std.testing.expect(cache.put("mxc://a/1", png_1, "image/png"));
+    try std.testing.expect(cache.put("mxc://a/2", png_1, "image/png"));
+    try std.testing.expectEqual(@as(usize, 2), cache.entries.count());
+
+    // Touch key 1 so key 2 becomes LRU.
+    try std.testing.expect(cache.get("mxc://a/1") != null);
+    try std.testing.expect(cache.put("mxc://a/3", png_1, "image/png"));
+    try std.testing.expect(cache.contains("mxc://a/1"));
+    try std.testing.expect(!cache.contains("mxc://a/2"));
+    try std.testing.expect(cache.contains("mxc://a/3"));
+
+    // Reject non-image bytes even when content_type claims an image MIME type.
+    try std.testing.expect(!cache.put("mxc://a/bad", "not an image", "text/plain"));
+    try std.testing.expect(!cache.put("mxc://a/spoof", "not really a png", "image/png"));
+
+    cache.clear();
+    try std.testing.expectEqual(@as(usize, 0), cache.entries.count());
+    try std.testing.expectEqual(@as(usize, 0), cache.total_bytes);
+}
+
+test "inferAttachment, fittedBox, and pathFromDropUrl behave accurately" {
+    const img = inferAttachment("/tmp/photo.PNG");
+    try std.testing.expectEqual(matrix.media_events.MediaMsgType.image, img.msgtype);
+    try std.testing.expectEqualStrings("image/png", img.content_type);
+
+    const aud = inferAttachment("note.opus");
+    try std.testing.expectEqual(matrix.media_events.MediaMsgType.audio, aud.msgtype);
+    try std.testing.expectEqualStrings("audio/opus", aud.content_type);
+
+    const vid = inferAttachment("clip.mp4");
+    try std.testing.expectEqual(matrix.media_events.MediaMsgType.video, vid.msgtype);
+    try std.testing.expectEqualStrings("video/mp4", vid.content_type);
+
+    const bin = inferAttachment("archive.bin");
+    try std.testing.expectEqual(matrix.media_events.MediaMsgType.file, bin.msgtype);
+    try std.testing.expectEqualStrings("application/octet-stream", bin.content_type);
+
+    const box = fittedBox(800, 400, 320, 220);
+    try std.testing.expectEqual(@as(f32, 320), box.w);
+    try std.testing.expectEqual(@as(f32, 160), box.h);
+
+    const decoded = (try pathFromDropUrl(std.testing.allocator, "file:///tmp/my%20photo.png")).?;
+    defer std.testing.allocator.free(decoded);
+    try std.testing.expectEqualStrings("/tmp/my photo.png", decoded);
+    try std.testing.expectError(error.InvalidUri, pathFromDropUrl(std.testing.allocator, "file:///tmp/bad%00.png"));
+    try std.testing.expectError(error.InvalidUri, pathFromDropUrl(std.testing.allocator, "file:///tmp/trunc%2"));
+}

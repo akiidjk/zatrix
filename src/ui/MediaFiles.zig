@@ -3,6 +3,7 @@ const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
+const ImageCache = @import("ImageCache.zig");
 const MediaFiles = @This();
 
 /// Preview-only view-model types for `--preview` mode.
@@ -34,6 +35,11 @@ pub const Action = union(enum) {
     fetch: struct {
         source: matrix.media_events.Source,
         content_type: ?[]const u8,
+        label: []const u8,
+    },
+    save: struct {
+        source: matrix.media_events.Source,
+        filename: []const u8,
     },
 };
 
@@ -83,6 +89,7 @@ pub fn viewPanel(
     c: *ui.Context,
     sys: design.System,
     live_messages: []const Inbox.Message,
+    image_cache: ?*ImageCache,
     is_preview: bool,
 ) Action {
     const tk = sys.tokens;
@@ -113,18 +120,35 @@ pub fn viewPanel(
                 if (!isVisual(media.msgtype)) continue;
                 var size_buf: [32]u8 = undefined;
                 const size_str = formatBytes(&size_buf, if (media.info) |info| info.size else null);
+                var key_buf: [256]u8 = undefined;
+                const cache_key = if (ImageCache.isSupportedImageContent(media)) ImageCache.sourceKey(&key_buf, media.source) else null;
+                const cached_bytes = if (image_cache) |ic| if (cache_key) |k| ic.get(k) else null else null;
+                const label = media.filename orelse media.body;
                 ui.key(c, c.print("lm:{d}", .{idx}));
                 const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-                const thumb = ui.div(c).size(34, 34).rounded(design.radii.sm).bg(tk.surface_high).center();
-                design.icon(c, if (media.source == .encrypted) .lock else .image, 15, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
-                thumb.end();
+                if (cached_bytes) |bytes| {
+                    if (!ui.image(c, .{ .key = cache_key.?, .bytes = bytes, .box = .{ .w = 34, .h = 34 }, .radius = design.radii.sm })) {
+                        const thumb = ui.div(c).size(34, 34).rounded(design.radii.sm).bg(tk.surface_high).center();
+                        design.icon(c, if (media.source == .encrypted) .lock else .image, 15, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
+                        thumb.end();
+                    }
+                } else {
+                    const thumb = ui.div(c).size(34, 34).rounded(design.radii.sm).bg(tk.surface_high).center();
+                    design.icon(c, if (media.source == .encrypted) .lock else .image, 15, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
+                    thumb.end();
+                }
                 const meta = ui.div(c).column().grow().gap(2);
-                ui.text(c, media.filename orelse media.body, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
+                ui.text(c, label, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
                 ui.text(c, c.print("{s} · {s} · {s}", .{ m.sender, size_str, m.time }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 meta.end();
+                const btns = ui.div(c).row().gap(4);
                 if (ui.button(c, "Fetch", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-                    action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null } };
+                    action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
                 }
+                if (ui.button(c, "Save", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                    action = .{ .save = .{ .source = media.source, .filename = label } };
+                }
+                btns.end();
                 card.end();
             }
         }
@@ -135,18 +159,24 @@ pub fn viewPanel(
                 if (isVisual(media.msgtype)) continue;
                 var size_buf: [32]u8 = undefined;
                 const size_str = formatBytes(&size_buf, if (media.info) |info| info.size else null);
+                const label = media.filename orelse media.body;
                 ui.key(c, c.print("lf:{d}", .{idx}));
                 const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
                 const ico = ui.div(c).size(32, 32).rounded(design.radii.sm).bg(tk.surface_high).center();
                 design.icon(c, if (media.source == .encrypted) .lock else .file_text, 15, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
                 ico.end();
                 const meta = ui.div(c).column().grow().gap(2);
-                ui.text(c, media.filename orelse media.body, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
+                ui.text(c, label, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
                 ui.text(c, c.print("{s} · {s}", .{ size_str, kindLabel(media) }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 meta.end();
+                const btns = ui.div(c).row().gap(4);
                 if (ui.button(c, "Fetch", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-                    action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null } };
+                    action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
                 }
+                if (ui.button(c, "Save", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                    action = .{ .save = .{ .source = media.source, .filename = label } };
+                }
+                btns.end();
                 card.end();
             }
         }
@@ -196,6 +226,7 @@ pub fn viewFull(
     sys: design.System,
     room_title: []const u8,
     live_messages: []const Inbox.Message,
+    image_cache: ?*ImageCache,
     is_preview: bool,
     status_notice: ?[]const u8,
 ) Action {
@@ -261,18 +292,33 @@ pub fn viewFull(
                 shown += 1;
                 var size_buf: [32]u8 = undefined;
                 const size_str = formatBytes(&size_buf, if (media.info) |info| info.size else null);
+                var key_buf: [256]u8 = undefined;
+                const cache_key = if (ImageCache.isSupportedImageContent(media)) ImageCache.sourceKey(&key_buf, media.source) else null;
+                const cached_bytes = if (image_cache) |ic| if (cache_key) |k| ic.get(k) else null else null;
+                const label = media.filename orelse media.body;
                 ui.key(c, c.print("fm:{d}", .{idx}));
                 const row = ui.div(c).row().wFull().px(14).py(10).itemsCenter().gap(12).hover(tk.surface_high);
-                design.icon(c, if (media.source == .encrypted) .lock else .image, 16, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
+                if (cached_bytes) |bytes| {
+                    if (!ui.image(c, .{ .key = cache_key.?, .bytes = bytes, .box = .{ .w = 48, .h = 48 }, .radius = design.radii.sm })) {
+                        design.icon(c, if (media.source == .encrypted) .lock else .image, 16, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
+                    }
+                } else {
+                    design.icon(c, if (media.source == .encrypted) .lock else .image, 16, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
+                }
                 const name_col = ui.div(c).column().grow().gap(2);
-                ui.text(c, media.filename orelse media.body, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
+                ui.text(c, label, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
                 ui.text(c, m.sender, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 name_col.end();
                 if (media.source == .encrypted) design.statusChip(c, sys, "Encrypted", .success);
-                ui.text(c, size_str, .{ .size = 12, .color = sys.theme.text });
+                ui.text(c, c.print("{s}", .{size_str}), .{ .size = 12, .color = sys.theme.text });
+                const btns = ui.div(c).row().gap(6);
                 if (ui.button(c, "Download", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
-                    action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null } };
+                    action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
                 }
+                if (ui.button(c, "Save as...", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+                    action = .{ .save = .{ .source = media.source, .filename = label } };
+                }
+                btns.end();
                 row.end();
             }
             table.end();
@@ -288,19 +334,25 @@ pub fn viewFull(
                 shown += 1;
                 var size_buf: [32]u8 = undefined;
                 const size_str = formatBytes(&size_buf, if (media.info) |info| info.size else null);
+                const label = media.filename orelse media.body;
                 ui.key(c, c.print("ff:{d}", .{idx}));
                 const row = ui.div(c).row().wFull().px(14).py(10).itemsCenter().gap(12).hover(tk.surface_high);
                 design.icon(c, if (media.source == .encrypted) .lock else .file_text, 16, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
                 const name_col = ui.div(c).column().grow().gap(2);
-                ui.text(c, media.filename orelse media.body, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
+                ui.text(c, label, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
                 ui.text(c, m.sender, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 name_col.end();
                 if (!compact) ui.text(c, kindLabel(media), .{ .size = 12, .color = tk.on_surface_variant });
                 if (media.source == .encrypted) design.statusChip(c, sys, "Encrypted", .success);
-                ui.text(c, size_str, .{ .size = 12, .color = sys.theme.text });
+                ui.text(c, c.print("{s}", .{size_str}), .{ .size = 12, .color = sys.theme.text });
+                const btns = ui.div(c).row().gap(6);
                 if (ui.button(c, "Download", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
-                    action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null } };
+                    action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
                 }
+                if (ui.button(c, "Save as...", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+                    action = .{ .save = .{ .source = media.source, .filename = label } };
+                }
+                btns.end();
                 row.end();
             }
             table.end();

@@ -14,6 +14,11 @@ const Session = matrix.auth.Session;
 pub const ms_per_day: u64 = 86_400_000;
 pub const group_window_ms: u64 = 300_000;
 
+pub const RoomMember = struct {
+    user_id: Text,
+    display_name: ?Text = null,
+};
+
 pub const Delivery = enum { synced, pending, queued_offline, sent, failed };
 pub const Room = struct {
     id: Text,
@@ -21,6 +26,9 @@ pub const Room = struct {
     encrypted: bool = false,
     notification_count: u64 = 0,
     highlight_count: u64 = 0,
+    joined_member_count: u64 = 0,
+    members: []const RoomMember = &.{},
+    pinned_event_ids: []const Text = &.{},
 };
 pub const Message = struct {
     sender: Text,
@@ -317,6 +325,18 @@ pub const Worker = struct {
     /// Result of sending the outbox: why messages had to stay in it, if they did.
     const OutboxReport = union(enum) { unchanged, finished: ?Action.Failure };
 
+    const TypingUpdate = struct {
+        room_id: []u8,
+        user_ids: [][]u8,
+
+        fn deinit(self: *TypingUpdate) void {
+            gpa.free(self.room_id);
+            for (self.user_ids) |u| gpa.free(u);
+            gpa.free(self.user_ids);
+            self.* = undefined;
+        }
+    };
+
     const WorkResult = struct {
         kind: union(enum) {
             rooms: struct {
@@ -338,12 +358,15 @@ pub const Worker = struct {
         completed_commands: std.ArrayList(PendingCommand) = .empty,
         completed_actions: std.ArrayList(Action) = .empty,
         verifications: ?Verifications = null,
+        typing_updates: std.ArrayList(TypingUpdate) = .empty,
         outbox_report: OutboxReport = .unchanged,
 
         fn deinit(self: *WorkResult) void {
             if (self.kind == .rooms) self.kind.rooms.snapshot.deinit();
             freeCommandList(&self.completed_commands);
             freeActionList(&self.completed_actions);
+            for (self.typing_updates.items) |*tu| tu.deinit();
+            self.typing_updates.deinit(gpa);
             if (self.verifications) |*snapshot| snapshot.deinit();
             self.* = .{ .kind = .storage_failed };
         }
@@ -404,6 +427,7 @@ pub const Worker = struct {
     outbox_dirty: bool = true,
     retry_requested: bool = false,
     rooms: Rooms = .{},
+    typing_rooms: std.StringHashMapUnmanaged([][]u8) = .empty,
     ready: bool = false,
     loaded: bool = false,
     offline: bool = false,
@@ -583,6 +607,121 @@ pub const Worker = struct {
         return true;
     }
 
+    /// Currently typing user IDs in `room_id` (excluding the signed-in user).
+    pub fn roomTyping(self: *const Worker, room_id: Text) []const []const u8 {
+        const list = self.typing_rooms.get(room_id) orelse return &.{};
+        return @ptrCast(list);
+    }
+
+    fn extractMembers(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) ![]const RoomMember {
+        var list: std.ArrayList(RoomMember) = .empty;
+        for (room.state.keys(), room.state.values()) |key, event| {
+            if (!std.mem.eql(u8, key.event_type, "m.room.member")) continue;
+            if (key.state_key.len == 0) continue;
+            var doc = matrix.parseJson(gpa, event.bytes) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => continue,
+            };
+            defer doc.deinit();
+            const content = field(doc.value, "content") orelse continue;
+            const membership = string(content, "membership") orelse continue;
+            if (!std.mem.eql(u8, membership, "join")) continue;
+            const user_copy = try a.dupe(u8, key.state_key);
+            const display_copy: ?Text = if (string(content, "displayname")) |dn| try a.dupe(u8, dn) else null;
+            try list.append(a, .{ .user_id = user_copy, .display_name = display_copy });
+        }
+        std.mem.sort(RoomMember, list.items, {}, struct {
+            fn less(_: void, x: RoomMember, y: RoomMember) bool {
+                const xn = x.display_name orelse x.user_id;
+                const yn = y.display_name orelse y.user_id;
+                const order = std.ascii.orderIgnoreCase(xn, yn);
+                if (order != .eq) return order == .lt;
+                return std.ascii.lessThanIgnoreCase(x.user_id, y.user_id);
+            }
+        }.less);
+        return list.items;
+    }
+
+    fn extractPinnedEventIds(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) ![]const Text {
+        const raw = room.stateEvent("m.room.pinned_events", "") orelse return &.{};
+        var doc = matrix.parseJson(gpa, raw.bytes) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return &.{},
+        };
+        defer doc.deinit();
+        const content = field(doc.value, "content") orelse return &.{};
+        const pinned = field(content, "pinned") orelse return &.{};
+        if (pinned != .array) return &.{};
+        var list: std.ArrayList(Text) = .empty;
+        for (pinned.array.items) |item| {
+            if (item == .string and item.string.len > 0) {
+                try list.append(a, try a.dupe(u8, item.string));
+            }
+        }
+        return list.items;
+    }
+
+    fn extractTypingUpdates(update: *const matrix.SyncClient.Update, self_user: Text) std.ArrayList(TypingUpdate) {
+        var out: std.ArrayList(TypingUpdate) = .empty;
+        const batch = update.response.batch();
+        const join_map = batch.rooms.join.map;
+        for (join_map.keys(), join_map.values()) |room_id, joined| {
+            var latest: ?[][]u8 = null;
+            for (joined.ephemeral.events) |raw| {
+                var doc = matrix.parseJson(gpa, raw.bytes) catch continue;
+                defer doc.deinit();
+                const kind = string(doc.value, "type") orelse continue;
+                if (!std.mem.eql(u8, kind, "m.typing")) continue;
+                const content = field(doc.value, "content") orelse continue;
+                const ids_val = field(content, "user_ids") orelse continue;
+                if (ids_val != .array) continue;
+                var list: std.ArrayList([]u8) = .empty;
+                var list_ok = true;
+                for (ids_val.array.items) |item| {
+                    if (item != .string or item.string.len == 0) continue;
+                    if (std.mem.eql(u8, item.string, self_user)) continue;
+                    const duped = gpa.dupe(u8, item.string) catch {
+                        list_ok = false;
+                        break;
+                    };
+                    list.append(gpa, duped) catch {
+                        gpa.free(duped);
+                        list_ok = false;
+                        break;
+                    };
+                }
+                if (!list_ok) {
+                    for (list.items) |u| gpa.free(u);
+                    list.deinit(gpa);
+                    continue;
+                }
+                const owned = list.toOwnedSlice(gpa) catch {
+                    for (list.items) |u| gpa.free(u);
+                    list.deinit(gpa);
+                    continue;
+                };
+                if (latest) |prev| {
+                    for (prev) |u| gpa.free(u);
+                    gpa.free(prev);
+                }
+                latest = owned;
+            }
+            if (latest) |user_ids| {
+                const rid = gpa.dupe(u8, room_id) catch {
+                    for (user_ids) |u| gpa.free(u);
+                    gpa.free(user_ids);
+                    continue;
+                };
+                out.append(gpa, .{ .room_id = rid, .user_ids = user_ids }) catch {
+                    gpa.free(rid);
+                    for (user_ids) |u| gpa.free(u);
+                    gpa.free(user_ids);
+                };
+            }
+        }
+        return out;
+    }
+
     fn snapshotRooms(sync_client: *const matrix.SyncClient) !Rooms {
         var result: Rooms = .{};
         errdefer result.deinit();
@@ -593,12 +732,17 @@ pub const Worker = struct {
             if (entry.value_ptr.membership != .join) continue;
             const id = try a.dupe(u8, entry.key_ptr.*);
             const encrypted = Crypto.isEncrypted(entry.value_ptr);
+            const members = try extractMembers(a, entry.value_ptr);
+            const member_count = @max(entry.value_ptr.joined_member_count, @as(u64, members.len));
             try list.append(a, .{
                 .id = id,
                 .title = try title(a, entry.value_ptr, id),
                 .encrypted = encrypted,
                 .notification_count = entry.value_ptr.notification_count,
                 .highlight_count = entry.value_ptr.highlight_count,
+                .joined_member_count = member_count,
+                .members = members,
+                .pinned_event_ids = try extractPinnedEventIds(a, entry.value_ptr),
             });
         }
         std.mem.sort(Room, list.items, {}, struct {
@@ -1006,8 +1150,12 @@ pub const Worker = struct {
         }
 
         if (ctx.sync_update) |*update| {
+            const typing_updates = extractTypingUpdates(update, ctx.session.user_id);
             // Also removes the outbox entries whose events came back, in the same transaction.
             self.crypto.commit(io, &db, update, &self.client.?.store) catch {
+                var owned_tu = typing_updates;
+                for (owned_tu.items) |*tu| tu.deinit();
+                owned_tu.deinit(gpa);
                 self.dropClient();
                 return .{
                     .kind = .storage_failed,
@@ -1016,6 +1164,9 @@ pub const Worker = struct {
                 };
             };
             const rooms = snapshotRooms(&self.client.?) catch {
+                var owned_tu = typing_updates;
+                for (owned_tu.items) |*tu| tu.deinit();
+                owned_tu.deinit(gpa);
                 self.dropClient();
                 return .{
                     .kind = .storage_failed,
@@ -1029,6 +1180,7 @@ pub const Worker = struct {
                 .save_status = save_status,
                 .outbox_dirty_update = outbox_dirty_update,
                 .reconcile_needed_update = reconcile_needed_update,
+                .typing_updates = typing_updates,
             };
         }
 
@@ -1200,6 +1352,21 @@ pub const Worker = struct {
             self.verifications.deinit();
             self.verifications = snapshot;
         }
+        var typing_changed = false;
+        for (result.typing_updates.items) |*tu| {
+            typing_changed = true;
+            if (self.typing_rooms.fetchRemove(tu.room_id)) |old| {
+                gpa.free(old.key);
+                for (old.value) |u| gpa.free(u);
+                gpa.free(old.value);
+            }
+            if (tu.user_ids.len > 0) {
+                self.typing_rooms.put(gpa, tu.room_id, tu.user_ids) catch tu.deinit();
+            } else {
+                tu.deinit();
+            }
+        }
+        result.typing_updates.deinit(gpa);
         for (result.completed_actions.items) |action| self.completeAction(action);
         result.completed_actions.deinit(gpa);
         if (result.completed_commands.items.len > 0) {
@@ -1231,7 +1398,7 @@ pub const Worker = struct {
                 self.offline = true;
                 self.ready = false;
                 self.sync_retried_after_refresh = false;
-                return !was_offline or o.outbox_changed;
+                return !was_offline or o.outbox_changed or typing_changed;
             },
             .retry_sync => {
                 self.sync_retried_after_refresh = true;
@@ -1499,6 +1666,13 @@ pub const Worker = struct {
         freeActionList(&self.actions);
         freeActionList(&self.completed_actions);
         self.verifications.deinit();
+        var typing_iter = self.typing_rooms.iterator();
+        while (typing_iter.next()) |entry| {
+            gpa.free(entry.key_ptr.*);
+            for (entry.value_ptr.*) |u| gpa.free(u);
+            gpa.free(entry.value_ptr.*);
+        }
+        self.typing_rooms.deinit(gpa);
         self.crypto.deinit();
         self.dropClient();
         if (self.http) |*http| http.deinit();

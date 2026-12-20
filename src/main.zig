@@ -2669,3 +2669,352 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
         try std.testing.expect(tester.hasText("Crypto disabled"));
     }
 }
+
+test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline PNG preview, save, and sign-out wipe" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var px = [_]u8{
+        0,   0,   255, 255,
+        0,   255, 0,   255,
+        255, 0,   0,   255,
+        255, 255, 255, 255,
+    };
+    const png_bytes = try ui.png.encode(gpa, .{ .bytes = &px, .width = 2, .height = 2 });
+    defer gpa.free(png_bytes);
+
+    const png_path = try std.fs.path.join(gpa, &.{ root, "sample.png" });
+    defer gpa.free(png_path);
+    try tmp.dir.writeFile(io, .{ .sub_path = "sample.png", .data = png_bytes });
+
+    const saved_path = try std.fs.path.join(gpa, &.{ root, "downloaded.png" });
+    defer gpa.free(saved_path);
+
+    const Capture = struct {
+        media_bytes: []const u8 = &.{},
+        upload_count: std.atomic.Value(usize) = .init(0),
+        download_count: std.atomic.Value(usize) = .init(0),
+        hold_download: std.atomic.Value(bool) = .init(false),
+        uploaded_buf: [4096]u8 = undefined,
+        uploaded_len: usize = 0,
+        event_sent: std.atomic.Value(bool) = .init(false),
+        mxc_url: []const u8 = "mxc://matrix.test/z7img",
+        sync_buf: [1024]u8 = undefined,
+    };
+    var cap: Capture = .{ .media_bytes = png_bytes };
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *session_mod.TestServer, target: []const u8, _: []const u8, body: []const u8) session_mod.TestServer.Reply {
+            const c: *Capture = @ptrCast(@alignCast(s.userdata.?));
+            if (std.mem.endsWith(u8, target, "/_matrix/client/v3/login")) {
+                return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"access_token\":\"tok_z7\",\"device_id\":\"Z7_DEV\"}" };
+            }
+            if (std.mem.endsWith(u8, target, "/logout")) {
+                return .{ .status = "200 OK", .body = "{}" };
+            }
+            if (std.mem.find(u8, target, "/_matrix/media/v3/config") != null or std.mem.find(u8, target, "/_matrix/client/v1/media/config") != null) {
+                return .{ .status = "200 OK", .body = "{\"m.upload.size\":1048576}" };
+            }
+            if (std.mem.find(u8, target, "/_matrix/media/v3/upload") != null) {
+                _ = c.upload_count.fetchAdd(1, .monotonic);
+                const n = @min(body.len, c.uploaded_buf.len);
+                @memcpy(c.uploaded_buf[0..n], body[0..n]);
+                c.uploaded_len = n;
+                return .{ .status = "200 OK", .body = "{\"content_uri\":\"mxc://matrix.test/z7img\"}" };
+            }
+            if (std.mem.find(u8, target, "/media/download/") != null) {
+                _ = c.download_count.fetchAdd(1, .monotonic);
+                while (c.hold_download.load(.acquire) and !s.stopping.load(.acquire)) {
+                    std.Io.sleep(s.io, .fromMilliseconds(5), .awake) catch break;
+                }
+                return .{ .status = "200 OK", .content_type = "image/png", .body = c.media_bytes };
+            }
+            if (std.mem.endsWith(u8, target, "/state/m.room.encryption/")) {
+                return .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"not encrypted\"}" };
+            }
+            if (std.mem.find(u8, target, "/send/m.room.message/") != null) {
+                c.event_sent.store(true, .release);
+                return .{ .status = "200 OK", .body = "{\"event_id\":\"$img_ev1\"}" };
+            }
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                const sync_n = s.sync_calls.fetchAdd(1, .monotonic);
+                if (sync_n == 0) {
+                    return .{
+                        .status = "200 OK",
+                        .body =
+                        \\{"next_batch":"z7_1","rooms":{"join":{"!plain:matrix.test":{"state_after":{"events":[{"type":"m.room.name","state_key":"","sender":"@alice:matrix.test","event_id":"$n1","origin_server_ts":1000,"content":{"name":"Media Room"}}]}},"!enc:matrix.test":{"state_after":{"events":[{"type":"m.room.name","state_key":"","sender":"@alice:matrix.test","event_id":"$n2","origin_server_ts":1000,"content":{"name":"Secret Room"}},{"type":"m.room.encryption","state_key":"","sender":"@alice:matrix.test","event_id":"$e1","origin_server_ts":1001,"content":{"algorithm":"m.megolm.v1.aes-sha2"}}]}}}}}
+                        ,
+                    };
+                }
+                if (c.event_sent.load(.acquire)) {
+                    c.event_sent.store(false, .release);
+                    const out = std.fmt.bufPrint(&c.sync_buf, "{{\"next_batch\":\"z7_2\",\"rooms\":{{\"join\":{{\"!plain:matrix.test\":{{\"timeline\":{{\"events\":[{{\"type\":\"m.room.message\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$img_ev1\",\"origin_server_ts\":1700000200000,\"content\":{{\"msgtype\":\"m.image\",\"body\":\"Uploaded caption\",\"filename\":\"sample.png\",\"url\":\"{s}\",\"info\":{{\"mimetype\":\"image/png\",\"size\":{d},\"w\":2,\"h\":2}}}}}}]}}}}}}}}}}", .{ c.mxc_url, c.media_bytes.len }) catch return .{ .status = "500 Internal Server Error", .body = "{}" };
+                    return .{ .status = "200 OK", .body = out };
+                }
+                for (0..40) |_| {
+                    if (s.stopping.load(.acquire) or c.event_sent.load(.acquire)) break;
+                    std.Io.sleep(s.io, .fromMilliseconds(10), .awake) catch break;
+                }
+                return .{ .status = "200 OK", .body = "{\"next_batch\":\"z7_idle\"}" };
+            }
+            return .{ .status = "200 OK", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+    server.userdata = &cap;
+
+    var url_buf: [64]u8 = undefined;
+    const base_url = try server.baseUrl(&url_buf);
+    var state: State = .{ .io = io, .data_root = root };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, state.uiView(), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    state.server.set(base_url);
+    state.user.set("alice");
+    state.password.set("synthetic");
+    try tester.clickText("Sign in");
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Media Room");
+
+    // 1. Stage via drag-and-drop file:// URL.
+    const drop_url = try std.fmt.allocPrint(gpa, "file://{s}", .{png_path});
+    defer gpa.free(drop_url);
+    tester.drop(600, 360, &.{drop_url}, "");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("sample.png"));
+    try std.testing.expect(tester.hasText("image"));
+    try std.testing.expect(tester.hasText("Remove"));
+
+    // Remove button clears staged attachment.
+    try tester.clickText("Remove");
+    tester.settle(0.1);
+    try std.testing.expect(state.workspace.staged_attachment == null);
+
+    // 2. Stage via headless seam and verify encrypted-room refusal when crypto is disabled.
+    try std.testing.expect(state.workspace.stageAttachment(io, png_path));
+    if (!Inbox.Crypto.enabled) {
+        const enc_room: Inbox.Room = .{ .id = "!enc:matrix.test", .title = "Secret Room", .encrypted = true };
+        try std.testing.expect(state.workspace.sendStagedAttachment(enc_room, null) == null);
+        try std.testing.expect(state.workspace.staged_notice != null);
+        try std.testing.expect(std.mem.find(u8, state.workspace.staged_notice.?, "without -Dcrypto=true") != null);
+        try std.testing.expect(state.workspace.staged_attachment != null);
+    }
+
+    // 3. Send staged attachment with caption to plain room.
+    const draft = state.workspace.draftFor("!plain:matrix.test") orelse return error.MissingDraft;
+    draft.set("Uploaded caption");
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try tester.clickText("Send");
+    try waitText(&state, &tester, "Load preview");
+    try std.testing.expectEqual(@as(usize, 1), cap.upload_count.load(.acquire));
+    try std.testing.expectEqualSlices(u8, png_bytes, cap.uploaded_buf[0..cap.uploaded_len]);
+
+    // 4. Hold download, trigger Load preview, cancel, then Retry to complete inline PNG rendering.
+    cap.hold_download.store(true, .release);
+    try tester.clickText("Load preview");
+    try waitText(&state, &tester, "Cancel");
+    try tester.clickText("Cancel");
+    try waitText(&state, &tester, "Retry");
+    cap.hold_download.store(false, .release);
+    try tester.clickText("Retry");
+
+    var saw_image = false;
+    for (0..400) |_| {
+        tester.settle(0.05);
+        for (tester.ctx.nodes.items) |n| {
+            if (n.content == .image and n.rect.w > 24 and n.rect.h > 24) {
+                saw_image = true;
+            }
+        }
+        if (state.workspace.image_cache.contains("mxc://matrix.test/z7img") and saw_image) break;
+        try std.Io.sleep(io, .fromMilliseconds(15), .awake);
+    }
+    try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
+    try std.testing.expect(saw_image);
+
+    // 5. Save media via headless seam writes exact bytes to disk.
+    const media_src = state.workspace.reader.messages.items[0].media.?.source;
+    try std.testing.expect(state.workspace.requestSaveMedia(media_src, saved_path, "sample.png", true) != null);
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (tmp.dir.access(io, "downloaded.png", .{})) |_| break else |_| {}
+        try std.Io.sleep(io, .fromMilliseconds(15), .awake);
+    }
+    const disk_bytes = try tmp.dir.readFileAlloc(io, "downloaded.png", gpa, .limited(4096));
+    defer gpa.free(disk_bytes);
+    try std.testing.expectEqualSlices(u8, png_bytes, disk_bytes);
+
+    // 6. Sign out wipes image cache and transfer list.
+    try tester.clickText("Sign out");
+    try settleRequest(&state, &tester);
+    try std.testing.expectEqual(@as(usize, 0), state.workspace.image_cache.entries.count());
+    try std.testing.expectEqual(@as(usize, 0), state.workspace.transfers.items.len);
+}
+
+test "Z7 live pinned messages, members, typing indicator, deduplicated read markers, and Details invite/leave" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    const Stats = struct {
+        read_markers: std.atomic.Value(usize) = .init(0),
+        typing_true: std.atomic.Value(usize) = .init(0),
+        typing_false: std.atomic.Value(usize) = .init(0),
+        invites: std.atomic.Value(usize) = .init(0),
+        leaves: std.atomic.Value(usize) = .init(0),
+    };
+    var stats: Stats = .{};
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *session_mod.TestServer, target: []const u8, _: []const u8, body: []const u8) session_mod.TestServer.Reply {
+            const st: *Stats = @ptrCast(@alignCast(s.userdata.?));
+            if (std.mem.endsWith(u8, target, "/_matrix/client/v3/login")) {
+                return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"access_token\":\"tok_m6\",\"device_id\":\"M6_DEV\"}" };
+            }
+            if (std.mem.endsWith(u8, target, "/read_markers")) {
+                _ = st.read_markers.fetchAdd(1, .monotonic);
+                return .{ .status = "200 OK", .body = "{}" };
+            }
+            if (std.mem.find(u8, target, "/typing/") != null) {
+                if (std.mem.find(u8, body, "\"typing\":true") != null) {
+                    _ = st.typing_true.fetchAdd(1, .monotonic);
+                } else {
+                    _ = st.typing_false.fetchAdd(1, .monotonic);
+                }
+                return .{ .status = "200 OK", .body = "{}" };
+            }
+            if (std.mem.endsWith(u8, target, "/invite")) {
+                _ = st.invites.fetchAdd(1, .monotonic);
+                return .{ .status = "200 OK", .body = "{}" };
+            }
+            if (std.mem.endsWith(u8, target, "/leave")) {
+                _ = st.leaves.fetchAdd(1, .monotonic);
+                return .{ .status = "200 OK", .body = "{}" };
+            }
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                const n = s.sync_calls.fetchAdd(1, .monotonic);
+                if (n == 0) {
+                    return .{
+                        .status = "200 OK",
+                        .body =
+                        \\{"next_batch":"m6_1","rooms":{"join":{"!room:matrix.test":{"summary":{"m.joined_member_count":2},"state_after":{"events":[
+                        \\{"type":"m.room.name","state_key":"","sender":"@alice:matrix.test","event_id":"$rn","origin_server_ts":1000,"content":{"name":"Team Room"}},
+                        \\{"type":"m.room.member","state_key":"@alice:matrix.test","sender":"@alice:matrix.test","event_id":"$ma","origin_server_ts":1001,"content":{"membership":"join","displayname":"Alice"}},
+                        \\{"type":"m.room.member","state_key":"@bob:matrix.test","sender":"@bob:matrix.test","event_id":"$mb","origin_server_ts":1002,"content":{"membership":"join","displayname":"Bob Builder"}},
+                        \\{"type":"m.room.pinned_events","state_key":"","sender":"@alice:matrix.test","event_id":"$pe","origin_server_ts":1003,"content":{"pinned":["$p1"]}}
+                        \\]},"timeline":{"events":[
+                        \\{"type":"m.room.message","sender":"@bob:matrix.test","event_id":"$p1","origin_server_ts":1700000100000,"content":{"msgtype":"m.text","body":"Release checklist pinned"}}
+                        \\]},"ephemeral":{"events":[{"type":"m.typing","content":{"user_ids":["@alice:matrix.test","@bob:matrix.test"]}}]}}}}}
+                        ,
+                    };
+                }
+                for (0..40) |_| {
+                    if (s.stopping.load(.acquire)) break;
+                    std.Io.sleep(s.io, .fromMilliseconds(10), .awake) catch break;
+                }
+                return .{ .status = "200 OK", .body = "{\"next_batch\":\"m6_idle\"}" };
+            }
+            return .{ .status = "404 Not Found", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+    server.userdata = &stats;
+
+    var url_buf: [64]u8 = undefined;
+    const base_url = try server.baseUrl(&url_buf);
+    var state: State = .{ .io = io, .data_root = root };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, state.uiView(), .{ .width = 1160, .height = 720 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    state.server.set(base_url);
+    state.user.set("alice");
+    state.password.set("synthetic");
+    try tester.clickText("Sign in");
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Release checklist pinned");
+
+    // Header shows live member count; typing line shows Bob (excluding self).
+    try std.testing.expect(tester.hasText("2 members"));
+    try std.testing.expect(tester.hasText("@bob:matrix.test is typing..."));
+
+    // Read markers sent once per (room_id, event_id), not spammed every frame.
+    for (0..100) |_| {
+        tester.settle(0.05);
+        if (stats.read_markers.load(.acquire) >= 1) break;
+        try std.Io.sleep(io, .fromMilliseconds(15), .awake);
+    }
+    try std.testing.expectEqual(@as(usize, 1), stats.read_markers.load(.acquire));
+
+    // Toggle show_typing off -> hides typing indicator and suppresses outgoing typing.
+    state.workspace.settings.show_typing = false;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try std.testing.expect(!tester.hasText("@bob:matrix.test is typing..."));
+    const draft = state.workspace.draftFor("!room:matrix.test") orelse return error.MissingDraft;
+    draft.set("quiet");
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try std.testing.expectEqual(@as(usize, 0), stats.typing_true.load(.acquire));
+
+    // Re-enable show_typing -> typing submits typing:true, clearing submits typing:false.
+    state.workspace.settings.show_typing = true;
+    draft.set("hello typing");
+    tester.ctx.changed = true;
+    for (0..100) |_| {
+        tester.settle(0.05);
+        if (stats.typing_true.load(.acquire) >= 1) break;
+        try std.Io.sleep(io, .fromMilliseconds(15), .awake);
+    }
+    try std.testing.expectEqual(@as(usize, 1), stats.typing_true.load(.acquire));
+    draft.set("");
+    tester.ctx.changed = true;
+    for (0..100) |_| {
+        tester.settle(0.05);
+        if (stats.typing_false.load(.acquire) >= 1) break;
+        try std.Io.sleep(io, .fromMilliseconds(15), .awake);
+    }
+    try std.testing.expectEqual(@as(usize, 1), stats.typing_false.load(.acquire));
+
+    // Live Pinned tab displays resolved pinned message body.
+    state.workspace.side_panel_open = true;
+    state.workspace.side_panel_tab = .pinned;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try std.testing.expect(tester.hasText("Release checklist pinned"));
+    try std.testing.expect(!tester.hasText("Pinned in Zatrix design"));
+
+    // Live Members tab shows joined member display name and self.
+    state.workspace.side_panel_tab = .members;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try std.testing.expect(tester.hasText("Bob Builder"));
+    try std.testing.expect(tester.hasText("You (signed in)"));
+    try std.testing.expect(!tester.hasText("Elena Rostova"));
+
+    // Details tab Invite user and Leave room wire to worker actions with UI feedback.
+    state.workspace.side_panel_tab = .details;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    state.workspace.invite_input.set("@carol:matrix.test");
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try tester.clickText("Invite user");
+    try waitText(&state, &tester, "Invitation sent");
+    try std.testing.expectEqual(@as(usize, 1), stats.invites.load(.acquire));
+
+    try tester.clickText("Leave room");
+    try waitText(&state, &tester, "Left room");
+    try std.testing.expectEqual(@as(usize, 1), stats.leaves.load(.acquire));
+}
