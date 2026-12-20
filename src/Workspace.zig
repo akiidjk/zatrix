@@ -4,9 +4,54 @@ const design = @import("design.zig");
 const Inbox = @import("Inbox.zig");
 const SecretStore = @import("SecretStore.zig");
 const session_mod = @import("session.zig");
+const SpaceOverview = @import("ui/SpaceOverview.zig");
+const ThreadView = @import("ui/ThreadView.zig");
+const MediaFiles = @import("ui/MediaFiles.zig");
+const ConnectionStates = @import("ui/ConnectionStates.zig");
+const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
+const Settings = @import("ui/Settings.zig");
 const Workspace = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
+
+pub const MainView = enum {
+    timeline,
+    home,
+    space_overview,
+    media_files,
+    diagnostics,
+    settings,
+};
+
+pub const RoomFilter = enum {
+    all,
+    unread,
+    mentions,
+    direct,
+    encrypted,
+
+    pub fn label(self: RoomFilter) []const u8 {
+        return switch (self) {
+            .all => "All",
+            .unread => "Unread",
+            .mentions => "Mentions",
+            .direct => "Direct",
+            .encrypted => "Encrypted",
+        };
+    }
+};
+
+pub const SideTab = enum(usize) {
+    details = 0,
+    members = 1,
+    files = 2,
+    threads = 3,
+};
+
+pub const Action = enum {
+    none,
+    sign_out,
+};
 
 pub const Draft = struct {
     buffer: ui.TextBuffer = .{},
@@ -56,17 +101,43 @@ pub const RoomState = struct {
 };
 
 query: ui.TextBuffer = .{},
+overlay_query: ui.TextBuffer = .{},
+command_query: ui.TextBuffer = .{},
 drafts: std.StringHashMapUnmanaged(Draft) = .empty,
 room_states: std.StringHashMapUnmanaged(RoomState) = .empty,
 seen_edit_ids: std.AutoHashMapUnmanaged(u64, void) = .empty,
 seen_scroll_ids: std.AutoHashMapUnmanaged(u64, void) = .empty,
 worker: Inbox.Worker = .{},
 reader: Inbox.Reader = .{},
+media_reader: Inbox.Reader = .{ .filter = .media },
 selected: ?Text = null,
 pending_select: ?[]u8 = null,
 show_room: bool = false,
 send_error: bool = false,
 session_generation: u64 = 1,
+
+// Stitch UI shell state
+main_view: MainView = .timeline,
+room_filter: RoomFilter = .all,
+side_panel_open: bool = false,
+side_panel_tab: SideTab = .details,
+quick_switcher_open: bool = false,
+command_palette_open: bool = false,
+attachment_notice: bool = false,
+spaces: SpaceOverview = .{},
+threads: ThreadView = .{},
+media: MediaFiles = .{},
+settings: Settings = .{},
+customization: design.ThemeCustomization = .{},
+
+// Live M6/M7/M8 action state
+backfill_action_id: ?u64 = null,
+cross_signing_status: ?Inbox.Crypto.CrossSigningStatus = null,
+backup_version: ?[]u8 = null,
+backup_total: usize = 0,
+backup_backed_up: usize = 0,
+backup_replaced: bool = false,
+action_notice: ?[]u8 = null,
 
 fn draftEntryAlloc(self: *Workspace, room_id: Text) !*Draft {
     if (self.drafts.getPtr(room_id)) |entry| return entry;
@@ -120,11 +191,25 @@ fn trackScrollId(self: *Workspace, id: u64) void {
     self.seen_scroll_ids.put(gpa, id, {}) catch {};
 }
 
+fn setNotice(self: *Workspace, msg: Text) void {
+    if (self.action_notice) |old| gpa.free(old);
+    self.action_notice = gpa.dupe(u8, msg) catch null;
+}
+
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
+    // Deinitialize readers before worker so neither reader can dereference `worker.crypto` after deinit.
     self.reader.deinit(io);
+    self.media_reader.deinit(io);
     self.worker.deinit(io);
     if (c) |ctx| {
         purgeEditId(ctx, self.query.last_id);
+        purgeEditId(ctx, self.overlay_query.last_id);
+        purgeEditId(ctx, self.command_query.last_id);
+        purgeEditId(ctx, self.spaces.filter.last_id);
+        purgeEditId(ctx, self.spaces.join_input.last_id);
+        purgeEditId(ctx, self.spaces.create_input.last_id);
+        purgeEditId(ctx, self.threads.draft.last_id);
+        purgeEditId(ctx, self.settings.recovery_key.last_id);
         var seen_iter = self.seen_edit_ids.keyIterator();
         while (seen_iter.next()) |id| purgeEditId(ctx, id.*);
         var scroll_iter = self.seen_scroll_ids.keyIterator();
@@ -147,15 +232,26 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.drafts.deinit(gpa);
     if (self.pending_select) |id| gpa.free(id);
     if (self.selected) |id| gpa.free(id);
+    if (self.backup_version) |v| gpa.free(v);
+    if (self.action_notice) |n| gpa.free(n);
     self.query.deinit();
+    self.overlay_query.deinit();
+    self.command_query.deinit();
+    self.spaces.deinit();
+    self.threads.deinit(gpa);
+    self.settings.deinit();
 }
 
 /// Resets workspace state for a new session, purging NanoUI composer undo history and
 /// advancing the composer session generation so old edits cannot leak across sign-out.
 pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     const next_gen = self.session_generation + 1;
+    const saved_cust = self.customization;
     self.clearBuffers(io, c);
-    self.* = .{ .session_generation = next_gen };
+    self.* = .{
+        .session_generation = next_gen,
+        .customization = saved_cust,
+    };
 }
 
 pub fn deinit(self: *Workspace, io: std.Io) void {
@@ -169,6 +265,8 @@ fn select(self: *Workspace, io: std.Io, id: ?Text) void {
         return;
     } else null;
     self.reader.deinit(io);
+    self.media_reader.deinit(io);
+    self.media_reader.filter = .media;
     if (self.selected) |old| gpa.free(old);
     self.selected = next;
     if (next) |key| {
@@ -178,7 +276,10 @@ fn select(self: *Workspace, io: std.Io, id: ?Text) void {
         }
     }
     self.reader.dirty = next != null;
+    self.media_reader.dirty = next != null;
+    self.backfill_action_id = null;
     self.send_error = false;
+    self.attachment_notice = false;
 }
 
 fn messageKey(buf: *[64]u8, m: Inbox.Message, idx: usize) Text {
@@ -200,17 +301,17 @@ fn hashMessages(messages: []const Inbox.Message) u64 {
     return hasher.final();
 }
 
-fn renderSectionDivider(c: *ui.Context, key_str: Text, label: Text, emphasized: bool) void {
+fn renderSectionDivider(c: *ui.Context, key_str: Text, label: Text, emphasized: bool, mention_color: ui.Color) void {
     ui.key(c, key_str);
     const bar = ui.div(c).row().wFull().itemsCenter().gap(10).py(12);
     defer bar.end();
-    ui.div(c).grow().h(1).bg(if (emphasized) c.theme.accent else c.theme.border).end();
+    ui.div(c).grow().h(1).bg(if (emphasized) mention_color else c.theme.border).end();
     ui.text(c, label, .{
-        .size = 12,
+        .size = 11,
         .weight = if (emphasized) .semibold else .medium,
-        .color = if (emphasized) c.theme.text else c.theme.muted,
+        .color = if (emphasized) mention_color else c.theme.muted,
     });
-    ui.div(c).grow().h(1).bg(if (emphasized) c.theme.accent else c.theme.border).end();
+    ui.div(c).grow().h(1).bg(if (emphasized) mention_color else c.theme.border).end();
 }
 
 fn queueSelect(self: *Workspace, id: Text) void {
@@ -236,6 +337,7 @@ fn rectScrollOffset(c: *const ui.Context, id: u64) f32 {
 /// Ensures retained wheel scroll frames cannot leave the "Jump to latest" bar stale when
 /// crossing the end-of-timeline boundary in an otherwise idle room.
 pub fn afterFrame(self: *Workspace, c: *ui.Context) void {
+    if (self.main_view != .timeline) return;
     const id = self.selected orelse return;
     const rs = self.room_states.getPtr(id) orelse return;
     if (rs.scroll_id == 0) return;
@@ -255,6 +357,8 @@ pub fn afterFrame(self: *Workspace, c: *ui.Context) void {
 }
 
 fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []const Inbox.Message, allow_load_older: bool, current_user: ?Text) void {
+    const sys = design.presets[0].withCustomization(self.customization);
+    const mention_color = if (c.theme.dark) ui.Color.hex(0xe05252) else ui.Color.hex(0xd14343);
     // While switching rooms, doing an initial load, or recovering from a failed initial read,
     // keep the placeholder outside the room's `scrollBox` so NanoUI never clamps the room's
     // saved scroll offset to 0 or wipes its unread watermark.
@@ -275,7 +379,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
         .width = .fill,
         .grow = 1,
         .follow_end = true,
-        .padding = .all(22),
+        .padding = .all(if (c.size.w < design.space.compact_breakpoint) 14 else 20),
         .gap = 0,
     }, scroll_key);
     rs.scroll_id = scroll_id;
@@ -435,18 +539,36 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
         // so non-renderable final pages never shift message bodies upward even at scroll offset 0.
         ui.key(c, "load-older");
         const top_bar = ui.div(c).row().wFull().h(36).itemsCenter().justifyCenter().pb(6);
-        ui.text(c, "Beginning of cached history", .{ .size = 12, .color = c.theme.muted });
+        if (allow_load_older and self.reader.has_server_gap) {
+            if (self.backfill_action_id != null) {
+                ui.text(c, "Loading earlier messages…", .{ .size = 13, .color = c.theme.muted });
+            } else if (design.link(c, "Load earlier messages")) {
+                if (self.worker.backfillRoom(room.id)) |action_id| {
+                    self.backfill_action_id = action_id;
+                    rs.following = false;
+                    c.scroll_follow.put(c.gpa, scroll_id, false) catch {};
+                    rs.loading_older_anchor = true;
+                    rs.older_load_settled = false;
+                    c.changed = true;
+                }
+            }
+        } else {
+            ui.text(c, "Beginning of cached history", .{ .size = 12, .color = c.theme.muted });
+        }
         top_bar.end();
     }
 
     if (messages.len == 0 and !self.reader.failed) {
-        ui.text(c, "No recent messages", .{ .color = c.theme.muted });
+        OnboardingEmpty.beginningOfRoom(c, sys, room.title, room.encrypted);
     }
 
     var next_anchor_id: u64 = 0;
     var next_anchor_content_y: f32 = 0;
     var next_anchor_viewport_y: f32 = 0;
     var next_anchor_pos: ?i64 = null;
+    const msg_gap = self.customization.density.messageGap();
+    const grp_gap = self.customization.density.groupGap();
+    const body_size = sys.scaleFont(14);
     for (messages, 0..) |m, idx| {
         var key_buf: [64]u8 = undefined;
         const row_key = messageKey(&key_buf, m, idx);
@@ -462,12 +584,12 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
             const label = Inbox.formatUtcDate(day, &date_buf);
             // Key each date divider by the first message in its run so recurring UTC days
             // (out-of-order origin timestamps) never collide in NanoUI's ID map.
-            renderSectionDivider(c, c.print("date:{d}:{s}", .{ day, row_key }), label, false);
+            renderSectionDivider(c, c.print("date:{d}:{s}", .{ day, row_key }), label, false, mention_color);
         }
 
         const is_unread_boundary = unread_boundary_idx != null and unread_boundary_idx.? == idx;
         if (is_unread_boundary) {
-            renderSectionDivider(c, "unread-boundary", "New messages", true);
+            renderSectionDivider(c, "unread-boundary", "New messages", true, mention_color);
         }
 
         const grouped = blk: {
@@ -481,17 +603,17 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
         };
 
         ui.key(c, row_key);
-        const top_pad: f32 = if (idx == 0 or date_changed or is_unread_boundary) 0 else if (grouped) 4 else 18;
+        const top_pad: f32 = if (idx == 0 or date_changed or is_unread_boundary) 0 else if (grouped) grp_gap else msg_gap;
         const item = ui.div(c).column().wFull().pt(top_pad);
-        const row = ui.div(c).row().wFull().gap(14);
+        const row = ui.div(c).row().wFull().gap(12);
         var body_id: u64 = 0;
         if (!grouped) {
-            const avatar = ui.div(c).size(38, 38).roundedFull().bg(c.theme.surface_hover).center();
-            ui.text(c, initial(m.sender), .{ .weight = .bold });
+            const avatar = ui.div(c).size(34, 34).rounded(sys.radius).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center();
+            ui.text(c, initial(m.sender), .{ .size = 12, .weight = .bold });
             avatar.end();
-            const block = ui.div(c).column().grow().gap(6);
-            const meta = ui.div(c).row().wFull().itemsCenter().gap(10);
-            ui.text(c, m.sender, .{ .size = 14, .weight = .semibold, .truncate = .ellipsis });
+            const block = ui.div(c).column().grow().gap(4);
+            const meta = ui.div(c).row().wFull().itemsCenter().gap(8);
+            ui.text(c, m.sender, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
             const status_label = switch (m.delivery) {
                 .synced => c.print("{s} UTC", .{m.time}),
                 .pending => "Sending…",
@@ -499,7 +621,18 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
                 .sent => "Sent",
                 .failed => "Failed to send",
             };
-            ui.text(c, status_label, .{ .size = 12, .color = if (m.delivery == .failed) c.theme.text else c.theme.muted });
+            ui.text(c, status_label, .{ .size = 11, .color = if (m.delivery == .failed) mention_color else c.theme.muted });
+            if (m.encrypted and m.decrypted and m.trust_state != .verified and m.trust_state != .none) {
+                const trust_lbl = switch (m.trust_state) {
+                    .identity_changed => "Identity changed",
+                    .mismatched_sender => "Mismatched sender",
+                    .unauthenticated_key => "Backup key",
+                    else => "Unverified",
+                };
+                design.statusChip(c, sys, trust_lbl, if (m.trust_state == .identity_changed or m.trust_state == .mismatched_sender) .danger else .warning);
+            } else if (m.encrypted and !m.decrypted and m.decrypt_error != null) {
+                design.statusChip(c, sys, "Unable to decrypt", .warning);
+            }
             if (m.delivery == .failed) {
                 if (m.transaction_id) |txn_id| {
                     ui.key(c, txn_id);
@@ -510,18 +643,20 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
             }
             meta.end();
             ui.key(c, "body");
-            const body_wrap = ui.div(c).wFull();
+            const body_wrap = ui.div(c).column().wFull().gap(4);
             body_id = body_wrap.c.node(body_wrap.index).id;
-            ui.text(c, m.body, .{ .size = 15, .wrap = true });
+            ui.text(c, m.body, .{ .size = body_size, .wrap = true });
+            if (m.media) |media_content| renderMediaAttachment(c, sys, media_content);
             body_wrap.end();
             block.end();
         } else {
-            ui.div(c).w(38).h(1).end();
+            ui.div(c).w(34).h(1).end();
             const block = ui.div(c).column().grow();
             ui.key(c, "body");
-            const body_wrap = ui.div(c).wFull();
+            const body_wrap = ui.div(c).column().wFull().gap(4);
             body_id = body_wrap.c.node(body_wrap.index).id;
-            ui.text(c, m.body, .{ .size = 15, .wrap = true });
+            ui.text(c, m.body, .{ .size = body_size, .wrap = true });
+            if (m.media) |media_content| renderMediaAttachment(c, sys, media_content);
             body_wrap.end();
             block.end();
         }
@@ -562,7 +697,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, room: Inbox.Room, messages: []
             c.print("Jump to latest ({d} new)", .{rs.unread_below_count})
         else
             "Jump to latest";
-        if (ui.button(c, jump_label, .{ .size = 13, .focusable = true }).clicked) {
+        if (ui.button(c, jump_label, .{ .size = 12, .focusable = true }).clicked) {
             ui.scrollToEnd(c, scroll_id);
             c.scroll_follow.put(c.gpa, scroll_id, true) catch {};
             rs.following = true;
@@ -587,6 +722,21 @@ fn initial(name: Text) Text {
     const start: usize = if (name.len > 1 and name[0] == '@') 1 else 0;
     const len = std.unicode.utf8ByteSequenceLength(name[start]) catch return "#";
     return name[start..@min(name.len, start + len)];
+}
+
+fn isDirectRoom(room: Inbox.Room) bool {
+    return room.title.len > 0 and (room.title[0] == '@' or std.mem.eql(u8, room.id, "m"));
+}
+
+fn matchesFilter(room: Inbox.Room, filter: RoomFilter, search: Text) bool {
+    if (search.len > 0 and std.ascii.findIgnoreCase(room.title, search) == null) return false;
+    return switch (filter) {
+        .all => true,
+        .unread => room.notification_count > 0 or room.highlight_count > 0,
+        .mentions => room.highlight_count > 0,
+        .direct => isDirectRoom(room),
+        .encrypted => room.encrypted,
+    };
 }
 
 fn applyDraftAcknowledgements(self: *Workspace) bool {
@@ -630,14 +780,421 @@ fn applyDraftAcknowledgements(self: *Workspace) bool {
     return any;
 }
 
+fn applyCompletedActions(self: *Workspace) bool {
+    var any = false;
+    var actions = self.worker.takeCompletedActions();
+    defer Inbox.Worker.freeActionList(&actions);
+    for (actions.items) |act| {
+        const outcome = act.outcome orelse continue;
+        if (self.backfill_action_id != null and self.backfill_action_id.? == act.id) {
+            self.backfill_action_id = null;
+        }
+        any = true;
+        switch (outcome) {
+            .backfilled => |b| {
+                if (b.saved > 0) {
+                    self.reader.dirty = true;
+                    self.media_reader.dirty = true;
+                }
+            },
+            .room_id => |rid| {
+                self.spaces.join_input.set("");
+                self.spaces.create_input.set("");
+                self.queueSelect(rid);
+                self.setNotice("Joined room");
+            },
+            .cross_signing => |cs| {
+                self.cross_signing_status = cs;
+            },
+            .backup => |b| {
+                if (self.backup_version) |old| gpa.free(old);
+                self.backup_version = if (b.version) |v| gpa.dupe(u8, v) catch null else null;
+                self.backup_total = b.total;
+                self.backup_backed_up = b.backed_up;
+                self.backup_replaced = b.replaced;
+            },
+            .recovered => |rec| {
+                self.reader.dirty = true;
+                self.media_reader.dirty = true;
+                var msg_buf: [96]u8 = undefined;
+                const txt = std.fmt.bufPrint(&msg_buf, "Recovered {d}/{d} room keys", .{ rec.keys.imported, rec.keys.total }) catch "Recovery complete";
+                self.setNotice(txt);
+            },
+            .imported => |imp| {
+                self.reader.dirty = true;
+                self.media_reader.dirty = true;
+                var msg_buf: [96]u8 = undefined;
+                const txt = std.fmt.bufPrint(&msg_buf, "Imported {d}/{d} room keys", .{ imp.imported, imp.total }) catch "Import complete";
+                self.setNotice(txt);
+            },
+            .verification => self.setNotice("Verification request sent"),
+            .media => self.setNotice("Media downloaded to local cache"),
+            .sent => {
+                self.reader.dirty = true;
+                self.media_reader.dirty = true;
+            },
+            .no_secret_storage => self.setNotice("No server key backup found"),
+            .failed => |fail| {
+                var msg_buf: [96]u8 = undefined;
+                const txt = std.fmt.bufPrint(&msg_buf, "Action failed: {s}", .{@tagName(fail.kind)}) catch "Action failed";
+                self.setNotice(txt);
+            },
+            else => {},
+        }
+    }
+    return any;
+}
+
 pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("matrix").auth.Session, store: SecretStore, remembered: bool) ?Text {
     const worker_changed = self.worker.poll(io, root, session, store, remembered);
     const drafts_changed = self.applyDraftAcknowledgements();
-    if (worker_changed or drafts_changed) self.reader.dirty = true;
+    const actions_changed = self.applyCompletedActions();
+    if (worker_changed or drafts_changed) {
+        self.reader.dirty = true;
+        self.media_reader.dirty = true;
+    }
+    if (actions_changed) self.reader.dirty = true;
     return self.worker.invalid_reason;
 }
 
-pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io, root: Text, session: ?*const @import("matrix").auth.Session) void {
+fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
+    if (c.shortcut(.{ .key = 'k', .cmd = true })) {
+        self.quick_switcher_open = !self.quick_switcher_open;
+        self.command_palette_open = false;
+        if (self.quick_switcher_open) {
+            self.overlay_query.set("");
+            self.overlay_query.focus();
+        }
+    } else if (c.shortcut(.{ .key = 'p', .cmd = true, .shift = true })) {
+        self.command_palette_open = !self.command_palette_open;
+        self.quick_switcher_open = false;
+        if (self.command_palette_open) {
+            self.command_query.set("");
+            self.command_query.focus();
+        }
+    } else if (c.shortcut(.{ .key = ',', .cmd = true })) {
+        self.quick_switcher_open = false;
+        self.command_palette_open = false;
+        self.main_view = if (self.main_view == .settings) .timeline else .settings;
+    } else if (c.shortcut(.{ .key = 'f', .cmd = true })) {
+        self.quick_switcher_open = false;
+        self.command_palette_open = false;
+        self.query.focus();
+    } else if (c.shortcut(.{ .key = ui.Shortcut.escape })) {
+        if (self.quick_switcher_open) {
+            self.quick_switcher_open = false;
+        } else if (self.command_palette_open) {
+            self.command_palette_open = false;
+        } else if (self.main_view != .timeline) {
+            self.main_view = .timeline;
+        } else if (self.side_panel_open) {
+            self.side_panel_open = false;
+        }
+    }
+}
+
+fn viewSpacesRail(
+    self: *Workspace,
+    c: *ui.Context,
+    sys: design.System,
+    preset: *usize,
+    total_mentions: u64,
+    user_id: Text,
+) void {
+    const tk = sys.tokens;
+    ui.key(c, "ws-rail");
+    const rail = ui.div(c).column().w(design.space.rail).hFull().bg(tk.surface_lowest).py(12).itemsCenter().gap(8);
+    defer rail.end();
+
+    if (design.railButton(c, "rail-home", .home, null, self.main_view == .home, 0, false, sys, "Home")) {
+        self.main_view = if (self.main_view == .home) .timeline else .home;
+    }
+
+    ui.div(c).w(24).h(1).bg(tk.surface_highest).end();
+
+    if (design.railButton(c, "rail-space-zc", null, "ZC", self.main_view == .space_overview or self.main_view == .timeline, 0, false, sys, "Zatrix Core Space")) {
+        self.main_view = if (self.main_view == .space_overview) .timeline else .space_overview;
+    }
+    if (design.railButton(c, "rail-dms", .forum, null, self.main_view == .timeline and self.room_filter == .direct, 0, false, sys, "Direct messages")) {
+        self.room_filter = if (self.room_filter == .direct) .all else .direct;
+        self.main_view = .timeline;
+    }
+    if (design.railButton(c, "rail-mentions", .bell, null, self.main_view == .timeline and self.room_filter == .mentions, total_mentions, false, sys, "Mentions")) {
+        self.room_filter = if (self.room_filter == .mentions) .all else .mentions;
+        self.main_view = .timeline;
+    }
+    if (design.railButton(c, "rail-media", .folder, null, self.main_view == .media_files, 0, false, sys, "Media & Files")) {
+        self.main_view = if (self.main_view == .media_files) .timeline else .media_files;
+    }
+    if (design.railButton(c, "rail-diag", if (self.worker.offline or self.worker.storage_failed) .cloud_off else .check_circle, null, self.main_view == .diagnostics, 0, false, sys, "Sync Diagnostics")) {
+        self.main_view = if (self.main_view == .diagnostics) .timeline else .diagnostics;
+    }
+
+    ui.spacer(c);
+
+    if (design.railButton(c, "rail-theme", .contrast, null, false, 0, false, sys, "Cycle theme preset")) {
+        preset.* = (preset.* + 1) % design.presets.len;
+        c.changed = true;
+    }
+    if (design.railButton(c, "rail-settings", .settings, null, self.main_view == .settings, 0, false, sys, "Settings (Ctrl+,)")) {
+        self.main_view = if (self.main_view == .settings) .timeline else .settings;
+    }
+    const avatar_btn = ui.div(c).size(32, 32).roundedFull().bg(tk.surface_high).border(tk.outline_variant).borderW(1).center().tooltip(user_id, .{}).control();
+    ui.text(c, initial(user_id), .{ .size = 11, .weight = .bold });
+    const status_dot = ui.div(c).absolute().offset(22, 22).size(9, 9).roundedFull().bg(if (self.worker.offline) tk.warning else tk.success).border(tk.surface_lowest).borderW(1.5);
+    status_dot.end();
+    avatar_btn.end();
+    if (avatar_btn.clicked()) {
+        self.main_view = .settings;
+        self.settings.tab = .account;
+    }
+}
+
+fn viewSidePanel(
+    self: *Workspace,
+    c: *ui.Context,
+    sys: design.System,
+    room: Inbox.Room,
+    user_id: Text,
+    is_preview: bool,
+) void {
+    const tk = sys.tokens;
+    design.vLine(c, tk.outline_variant);
+    ui.key(c, "ws-side-panel");
+    const panel = ui.div(c).column().w(design.space.side_panel).hFull().bg(tk.surface_low);
+    defer panel.end();
+
+    // Tab strip
+    {
+        const hdr = ui.div(c).row().wFull().h(48).px(8).itemsCenter().gap(4).bg(tk.surface_lowest);
+        if (design.filterPill(c, "sp-details", "Details", self.side_panel_tab == .details, sys)) self.side_panel_tab = .details;
+        if (design.filterPill(c, "sp-members", "Members", self.side_panel_tab == .members, sys)) self.side_panel_tab = .members;
+        if (design.filterPill(c, "sp-files", "Files", self.side_panel_tab == .files, sys)) self.side_panel_tab = .files;
+        if (design.filterPill(c, "sp-threads", "Threads", self.side_panel_tab == .threads, sys)) self.side_panel_tab = .threads;
+        ui.spacer(c);
+        if (design.iconButton(c, "sp-close", .close, false, sys, "Close panel")) self.side_panel_open = false;
+        hdr.end();
+    }
+    design.hLine(c, tk.outline_variant);
+
+    if (self.side_panel_tab == .threads) {
+        const crypto_ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
+        const read_only = is_preview or (room.encrypted and !crypto_ready);
+        if (self.threads.view(c, sys, gpa, room.title, user_id, read_only, is_preview)) {
+            self.side_panel_open = false;
+        }
+        return;
+    }
+
+    const scroll = ui.div(c).column().wFull().grow().scrollY().p(14).gap(14);
+    defer scroll.end();
+
+    switch (self.side_panel_tab) {
+        .details => {
+            const card = design.sectionCard(c, sys);
+            const t_row = ui.div(c).row().wFull().itemsCenter().gap(8);
+            design.icon(c, if (room.encrypted) .lock else .tag, 16, if (room.encrypted) tk.success else tk.on_surface_variant);
+            ui.text(c, room.title, .{ .size = 15, .weight = .bold, .truncate = .ellipsis });
+            t_row.end();
+            ui.text(c, room.id, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+            const chip_row = ui.div(c).row().wFull().gap(6).wrapRows(4);
+            design.statusChip(c, sys, if (room.encrypted) "Encrypted" else "Unencrypted", if (room.encrypted) .success else .warning);
+            if (is_preview) design.statusChip(c, sys, "Preview", .neutral);
+            chip_row.end();
+            card.end();
+
+            const actions = design.sectionCard(c, sys);
+            ui.text(c, "Quick views", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+            if (ui.button(c, "Open Media & Files", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+                self.main_view = .media_files;
+            }
+            if (ui.button(c, "Open Space Directory", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+                self.main_view = .space_overview;
+            }
+            if (ui.button(c, "Sync Diagnostics", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+                self.main_view = .diagnostics;
+            }
+            actions.end();
+        },
+        .members => {
+            ui.text(c, "Room members", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+            if (is_preview) {
+                const sample_members = [_][3][]const u8{
+                    .{ "ER", "Elena Rostova", "@elena:zatrix.dev" },
+                    .{ "MV", "Marcus Vance", "@mvance:matrix.org" },
+                    .{ "ST", "Sora Takahashi", "@sora:zatrix.dev" },
+                    .{ initial(user_id), user_id, "You" },
+                };
+                for (sample_members) |m| {
+                    ui.key(c, m[1]);
+                    const row = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+                    const av = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
+                    ui.text(c, m[0], .{ .size = 10, .weight = .bold });
+                    av.end();
+                    const col = ui.div(c).column().grow().gap(1);
+                    ui.text(c, m[1], .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+                    ui.text(c, m[2], .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                    col.end();
+                    row.end();
+                }
+            } else {
+                const row = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+                const av = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
+                ui.text(c, initial(user_id), .{ .size = 10, .weight = .bold });
+                av.end();
+                const col = ui.div(c).column().grow().gap(1);
+                ui.text(c, user_id, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+                ui.text(c, "You (signed in)", .{ .size = 11, .color = tk.on_surface_variant });
+                col.end();
+                row.end();
+                ui.text(c, "Full room member roster inspection arrives with room state directory views.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+            }
+        },
+        .files => {
+            const mf_act = self.media.viewPanel(c, sys, self.media_reader.messages.items, is_preview);
+            if (mf_act == .fetch) {
+                _ = self.worker.submit(.{ .fetch_media = .{
+                    .source = mf_act.fetch.source,
+                    .content_type = mf_act.fetch.content_type,
+                } });
+                c.changed = true;
+            }
+            if (ui.button(c, "Open full browser", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+                self.main_view = .media_files;
+            }
+        },
+        .threads => unreachable,
+    }
+}
+
+fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room) void {
+    const tk = sys.tokens;
+    const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
+    defer backdrop.end();
+    const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
+    defer modal.end();
+
+    const bar = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8);
+    design.icon(c, .search, 16, tk.on_surface_variant);
+    _ = ui.textField(c, &self.overlay_query, .{ .placeholder = "Jump to room...", .width = .fill, .size = 13 });
+    self.trackEditId(self.overlay_query.last_id);
+    if (design.iconButton(c, "qs-close", .close, false, sys, "Close (Escape)")) {
+        self.quick_switcher_open = false;
+    }
+    bar.end();
+    design.hLine(c, tk.outline_variant);
+
+    const list = ui.div(c).column().wFull().maxH(280).scrollY().p(6).gap(2);
+    const q = self.overlay_query.text();
+    var count: usize = 0;
+    for (rooms) |room| {
+        if (q.len > 0 and std.ascii.findIgnoreCase(room.title, q) == null) continue;
+        count += 1;
+        ui.key(c, c.print("qs:{s}", .{room.id}));
+        const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).hover(tk.surface_high).control();
+        design.icon(c, if (room.encrypted) .lock else .tag, 14, if (room.encrypted) tk.success else tk.on_surface_variant);
+        ui.text(c, room.title, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
+        ui.spacer(c);
+        if (room.highlight_count > 0) {
+            design.badge(c, c.print("@ {d}", .{room.highlight_count}), tk.mention, tk.on_mention, null);
+        } else if (room.notification_count > 0) {
+            design.badge(c, c.print("{d}", .{room.notification_count}), tk.surface_high, sys.theme.text, tk.outline_variant);
+        }
+        row.end();
+        if (row.clicked()) {
+            self.queueSelect(room.id);
+            self.show_room = true;
+            self.main_view = .timeline;
+            self.quick_switcher_open = false;
+            c.changed = true;
+        }
+    }
+    if (count == 0) {
+        ui.text(c, "No matching rooms", .{ .size = 12, .color = tk.on_surface_variant });
+    }
+    list.end();
+}
+
+fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, preset: *usize) void {
+    const tk = sys.tokens;
+    const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
+    defer backdrop.end();
+    const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
+    defer modal.end();
+
+    const bar = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8);
+    design.icon(c, .search, 16, tk.on_surface_variant);
+    _ = ui.textField(c, &self.command_query, .{ .placeholder = "Type a command...", .width = .fill, .size = 13 });
+    self.trackEditId(self.command_query.last_id);
+    if (design.iconButton(c, "cp-close", .close, false, sys, "Close (Escape)")) {
+        self.command_palette_open = false;
+    }
+    bar.end();
+    design.hLine(c, tk.outline_variant);
+
+    const Cmd = struct { label: []const u8, hint: []const u8, id: usize };
+    const cmds = [_]Cmd{
+        .{ .label = "Open Settings", .hint = "Ctrl+,", .id = 0 },
+        .{ .label = "Cycle Theme (Mono / Paper / Cobalt)", .hint = "Theme", .id = 1 },
+        .{ .label = "Open Space Directory", .hint = "Spaces", .id = 2 },
+        .{ .label = "Open Media & Files Browser", .hint = "Files", .id = 3 },
+        .{ .label = "Open Sync Diagnostics", .hint = "Status", .id = 4 },
+        .{ .label = "Toggle Side Panel", .hint = "Panel", .id = 5 },
+        .{ .label = "Open Thread View", .hint = "Threads", .id = 6 },
+        .{ .label = "Clear Room Filters", .hint = "Filter", .id = 7 },
+    };
+
+    const list = ui.div(c).column().wFull().maxH(300).scrollY().p(6).gap(2);
+    const q = self.command_query.text();
+    for (cmds) |cmd| {
+        if (q.len > 0 and std.ascii.findIgnoreCase(cmd.label, q) == null) continue;
+        ui.key(c, c.print("cmd:{d}", .{cmd.id}));
+        const row = ui.div(c).row().wFull().px(10).py(8).itemsCenter().justifyBetween().rounded(sys.radius).hover(tk.surface_high).control();
+        ui.text(c, cmd.label, .{ .size = 13, .weight = .medium });
+        design.kbdTag(c, sys, cmd.hint);
+        row.end();
+        if (row.clicked()) {
+            self.command_palette_open = false;
+            switch (cmd.id) {
+                0 => self.main_view = .settings,
+                1 => preset.* = (preset.* + 1) % design.presets.len,
+                2 => self.main_view = .space_overview,
+                3 => self.main_view = .media_files,
+                4 => self.main_view = .diagnostics,
+                5 => {
+                    self.main_view = .timeline;
+                    self.side_panel_open = !self.side_panel_open;
+                },
+                6 => {
+                    self.main_view = .timeline;
+                    self.side_panel_open = true;
+                    self.side_panel_tab = .threads;
+                },
+                7 => {
+                    self.room_filter = .all;
+                    self.query.set("");
+                },
+                else => {},
+            }
+            c.changed = true;
+        }
+    }
+    list.end();
+}
+
+pub fn view(
+    self: *Workspace,
+    c: *ui.Context,
+    system: design.System,
+    io: std.Io,
+    root: Text,
+    session: ?*const @import("matrix").auth.Session,
+    preset: *usize,
+) Action {
+    self.handleShortcuts(c);
+    const tk = system.tokens;
+    var action: Action = .none;
+
     // Apply deferred room selection between build passes so the previous room's state is never
     // rendered against a freshly cleared reader in the same frame.
     if (self.pending_select) |next_id| {
@@ -645,8 +1202,9 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
         defer gpa.free(next_id);
         self.select(io, next_id);
     }
-    const compact = c.size.w < 700;
+    const compact = c.size.w < design.space.compact_breakpoint;
     const rooms = if (session == null) &sample_rooms else self.worker.rooms.items;
+    const user_id: Text = if (session) |s| s.user_id else "@alex:example.org";
     const active: ?Inbox.Room = for (rooms) |room| {
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break room;
     } else if (rooms.len > 0) rooms[0] else null;
@@ -671,116 +1229,436 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
             }
             self.reader.setPinnedMinPos(pin);
         }
+        self.reader.crypto = &self.worker.crypto;
         self.reader.poll(io, root, s, id, self.worker.offline);
+        if (self.main_view == .media_files or (self.side_panel_open and self.side_panel_tab == .files)) {
+            self.media_reader.filter = .media;
+            self.media_reader.crypto = &self.worker.crypto;
+            self.media_reader.poll(io, root, s, id, self.worker.offline);
+        }
     };
 
     if (self.worker.hasPendingCommands() or self.pending_select != null) {
         c.frameIn(0.01);
-    } else if (self.reader.job != null or self.worker.isBusy()) {
-        c.frameIn(if (self.reader.job != null or !self.worker.ready) 0.05 else 0.25);
+    } else if (self.reader.job != null or self.media_reader.job != null or self.worker.isBusy()) {
+        c.frameIn(if (self.reader.job != null or self.media_reader.job != null or !self.worker.ready) 0.05 else 0.25);
     }
+
+    var total_mentions: u64 = 0;
+    for (rooms) |r| total_mentions += r.highlight_count;
+
+    // Persistent status alert banners
     if (self.worker.storage_failed or self.worker.offline) {
-        const alert = ui.div(c).row().wFull().itemsCenter().gap(10).px(18);
-        ui.text(c, if (self.worker.storage_failed) "Local storage unavailable" else "Offline — showing cached rooms", .{ .size = 14 });
-        if (design.link(c, "Retry")) {
+        const msg = if (self.worker.storage_failed) "Local storage unavailable" else "Offline — showing cached rooms";
+        if (design.statusBanner(c, system, if (self.worker.storage_failed) .warning else .wifi_off, msg, "Retry", .danger)) {
             self.worker.retry();
             self.reader.dirty = true;
             c.changed = true;
         }
-        alert.end();
     }
     if (self.worker.save_warning) {
-        const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(18);
-        ui.text(c, session_mod.save_warning_message, .{ .size = 13, .color = c.theme.muted });
-        notice.end();
+        _ = design.statusBanner(c, system, .warning, session_mod.save_warning_message, null, .warning);
     }
+
     // Explicit keys on body and chat keep timeline scroll IDs stable across compact toggles and banners.
     ui.key(c, "ws-body");
     const body = ui.div(c).row().wFull().grow();
     defer body.end();
-    if (!compact or !self.show_room or active == null) {
+
+    // A. Spaces Rail (desktop only; collapses automatically on <780px)
+    if (!compact) {
+        self.viewSpacesRail(c, system, preset, total_mentions, user_id);
+        design.vLine(c, tk.outline_variant);
+    }
+
+    // Full Settings screen replaces the sidebar with its own category sidebar
+    if (self.main_view == .settings) {
+        const s_act = self.settings.view(c, system, preset, &self.customization, user_id, session == null, .{
+            .status = self.worker.crypto.getStatus(),
+            .verifications = self.worker.verifications.items,
+            .cross_signing = self.cross_signing_status,
+            .backup_version = self.backup_version,
+            .backup_total = self.backup_total,
+            .backup_backed_up = self.backup_backed_up,
+            .backup_replaced = self.backup_replaced,
+            .notice = self.action_notice,
+        });
+        switch (s_act) {
+            .close => self.main_view = .timeline,
+            .sign_out => action = .sign_out,
+            .retry_crypto => {
+                self.worker.retry();
+                c.changed = true;
+            },
+            .refresh_e2ee => {
+                _ = self.worker.submit(.cross_signing_status);
+                _ = self.worker.submit(.backup_status);
+                c.changed = true;
+            },
+            .request_self_verification => {
+                _ = self.worker.submit(.{ .request_verification = .{ .user_id = user_id } });
+                c.changed = true;
+            },
+            .verification_step => |vs| {
+                _ = self.worker.submit(.{ .verification_action = .{
+                    .user_id = vs.user_id,
+                    .flow_id = vs.flow_id,
+                    .action = vs.step,
+                } });
+                c.changed = true;
+            },
+            .recover_backup => |key| {
+                _ = self.worker.submit(.{ .recover = .{ .recovery_key = key } });
+                std.crypto.secureZero(u8, @constCast(self.settings.recovery_key.text()));
+                self.settings.recovery_key.set("");
+                c.changed = true;
+            },
+            .none => {},
+        }
+        if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+        if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
+        return action;
+    }
+
+    // B. Conversation Sidebar (260px-280px desktop, full width single-pane on compact when no room selected)
+    const show_sidebar = if (compact)
+        (self.main_view == .timeline and (!self.show_room or active == null))
+    else
+        true;
+    if (show_sidebar) {
         ui.key(c, "ws-side");
-        const side = ui.div(c).column().w(if (compact) c.size.w else 282).hFull().bg(c.theme.surface).p(16).gap(16);
+        const side_w: f32 = if (compact) c.size.w else if (c.size.w < 1100) 256 else design.space.sidebar_default;
+        const side = ui.div(c).column().w(side_w).hFull().bg(tk.surface_low);
         defer side.end();
+
+        // Sidebar header
         {
-            const heading = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-            ui.text(c, "Conversations", .{ .size = 20, .weight = .bold });
-            ui.text(c, c.print("{d}", .{rooms.len}), .{ .color = c.theme.muted, .size = 14 });
+            const heading = ui.div(c).row().wFull().h(48).px(14).itemsCenter().gap(8).bg(tk.surface_lowest);
+            ui.text(c, "Conversations", .{ .size = 15, .weight = .bold });
+            design.badge(c, c.print("{d}", .{rooms.len}), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
+            ui.spacer(c);
+            if (!compact and design.iconButton(c, "sb-qs", .search, false, system, "Quick switcher (Ctrl+K)")) {
+                self.quick_switcher_open = true;
+                self.overlay_query.set("");
+                self.overlay_query.focus();
+            }
+            if (compact) {
+                if (design.iconButton(c, "sb-settings-m", .settings, false, system, "Settings")) {
+                    self.main_view = .settings;
+                }
+            }
             heading.end();
         }
-        _ = ui.textField(c, &self.query, .{ .placeholder = "Find a room", .width = .fill, .size = system.control });
-        self.trackEditId(self.query.last_id);
+        design.hLine(c, tk.outline_variant);
+
+        // Search input & filter pills
+        {
+            const controls = ui.div(c).column().wFull().p(10).gap(8);
+            _ = ui.textField(c, &self.query, .{ .placeholder = "Find a room", .width = .fill, .size = system.control });
+            self.trackEditId(self.query.last_id);
+            const pills = ui.div(c).row().wFull().gap(4).wrapRows(4);
+            for ([_]RoomFilter{ .all, .unread, .mentions, .direct, .encrypted }) |f| {
+                if (design.filterPill(c, c.print("rf:{s}", .{@tagName(f)}), f.label(), self.room_filter == f, system)) {
+                    self.room_filter = f;
+                }
+            }
+            pills.end();
+            controls.end();
+        }
+        design.hLine(c, tk.outline_variant);
+
+        // Conversation list
         ui.key(c, c.print("room-list:{d}", .{self.session_generation}));
-        const list = ui.div(c).column().wFull().grow().scrollY().gap(4);
+        const list = ui.div(c).column().wFull().grow().scrollY().p(6).gap(2);
         self.trackScrollId(list.c.node(list.index).id);
         var count: usize = 0;
         for (rooms) |room| {
-            if (std.ascii.findIgnoreCase(room.title, self.query.text()) == null) continue;
+            if (!matchesFilter(room, self.room_filter, self.query.text())) continue;
             count += 1;
             const current = std.mem.eql(u8, self.selected orelse "", room.id);
             ui.key(c, room.id);
-            const row = ui.div(c).wFull().p(10).rounded(system.radius).clip().bg(if (current) c.theme.surface_hover else c.theme.surface).hover(c.theme.surface_hover);
-            design.room(c, initial(room.title), room.title, room.notification_count, room.highlight_count);
+            const row = ui.div(c).wFull().px(8).py(self.customization.density.rowPadY()).rounded(system.radius).clip().bg(if (current) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
+            const sub: ?Text = if (session == null) sampleSubtitle(room.id) else null;
+            const ts: ?Text = if (session == null) sampleTimestamp(room.id) else null;
+            design.roomRow(
+                c,
+                system,
+                initial(room.title),
+                room.title,
+                sub,
+                ts,
+                room.notification_count,
+                room.highlight_count,
+                room.encrypted,
+                false,
+                false,
+                current,
+            );
             row.end();
             if (row.clicked()) {
                 if (!current) self.queueSelect(room.id);
                 self.show_room = true;
+                self.main_view = .timeline;
                 c.frameIn(0);
                 c.changed = true;
             }
         }
-        if (count == 0) ui.text(c, if (rooms.len > 0) "No matching rooms" else if (self.worker.rooms.items.len == 0 and self.worker.isBusy() and !self.worker.ready) "Loading rooms…" else "No joined rooms", .{ .color = c.theme.muted });
+        if (count == 0) {
+            if (rooms.len > 0) {
+                if (OnboardingEmpty.emptyFilter(c, system, "No matching rooms", "Adjust your search query or active filter pills.", "Clear filters")) {
+                    self.query.set("");
+                    self.room_filter = .all;
+                    c.changed = true;
+                }
+            } else {
+                ui.text(c, if (self.worker.rooms.items.len == 0 and self.worker.isBusy() and !self.worker.ready) "Loading rooms…" else "No joined rooms", .{ .color = c.theme.muted });
+            }
+        }
         list.end();
-        ui.divider(c);
-        ui.text(c, if (session == null) "Preview" else if (self.worker.storage_failed) "Storage unavailable" else if (self.worker.offline) "Offline" else if (self.reader.failed) "Showing cached messages" else if (self.worker.ready) "Synced" else "Syncing…", .{ .color = c.theme.muted, .size = 13 });
-        if (compact) return;
+
+        design.hLine(c, tk.outline_variant);
+        // Sidebar footer with sync status & compact screen links
+        {
+            const footer = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_lowest);
+            const sync_dot = if (self.worker.storage_failed or self.worker.offline) tk.@"error" else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
+            ui.div(c).size(7, 7).roundedFull().bg(sync_dot).end();
+            const sync_label = if (session == null) "Preview" else if (self.worker.storage_failed) "Storage unavailable" else if (self.worker.offline) "Offline" else if (self.reader.failed) "Showing cached messages" else if (self.worker.ready) "Synced" else "Syncing…";
+            ui.text(c, sync_label, .{ .color = c.theme.muted, .size = 12, .truncate = .ellipsis });
+            ui.spacer(c);
+            if (compact) {
+                if (design.iconButton(c, "sb-spaces-m", .spaces, false, system, "Spaces")) self.main_view = .space_overview;
+                if (design.iconButton(c, "sb-diag-m", .cloud_off, false, system, "Diagnostics")) self.main_view = .diagnostics;
+            } else {
+                ui.text(c, design.presets[preset.*].name, .{ .size = 11, .color = tk.on_surface_variant });
+            }
+            footer.end();
+        }
+        if (compact) {
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
+            return action;
+        }
     }
-    if (!compact) ui.div(c).w(1).hFull().bg(c.theme.border).end();
+    if (!compact) design.vLine(c, tk.outline_variant);
+
+    // Secondary full-pane Stitch screens
+    switch (self.main_view) {
+        .home => {
+            const h_act = OnboardingEmpty.welcome(
+                c,
+                system,
+                user_id,
+                total_mentions,
+                rooms.len,
+                !self.worker.offline,
+                if (active) |r| r.title else null,
+            );
+            switch (h_act) {
+                .open_spaces => self.main_view = .space_overview,
+                .open_settings => self.main_view = .settings,
+                .return_to_room => self.main_view = .timeline,
+                .none => {},
+            }
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
+            return action;
+        },
+        .space_overview => {
+            const s_act = self.spaces.view(c, system, SpaceOverview.sample_space, rooms, session == null, self.action_notice);
+            switch (s_act) {
+                .back_to_timeline => self.main_view = .timeline,
+                .open_room => |id| {
+                    for (rooms) |r| {
+                        if (std.mem.eql(u8, r.id, id)) {
+                            self.queueSelect(r.id);
+                            self.show_room = true;
+                            break;
+                        }
+                    }
+                    self.main_view = .timeline;
+                },
+                .join_room => |target| {
+                    _ = self.worker.joinRoom(.{ .room = target });
+                    self.setNotice("Joining room…");
+                    c.changed = true;
+                },
+                .create_room => |cr| {
+                    _ = self.worker.createRoom(.{ .options = .{ .name = cr.name }, .encrypted = cr.encrypted });
+                    self.setNotice("Creating room…");
+                    c.changed = true;
+                },
+                .toggle_join, .none => {},
+            }
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
+            return action;
+        },
+        .media_files => {
+            const mf_act = self.media.viewFull(
+                c,
+                system,
+                if (active) |r| r.title else "Workspace",
+                self.media_reader.messages.items,
+                session == null,
+                self.action_notice,
+            );
+            switch (mf_act) {
+                .back => self.main_view = .timeline,
+                .fetch => |f| {
+                    _ = self.worker.submit(.{ .fetch_media = .{
+                        .source = f.source,
+                        .content_type = f.content_type,
+                    } });
+                    self.setNotice("Downloading media…");
+                    c.changed = true;
+                },
+                .none => {},
+            }
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
+            return action;
+        },
+        .diagnostics => {
+            const d_act = ConnectionStates.view(c, system, .{
+                .offline = self.worker.offline,
+                .storage_failed = self.worker.storage_failed,
+                .syncing = self.worker.isBusy(),
+                .ready = self.worker.ready,
+                .reader_failed = self.reader.failed,
+                .loading_older = self.reader.loading_older or self.backfill_action_id != null,
+                .room_count = rooms.len,
+                .is_preview = session == null,
+                .messages = if (session != null) self.reader.messages.items else &.{},
+                .room_title = if (active) |r| r.title else null,
+                .crypto_status = self.worker.crypto.getStatus(),
+                .outbox_failure = self.worker.outbox_failure,
+            });
+            switch (d_act) {
+                .retry => {
+                    self.worker.retry();
+                    self.reader.dirty = true;
+                    c.changed = true;
+                },
+                .back_to_timeline => self.main_view = .timeline,
+                .none => {},
+            }
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
+            return action;
+        },
+        .timeline => {},
+        .settings => unreachable,
+    }
+
+    // C. Main Timeline Region (keyed identically across compact/desktop resize for scroll ID stability)
     ui.key(c, "ws-chat");
     const chat = ui.div(c).column().grow().hFull().clip();
-    defer chat.end();
+    defer {
+        chat.end();
+        if (!compact and self.side_panel_open and active != null) {
+            self.viewSidePanel(c, system, active.?, user_id, session == null);
+        }
+        if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+        if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
+    }
+
     const room = active orelse {
         const empty = ui.div(c).sizeFull().center();
         ui.text(c, "Your conversations will appear here", .{ .color = c.theme.muted });
         empty.end();
-        return;
+        return action;
     };
-    const header = ui.div(c).row().wFull().itemsCenter().gap(12).px(22).py(18);
-    if (compact and design.link(c, "Rooms")) self.show_room = false;
-    ui.text(c, room.title, .{ .weight = .bold, .size = 20, .truncate = .ellipsis });
-    ui.spacer(c);
-    const room_status = if (session == null) "Preview" else if (room.encrypted) "Encrypted · Read only" else "Unencrypted";
-    ui.text(c, room_status, .{ .size = 13, .color = c.theme.muted });
-    header.end();
-    ui.divider(c);
+
+    // Room Header
+    {
+        const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact) 8 else 10).px(if (compact) 12 else 18).bg(tk.surface_lowest);
+        if (compact and design.link(c, "Rooms")) self.show_room = false;
+        design.icon(c, if (room.encrypted) .lock else .tag, 16, if (room.encrypted) tk.success else tk.on_surface_variant);
+        ui.text(c, room.title, .{ .weight = .bold, .size = sysFont(system, 16), .truncate = .ellipsis });
+        ui.spacer(c);
+        const crypto_status = self.worker.crypto.getStatus();
+        const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
+        const room_status = if (session == null) "Preview" else if (room.encrypted) (if (can_send_encrypted) "Encrypted · E2EE" else "Encrypted · Read only") else "Unencrypted";
+        if (!compact) {
+            ui.text(c, room_status, .{ .size = 12, .color = if (room.encrypted) tk.success else c.theme.muted });
+            if (design.iconButton(c, "hdr-threads", .forum, self.side_panel_open and self.side_panel_tab == .threads, system, "Threads")) {
+                if (self.side_panel_open and self.side_panel_tab == .threads) {
+                    self.side_panel_open = false;
+                } else {
+                    self.side_panel_open = true;
+                    self.side_panel_tab = .threads;
+                }
+            }
+            if (design.iconButton(c, "hdr-files", .folder, self.side_panel_open and self.side_panel_tab == .files, system, "Media & Files")) {
+                if (self.side_panel_open and self.side_panel_tab == .files) {
+                    self.side_panel_open = false;
+                } else {
+                    self.side_panel_open = true;
+                    self.side_panel_tab = .files;
+                }
+            }
+            if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, "Toggle room details")) {
+                self.side_panel_open = !self.side_panel_open;
+            }
+        } else {
+            if (design.iconButton(c, "hdr-settings-m", .settings, false, system, "Settings")) {
+                self.main_view = .settings;
+            }
+        }
+        header.end();
+    }
+    design.hLine(c, tk.outline_variant);
+
     if (self.reader.failed) {
-        const warning = ui.div(c).row().wFull().itemsCenter().px(18).gap(8);
-        ui.text(c, "Could not refresh messages", .{ .size = 14 });
-        if (design.link(c, "Reload")) {
+        if (design.statusBanner(c, system, .warning, "Could not refresh messages", "Reload", .warning)) {
             self.reader.dirty = true;
             c.changed = true;
         }
-        warning.end();
     }
+
     const messages: []const Inbox.Message = if (session != null) self.reader.messages.items else if (std.mem.eql(u8, room.id, "design")) &sample_messages else &.{.{ .sender = "@morgan:example.org", .time = "10:24", .body = "Encrypted message" }};
     self.viewTimeline(c, room, messages, session != null, if (session) |s| s.user_id else null);
-    ui.divider(c);
+
+    design.hLine(c, tk.outline_variant);
+
+    // Composer Bar
     ui.key(c, "ws-composer");
-    const composer = ui.div(c).column().wFull().px(18).py(12).gap(6).bg(c.theme.surface);
+    const composer = ui.div(c).column().wFull().px(if (compact) 12 else 18).py(10).gap(6).bg(tk.surface_low);
     defer composer.end();
+    const crypto_status = self.worker.crypto.getStatus();
+    const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
     if (session == null) {
-        ui.text(c, if (room.encrypted) "Encrypted rooms are read-only until E2EE is available" else "Preview mode — sign in to send messages", .{ .size = 13, .color = c.theme.muted, .wrap = true });
-    } else if (room.encrypted) {
-        ui.text(c, "Encrypted rooms are read-only until E2EE is available", .{ .size = 13, .color = c.theme.muted, .wrap = true });
+        ui.text(c, if (room.encrypted) "Encrypted rooms are read-only until E2EE is available" else "Preview mode — sign in to send messages", .{ .size = 12, .color = c.theme.muted, .wrap = true });
+    } else if (room.encrypted and !can_send_encrypted) {
+        if (!Inbox.Crypto.enabled) {
+            ui.text(c, "Encrypted rooms are read-only until E2EE is available", .{ .size = 12, .color = c.theme.muted, .wrap = true });
+        } else if (crypto_status == .locked) {
+            const lock_row = ui.div(c).row().wFull().itemsCenter().gap(10);
+            ui.text(c, "Keyring locked — unlock secret store to send encrypted messages", .{ .size = 12, .color = tk.warning, .wrap = true });
+            if (design.link(c, "Retry")) {
+                self.worker.retry();
+                c.changed = true;
+            }
+            lock_row.end();
+        } else if (crypto_status == .closed) {
+            ui.text(c, "Opening encryption store…", .{ .size = 12, .color = c.theme.muted });
+        } else {
+            ui.text(c, "Encrypted store unavailable — encrypted rooms stay read-only", .{ .size = 12, .color = tk.@"error", .wrap = true });
+        }
     } else if (self.draftEntryAlloc(room.id) catch null) |draft| {
         if (self.worker.storage_failed) {
-            ui.text(c, "Local storage unavailable — cannot queue messages.", .{ .size = 12, .color = c.theme.text });
+            ui.text(c, "Local storage unavailable — cannot queue messages.", .{ .size = 12, .color = tk.@"error" });
         } else if (self.send_error) {
-            ui.text(c, "Could not queue message. Check your text and try again.", .{ .size = 12, .color = c.theme.text });
+            ui.text(c, "Could not queue message. Check your text and try again.", .{ .size = 12, .color = tk.@"error" });
+        } else if (self.attachment_notice) {
+            ui.text(c, "File attachments connect with the media upload backend.", .{ .size = 11, .color = tk.on_surface_variant });
         }
         ui.key(c, "ws-composer-bar");
-        const bar = ui.div(c).row().wFull().itemsCenter().gap(10);
+        const bar = ui.div(c).row().wFull().itemsCenter().gap(8);
         defer bar.end();
+        if (!compact and design.iconButton(c, "cmp-attach", .paperclip, self.attachment_notice, system, "Attach file")) {
+            self.attachment_notice = !self.attachment_notice;
+        }
         ui.key(c, c.print("composer:{d}:{s}", .{ self.session_generation, room.id }));
         const submitted = ui.textField(c, &draft.buffer, .{
             .placeholder = "Write a message",
@@ -811,6 +1689,47 @@ pub fn view(self: *Workspace, c: *ui.Context, system: design.System, io: std.Io,
             }
         }
     }
+    return action;
+}
+
+fn renderMediaAttachment(c: *ui.Context, sys: design.System, content: @import("matrix").media_events.MediaContent) void {
+    const tk = sys.tokens;
+    var size_buf: [32]u8 = undefined;
+    const size_str = MediaFiles.formatBytes(&size_buf, if (content.info) |info| info.size else null);
+    const kind_icon: design.Icon = if (content.source == .encrypted) .lock else if (content.msgtype == .image or content.msgtype == .video) .image else .file_text;
+    const card = ui.div(c).row().wFull().maxW(380).p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+    const ico = ui.div(c).size(30, 30).rounded(design.radii.sm).bg(tk.surface_high).center();
+    design.icon(c, kind_icon, 15, if (content.source == .encrypted) tk.success else tk.on_surface_variant);
+    ico.end();
+    const meta = ui.div(c).column().grow().gap(2);
+    ui.text(c, content.filename orelse content.body, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+    const mime = if (content.info) |info| info.mimetype orelse @tagName(content.msgtype) else @tagName(content.msgtype);
+    ui.text(c, c.print("{s} · {s}", .{ mime, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+    meta.end();
+    if (content.source == .encrypted) design.statusChip(c, sys, "E2EE", .success);
+    card.end();
+}
+
+fn sysFont(system: design.System, base: f32) f32 {
+    return system.scaleFont(base);
+}
+
+fn sampleSubtitle(id: Text) ?Text {
+    if (std.mem.eql(u8, id, "design")) return "Compare both versions at review";
+    if (std.mem.eql(u8, id, "dev")) return "Encrypted room · Read only";
+    if (std.mem.eql(u8, id, "m")) return "Sent the layout spec";
+    if (std.mem.eql(u8, id, "general")) return "Updated Q4 milestones";
+    if (std.mem.eql(u8, id, "docs")) return "Release notes draft ready";
+    return null;
+}
+
+fn sampleTimestamp(id: Text) ?Text {
+    if (std.mem.eql(u8, id, "design")) return "00:32";
+    if (std.mem.eql(u8, id, "dev")) return "10:24";
+    if (std.mem.eql(u8, id, "m")) return "13:12";
+    if (std.mem.eql(u8, id, "general")) return "14:22";
+    if (std.mem.eql(u8, id, "docs")) return "Yest";
+    return null;
 }
 
 const sample_rooms = [_]Inbox.Room{
@@ -870,8 +1789,6 @@ test "timeline keeps anchored message steady when an above-viewport message expa
     const scroll_id = rs.scroll_id;
     const box_rect = tester.ctx.rects.get(scroll_id) orelse return error.MissingScrollRect;
 
-    // Scroll so "Anchor message body" (index 12) sits near the top/middle of the viewport,
-    // with message index 2 strictly above the viewport.
     const anchor_at_end = tester.findText("Anchor message body") orelse return error.TextNotFound;
     const cur_scroll = ui.scrollOffset(&tester.ctx, scroll_id, .y);
     const desired_scroll = @max(0, cur_scroll + (anchor_at_end.y - (box_rect.y + 80)));
@@ -883,7 +1800,6 @@ test "timeline keeps anchored message steady when an above-viewport message expa
     try std.testing.expect(above_before.y + above_before.h < box_rect.y);
     const anchor_before = tester.findText("Anchor message body") orelse return error.TextNotFound;
 
-    // Expand message 2 above the viewport from 1 line to 8 lines.
     scene.expanded = true;
     tester.settle(0.2);
 
@@ -931,19 +1847,16 @@ test "timeline keeps wheel scroll position across retained frame and next full b
     const cx = box_rect.x + box_rect.w * 0.5;
     const cy = box_rect.y + box_rect.h * 0.5;
 
-    // First wheel up leaves end and establishes an anchor.
     tester.scroll(cx, cy, 120);
     tester.settle(0.2);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
     try std.testing.expect(rs.anchor_body_id != 0);
 
-    // Second wheel up exercises NanoUI's retained scroll path (translating rects without full rebuild).
     const before_wheel = ui.scrollOffset(&tester.ctx, scroll_id, .y);
     tester.scroll(cx, cy, 60);
     const after_wheel = ui.scrollOffset(&tester.ctx, scroll_id, .y);
     try std.testing.expect(after_wheel < before_wheel - 10);
 
-    // Trigger a full rebuild; anchor compensation must NOT undo the user's wheel scroll.
     scene.tick += 1;
     tester.ctx.changed = true;
     tester.settle(0.2);
@@ -991,8 +1904,6 @@ test "timeline keeps anchored message body steady when same-author prepend merge
     tester.settle(0.2);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
 
-    // Message 10 currently renders ungrouped (with sender header). Prepending messages 0..9 from
-    // @alice:test 1 minute earlier merges message 10 into a grouped continuation row.
     const body_before = tester.findText("Same author msg 10") orelse return error.TextNotFound;
     scene.start = 0;
     tester.ctx.changed = true;
@@ -1050,7 +1961,6 @@ test "timeline widening clamp preserves anchor and unread boundary instead of ju
     tester.settle(0.2);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
 
-    // Deliver 2 unread messages while scrolled up.
     scene.count = 28;
     tester.ctx.changed = true;
     tester.settle(0.2);
@@ -1059,8 +1969,6 @@ test "timeline widening clamp preserves anchor and unread boundary instead of ju
     const anchor_before = tester.findText("Clamp anchor target") orelse return error.TextNotFound;
     const scroll_before_widen = ui.scrollOffset(&tester.ctx, scroll_id, .y);
 
-    // Widen enough that wrapped paragraphs above shrink and `new_max < scroll_before_widen`,
-    // forcing NanoUI to clamp the old offset before Workspace runs anchor compensation.
     tester.resize(980, 360);
     tester.settle(0.2);
     try std.testing.expect(ui.scrollMax(&tester.ctx, scroll_id) < scroll_before_widen);
@@ -1121,7 +2029,6 @@ test "timeline detects incoming synced messages after scrolling up on an outbox-
     tester.settle(0.2);
     try std.testing.expect(!rs.following);
 
-    // First remote synced message arrives while scrolled up on an outbox-only timeline.
     scene.count = 21;
     tester.ctx.changed = true;
     tester.settle(0.2);
@@ -1173,17 +2080,14 @@ test "anchor compensation preserves concurrent user wheel input during above-vie
     tester.settle(0.2);
     const anchor_before = tester.findText("Wheel grow anchor") orelse return error.TextNotFound;
 
-    // Same-frame test: expand message 2 AND wheel UP by 40 points on the EXACT same frame.
     scene.expanded = true;
     tester.ctx.changed = true;
     tester.scroll(box_rect.x + box_rect.w * 0.5, box_rect.y + box_rect.h * 0.5, 40);
     tester.settle(0.2);
 
-    // Final anchor Y must reflect the user's +40pt downward shift rather than snapping back to `anchor_before.y`.
     const anchor_after = tester.findText("Wheel grow anchor") orelse return error.TextNotFound;
     try std.testing.expect(@abs((anchor_after.y - anchor_before.y) - 40.0) <= 3.0);
 
-    // Next-frame test: collapse message 2 on frame 1, then wheel UP 40pt before compensation on frame 2.
     const anchor_mid = anchor_after;
     scene.expanded = false;
     tester.ctx.changed = true;

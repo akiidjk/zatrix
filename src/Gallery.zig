@@ -1,3 +1,4 @@
+const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("design.zig");
 const Gallery = @This();
@@ -8,38 +9,82 @@ notifications: bool = true,
 unread: bool = false,
 volume: f32 = 0.65,
 filter: usize = 0,
+tab_idx: usize = 0,
 saved: bool = false,
 
 pub fn view(self: *Gallery, c: *ui.Context) void {
     const system = design.presets[self.preset];
-    const page = ui.div(c).column().wFull().grow().scrollY().itemsCenter().p(if (c.size.w < 600) 16 else 32);
+    const tk = system.tokens;
+    const page = ui.div(c).column().wFull().grow().scrollY().itemsCenter().p(if (c.size.w < 600) 16 else 28);
     defer page.end();
-    const body = ui.div(c).column().wFull().maxW(880).gap(22);
+    const body = ui.div(c).column().wFull().maxW(920).gap(20);
     defer body.end();
+
+    // Header + preset switcher
     {
         const top = ui.div(c).row().wFull().wrapRows(12).itemsCenter().justifyBetween();
         defer top.end();
+        const heading_col = ui.div(c).column().gap(4);
         system.heading(c, "UI components");
+        ui.text(c, "Zatrix Stitch design system — Mono (default), Paper, and Cobalt presets.", .{ .size = 13, .color = tk.on_surface_variant });
+        heading_col.end();
         const choices = ui.div(c).row().gap(4);
         defer choices.end();
         for (design.presets, 0..) |preset, i| {
             if (ui.button(c, preset.name, .{ .variant = if (self.preset == i) .primary else .ghost, .focusable = true, .size = 13 }).clicked) self.preset = i;
         }
     }
-    ui.divider(c);
+    design.hLine(c, tk.outline_variant);
+
+    // Tonal surface hierarchy ramp
     {
-        const colors = ui.div(c).row().wFull().gap(8);
-        defer colors.end();
-        const t = c.theme;
-        for ([_]ui.Color{ t.background, t.surface, t.border, t.muted, t.text, t.accent }, [_][]const u8{ "Base", "Surface", "Border", "Muted", "Text", "Action" }) |color, name| {
-            const item = ui.div(c).column().grow().gap(7);
-            defer item.end();
-            ui.div(c).wFull().h(42).bg(color).border(t.border).rounded(system.radius).end();
-            ui.text(c, name, .{ .size = 12, .color = t.muted });
+        const ramp = ui.div(c).column().wFull().gap(8);
+        section(c, "Tonal surfaces");
+        const colors = ui.div(c).row().wFull().gap(8).wrapRows(8);
+        for ([_]ui.Color{
+            tk.surface_lowest,
+            tk.surface_low,
+            tk.surface,
+            tk.surface_high,
+            tk.surface_highest,
+            tk.outline_variant,
+            system.theme.text,
+            system.theme.accent,
+        }, [_][]const u8{
+            "Lowest",
+            "Low",
+            "Surface",
+            "High",
+            "Highest",
+            "Border",
+            "Text",
+            "Primary",
+        }) |color, name| {
+            const item = ui.div(c).column().grow().gap(5);
+            ui.div(c).wFull().h(36).bg(color).border(tk.outline_variant).borderW(1).rounded(system.radius).end();
+            ui.text(c, name, .{ .size = 11, .color = tk.on_surface_variant });
+            item.end();
         }
+        colors.end();
+        ramp.end();
     }
-    ui.divider(c);
-    const columns = if (c.size.w >= 740) ui.div(c).row().wFull().gap(48) else ui.div(c).column().wFull().gap(24);
+
+    // Semantic status tokens & badges
+    {
+        const row = ui.div(c).row().wFull().gap(8).wrapRows(6).itemsCenter();
+        ui.text(c, "Status:", .{ .size = 12, .weight = .medium, .color = tk.on_surface_variant });
+        design.statusChip(c, system, "Verified", .success);
+        design.statusChip(c, system, "Syncing", .info);
+        design.statusChip(c, system, "Queued", .warning);
+        design.statusChip(c, system, "Offline", .danger);
+        design.badge(c, "12", system.theme.accent, system.theme.accent_text, null);
+        design.badge(c, "@ 3", tk.mention, tk.on_mention, null);
+        design.kbdTag(c, system, "Ctrl+K");
+        row.end();
+    }
+    design.hLine(c, tk.outline_variant);
+
+    const columns = if (c.size.w >= 740) ui.div(c).row().wFull().gap(36) else ui.div(c).column().wFull().gap(20);
     defer columns.end();
     {
         const left = ui.div(c).column().grow().gap(system.gap);
@@ -56,42 +101,51 @@ pub fn view(self: *Gallery, c: *ui.Context) void {
                 self.unread = false;
                 self.volume = 0.65;
                 self.filter = 0;
+                self.tab_idx = 0;
             }
             if (design.link(c, "Clear search")) self.query.set("");
             _ = ui.button(c, "Disabled", .{ .disabled = true });
+            _ = ui.button(c, "Leave room", .{ .variant = .danger, .size = 13 });
         }
-        ui.divider(c);
+        design.hLine(c, tk.outline_variant);
         section(c, "Text input");
         _ = system.field(c, &self.query, "Search", "Find a room", false);
 
-        ui.divider(c);
+        design.hLine(c, tk.outline_variant);
         section(c, "Typography");
         system.heading(c, "Room title");
         ui.text(c, "Message text", .{ .size = system.control });
-        ui.text(c, "Edited yesterday", .{ .size = 13, .color = c.theme.muted });
+        ui.text(c, "@elena:zatrix.dev · 14:22 UTC", .{ .size = 12, .color = tk.on_surface_variant });
     }
     {
         const right = ui.div(c).column().grow().gap(system.gap);
         defer right.end();
-        section(c, "Selection");
+        section(c, "Selection & tabs");
         _ = ui.segmented(c, &.{ "All", "Direct", "Groups" }, &self.filter);
+        {
+            const pills = ui.div(c).row().wFull().gap(6).wrapRows(4);
+            if (design.filterPill(c, "g-tab-0", "Members", self.tab_idx == 0, system)) self.tab_idx = 0;
+            if (design.filterPill(c, "g-tab-1", "Media", self.tab_idx == 1, system)) self.tab_idx = 1;
+            if (design.filterPill(c, "g-tab-2", "Files", self.tab_idx == 2, system)) self.tab_idx = 2;
+            pills.end();
+        }
         _ = ui.toggle(c, "Notifications", &self.notifications);
         _ = ui.checkbox(c, "Unread only", &self.unread);
-        ui.divider(c);
+        design.hLine(c, tk.outline_variant);
         section(c, "Slider and progress");
         _ = ui.slider(c, &self.volume, .{ .label = "Progress", .width = .fill });
         ui.progress(c, self.volume, .fill);
-        ui.divider(c);
+        design.hLine(c, tk.outline_variant);
         section(c, "Room list");
-        const find = @import("std").ascii.findIgnoreCase;
+        const find = std.ascii.findIgnoreCase;
         const group = self.filter != 1 and find("Zatrix design", self.query.text()) != null;
         const direct = self.filter != 2 and !self.unread and find("Morgan", self.query.text()) != null;
         if (group) design.room(c, "Z", "Zatrix design", 3, 1);
         if (direct) design.room(c, "M", "Morgan", 0, 0);
-        if (!group and !direct) ui.text(c, "No matching rooms", .{ .color = c.theme.muted });
+        if (!group and !direct) ui.text(c, "No matching rooms", .{ .color = tk.on_surface_variant });
     }
 }
 
 fn section(c: *ui.Context, name: []const u8) void {
-    ui.text(c, name, .{ .size = 17, .weight = .semibold });
+    ui.text(c, name, .{ .size = 15, .weight = .semibold });
 }

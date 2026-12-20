@@ -1,17 +1,242 @@
+const std = @import("std");
 const ui = @import("nanoui").ui;
 const Color = ui.Color;
+
+/// Strict 4px spacing grid matching the Stitch design system.
+pub const space = struct {
+    pub const xs: f32 = 4;
+    pub const sm: f32 = 8;
+    pub const md: f32 = 12;
+    pub const lg: f32 = 16;
+    pub const xl: f32 = 24;
+    pub const xxl: f32 = 32;
+    pub const rail: f32 = 56;
+    pub const sidebar_default: f32 = 280;
+    pub const side_panel: f32 = 320;
+    pub const thread_panel: f32 = 360;
+    pub const compact_breakpoint: f32 = 780;
+};
+
+/// Crisp corner radii tokens from Stitch `DESIGN.md`.
+pub const radii = struct {
+    pub const none: f32 = 0;
+    pub const sm: f32 = 4;
+    pub const default: f32 = 6;
+    pub const md: f32 = 8;
+    pub const lg: f32 = 10;
+};
+
+pub const Density = enum {
+    compact,
+    default,
+    spacious,
+
+    pub fn index(self: Density) usize {
+        return switch (self) {
+            .compact => 0,
+            .default => 1,
+            .spacious => 2,
+        };
+    }
+
+    pub fn fromIndex(idx: usize) Density {
+        return switch (idx) {
+            0 => .compact,
+            2 => .spacious,
+            else => .default,
+        };
+    }
+
+    pub fn label(self: Density) []const u8 {
+        return switch (self) {
+            .compact => "Compact",
+            .default => "Default",
+            .spacious => "Spacious",
+        };
+    }
+
+    pub fn messageGap(self: Density) f32 {
+        return switch (self) {
+            .compact => 10,
+            .default => 16,
+            .spacious => 22,
+        };
+    }
+
+    pub fn groupGap(self: Density) f32 {
+        return switch (self) {
+            .compact => 2,
+            .default => 4,
+            .spacious => 8,
+        };
+    }
+
+    pub fn rowPadY(self: Density) f32 {
+        return switch (self) {
+            .compact => 6,
+            .default => 8,
+            .spacious => 11,
+        };
+    }
+};
+
+pub const RadiusMode = enum {
+    sharp,
+    default,
+    soft,
+
+    pub fn index(self: RadiusMode) usize {
+        return switch (self) {
+            .sharp => 0,
+            .default => 1,
+            .soft => 2,
+        };
+    }
+
+    pub fn fromIndex(idx: usize) RadiusMode {
+        return switch (idx) {
+            0 => .sharp,
+            2 => .soft,
+            else => .default,
+        };
+    }
+
+    pub fn value(self: RadiusMode) f32 {
+        return switch (self) {
+            .sharp => 2,
+            .default => radii.default,
+            .soft => radii.lg,
+        };
+    }
+};
+
+pub const AccentSwatch = struct {
+    name: []const u8,
+    color: ?Color,
+    ink: Color,
+};
+
+pub const accent_swatches = [_]AccentSwatch{
+    .{ .name = "Preset", .color = null, .ink = .white },
+    .{ .name = "Cobalt", .color = .hex(0x2f6fed), .ink = .white },
+    .{ .name = "Emerald", .color = .hex(0x2e9e6b), .ink = .hex(0x0b100e) },
+    .{ .name = "Amber", .color = .hex(0xd9822b), .ink = .hex(0x1a1207) },
+    .{ .name = "Rose", .color = .hex(0xe05252), .ink = .hex(0x1b1b1b) },
+    .{ .name = "Slate", .color = .hex(0x767982), .ink = .white },
+};
+
+/// Semantic and surface tokens beyond NanoUI's base `ui.Theme`.
+pub const Tokens = struct {
+    surface_lowest: Color,
+    surface_low: Color,
+    surface: Color,
+    surface_high: Color,
+    surface_highest: Color,
+    outline: Color,
+    outline_variant: Color,
+    primary_container: Color,
+    on_primary_container: Color,
+    primary_tint: Color,
+    on_primary_tint: Color,
+    secondary: Color,
+    on_surface_variant: Color,
+    success: Color,
+    on_success: Color,
+    success_container: Color,
+    on_success_container: Color,
+    warning: Color,
+    on_warning: Color,
+    warning_container: Color,
+    on_warning_container: Color,
+    @"error": Color,
+    on_error: Color,
+    error_container: Color,
+    on_error_container: Color,
+    info: Color,
+    on_info: Color,
+    mention: Color,
+    on_mention: Color,
+};
+
+pub const Tone = enum { neutral, info, success, warning, danger };
+
+pub const ThemeCustomization = struct {
+    accent_swatch: usize = 0,
+    density: Density = .default,
+    radius_mode: RadiusMode = .default,
+    font_scale: f32 = 1.0,
+    high_contrast: bool = false,
+    reduced_motion: bool = false,
+    rtl: bool = false,
+
+    pub fn isCustom(self: ThemeCustomization) bool {
+        return self.accent_swatch != 0 or
+            self.density != .default or
+            self.radius_mode != .default or
+            @abs(self.font_scale - 1.0) > 0.01 or
+            self.high_contrast or
+            self.reduced_motion or
+            self.rtl;
+    }
+
+    pub fn reset(self: *ThemeCustomization) void {
+        self.* = .{};
+    }
+};
 
 pub const System = struct {
     name: []const u8,
     theme: ui.Theme,
+    tokens: Tokens,
     gap: f32 = 16,
-    radius: f32 = 8,
-    title: f32 = 30,
-    control: f32 = 15,
+    radius: f32 = radii.default,
+    title: f32 = 28,
+    control: f32 = 13,
+    font_scale: f32 = 1.0,
+    density: Density = .default,
+    high_contrast: bool = false,
+    reduced_motion: bool = false,
+    rtl: bool = false,
 
     pub fn apply(self: System, c: *ui.Context) void {
         c.theme = self.theme;
         c.theme_chosen = self.theme;
+    }
+
+    pub fn withCustomization(self: System, cust: ThemeCustomization) System {
+        var next = self;
+        next.density = cust.density;
+        next.font_scale = std.math.clamp(cust.font_scale, 0.85, 1.25);
+        next.radius = cust.radius_mode.value();
+        next.high_contrast = cust.high_contrast;
+        next.reduced_motion = cust.reduced_motion;
+        next.rtl = cust.rtl;
+        next.gap = switch (cust.density) {
+            .compact => 12,
+            .default => 16,
+            .spacious => 20,
+        };
+        next.control = @round(13.0 * next.font_scale);
+        next.title = @round(self.title * next.font_scale);
+
+        if (cust.accent_swatch < accent_swatches.len) {
+            if (accent_swatches[cust.accent_swatch].color) |accent| {
+                const ink = accent_swatches[cust.accent_swatch].ink;
+                next.theme.accent = accent;
+                next.theme.accent_text = ink;
+                next.theme.accent_hover = accent.mix(ink, 0.14);
+            }
+        }
+        if (cust.high_contrast) {
+            const strong: Color = if (next.theme.dark) .hex(0x6e747e) else .hex(0x52555e);
+            next.theme.border = strong;
+            next.tokens.outline_variant = strong;
+        }
+        return next;
+    }
+
+    pub fn scaleFont(self: System, base: f32) f32 {
+        return @round(base * self.font_scale);
     }
 
     pub fn heading(self: System, c: *ui.Context, title: []const u8) void {
@@ -19,18 +244,28 @@ pub const System = struct {
     }
 
     pub fn primary(self: System, c: *ui.Context, label: []const u8) bool {
-        return ui.button(c, label, .{ .variant = .primary, .width = .fill, .size = self.control, .focusable = true }).clicked;
+        return ui.button(c, label, .{
+            .variant = .primary,
+            .width = .fill,
+            .size = @max(self.control, 14),
+            .focusable = true,
+        }).clicked;
     }
 
     pub fn field(self: System, c: *ui.Context, buf: *ui.TextBuffer, label: []const u8, hint: []const u8, secret: bool) bool {
-        const group = ui.div(c).column().wFull().gap(7);
+        const group = ui.div(c).column().wFull().gap(6);
         defer group.end();
-        ui.text(c, label, .{ .size = 13, .weight = .medium });
-        const result = ui.textField(c, buf, .{ .size = self.control, .placeholder = hint, .password = secret, .width = .fill });
+        ui.text(c, label, .{ .size = self.scaleFont(12), .weight = .medium, .color = c.theme.text });
+        const result = ui.textField(c, buf, .{
+            .size = @max(self.control, 13),
+            .placeholder = hint,
+            .password = secret,
+            .width = .fill,
+        });
         // NanoUI 0.15 records undo snapshots even for masked fields.
         if (secret) {
             if (c.edits.getPtr(buf.last_id)) |edit| {
-                for (&edit.undo.snaps) |*snap| @import("std").crypto.secureZero(u8, snap.bytes);
+                for (&edit.undo.snaps) |*snap| std.crypto.secureZero(u8, snap.bytes);
                 edit.undo.deinit(c.gpa);
             }
         }
@@ -38,42 +273,406 @@ pub const System = struct {
     }
 };
 
-fn palette(dark: bool, accent: Color, ink: Color) ui.Theme {
-    const text: Color = if (dark) .hex(0xf6f6f6) else .hex(0x161616);
+fn semanticTokens(dark: bool) struct {
+    success: Color,
+    on_success: Color,
+    success_container: Color,
+    on_success_container: Color,
+    warning: Color,
+    on_warning: Color,
+    warning_container: Color,
+    on_warning_container: Color,
+    @"error": Color,
+    on_error: Color,
+    error_container: Color,
+    on_error_container: Color,
+    info: Color,
+    on_info: Color,
+    mention: Color,
+    on_mention: Color,
+} {
+    if (dark) return .{
+        .success = .hex(0x2e9e6b),
+        .on_success = .hex(0x252525),
+        .success_container = .hex(0x133827),
+        .on_success_container = .hex(0x8fe3b8),
+        .warning = .hex(0xd9822b),
+        .on_warning = .hex(0x1a1207),
+        .warning_container = .hex(0x3d260a),
+        .on_warning_container = .hex(0xffd29d),
+        .@"error" = .hex(0xd94848),
+        .on_error = .hex(0x101010),
+        .error_container = .hex(0x421515),
+        .on_error_container = .hex(0xffb4ab),
+        .info = .hex(0x4d8bff),
+        .on_info = .hex(0x091733),
+        .mention = .hex(0xe05252),
+        .on_mention = .hex(0x1b1b1b),
+    };
     return .{
-        .dark = dark,
-        .background = if (dark) .hex(0x101010) else .hex(0xf7f7f5),
-        .surface = if (dark) .hex(0x1b1b1b) else .white,
-        .surface_hover = if (dark) .hex(0x303030) else .hex(0xededeb),
-        .border = if (dark) .hex(0x393939) else .hex(0xcececb),
-        .muted = if (dark) .hex(0xababab) else .hex(0x60605e),
-        .text = text,
-        .accent = accent,
-        .accent_hover = accent.mix(ink, 0.16),
-        .accent_text = ink,
-        .track = if (dark) .hex(0x353535) else .hex(0xdcdcd9),
-        .knob = .white,
-        .danger = text,
-        .danger_text = if (dark) .black else .white,
-        .success = if (dark) .hex(0x777777) else .hex(0x444444),
-        .warning = text,
-        .info = text,
-        .shadow = .transparent,
+        .success = .hex(0x1e7f52),
+        .on_success = .white,
+        .success_container = .hex(0xdff4e8),
+        .on_success_container = .hex(0x124d31),
+        .warning = .hex(0xb86614),
+        .on_warning = .white,
+        .warning_container = .hex(0xfaecd9),
+        .on_warning_container = .hex(0x5c3408),
+        .@"error" = .hex(0xc13535),
+        .on_error = .white,
+        .error_container = .hex(0xfbe3e3),
+        .on_error_container = .hex(0x6e1a1a),
+        .info = .hex(0x2563eb),
+        .on_info = .white,
+        .mention = .hex(0xd14343),
+        .on_mention = .white,
+    };
+}
+
+fn makeMono() System {
+    const s = semanticTokens(true);
+    const tokens: Tokens = .{
+        .surface_lowest = .hex(0x0a0b0d),
+        .surface_low = .hex(0x141518),
+        .surface = .hex(0x1a1c20),
+        .surface_high = .hex(0x22252b),
+        .surface_highest = .hex(0x2b2f37),
+        .outline = .hex(0x6e747e),
+        .outline_variant = .hex(0x2a2d33),
+        .primary_container = .hex(0x2a2d34),
+        .on_primary_container = .hex(0xf2f3f5),
+        .primary_tint = .hex(0xf2f3f5),
+        .on_primary_tint = .hex(0x0e0f11),
+        .secondary = .hex(0xa0a4ad),
+        .on_surface_variant = .hex(0x9ca1aa),
+        .success = s.success,
+        .on_success = s.on_success,
+        .success_container = s.success_container,
+        .on_success_container = s.on_success_container,
+        .warning = s.warning,
+        .on_warning = s.on_warning,
+        .warning_container = s.warning_container,
+        .on_warning_container = s.on_warning_container,
+        .@"error" = s.@"error",
+        .on_error = s.on_error,
+        .error_container = s.error_container,
+        .on_error_container = s.on_error_container,
+        .info = s.info,
+        .on_info = s.on_info,
+        .mention = s.mention,
+        .on_mention = s.on_mention,
+    };
+    return .{
+        .name = "Mono",
+        .tokens = tokens,
+        .radius = radii.default,
+        .title = 28,
+        .theme = .{
+            .dark = true,
+            .background = .hex(0x0e0f11),
+            .surface = tokens.surface,
+            .surface_hover = tokens.surface_high,
+            .border = tokens.outline_variant,
+            .muted = tokens.on_surface_variant,
+            .text = .hex(0xf2f3f5),
+            .accent = .hex(0xf2f3f5),
+            .accent_hover = .hex(0xd6d8de),
+            .accent_text = .hex(0x0e0f11),
+            .track = tokens.surface_highest,
+            .knob = .hex(0xf2f3f5),
+            .danger = s.@"error",
+            .danger_text = s.on_error,
+            .success = s.success,
+            .warning = s.warning,
+            .info = s.info,
+            .shadow = .transparent,
+        },
+    };
+}
+
+fn makePaper() System {
+    const s = semanticTokens(false);
+    const tokens: Tokens = .{
+        .surface_lowest = .hex(0xffffff),
+        .surface_low = .hex(0xf1f0ec),
+        .surface = .hex(0xeae9e4),
+        .surface_high = .hex(0xe2e0da),
+        .surface_highest = .hex(0xd8d6cf),
+        .outline = .hex(0x767982),
+        .outline_variant = .hex(0xdcdad3),
+        .primary_container = .hex(0xe6e5e0),
+        .on_primary_container = .hex(0x18191d),
+        .primary_tint = .hex(0x18191d),
+        .on_primary_tint = .hex(0xffffff),
+        .secondary = .hex(0x52555e),
+        .on_surface_variant = .hex(0x5a5d66),
+        .success = s.success,
+        .on_success = s.on_success,
+        .success_container = s.success_container,
+        .on_success_container = s.on_success_container,
+        .warning = s.warning,
+        .on_warning = s.on_warning,
+        .warning_container = s.warning_container,
+        .on_warning_container = s.on_warning_container,
+        .@"error" = s.@"error",
+        .on_error = s.on_error,
+        .error_container = s.error_container,
+        .on_error_container = s.on_error_container,
+        .info = s.info,
+        .on_info = s.on_info,
+        .mention = s.mention,
+        .on_mention = s.on_mention,
+    };
+    return .{
+        .name = "Paper",
+        .tokens = tokens,
+        .gap = 16,
+        .radius = radii.default,
+        .title = 28,
+        .theme = .{
+            .dark = false,
+            .background = .hex(0xf7f6f3),
+            .surface = tokens.surface_lowest,
+            .surface_hover = tokens.surface,
+            .border = tokens.outline_variant,
+            .muted = tokens.on_surface_variant,
+            .text = .hex(0x18191d),
+            .accent = .hex(0x18191d),
+            .accent_hover = .hex(0x2a2c32),
+            .accent_text = .hex(0xffffff),
+            .track = tokens.surface_highest,
+            .knob = .white,
+            .danger = s.@"error",
+            .danger_text = s.on_error,
+            .success = s.success,
+            .warning = s.warning,
+            .info = s.info,
+            .shadow = .transparent,
+        },
+    };
+}
+
+fn makeCobalt() System {
+    const s = semanticTokens(true);
+    const tokens: Tokens = .{
+        .surface_lowest = .hex(0x0c0e15),
+        .surface_low = .hex(0x151822),
+        .surface = .hex(0x191b23),
+        .surface_high = .hex(0x1e2230),
+        .surface_highest = .hex(0x272c3e),
+        .outline = .hex(0x6e747e),
+        .outline_variant = .hex(0x2c3142),
+        .primary_container = .hex(0x1a2847),
+        .on_primary_container = .hex(0xb1c5ff),
+        .primary_tint = .hex(0xb1c5ff),
+        .on_primary_tint = .hex(0x002c72),
+        .secondary = .hex(0x9ca4b8),
+        .on_surface_variant = .hex(0x9ca4b8),
+        .success = s.success,
+        .on_success = s.on_success,
+        .success_container = s.success_container,
+        .on_success_container = s.on_success_container,
+        .warning = s.warning,
+        .on_warning = s.on_warning,
+        .warning_container = s.warning_container,
+        .on_warning_container = s.on_warning_container,
+        .@"error" = s.@"error",
+        .on_error = s.on_error,
+        .error_container = s.error_container,
+        .on_error_container = s.on_error_container,
+        .info = s.info,
+        .on_info = s.on_info,
+        .mention = s.mention,
+        .on_mention = s.on_mention,
+    };
+    return .{
+        .name = "Cobalt",
+        .tokens = tokens,
+        .gap = 16,
+        .radius = radii.default,
+        .title = 28,
+        .theme = .{
+            .dark = true,
+            .background = .hex(0x11131b),
+            .surface = tokens.surface,
+            .surface_hover = tokens.surface_high,
+            .border = tokens.outline_variant,
+            .muted = tokens.on_surface_variant,
+            .text = .hex(0xe1e2ed),
+            .accent = .hex(0x2f6fed),
+            .accent_hover = .hex(0x4780f5),
+            .accent_text = .white,
+            .track = tokens.surface_highest,
+            .knob = .hex(0xe1e2ed),
+            .danger = s.@"error",
+            .danger_text = s.on_error,
+            .success = s.success,
+            .warning = s.warning,
+            .info = s.info,
+            .shadow = .transparent,
+        },
     };
 }
 
 pub const presets = [_]System{
-    .{ .name = "Mono", .theme = palette(true, .white, .black) },
-    .{ .name = "Paper", .theme = palette(false, .black, .white), .gap = 18, .radius = 3, .title = 32 },
-    .{ .name = "Cobalt", .theme = blk: {
-        var t = palette(true, .hex(0x4768ef), .white);
-        t.background = .hex(0x0d111c);
-        t.surface = .hex(0x191f30);
-        t.border = .hex(0x343e58);
-        t.success = t.accent;
-        break :blk t;
-    }, .radius = 12, .gap = 14 },
+    makeMono(),
+    makePaper(),
+    makeCobalt(),
 };
+
+/// Minimal inline SVG icon set matching the Stitch desktop workspace.
+pub const Icon = enum {
+    home,
+    spaces,
+    forum,
+    star,
+    bell,
+    plus,
+    settings,
+    contrast,
+    search,
+    tag,
+    lock,
+    pin,
+    panel_right,
+    send,
+    paperclip,
+    code,
+    close,
+    menu,
+    wifi_off,
+    cloud_off,
+    warning,
+    check_circle,
+    inbox,
+    folder,
+    image,
+    file_text,
+    users,
+    chevron_left,
+    palette,
+    shield,
+    keyboard,
+    eye_off,
+
+    fn svgBytes(self: Icon) []const u8 {
+        return switch (self) {
+            .home =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/><path d="M9 21v-6h6v6"/></svg>
+            ,
+            .spaces =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            ,
+            .forum =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            ,
+            .star =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>
+            ,
+            .bell =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            ,
+            .plus =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            ,
+            .settings =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            ,
+            .contrast =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>
+            ,
+            .search =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+            ,
+            .tag =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg>
+            ,
+            .lock =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            ,
+            .pin =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z"/></svg>
+            ,
+            .panel_right =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+            ,
+            .send =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+            ,
+            .paperclip =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+            ,
+            .code =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            ,
+            .close =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            ,
+            .menu =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+            ,
+            .wifi_off =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="2" y1="2" x2="22" y2="22"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M5 12.85a10 10 0 0 1 5.17-2.69"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><circle cx="12" cy="20" r="1" fill="currentColor"/></svg>
+            ,
+            .cloud_off =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22.61 16.95A5 5 0 0 0 18 10h-1.26a8 8 0 0 0-7.05-6"/><path d="M5 5a8 8 0 0 0 4 15h9a5 5 0 0 0 1.7-.3"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            ,
+            .warning =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            ,
+            .check_circle =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.5 11 15 16 9.5"/></svg>
+            ,
+            .inbox =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+            ,
+            .folder =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            ,
+            .image =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            ,
+            .file_text =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg>
+            ,
+            .users =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            ,
+            .chevron_left =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            ,
+            .palette =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r="0.8" fill="currentColor"/><circle cx="17.5" cy="10.5" r="0.8" fill="currentColor"/><circle cx="8.5" cy="7.5" r="0.8" fill="currentColor"/><circle cx="6.5" cy="12.5" r="0.8" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.75 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9z"/></svg>
+            ,
+            .shield =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            ,
+            .keyboard =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="9" x2="6.01" y2="9"/><line x1="10" y1="9" x2="10.01" y2="9"/><line x1="14" y1="9" x2="14.01" y2="9"/><line x1="18" y1="9" x2="18.01" y2="9"/><line x1="7" y1="15" x2="17" y2="15"/></svg>
+            ,
+            .eye_off =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            ,
+        };
+    }
+};
+
+pub fn icon(c: *ui.Context, kind: Icon, size: f32, color: Color) void {
+    _ = ui.svg(c, .{
+        .key = @tagName(kind),
+        .bytes = kind.svgBytes(),
+        .size = size,
+        .color = color,
+    });
+}
+
+pub fn hLine(c: *ui.Context, color: Color) void {
+    ui.div(c).wFull().h(1).bg(color).end();
+}
+
+pub fn vLine(c: *ui.Context, color: Color) void {
+    ui.div(c).w(1).hFull().bg(color).end();
+}
 
 pub fn link(c: *ui.Context, label: []const u8) bool {
     return ui.button(c, label, .{ .variant = .ghost, .size = 13, .focusable = true }).clicked;
@@ -87,7 +686,7 @@ pub fn brand(c: *ui.Context) void {
         const x: f32 = @floatFromInt(i * 7);
         cv.line(.{ .x = x + 2, .y = 18 }, .{ .x = x + 8, .y = 4 }, .{ .width = 4, .color = c.theme.text });
     }
-    ui.text(c, "Zatrix", .{ .weight = .bold, .size = 20 });
+    ui.text(c, "Zatrix", .{ .weight = .bold, .size = 18 });
 }
 
 // Offset contours give the mark depth without a bitmap or platform font.
@@ -108,31 +707,216 @@ pub fn artwork(c: *ui.Context) void {
     }
 }
 
-fn pill(c: *ui.Context, label: []const u8, bg: Color, fg: Color, border_color: ?Color) void {
-    var box = ui.div(c).px(8).py(2).rounded(10).bg(bg);
-    if (border_color) |b| box = box.border(b);
+pub fn badge(c: *ui.Context, label: []const u8, bg: Color, fg: Color, border_color: ?Color) void {
+    var box = ui.div(c).px(6).py(2).rounded(radii.sm).bg(bg).center();
+    if (border_color) |b| box = box.border(b).borderW(1);
     defer box.end();
     ui.text(c, label, .{ .size = 11, .weight = .semibold, .color = fg });
 }
 
+pub fn toneColors(sys: System, tone: Tone) struct { bg: Color, fg: Color, border: Color, solid: Color, on_solid: Color } {
+    const tk = sys.tokens;
+    return switch (tone) {
+        .neutral => .{ .bg = tk.surface_high, .fg = sys.theme.text, .border = tk.outline_variant, .solid = sys.theme.accent, .on_solid = sys.theme.accent_text },
+        .info => .{ .bg = tk.surface_high, .fg = tk.info, .border = tk.info, .solid = tk.info, .on_solid = tk.on_info },
+        .success => .{ .bg = tk.success_container, .fg = tk.on_success_container, .border = tk.success, .solid = tk.success, .on_solid = tk.on_success },
+        .warning => .{ .bg = tk.warning_container, .fg = tk.on_warning_container, .border = tk.warning, .solid = tk.warning, .on_solid = tk.on_warning },
+        .danger => .{ .bg = tk.error_container, .fg = tk.on_error_container, .border = tk.@"error", .solid = tk.@"error", .on_solid = tk.on_error },
+    };
+}
+
+pub fn statusChip(c: *ui.Context, sys: System, label: []const u8, tone: Tone) void {
+    const tc = toneColors(sys, tone);
+    badge(c, label, tc.bg, tc.fg, tc.border);
+}
+
+pub fn statusBanner(
+    c: *ui.Context,
+    sys: System,
+    icon_kind: Icon,
+    message: []const u8,
+    action_label: ?[]const u8,
+    tone: Tone,
+) bool {
+    const tc = toneColors(sys, tone);
+    const wrap = ui.div(c).column().wFull();
+    defer wrap.end();
+    const bar = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(7).bg(tc.bg);
+    icon(c, icon_kind, 15, tc.fg);
+    ui.text(c, message, .{ .size = sys.scaleFont(12), .weight = .medium, .color = tc.fg, .wrap = true });
+    ui.spacer(c);
+    var acted = false;
+    if (action_label) |lbl| {
+        const btn = ui.div(c).px(10).py(4).rounded(radii.sm).bg(tc.solid).center().hover(tc.solid.mix(tc.on_solid, 0.14)).control();
+        ui.text(c, lbl, .{ .size = 11, .weight = .semibold, .color = tc.on_solid });
+        btn.end();
+        if (btn.clicked()) acted = true;
+    }
+    bar.end();
+    hLine(c, tc.border);
+    return acted;
+}
+
+pub fn kbdTag(c: *ui.Context, sys: System, shortcut: []const u8) void {
+    const box = ui.div(c).px(6).py(2).rounded(radii.sm).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1).center();
+    defer box.end();
+    ui.text(c, shortcut, .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
+}
+
+pub fn iconButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool, sys: System, help_text: ?[]const u8) bool {
+    ui.key(c, key_str);
+    const bg = if (active) sys.tokens.surface_high else sys.tokens.surface_lowest.alpha(0);
+    var box = ui.div(c).size(30, 30).rounded(sys.radius).bg(bg).center().hover(sys.tokens.surface_high).control();
+    if (active) box = box.border(sys.tokens.outline_variant).borderW(1);
+    if (help_text) |tip| box = box.tooltip(tip, .{});
+    icon(c, kind, 16, if (active) sys.theme.text else sys.tokens.on_surface_variant);
+    box.end();
+    return box.clicked();
+}
+
+pub fn railButton(
+    c: *ui.Context,
+    key_str: []const u8,
+    kind: ?Icon,
+    monogram: ?[]const u8,
+    active: bool,
+    mention_count: u64,
+    dashed_border: bool,
+    sys: System,
+    help_text: ?[]const u8,
+) bool {
+    ui.key(c, key_str);
+    const bg = if (active) sys.theme.accent else sys.tokens.surface_low;
+    const fg = if (active) sys.theme.accent_text else sys.tokens.on_surface_variant;
+    var box = ui.div(c).size(36, 36).rounded(sys.radius).bg(if (active or monogram != null) bg else sys.tokens.surface_lowest.alpha(0)).center().hover(if (active) sys.theme.accent_hover else sys.tokens.surface_high).control();
+    if (dashed_border) {
+        box = box.border(sys.tokens.outline_variant).borderW(1).dashed();
+    } else if (!active and monogram != null) {
+        box = box.border(sys.tokens.outline_variant).borderW(1);
+    }
+    if (help_text) |tip| box = box.tooltip(tip, .{});
+    if (monogram) |txt| {
+        ui.text(c, txt, .{ .size = 11, .weight = .bold, .color = if (active) sys.theme.accent_text else sys.theme.text });
+    } else if (kind) |k| {
+        icon(c, k, 18, fg);
+    }
+    if (mention_count > 0) {
+        const dot_wrap = ui.div(c).absolute().offset(22, -3).px(4).py(1).roundedFull().bg(sys.tokens.mention).center();
+        const label = if (mention_count > 9) "9+" else c.print("{d}", .{mention_count});
+        ui.text(c, label, .{ .size = 9, .weight = .bold, .color = sys.tokens.on_mention });
+        dot_wrap.end();
+    }
+    box.end();
+    return box.clicked();
+}
+
+pub fn filterPill(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sys: System) bool {
+    ui.key(c, key_str);
+    const bg = if (active) sys.theme.accent else sys.tokens.surface;
+    const fg = if (active) sys.theme.accent_text else sys.tokens.on_surface_variant;
+    var box = ui.div(c).px(8).py(3).rounded(radii.sm).bg(bg).center().hover(if (active) sys.theme.accent_hover else sys.tokens.surface_high).control();
+    if (!active) box = box.border(sys.tokens.outline_variant).borderW(1);
+    ui.text(c, label, .{ .size = 11, .weight = .medium, .color = fg });
+    box.end();
+    return box.clicked();
+}
+
+pub fn sectionCard(c: *ui.Context, sys: System) ui.Div {
+    return ui.div(c).column().wFull().p(space.lg).gap(space.sm).rounded(sys.radius).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1);
+}
+
 pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usize, highlight: usize) void {
-    const row = ui.div(c).row().wFull().itemsCenter().gap(12);
+    const row = ui.div(c).row().wFull().itemsCenter().gap(10);
     defer row.end();
     {
-        const avatar = ui.div(c).size(34, 34).roundedFull().bg(c.theme.surface_hover).center();
+        const avatar = ui.div(c).size(30, 30).rounded(radii.default).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center();
         defer avatar.end();
-        ui.text(c, initial, .{ .weight = .bold });
+        ui.text(c, initial, .{ .size = 12, .weight = .bold });
     }
-    ui.text(c, title, .{ .weight = if (unread > 0 or highlight > 0) .semibold else .regular, .truncate = .ellipsis });
+    ui.text(c, title, .{ .size = 13, .weight = if (unread > 0 or highlight > 0) .semibold else .medium, .truncate = .ellipsis });
     ui.spacer(c);
-    // Use `@` text prefix alongside solid accent fill (`accent_text` on `accent` >= 4.5:1 in all
-    // presets including Cobalt) so mentions never rely on color alone and remain legible on hover.
+    // Keep `@ {d}` text prefix alongside solid mention fill so mentions never rely on color alone.
     if (highlight > 0) {
         const count = @max(unread, highlight);
         const label = if (count > 99) "@ 99+" else c.print("@ {d}", .{count});
-        pill(c, label, c.theme.accent, c.theme.accent_text, null);
+        const bg = if (c.theme.dark) Color.hex(0xe05252) else Color.hex(0xd14343);
+        const fg = if (c.theme.dark) Color.hex(0x1b1b1b) else Color.white;
+        badge(c, label, bg, fg, null);
     } else if (unread > 0) {
         const label = if (unread > 99) "99+" else c.print("{d}", .{unread});
-        pill(c, label, c.theme.background, c.theme.text, c.theme.border);
+        badge(c, label, c.theme.background, c.theme.text, c.theme.border);
     }
+}
+
+pub fn roomRow(
+    c: *ui.Context,
+    sys: System,
+    initial_txt: []const u8,
+    title: []const u8,
+    subtitle: ?[]const u8,
+    timestamp: ?[]const u8,
+    unread: u64,
+    highlight: u64,
+    encrypted: bool,
+    muted: bool,
+    invite: bool,
+    selected: bool,
+) void {
+    const tk = sys.tokens;
+    const row = ui.div(c).row().wFull().itemsCenter().gap(10);
+    defer row.end();
+    {
+        const avatar = ui.div(c).size(32, 32).rounded(sys.radius).bg(if (selected) tk.surface_highest else tk.surface_high).border(tk.outline_variant).borderW(1).center();
+        defer avatar.end();
+        ui.text(c, initial_txt, .{ .size = 12, .weight = .bold, .color = if (muted) tk.on_surface_variant else sys.theme.text });
+    }
+    const meta = ui.div(c).column().grow().gap(2);
+    {
+        const top = ui.div(c).row().wFull().itemsCenter().gap(6);
+        if (encrypted) icon(c, .lock, 11, tk.success);
+        ui.text(c, title, .{
+            .size = sys.scaleFont(13),
+            .weight = if (unread > 0 or highlight > 0 or selected) .semibold else .medium,
+            .color = if (muted) tk.on_surface_variant else sys.theme.text,
+            .truncate = .ellipsis,
+        });
+        ui.spacer(c);
+        if (timestamp) |ts| {
+            ui.text(c, ts, .{ .size = 11, .color = tk.on_surface_variant });
+        }
+        top.end();
+    }
+    if (subtitle != null or invite or muted) {
+        const bottom = ui.div(c).row().wFull().itemsCenter().gap(6);
+        if (subtitle) |sub| {
+            ui.text(c, sub, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        }
+        ui.spacer(c);
+        if (invite) {
+            badge(c, "Invite", tk.warning_container, tk.on_warning_container, tk.warning);
+        } else if (muted) {
+            ui.text(c, "Muted", .{ .size = 10, .color = tk.on_surface_variant });
+        }
+        if (highlight > 0) {
+            const count = @max(unread, highlight);
+            const label = if (count > 99) "@ 99+" else c.print("@ {d}", .{count});
+            badge(c, label, tk.mention, tk.on_mention, null);
+        } else if (unread > 0) {
+            const label = if (unread > 99) "99+" else c.print("{d}", .{unread});
+            badge(c, label, sys.theme.accent, sys.theme.accent_text, null);
+        }
+        bottom.end();
+    } else if (highlight > 0 or unread > 0) {
+        const badges = ui.div(c).row().wFull().itemsCenter().justifyEnd();
+        if (highlight > 0) {
+            const count = @max(unread, highlight);
+            const label = if (count > 99) "@ 99+" else c.print("@ {d}", .{count});
+            badge(c, label, tk.mention, tk.on_mention, null);
+        } else if (unread > 0) {
+            const label = if (unread > 99) "99+" else c.print("{d}", .{unread});
+            badge(c, label, sys.theme.accent, sys.theme.accent_text, null);
+        }
+        badges.end();
+    }
+    meta.end();
 }
