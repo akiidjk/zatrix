@@ -485,16 +485,19 @@ pub const State = struct {
             }
         };
 
-        const system = design.presets[self.gallery.preset];
+        const system = design.presets[self.gallery.preset].withCustomization(self.workspace.customization);
         system.apply(c);
+        const tk = system.tokens;
         const root = ui.div(c).column().sizeFull().bg(c.theme.background);
         defer root.end();
         {
-            const bar = ui.div(c).row().wFull().itemsCenter().justifyBetween().px(if (c.size.w < 600) 14 else 28).py(15);
+            const compact_bar = c.size.w < design.space.compact_breakpoint;
+            const bar = ui.div(c).row().wFull().h(46).itemsCenter().justifyBetween().px(if (compact_bar) 12 else 20).bg(tk.surface_lowest);
             defer bar.end();
             design.brand(c);
             if (self.session != null and self.pending == null) {
-                ui.text(c, self.session.?.user_id, .{ .size = 14, .truncate = .ellipsis });
+                const right = ui.div(c).row().itemsCenter().gap(10);
+                ui.text(c, self.session.?.user_id, .{ .size = 13, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 if (design.link(c, "Sign out")) {
                     self.beginLogout(c, .{ .logout = .{
                         .session = &self.session.?,
@@ -502,24 +505,28 @@ pub const State = struct {
                         .remembered = self.remembered,
                     } }, .logout);
                 }
+                right.end();
             } else if (self.preview) {
-                ui.text(c, "@alex:example.org", .{ .size = 14 });
+                const right = ui.div(c).row().itemsCenter().gap(10);
+                design.statusChip(c, system, "Preview", .neutral);
+                ui.text(c, "@alex:example.org", .{ .size = 13, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 if (design.link(c, "Exit preview")) {
                     self.workspace.resetSession(self.io, c);
                     self.preview = false;
                 }
+                right.end();
             } else if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
                 self.components = !self.components;
                 self.clearSecrets();
             }
         }
-        ui.divider(c);
+        design.hLine(c, tk.outline_variant);
         if (self.components) return self.gallery.view(c);
         if (self.pending == null and (self.preview or self.session != null)) {
             if (self.message != null or self.logout_offline_failed) {
-                const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(18);
+                const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(6).bg(tk.warning_container);
                 defer notice.end();
-                if (self.message) |msg| ui.text(c, msg, .{ .size = 14 });
+                if (self.message) |msg| ui.text(c, msg, .{ .size = 13, .color = tk.on_warning_container });
                 if (self.logout_offline_failed and design.link(c, "Sign out on this device")) {
                     self.beginLogout(c, .{ .local_logout = .{
                         .store = self.secret_store,
@@ -532,20 +539,33 @@ pub const State = struct {
                     c.changed = true;
                 }
             }
-            return self.workspace.view(c, system, self.io, self.data_root, if (self.session) |*s| s else null);
+            const ws_action = self.workspace.view(c, system, self.io, self.data_root, if (self.session) |*s| s else null, &self.gallery.preset);
+            if (ws_action == .sign_out) {
+                if (self.session != null) {
+                    self.beginLogout(c, .{ .logout = .{
+                        .session = &self.session.?,
+                        .store = self.secret_store,
+                        .remembered = self.remembered,
+                    } }, .logout);
+                } else if (self.preview) {
+                    self.workspace.resetSession(self.io, c);
+                    self.preview = false;
+                }
+            }
+            return;
         }
         const content = ui.div(c).row().wFull().grow();
         defer content.end();
-        if (c.size.w >= 780) {
-            const art = ui.div(c).column().w(c.size.w * 0.46).hFull().bg(if (c.theme.dark) .black else .white).center().p(24);
+        if (c.size.w >= design.space.compact_breakpoint) {
+            const art = ui.div(c).column().w(c.size.w * 0.46).hFull().bg(if (c.theme.dark) tk.surface_lowest else tk.surface_low).center().p(24);
             design.artwork(c);
             art.end();
-            ui.div(c).w(1).hFull().bg(c.theme.border).end();
+            design.vLine(c, tk.outline_variant);
         }
         const panel = ui.div(c).column().grow().hFull().scrollY().itemsCenter().px(22);
         defer panel.end();
         ui.spacer(c);
-        const form = ui.div(c).column().wFull().maxW(348).gap(system.gap).py(12);
+        const form = ui.div(c).column().wFull().maxW(380).gap(system.gap).py(16);
         defer {
             form.end();
             ui.spacer(c);
@@ -558,15 +578,19 @@ pub const State = struct {
                 .logout, .local_logout => "Signing out…",
                 .sign_in, .none => "Signing in…",
             };
-            ui.text(c, status, .{});
+            const card = design.sectionCard(c, system);
+            ui.text(c, status, .{ .size = 14, .weight = .medium });
+            card.end();
             return;
         }
         {
+            const form_card = ui.div(c).column().wFull().p(if (c.size.w < 460) 16 else 22).gap(system.gap).rounded(system.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+            defer form_card.end();
             {
-                const intro = ui.div(c).column().gap(6).pb(6);
+                const intro = ui.div(c).column().gap(4).pb(2);
                 defer intro.end();
                 system.heading(c, if (self.registering) "Create a Matrix account" else "Sign in to Matrix");
-                ui.text(c, if (self.registering) "Choose a username on your homeserver." else "Use your existing Matrix account.", .{ .color = c.theme.muted, .size = 14 });
+                ui.text(c, if (self.registering) "Choose a username on your homeserver." else "Use your existing Matrix account.", .{ .color = c.theme.muted, .size = 13 });
             }
             const server_enter = system.field(c, &self.server, "Homeserver", "https://matrix.example.org", false);
             const user_enter = system.field(c, &self.user, if (self.registering) "Username" else "Username or Matrix ID", if (self.registering) "name" else "@name:example.org", false);
@@ -581,7 +605,7 @@ pub const State = struct {
             if (self.store_state == .available) {
                 _ = ui.checkbox(c, "Remember this device", &self.remember);
             } else {
-                const notice = ui.div(c).row().wFull().itemsCenter().gap(8);
+                const notice = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(4);
                 ui.text(c, "System keyring unavailable. Sessions stay in memory only.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
                 if (self.store_state == .read_failed and design.link(c, "Retry keyring")) {
                     self.restore_checked = false;
@@ -593,11 +617,11 @@ pub const State = struct {
             ui.text(c, "Messages are cached unencrypted on this device, even after sign-out.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
             storage.end();
             if (system.primary(c, if (self.registering) "Create account" else "Sign in") or (submitted and !self.registering) or token_submitted) self.submit();
+            if (self.message) |message| ui.text(c, message, .{ .size = 12, .color = tk.@"error", .wrap = true });
         }
         if (self.pending != null) c.animating = true;
-        if (self.message) |message| ui.text(c, message, .{});
         {
-            const footer = ui.div(c).row().wFull().justifyCenter();
+            const footer = ui.div(c).row().wFull().justifyCenter().gap(8).wrapRows(4);
             defer footer.end();
             if (self.session == null and self.pending == null and design.link(c, if (self.registering) "Back to sign in" else "Create account")) {
                 self.registering = !self.registering;
@@ -1586,10 +1610,19 @@ test "encrypted room hides composer and never sends plaintext" {
     try tester.clickText("Sign in");
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Secret room");
-    try std.testing.expect(tester.hasText("Encrypted · Read only"));
-    try std.testing.expect(tester.hasText("Encrypted rooms are read-only until E2EE is available"));
-    try std.testing.expect(!tester.hasText("Send"));
-    try std.testing.expect(!tester.hasText("Write a message"));
+    if (Inbox.Crypto.enabled) {
+        try std.testing.expect(tester.hasText("Encrypted · E2EE"));
+        try std.testing.expect(tester.hasText("Write a message"));
+        try tester.clickText("Write a message");
+        tester.typeText("Top secret");
+        try tester.clickText("Send");
+        tester.settle(0.2);
+    } else {
+        try std.testing.expect(tester.hasText("Encrypted · Read only"));
+        try std.testing.expect(tester.hasText("Encrypted rooms are read-only until E2EE is available"));
+        try std.testing.expect(!tester.hasText("Send"));
+        try std.testing.expect(!tester.hasText("Write a message"));
+    }
     try std.testing.expectEqual(@as(usize, 0), server.send_calls.load(.acquire));
 }
 
@@ -2414,4 +2447,244 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
     }
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Jump to latest (110 new)"));
+}
+
+test "Stitch filter pills filter rooms and Clear filters restores list" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    try tester.clickText("Encrypted");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Engineering"));
+    try std.testing.expect(!tester.hasText("General"));
+
+    try tester.clickText("Mentions");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Zatrix design"));
+    try std.testing.expect(!tester.hasText("Engineering"));
+
+    state.workspace.query.set("nonexistent-room");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("No matching rooms"));
+    try tester.clickText("Clear filters");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("General"));
+    try std.testing.expect(tester.hasText("Engineering"));
+}
+
+test "Stitch spaces rail, space overview, media files, and diagnostics views" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1120, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    // Space Overview via rail monogram
+    try tester.clickText("ZC");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Zatrix Core — Space Directory"));
+    try std.testing.expect(tester.hasText("Rooms & Sub-spaces"));
+    try tester.clickText("Join room");
+    tester.settle(0.2);
+    try std.testing.expect(state.workspace.spaces.joined_override[4]);
+
+    // Back to timeline & open contextual side panel -> Threads + Files
+    try tester.clickText("Back to timeline");
+    tester.settle(0.2);
+    state.workspace.side_panel_open = true;
+    state.workspace.side_panel_tab = .threads;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Thread in Zatrix design"));
+    try std.testing.expect(tester.hasText("Elena Rostova"));
+
+    try tester.clickText("Files");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Shared Media"));
+    try std.testing.expect(tester.hasText("Shared Files"));
+    try tester.clickText("Open full browser");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Media & Files — Zatrix design"));
+
+    // Diagnostics screen
+    state.workspace.main_view = .diagnostics;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Sync & Connection Diagnostics"));
+    try std.testing.expect(tester.hasText("Updating conversations"));
+    try std.testing.expect(tester.hasText("Queued Outgoing Messages (0)"));
+
+    // Home welcome view
+    state.workspace.main_view = .home;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Welcome to Zatrix"));
+    try std.testing.expect(tester.hasText("Keyboard-first navigation"));
+}
+
+test "Stitch settings switches presets, customizes density and accent, and resets cleanly" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    // Default Mono palette
+    try std.testing.expect(tester.ctx.theme.dark);
+    try std.testing.expectEqual(@as(u8, 0x0e), @as(u8, @intFromFloat(@round(tester.ctx.theme.background.r * 255))));
+
+    // Open Settings via Ctrl+, shortcut
+    _ = tester.shortcut(.{ .key = ',', .cmd = true });
+    tester.settle(0.2);
+    try std.testing.expectEqual(@import("Workspace.zig").MainView.settings, state.workspace.main_view);
+    try std.testing.expect(tester.hasText("Settings — Appearance & Theme"));
+
+    // Switch to Paper preset
+    try tester.clickText("Paper");
+    tester.settle(0.2);
+    try std.testing.expect(!tester.ctx.theme.dark);
+    try std.testing.expectEqual(@as(usize, 1), state.gallery.preset);
+
+    // Switch to Cobalt preset and customize density & accent
+    try tester.clickText("Cobalt");
+    tester.settle(0.2);
+    try std.testing.expect(tester.ctx.theme.dark);
+    try std.testing.expectEqual(@as(usize, 2), state.gallery.preset);
+
+    try tester.clickText("Compact");
+    tester.settle(0.2);
+    try std.testing.expectEqual(design.Density.compact, state.workspace.customization.density);
+    try std.testing.expect(tester.hasText("Custom"));
+
+    // Check Security & Shortcuts tabs
+    try tester.clickText("Security");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("End-to-End Encryption & Verification"));
+    try tester.clickText("Shortcuts");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Ctrl+Shift+P"));
+
+    // Reset defaults & close
+    try tester.clickText("Reset defaults");
+    tester.settle(0.2);
+    try std.testing.expectEqual(@as(usize, 0), state.gallery.preset);
+    try std.testing.expect(!state.workspace.customization.isCustom());
+    try tester.clickText("Done");
+    tester.settle(0.2);
+    try std.testing.expectEqual(@import("Workspace.zig").MainView.timeline, state.workspace.main_view);
+}
+
+test "Stitch compact window collapses rail and panels cleanly at 375px" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    state.workspace.side_panel_open = true;
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 375, .height = 680 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    // Rail monogram & contextual side panel are collapsed below 780px
+    try std.testing.expect(!tester.hasText("ZC"));
+    try std.testing.expect(!tester.hasText("Details"));
+    try std.testing.expect(tester.hasText("Conversations"));
+
+    // Settings renders cleanly at 375px with mobile category pills
+    state.workspace.main_view = .settings;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Appearance"));
+    try std.testing.expect(tester.hasText("Security"));
+    try tester.clickText("Done");
+    tester.settle(0.2);
+    try std.testing.expectEqual(@import("Workspace.zig").MainView.timeline, state.workspace.main_view);
+
+    // Quick switcher opens via Ctrl+K and closes via Escape
+    _ = tester.shortcut(.{ .key = 'k', .cmd = true });
+    tester.settle(0.2);
+    try std.testing.expect(state.workspace.quick_switcher_open);
+    try std.testing.expect(tester.hasText("Jump to room..."));
+    _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
+    tester.settle(0.2);
+    try std.testing.expect(!state.workspace.quick_switcher_open);
+}
+
+test "live session wires media, directory, E2EE status, and never leaks preview fixtures" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    const Handlers = struct {
+        fn handle(_: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            if (std.mem.endsWith(u8, target, "/_matrix/client/v3/login")) return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"access_token\":\"tok_live\",\"device_id\":\"LIVE_DEV\"}" };
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) return .{ .status = "200 OK", .body = "{\"next_batch\":\"live_1\",\"rooms\":{\"join\":{\"!live:matrix.test\":{\"state_after\":{\"events\":[{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$ln\",\"origin_server_ts\":1000,\"content\":{\"name\":\"Live Room\"}}]},\"timeline\":{\"events\":[{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$lm1\",\"origin_server_ts\":1700000100000,\"content\":{\"msgtype\":\"m.image\",\"body\":\"diagram.png\",\"url\":\"mxc://matrix.test/img1\",\"info\":{\"mimetype\":\"image/png\",\"size\":4096}}}]}}}}}" };
+            return .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"not found\"}" };
+        }
+    };
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, Handlers.handle);
+    defer server.deinit();
+    var url_buf: [64]u8 = undefined;
+    const base_url = try server.baseUrl(&url_buf);
+
+    var state: State = .{ .io = io, .data_root = root };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, state.uiView(), .{ .width = 1120, .height = 720 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    state.server.set(base_url);
+    state.user.set("alice");
+    state.password.set("synthetic");
+    try tester.clickText("Sign in");
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "diagram.png");
+
+    // Side panel Members & Threads must not show preview fixtures in a real session.
+    state.workspace.side_panel_open = true;
+    state.workspace.side_panel_tab = .members;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(!tester.hasText("Elena Rostova"));
+    try std.testing.expect(tester.hasText("You (signed in)"));
+
+    state.workspace.side_panel_tab = .threads;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("No active threads"));
+    try std.testing.expect(!tester.hasText("Elena Rostova"));
+
+    // Media & Files browser must show the real cached room media, not sample PDFs.
+    state.workspace.main_view = .media_files;
+    tester.ctx.changed = true;
+    try waitText(&state, &tester, "diagram.png");
+    try std.testing.expect(!tester.hasText("q4-roadmap-summary.pdf"));
+
+    // Space/Room Directory shows live joined rooms and join/create controls, not sample Zatrix Core.
+    state.workspace.main_view = .space_overview;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Rooms & Directory"));
+    try std.testing.expect(tester.hasText("Join a room"));
+    try std.testing.expect(tester.hasText("Live Room"));
+    try std.testing.expect(!tester.hasText("Zatrix Core"));
+
+    // Settings Security tab reflects live E2EE capability.
+    state.workspace.main_view = .settings;
+    state.workspace.settings.tab = .account;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    if (Inbox.Crypto.enabled) {
+        try std.testing.expect(tester.hasText("E2EE Ready"));
+    } else {
+        try std.testing.expect(tester.hasText("Crypto Disabled"));
+    }
 }
