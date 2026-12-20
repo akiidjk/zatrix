@@ -45,7 +45,7 @@ pub const sample_space: SpaceInfo = .{
     .monogram = "ZC",
     .name = "Zatrix Core",
     .alias = "#core:zatrix.dev",
-    .description = "Team workspace for Zatrix product design, desktop releases, and cross-functional collaboration.",
+    .description = "Design, desktop releases, and protocol work for Zatrix.",
     .members = 48,
     .online = 19,
     .room_count = 6,
@@ -89,7 +89,7 @@ pub fn view(
             action = .back_to_timeline;
         }
         design.icon(c, .spaces, 16, tk.on_surface_variant);
-        const title_str = if (is_preview) c.print("{s} — Space Directory", .{info.name}) else "Rooms & Directory";
+        const title_str = if (is_preview) c.print("{s} / Space directory", .{info.name}) else "Rooms & directory";
         ui.text(c, title_str, .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
         ui.spacer(c);
         if (!compact) {
@@ -151,7 +151,7 @@ pub fn view(
         // Filter header
         {
             const bar = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
-            ui.text(c, c.print("Joined Rooms ({d})", .{live_rooms.len}), .{ .size = sys.scaleFont(15), .weight = .semibold });
+            ui.text(c, c.print("Joined rooms ({d})", .{live_rooms.len}), .{ .size = sys.scaleFont(15), .weight = .semibold });
             const search_wrap = ui.div(c).w(if (compact) c.size.w - 28 else 240);
             _ = ui.textField(c, &self.filter, .{ .placeholder = "Filter rooms...", .width = .fill, .size = 12 });
             search_wrap.end();
@@ -238,7 +238,7 @@ pub fn view(
     // Filter header (preview mode)
     {
         const bar = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
-        ui.text(c, "Rooms & Sub-spaces", .{ .size = sys.scaleFont(15), .weight = .semibold });
+        ui.text(c, "Rooms & sub-spaces", .{ .size = sys.scaleFont(15), .weight = .semibold });
         const search_wrap = ui.div(c).w(if (compact) c.size.w - 28 else 240);
         _ = ui.textField(c, &self.filter, .{ .placeholder = "Filter directory...", .width = .fill, .size = 12 });
         search_wrap.end();

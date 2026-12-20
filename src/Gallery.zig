@@ -26,7 +26,7 @@ pub fn view(self: *Gallery, c: *ui.Context) void {
         defer top.end();
         const heading_col = ui.div(c).column().gap(4);
         system.heading(c, "UI components");
-        ui.text(c, "Zatrix Stitch design system — Mono (default), Paper, and Cobalt presets.", .{ .size = 13, .color = tk.on_surface_variant });
+        ui.text(c, "Mono, Paper, and Cobalt themes.", .{ .size = 13, .color = tk.on_surface_variant });
         heading_col.end();
         const choices = ui.div(c).row().gap(4);
         defer choices.end();

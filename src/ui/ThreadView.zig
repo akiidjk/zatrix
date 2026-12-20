@@ -23,7 +23,7 @@ pub const sample_root: Reply = .{
 
 pub const sample_replies = [_]Reply{
     .{ .sender = "Marcus Vance", .initials = "MV", .time = "14:12", .body = "Does this also include the updated theme customizer specs?" },
-    .{ .sender = "Elena Rostova", .initials = "ER", .time = "14:14", .body = "Yes — live accent presets and density controls are included." },
+    .{ .sender = "Elena Rostova", .initials = "ER", .time = "14:14", .body = "Yes, accent presets and density controls are in." },
     .{ .sender = "Sora Takahashi", .initials = "ST", .time = "14:17", .body = "Checked on desktop and compact window layouts. Looks clean." },
 };
 
@@ -39,7 +39,7 @@ pub fn reset(self: *ThreadView, allocator: std.mem.Allocator) void {
     self.draft.set("");
 }
 
-/// Renders the contextual Thread View panel. Returns `true` if the user clicked Close.
+/// Renders the contextual Thread View panel.
 pub fn view(
     self: *ThreadView,
     c: *ui.Context,
@@ -49,22 +49,16 @@ pub fn view(
     current_user: []const u8,
     read_only: bool,
     is_preview: bool,
-) bool {
+) void {
     const tk = sys.tokens;
-    var closed = false;
 
     const wrap = ui.div(c).column().wFull().grow().bg(tk.surface_low);
     defer wrap.end();
 
-    // Thread Header
     {
-        const hdr = ui.div(c).row().wFull().px(12).py(10).itemsCenter().gap(8).bg(tk.surface_lowest);
-        design.icon(c, .forum, 15, tk.on_surface_variant);
-        ui.text(c, c.print("Thread in {s}", .{room_title}), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
-        ui.spacer(c);
-        if (design.iconButton(c, "thread-close", .close, false, sys, "Close thread")) {
-            closed = true;
-        }
+        const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
+        design.icon(c, .forum, 14, tk.on_surface_variant);
+        ui.text(c, c.print("Thread in {s}", .{room_title}), .{ .size = sys.scaleFont(12), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -73,12 +67,11 @@ pub fn view(
         const empty = ui.div(c).column().wFull().grow().p(20).itemsCenter().justifyCenter().gap(8);
         design.icon(c, .forum, 22, tk.on_surface_variant);
         ui.text(c, "No active threads", .{ .size = sys.scaleFont(14), .weight = .semibold });
-        ui.text(c, "Matrix thread relations (m.thread) are planned for Z7. Messages stay in the main room timeline.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, "Matrix threads are not supported yet. Replies stay in the main timeline.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
         empty.end();
-        return closed;
+        return;
     }
 
-    // Root message card (preview mode only)
     {
         const root_box = ui.div(c).column().wFull().p(12).gap(6).bg(tk.surface);
         renderReplyRow(c, sys, sample_root);
@@ -86,10 +79,10 @@ pub fn view(
     }
     design.hLine(c, tk.outline_variant);
 
-    // Replies stream
     {
         ui.key(c, "thread-replies");
         const stream = ui.div(c).column().wFull().grow().scrollY().p(12).gap(12);
+        ui.text(c, c.print("{d} replies", .{sample_replies.len + self.local_replies.items.len}), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
         for (sample_replies) |rep| {
             renderReplyRow(c, sys, rep);
         }
@@ -138,8 +131,6 @@ pub fn view(
         }
         comp.end();
     }
-
-    return closed;
 }
 
 fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply) void {

@@ -35,7 +35,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
             action = .back_to_timeline;
         }
         design.icon(c, if (st.offline or st.storage_failed) .cloud_off else .check_circle, 16, if (st.offline or st.storage_failed) tk.@"error" else tk.success);
-        ui.text(c, "Sync & Connection Diagnostics", .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, "Sync & connection diagnostics", .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
         ui.spacer(c);
         const chip_label = if (st.storage_failed) "STORAGE ERROR" else if (st.offline) "DISCONNECTED" else if (st.is_preview) "PREVIEW" else if (st.syncing) "SYNCING" else "CONNECTED";
         const chip_tone: design.Tone = if (st.storage_failed or st.offline) .danger else if (st.syncing) .info else .success;
@@ -88,7 +88,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
         const card = design.sectionCard(c, sys);
         defer card.end();
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-        ui.text(c, "End-to-End Encryption Store", .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, "End-to-end encryption store", .{ .size = sys.scaleFont(14), .weight = .semibold });
         const crypto_chip: struct { []const u8, design.Tone } = switch (st.crypto_status) {
             .ready => .{ "READY", .success },
             .closed => .{ "INITIALIZING", .info },
@@ -137,7 +137,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
         const card = design.sectionCard(c, sys);
         defer card.end();
         const hdr = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-        ui.text(c, c.print("Queued Outgoing Messages ({d})", .{queued_count}), .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, c.print("Queued outgoing messages ({d})", .{queued_count}), .{ .size = sys.scaleFont(14), .weight = .semibold });
         if (queued_count > 0 and ui.button(c, "Retry all", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
             action = .retry;
         }

@@ -107,7 +107,7 @@ pub fn viewPanel(
             return action;
         }
         if (show_media and media_count > 0) {
-            ui.text(c, "Shared Media", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, "Shared media", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
             for (live_messages, 0..) |m, idx| {
                 const media = m.media orelse continue;
                 if (!isVisual(media.msgtype)) continue;
@@ -129,7 +129,7 @@ pub fn viewPanel(
             }
         }
         if (show_files and file_count > 0) {
-            ui.text(c, "Shared Files", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, "Shared files", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
             for (live_messages, 0..) |m, idx| {
                 const media = m.media orelse continue;
                 if (isVisual(media.msgtype)) continue;
@@ -154,7 +154,7 @@ pub fn viewPanel(
     }
 
     if (show_media) {
-        ui.text(c, "Shared Media", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+        ui.text(c, "Shared media", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
         for (sample_media) |item| {
             ui.key(c, item.name);
             const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
@@ -170,7 +170,7 @@ pub fn viewPanel(
     }
 
     if (show_files) {
-        ui.text(c, "Shared Files", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+        ui.text(c, "Shared files", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
         for (sample_files) |file| {
             ui.key(c, file.name);
             const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
@@ -185,7 +185,7 @@ pub fn viewPanel(
         }
     }
 
-    ui.text(c, "Preview items — sign in to browse live room media.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+    ui.text(c, "Sample files. Sign in to view room media.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
     return action;
 }
 
@@ -211,7 +211,7 @@ pub fn viewFull(
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
         if (compact and design.iconButton(c, "mf-back", .chevron_left, false, sys, "Back")) action = .back;
         design.icon(c, .folder, 16, tk.on_surface_variant);
-        ui.text(c, c.print("Media & Files — {s}", .{room_title}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, c.print("Media & files / {s}", .{room_title}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
         ui.spacer(c);
         if (!compact) {
             if (ui.button(c, "Back to timeline", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action = .back;
@@ -251,7 +251,7 @@ pub fn viewFull(
             return action;
         }
         if ((self.active_tab == 0 or self.active_tab == 1) and media_count > 0) {
-            ui.text(c, "Shared Media", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            ui.text(c, "Shared media", .{ .size = sys.scaleFont(16), .weight = .semibold });
             const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
             var shown: usize = 0;
             for (live_messages, 0..) |m, idx| {
@@ -278,7 +278,7 @@ pub fn viewFull(
             table.end();
         }
         if ((self.active_tab == 0 or self.active_tab == 2) and file_count > 0) {
-            ui.text(c, "Shared Files", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            ui.text(c, "Shared files", .{ .size = sys.scaleFont(16), .weight = .semibold });
             const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
             var shown: usize = 0;
             for (live_messages, 0..) |m, idx| {
@@ -318,7 +318,7 @@ pub fn viewFull(
     }
 
     if (self.active_tab == 0 or self.active_tab == 1) {
-        ui.text(c, "Shared Media", .{ .size = sys.scaleFont(16), .weight = .semibold });
+        ui.text(c, "Shared media", .{ .size = sys.scaleFont(16), .weight = .semibold });
         const grid = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().gap(12);
         for (sample_media) |item| {
             ui.key(c, item.name);
@@ -336,7 +336,7 @@ pub fn viewFull(
     }
 
     if (self.active_tab == 0 or self.active_tab == 2) {
-        ui.text(c, "Shared Files", .{ .size = sys.scaleFont(16), .weight = .semibold });
+        ui.text(c, "Shared files", .{ .size = sys.scaleFont(16), .weight = .semibold });
         const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
         for (sample_files, 0..) |file, i| {
             if (i > 0) design.hLine(c, tk.outline_variant);

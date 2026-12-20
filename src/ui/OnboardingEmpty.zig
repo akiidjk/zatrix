@@ -1,7 +1,7 @@
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 
-/// Renders the Stitch "No matching rooms / messages" empty state with a recovery button.
+/// Renders an empty filter state with a recovery action.
 pub fn emptyFilter(c: *ui.Context, sys: design.System, heading: []const u8, detail: []const u8, action_label: []const u8) bool {
     const tk = sys.tokens;
     const box = ui.div(c).column().wFull().p(24).itemsCenter().gap(10).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
@@ -12,7 +12,7 @@ pub fn emptyFilter(c: *ui.Context, sys: design.System, heading: []const u8, deta
     return ui.button(c, action_label, .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
 }
 
-/// Renders the Stitch "Beginning of #room" timeline empty header.
+/// Renders the timeline header shown when a room has no cached messages.
 pub fn beginningOfRoom(c: *ui.Context, sys: design.System, room_title: []const u8, encrypted: bool) void {
     const tk = sys.tokens;
     const box = ui.div(c).column().wFull().p(20).itemsCenter().gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
@@ -22,7 +22,7 @@ pub fn beginningOfRoom(c: *ui.Context, sys: design.System, room_title: []const u
     ui.text(
         c,
         if (encrypted)
-            "This room is encrypted. History will appear here once E2EE key sharing is available."
+            "Encrypted room. History appears here once keys are available."
         else
             "No recent messages",
         .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true },
@@ -31,7 +31,7 @@ pub fn beginningOfRoom(c: *ui.Context, sys: design.System, room_title: []const u
 
 pub const WelcomeAction = enum { none, open_spaces, open_settings, return_to_room };
 
-/// Renders the Stitch Home / Welcome overview screen when selected from the Spaces rail.
+/// Renders the Home overview screen selected from the Spaces rail.
 pub fn welcome(
     c: *ui.Context,
     sys: design.System,
@@ -45,37 +45,48 @@ pub fn welcome(
     const compact = c.size.w < design.space.compact_breakpoint;
     var action: WelcomeAction = .none;
 
-    const scroll = ui.div(c).column().wFull().grow().scrollY().p(if (compact) 16 else 28).gap(20);
-    defer scroll.end();
-    const inner = ui.div(c).column().wFull().maxW(780).gap(20);
-    defer inner.end();
+    const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
+    defer root.end();
 
-    // Welcome Header
     {
-        const hdr = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
-        const title_col = ui.div(c).column().gap(4);
-        ui.text(c, "Welcome to Zatrix", .{ .size = sys.scaleFont(22), .weight = .bold });
-        ui.text(c, c.print("Signed in as {s}", .{user_id}), .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant });
-        title_col.end();
-        if (active_room_title) |title| {
-            if (ui.button(c, c.print("Return to {s}", .{title}), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) {
-                action = .return_to_room;
+        const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
+        if (compact and design.iconButton(c, "home-back", .chevron_left, false, sys, "Back")) {
+            action = .return_to_room;
+        }
+        design.icon(c, .home, 16, tk.on_surface_variant);
+        ui.text(c, "Home", .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.spacer(c);
+        if (!compact) {
+            if (active_room_title) |title| {
+                if (ui.button(c, c.print("Return to {s}", .{title}), .{ .variant = .primary, .size = 12, .focusable = true }).clicked) {
+                    action = .return_to_room;
+                }
             }
         }
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
 
-    // Status metric cards
+    const scroll = ui.div(c).column().wFull().grow().scrollY().p(if (compact) 16 else 24).gap(20);
+    defer scroll.end();
+    const inner = ui.div(c).column().wFull().maxW(780).gap(20);
+    defer inner.end();
+
+    {
+        const title_col = ui.div(c).column().wFull().gap(4);
+        ui.text(c, "Welcome to Zatrix", .{ .size = sys.scaleFont(22), .weight = .bold });
+        ui.text(c, c.print("Signed in as {s}", .{user_id}), .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant });
+        title_col.end();
+    }
+
     {
         const grid = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().gap(12);
         metricCard(c, sys, "Unread mentions", c.print("{d}", .{unread_mentions}), "Across joined rooms", if (unread_mentions > 0) tk.mention else sys.theme.text);
         metricCard(c, sys, "Conversations", c.print("{d}", .{room_count}), "Available locally", sys.theme.text);
-        metricCard(c, sys, "Connection", if (online) "Online" else "Offline", if (online) "Workspace up to date" else "Showing cached rooms", if (online) tk.success else tk.warning);
+        metricCard(c, sys, "Connection", if (online) "Online" else "Offline", if (online) "Synced with homeserver" else "Showing cached rooms", if (online) tk.success else tk.warning);
         grid.end();
     }
 
-    // Quick actions
     {
         const card = design.sectionCard(c, sys);
         defer card.end();
@@ -83,7 +94,7 @@ pub fn welcome(
         const row1 = ui.div(c).row().wFull().itemsCenter().gap(10);
         design.icon(c, .palette, 16, tk.info);
         const c1 = ui.div(c).column().grow().gap(2);
-        ui.text(c, "Appearance & theme presets", .{ .size = 13, .weight = .medium });
+        ui.text(c, "Appearance & themes", .{ .size = 13, .weight = .medium });
         ui.text(c, "Switch between Mono, Paper, and Cobalt or adjust density.", .{ .size = 12, .color = tk.on_surface_variant });
         c1.end();
         if (ui.button(c, "Customize", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
@@ -94,8 +105,8 @@ pub fn welcome(
         const row2 = ui.div(c).row().wFull().itemsCenter().gap(10);
         design.icon(c, .spaces, 16, tk.success);
         const c2 = ui.div(c).column().grow().gap(2);
-        ui.text(c, "Spaces directory", .{ .size = 13, .weight = .medium });
-        ui.text(c, "Browse rooms and sub-spaces in your workspace.", .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, "Rooms & directory", .{ .size = 13, .weight = .medium });
+        ui.text(c, "Join a room, create a new one, or browse your space.", .{ .size = 12, .color = tk.on_surface_variant });
         c2.end();
         if (ui.button(c, "Browse spaces", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
             action = .open_spaces;
@@ -103,7 +114,6 @@ pub fn welcome(
         row2.end();
     }
 
-    // Keyboard shortcuts
     {
         const card = design.sectionCard(c, sys);
         defer card.end();

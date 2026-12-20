@@ -2468,8 +2468,8 @@ test "Stitch spaces rail, space overview, media files, and diagnostics views" {
     // Space Overview via rail monogram
     try tester.clickText("ZC");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Zatrix Core — Space Directory"));
-    try std.testing.expect(tester.hasText("Rooms & Sub-spaces"));
+    try std.testing.expect(tester.hasText("Zatrix Core / Space directory"));
+    try std.testing.expect(tester.hasText("Rooms & sub-spaces"));
     try tester.clickText("Join room");
     tester.settle(0.2);
     try std.testing.expect(state.workspace.spaces.joined_override[4]);
@@ -2486,19 +2486,19 @@ test "Stitch spaces rail, space overview, media files, and diagnostics views" {
 
     try tester.clickText("Files");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Shared Media"));
-    try std.testing.expect(tester.hasText("Shared Files"));
+    try std.testing.expect(tester.hasText("Shared media"));
+    try std.testing.expect(tester.hasText("Shared files"));
     try tester.clickText("Open full browser");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Media & Files — Zatrix design"));
+    try std.testing.expect(tester.hasText("Media & files / Zatrix design"));
 
     // Diagnostics screen
     state.workspace.main_view = .diagnostics;
     tester.ctx.changed = true;
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Sync & Connection Diagnostics"));
+    try std.testing.expect(tester.hasText("Sync & connection diagnostics"));
     try std.testing.expect(tester.hasText("Updating conversations"));
-    try std.testing.expect(tester.hasText("Queued Outgoing Messages (0)"));
+    try std.testing.expect(tester.hasText("Queued outgoing messages (0)"));
 
     // Home welcome view
     state.workspace.main_view = .home;
@@ -2524,7 +2524,7 @@ test "Stitch settings switches presets, customizes density and accent, and reset
     _ = tester.shortcut(.{ .key = ',', .cmd = true });
     tester.settle(0.2);
     try std.testing.expectEqual(@import("Workspace.zig").MainView.settings, state.workspace.main_view);
-    try std.testing.expect(tester.hasText("Settings — Appearance & Theme"));
+    try std.testing.expect(tester.hasText("Settings / Appearance & theme"));
 
     // Switch to Paper preset
     try tester.clickText("Paper");
@@ -2546,7 +2546,7 @@ test "Stitch settings switches presets, customizes density and accent, and reset
     // Check Security & Shortcuts tabs
     try tester.clickText("Security");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("End-to-End Encryption & Verification"));
+    try std.testing.expect(tester.hasText("End-to-end encryption & verification"));
     try tester.clickText("Shortcuts");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Ctrl+Shift+P"));
@@ -2653,7 +2653,7 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     state.workspace.main_view = .space_overview;
     tester.ctx.changed = true;
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Rooms & Directory"));
+    try std.testing.expect(tester.hasText("Rooms & directory"));
     try std.testing.expect(tester.hasText("Join a room"));
     try std.testing.expect(tester.hasText("Live Room"));
     try std.testing.expect(!tester.hasText("Zatrix Core"));
@@ -2664,8 +2664,8 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     tester.ctx.changed = true;
     tester.settle(0.2);
     if (Inbox.Crypto.enabled) {
-        try std.testing.expect(tester.hasText("E2EE Ready"));
+        try std.testing.expect(tester.hasText("E2EE ready"));
     } else {
-        try std.testing.expect(tester.hasText("Crypto Disabled"));
+        try std.testing.expect(tester.hasText("Crypto disabled"));
     }
 }

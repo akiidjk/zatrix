@@ -14,11 +14,11 @@ pub const Tab = enum(usize) {
 
     fn label(self: Tab) []const u8 {
         return switch (self) {
-            .appearance => "Appearance & Theme",
-            .account => "Account & E2EE Security",
+            .appearance => "Appearance & theme",
+            .account => "Account & E2EE security",
             .notifications => "Notifications",
-            .accessibility => "Accessibility & Layout",
-            .shortcuts => "Keyboard Shortcuts",
+            .accessibility => "Accessibility & layout",
+            .shortcuts => "Keyboard shortcuts",
             .privacy => "Privacy",
         };
     }
@@ -113,7 +113,7 @@ pub fn view(
         if (design.iconButton(c, "settings-back", .chevron_left, false, sys, "Back to workspace")) {
             action = .close;
         }
-        ui.text(c, c.print("Settings — {s}", .{self.tab.label()}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, c.print("Settings / {s}", .{self.tab.label()}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
         ui.spacer(c);
         if (self.saved_notice) {
             design.statusChip(c, sys, "Saved", .success);
@@ -199,7 +199,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
     {
         const sec = ui.div(c).column().wFull().gap(10);
         const hdr = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-        ui.text(c, "Theme Preset", .{ .size = sys.scaleFont(16), .weight = .semibold });
+        ui.text(c, "Theme preset", .{ .size = sys.scaleFont(16), .weight = .semibold });
         if (custom.isCustom()) design.statusChip(c, sys, "Custom", .info);
         hdr.end();
         ui.text(c, "Switch between Mono (default dark grayscale), Paper (warm light), and Cobalt (slate-navy blue accent).", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
@@ -231,7 +231,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
     // Accent override swatches
     {
         const sec = ui.div(c).column().wFull().gap(8);
-        ui.text(c, "Accent Color Override", .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, "Accent color override", .{ .size = sys.scaleFont(14), .weight = .semibold });
         const row = ui.div(c).row().wFull().gap(8).wrapRows(6);
         for (design.accent_swatches, 0..) |sw, idx| {
             ui.key(c, c.print("accent:{d}", .{idx}));
@@ -258,7 +258,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         const grid = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().gap(12);
         {
             const card = design.sectionCard(c, sys);
-            ui.text(c, "Message Density", .{ .size = 13, .weight = .semibold });
+            ui.text(c, "Message density", .{ .size = 13, .weight = .semibold });
             var dens = custom.density.index();
             if (ui.segmented(c, &.{ "Compact", "Default", "Spacious" }, &dens)) {
                 custom.density = design.Density.fromIndex(dens);
@@ -269,7 +269,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         }
         {
             const card = design.sectionCard(c, sys);
-            ui.text(c, "Corner Radius", .{ .size = 13, .weight = .semibold });
+            ui.text(c, "Corner radius", .{ .size = 13, .weight = .semibold });
             var rad = custom.radius_mode.index();
             if (ui.segmented(c, &.{ "Sharp", "Default", "Soft" }, &rad)) {
                 custom.radius_mode = design.RadiusMode.fromIndex(rad);
@@ -285,7 +285,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
     {
         const card = design.sectionCard(c, sys);
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-        ui.text(c, "Text Size Scale", .{ .size = 13, .weight = .semibold });
+        ui.text(c, "Text size scale", .{ .size = 13, .weight = .semibold });
         ui.text(c, c.print("{d}px", .{@as(i32, @intFromFloat(@round(13.0 * custom.font_scale)))}), .{ .size = 12, .color = tk.on_surface_variant });
         top.end();
         if (ui.slider(c, &custom.font_scale, .{ .min = 0.85, .max = 1.25, .width = .fill })) {
@@ -298,7 +298,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
     // Live Workspace Preview
     {
         const wrap = ui.div(c).column().wFull().gap(6);
-        ui.text(c, "Live Preview", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+        ui.text(c, "Live preview", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
         const preview = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
         const ph = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(6).bg(tk.surface_lowest);
         design.icon(c, .tag, 13, tk.on_surface_variant);
@@ -308,8 +308,8 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         ph.end();
         design.hLine(c, tk.outline_variant);
         const pm = ui.div(c).column().wFull().p(12).gap(custom.density.messageGap()).bg(sys.theme.background);
-        previewMsg(c, sys, "ER", "Elena Rostova", "14:08", "Updated the Q4 workspace milestones for everyone.");
-        previewMsg(c, sys, "AR", "Alex Rivera", "14:21", "Testing the active theme preset and density settings.");
+        previewMsg(c, sys, "ER", "Elena Rostova", "14:08", "Pushed the 0.3 timeline anchor fix to main.");
+        previewMsg(c, sys, "AR", "Alex Rivera", "14:21", "Checking the Paper preset in daylight.");
         pm.end();
         preview.end();
         wrap.end();
@@ -359,15 +359,15 @@ fn viewAccount(
     // E2EE & device verification
     const sec_card = design.sectionCard(c, sys);
     const sec_hdr = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8);
-    ui.text(c, "End-to-End Encryption & Verification", .{ .size = sys.scaleFont(14), .weight = .semibold });
+    ui.text(c, "End-to-end encryption & verification", .{ .size = sys.scaleFont(14), .weight = .semibold });
     const chip: struct { []const u8, design.Tone } = if (is_preview)
         .{ "Preview", .neutral }
     else switch (e2ee.status) {
-        .ready => .{ "E2EE Ready", .success },
+        .ready => .{ "E2EE ready", .success },
         .closed => .{ "Initializing", .info },
-        .locked => .{ "Keyring Locked", .warning },
-        .failed => .{ "Store Error", .danger },
-        .disabled => .{ "Crypto Disabled", .warning },
+        .locked => .{ "Keyring locked", .warning },
+        .failed => .{ "Store error", .danger },
+        .disabled => .{ "Crypto disabled", .warning },
     };
     design.statusChip(c, sys, chip[0], chip[1]);
     sec_hdr.end();
@@ -459,7 +459,7 @@ fn viewAccount(
 
         // Recovery key input (secret-scrubbed)
         design.hLine(c, tk.outline_variant);
-        const rec_submitted = sys.field(c, &self.recovery_key, "Key Backup Recovery Key", "EsT... recovery key", true);
+        const rec_submitted = sys.field(c, &self.recovery_key, "Key backup recovery key", "EsT... recovery key", true);
         const rec_clicked = ui.button(c, "Recover encrypted history", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
         if (rec_submitted or rec_clicked) {
             const key = std.mem.trim(u8, self.recovery_key.text(), " \t\r\n");
@@ -472,7 +472,7 @@ fn viewAccount(
     const out_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
     const out_col = ui.div(c).column().grow().gap(2);
     ui.text(c, if (is_preview) "Exit preview session" else "Sign out of Zatrix", .{ .size = 13, .weight = .semibold });
-    ui.text(c, "Local unencrypted room cache stays on disk after sign-out.", .{ .size = 12, .color = tk.on_surface_variant });
+    ui.text(c, if (is_preview) "Return to the sign-in screen." else "Local unencrypted room cache stays on disk after sign-out.", .{ .size = 12, .color = tk.on_surface_variant });
     out_col.end();
     if (ui.button(c, if (is_preview) "Exit preview" else "Sign out", .{ .variant = .danger, .size = 12, .focusable = true }).clicked) {
         action = .sign_out;
@@ -498,7 +498,7 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System) void {
 fn viewAccessibility(_: *Settings, c: *ui.Context, sys: design.System, custom: *design.ThemeCustomization) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, "Accessibility & Layout", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    ui.text(c, "Accessibility & layout", .{ .size = sys.scaleFont(16), .weight = .semibold });
     if (ui.toggle(c, "High contrast borders", &custom.high_contrast)) c.changed = true;
     if (ui.toggle(c, "Reduce motion", &custom.reduced_motion)) c.changed = true;
     if (ui.toggle(c, "Right-to-left (RTL) layout", &custom.rtl)) c.changed = true;
@@ -507,7 +507,7 @@ fn viewAccessibility(_: *Settings, c: *ui.Context, sys: design.System, custom: *
 fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, "Keyboard Shortcuts", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    ui.text(c, "Keyboard shortcuts", .{ .size = sys.scaleFont(16), .weight = .semibold });
     const shortcuts = [_][2][]const u8{
         .{ "Quick switcher", "Ctrl+K" },
         .{ "Command palette", "Ctrl+Shift+P" },

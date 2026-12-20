@@ -980,9 +980,7 @@ fn viewSidePanel(
     if (self.side_panel_tab == .threads) {
         const crypto_ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
         const read_only = is_preview or (room.encrypted and !crypto_ready);
-        if (self.threads.view(c, sys, gpa, room.title, user_id, read_only, is_preview)) {
-            self.side_panel_open = false;
-        }
+        self.threads.view(c, sys, gpa, room.title, user_id, read_only, is_preview);
         return;
     }
 
@@ -1048,7 +1046,7 @@ fn viewSidePanel(
                 ui.text(c, "You (signed in)", .{ .size = 11, .color = tk.on_surface_variant });
                 col.end();
                 row.end();
-                ui.text(c, "Full room member roster inspection arrives with room state directory views.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                ui.text(c, "Other room members are not listed here yet.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
             }
         },
         .files => {
@@ -1146,14 +1144,14 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
 
     const Cmd = struct { label: []const u8, hint: []const u8, id: usize };
     const cmds = [_]Cmd{
-        .{ .label = "Open Settings", .hint = "Ctrl+,", .id = 0 },
-        .{ .label = "Cycle Theme (Mono / Paper / Cobalt)", .hint = "Theme", .id = 1 },
-        .{ .label = "Open Space Directory", .hint = "Spaces", .id = 2 },
-        .{ .label = "Open Media & Files Browser", .hint = "Files", .id = 3 },
-        .{ .label = "Open Sync Diagnostics", .hint = "Status", .id = 4 },
-        .{ .label = "Toggle Side Panel", .hint = "Panel", .id = 5 },
-        .{ .label = "Open Thread View", .hint = "Threads", .id = 6 },
-        .{ .label = "Clear Room Filters", .hint = "Filter", .id = 7 },
+        .{ .label = "Open settings", .hint = "Ctrl+,", .id = 0 },
+        .{ .label = "Cycle theme (Mono / Paper / Cobalt)", .hint = "Theme", .id = 1 },
+        .{ .label = "Open space directory", .hint = "Spaces", .id = 2 },
+        .{ .label = "Open media & files", .hint = "Files", .id = 3 },
+        .{ .label = "Open sync diagnostics", .hint = "Status", .id = 4 },
+        .{ .label = "Toggle side panel", .hint = "Panel", .id = 5 },
+        .{ .label = "Open threads", .hint = "Threads", .id = 6 },
+        .{ .label = "Clear room filters", .hint = "Filter", .id = 7 },
     };
 
     const list = ui.div(c).column().wFull().maxH(300).scrollY().p(6).gap(2);
@@ -1449,7 +1447,8 @@ pub fn view(
                 ui.spacer(c);
                 if (compact) {
                     if (design.iconButton(c, "sb-spaces-m", .spaces, false, system, "Spaces")) self.main_view = .space_overview;
-                    if (design.iconButton(c, "sb-diag-m", .cloud_off, false, system, "Diagnostics")) self.main_view = .diagnostics;
+                    const diag_icon: design.Icon = if (self.worker.offline or self.worker.storage_failed) .cloud_off else .check_circle;
+                    if (design.iconButton(c, "sb-diag-m", diag_icon, false, system, "Diagnostics")) self.main_view = .diagnostics;
                 }
                 if (design.link(c, if (session == null) "Exit preview" else "Sign out")) {
                     action = .sign_out;
@@ -1682,13 +1681,13 @@ pub fn view(
     const crypto_status = self.worker.crypto.getStatus();
     const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
     if (session == null) {
-        ui.text(c, if (room.encrypted) "Encrypted rooms are read-only until E2EE is available" else "Preview mode — sign in to send messages", .{ .size = 12, .color = c.theme.muted, .wrap = true });
+        ui.text(c, if (room.encrypted) "Encrypted rooms are read-only until E2EE is available" else "Preview mode. Sign in to send messages.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
     } else if (room.encrypted and !can_send_encrypted) {
         if (!Inbox.Crypto.enabled) {
             ui.text(c, "Encrypted rooms are read-only until E2EE is available", .{ .size = 12, .color = c.theme.muted, .wrap = true });
         } else if (crypto_status == .locked) {
             const lock_row = ui.div(c).row().wFull().itemsCenter().gap(10);
-            ui.text(c, "Keyring locked — unlock secret store to send encrypted messages", .{ .size = 12, .color = tk.warning, .wrap = true });
+            ui.text(c, "Keyring locked. Unlock your secret store to send encrypted messages.", .{ .size = 12, .color = tk.warning, .wrap = true });
             if (design.link(c, "Retry")) {
                 self.worker.retry();
                 c.changed = true;
@@ -1697,15 +1696,15 @@ pub fn view(
         } else if (crypto_status == .closed) {
             ui.text(c, "Opening encryption store…", .{ .size = 12, .color = c.theme.muted });
         } else {
-            ui.text(c, "Encrypted store unavailable — encrypted rooms stay read-only", .{ .size = 12, .color = tk.@"error", .wrap = true });
+            ui.text(c, "Encryption store unavailable. Encrypted rooms stay read-only.", .{ .size = 12, .color = tk.@"error", .wrap = true });
         }
     } else if (self.draftEntryAlloc(room.id) catch null) |draft| {
         if (self.worker.storage_failed) {
-            ui.text(c, "Local storage unavailable — cannot queue messages.", .{ .size = 12, .color = tk.@"error" });
+            ui.text(c, "Local storage unavailable. Messages cannot be queued.", .{ .size = 12, .color = tk.@"error" });
         } else if (self.send_error) {
             ui.text(c, "Could not queue message. Check your text and try again.", .{ .size = 12, .color = tk.@"error" });
         } else if (self.attachment_notice) {
-            ui.text(c, "File attachments connect with the media upload backend.", .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, "Open the room media browser to download files. File picker upload is not wired yet.", .{ .size = 11, .color = tk.on_surface_variant });
         }
         ui.key(c, "ws-composer-bar");
         const bar = ui.div(c).row().wFull().itemsCenter().gap(8);
@@ -1808,7 +1807,7 @@ const sample_messages = [_]Inbox.Message{
     .{ .event_id = "$s3", .sender = "@alex:example.org", .time = "00:06", .timestamp_ms = 1_700_006_760_000, .body = "The narrow layout looks good.\nCan we keep the room search visible when the window gets smaller?" },
     .{ .event_id = "$s4", .sender = "@morgan:example.org", .time = "00:08", .timestamp_ms = 1_700_006_880_000, .body = "Yes. The room list gets its own view on small screens." },
     .{ .event_id = "$s5", .sender = "@sam:example.org", .time = "00:21", .timestamp_ms = 1_700_007_660_000, .body = "I tried the Paper theme this morning. It works well in daylight and high-contrast rooms." },
-    .{ .event_id = "$s6", .sender = "@alex:example.org", .time = "00:32", .timestamp_ms = 1_700_008_320_000, .body = "Let’s compare both versions at the next design review." },
+    .{ .event_id = "$s6", .sender = "@alex:example.org", .time = "00:32", .timestamp_ms = 1_700_008_320_000, .body = "Let's compare both versions at the next design review." },
 };
 
 test "timeline keeps anchored message steady when an above-viewport message expands" {
