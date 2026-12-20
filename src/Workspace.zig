@@ -46,6 +46,7 @@ pub const SideTab = enum(usize) {
     members = 1,
     files = 2,
     threads = 3,
+    pinned = 4,
 };
 
 pub const Action = enum {
@@ -964,15 +965,14 @@ fn viewSidePanel(
     const panel = ui.div(c).column().w(design.space.side_panel).hFull().bg(tk.surface_low);
     defer panel.end();
 
-    // Tab strip
+    // Tab strip (flush with the 48px unified Stitch navbar)
     {
-        const hdr = ui.div(c).row().wFull().h(48).px(8).itemsCenter().gap(4).bg(tk.surface_lowest);
-        if (design.filterPill(c, "sp-details", "Details", self.side_panel_tab == .details, sys)) self.side_panel_tab = .details;
-        if (design.filterPill(c, "sp-members", "Members", self.side_panel_tab == .members, sys)) self.side_panel_tab = .members;
-        if (design.filterPill(c, "sp-files", "Files", self.side_panel_tab == .files, sys)) self.side_panel_tab = .files;
-        if (design.filterPill(c, "sp-threads", "Threads", self.side_panel_tab == .threads, sys)) self.side_panel_tab = .threads;
-        ui.spacer(c);
-        if (design.iconButton(c, "sp-close", .close, false, sys, "Close panel")) self.side_panel_open = false;
+        const hdr = ui.div(c).row().wFull().h(48).px(8).itemsCenter().gap(4).bg(tk.surface_low);
+        if (design.tabButton(c, "sp-details", "Details", self.side_panel_tab == .details, sys)) self.side_panel_tab = .details;
+        if (design.tabButton(c, "sp-members", "Members", self.side_panel_tab == .members, sys)) self.side_panel_tab = .members;
+        if (design.tabButton(c, "sp-files", "Files", self.side_panel_tab == .files, sys)) self.side_panel_tab = .files;
+        if (design.tabButton(c, "sp-threads", "Threads", self.side_panel_tab == .threads, sys)) self.side_panel_tab = .threads;
+        if (design.tabButton(c, "sp-pinned", "Pinned", self.side_panel_tab == .pinned, sys)) self.side_panel_tab = .pinned;
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -991,6 +991,7 @@ fn viewSidePanel(
 
     switch (self.side_panel_tab) {
         .details => {
+            ui.text(c, "ROOM IDENTITY", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             const card = design.sectionCard(c, sys);
             const t_row = ui.div(c).row().wFull().itemsCenter().gap(8);
             design.icon(c, if (room.encrypted) .lock else .tag, 16, if (room.encrypted) tk.success else tk.on_surface_variant);
@@ -1062,6 +1063,17 @@ fn viewSidePanel(
             if (ui.button(c, "Open full browser", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.main_view = .media_files;
             }
+        },
+        .pinned => {
+            ui.text(c, "PINNED MESSAGES", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            const card = design.sectionCard(c, sys);
+            if (is_preview) {
+                ui.text(c, "Pinned in Zatrix design", .{ .size = 12, .weight = .semibold });
+                ui.text(c, "Compare Mono, Paper, and Cobalt presets before cutting the 0.3 preview.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+            } else {
+                ui.text(c, "No pinned messages in this room.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+            }
+            card.end();
         },
         .threads => unreachable,
     }
@@ -1331,13 +1343,13 @@ pub fn view(
         const side = ui.div(c).column().w(side_w).hFull().bg(tk.surface_low);
         defer side.end();
 
-        // Sidebar header
+        // Sidebar 48px Stitch navbar header (Space title + version pill + ⌘K trigger)
         {
-            const heading = ui.div(c).row().wFull().h(48).px(14).itemsCenter().gap(8).bg(tk.surface_lowest);
-            ui.text(c, "Conversations", .{ .size = 15, .weight = .bold });
-            design.badge(c, c.print("{d}", .{rooms.len}), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
+            const heading = ui.div(c).row().wFull().h(48).px(12).itemsCenter().gap(8).bg(tk.surface_low);
+            ui.text(c, if (session == null) "Zatrix Core" else "Zatrix", .{ .size = 14, .weight = .semibold, .truncate = .ellipsis });
+            design.badge(c, if (session == null) "v0.1" else c.print("{d}", .{rooms.len}), tk.surface_high, tk.on_surface_variant, null);
             ui.spacer(c);
-            if (!compact and design.iconButton(c, "sb-qs", .search, false, system, "Quick switcher (Ctrl+K)")) {
+            if (!compact and design.kbdButton(c, "sb-qs", "⌘K", system, "Quick switcher (Ctrl+K)")) {
                 self.quick_switcher_open = true;
                 self.overlay_query.set("");
                 self.overlay_query.focus();
@@ -1354,7 +1366,7 @@ pub fn view(
         // Search input & filter pills
         {
             const controls = ui.div(c).column().wFull().p(10).gap(8);
-            _ = ui.textField(c, &self.query, .{ .placeholder = "Find a room", .width = .fill, .size = system.control });
+            _ = ui.textField(c, &self.query, .{ .placeholder = "Filter rooms...", .width = .fill, .size = system.control });
             self.trackEditId(self.query.last_id);
             const pills = ui.div(c).row().wFull().gap(4).wrapRows(4);
             for ([_]RoomFilter{ .all, .unread, .mentions, .direct, .encrypted }) |f| {
@@ -1366,6 +1378,14 @@ pub fn view(
             controls.end();
         }
         design.hLine(c, tk.outline_variant);
+
+        // Conversation list section header
+        {
+            const sec = ui.div(c).row().wFull().px(12).pt(8).pb(4).itemsCenter().justifyBetween();
+            ui.text(c, "Conversations", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, c.print("{d}", .{rooms.len}), .{ .size = 11, .color = tk.on_surface_variant });
+            sec.end();
+        }
 
         // Conversation list
         ui.key(c, c.print("room-list:{d}", .{self.session_generation}));
@@ -1417,20 +1437,26 @@ pub fn view(
         list.end();
 
         design.hLine(c, tk.outline_variant);
-        // Sidebar footer with sync status & compact screen links
+        // Sidebar footer with sync status, user ID, and sign-out / exit-preview
         {
-            const footer = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_lowest);
-            const sync_dot = if (self.worker.storage_failed or self.worker.offline) tk.@"error" else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
-            ui.div(c).size(7, 7).roundedFull().bg(sync_dot).end();
-            const sync_label = if (session == null) "Preview" else if (self.worker.storage_failed) "Storage unavailable" else if (self.worker.offline) "Offline" else if (self.reader.failed) "Showing cached messages" else if (self.worker.ready) "Synced" else "Syncing…";
-            ui.text(c, sync_label, .{ .color = c.theme.muted, .size = 12, .truncate = .ellipsis });
-            ui.spacer(c);
-            if (compact) {
-                if (design.iconButton(c, "sb-spaces-m", .spaces, false, system, "Spaces")) self.main_view = .space_overview;
-                if (design.iconButton(c, "sb-diag-m", .cloud_off, false, system, "Diagnostics")) self.main_view = .diagnostics;
-            } else {
-                ui.text(c, design.presets[preset.*].name, .{ .size = 11, .color = tk.on_surface_variant });
+            const footer = ui.div(c).column().wFull().px(12).py(8).gap(4).bg(tk.surface_lowest);
+            {
+                const top_row = ui.div(c).row().wFull().itemsCenter().gap(8);
+                const sync_dot = if (self.worker.storage_failed or self.worker.offline) tk.@"error" else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
+                ui.div(c).size(7, 7).roundedFull().bg(sync_dot).end();
+                const sync_label = if (session == null) "Preview" else if (self.worker.storage_failed) "Storage unavailable" else if (self.worker.offline) "Offline" else if (self.reader.failed) "Showing cached messages" else if (self.worker.ready) "Synced" else "Syncing…";
+                ui.text(c, sync_label, .{ .color = c.theme.muted, .size = 12, .truncate = .ellipsis });
+                ui.spacer(c);
+                if (compact) {
+                    if (design.iconButton(c, "sb-spaces-m", .spaces, false, system, "Spaces")) self.main_view = .space_overview;
+                    if (design.iconButton(c, "sb-diag-m", .cloud_off, false, system, "Diagnostics")) self.main_view = .diagnostics;
+                }
+                if (design.link(c, if (session == null) "Exit preview" else "Sign out")) {
+                    action = .sign_out;
+                }
+                top_row.end();
             }
+            ui.text(c, user_id, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
             footer.end();
         }
         if (compact) {
@@ -1569,38 +1595,66 @@ pub fn view(
         return action;
     };
 
-    // Room Header
+    // Room Header (48px unified Stitch navbar)
     {
-        const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact) 8 else 10).px(if (compact) 12 else 18).bg(tk.surface_lowest);
+        const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact) 8 else 12).px(if (compact) 12 else 16).bg(tk.surface_lowest);
         if (compact and design.link(c, "Rooms")) self.show_room = false;
-        design.icon(c, if (room.encrypted) .lock else .tag, 16, if (room.encrypted) tk.success else tk.on_surface_variant);
-        ui.text(c, room.title, .{ .weight = .bold, .size = sysFont(system, 16), .truncate = .ellipsis });
-        ui.spacer(c);
+        {
+            const title_grp = ui.div(c).row().itemsCenter().gap(8);
+            design.icon(c, if (room.encrypted) .lock else .tag, 16, if (room.encrypted) tk.success else tk.on_surface_variant);
+            ui.text(c, room.title, .{ .weight = .semibold, .size = sysFont(system, 14), .truncate = if (compact) .ellipsis else .none });
+            title_grp.end();
+        }
         const crypto_status = self.worker.crypto.getStatus();
         const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
-        const room_status = if (session == null) "Preview" else if (room.encrypted) (if (can_send_encrypted) "Encrypted · E2EE" else "Encrypted · Read only") else "Unencrypted";
+        const room_status = if (session == null) (sampleTopic(room.id) orelse "Preview") else if (room.encrypted) (if (can_send_encrypted) "Encrypted · E2EE" else "Encrypted · Read only") else "Unencrypted";
         if (!compact) {
-            ui.text(c, room_status, .{ .size = 12, .color = if (room.encrypted) tk.success else c.theme.muted });
-            if (design.iconButton(c, "hdr-threads", .forum, self.side_panel_open and self.side_panel_tab == .threads, system, "Threads")) {
-                if (self.side_panel_open and self.side_panel_tab == .threads) {
-                    self.side_panel_open = false;
-                } else {
-                    self.side_panel_open = true;
-                    self.side_panel_tab = .threads;
+            ui.div(c).w(1).h(16).bg(tk.surface_highest).end();
+            const topic_wrap = ui.div(c).row().grow().itemsCenter().clip();
+            ui.text(c, room_status, .{ .size = 12, .color = if (session != null and room.encrypted) tk.success else tk.on_surface_variant, .truncate = .ellipsis });
+            topic_wrap.end();
+
+            // Presence / status pill + action icons matching Stitch Main Workspace
+            {
+                const right = ui.div(c).row().itemsCenter().gap(4);
+                {
+                    const status_grp = ui.div(c).row().px(8).py(4).itemsCenter().gap(6);
+                    const dot_col = if (self.worker.offline or self.worker.storage_failed) tk.warning else tk.success;
+                    ui.div(c).size(6, 6).roundedFull().bg(dot_col).end();
+                    const metric = if (session == null) "14 · 6 online" else if (self.worker.offline) "Offline" else "Online";
+                    ui.text(c, metric, .{ .size = 11, .color = tk.on_surface_variant });
+                    status_grp.end();
                 }
-            }
-            if (design.iconButton(c, "hdr-files", .folder, self.side_panel_open and self.side_panel_tab == .files, system, "Media & Files")) {
-                if (self.side_panel_open and self.side_panel_tab == .files) {
-                    self.side_panel_open = false;
-                } else {
-                    self.side_panel_open = true;
-                    self.side_panel_tab = .files;
+                if (design.iconButton(c, "hdr-search", .search, self.quick_switcher_open, system, "Search / Quick switcher (Ctrl+K)")) {
+                    self.quick_switcher_open = !self.quick_switcher_open;
+                    if (self.quick_switcher_open) {
+                        self.overlay_query.set("");
+                        self.overlay_query.focus();
+                    }
                 }
-            }
-            if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, "Toggle room details")) {
-                self.side_panel_open = !self.side_panel_open;
+                if (design.iconButton(c, "hdr-threads", .forum, self.side_panel_open and self.side_panel_tab == .threads, system, "Threads")) {
+                    if (self.side_panel_open and self.side_panel_tab == .threads) {
+                        self.side_panel_open = false;
+                    } else {
+                        self.side_panel_open = true;
+                        self.side_panel_tab = .threads;
+                    }
+                }
+                if (design.iconButton(c, "hdr-pinned", .pin, self.side_panel_open and self.side_panel_tab == .pinned, system, "Pinned messages")) {
+                    if (self.side_panel_open and self.side_panel_tab == .pinned) {
+                        self.side_panel_open = false;
+                    } else {
+                        self.side_panel_open = true;
+                        self.side_panel_tab = .pinned;
+                    }
+                }
+                if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, "Toggle contextual side panel")) {
+                    self.side_panel_open = !self.side_panel_open;
+                }
+                right.end();
             }
         } else {
+            ui.spacer(c);
             if (design.iconButton(c, "hdr-settings-m", .settings, false, system, "Settings")) {
                 self.main_view = .settings;
             }
@@ -1712,6 +1766,15 @@ fn renderMediaAttachment(c: *ui.Context, sys: design.System, content: @import("m
 
 fn sysFont(system: design.System, base: f32) f32 {
     return system.scaleFont(base);
+}
+
+fn sampleTopic(id: Text) ?Text {
+    if (std.mem.eql(u8, id, "design")) return "UI refinements, component feedback, and layout critiques";
+    if (std.mem.eql(u8, id, "dev")) return "Encrypted desktop client engineering and architecture notes";
+    if (std.mem.eql(u8, id, "m")) return "Direct conversation";
+    if (std.mem.eql(u8, id, "general")) return "Team coordination, weekly milestones, and workspace updates";
+    if (std.mem.eql(u8, id, "docs")) return "Guides, release notes, and specification reviews";
+    return null;
 }
 
 fn sampleSubtitle(id: Text) ?Text {

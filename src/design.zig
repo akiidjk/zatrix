@@ -763,6 +763,25 @@ pub fn kbdTag(c: *ui.Context, sys: System, shortcut: []const u8) void {
     ui.text(c, shortcut, .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
 }
 
+pub fn kbdButton(c: *ui.Context, key_str: []const u8, shortcut: []const u8, sys: System, help_text: ?[]const u8) bool {
+    ui.key(c, key_str);
+    var box = ui.div(c).px(6).py(3).rounded(radii.sm).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1).center().hover(sys.tokens.surface_high).control();
+    if (help_text) |tip| box = box.tooltip(tip, .{});
+    ui.text(c, shortcut, .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
+    box.end();
+    return box.clicked();
+}
+
+pub fn tabButton(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sys: System) bool {
+    ui.key(c, key_str);
+    const bg = if (active) sys.tokens.surface_high else sys.tokens.surface_lowest.alpha(0);
+    const fg = if (active) sys.theme.text else sys.tokens.on_surface_variant;
+    const box = ui.div(c).px(7).py(5).rounded(radii.sm).bg(bg).center().hover(sys.tokens.surface_high).control();
+    ui.text(c, label, .{ .size = 12, .weight = if (active) .medium else .regular, .color = fg });
+    box.end();
+    return box.clicked();
+}
+
 pub fn iconButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool, sys: System, help_text: ?[]const u8) bool {
     ui.key(c, key_str);
     const bg = if (active) sys.tokens.surface_high else sys.tokens.surface_lowest.alpha(0);

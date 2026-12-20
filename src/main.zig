@@ -490,39 +490,20 @@ pub const State = struct {
         const tk = system.tokens;
         const root = ui.div(c).column().sizeFull().bg(c.theme.background);
         defer root.end();
-        {
+        const in_workspace = !self.components and self.pending == null and (self.preview or self.session != null);
+        if (!in_workspace) {
             const compact_bar = c.size.w < design.space.compact_breakpoint;
             const bar = ui.div(c).row().wFull().h(46).itemsCenter().justifyBetween().px(if (compact_bar) 12 else 20).bg(tk.surface_lowest);
             defer bar.end();
             design.brand(c);
-            if (self.session != null and self.pending == null) {
-                const right = ui.div(c).row().itemsCenter().gap(10);
-                ui.text(c, self.session.?.user_id, .{ .size = 13, .color = tk.on_surface_variant, .truncate = .ellipsis });
-                if (design.link(c, "Sign out")) {
-                    self.beginLogout(c, .{ .logout = .{
-                        .session = &self.session.?,
-                        .store = self.secret_store,
-                        .remembered = self.remembered,
-                    } }, .logout);
-                }
-                right.end();
-            } else if (self.preview) {
-                const right = ui.div(c).row().itemsCenter().gap(10);
-                design.statusChip(c, system, "Preview", .neutral);
-                ui.text(c, "@alex:example.org", .{ .size = 13, .color = tk.on_surface_variant, .truncate = .ellipsis });
-                if (design.link(c, "Exit preview")) {
-                    self.workspace.resetSession(self.io, c);
-                    self.preview = false;
-                }
-                right.end();
-            } else if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
+            if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
                 self.components = !self.components;
                 self.clearSecrets();
             }
         }
-        design.hLine(c, tk.outline_variant);
+        if (!in_workspace) design.hLine(c, tk.outline_variant);
         if (self.components) return self.gallery.view(c);
-        if (self.pending == null and (self.preview or self.session != null)) {
+        if (in_workspace) {
             if (self.message != null or self.logout_offline_failed) {
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(6).bg(tk.warning_container);
                 defer notice.end();
