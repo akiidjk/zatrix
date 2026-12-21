@@ -241,6 +241,7 @@ pub fn readFileSize(io: std.Io, path: Text) !u64 {
 }
 
 /// Converts a `file://` URL from a drop event into a local path, decoding `%XX`.
+/// Handles both POSIX (`file:///tmp/a.png`) and RFC 8089 Windows (`file:///C:/a.png`) URLs.
 /// Returns null for non-file URLs or malformed input.
 pub fn pathFromDropUrl(gpa: std.mem.Allocator, raw: Text) !?[]u8 {
     if (raw.len == 0) return null;
@@ -250,7 +251,8 @@ pub fn pathFromDropUrl(gpa: std.mem.Allocator, raw: Text) !?[]u8 {
     }
     var rest = raw["file://".len..];
     if (std.mem.startsWith(u8, rest, "localhost/")) rest = rest["localhost".len..];
-    if (rest.len == 0 or rest[0] != '/') return null;
+    const has_drive_prefix = rest.len >= 3 and std.ascii.isAlphabetic(rest[0]) and rest[1] == ':' and (rest[2] == '/' or rest[2] == '\\');
+    if (rest.len == 0 or (rest[0] != '/' and !has_drive_prefix)) return null;
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     var i: usize = 0;
@@ -267,6 +269,12 @@ pub fn pathFromDropUrl(gpa: std.mem.Allocator, raw: Text) !?[]u8 {
             if (rest[i] == 0) return error.InvalidUri;
             try out.append(gpa, rest[i]);
         }
+    }
+    // Strip the RFC 8089 leading slash before a Windows drive letter (`/C:/...` -> `C:/...`).
+    if (out.items.len >= 3 and out.items[0] == '/' and std.ascii.isAlphabetic(out.items[1]) and out.items[2] == ':' and
+        (out.items.len == 3 or out.items[3] == '/' or out.items[3] == '\\'))
+    {
+        _ = out.orderedRemove(0);
     }
     return try out.toOwnedSlice(gpa);
 }
@@ -323,6 +331,15 @@ test "inferAttachment, fittedBox, and pathFromDropUrl behave accurately" {
     const decoded = (try pathFromDropUrl(std.testing.allocator, "file:///tmp/my%20photo.png")).?;
     defer std.testing.allocator.free(decoded);
     try std.testing.expectEqualStrings("/tmp/my photo.png", decoded);
+
+    const win_decoded = (try pathFromDropUrl(std.testing.allocator, "file:///C:/Users/my%20photo.png")).?;
+    defer std.testing.allocator.free(win_decoded);
+    try std.testing.expectEqualStrings("C:/Users/my photo.png", win_decoded);
+
+    const win_enc_colon = (try pathFromDropUrl(std.testing.allocator, "file:///D%3A/a/sample.png")).?;
+    defer std.testing.allocator.free(win_enc_colon);
+    try std.testing.expectEqualStrings("D:/a/sample.png", win_enc_colon);
+
     try std.testing.expectError(error.InvalidUri, pathFromDropUrl(std.testing.allocator, "file:///tmp/bad%00.png"));
     try std.testing.expectError(error.InvalidUri, pathFromDropUrl(std.testing.allocator, "file:///tmp/trunc%2"));
 }

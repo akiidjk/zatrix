@@ -2782,8 +2782,17 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Media Room");
 
-    // 1. Stage via drag-and-drop file:// URL.
-    const drop_url = try std.fmt.allocPrint(gpa, "file://{s}", .{png_path});
+    // 1. Stage via drag-and-drop file:// URL (RFC 8089 form on both POSIX and Windows).
+    const drop_url = blk: {
+        const clean_path = if (std.mem.startsWith(u8, png_path, "\\\\?\\")) png_path[4..] else png_path;
+        var buf: std.ArrayList(u8) = .empty;
+        errdefer buf.deinit(gpa);
+        try buf.appendSlice(gpa, if (clean_path.len > 0 and clean_path[0] == '/') "file://" else "file:///");
+        for (clean_path) |ch| {
+            try buf.append(gpa, if (ch == '\\') '/' else ch);
+        }
+        break :blk try buf.toOwnedSlice(gpa);
+    };
     defer gpa.free(drop_url);
     tester.drop(600, 360, &.{drop_url}, "");
     tester.settle(0.2);
