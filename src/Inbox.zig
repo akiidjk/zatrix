@@ -444,7 +444,11 @@ pub const Worker = struct {
     }
 
     pub fn hasPendingCommands(self: *const Worker) bool {
-        return self.commands.items.len > 0 or self.actions.items.len > 0 or self.pending_sync_update != null or self.pending_sync_failure != null;
+        return self.commands.items.len > 0 or self.pending_sync_update != null or self.pending_sync_failure != null;
+    }
+
+    pub fn hasPendingActions(self: *const Worker) bool {
+        return self.actions.items.len > 0;
     }
 
     pub fn takeCompletedCommands(self: *Worker) std.ArrayList(PendingCommand) {

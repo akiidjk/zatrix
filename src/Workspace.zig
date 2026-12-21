@@ -196,6 +196,7 @@ pending_receipt_room: ?[]u8 = null,
 pending_receipt_event: ?[]u8 = null,
 pending_receipt_since_ms: i64 = 0,
 typing_sent_room: ?[]u8 = null,
+typing_observed_room: ?[]u8 = null,
 typing_sent_active: bool = false,
 typing_last_edit_ms: i64 = 0,
 typing_last_sent_ms: i64 = 0,
@@ -494,6 +495,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     if (self.pending_receipt_room) |r| gpa.free(r);
     if (self.pending_receipt_event) |e| gpa.free(e);
     if (self.typing_sent_room) |r| gpa.free(r);
+    if (self.typing_observed_room) |r| gpa.free(r);
     if (self.devices_target_user) |u| gpa.free(u);
     if (self.inspected_devices) |*devs| devs.deinit();
     if (self.pending_select) |id| gpa.free(id);
@@ -560,6 +562,10 @@ fn select(self: *Workspace, io: std.Io, id: ?Text) void {
     if (self.pending_receipt_event) |e| {
         gpa.free(e);
         self.pending_receipt_event = null;
+    }
+    if (self.typing_observed_room) |old| {
+        gpa.free(old);
+        self.typing_observed_room = null;
     }
     self.backfill_action_id = null;
     self.invite_action_id = null;
@@ -1797,7 +1803,7 @@ pub fn view(
         }
     };
 
-    if (self.worker.hasPendingCommands() or self.pending_select != null) {
+    if (self.worker.hasPendingCommands() or self.worker.hasPendingActions() or self.pending_select != null) {
         c.frameIn(0.01);
     } else if (self.reader.job != null or self.media_reader.job != null or self.worker.isBusy()) {
         c.frameIn(if (self.reader.job != null or self.media_reader.job != null or !self.worker.ready) 0.05 else 0.25);
@@ -2471,13 +2477,20 @@ fn clearLocalTyping(self: *Workspace, room_id: Text) void {
 }
 
 fn updateLocalTyping(self: *Workspace, io: std.Io, room_id: Text, text: Text) void {
+    const h = std.hash.Wyhash.hash(0, text);
+    const same_room = if (self.typing_observed_room) |obs| std.mem.eql(u8, obs, room_id) else false;
+    if (!same_room) {
+        if (self.typing_observed_room) |old| gpa.free(old);
+        self.typing_observed_room = gpa.dupe(u8, room_id) catch null;
+        self.typing_last_hash = h;
+        return;
+    }
     if (!self.settings.show_typing or self.worker.offline or self.worker.storage_failed or !self.worker.ready) {
         self.clearLocalTyping(room_id);
         return;
     }
     const now_ms = std.Io.Clock.awake.now(io).toMilliseconds();
     const has_text = std.mem.trim(u8, text, " \t\r\n").len > 0;
-    const h = std.hash.Wyhash.hash(0, text);
     if (!has_text) {
         self.clearLocalTyping(room_id);
         return;
