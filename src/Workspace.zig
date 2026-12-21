@@ -182,6 +182,7 @@ staged_attachment: ?ImageCache.StagedAttachment = null,
 staged_notice: ?[]u8 = null,
 image_cache: ImageCache = .{},
 transfers: std.ArrayList(Transfer) = .empty,
+active_thread_root: ?[]u8 = null,
 
 // Live M6/M7/M8 action state
 backfill_action_id: ?u64 = null,
@@ -268,6 +269,11 @@ fn setNotice(self: *Workspace, msg: Text) void {
 fn setStagedNotice(self: *Workspace, msg: ?Text) void {
     if (self.staged_notice) |old| gpa.free(old);
     self.staged_notice = if (msg) |m| gpa.dupe(u8, m) catch null else null;
+}
+
+pub fn setActiveThreadRoot(self: *Workspace, root_id: ?Text) void {
+    if (self.active_thread_root) |old| gpa.free(old);
+    self.active_thread_root = if (root_id) |id| gpa.dupe(u8, id) catch null else null;
 }
 
 pub fn clearStagedAttachment(self: *Workspace) void {
@@ -484,6 +490,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.transfers.deinit(gpa);
     self.clearStagedAttachment();
     if (self.staged_notice) |n| gpa.free(n);
+    if (self.active_thread_root) |t| gpa.free(t);
     self.image_cache.deinit();
     self.silent_action_ids.deinit(gpa);
     var rec_iter = self.last_receipts.iterator();
@@ -579,6 +586,7 @@ fn select(self: *Workspace, io: std.Io, id: ?Text) void {
     self.send_error = false;
     self.attachment_notice = false;
     self.setStagedNotice(null);
+    self.setActiveThreadRoot(null);
 }
 
 fn messageKey(buf: *[64]u8, m: Inbox.Message, idx: usize) Text {
@@ -868,13 +876,29 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
     const msg_gap = self.customization.density.messageGap();
     const grp_gap = self.customization.density.groupGap();
     const body_size = sys.scaleFont(14);
+    var prev_visible_idx: ?usize = null;
     for (messages, 0..) |m, idx| {
+        // Hide thread replies from the main timeline when their root is in the loaded window;
+        // clicking the root's thread pill opens them in the contextual Threads panel.
+        if (m.thread_root_id) |root_id| {
+            var has_root = false;
+            for (messages) |cand| {
+                if (cand.event_id) |ceid| {
+                    if (std.mem.eql(u8, ceid, root_id)) {
+                        has_root = true;
+                        break;
+                    }
+                }
+            }
+            if (has_root) continue;
+        }
+
         var key_buf: [64]u8 = undefined;
         const row_key = messageKey(&key_buf, m, idx);
         const date_changed = blk: {
             const ts = m.timestamp_ms orelse break :blk false;
-            if (idx == 0) break :blk true;
-            const prev_ts = messages[idx - 1].timestamp_ms orelse break :blk true;
+            const prev_i = prev_visible_idx orelse break :blk true;
+            const prev_ts = messages[prev_i].timestamp_ms orelse break :blk true;
             break :blk Inbox.utcDay(ts) != Inbox.utcDay(prev_ts);
         };
         if (date_changed) {
@@ -892,8 +916,9 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         }
 
         const grouped = blk: {
-            if (idx == 0 or date_changed or is_unread_boundary) break :blk false;
-            const prev = messages[idx - 1];
+            if (date_changed or is_unread_boundary) break :blk false;
+            const prev_i = prev_visible_idx orelse break :blk false;
+            const prev = messages[prev_i];
             if (prev.delivery != .synced or m.delivery != .synced) break :blk false;
             if (!std.mem.eql(u8, prev.sender, m.sender)) break :blk false;
             const prev_ts = prev.timestamp_ms orelse break :blk false;
@@ -901,8 +926,11 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             break :blk curr_ts >= prev_ts and (curr_ts - prev_ts) <= Inbox.group_window_ms;
         };
 
+        const is_first_visible = prev_visible_idx == null;
+        prev_visible_idx = idx;
+
         ui.key(c, row_key);
-        const top_pad: f32 = if (idx == 0 or date_changed or is_unread_boundary) 0 else if (grouped) grp_gap else msg_gap;
+        const top_pad: f32 = if (is_first_visible or date_changed or is_unread_boundary) 0 else if (grouped) grp_gap else msg_gap;
         const item = ui.div(c).column().wFull().pt(top_pad);
         const row = ui.div(c).row().wFull().gap(12);
         var body_id: u64 = 0;
@@ -921,6 +949,9 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
                 .failed => "Failed to send",
             };
             ui.text(c, status_label, .{ .size = 11, .color = if (m.delivery == .failed) mention_color else c.theme.muted });
+            if (m.edited and !m.redacted) {
+                ui.text(c, "(edited)", .{ .size = 11, .color = c.theme.muted });
+            }
             if (m.encrypted and m.decrypted and m.trust_state != .verified and m.trust_state != .none) {
                 const trust_lbl = switch (m.trust_state) {
                     .identity_changed => "Identity changed",
@@ -944,8 +975,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             ui.key(c, "body");
             const body_wrap = ui.div(c).column().wFull().gap(4);
             body_id = body_wrap.c.node(body_wrap.index).id;
-            ui.text(c, m.body, .{ .size = body_size, .wrap = true });
-            if (m.media) |media_content| self.renderMediaAttachment(c, sys, io, room.id, media_content);
+            self.renderMessageContent(c, sys, io, room.id, m, body_size, false);
             body_wrap.end();
             block.end();
         } else {
@@ -954,8 +984,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             ui.key(c, "body");
             const body_wrap = ui.div(c).column().wFull().gap(4);
             body_id = body_wrap.c.node(body_wrap.index).id;
-            ui.text(c, m.body, .{ .size = body_size, .wrap = true });
-            if (m.media) |media_content| self.renderMediaAttachment(c, sys, io, room.id, media_content);
+            self.renderMessageContent(c, sys, io, room.id, m, body_size, true);
             body_wrap.end();
             block.end();
         }
@@ -1395,7 +1424,28 @@ fn viewSidePanel(
     if (self.side_panel_tab == .threads) {
         const crypto_ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
         const read_only = is_preview or (room.encrypted and !crypto_ready);
-        self.threads.view(c, sys, gpa, room.title, user_id, read_only, is_preview);
+        const t_act = self.threads.view(
+            c,
+            sys,
+            gpa,
+            room.title,
+            user_id,
+            read_only,
+            is_preview,
+            self.reader.messages.items,
+            self.active_thread_root,
+        );
+        switch (t_act) {
+            .select_thread => |rid| {
+                self.setActiveThreadRoot(rid);
+                c.changed = true;
+            },
+            .back_to_list => {
+                self.setActiveThreadRoot(null);
+                c.changed = true;
+            },
+            .none => {},
+        }
         return;
     }
 
@@ -2579,6 +2629,67 @@ fn renderTransferBar(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
             box.end();
             i += 1;
         }
+    }
+}
+
+fn renderMessageContent(
+    self: *Workspace,
+    c: *ui.Context,
+    sys: design.System,
+    io: std.Io,
+    room_id: Text,
+    m: Inbox.Message,
+    body_size: f32,
+    grouped: bool,
+) void {
+    const tk = sys.tokens;
+    if (m.reply_to) |rep| {
+        const q = ui.div(c).row().wFull().maxW(520).px(8).py(4).gap(6).itemsCenter().rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+        ui.text(c, rep.sender orelse "Reply", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, rep.body orelse "Earlier message", .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        q.end();
+    }
+    if (m.redacted) {
+        ui.text(c, m.body, .{ .size = body_size, .color = tk.on_surface_variant, .wrap = true });
+    } else {
+        ui.text(c, m.body, .{ .size = body_size, .wrap = true });
+        if (grouped and m.edited) {
+            ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });
+        }
+    }
+    if (m.media) |media_content| self.renderMediaAttachment(c, sys, io, room_id, media_content);
+    if (m.reactions.len > 0) {
+        const rrow = ui.div(c).row().wFull().gap(4).wrapRows(4);
+        for (m.reactions) |r| {
+            const bg = if (r.reacted_by_me) tk.primary_container else tk.surface_low;
+            const fg = if (r.reacted_by_me) tk.on_primary_container else sys.theme.text;
+            const bd = if (r.reacted_by_me) tk.outline else tk.outline_variant;
+            design.badge(c, c.print("{s} {d}", .{ r.key, r.count }), bg, fg, bd);
+        }
+        rrow.end();
+    }
+    if (m.thread_reply_count > 0) {
+        if (m.event_id) |eid| {
+            const trow = ui.div(c).row().itemsCenter().gap(6);
+            design.icon(c, .forum, 13, tk.on_surface_variant);
+            if (ui.button(c, c.print("{d} {s}", .{ m.thread_reply_count, if (m.thread_reply_count == 1) "reply" else "replies" }), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                self.setActiveThreadRoot(eid);
+                self.side_panel_open = true;
+                self.side_panel_tab = .threads;
+                c.changed = true;
+            }
+            trow.end();
+        }
+    } else if (m.thread_root_id) |root_id| {
+        const trow = ui.div(c).row().itemsCenter().gap(6);
+        design.icon(c, .forum, 13, tk.on_surface_variant);
+        if (ui.button(c, "View thread", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            self.setActiveThreadRoot(root_id);
+            self.side_panel_open = true;
+            self.side_panel_tab = .threads;
+            c.changed = true;
+        }
+        trow.end();
     }
 }
 

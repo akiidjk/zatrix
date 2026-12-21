@@ -3027,3 +3027,89 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     try waitText(&state, &tester, "Left room");
     try std.testing.expectEqual(@as(usize, 1), stats.leaves.load(.acquire));
 }
+
+test "M9 relations render edits, redactions, reactions, reply quotes, and interactive live ThreadView" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            if (std.mem.endsWith(u8, target, "/_matrix/client/v3/login")) {
+                return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"access_token\":\"tok_m9\",\"device_id\":\"M9_DEV\"}" };
+            }
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                const n = s.sync_calls.fetchAdd(1, .monotonic);
+                if (n == 0) {
+                    return .{
+                        .status = "200 OK",
+                        .body =
+                        \\{"next_batch":"m9_1","rooms":{"join":{"!rel:matrix.test":{"state_after":{"events":[
+                        \\{"type":"m.room.name","state_key":"","sender":"@alice:matrix.test","event_id":"$rn","origin_server_ts":1000,"content":{"name":"Design Sync"}}
+                        \\]},"timeline":{"events":[
+                        \\{"type":"m.room.message","sender":"@alice:matrix.test","event_id":"$m1","origin_server_ts":1700000100000,"content":{"msgtype":"m.text","body":"Original draft"}},
+                        \\{"type":"m.room.message","sender":"@alice:matrix.test","event_id":"$e1","origin_server_ts":1700000110000,"content":{"msgtype":"m.text","body":"* Revised message","m.new_content":{"msgtype":"m.text","body":"Revised message"},"m.relates_to":{"rel_type":"m.replace","event_id":"$m1"}}},
+                        \\{"type":"m.reaction","sender":"@alice:matrix.test","event_id":"$rx1","origin_server_ts":1700000115000,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$m1","key":"+1"}}},
+                        \\{"type":"m.reaction","sender":"@bob:matrix.test","event_id":"$rx2","origin_server_ts":1700000116000,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$m1","key":"+1"}}},
+                        \\{"type":"m.room.message","sender":"@bob:matrix.test","event_id":"$r1","origin_server_ts":1700000120000,"content":{"msgtype":"m.text","body":"Looks great","m.relates_to":{"m.in_reply_to":{"event_id":"$m1"}}}},
+                        \\{"type":"m.room.message","sender":"@bob:matrix.test","event_id":"$m2","origin_server_ts":1700000130000,"content":{"msgtype":"m.text","body":"Oops secret"}},
+                        \\{"type":"m.room.redaction","sender":"@bob:matrix.test","event_id":"$red1","origin_server_ts":1700000140000,"content":{"redacts":"$m2"}},
+                        \\{"type":"m.room.message","sender":"@bob:matrix.test","event_id":"$t1","origin_server_ts":1700000150000,"content":{"msgtype":"m.text","body":"Thread detail one","m.relates_to":{"rel_type":"m.thread","event_id":"$m1","is_falling_back":true,"m.in_reply_to":{"event_id":"$m1"}}}},
+                        \\{"type":"m.room.message","sender":"@alice:matrix.test","event_id":"$t2","origin_server_ts":1700000160000,"content":{"msgtype":"m.text","body":"Thread detail two","m.relates_to":{"rel_type":"m.thread","event_id":"$m1","is_falling_back":false,"m.in_reply_to":{"event_id":"$t1"}}}}
+                        \\]}}}}}
+                        ,
+                    };
+                }
+                for (0..40) |_| {
+                    if (s.stopping.load(.acquire)) break;
+                    std.Io.sleep(s.io, .fromMilliseconds(10), .awake) catch break;
+                }
+                return .{ .status = "200 OK", .body = "{\"next_batch\":\"m9_idle\"}" };
+            }
+            return .{ .status = "200 OK", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+
+    var url_buf: [64]u8 = undefined;
+    const base_url = try server.baseUrl(&url_buf);
+    var state: State = .{ .io = io, .data_root = root };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, state.uiView(), .{ .width = 1160, .height = 720 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    state.server.set(base_url);
+    state.user.set("alice");
+    state.password.set("synthetic");
+    try tester.clickText("Sign in");
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Revised message");
+
+    // Main timeline renders edited body, (edited) marker, reaction pill, reply, redacted placeholder, and thread pill.
+    try std.testing.expect(!tester.hasText("Original draft"));
+    try std.testing.expect(!tester.hasText("Oops secret"));
+    try std.testing.expect(tester.hasText("(edited)"));
+    try std.testing.expect(tester.hasText("+1 2"));
+    try std.testing.expect(tester.hasText("Looks great"));
+    try std.testing.expect(tester.hasText("Message deleted"));
+    try std.testing.expect(tester.hasText("2 replies"));
+    // Thread replies stay hidden from the main timeline when the root is loaded.
+    try std.testing.expect(!tester.hasText("Thread detail one"));
+
+    // Clicking "2 replies" opens the live ThreadView side panel with root and replies.
+    try tester.clickText("2 replies");
+    tester.settle(0.1);
+    try std.testing.expect(state.workspace.side_panel_open);
+    try std.testing.expectEqual(@as(@TypeOf(state.workspace.side_panel_tab), .threads), state.workspace.side_panel_tab);
+    try std.testing.expect(tester.hasText("Thread detail one"));
+    try std.testing.expect(tester.hasText("Thread detail two"));
+
+    // Returning to thread list clears active_thread_root and shows the room thread summary card.
+    try tester.clickText("All threads");
+    tester.settle(0.1);
+    try std.testing.expect(tester.hasText("Open thread"));
+}
