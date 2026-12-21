@@ -990,3 +990,58 @@ test "a room that became encrypted takes no plaintext media, even before the nex
     try hub.expectNeverReceived("must stay here");
     try std.testing.expectEqual(0, hub.count("/send/m.room.message/"));
 }
+
+test "Inbox extracts live members, joined count, pinned event IDs, and ephemeral typing excluding self" {
+    var server: TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *TestServer, target: []const u8, _: []const u8, _: []const u8) TestServer.Reply {
+            if (!std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                return .{ .status = "404 Not Found", .body = "{}" };
+            }
+            const step = s.sync_calls.fetchAdd(1, .monotonic);
+            if (step == 0) {
+                return .{
+                    .status = "200 OK",
+                    .body =
+                    \\{"next_batch":"t1","rooms":{"join":{"!r:matrix.test":{"summary":{"m.joined_member_count":5},"state_after":{"events":[
+                    \\{"type":"m.room.name","state_key":"","sender":"@alice:matrix.test","event_id":"$n","origin_server_ts":1,"content":{"name":"Ops"}},
+                    \\{"type":"m.room.member","state_key":"@alice:matrix.test","sender":"@alice:matrix.test","event_id":"$ma","origin_server_ts":2,"content":{"membership":"join","displayname":"Alice"}},
+                    \\{"type":"m.room.member","state_key":"@bob:matrix.test","sender":"@bob:matrix.test","event_id":"$mb","origin_server_ts":3,"content":{"membership":"join","displayname":"Bob"}},
+                    \\{"type":"m.room.member","state_key":"@gone:matrix.test","sender":"@gone:matrix.test","event_id":"$mg","origin_server_ts":4,"content":{"membership":"leave","displayname":"Gone"}},
+                    \\{"type":"m.room.pinned_events","state_key":"","sender":"@alice:matrix.test","event_id":"$pin","origin_server_ts":5,"content":{"pinned":["$ev1","$ev2"]}}
+                    \\]},"ephemeral":{"events":[{"type":"m.typing","content":{"user_ids":["@alice:matrix.test","@bob:matrix.test"]}}]}}}}}
+                    ,
+                };
+            }
+            return .{
+                .status = "200 OK",
+                .body =
+                \\{"next_batch":"t2","rooms":{"join":{"!r:matrix.test":{"ephemeral":{"events":[{"type":"m.typing","content":{"user_ids":[]}}]}}}}}
+                ,
+            };
+        }
+    }.handle);
+    defer server.deinit();
+
+    var p: Party = undefined;
+    try p.start(&server, alice, "D1", false);
+    defer p.deinit();
+
+    try p.sync(1);
+    try std.testing.expectEqual(@as(usize, 1), p.worker.rooms.items.len);
+    const room = p.worker.rooms.items[0];
+    try std.testing.expectEqual(@as(u64, 5), room.joined_member_count);
+    try std.testing.expectEqual(@as(usize, 2), room.members.len);
+    try std.testing.expectEqualStrings("@alice:matrix.test", room.members[0].user_id);
+    try std.testing.expectEqualStrings("Bob", room.members[1].display_name.?);
+    try std.testing.expectEqual(@as(usize, 2), room.pinned_event_ids.len);
+    try std.testing.expectEqualStrings("$ev1", room.pinned_event_ids[0]);
+    try std.testing.expectEqualStrings("$ev2", room.pinned_event_ids[1]);
+
+    const typing1 = p.worker.roomTyping("!r:matrix.test");
+    try std.testing.expectEqual(@as(usize, 1), typing1.len);
+    try std.testing.expectEqualStrings("@bob:matrix.test", typing1[0]);
+
+    try p.sync(1);
+    try std.testing.expectEqual(@as(usize, 0), p.worker.roomTyping("!r:matrix.test").len);
+}
