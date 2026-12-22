@@ -214,14 +214,13 @@ pub const AuthClass = enum {
     transient,
 };
 
-/// `err` is the `MatrixHttpError` of `matrix` or of `matrix_crypto`.
-pub fn hasSoftLogout(err: anytype) bool {
+pub fn hasSoftLogout(err: matrix.errors.MatrixHttpError) bool {
     if (err.value.raw != .object) return false;
     const flag = err.value.raw.object.get("soft_logout") orelse return false;
     return flag == .bool and flag.bool;
 }
 
-pub fn isInvalidSessionMatrixError(err: anytype) bool {
+pub fn isInvalidSessionMatrixError(err: matrix.errors.MatrixHttpError) bool {
     const code = err.value.errcode;
     if (err.value.status == 401) return true;
     return std.mem.eql(u8, code, "M_UNKNOWN_TOKEN") or
@@ -229,17 +228,13 @@ pub fn isInvalidSessionMatrixError(err: anytype) bool {
         std.mem.eql(u8, code, "M_USER_DEACTIVATED");
 }
 
-fn isPermanentAuthMatrixError(err: auth.MatrixHttpError) bool {
+fn isPermanentAuthMatrixError(err: matrix.errors.MatrixHttpError) bool {
     if (isInvalidSessionMatrixError(err)) return true;
     if (err.value.status == 403 and std.mem.eql(u8, err.value.errcode, "M_FORBIDDEN")) return true;
     return false;
 }
 
-pub fn httpStatusCode(http_status: anytype) u16 {
-    return if (@typeInfo(@TypeOf(http_status)) == .@"struct") http_status.status else http_status;
-}
-
-pub fn isRefreshableMatrixError(err: anytype) bool {
+pub fn isRefreshableMatrixError(err: matrix.errors.MatrixHttpError) bool {
     return (err.value.status == 401 or std.mem.eql(u8, err.value.errcode, "M_UNKNOWN_TOKEN")) and
         !std.mem.eql(u8, err.value.errcode, "M_USER_DEACTIVATED") and
         !hasSoftLogout(err);
@@ -248,7 +243,7 @@ pub fn isRefreshableMatrixError(err: anytype) bool {
 pub fn canRefreshAfter(reason: anytype) bool {
     return switch (reason) {
         .matrix_error => |e| isRefreshableMatrixError(e),
-        .http_status => |code| httpStatusCode(code) == 401,
+        .http_status => |status| status.status == 401,
         else => false,
     };
 }
@@ -265,10 +260,10 @@ pub fn isInvalidSessionSendFailure(reason: matrix.send.Failure) bool {
     return switch (reason) {
         .invalid_base_url, .insecure_base_url, .invalid_access_token => true,
         .matrix_error => |e| isInvalidSessionMatrixError(e),
-        .http_status => |code| httpStatusCode(code) == 401,
+        .http_status => |status| status.status == 401,
         .encryption_check => |c| switch (c) {
             .matrix_error => |e| isInvalidSessionMatrixError(e),
-            .http_status => |code| httpStatusCode(code) == 401,
+            .http_status => |status| status.status == 401,
             else => false,
         },
         else => false,
@@ -279,8 +274,8 @@ pub fn classifyWhoamiFailure(reason: auth.WhoamiFailure) AuthClass {
     return switch (reason) {
         .invalid_base_url, .insecure_base_url, .invalid_access_token => .invalid_session,
         .matrix_error => |e| if (isPermanentAuthMatrixError(e)) .invalid_session else .transient,
-        .http_status => |code| if (httpStatusCode(code) == 401) .invalid_session else .transient,
-        .transport, .response_too_large, .invalid_whoami_response => .transient,
+        .http_status => |status| if (status.status == 401) .invalid_session else .transient,
+        .transport, .response_too_large, .invalid_response => .transient,
     };
 }
 
@@ -288,8 +283,8 @@ pub fn classifySyncFailure(reason: matrix.sync.Failure) AuthClass {
     return switch (reason) {
         .invalid_base_url, .insecure_base_url, .invalid_access_token => .invalid_session,
         .matrix_error => |e| if (isPermanentAuthMatrixError(e)) .invalid_session else .transient,
-        .http_status => |code| if (httpStatusCode(code) == 401) .invalid_session else .transient,
-        .transport, .response_too_large, .invalid_sync_response => .transient,
+        .http_status => |status| if (status.status == 401) .invalid_session else .transient,
+        .transport, .response_too_large, .invalid_response => .transient,
     };
 }
 
@@ -301,8 +296,8 @@ pub fn classifyRefreshFailure(reason: auth.RefreshFailure) AuthClass {
             .invalid_session
         else
             .transient,
-        .http_status => |code| if (httpStatusCode(code) == 401 or httpStatusCode(code) == 403 or httpStatusCode(code) == 404) .invalid_session else .transient,
-        .transport, .response_too_large, .invalid_refresh_response => .transient,
+        .http_status => |status| if (status.status == 401 or status.status == 403 or status.status == 404) .invalid_session else .transient,
+        .transport, .response_too_large, .invalid_response => .transient,
     };
 }
 
@@ -312,7 +307,7 @@ fn isAlreadyInvalidLogout(reason: auth.LogoutFailure) bool {
             std.mem.eql(u8, e.value.errcode, "M_UNKNOWN_TOKEN") or
             std.mem.eql(u8, e.value.errcode, "M_MISSING_TOKEN") or
             std.mem.eql(u8, e.value.errcode, "M_USER_DEACTIVATED"),
-        .http_status => |code| httpStatusCode(code) == 401,
+        .http_status => |status| status.status == 401,
         else => false,
     };
 }
@@ -343,7 +338,7 @@ pub fn refreshAndSave(
 ) auth.RefreshError!RefreshResult {
     const deadline = matrix.HttpClient.default_timeout.toDeadline(io);
     var out = try s.refresh(client, allocator, .{ .timeout = deadline });
-    defer out.deinit();
+    defer out.deinit(allocator);
     switch (out) {
         .refreshed => {
             var save_failed = false;
@@ -427,7 +422,7 @@ pub fn logout(
 ) error{ Canceled, ConcurrencyUnavailable, OutOfMemory }!LogoutOutcome {
     const deadline = matrix.HttpClient.default_timeout.toDeadline(io);
     var out = try s.logout(client, allocator, .{ .timeout = deadline });
-    defer out.deinit();
+    defer out.deinit(allocator);
     switch (out) {
         .logged_out => return clearAfterLogout(store, io, remembered),
         .failed => |reason| {
@@ -435,7 +430,7 @@ pub fn logout(
                 switch (try refreshAndSave(client, io, allocator, s, store, remembered)) {
                     .refreshed => |ref| {
                         var retry = try s.logout(client, allocator, .{ .timeout = deadline });
-                        defer retry.deinit();
+                        defer retry.deinit(allocator);
                         return switch (retry) {
                             .logged_out => clearAfterLogout(store, io, remembered),
                             .failed => |reason2| if (isAlreadyInvalidLogout(reason2))

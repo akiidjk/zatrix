@@ -296,7 +296,7 @@ fn fetch(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, source: even
             if (job.offline) return refuse(.offline);
             var ciphertext: std.Io.Writer.Allocating = .init(gpa);
             defer ciphertext.deinit();
-            switch (try receive(job, matrix.media.download(job.http, a, slot.session, file.url, &ciphertext.writer, .{ .max_body_bytes = max_fetch_bytes, .progress = slot.callback() }))) {
+            switch (try receive(job, matrix.media.download(job.http, a, &slot.session, file.url, &ciphertext.writer, .{ .max_body_bytes = max_fetch_bytes, .progress = slot.callback() }))) {
                 .content_type => {},
                 .failed => |failure| return .{ .failed = failure },
             }
@@ -316,9 +316,9 @@ fn fetchPlain(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, key: ma
     var body: std.Io.Writer.Allocating = .init(gpa);
     defer body.deinit();
     const result = if (@TypeOf(options) == matrix.media.ThumbnailOptions)
-        matrix.media.thumbnail(job.http, a, slot.session, key.thumbnail.uri.bytes, &body.writer, options)
+        matrix.media.thumbnail(job.http, a, &slot.session, key.thumbnail.uri.bytes, &body.writer, options)
     else
-        matrix.media.download(job.http, a, slot.session, key.original.bytes, &body.writer, options);
+        matrix.media.download(job.http, a, &slot.session, key.original.bytes, &body.writer, options);
     const content_type = switch (try receive(job, result)) {
         .content_type => |content_type| content_type,
         .failed => |failure| return .{ .failed = failure },
@@ -380,8 +380,8 @@ fn save(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, source: event
         writer.interface.writeAll(outcome.media.bytes) catch return writeFailure(&writer);
     } else {
         const result = switch (source) {
-            .plain => |uri| try matrix.media.download(job.http, a, slot.session, uri.bytes, &writer.interface, .{ .max_body_bytes = max_save_bytes, .progress = slot.callback() }),
-            .encrypted => |encrypted| try matrix.media.downloadEncrypted(job.http, a, slot.session, encrypted, &writer.interface, .{ .max_body_bytes = max_save_bytes, .progress = slot.callback() }),
+            .plain => |uri| try matrix.media.download(job.http, a, &slot.session, uri.bytes, &writer.interface, .{ .max_body_bytes = max_save_bytes, .progress = slot.callback() }),
+            .encrypted => |encrypted| try matrix.media.downloadEncrypted(job.http, a, &slot.session, encrypted, &writer.interface, .{ .max_body_bytes = max_save_bytes, .progress = slot.callback() }),
         };
         if (result == .failed) return .{ .failed = .from(result.failed, io) };
     }
@@ -431,7 +431,7 @@ fn upload(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request: *A
     defer file.close(io);
     const info = file.stat(io) catch |err| return try fileFailure(err);
     if (info.kind != .file) return refuse(.file);
-    const limit = switch (try matrix.media.getConfig(job.http, a, slot.session, .{})) {
+    const limit = switch (try matrix.media.getConfig(job.http, a, &slot.session, .{})) {
         .config => |config| config.max_upload_size,
         .failed => |reason| return .{ .failed = .from(reason, io) },
     };
@@ -441,13 +441,13 @@ fn upload(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request: *A
     defer std.crypto.secureZero(u8, &buffer);
     var reader = file.reader(io, &buffer);
     // The name of an encrypted file is sent only inside the encrypted event.
-    const source: events.Source = if (encrypted) switch (try matrix.media.uploadEncrypted(job.http, a, slot.session, &reader.interface, info.size, .{
+    const source: events.Source = if (encrypted) switch (try matrix.media.uploadEncrypted(job.http, a, &slot.session, &reader.interface, info.size, .{
         .max_upload_size = limit,
         .progress = slot.callback(),
     })) {
         .uploaded => |uploaded| .{ .encrypted = uploaded },
         .failed => |reason| return .{ .failed = .from(reason, io) },
-    } else switch (try matrix.media.upload(job.http, a, slot.session, &reader.interface, info.size, .{
+    } else switch (try matrix.media.upload(job.http, a, &slot.session, &reader.interface, info.size, .{
         .content_type = request.content_type,
         .filename = std.fs.path.basename(request.path),
         .max_upload_size = limit,

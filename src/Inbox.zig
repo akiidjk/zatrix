@@ -974,7 +974,7 @@ pub const Worker = struct {
         const a = action.arena.allocator();
         const http = &self.http.?;
         if (action.request == .send_media) return self.sendMediaEvent(io, a, ctx, action.request.send_media);
-        if (try RoomActions.run(io, a, http, ctx.session.*, db, action.request)) |outcome| return outcome;
+        if (try RoomActions.run(io, a, http, ctx.session, db, action.request)) |outcome| return outcome;
         return self.crypto.run(.{ .io = io, .a = a, .http = http, .session = ctx.session, .rooms = &self.client.?.store }, action.request);
     }
 

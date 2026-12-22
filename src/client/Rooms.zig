@@ -12,7 +12,7 @@ pub fn run(
     io: std.Io,
     a: std.mem.Allocator,
     http: *matrix.HttpClient,
-    session: matrix.auth.Session,
+    session: *const matrix.auth.Session,
     db: *Store,
     request: Action.Request,
 ) error{ Canceled, ConcurrencyUnavailable, OutOfMemory }!?Action.Outcome {
@@ -60,7 +60,7 @@ fn backfill(
     io: std.Io,
     a: std.mem.Allocator,
     http: *matrix.HttpClient,
-    session: matrix.auth.Session,
+    session: *const matrix.auth.Session,
     db: *Store,
     room_id: Text,
 ) error{ Canceled, ConcurrencyUnavailable, OutOfMemory }!Action.Outcome {

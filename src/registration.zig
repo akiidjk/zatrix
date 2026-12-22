@@ -28,10 +28,10 @@ pub const Outcome = union(enum) { success: auth.Session, failure: []const u8 };
 pub fn create(client: *matrix.HttpClient, gpa: std.mem.Allocator, io: std.Io, server: []const u8, user: []const u8, password: []const u8, token: []const u8) !Outcome {
     const deadline = matrix.HttpClient.default_timeout.toDeadline(io);
     var check = try auth.checkUsernameAvailable(client, gpa, server, user, .{ .scheme_policy = policy, .timeout = deadline });
-    defer check.deinit();
+    defer check.deinit(gpa);
     switch (check) {
         .available => |ok| if (!ok) return .{ .failure = taken },
-        .failed => |err| if (!check.legacyAuthUnsupported() and !(err == .http_status and err.http_status == 404)) return .{ .failure = failure(err) },
+        .failed => |err| if (!check.legacyAuthUnsupported() and !(err == .http_status and err.http_status.status == 404)) return .{ .failure = failure(err) },
     }
 
     var request: auth.RegisterRequest = .{ .username = user, .password = password, .initial_device_display_name = "Zatrix", .refresh_token = true };

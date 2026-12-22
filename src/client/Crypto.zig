@@ -155,8 +155,6 @@ const Flow = struct {
 status: std.atomic.Value(Status) = .init(if (enabled) .closed else .disabled),
 mutex: std.Io.Mutex = .init,
 engine: if (enabled) ?Engine else void = if (enabled) null else {},
-/// Requests the machine handed out once. Kept until the server accepts them.
-pending: std.ArrayList([]u8) = .empty,
 flows: std.ArrayList(Flow) = .empty,
 flush_needed: bool = false,
 flush_retry_at: ?std.Io.Timestamp = null,
@@ -178,9 +176,10 @@ pub fn retry(self: *Crypto) void {
 
 /// No other use may be running or follow.
 pub fn deinit(self: *Crypto) void {
-    if (enabled) if (self.engine) |engine| engine.machine.deinit() catch {};
-    for (self.pending.items) |json| gpa.free(json);
-    self.pending.deinit(gpa);
+    if (enabled) if (self.engine) |*engine| {
+        engine.client.deinit();
+        engine.machine.deinit() catch {};
+    };
     for (self.flows.items) |flow| freeFlow(flow);
     self.flows.deinit(gpa);
     self.clearCacheLocked();
@@ -221,8 +220,9 @@ fn openLocked(self: *Crypto, io: std.Io, ctx: OpenContext) Status {
         defer gpa.free(path);
         break :blk mc.Machine.openSqlite(path, passphrase, key.user_id, key.device_id) catch return .failed;
     } else mc.Machine.openMemory(key.user_id, key.device_id) catch return .failed;
-    self.engine = .{ .machine = machine, .client = .init(machine) };
-    self.catchUp(ctx) catch {
+    self.engine = .{ .machine = machine, .client = .init(gpa, machine) };
+    self.catchUp(io, ctx) catch {
+        self.engine.?.client.deinit();
         machine.deinit() catch {};
         self.engine = null;
         return .failed;
@@ -234,7 +234,7 @@ fn openLocked(self: *Crypto, io: std.Io, ctx: OpenContext) Status {
 /// Processes to-device messages saved while the machine was not open, and asks for the devices of
 /// the members of encrypted rooms, because their changes were not recorded either.
 /// ponytail: queries every member at each start. Save a marker if that gets slow in large rooms.
-fn catchUp(self: *Crypto, ctx: OpenContext) !void {
+fn catchUp(self: *Crypto, io: std.Io, ctx: OpenContext) !void {
     const machine = self.engine.?.machine;
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
@@ -258,9 +258,7 @@ fn catchUp(self: *Crypto, ctx: OpenContext) !void {
     if (users.count() == 0) return;
     const users_json = try std.json.Stringify.valueAlloc(a, users.keys(), .{});
     try machine.updateTrackedUsers(users_json);
-    const query = try machine.queryKeys(gpa, users_json);
-    errdefer gpa.free(query);
-    try self.pending.append(gpa, query);
+    try self.engine.?.client.queueRequests(io, try machine.queryKeys(a, users_json));
 }
 
 pub fn isEncrypted(room: *const matrix.SyncStore.Room) bool {
@@ -411,7 +409,8 @@ pub fn decrypt(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text, e
 
 fn decryptLocked(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text, event_id: Text, raw: matrix.sync.RawEvent) error{ Canceled, OutOfMemory }!Decrypted {
     if (self.engine == null) return .{ .failed = .crypto_unavailable };
-    const result = self.engine.?.client.decryptRoomEvent(a, room_id, raw) catch |err| return switch (err) {
+    const result = self.engine.?.client.decryptRoomEvent(io, a, room_id, raw) catch |err| return switch (err) {
+        error.Canceled => error.Canceled,
         error.OutOfMemory => error.OutOfMemory,
         error.CryptoError => .{ .failed = .undecryptable },
         error.StoreError, error.RuntimeError => .{ .failed = .crypto_unavailable },
@@ -423,18 +422,10 @@ fn decryptLocked(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text,
 }
 
 fn trustOf(info: std.json.Value) Trust {
-    const state = Inbox.field(info, "verification_state") orelse return .unknown_device;
-    if (state == .string) return if (std.mem.eql(u8, state.string, "Verified")) .verified else .unknown_device;
-    const level = Inbox.field(state, "Unverified") orelse return .unknown_device;
-    const map: std.StaticStringMap(Trust) = .initComptime(.{
-        .{ "UnverifiedIdentity", .unverified_identity },
-        .{ "UnsignedDevice", .unsigned_device },
-        .{ "VerificationViolation", .identity_changed },
-        .{ "MismatchedSender", .mismatched_sender },
-    });
-    if (level == .string) return map.get(level.string) orelse .unknown_device;
-    const problem = Inbox.string(level, "None") orelse return .unknown_device;
-    return if (std.mem.eql(u8, problem, "InsecureSource")) .unauthenticated_key else .unknown_device;
+    return switch (mc.verification.SenderTrust.fromEncryptionInfo(info)) {
+        .unknown => .unknown_device,
+        inline else => |trust| @field(Trust, @tagName(trust)),
+    };
 }
 
 fn cacheKey(a: std.mem.Allocator, room_id: Text, event_id: Text) ![]u8 {
@@ -519,7 +510,6 @@ pub fn flush(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *cons
 }
 
 fn flushLocked(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *const Session) !?Failure {
-    if (try self.sendPending(io, http, session)) |failure| return failure;
     const client = &self.engine.?.client;
     var outcome = try client.flushOutgoingRequests(io, gpa, http, session, .{});
     defer outcome.deinit(gpa);
@@ -545,28 +535,6 @@ fn isBackupGone(reason: anytype) bool {
     return std.mem.eql(u8, code, "M_WRONG_ROOM_KEYS_VERSION") or std.mem.eql(u8, code, "M_NOT_FOUND");
 }
 
-/// Takes ownership of `requests_json`, allocated with `gpa`.
-fn queue(self: *Crypto, requests_json: []u8) !void {
-    errdefer gpa.free(requests_json);
-    try self.pending.append(gpa, requests_json);
-}
-
-fn sendPending(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *const Session) !?Failure {
-    while (self.pending.items.len != 0) {
-        var outcome = try self.engine.?.client.sendRequests(io, gpa, http, session, self.pending.items[0], .{});
-        defer outcome.deinit(gpa);
-        const failure: ?Failure = switch (outcome) {
-            .flushed => null,
-            .failed => |failed| .from(failed.reason, io),
-        };
-        // Repeating a request that the server refuses would block the others forever.
-        const keep = if (failure) |reason| reason.retryable or reason.refreshable else false;
-        if (!keep) gpa.free(self.pending.orderedRemove(0));
-        if (failure) |reason| return reason;
-    }
-    return null;
-}
-
 pub const SendResult = union(enum) {
     /// Owned event ID, allocated with `c_allocator`.
     sent: []u8,
@@ -590,13 +558,13 @@ pub fn sendMedia(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *
     if (!enabled or self.getStatus() != .ready) return .unavailable;
     try self.mutex.lock(io);
     defer self.mutex.unlock(io);
-    return sendResult(io, try self.engine.?.client.sendEncryptedMedia(io, gpa, http, session, room_id, transaction_id, content, .{}));
+    return sendResult(io, try self.engine.?.client.sendEncryptedMedia(io, gpa, http, session, .{ .room_id = room_id, .transaction_id = transaction_id, .content = content }, .{}));
 }
 
 fn sendResult(io: std.Io, sent: anytype) SendResult {
     var outcome = sent;
     switch (outcome) {
-        .sent => |event_id| return .{ .sent = event_id },
+        .sent => |message| return .{ .sent = message.event_id },
         .failed => |reason| {
             defer outcome.deinit(gpa);
             var failure: Failure = .from(reason, io);
@@ -680,35 +648,33 @@ fn runLocked(self: *Crypto, ctx: RunContext, request: Action.Request) !Action.Ou
     switch (request) {
         .set_device_trust => |r| {
             defer self.clearCache(io);
-            try self.queue(try client.setDeviceTrust(io, gpa, r.user_id, r.device_id, r.trust));
+            try client.setDeviceTrust(io, r.user_id, r.device_id, r.trust);
             return self.sendQueued(io, http, session);
         },
         .set_user_trust => |r| {
             defer self.clearCache(io);
-            try self.queue(try client.setUserTrust(io, gpa, r.user_id, r.trust));
+            try client.setUserTrust(io, r.user_id, r.trust);
             return self.sendQueued(io, http, session);
         },
         .request_verification => |r| {
-            const started = try client.requestVerification(io, gpa, r.user_id, r.device_id);
-            defer gpa.free(started.flow_id);
-            try self.queue(started.requests_json);
-            try self.track(r.user_id, started.flow_id);
-            if (try self.sendPending(io, http, session)) |failure| return .{ .failed = failure };
-            return .{ .verification = .{ .flow_id = try a.dupe(u8, started.flow_id) } };
+            const flow_id = try client.requestVerification(io, a, r.user_id, r.device_id);
+            try self.track(r.user_id, flow_id);
+            const outcome = try self.sendQueued(io, http, session);
+            return if (outcome == .done) .{ .verification = .{ .flow_id = flow_id } } else outcome;
         },
         .request_room_verification => |r| {
             const transaction_id = matrix.send.newTransactionId(io);
-            switch (try client.sendRoomVerificationRequest(io, a, http, session, r.user_id, r.room_id, &transaction_id, .{})) {
-                .sent => |event_id| {
-                    try self.track(r.user_id, event_id);
-                    return .{ .verification = .{ .flow_id = event_id } };
+            switch (try client.sendRoomVerificationRequest(io, a, http, session, .{ .user_id = r.user_id, .room_id = r.room_id, .transaction_id = &transaction_id }, .{})) {
+                .sent => |sent| {
+                    try self.track(r.user_id, sent.event_id);
+                    return .{ .verification = .{ .flow_id = sent.event_id } };
                 },
                 .failed => |reason| return .{ .failed = .from(reason, io) },
             }
         },
         .verification_action => |r| {
             defer self.clearCache(io);
-            try self.queue(try client.verificationAction(io, gpa, r.user_id, r.flow_id, r.action));
+            try client.verificationAction(io, r.user_id, r.flow_id, r.action);
             return self.sendQueued(io, http, session);
         },
         .bootstrap_cross_signing => |r| return self.bootstrap(ctx, http, r),
@@ -744,7 +710,12 @@ fn runLocked(self: *Crypto, ctx: RunContext, request: Action.Request) !Action.Ou
 }
 
 fn sendQueued(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *const Session) !Action.Outcome {
-    return if (try self.sendPending(io, http, session)) |failure| .{ .failed = failure } else .done;
+    var outcome = try self.engine.?.client.sendQueuedRequests(io, gpa, http, session, .{});
+    defer outcome.deinit(gpa);
+    return switch (outcome) {
+        .flushed => .done,
+        .failed => |failure| .{ .failed = .from(failure.reason, io) },
+    };
 }
 
 fn bootstrap(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, request: Bootstrap) !Action.Outcome {
@@ -778,8 +749,8 @@ fn enableBackup(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, reques
         .opened => |opened| key = opened,
         .no_secret_storage => return .no_secret_storage,
         .failed => |reason| return .{ .failed = .from(reason, io) },
-    } else if (!request.replace) switch (try mc.endpoints.accountData(http, a, session, "m.secret_storage.default_key", .{})) {
-        .found => |content| {
+    } else if (!request.replace) switch (try matrix.account_data.get(http, a, session, "m.secret_storage.default_key", .{})) {
+        .content => |content| {
             const doc = matrix.parseJson(a, content) catch return refuse(.invalid_response);
             if (Inbox.string(doc.value, "key") != null) return .secret_storage_exists;
         },
