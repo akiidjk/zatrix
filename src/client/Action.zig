@@ -197,8 +197,7 @@ pub const Failure = struct {
             return out;
         }
         if (comptime eql(u8, name, "http_status")) {
-            const header = if (@typeInfo(@TypeOf(payload)) == .@"struct") payload.retry_after else null;
-            return fromStatus(session_mod.httpStatusCode(payload), header, io);
+            return fromStatus(payload.status, payload.retry_after, io);
         }
         if (comptime eql(u8, name, "transport")) return .{ .kind = .network, .retryable = true };
         if (comptime eql(u8, name, "flush")) return from(payload.reason, io);
