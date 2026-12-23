@@ -31,6 +31,8 @@ pub const Env = struct {
     me: Text,
     /// False where nothing can be sent. A redaction carries no content, so it stays possible.
     can_send: bool,
+    /// Whether the room may let the account delete messages of others.
+    can_redact_others: bool = false,
     messages: []const Inbox.Message,
     /// Root of the thread panel that is being drawn. Null for the room timeline.
     panel_root: ?Text = null,
@@ -477,7 +479,7 @@ pub fn bar(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
                 self.startEdit(m);
                 done = true;
             }
-            if (std.mem.eql(u8, m.sender, env.me) and small(c, "Delete")) self.menu_page = .delete;
+            if ((env.can_redact_others or std.mem.eql(u8, m.sender, env.me)) and small(c, "Delete")) self.menu_page = .delete;
         },
         .react => for (reaction_keys) |key| {
             ui.key(c, key);
@@ -488,7 +490,11 @@ pub fn bar(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
             }
         },
         .delete => {
-            ui.text(c, "Delete this message?", .{ .size = 11 });
+            // Display names can be faked, so another sender is named by ID.
+            if (std.mem.eql(u8, m.sender, env.me))
+                ui.text(c, "Delete this message?", .{ .size = 11 })
+            else
+                ui.text(c, c.print("Delete the message of {s}?", .{design.clip(m.sender)}), .{ .size = 11, .wrap = true });
             if (ui.button(c, "Delete message", .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
                 self.send(.redact, eid, "", null, null, "");
                 done = true;
