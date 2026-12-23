@@ -14,6 +14,7 @@ const ImageCache = @import("ui/ImageCache.zig");
 const ConnectionStates = @import("ui/ConnectionStates.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Settings = @import("ui/Settings.zig");
+const EncryptionSetup = @import("ui/EncryptionSetup.zig");
 const MessageActions = @import("ui/MessageActions.zig");
 const Workspace = @This();
 const Text = []const u8;
@@ -48,6 +49,9 @@ pub const InspectedDevices = struct {
         display_name: ?[]u8,
         verified: bool,
         cross_signing_trusted: bool,
+        blocked: bool,
+        /// Blocking or unblocking did not work.
+        failed: bool = false,
     };
 
     fn deinit(self: *InspectedDevices) void {
@@ -208,11 +212,7 @@ typing_sent_active: bool = false,
 typing_last_edit_ms: i64 = 0,
 typing_last_sent_ms: i64 = 0,
 typing_last_hash: u64 = 0,
-cross_signing_status: ?Inbox.Crypto.CrossSigningStatus = null,
-backup_version: ?[]u8 = null,
-backup_total: usize = 0,
-backup_backed_up: usize = 0,
-backup_replaced: bool = false,
+setup: EncryptionSetup = .{},
 action_notice: ?[]u8 = null,
 
 fn draftEntryAlloc(self: *Workspace, room_id: Text) !*Draft {
@@ -477,7 +477,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         purgeEditId(ctx, self.invite_input.last_id);
         for (self.spaces.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         purgeEditId(ctx, self.threads.draft.last_id);
-        purgeEditId(ctx, self.settings.recovery_key.last_id);
+        for (self.setup.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         var seen_iter = self.seen_edit_ids.keyIterator();
         while (seen_iter.next()) |id| purgeEditId(ctx, id.*);
         var scroll_iter = self.seen_scroll_ids.keyIterator();
@@ -520,7 +520,6 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     if (self.pending_select) |id| gpa.free(id);
     if (self.selected) |id| gpa.free(id);
     if (self.space_id) |id| gpa.free(id);
-    if (self.backup_version) |v| gpa.free(v);
     if (self.action_notice) |n| gpa.free(n);
     self.query.deinit();
     self.overlay_query.deinit();
@@ -530,7 +529,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.invites.deinit();
     self.threads.deinit(gpa);
     self.message_actions.deinit();
-    self.settings.deinit();
+    self.setup.deinit();
 }
 
 /// Resets workspace state for a new session, purging NanoUI composer undo history and
@@ -1169,6 +1168,19 @@ fn applyCompletedActions(self: *Workspace) bool {
             idx += 1;
             continue;
         }
+        switch (self.setup.complete(&act)) {
+            .ignored => {},
+            else => |effect| {
+                if (effect == .keys_imported) {
+                    self.reader.dirty = true;
+                    self.media_reader.dirty = true;
+                }
+                any = true;
+                act.deinit();
+                idx += 1;
+                continue;
+            },
+        }
         const is_silent = self.silent_action_ids.remove(act.id);
         if (self.backfill_action_id != null and self.backfill_action_id.? == act.id) {
             self.backfill_action_id = null;
@@ -1197,6 +1209,7 @@ fn applyCompletedActions(self: *Workspace) bool {
         const transfer_idx = self.findTransferIndex(act.id);
         var moved_action = false;
         if (!is_silent) any = true;
+        if (act.request == .set_device_trust) self.trustChanged(act.request.set_device_trust.user_id, act.request.set_device_trust.device_id, outcome == .done);
         switch (outcome) {
             .done => {
                 if (transfer_idx) |ti| {
@@ -1225,9 +1238,6 @@ fn applyCompletedActions(self: *Workspace) bool {
                 self.queueSelect(rid);
                 self.setNotice("Joined room");
             },
-            .cross_signing => |cs| {
-                self.cross_signing_status = cs;
-            },
             .devices => |devs| {
                 if (self.inspected_devices) |*old| old.deinit();
                 self.inspected_devices = null;
@@ -1247,6 +1257,7 @@ fn applyCompletedActions(self: *Workspace) bool {
                                 .display_name = dn,
                                 .verified = d.is_verified,
                                 .cross_signing_trusted = d.is_cross_signing_trusted,
+                                .blocked = d.local_trust == .blacklisted,
                             };
                             filled += 1;
                         }
@@ -1273,27 +1284,6 @@ fn applyCompletedActions(self: *Workspace) bool {
                     gpa.free(u);
                     self.devices_target_user = null;
                 }
-            },
-            .backup => |b| {
-                if (self.backup_version) |old| gpa.free(old);
-                self.backup_version = if (b.version) |v| gpa.dupe(u8, v) catch null else null;
-                self.backup_total = b.total;
-                self.backup_backed_up = b.backed_up;
-                self.backup_replaced = b.replaced;
-            },
-            .recovered => |rec| {
-                self.reader.dirty = true;
-                self.media_reader.dirty = true;
-                var msg_buf: [96]u8 = undefined;
-                const txt = std.fmt.bufPrint(&msg_buf, "Recovered {d}/{d} room keys", .{ rec.keys.imported, rec.keys.total }) catch "Recovery complete";
-                self.setNotice(txt);
-            },
-            .imported => |imp| {
-                self.reader.dirty = true;
-                self.media_reader.dirty = true;
-                var msg_buf: [96]u8 = undefined;
-                const txt = std.fmt.bufPrint(&msg_buf, "Imported {d}/{d} room keys", .{ imp.imported, imp.total }) catch "Import complete";
-                self.setNotice(txt);
             },
             .verification => self.setNotice("Verification request sent"),
             .media => |m| {
@@ -1327,7 +1317,6 @@ fn applyCompletedActions(self: *Workspace) bool {
                 self.media_reader.dirty = true;
                 self.setNotice("Media sent");
             },
-            .no_secret_storage => self.setNotice("No server key backup found"),
             .failed => |fail| {
                 if (transfer_idx) |ti| {
                     const t = &self.transfers.items[ti];
@@ -1352,6 +1341,21 @@ fn applyCompletedActions(self: *Workspace) bool {
     }
     actions.deinit(gpa);
     return any;
+}
+
+/// Reads the devices again, or marks the one that stayed as it was.
+fn trustChanged(self: *Workspace, user_id: Text, device_id: Text, done: bool) void {
+    const inspected = self.inspected_devices orelse return;
+    if (!std.mem.eql(u8, inspected.user_id, user_id)) return;
+    if (!done) {
+        for (inspected.devices) |*device| {
+            if (std.mem.eql(u8, device.device_id, device_id)) device.failed = true;
+        }
+        return;
+    }
+    if (self.devices_target_user) |old| gpa.free(old);
+    self.devices_target_user = gpa.dupe(u8, user_id) catch null;
+    self.devices_action_id = self.worker.submit(.{ .user_devices = .{ .user_id = user_id } });
 }
 
 pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("matrix").auth.Session, store: SecretStore, remembered: bool) ?Text {
@@ -1704,9 +1708,15 @@ fn viewSidePanel(
                                     const drow = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
                                     ui.text(c, dev.display_name orelse dev.device_id, .{ .size = 11, .truncate = .ellipsis });
                                     const trusted = dev.verified or dev.cross_signing_trusted;
-                                    design.statusChip(c, sys, if (trusted) "Verified" else "Unverified", if (trusted) .success else .warning);
+                                    if (dev.blocked) design.statusChip(c, sys, "Blocked", .danger) else design.statusChip(c, sys, if (trusted) "Verified" else "Unverified", if (trusted) .success else .warning);
                                     drow.end();
+                                    if (ui.button(c, if (dev.blocked) "Unblock" else "Block device", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                                        _ = self.worker.submit(.{ .set_device_trust = .{ .user_id = member.user_id, .device_id = dev.device_id, .trust = if (dev.blocked) .unset else .blacklisted } });
+                                        c.changed = true;
+                                    }
+                                    if (dev.failed) ui.text(c, "That did not work. Try again.", .{ .size = 11, .color = tk.warning, .wrap = true });
                                 }
+                                ui.text(c, "A blocked device gets no new message keys from you. It can still read what it already received.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
                             }
                         }
                     }
@@ -1892,6 +1902,24 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
     list.end();
 }
 
+/// A new recovery key is lost once its panel goes, so nothing in the app navigates away from it.
+fn holdRecoveryKey(self: *Workspace, c: *ui.Context) void {
+    if (!self.setup.holdsKey()) return;
+    if (self.main_view == .settings and self.settings.tab == .account and !self.quick_switcher_open and !self.command_palette_open) return;
+    self.main_view = .settings;
+    self.settings.tab = .account;
+    self.quick_switcher_open = false;
+    self.command_palette_open = false;
+    c.changed = true;
+    c.frameIn(0);
+}
+
+/// Runs after the frame was built, so that it sees where its clicks led.
+fn settleSetup(self: *Workspace, c: *ui.Context) void {
+    self.holdRecoveryKey(c);
+    if (self.setup.visible and !(self.main_view == .settings and self.settings.tab == .account)) self.setup.leave(c);
+}
+
 pub fn view(
     self: *Workspace,
     c: *ui.Context,
@@ -1904,6 +1932,9 @@ pub fn view(
     // Borrows the frame's room and messages, so it never outlives the frame.
     self.message_actions.env = null;
     self.handleShortcuts(c);
+    self.holdRecoveryKey(c);
+    defer self.settleSetup(c);
+    if (session) |signed_in| self.setup.poll(&self.worker, signed_in.user_id);
     const tk = system.tokens;
     var action: Action = .none;
 
@@ -1982,6 +2013,12 @@ pub fn view(
         _ = design.statusBanner(c, system, .warning, session_mod.save_warning_message, null, .warning);
     }
 
+    if (session != null and !(self.main_view == .settings and self.settings.tab == .account) and self.setup.banner(c, system)) {
+        self.main_view = .settings;
+        self.settings.tab = .account;
+        c.changed = true;
+    }
+
     // Explicit keys on body and chat keep timeline scroll IDs stable across compact toggles and banners.
     ui.key(c, "ws-body");
     const body = ui.div(c).row().wFull().grow();
@@ -1998,11 +2035,8 @@ pub fn view(
         const s_act = self.settings.view(c, system, preset, &self.customization, user_id, session == null, .{
             .status = self.worker.crypto.getStatus(),
             .verifications = self.worker.verifications.items,
-            .cross_signing = self.cross_signing_status,
-            .backup_version = self.backup_version,
-            .backup_total = self.backup_total,
-            .backup_backed_up = self.backup_backed_up,
-            .backup_replaced = self.backup_replaced,
+            .setup = if (session != null) &self.setup else null,
+            .worker = &self.worker,
             .notice = self.action_notice,
         });
         switch (s_act) {
@@ -2012,27 +2046,12 @@ pub fn view(
                 self.worker.retry();
                 c.changed = true;
             },
-            .refresh_e2ee => {
-                _ = self.worker.submit(.cross_signing_status);
-                _ = self.worker.submit(.backup_status);
-                c.changed = true;
-            },
-            .request_self_verification => {
-                _ = self.worker.submit(.{ .request_verification = .{ .user_id = user_id } });
-                c.changed = true;
-            },
             .verification_step => |vs| {
                 _ = self.worker.submit(.{ .verification_action = .{
                     .user_id = vs.user_id,
                     .flow_id = vs.flow_id,
                     .action = vs.step,
                 } });
-                c.changed = true;
-            },
-            .recover_backup => |key| {
-                _ = self.worker.submit(.{ .recover = .{ .recovery_key = key } });
-                std.crypto.secureZero(u8, @constCast(self.settings.recovery_key.text()));
-                self.settings.recovery_key.set("");
                 c.changed = true;
             },
             .none => {},

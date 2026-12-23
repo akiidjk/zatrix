@@ -33,7 +33,8 @@ pub const Request = union(enum) {
     public_rooms: PublicRooms,
 
     cross_signing_status,
-    user_identity: struct { user_id: Text },
+    /// `fetch` asks the server for the keys of the user first, so that a null identity is proven.
+    user_identity: struct { user_id: Text, fetch: bool = false },
     user_devices: struct { user_id: Text },
     set_device_trust: struct { user_id: Text, device_id: Text, trust: Crypto.LocalTrust },
     set_user_trust: struct { user_id: Text, trust: Crypto.UserTrust },
@@ -49,6 +50,8 @@ pub const Request = union(enum) {
     recover: struct { recovery_key: Text },
     export_room_keys: struct { path: Text, passphrase: Text, room_id: ?Text = null },
     import_room_keys: struct { path: Text, passphrase: Text },
+    /// Writes a new file that only the user can read, and never replaces one.
+    save_recovery_key: struct { path: Text, recovery_key: Text },
 
     fetch_media: struct { source: matrix.media_events.Source, content_type: ?Text = null },
     fetch_thumbnail: Thumbnail,
@@ -69,7 +72,8 @@ pub const Request = union(enum) {
     /// Needs no server, so it also runs while offline.
     pub fn isLocal(self: Request) bool {
         return switch (self) {
-            .cross_signing_status, .user_identity, .user_devices, .export_room_keys, .import_room_keys, .disable_backup => true,
+            .cross_signing_status, .user_devices, .export_room_keys, .import_room_keys, .disable_backup, .save_recovery_key => true,
+            .user_identity => |r| !r.fetch,
             else => false,
         };
     }
@@ -344,6 +348,7 @@ fn secrets(self: *const Action) [1]?Text {
         .bootstrap_cross_signing => |r| r.password,
         .enable_backup => |r| r.recovery_key,
         .recover => |r| r.recovery_key,
+        .save_recovery_key => |r| r.recovery_key,
         inline .export_room_keys, .import_room_keys => |r| r.passphrase,
         else => null,
     }};

@@ -165,6 +165,40 @@ fn expectDone(io: std.Io, device: *Device, others: []const *Device, request: Act
     if (action.outcome.? != .done) return error.UnexpectedOutcome;
 }
 
+/// Clicks `label` once the encryption panel of `device` shows it and runs no request.
+fn press(io: std.Io, device: *Device, others: []const *Device, label: Text) !void {
+    const deadline: Deadline = .start(io);
+    while (deadline.open()) {
+        try pump(io, others);
+        try pump(io, &.{device});
+        const setup = &device.state.workspace.setup;
+        if (setup.running != null or device.worker().hasPendingActions() or !device.tester.hasText(label)) continue;
+        try device.tester.clickText(label);
+        try pump(io, &.{device});
+        return;
+    }
+    std.log.err("no button {s}", .{label});
+    return error.Timeout;
+}
+
+/// Sets up cross-signing and key backup by clicking through the settings. Returns the recovery key.
+fn setUpThroughUi(io: std.Io, device: *Device, others: []const *Device, out: []u8) !Text {
+    try press(io, device, others, "Review encryption");
+    try press(io, device, others, "Set up encryption");
+    try press(io, device, others, "Turn on key backup");
+    const setup = &device.state.workspace.setup;
+    const deadline: Deadline = .start(io);
+    while (setup.new_key == null and deadline.open()) try pump(io, &.{device});
+    const key = setup.new_key orelse return error.MissingRecoveryKey;
+    if (key.len > out.len) return error.MissingRecoveryKey;
+    const len = key.len;
+    @memcpy(out[0..len], key);
+    try press(io, device, others, "I saved my recovery key");
+    try press(io, device, others, "Back up now");
+    try press(io, device, others, "Done");
+    return out[0..len];
+}
+
 fn cryptoReady(device: *Device) bool {
     return device.worker().crypto.getStatus() == .ready;
 }
@@ -413,19 +447,8 @@ pub fn main(init: std.process.Init) !void {
         std.log.info("step 2 passed: both decrypt and render, server stores m.room.encrypted", .{});
 
         // 3. Cross-signing and key backup.
-        try bootstrap(io, alice, &.{bob}, alice_password);
+        recovery_key = try setUpThroughUi(io, alice, &.{bob}, &recovery_buf);
         try bootstrap(io, bob, &.{alice}, bob_password);
-        {
-            var enabled = try act(io, alice, &.{bob}, .{ .enable_backup = .{} });
-            defer enabled.deinit();
-            const key = switch (enabled.outcome.?) {
-                .backup_enabled => |backup| backup.recovery_key orelse return error.MissingRecoveryKey,
-                else => return error.BackupNotEnabled,
-            };
-            if (key.len > recovery_buf.len) return error.MissingRecoveryKey;
-            @memcpy(recovery_buf[0..key.len], key);
-            recovery_key = recovery_buf[0..key.len];
-        }
         try expectDone(io, alice, &.{bob}, .back_up_room_keys);
         {
             var status = try act(io, alice, &.{bob}, .backup_status);

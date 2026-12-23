@@ -1,0 +1,499 @@
+//! Headless user flows of encryption setup against the loopback homeserver. They need `-Dcrypto`.
+const std = @import("std");
+const ui = @import("nanoui").ui;
+const desktop = @import("main.zig");
+const Inbox = @import("Inbox.zig");
+const TestHomeserver = @import("client/TestHomeserver.zig");
+const gpa = std.heap.c_allocator;
+const io = std.testing.io;
+const Text = []const u8;
+
+const alice = "@alice:matrix.test";
+const bob = "@bob:matrix.test";
+const room = "!secret:matrix.test";
+
+const login_password = "synthetic";
+const account_password = "uia-only-password";
+const passphrase = "synthetic passphrase";
+
+const set_up_banner = "Encryption is not set up for your account.";
+const not_held = "This device does not hold your encryption identity.";
+const ready = "Cross-signing and key backup are ready.";
+const backup_exists = "A key backup exists on the server, but this device does not use it. Connect to it with its recovery key, or replace it.";
+
+/// Devices `A` and `C` of alice and `B` of bob.
+fn startHub(hub: *TestHomeserver) !void {
+    try hub.start(&.{.{ .id = room, .encrypted = true, .members = &.{ alice, bob } }});
+    try hub.register(alice, "A");
+    try hub.register(bob, "B");
+    try hub.register(alice, "C");
+    hub.password = account_password;
+}
+
+const Device = struct {
+    hub: *TestHomeserver,
+    tmp: std.testing.TmpDir,
+    root: [:0]u8,
+    state: desktop.State,
+    tester: ui.Tester,
+
+    /// Signs in as the registered device at `index`.
+    fn start(self: *Device, hub: *TestHomeserver, index: usize) !void {
+        self.hub = hub;
+        self.tmp = std.testing.tmpDir(.{ .iterate = true });
+        self.root = try self.tmp.dir.realPathFileAlloc(io, ".", gpa);
+        self.state = .{ .io = io, .data_root = self.root };
+        try self.tester.init(std.testing.allocator, self.state.uiView(), .{ .width = 1200, .height = 1600 });
+        errdefer self.deinit();
+        try desktop.settleRequest(&self.state, &self.tester);
+        var url: [64]u8 = undefined;
+        self.state.server.set(try hub.server.baseUrl(&url));
+        self.state.user.set("alice");
+        self.state.password.set(login_password);
+        hub.login_device = index;
+        try self.tester.clickText("Sign in");
+        try desktop.settleRequest(&self.state, &self.tester);
+        try std.testing.expect(self.state.session != null);
+    }
+
+    fn deinit(self: *Device) void {
+        self.tester.deinit();
+        self.state.deinit();
+        gpa.free(self.root);
+        self.tmp.cleanup();
+    }
+
+    fn setup(self: *Device) *@import("ui/EncryptionSetup.zig") {
+        return &self.state.workspace.setup;
+    }
+
+    fn frame(self: *Device) void {
+        self.tester.ctx.changed = true;
+        self.tester.settle(0.05);
+    }
+
+    fn waitText(self: *Device, text: Text) !void {
+        // A key file takes many hashing rounds, which are slow in a debug build.
+        const end = std.Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(120));
+        while (std.Io.Timestamp.now(io, .awake).nanoseconds < end.nanoseconds) {
+            self.tester.settle(0.02);
+            if (self.tester.hasText(text)) return;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        std.debug.print("missing text: {s}\n", .{text});
+        for (self.tester.ctx.nodes.items) |node| if (node.content == .text) std.debug.print("  | {s}\n", .{node.content.text.str});
+        return error.TextTimeout;
+    }
+
+    /// Waits until no request of the panel runs, so that its buttons react.
+    fn idle(self: *Device) !void {
+        for (0..2000) |_| {
+            self.tester.settle(0.02);
+            const s = self.setup();
+            if (s.running == null and s.identity_id == null and s.keys_id == null and s.backup_id == null and !self.state.workspace.worker.hasPendingActions()) {
+                self.frame();
+                return;
+            }
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        return error.Busy;
+    }
+
+    fn click(self: *Device, label: Text) !void {
+        try self.waitText(label);
+        try self.idle();
+        try self.tester.clickText(label);
+        self.frame();
+    }
+
+    fn openSecurity(self: *Device) void {
+        self.state.workspace.main_view = .settings;
+        self.state.workspace.settings.tab = .account;
+        self.frame();
+    }
+
+    /// Creates the identity and the backup. The result is the recovery key, owned by the caller.
+    fn setUpAll(self: *Device) ![]u8 {
+        self.openSecurity();
+        try self.click("Set up encryption");
+        try self.click("Turn on key backup");
+        const key = try self.newKey();
+        errdefer gpa.free(key);
+        try self.click("I saved my recovery key");
+        try self.waitText(ready);
+        return key;
+    }
+
+    fn newKey(self: *Device) ![]u8 {
+        try self.waitText("Your new recovery key");
+        const key = self.setup().new_key.?;
+        try std.testing.expect(self.tester.hasText(key));
+        return gpa.dupe(u8, key);
+    }
+};
+
+fn expectNotOnDisk(dir: std.Io.Dir, secret: Text) !void {
+    var walker = try dir.walk(std.testing.allocator);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        // SQLite removes its journals while the walk runs.
+        const bytes = entry.dir.readFileAlloc(io, entry.basename, std.testing.allocator, .unlimited) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        defer std.testing.allocator.free(bytes);
+        try std.testing.expect(std.mem.find(u8, bytes, secret) == null);
+    }
+}
+
+/// The server may see the account password in the request that asks for it, and nowhere else.
+fn expectPasswordOnlyInUia(hub: *TestHomeserver) !void {
+    hub.mutex.lockUncancelable(io);
+    defer hub.mutex.unlock(io);
+    for (hub.log.items, hub.bodies.items) |line, body| {
+        try std.testing.expect(std.mem.find(u8, line, account_password) == null);
+        if (std.mem.find(u8, body, account_password) == null) continue;
+        try std.testing.expect(std.mem.find(u8, line, "keys/device_signing/upload") != null);
+    }
+}
+
+fn skipWithoutCrypto() !void {
+    if (!Inbox.Crypto.enabled) return error.SkipZigTest;
+}
+
+test "a first device sets up encryption, and the recovery key is shown once and held" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+
+    try a.waitText(set_up_banner);
+    try a.click("Review encryption");
+    try a.click("Set up encryption");
+    try a.click("Turn on key backup");
+    const key = try a.newKey();
+    defer gpa.free(key);
+
+    // Nothing in the app leaves the panel.
+    _ = a.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    _ = a.tester.shortcut(.{ .key = ',', .cmd = true });
+    _ = a.tester.shortcut(.{ .key = 'k', .cmd = true });
+    a.frame();
+    try a.tester.clickText("Done");
+    a.frame();
+    try a.tester.clickText("Appearance");
+    a.frame();
+    try a.tester.clickText("Sign out");
+    a.frame();
+    try std.testing.expect(a.state.session != null);
+    try std.testing.expectEqual(.settings, a.state.workspace.main_view);
+    try std.testing.expectEqual(.account, a.state.workspace.settings.tab);
+    try std.testing.expect(!a.state.workspace.quick_switcher_open);
+    try std.testing.expect(a.tester.hasText(key));
+
+    try a.click("Copy");
+    try std.testing.expectEqualStrings(key, a.tester.clipboard.items);
+
+    var files = std.testing.tmpDir(.{});
+    defer files.cleanup();
+    const dir = try files.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir);
+    const path = try std.fs.path.join(gpa, &.{ dir, "key.txt" });
+    defer gpa.free(path);
+    a.setup().dialog_path = path;
+    try a.click("Save to file…");
+    try a.waitText("Recovery key saved. Move the file somewhere safe.");
+    const saved = try files.dir.readFileAlloc(io, "key.txt", std.testing.allocator, .unlimited);
+    defer std.testing.allocator.free(saved);
+    try std.testing.expectEqualStrings(key, std.mem.trimEnd(u8, saved, "\n"));
+    if (std.Io.File.Permissions.has_executable_bit) {
+        const stat = try files.dir.statFile(io, "key.txt", .{});
+        try std.testing.expectEqual(0o600, stat.permissions.toMode() & 0o777);
+    }
+    try files.dir.writeFile(io, .{ .sub_path = "other.txt", .data = "keep me" });
+    const other = try std.fs.path.join(gpa, &.{ dir, "other.txt" });
+    defer gpa.free(other);
+    a.setup().dialog_path = other;
+    try a.click("Save to file…");
+    try a.waitText("That file already exists. Choose another name.");
+    const kept = try files.dir.readFileAlloc(io, "other.txt", std.testing.allocator, .unlimited);
+    defer std.testing.allocator.free(kept);
+    try std.testing.expectEqualStrings("keep me", kept);
+
+    try a.click("I saved my recovery key");
+    try a.waitText(ready);
+    try std.testing.expectEqual(null, a.setup().new_key);
+    try std.testing.expect(!a.tester.hasText(key));
+    try a.click("Done");
+    try std.testing.expect(!a.tester.hasText("Review encryption"));
+
+    a.openSecurity();
+    try a.click("Back up now");
+    try a.waitText("0/0 room keys backed up");
+
+    try a.click("Turn off backup…");
+    try a.waitText("This device stops adding keys to the backup. The backup and the keys already in it stay on the server, and the recovery key keeps working.");
+    try a.click("Turn off backup");
+    try a.waitText(backup_exists);
+    try std.testing.expectEqual(1, hub.backups.items.len);
+
+    try a.click("Replace backup…");
+    try a.click("Cancel");
+    try std.testing.expectEqual(1, hub.backups.items.len);
+    try a.click("Replace backup…");
+    try a.waitText("Replacing creates a new backup and a new recovery key. The old recovery key stops working, and keys that are only in the old backup are lost.");
+    try a.click("Replace and create a new key");
+    const replaced = try a.newKey();
+    defer gpa.free(replaced);
+    try std.testing.expect(!std.mem.eql(u8, key, replaced));
+    try std.testing.expectEqual(2, hub.backups.items.len);
+    try a.click("I saved my recovery key");
+    try a.waitText(ready);
+
+    for ([_]Text{ key, replaced }) |secret| {
+        try hub.expectNeverReceived(secret);
+        try expectNotOnDisk(a.tmp.dir, secret);
+    }
+}
+
+test "a second device never creates an identity by itself, and takes it over with the recovery key" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var first: Device = undefined;
+    try first.start(&hub, 0);
+    defer first.deinit();
+    const key = try first.setUpAll();
+    defer gpa.free(key);
+
+    var second: Device = undefined;
+    try second.start(&hub, 2);
+    defer second.deinit();
+    try second.waitText("This device is not verified.");
+    second.openSecurity();
+    try second.waitText(not_held);
+    try second.waitText("Verify this device");
+    try std.testing.expect(!second.tester.hasText("Set up encryption"));
+    try std.testing.expect(!second.tester.hasText("Turn on key backup"));
+    const uploads = hub.count("keys/device_signing/upload");
+
+    second.setup().recovery_key.set("EsTa wrong");
+    try second.click("Use recovery key");
+    try second.waitText("That recovery key does not match.");
+    try std.testing.expectEqualStrings("", second.setup().recovery_key.text());
+
+    second.setup().recovery_key.set(key);
+    try second.click("Use recovery key");
+    try second.waitText(ready);
+    try std.testing.expectEqualStrings("", second.setup().recovery_key.text());
+    try std.testing.expectEqual(uploads, hub.count("keys/device_signing/upload"));
+    try hub.expectNeverReceived(key);
+    try expectNotOnDisk(second.tmp.dir, key);
+}
+
+test "replacing an identity is confirmed and asks for the account password again after a wrong one" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var first: Device = undefined;
+    try first.start(&hub, 0);
+    defer first.deinit();
+    const key = try first.setUpAll();
+    defer gpa.free(key);
+
+    var second: Device = undefined;
+    try second.start(&hub, 2);
+    defer second.deinit();
+    second.openSecurity();
+    try second.waitText(not_held);
+    const uploads = hub.count("keys/device_signing/upload");
+
+    try second.click("Reset identity…");
+    try second.waitText("Reset identity");
+    try second.click("Cancel");
+    try std.testing.expectEqual(uploads, hub.count("keys/device_signing/upload"));
+
+    // Leaving the tab wipes what was typed.
+    try second.click("Reset identity…");
+    try second.click("Reset identity");
+    try second.waitText("Confirm password");
+    second.setup().password.set("half typed");
+    try second.click("Appearance");
+    try std.testing.expectEqualStrings("", second.setup().password.text());
+    second.openSecurity();
+
+    try second.click("Reset identity…");
+    try second.click("Reset identity");
+    try second.waitText("Confirm password");
+    second.setup().password.set("not the password");
+    try second.click("Confirm password");
+    try second.waitText("Wrong password. Enter it again.");
+    try std.testing.expectEqualStrings("", second.setup().password.text());
+    second.setup().password.set(account_password);
+    try second.click("Confirm password");
+    // The new identity is here, and the backup of the old one is offered for recovery or replacement.
+    try second.waitText(backup_exists);
+    try expectPasswordOnlyInUia(&hub);
+    try expectNotOnDisk(second.tmp.dir, account_password);
+}
+
+test "a server that asks for another login stage is explained" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    a.openSecurity();
+    try a.waitText("Set up encryption");
+    hub.fault = .{ .match = "keys/device_signing/upload", .status = "401 Unauthorized", .body = "{\"flows\":[{\"stages\":[\"m.login.sso\"]}],\"params\":{},\"session\":\"s\"}" };
+    try a.click("Set up encryption");
+    try a.waitText("This server asks for a sign-in step that Zatrix does not support. Do this step in another Matrix client.");
+    try std.testing.expect(!a.tester.hasText("Confirm password"));
+}
+
+test "existing secret storage takes its recovery key" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    const key = try a.setUpAll();
+    defer gpa.free(key);
+    // Another client deleted the backup and left secret storage behind.
+    hub.backups.clearRetainingCapacity();
+    try a.click("Refresh status");
+    try a.click("Turn on key backup");
+    try a.waitText("This account already has secret storage. Enter its recovery key to use it, or replace it.");
+    a.setup().recovery_key.set(key);
+    try a.click("Turn on with this key");
+    try a.waitText(ready);
+    try std.testing.expectEqual(null, a.setup().new_key);
+    try std.testing.expectEqualStrings("", a.setup().recovery_key.text());
+    try hub.expectNeverReceived(key);
+}
+
+test "the banner waits for the state of the account, and stays dismissed" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    hub.fault = .{ .match = "keys/query", .status = "500 Internal Server Error", .count = std.math.maxInt(usize) };
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    a.openSecurity();
+    try a.waitText("Could not check the state of your account.");
+    try std.testing.expect(a.tester.hasText("Checking…"));
+    try std.testing.expect(!a.tester.hasText("Set up encryption"));
+    try a.click("Done");
+    try std.testing.expect(!a.tester.hasText("Review encryption"));
+
+    hub.mutex.lockUncancelable(io);
+    hub.fault = null;
+    hub.mutex.unlock(io);
+    a.openSecurity();
+    try a.waitText("Set up encryption");
+    try a.click("Done");
+    try a.waitText(set_up_banner);
+    try a.click("Dismiss");
+    try std.testing.expect(!a.tester.hasText(set_up_banner));
+    a.openSecurity();
+    try a.waitText("Set up encryption");
+    try a.click("Done");
+    try std.testing.expect(!a.tester.hasText(set_up_banner));
+}
+
+test "room keys are exported to a file and imported on another device" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    a.openSecurity();
+    try a.waitText("Set up encryption");
+    _ = a.state.workspace.worker.enqueueText(room, "synthetic message") orelse return error.EnqueueRefused;
+    for (0..2000) |_| {
+        a.tester.settle(0.02);
+        if (hub.count("/send/m.room.encrypted/") != 0) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.NothingSent;
+
+    var files = std.testing.tmpDir(.{ .iterate = true });
+    defer files.cleanup();
+    const dir = try files.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir);
+    const path = try std.fs.path.join(gpa, &.{ dir, "keys.txt" });
+    defer gpa.free(path);
+    a.setup().dialog_path = path;
+
+    try a.click("Export room keys…");
+    try a.waitText("The file can decrypt your encrypted messages. Keep it private and delete it when you no longer need it.");
+    a.setup().passphrase.set("short");
+    a.setup().passphrase_again.set("short");
+    try a.click("Choose file and export");
+    try a.waitText("Use at least 8 characters.");
+    a.setup().passphrase.set(passphrase);
+    a.setup().passphrase_again.set("something else");
+    try a.click("Choose file and export");
+    try a.waitText("The passphrases differ.");
+    try std.testing.expectError(error.FileNotFound, files.dir.statFile(io, "keys.txt", .{}));
+    a.setup().passphrase_again.set(passphrase);
+    try a.click("Choose file and export");
+    try a.waitText("Room keys exported.");
+    try std.testing.expectEqualStrings("", a.setup().passphrase.text());
+    try std.testing.expectEqualStrings("", a.setup().passphrase_again.text());
+    try expectNotOnDisk(files.dir, passphrase);
+
+    var second: Device = undefined;
+    try second.start(&hub, 2);
+    defer second.deinit();
+    second.openSecurity();
+    second.setup().dialog_path = path;
+    try second.click("Import room keys…");
+    second.setup().import_passphrase.set("wrong passphrase");
+    try second.click("Choose file and import");
+    try second.waitText("Wrong passphrase, or not a room key file.");
+    try std.testing.expectEqualStrings("", second.setup().import_passphrase.text());
+    second.setup().import_passphrase.set(passphrase);
+    try second.click("Choose file and import");
+    try second.waitText("Imported 1 of 1 room keys, 0 failed.");
+    try hub.expectNeverReceived(passphrase);
+    try expectNotOnDisk(second.tmp.dir, passphrase);
+}
+
+test "a member's device is blocked and unblocked" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var b: Device = undefined;
+    try b.start(&hub, 1);
+    defer b.deinit();
+    b.openSecurity();
+    try b.waitText("Set up encryption");
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    a.state.workspace.side_panel_open = true;
+    a.state.workspace.side_panel_tab = .members;
+    a.frame();
+    try a.click("Devices");
+    try a.click("Block device");
+    try a.waitText("Blocked");
+    try a.waitText("A blocked device gets no new message keys from you. It can still read what it already received.");
+    try a.click("Unblock");
+    try a.waitText("Block device");
+    try std.testing.expect(!a.tester.hasText("Blocked"));
+}

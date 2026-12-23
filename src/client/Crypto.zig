@@ -620,6 +620,14 @@ pub fn run(self: *Crypto, ctx: RunContext, request: Action.Request) error{Cancel
     };
 }
 
+fn writeFailure(err: anyerror) error{Canceled}!Action.Outcome {
+    return switch (err) {
+        error.Canceled => error.Canceled,
+        error.PathAlreadyExists => refuse(.file_exists),
+        else => refuse(.file),
+    };
+}
+
 fn refuse(kind: Failure.Kind) Action.Outcome {
     return .{ .failed = .{ .kind = kind, .retryable = kind == .crypto_unavailable } };
 }
@@ -631,7 +639,7 @@ fn runLocked(self: *Crypto, ctx: RunContext, request: Action.Request) !Action.Ou
     const session = ctx.session;
     switch (request) {
         .cross_signing_status => return .{ .cross_signing = try client.crossSigningStatus(io) },
-        .user_identity => |r| return .{ .identity = (try client.userIdentity(io, a, r.user_id)).value },
+        .user_identity => |r| if (!r.fetch) return .{ .identity = (try client.userIdentity(io, a, r.user_id)).value },
         .user_devices => |r| return .{ .devices = (try client.userDevices(io, a, r.user_id)).value },
         .disable_backup => {
             try client.disableBackup(io);
@@ -639,7 +647,12 @@ fn runLocked(self: *Crypto, ctx: RunContext, request: Action.Request) !Action.Ou
         },
         .export_room_keys => |r| {
             const file = try client.exportRoomKeys(io, a, r.room_id, r.passphrase, mc.backup.default_export_rounds);
-            Media.writeFile(io, r.path, file) catch |err| return if (err == error.Canceled) error.Canceled else refuse(.file);
+            Media.writeFile(io, r.path, file) catch |err| return writeFailure(err);
+            return .done;
+        },
+        .save_recovery_key => |r| {
+            const line = try std.mem.concat(a, u8, &.{ r.recovery_key, "\n" });
+            Media.writeFile(io, r.path, line) catch |err| return writeFailure(err);
             return .done;
         },
         .import_room_keys => |r| {
@@ -654,6 +667,17 @@ fn runLocked(self: *Crypto, ctx: RunContext, request: Action.Request) !Action.Ou
     }
     const http = ctx.http orelse return refuse(.offline);
     switch (request) {
+        // Only the fetching form gets here.
+        .user_identity => |r| {
+            const users = try std.json.Stringify.valueAlloc(a, &[_]Text{r.user_id}, .{});
+            const machine = self.engine.?.machine;
+            // Tracked, so that sync reports later changes.
+            try machine.updateTrackedUsers(users);
+            try client.queueRequests(io, try machine.queryKeys(a, users));
+            const sent = try self.sendQueued(io, http, session);
+            if (sent != .done) return sent;
+            return .{ .identity = (try client.userIdentity(io, a, r.user_id)).value };
+        },
         .set_device_trust => |r| {
             defer self.clearCache(io);
             try client.setDeviceTrust(io, r.user_id, r.device_id, r.trust);

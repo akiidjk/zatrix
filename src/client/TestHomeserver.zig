@@ -25,6 +25,8 @@ account_data: std.StringArrayHashMapUnmanaged(Value) = .empty,
 backups: std.ArrayList(Backup) = .empty,
 media: std.ArrayList(struct { bytes: Text, content_type: Text }) = .empty,
 max_upload: usize = 1024 * 1024,
+/// Index of the registered device that the next password sign-in gets.
+login_device: usize = 0,
 /// Account password, asked for when an identity is replaced.
 password: Text = "synthetic-password",
 /// Grows with every change of device or cross-signing keys.
@@ -140,11 +142,11 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
         return reply(a, .{ .access_token = try std.mem.concat(a, u8, &.{ "tok-", old["ref-".len..] }), .refresh_token = old });
     }
     if (std.mem.endsWith(u8, target, "/login")) {
-        // The one password sign-in of the UI tests: the first registered device.
-        const device = self.users.keys()[0];
+        // The password sign-in of the UI tests.
+        const device = self.users.keys()[self.login_device];
         return reply(a, .{
             .flows = &[_]struct { type: Text }{.{ .type = "m.login.password" }},
-            .user_id = self.users.values()[0],
+            .user_id = self.users.values()[self.login_device],
             .device_id = device,
             .access_token = try std.mem.concat(a, u8, &.{ "tok-", device }),
         });

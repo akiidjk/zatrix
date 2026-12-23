@@ -2,6 +2,7 @@ const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
+const EncryptionSetup = @import("EncryptionSetup.zig");
 const Settings = @This();
 
 pub const Tab = enum(usize) {
@@ -49,11 +50,9 @@ pub const Tab = enum(usize) {
 pub const E2EEState = struct {
     status: Inbox.Crypto.Status = .disabled,
     verifications: []const Inbox.Crypto.Verification = &.{},
-    cross_signing: ?Inbox.Crypto.CrossSigningStatus = null,
-    backup_version: ?[]const u8 = null,
-    backup_total: usize = 0,
-    backup_backed_up: usize = 0,
-    backup_replaced: bool = false,
+    /// Set for a signed-in session.
+    setup: ?*EncryptionSetup = null,
+    worker: ?*Inbox.Worker = null,
     notice: ?[]const u8 = null,
 };
 
@@ -62,14 +61,11 @@ pub const Action = union(enum) {
     close,
     sign_out,
     retry_crypto,
-    refresh_e2ee,
-    request_self_verification,
     verification_step: struct {
         user_id: []const u8,
         flow_id: []const u8,
         step: Inbox.Crypto.VerificationAction,
     },
-    recover_backup: []const u8,
 };
 
 tab: Tab = .appearance,
@@ -81,14 +77,8 @@ send_read_receipts: bool = true,
 show_typing: bool = true,
 link_previews: bool = false,
 saved_notice: bool = false,
-recovery_key: ui.TextBuffer = .{},
 
 const all_tabs = [_]Tab{ .appearance, .account, .notifications, .accessibility, .shortcuts, .privacy };
-
-pub fn deinit(self: *Settings) void {
-    std.crypto.secureZero(u8, @constCast(self.recovery_key.text()));
-    self.recovery_key.deinit();
-}
 
 pub fn view(
     self: *Settings,
@@ -333,7 +323,7 @@ fn previewMsg(c: *ui.Context, sys: design.System, initials: []const u8, author: 
 }
 
 fn viewAccount(
-    self: *Settings,
+    _: *Settings,
     c: *ui.Context,
     sys: design.System,
     user_id: []const u8,
@@ -386,28 +376,7 @@ fn viewAccount(
             action = .retry_crypto;
         }
     } else if (e2ee.status == .ready) {
-        // Cross-signing & backup summary
-        const summary_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8).wrapRows(6);
-        const cs_text = if (e2ee.cross_signing) |cs|
-            if (cs.is_complete) "Cross-signing complete" else "Cross-signing incomplete"
-        else
-            "Cross-signing status not loaded";
-        ui.text(c, cs_text, .{ .size = 12, .color = tk.on_surface_variant });
-        const act_row = ui.div(c).row().gap(6);
-        if (ui.button(c, "Refresh status", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
-            action = .refresh_e2ee;
-        }
-        if (ui.button(c, "Verify this device", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) {
-            action = .request_self_verification;
-        }
-        act_row.end();
-        summary_row.end();
-
-        if (e2ee.backup_version) |ver| {
-            ui.text(c, c.print("Room key backup v{s} · {d}/{d} keys backed up", .{ ver, e2ee.backup_backed_up, e2ee.backup_total }), .{ .size = 12, .color = tk.success });
-        } else if (e2ee.backup_replaced) {
-            ui.text(c, "Key backup was replaced by another device. Recover with your recovery key below.", .{ .size = 12, .color = tk.warning, .wrap = true });
-        }
+        if (e2ee.setup) |setup| setup.view(c, sys, e2ee.worker.?, user_id);
 
         // Active SAS verifications
         for (e2ee.verifications, 0..) |v, idx| {
@@ -456,15 +425,6 @@ fn viewAccount(
             btns.end();
             vbox.end();
         }
-
-        // Recovery key input (secret-scrubbed)
-        design.hLine(c, tk.outline_variant);
-        const rec_submitted = sys.field(c, &self.recovery_key, "Key backup recovery key", "EsT... recovery key", true);
-        const rec_clicked = ui.button(c, "Recover encrypted history", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
-        if (rec_submitted or rec_clicked) {
-            const key = std.mem.trim(u8, self.recovery_key.text(), " \t\r\n");
-            if (key.len > 0) action = .{ .recover_backup = key };
-        }
     }
     sec_card.end();
 
@@ -474,7 +434,8 @@ fn viewAccount(
     ui.text(c, if (is_preview) "Exit preview session" else "Sign out of Zatrix", .{ .size = 13, .weight = .semibold });
     ui.text(c, if (is_preview) "Return to the sign-in screen." else "Local unencrypted room cache stays on disk after sign-out.", .{ .size = 12, .color = tk.on_surface_variant });
     out_col.end();
-    if (ui.button(c, if (is_preview) "Exit preview" else "Sign out", .{ .variant = .danger, .size = 12, .focusable = true }).clicked) {
+    const holds_key = if (e2ee.setup) |setup| setup.holdsKey() else false;
+    if (ui.button(c, if (is_preview) "Exit preview" else "Sign out", .{ .variant = .danger, .size = 12, .focusable = true, .disabled = holds_key }).clicked) {
         action = .sign_out;
     }
     out_row.end();
