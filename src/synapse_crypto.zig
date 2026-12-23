@@ -58,6 +58,7 @@ const Device = struct {
         self.tester.settle(0.2);
         try self.tester.clickText("Sign in");
         try desktop.settleRequest(&self.state, &self.tester);
+        self.state.workspace.setup.banner_dismissed = false;
         if (self.state.session == null or !self.state.remembered) return error.ExpectedSession;
     }
 
