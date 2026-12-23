@@ -63,7 +63,8 @@ Zatrix ships with three built-in presets — **Mono** (dark monochrome, default)
 | --- | --- |
 | `Ctrl+K` | Quick switcher |
 | `Ctrl+Shift+P` | Command palette |
-| `Ctrl+F` | Search |
+| `Ctrl+F` | Search messages |
+| `Ctrl+Shift+F` | Focus the room filter |
 | `Ctrl+,` | Settings |
 | `Enter` / `Shift+Enter` | Send message / insert newline |
 

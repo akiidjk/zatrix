@@ -8,6 +8,7 @@ pub const Crypto = @import("client/Crypto.zig");
 pub const Media = @import("client/Media.zig");
 pub const RoomActions = @import("client/Rooms.zig");
 pub const Moderation = @import("client/Moderation.zig");
+const Search = @import("client/Search.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
 const Session = matrix.auth.Session;
@@ -1112,6 +1113,8 @@ pub const Worker = struct {
             .send_relation => |*request| return self.sendRelation(io, a, ctx, request),
             .redact_event => |*request| return self.redactEvent(io, a, ctx, request),
             .focus_moderation => |focus| return self.focusModeration(focus),
+            .search_server => |request| return Search.server(io, a, http, ctx.session, &self.client.?.store, request),
+            .search_history => |request| return Search.history(io, a, &self.crypto, db, request),
             else => {},
         }
         if (try Moderation.run(io, a, http, ctx.session, &self.client.?.store, action.request)) |outcome| return outcome;
@@ -1200,7 +1203,7 @@ pub const Worker = struct {
         return null;
     }
 
-    fn runLocalActions(self: *Worker, io: std.Io, ctx: *WorkContext) void {
+    fn runLocalActions(self: *Worker, io: std.Io, ctx: *WorkContext, db: *Store) void {
         for (ctx.actions.items) |*action| {
             if (!action.request.isLocal()) {
                 action.fail(.offline);
@@ -1208,6 +1211,10 @@ pub const Worker = struct {
             }
             if (action.request == .focus_moderation) {
                 action.outcome = self.focusModeration(action.request.focus_moderation) catch |err| .{ .failed = .fromError(err) };
+                continue;
+            }
+            if (action.request == .search_history) {
+                action.outcome = Search.history(io, action.arena.allocator(), &self.crypto, db, action.request.search_history) catch |err| .{ .failed = .fromError(err) };
                 continue;
             }
             action.outcome = self.crypto.run(.{
@@ -1283,7 +1290,7 @@ pub const Worker = struct {
             .db = &db,
             .rooms = &self.client.?.store,
         });
-        if (ctx.local_only) self.runLocalActions(io, ctx);
+        if (ctx.local_only) self.runLocalActions(io, ctx, &db);
         if (is_new_client) {
             if (ctx.local_only or ctx.cache_only or !self.loaded) {
                 const rooms = self.snapshotRooms() catch {
@@ -1899,6 +1906,15 @@ pub const Reader = struct {
         return true;
     }
 
+    /// Widens the window towards an older message, fourfold per read up to `max_pinned_limit`.
+    pub fn loadTowards(self: *Reader) bool {
+        if (self.loading_older or !self.has_older or self.limit >= max_pinned_limit) return false;
+        self.requested_limit = @min(max_pinned_limit, self.limit *| 4);
+        self.loading_older = true;
+        self.dirty = true;
+        return true;
+    }
+
     pub fn setLimit(self: *Reader, limit: usize) void {
         self.limit = @max(default_page_size, limit);
         self.requested_limit = null;
@@ -1927,7 +1943,7 @@ pub const Reader = struct {
         trust_state: Crypto.Trust = .none,
     };
 
-    fn normalizeDecryptedEvent(wa: std.mem.Allocator, outer: std.json.Value, inner: std.json.Value, event_id: Text) !std.json.Value {
+    pub fn normalizeDecryptedEvent(wa: std.mem.Allocator, outer: std.json.Value, inner: std.json.Value, event_id: Text) !std.json.Value {
         if (outer != .object or inner != .object) return inner;
         var merged = try outer.object.clone(wa);
         if (inner.object.get("type")) |t| try merged.put(wa, "type", t);

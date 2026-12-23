@@ -627,6 +627,7 @@ test {
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
     _ = @import("moderation_test.zig");
+    _ = @import("search_tests.zig");
 }
 
 test "build details open and close without a session" {
