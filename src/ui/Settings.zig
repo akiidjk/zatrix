@@ -310,8 +310,22 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         design.hLine(c, tk.outline_variant);
         const pm = ui.div(c).column().wFull().p(12).gap(custom.density.messageGap()).bg(sys.theme.background);
         previewMsg(c, sys, "ER", "Elena Rostova", "14:08", "Pushed the 0.3 timeline anchor fix to main.");
+        {
+            const div = ui.div(c).row().wFull().itemsCenter().gap(8);
+            ui.div(c).grow().h(1).bg(tk.mention).end();
+            ui.text(c, "NEW", .{ .size = 10, .weight = .semibold, .color = tk.mention });
+            ui.div(c).grow().h(1).bg(tk.mention).end();
+            div.end();
+        }
         previewMsg(c, sys, "AR", "Alex Rivera", "14:21", "Checking the Paper preset in daylight.");
         pm.end();
+        design.hLine(c, tk.outline_variant);
+        {
+            const pc = ui.div(c).row().wFull().px(12).py(8).itemsCenter().justifyBetween().gap(8).bg(tk.surface);
+            ui.text(c, "Message #general...", .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+            design.badge(c, "Send", sys.theme.accent, sys.theme.accent_text, null);
+            pc.end();
+        }
         preview.end();
         wrap.end();
     }
@@ -539,10 +553,20 @@ fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
 }
 
 fn viewPrivacy(self: *Settings, c: *ui.Context, sys: design.System) void {
+    const tk = sys.tokens;
     const card = design.sectionCard(c, sys);
     defer card.end();
     ui.text(c, "Privacy", .{ .size = sys.scaleFont(16), .weight = .semibold });
     _ = ui.toggle(c, "Send read receipts", &self.send_read_receipts);
     _ = ui.toggle(c, "Show typing indicators", &self.show_typing);
     _ = ui.toggle(c, "Inline link previews", &self.link_previews);
+    if (self.link_previews) {
+        const sample = ui.div(c).row().wFull().p(10).gap(12).itemsCenter().justifyBetween().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+        const col = ui.div(c).column().grow().gap(2);
+        ui.text(c, "zatrix.dev/roadmap", .{ .size = 11, .color = tk.on_surface_variant });
+        ui.text(c, "Zatrix Desktop Release Notes", .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
+        col.end();
+        ui.text(c, "Preview active", .{ .size = 11, .weight = .medium, .color = tk.success });
+        sample.end();
+    }
 }

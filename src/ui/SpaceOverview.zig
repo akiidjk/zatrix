@@ -252,7 +252,51 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
 
     if (data.status_notice) |msg| design.statusChip(c, sys, msg, .info);
 
-    if (data.space != null) {
+    if (data.space) |space| {
+        {
+            const banner = if (compact)
+                ui.div(c).column().wFull().p(16).gap(12).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1)
+            else
+                ui.div(c).row().wFull().p(16).itemsCenter().justifyBetween().gap(16).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+            defer banner.end();
+            const left = ui.div(c).row().itemsCenter().gap(12);
+            {
+                const mono = ui.div(c).size(44, 44).rounded(sys.radius).bg(sys.theme.accent).center();
+                ui.text(c, spaceMonogram(c, space.title), .{ .size = 15, .weight = .bold, .color = sys.theme.accent_text });
+                mono.end();
+            }
+            {
+                const info = ui.div(c).column().gap(3);
+                ui.text(c, design.clip(space.title), .{ .size = sys.scaleFont(20), .weight = .bold, .truncate = .ellipsis });
+                ui.text(c, design.clip(space.id), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                info.end();
+            }
+            left.end();
+
+            var listed_rooms: usize = 0;
+            for (self.listing.rooms.items) |r| {
+                if (!std.mem.eql(u8, r.id, space.id)) listed_rooms += 1;
+            }
+            var joined_in_space: usize = 0;
+            for (data.rooms) |r| {
+                if (space.contains(r.id)) joined_in_space += 1;
+            }
+            const stats = ui.div(c).row().itemsCenter().gap(16);
+            {
+                const s1 = ui.div(c).column().gap(1);
+                ui.text(c, c.print("{d}", .{listed_rooms}), .{ .size = 14, .weight = .semibold });
+                ui.text(c, "Rooms", .{ .size = 11, .color = tk.on_surface_variant });
+                s1.end();
+            }
+            ui.div(c).w(1).h(28).bg(tk.surface_highest).end();
+            {
+                const s2 = ui.div(c).column().gap(1);
+                ui.text(c, c.print("{d}", .{joined_in_space}), .{ .size = 14, .weight = .semibold, .color = tk.success });
+                ui.text(c, "Joined", .{ .size = 11, .color = tk.on_surface_variant });
+                s2.end();
+            }
+            stats.end();
+        }
         {
             const bar = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
             ui.text(c, "Rooms in this Space", .{ .size = sys.scaleFont(15), .weight = .semibold });
@@ -383,6 +427,13 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
     {
         const table = tableBox(c, sys);
         defer table.end();
+        if (c.size.w >= design.space.compact_breakpoint) {
+            const th = ui.div(c).row().wFull().px(14).py(7).itemsCenter().justifyBetween().bg(tk.surface);
+            ui.text(c, "ROOM & TOPIC", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, "STATUS", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            th.end();
+            design.hLine(c, tk.outline_variant);
+        }
         for (listing.rooms.items) |room| {
             // The hierarchy starts with the Space itself.
             if (listing.source == .space and std.mem.eql(u8, room.id, listing.space_id)) continue;
@@ -497,6 +548,19 @@ fn viewEmpty(self: *SpaceOverview, c: *ui.Context, sys: design.System, message: 
 
 fn tableBox(c: *ui.Context, sys: design.System) @TypeOf(ui.div(c)) {
     return ui.div(c).column().wFull().rounded(sys.radius).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).clip();
+}
+
+fn spaceMonogram(c: *ui.Context, title: Text) Text {
+    const clean = design.clip(title);
+    var words = std.mem.tokenizeAny(u8, clean, " ");
+    const w1 = words.next() orelse return "S";
+    const len1 = std.unicode.utf8ByteSequenceLength(w1[0]) catch 1;
+    const c1 = w1[0..@min(w1.len, len1)];
+    if (words.next()) |w2| {
+        const len2 = std.unicode.utf8ByteSequenceLength(w2[0]) catch 1;
+        return c.print("{s}{s}", .{ c1, w2[0..@min(w2.len, len2)] });
+    }
+    return c1;
 }
 
 /// A text field with its button. Returns the trimmed text once it is submitted and not empty.

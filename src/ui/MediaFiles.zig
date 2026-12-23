@@ -326,6 +326,14 @@ pub fn viewFull(
         if ((self.active_tab == 0 or self.active_tab == 2) and file_count > 0) {
             ui.text(c, "Shared files", .{ .size = sys.scaleFont(16), .weight = .semibold });
             const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
+            if (!compact) {
+                const th = ui.div(c).row().wFull().px(14).py(7).itemsCenter().gap(12).bg(tk.surface);
+                ui.text(c, "FILENAME", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+                ui.spacer(c);
+                ui.text(c, "TYPE · SIZE · ACTIONS", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+                th.end();
+                design.hLine(c, tk.outline_variant);
+            }
             var shown: usize = 0;
             for (live_messages, 0..) |m, idx| {
                 const media = m.media orelse continue;
@@ -390,6 +398,14 @@ pub fn viewFull(
     if (self.active_tab == 0 or self.active_tab == 2) {
         ui.text(c, "Shared files", .{ .size = sys.scaleFont(16), .weight = .semibold });
         const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
+        if (!compact) {
+            const th = ui.div(c).row().wFull().px(14).py(7).itemsCenter().gap(12).bg(tk.surface);
+            ui.text(c, "FILENAME", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.spacer(c);
+            ui.text(c, "TYPE · SIZE · DATE", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            th.end();
+            design.hLine(c, tk.outline_variant);
+        }
         for (sample_files, 0..) |file, i| {
             if (i > 0) design.hLine(c, tk.outline_variant);
             ui.key(c, file.name);
