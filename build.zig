@@ -85,7 +85,25 @@ pub fn build(b: *std.Build) void {
     const synapse = b.addSystemCommand(&.{"sh"});
     synapse.addFileArg(b.path("src/synapse.sh"));
     synapse.addDirectoryArg(sdk.path("infra/synapse"));
-    synapse.addArtifactArg(probe);
+    if (crypto_lib) |lib| {
+        // The loader looks for the library beside each probe.
+        const probe_files = b.addWriteFiles();
+        _ = probe_files.addCopyFile(lib, crypto_lib_name);
+        synapse.addFileArg(probe_files.addCopyFile(probe.getEmittedBin(), "zatrix-synapse"));
+        const crypto_probe = b.addExecutable(.{ .name = "zatrix-synapse-crypto", .root_module = b.createModule(.{
+            .root_source_file = b.path("src/synapse_crypto.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "nanoui", .module = nanoui.module("nanoui") },
+                .{ .name = "build_options", .module = build_options_mod },
+                .{ .name = "matrix", .module = sdk.module("matrix") },
+                .{ .name = "matrix_sqlite", .module = sdk.module("matrix_sqlite") },
+                .{ .name = "matrix_crypto", .module = sdk.module("matrix_crypto") },
+            },
+        }) });
+        synapse.addFileArg(probe_files.addCopyFile(crypto_probe.getEmittedBin(), "zatrix-synapse-crypto"));
+    } else synapse.addArtifactArg(probe);
     synapse.has_side_effects = true;
     b.step("synapse", "Exercise registration and sign-in against disposable Synapse").dependOn(&synapse.step);
     const secret_mod = b.createModule(.{
