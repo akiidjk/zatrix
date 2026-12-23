@@ -16,6 +16,7 @@ const ConnectionStates = @import("ui/ConnectionStates.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Settings = @import("ui/Settings.zig");
 const MessageActions = @import("ui/MessageActions.zig");
+const Moderation = @import("ui/Moderation.zig");
 const Workspace = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
@@ -182,6 +183,7 @@ search: Search = .{},
 invites: Invites = .{},
 threads: ThreadView = .{},
 message_actions: MessageActions = .{},
+moderation: Moderation = .{},
 media: MediaFiles = .{},
 settings: Settings = .{},
 customization: design.ThemeCustomization = .{},
@@ -534,6 +536,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.invites.deinit();
     self.threads.deinit(gpa);
     self.message_actions.deinit();
+    self.moderation.deinit();
     self.settings.deinit();
 }
 
@@ -607,6 +610,7 @@ fn select(self: *Workspace, io: std.Io, id: ?Text) void {
     self.setStagedNotice(null);
     self.setActiveThreadRoot(null);
     self.message_actions.roomChanged();
+    self.moderation.roomChanged();
 }
 
 /// Filters the room list to a Space, or to nothing for Home. A listing in flight is forgotten.
@@ -1107,7 +1111,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
     }
 }
 
-fn initial(name: Text) Text {
+pub fn initial(name: Text) Text {
     if (name.len == 0) return "#";
     const start: usize = if (name.len > 1 and name[0] == '@') 1 else 0;
     const len = std.unicode.utf8ByteSequenceLength(name[start]) catch return "#";
@@ -1181,6 +1185,11 @@ fn applyCompletedActions(self: *Workspace) bool {
             idx += 1;
             continue;
         };
+        if (self.moderation.complete(&act)) {
+            any = true;
+            idx += 1;
+            continue;
+        }
         if (act.request == .send_relation or act.request == .redact_event) {
             const done = self.message_actions.complete(act);
             if (done.draft_key) |key| if (self.drafts.getPtr(key)) |draft| {
@@ -1444,6 +1453,8 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.quick_switcher_open = false;
         } else if (self.command_palette_open) {
             self.command_palette_open = false;
+        } else if (self.main_view == .timeline and self.moderation.escape()) {
+            c.changed = true;
         } else if (self.main_view == .timeline and self.message_actions.escape()) {
             return;
         } else if (self.main_view == .search) {
@@ -1664,6 +1675,7 @@ fn viewSidePanel(
                     c.changed = true;
                 }
                 mgmt.end();
+                self.moderation.settings(c, sys);
             }
 
             const actions = design.sectionCard(c, sys);
@@ -1702,7 +1714,10 @@ fn viewSidePanel(
                 }
             } else {
                 const crypto_ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
-                const row = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+                const own = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+                const row = ui.div(c).row().wFull().gap(10).itemsCenter().control();
+                const own_hit = c.interact(row.index, .{ .focusable = true });
+                c.addA11y(row.index, .button, "You (signed in)", "", false, true);
                 const av = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
                 ui.text(c, initial(user_id), .{ .size = 10, .weight = .bold });
                 av.end();
@@ -1711,6 +1726,12 @@ fn viewSidePanel(
                 ui.text(c, "You (signed in)", .{ .size = 11, .color = tk.on_surface_variant });
                 col.end();
                 row.end();
+                if (own_hit.clicked) {
+                    self.moderation.toggle(user_id);
+                    c.changed = true;
+                }
+                self.moderation.details(c, sys, user_id);
+                own.end();
 
                 var other_count: usize = 0;
                 for (room.members) |member| {
@@ -1718,18 +1739,8 @@ fn viewSidePanel(
                     other_count += 1;
                     ui.key(c, c.print("mem:{s}", .{member.user_id}));
                     const mcard = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-                    const mrow = ui.div(c).row().wFull().gap(10).itemsCenter();
-                    const label = member.display_name orelse member.user_id;
-                    const mav = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
-                    ui.text(c, initial(label), .{ .size = 10, .weight = .bold });
-                    mav.end();
-                    const mcol = ui.div(c).column().grow().gap(1);
-                    ui.text(c, label, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-                    if (member.display_name != null) {
-                        ui.text(c, member.user_id, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
-                    }
-                    mcol.end();
-                    mrow.end();
+                    if (Moderation.person(c, sys, member.user_id, member.display_name)) self.moderation.toggle(member.user_id);
+                    self.moderation.details(c, sys, member.user_id);
                     if (crypto_ready) {
                         const act_row = ui.div(c).row().wFull().gap(6);
                         if (ui.button(c, "Verify", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
@@ -1764,6 +1775,7 @@ fn viewSidePanel(
                     }
                     mcard.end();
                 }
+                self.moderation.others(c, sys);
                 if (other_count == 0) {
                     ui.text(c, "Other room members are not listed here yet.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
                 }
@@ -1987,6 +1999,11 @@ pub fn view(
     if (active) |room| {
         if (!std.mem.eql(u8, self.selected orelse "", room.id)) self.select(io, room.id);
     } else if (self.selected != null) self.select(io, null);
+    self.moderation.env = null;
+    if (session != null) if (self.selected) |id| {
+        self.moderation.env = .{ .worker = &self.worker, .room = id, .generation = self.session_generation, .seen_edit_ids = &self.seen_edit_ids };
+        self.moderation.focus(&self.worker, id);
+    };
     if (session) |s| if (self.selected) |id| {
         if (self.room_states.getPtr(id)) |rs| {
             var pin = rs.pinnedMinPos();
@@ -2525,6 +2542,7 @@ pub fn view(
             .can_send = !room.encrypted or ready,
             .messages = messages,
             .compact = compact,
+            .can_redact_others = if (self.moderation.state()) |found| found.redact_others != .denied else false,
             .generation = self.session_generation,
             .seen_edit_ids = &self.seen_edit_ids,
         };

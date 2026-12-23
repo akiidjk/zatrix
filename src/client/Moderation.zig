@@ -1,0 +1,346 @@
+//! Moderation and basic room settings: what the focused room lets the account do, and the requests
+//! that do it. Permissions are predictions from synced state, and the server decides.
+const std = @import("std");
+const matrix = @import("matrix");
+const Action = @import("Action.zig");
+const Inbox = @import("../Inbox.zig");
+const Moderation = @This();
+const ce = matrix.community_events;
+const permissions = matrix.permissions;
+const Decision = permissions.Decision;
+const SyncStore = matrix.SyncStore;
+const UserId = matrix.UserId;
+const Value = std.json.Value;
+const Text = []const u8;
+
+/// The specification caps names at 255 bytes. Topics and reasons have no limit there.
+pub const max_name = 255;
+pub const max_topic = 1000;
+pub const max_reason = 500;
+
+pub const Role = enum {
+    user,
+    moderator,
+    admin,
+
+    pub fn label(self: Role) Text {
+        return switch (self) {
+            .user => "User",
+            .moderator => "Moderator",
+            .admin => "Admin",
+        };
+    }
+};
+
+/// What the side panel shows. Only this is checked, never every member.
+pub const Focus = struct { room_id: Text, user_id: ?Text = null, bans: bool = false };
+
+/// A role change that can be offered. `irreversible` if the account cannot undo it.
+pub const Offer = struct { irreversible: bool };
+
+pub const Member = struct {
+    user_id: Text,
+    membership: enum { join, invite },
+    /// Creators of version 12 rooms have no level and outrank everyone.
+    creator: bool = false,
+    /// Null when the power levels are missing or malformed.
+    level: ?i64 = null,
+    kick: Decision = .denied,
+    ban: Decision = .denied,
+    /// Indexed by `Role`. Null for the current role and for changes the server would refuse.
+    roles: [3]?Offer = @splat(null),
+};
+
+pub const Ban = struct { user_id: Text, display_name: ?Text = null, unban: Decision };
+
+pub const State = struct {
+    room_id: Text,
+    name: Text = "",
+    topic: Text = "",
+    join_rule: ?ce.JoinRule = null,
+    set_name: Decision,
+    set_topic: Decision,
+    set_join_rule: Decision,
+    redact_others: Decision,
+    invited: []const Inbox.RoomMember = &.{},
+    banned_count: usize = 0,
+    /// Filled while `Focus.bans`.
+    banned: []const Ban = &.{},
+    /// The focused user, while in the room.
+    member: ?Member = null,
+};
+
+/// Null unless the room is joined. The result lives in `keep`, and nothing else does.
+pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focus: Focus) error{OutOfMemory}!?State {
+    const room = store.rooms.getPtr(focus.room_id) orelse return null;
+    if (room.membership != .join) return null;
+    const own = UserId.parseHistorical(me) catch return null;
+    var scratch: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    const check: Check = .{ .a = a, .room = room, .own = own };
+    // Stands for any other user of the default level.
+    const other = UserId.parseHistorical("@_:invalid") catch unreachable;
+    var state: State = .{
+        .room_id = try keep.dupe(u8, focus.room_id),
+        .set_name = try check.can(.{ .send_state = .{ .event_type = "m.room.name" } }),
+        .set_topic = try check.can(.{ .send_state = .{ .event_type = "m.room.topic" } }),
+        .set_join_rule = try check.can(.{ .send_state = .{ .event_type = "m.room.join_rules" } }),
+        .redact_others = try check.can(.{ .redact = other }),
+    };
+    if (try stateContent(a, room, "m.room.name")) |content| state.name = try keep.dupe(u8, Inbox.string(content, "name") orelse "");
+    if (try stateContent(a, room, "m.room.topic")) |content| state.topic = try keep.dupe(u8, Inbox.string(content, "topic") orelse "");
+    if (try decode(a, room, "m.room.join_rules", "")) |event| {
+        if (ce.JoinRules.parse(event)) |rules| state.join_rule = rules.rule else |_| {}
+    }
+
+    var invited: std.ArrayList(Inbox.RoomMember) = .empty;
+    var banned: std.ArrayList(Ban) = .empty;
+    for (room.state.keys(), room.state.values()) |key, raw| {
+        if (!std.mem.eql(u8, key.event_type, "m.room.member")) continue;
+        const member = try parseMember(a, raw) orelse continue;
+        if (member.membership == .ban) state.banned_count += 1;
+        if (member.membership != .invite and !(member.membership == .ban and focus.bans)) continue;
+        const user_id = try keep.dupe(u8, member.user_id.bytes);
+        const name: ?Text = if (member.displayname) |text| try keep.dupe(u8, text) else null;
+        if (member.membership == .invite) {
+            try invited.append(keep, .{ .user_id = user_id, .display_name = name });
+        } else try banned.append(keep, .{ .user_id = user_id, .display_name = name, .unban = try check.can(.{ .unban = member.user_id }) });
+    }
+    state.invited = invited.items;
+    state.banned = banned.items;
+    if (focus.user_id) |user_id| if (try selected(check, user_id)) |found| {
+        state.member = found;
+        state.member.?.user_id = try keep.dupe(u8, found.user_id);
+    };
+    return state;
+}
+
+fn selected(check: Check, user_id: Text) !?Member {
+    const a = check.a;
+    const raw = check.room.stateEvent("m.room.member", user_id) orelse return null;
+    const parsed = try parseMember(a, raw) orelse return null;
+    var out: Member = .{
+        .user_id = parsed.user_id.bytes,
+        .membership = switch (parsed.membership) {
+            .join => .join,
+            .invite => .invite,
+            else => return null,
+        },
+    };
+    const self = std.mem.eql(u8, user_id, check.own.bytes);
+    // Removing oneself is leaving the room.
+    if (!self) {
+        out.kick = try check.can(.{ .kick = parsed.user_id });
+        out.ban = try check.can(.{ .ban = parsed.user_id });
+    }
+
+    const create = if (try decode(a, check.room, "m.room.create", "")) |event| ce.Create.parse(event) catch null else null;
+    var my_creator = false;
+    if (create) |found| if (found.room_version.hasAdditionalCreators()) {
+        out.creator = found.isCreator(user_id);
+        my_creator = found.isCreator(check.own.bytes);
+    };
+    if (out.creator) return out;
+    const version: ce.RoomVersion = if (create) |found| found.room_version else .{ .unknown = "" };
+    const levels = if (try decode(a, check.room, "m.room.power_levels", "")) |event| ce.PowerLevels.parse(event, version) catch null else null;
+    if (levels) |found| out.level = found.userLevel(user_id);
+
+    for (std.enums.values(Role)) |role| {
+        const offer = &out.roles[@backingInt(role)];
+        const found = levels orelse {
+            // Unknown: the worker reads the current levels before it changes anything.
+            offer.* = .{ .irreversible = self or role == .admin };
+            continue;
+        };
+        const new: i64 = switch (role) {
+            .user => found.users_default orelse 0,
+            .moderator => 50,
+            .admin => 100,
+        };
+        const is_current = if (role == .user) found.users.get(user_id) == null else found.users.get(user_id) == new;
+        if (is_current) continue;
+        var content = (try stateContent(a, check.room, "m.room.power_levels")).?;
+        if (!try withRole(a, &content, user_id, role)) continue;
+        if (try check.can(.{ .set_power_levels = content }) == .denied) continue;
+        offer.* = .{ .irreversible = !my_creator and if (self) new < out.level.? else new >= found.userLevel(check.own.bytes) };
+    }
+    return out;
+}
+
+const Check = struct {
+    a: std.mem.Allocator,
+    room: *const SyncStore.Room,
+    own: UserId,
+
+    fn can(self: Check, action: permissions.Action) !Decision {
+        return permissions.check(self.a, self.room, self.own, self.own, action);
+    }
+};
+
+/// Null when absent or malformed.
+fn decode(a: std.mem.Allocator, room: *const SyncStore.Room, event_type: Text, state_key: Text) error{OutOfMemory}!?matrix.Event {
+    const raw = room.stateEvent(event_type, state_key) orelse return null;
+    const decoded = raw.decode(a) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidEvent => return null,
+    };
+    return decoded.value;
+}
+
+fn stateContent(a: std.mem.Allocator, room: *const SyncStore.Room, event_type: Text) !?Value {
+    const event = try decode(a, room, event_type, "") orelse return null;
+    return Inbox.field(event.raw, "content");
+}
+
+fn parseMember(a: std.mem.Allocator, raw: anytype) !?ce.Member {
+    const decoded = raw.decode(a) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidEvent => return null,
+    };
+    return ce.Member.parse(decoded.value) catch null;
+}
+
+/// Sets only the entry of `user_id`. False if `content` cannot hold it.
+fn withRole(a: std.mem.Allocator, content: *Value, user_id: Text, role: Role) error{OutOfMemory}!bool {
+    if (content.* != .object) return false;
+    if (content.object.getPtr("users") == null) {
+        if (role == .user) return true;
+        try content.object.put(a, "users", .{ .object = .empty });
+    }
+    const users = content.object.getPtr("users").?;
+    if (users.* != .object) return false;
+    switch (role) {
+        .user => _ = users.object.orderedRemove(user_id),
+        .moderator => try users.object.put(a, user_id, .{ .number_string = "50" }),
+        .admin => try users.object.put(a, user_id, .{ .number_string = "100" }),
+    }
+    return true;
+}
+
+const Context = struct {
+    io: std.Io,
+    a: std.mem.Allocator,
+    http: *matrix.HttpClient,
+    session: *const matrix.auth.Session,
+    rooms: *const SyncStore,
+};
+
+/// Runs a moderation request, or returns null if it is another kind of request.
+pub fn run(
+    io: std.Io,
+    a: std.mem.Allocator,
+    http: *matrix.HttpClient,
+    session: *const matrix.auth.Session,
+    rooms: *const SyncStore,
+    request: Action.Request,
+) !?Action.Outcome {
+    const ctx: Context = .{ .io = io, .a = a, .http = http, .session = session, .rooms = rooms };
+    const api = matrix.rooms;
+    switch (request) {
+        inline .kick_user, .ban_user, .unban_user => |r, tag| {
+            if (r.reason) |reason| if (reason.len > max_reason) return invalid;
+            const send = switch (tag) {
+                .kick_user => api.kick,
+                .ban_user => api.ban,
+                else => api.unban,
+            };
+            return switch (try send(http, a, session, r, .{})) {
+                .failed => |reason| .{ .failed = .from(reason, io) },
+                else => .done,
+            };
+        },
+        .set_role => |r| return try setRole(ctx, r.room_id, r.user_id, r.role),
+        .set_room_name => |r| {
+            if (r.name.len > max_name) return invalid;
+            return try put(ctx, r.room_id, "m.room.name", try std.json.Stringify.valueAlloc(a, .{ .name = r.name }, .{}));
+        },
+        .set_room_topic => |r| return try setTopic(ctx, r.room_id, r.topic),
+        .set_join_rule => |r| return try put(ctx, r.room_id, "m.room.join_rules", if (r.public) "{\"join_rule\":\"public\"}" else "{\"join_rule\":\"invite\"}"),
+        else => return null,
+    }
+}
+
+const invalid: Action.Outcome = .{ .failed = .{ .kind = .invalid_request } };
+
+fn put(ctx: Context, room_id: Text, event_type: Text, content: Text) !Action.Outcome {
+    return switch (try matrix.rooms.putState(ctx.http, ctx.a, ctx.session, .{ .room_id = room_id, .event_type = event_type, .content = content }, .{})) {
+        .sent => .done,
+        .failed => |reason| .{ .failed = .from(reason, ctx.io) },
+    };
+}
+
+const Current = union(enum) { content: Value, missing, failed: Action.Failure };
+
+/// The content the server holds now. Numbers keep their text, so writing it back changes nothing.
+fn read(ctx: Context, room_id: Text, event_type: Text) !Current {
+    switch (try matrix.rooms.getState(ctx.http, ctx.a, ctx.session, .{ .room_id = room_id, .event_type = event_type }, .{})) {
+        .content => |bytes| {
+            const value = std.json.parseFromSliceLeaky(Value, ctx.a, bytes, .{ .parse_numbers = false }) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return .{ .failed = .{ .kind = .invalid_response } },
+            };
+            return .{ .content = value };
+        },
+        .failed => |reason| {
+            const failure: Action.Failure = .from(reason, ctx.io);
+            return if (failure.kind == .not_found) .missing else .{ .failed = failure };
+        },
+    }
+}
+
+/// Reads the levels right before the change and alters only one entry. Never builds them from
+/// defaults, which would hand out or take away rights.
+fn setRole(ctx: Context, room_id: Text, user_id: Text, role: Role) !Action.Outcome {
+    const unusable: Action.Outcome = .{ .failed = .{ .kind = .unusable_power_levels } };
+    var content = switch (try read(ctx, room_id, "m.room.power_levels")) {
+        .content => |value| value,
+        .missing => return unusable,
+        .failed => |failure| return if (failure.kind == .invalid_response) unusable else .{ .failed = failure },
+    };
+    const room = ctx.rooms.rooms.getPtr(room_id) orelse return .{ .failed = .{ .kind = .forbidden } };
+    const create = if (try decode(ctx.a, room, "m.room.create", "")) |event| ce.Create.parse(event) catch null else null;
+    const version: ce.RoomVersion = if (create) |found| found.room_version else .{ .unknown = "" };
+    var raw: std.json.ObjectMap = .empty;
+    try raw.put(ctx.a, "type", .{ .string = "m.room.power_levels" });
+    try raw.put(ctx.a, "state_key", .{ .string = "" });
+    try raw.put(ctx.a, "content", content);
+    const event = matrix.Event.fromValue(.{ .object = raw }) catch return unusable;
+    const levels = ce.PowerLevels.parse(event, version) catch return unusable;
+    // A retry after a lost answer finds the change already made.
+    const current = levels.users.get(user_id);
+    if (switch (role) {
+        .user => current == null,
+        .moderator => current == 50,
+        .admin => current == 100,
+    }) return .done;
+    if (!try withRole(ctx.a, &content, user_id, role)) return unusable;
+    const own = UserId.parseHistorical(ctx.session.user_id) catch return invalid;
+    if (try permissions.check(ctx.a, room, own, own, .{ .set_power_levels = content }) == .denied) return .{ .failed = .{ .kind = .forbidden } };
+    return put(ctx, room_id, "m.room.power_levels", try std.json.Stringify.valueAlloc(ctx.a, content, .{}));
+}
+
+/// Keeps unknown fields, and replaces the rich form (`m.topic`, Matrix 1.15) with the new text,
+/// because clients prefer it over `topic`.
+fn setTopic(ctx: Context, room_id: Text, topic: Text) !Action.Outcome {
+    if (topic.len > max_topic) return invalid;
+    var content: Value = switch (try read(ctx, room_id, "m.room.topic")) {
+        .content => |value| value,
+        .missing => .{ .object = .empty },
+        .failed => |failure| return .{ .failed = failure },
+    };
+    if (content != .object) return .{ .failed = .{ .kind = .invalid_response } };
+    try content.object.put(ctx.a, "topic", .{ .string = topic });
+    if (content.object.getPtr("m.topic")) |rich| {
+        if (topic.len == 0 or rich.* != .object) {
+            _ = content.object.orderedRemove("m.topic");
+        } else {
+            var block: std.json.ObjectMap = .empty;
+            try block.put(ctx.a, "body", .{ .string = topic });
+            var list: std.json.Array = .init(ctx.a);
+            try list.append(.{ .object = block });
+            try rich.object.put(ctx.a, "m.text", .{ .array = list });
+        }
+    }
+    return put(ctx, room_id, "m.room.topic", try std.json.Stringify.valueAlloc(ctx.a, content, .{}));
+}

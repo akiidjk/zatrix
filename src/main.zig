@@ -626,6 +626,7 @@ test {
     _ = @import("Workspace.zig");
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
+    _ = @import("moderation_test.zig");
     _ = @import("search_tests.zig");
 }
 
