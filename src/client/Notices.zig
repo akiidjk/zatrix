@@ -1,0 +1,196 @@
+//! Which events of one committed sync batch deserve a notification, by the account push rules.
+const std = @import("std");
+const matrix = @import("matrix");
+const session_mod = @import("../session.zig");
+const Crypto = @import("Crypto.zig");
+const PushRules = @import("PushRules.zig");
+const Inbox = @import("../Inbox.zig");
+const Notices = @This();
+const gpa = session_mod.zeroing_gpa;
+const Text = []const u8;
+
+pub const Notice = struct {
+    /// At most one `message` per room and batch. `read` says that the room was read.
+    kind: enum { message, read },
+    room_id: []u8 = &.{},
+    /// Names are untrusted: bounded and without control characters.
+    room: []u8 = &.{},
+    sender: []u8 = &.{},
+    /// Plain text of the latest matching message, or empty. May be decrypted text.
+    body: []u8 = &.{},
+    count: u32 = 0,
+    sound: bool = false,
+
+    pub fn deinit(self: *Notice) void {
+        gpa.free(self.room_id);
+        gpa.free(self.room);
+        gpa.free(self.sender);
+        gpa.free(self.body);
+        self.* = undefined;
+    }
+};
+
+pub const List = std.ArrayList(Notice);
+
+pub fn free(list: *List) void {
+    for (list.items) |*notice| notice.deinit();
+    list.deinit(gpa);
+    list.* = .empty;
+}
+
+const Value = std.json.Value;
+const max_name_bytes = 80;
+const max_body_bytes = 200;
+
+/// Reads `store` after `update` was committed to it. Free the result with `free`.
+pub fn collect(io: std.Io, update: *const matrix.SyncClient.Update, store: *const matrix.SyncStore, crypto: *Crypto, own_user: Text) !List {
+    var list: List = .empty;
+    errdefer free(&list);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ruleset = try PushRules.ruleset(a, store) orelse return list;
+    const own = matrix.UserId.parseHistorical(own_user) catch return list;
+
+    for (update.changes.rooms) |change| {
+        if (change.membership != .join) continue;
+        const room = store.rooms.getPtr(change.room_id) orelse continue;
+
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        var was_read = false;
+        if (update.response.batch().rooms.join.map.get(change.room_id)) |batch| {
+            for (batch.ephemeral.events) |raw| {
+                const receipt = try parse(a, raw.bytes) orelse continue;
+                if (!std.mem.eql(u8, Inbox.string(receipt, "type") orelse "", "m.receipt")) continue;
+                const content = Inbox.field(receipt, "content") orelse continue;
+                if (content != .object) continue;
+                for (content.object.keys(), content.object.values()) |event_id, kinds| {
+                    for ([_]Text{ "m.read", "m.read.private" }) |kind| {
+                        if (Inbox.field(Inbox.field(kinds, kind) orelse continue, own_user) == null) continue;
+                        was_read = true;
+                        try seen.put(a, event_id, {});
+                    }
+                }
+            }
+        }
+        for (change.account_data) |write| {
+            if (!std.mem.eql(u8, write.key.event_type, "m.fully_read")) continue;
+            const content = Inbox.field(try parse(a, write.event.bytes) orelse continue, "content") orelse continue;
+            try seen.put(a, Inbox.string(content, "event_id") orelse continue, {});
+            was_read = true;
+        }
+
+        const events = try a.alloc(?Value, change.timeline.len);
+        var redacted: std.StringHashMapUnmanaged(void) = .empty;
+        // Events up to here were read, or came before the user joined or answered.
+        var unread_from: usize = 0;
+        for (change.timeline, events, 0..) |item, *event, index| {
+            event.* = try parse(a, item.event.bytes);
+            const value = event.* orelse continue;
+            const kind = Inbox.string(value, "type") orelse continue;
+            if (std.mem.eql(u8, kind, "m.room.redaction")) {
+                const target = Inbox.string(value, "redacts") orelse
+                    Inbox.string(Inbox.field(value, "content") orelse .null, "redacts");
+                if (target) |id| try redacted.put(a, id, {});
+            }
+            const is_own = std.mem.eql(u8, Inbox.string(value, "sender") orelse "", own_user) and isOwnAction(value);
+            if (is_own) was_read = true;
+            if (is_own or seen.contains(item.event_id)) unread_from = index + 1;
+        }
+        if (was_read) try append(&list, .{ .kind = .read, .room_id = try gpa.dupe(u8, change.room_id) });
+        if (unread_from >= events.len) continue;
+
+        var context = try matrix.push_rules.roomContext(gpa, room, change.room_id, own);
+        defer context.deinit();
+        var found: Notice = .{ .kind = .message };
+        var latest: Value = .null;
+        for (change.timeline[unread_from..], events[unread_from..]) |item, parsed| {
+            var value = parsed orelse continue;
+            if (redacted.contains(item.event_id)) continue;
+            if (Inbox.field(value, "unsigned")) |unsigned| if (Inbox.field(unsigned, "redacted_because") != null) continue;
+            if (std.mem.eql(u8, Inbox.string(value, "type") orelse "", "m.room.encrypted")) {
+                switch (try crypto.decrypt(io, a, change.room_id, item.event_id, item.event)) {
+                    .event => |inner| value = try Inbox.Reader.normalizeDecryptedEvent(a, value, inner.value, item.event_id),
+                    // Only rules on the envelope can match.
+                    .failed => {},
+                }
+            }
+            const event = matrix.Event.fromValue(value) catch continue;
+            const match = matrix.push_rules.evaluate(ruleset, event, context.context) orelse continue;
+            if (!match.actions.notify()) continue;
+            found.count += 1;
+            found.sound = found.sound or match.actions.sound() != null;
+            latest = value;
+        }
+        if (found.count == 0) continue;
+
+        errdefer found.deinit();
+        found.room_id = try gpa.dupe(u8, change.room_id);
+        var name_arena: std.heap.ArenaAllocator = .init(gpa);
+        defer name_arena.deinit();
+        found.room = try plain(try Inbox.title(name_arena.allocator(), room, change.room_id), max_name_bytes);
+        const sender = Inbox.string(latest, "sender") orelse "";
+        found.sender = try plain(try displayName(a, room, sender) orelse sender, max_name_bytes);
+        if (Inbox.field(latest, "content")) |content| {
+            found.body = try plain(Inbox.string(content, "body") orelse "", max_body_bytes);
+        }
+        try list.append(gpa, found);
+    }
+    return list;
+}
+
+/// Takes ownership of `notice`.
+fn append(list: *List, notice: Notice) !void {
+    var owned = notice;
+    errdefer owned.deinit();
+    try list.append(gpa, owned);
+}
+
+/// Whether an event of the own user shows that they saw the room. A profile change reaches every
+/// room, so among member events only a join counts.
+fn isOwnAction(event: Value) bool {
+    if (!std.mem.eql(u8, Inbox.string(event, "type") orelse "", "m.room.member")) return true;
+    const before = Inbox.field(Inbox.field(event, "unsigned") orelse .null, "prev_content") orelse .null;
+    const after = Inbox.field(event, "content") orelse .null;
+    return std.mem.eql(u8, Inbox.string(after, "membership") orelse "", "join") and
+        !std.mem.eql(u8, Inbox.string(before, "membership") orelse "", "join");
+}
+
+fn parse(a: std.mem.Allocator, bytes: Text) !?Value {
+    const doc = matrix.parseJson(a, bytes) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return null,
+    };
+    return doc.value;
+}
+
+fn displayName(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, user: Text) !?Text {
+    const raw = room.stateEvent("m.room.member", user) orelse return null;
+    const event = try parse(a, raw.bytes) orelse return null;
+    return Inbox.string(Inbox.field(event, "content") orelse return null, "displayname");
+}
+
+/// One bounded line: whitespace and control characters become single spaces, direction overrides
+/// and invalid UTF-8 are dropped.
+fn plain(text: Text, max: usize) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    try out.ensureTotalCapacity(gpa, @min(text.len, max));
+    var view = std.unicode.Utf8View.init(text) catch return out.toOwnedSlice(gpa);
+    var it = view.iterator();
+    var space = false;
+    while (it.nextCodepointSlice()) |slice| {
+        const point = std.unicode.utf8Decode(slice) catch unreachable;
+        switch (point) {
+            0...0x20, 0x7f...0xa0, 0x2028, 0x2029 => space = out.items.len > 0,
+            0x200e, 0x200f, 0x202a...0x202e, 0x2066...0x2069 => {},
+            else => {
+                if (out.items.len + slice.len + @intFromBool(space) > max) break;
+                if (space) try out.append(gpa, ' ');
+                space = false;
+                try out.appendSlice(gpa, slice);
+            },
+        }
+    }
+    return out.toOwnedSlice(gpa);
+}

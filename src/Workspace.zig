@@ -15,6 +15,7 @@ const ImageCache = @import("ui/ImageCache.zig");
 const ConnectionStates = @import("ui/ConnectionStates.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Settings = @import("ui/Settings.zig");
+const Notifications = @import("ui/Notifications.zig");
 const MessageActions = @import("ui/MessageActions.zig");
 const Moderation = @import("ui/Moderation.zig");
 const Workspace = @This();
@@ -186,6 +187,7 @@ message_actions: MessageActions = .{},
 moderation: Moderation = .{},
 media: MediaFiles = .{},
 settings: Settings = .{},
+notifications: Notifications = .{},
 customization: design.ThemeCustomization = .{},
 
 // Z7 media staging, decoded image cache, and transfer tracking
@@ -546,13 +548,18 @@ pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     const next_gen = self.session_generation + 1;
     const saved_cust = self.customization;
     self.clearBuffers(io, c);
+    // Outlives the session, so that its notifications can still be closed.
+    self.notifications.signOut(io);
+    const kept = self.notifications;
     self.* = .{
         .session_generation = next_gen,
         .customization = saved_cust,
+        .notifications = kept,
     };
 }
 
 pub fn deinit(self: *Workspace, io: std.Io) void {
+    self.notifications.deinit(io);
     self.clearBuffers(io, null);
     self.* = .{};
 }
@@ -1678,6 +1685,13 @@ fn viewSidePanel(
                 self.moderation.settings(c, sys);
             }
 
+            if (room.notify_mode) |mode| if (Notifications.roomModeView(c, sys, mode)) |picked| {
+                if (self.worker.submit(.{ .set_room_notifications = .{ .room_id = room.id, .mode = picked } }) == null) {
+                    self.setNotice("Could not change notifications.");
+                }
+                c.changed = true;
+            };
+
             const actions = design.sectionCard(c, sys);
             ui.text(c, "Quick views", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
             if (ui.button(c, "Open media & files", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
@@ -2040,6 +2054,13 @@ pub fn view(
     var total_mentions: u64 = 0;
     for (rooms) |r| total_mentions += r.highlight_count;
 
+    const visible: ?Text = if (self.main_view == .timeline and c.input.window_active and (!compact or self.show_room)) blk: {
+        const id = self.selected orelse break :blk null;
+        const rs = self.room_states.getPtr(id) orelse break :blk null;
+        break :blk if (rs.following) id else null;
+    } else null;
+    self.notifications.receive(&self.worker.notices, &self.settings, visible);
+
     // Persistent status alert banners
     if (self.worker.storage_failed or self.worker.offline) {
         const msg = if (self.worker.storage_failed) "Local storage unavailable" else "Offline — showing cached rooms";
@@ -2066,6 +2087,7 @@ pub fn view(
 
     // Full Settings screen replaces the sidebar with its own category sidebar
     if (self.main_view == .settings) {
+        self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
         const s_act = self.settings.view(c, system, preset, &self.customization, user_id, session == null, .{
             .status = self.worker.crypto.getStatus(),
             .verifications = self.worker.verifications.items,
@@ -2744,6 +2766,8 @@ pub fn view(
 }
 
 fn maybeSendReadReceipt(self: *Workspace, c: *ui.Context, io: std.Io, room_id: Text, messages: []const Inbox.Message) void {
+    // A message is not read while the window is in the background.
+    if (!c.input.window_active) return;
     if (!self.settings.send_read_receipts or self.worker.offline or self.worker.storage_failed or !self.worker.ready) return;
     var latest_eid: ?Text = null;
     var i = messages.len;

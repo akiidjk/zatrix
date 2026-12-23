@@ -5,6 +5,7 @@ const matrix = @import("matrix");
 const session_mod = @import("../session.zig");
 const Crypto = @import("Crypto.zig");
 pub const Relations = @import("Relations.zig");
+const PushRules = @import("PushRules.zig");
 const Moderation = @import("Moderation.zig");
 const Search = @import("Search.zig");
 const Action = @This();
@@ -33,6 +34,7 @@ pub const Request = union(enum) {
     space_hierarchy: struct { room_id: Text, from: ?Text = null },
     /// One page of the published room list of `server`, or of the homeserver.
     public_rooms: PublicRooms,
+    set_room_notifications: struct { room_id: Text, mode: PushRules.Mode },
     /// What the moderation panel shows. Only changes the next room snapshot.
     focus_moderation: Moderation.Focus,
     kick_user: matrix.rooms.ModerationRequest,

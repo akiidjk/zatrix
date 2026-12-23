@@ -123,6 +123,21 @@ pub fn build(b: *std.Build) void {
     } else b.addRunArtifact(secret_probe);
     secret_store_test.has_side_effects = true;
     b.step("test-secret-store", "Exercise the live OS secret store with disposable items").dependOn(&secret_store_test.step);
+    const notify_probe = b.addExecutable(.{
+        .name = "zatrix-notify-probe",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/notify_probe.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    const notify_test = b.addSystemCommand(&.{"sh"});
+    notify_test.addFileArg(b.path("src/notify_test.sh"));
+    notify_test.addArtifactArg(notify_probe);
+    notify_test.addFileArg(b.path("src/notify_server.py"));
+    notify_test.has_side_effects = true;
+    b.step("test-notify", "Exercise the Linux notification adapter against a fake server on a private bus").dependOn(&notify_test.step);
     const ci = b.step("ci", "Run all foundation checks");
     ci.dependOn(check);
     ci.dependOn(test_step);

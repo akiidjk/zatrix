@@ -75,8 +75,9 @@ pub const Action = union(enum) {
 tab: Tab = .appearance,
 desktop_notifications: bool = true,
 notification_sounds: bool = true,
-unread_badges: bool = true,
 notification_mode: usize = 0,
+/// Set by the workspace from the notification adapter.
+system_notifications: enum { available, unavailable, failing } = .unavailable,
 send_read_receipts: bool = true,
 show_typing: bool = true,
 link_previews: bool = false,
@@ -487,12 +488,23 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
     ui.text(c, "Notifications", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    const muted = sys.tokens.on_surface_variant;
+    if (self.system_notifications == .unavailable) {
+        ui.text(c, "Not available on this system yet", .{ .size = 12, .color = muted, .wrap = true });
+        return;
+    }
+    if (self.system_notifications == .failing) {
+        ui.text(c, "The notification service did not answer.", .{ .size = 12, .color = sys.tokens.warning, .wrap = true });
+    }
     _ = ui.toggle(c, "Desktop notifications", &self.desktop_notifications);
     _ = ui.toggle(c, "Notification sounds", &self.notification_sounds);
-    _ = ui.toggle(c, "Unread badge counters", &self.unread_badges);
     design.hLine(c, sys.tokens.outline_variant);
     ui.text(c, "Notification content privacy", .{ .size = 13, .weight = .medium });
     _ = ui.segmented(c, &.{ "Generic alert", "Sender & room", "Full content" }, &self.notification_mode);
+    if (self.notification_mode == 2) {
+        ui.text(c, "The system may store notification text, including text of encrypted messages.", .{ .size = 12, .color = sys.tokens.warning, .wrap = true });
+    }
+    ui.text(c, "These choices last until you close Zatrix.", .{ .size = 11, .color = muted, .wrap = true });
 }
 
 fn viewAccessibility(_: *Settings, c: *ui.Context, sys: design.System, custom: *design.ThemeCustomization) void {

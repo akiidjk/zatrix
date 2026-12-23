@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Desktop notifications on Linux that follow the account push rules, generic unless you choose more, with a per-room choice of all messages, mentions only or mute. The unused unread badge setting is gone.
 - Moderate a room: remove, ban and unban users, change a member's role, delete other people's messages, and edit the room name, topic and join rule.
 - Search messages with Ctrl+F, in this room or all rooms, and jump to a result. Encrypted rooms are searched only on this device. The room filter moved to Ctrl+Shift+F.
 - Load the messages from before the first sync of a room, such as after signing in on a new device. Short rooms now show **Load earlier messages** too.
