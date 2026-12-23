@@ -8,9 +8,6 @@ const Invites = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
 
-/// The longest Matrix identifier.
-const max_len = 255;
-
 answers: std.ArrayList(Answer) = .empty,
 
 const Answer = struct {
@@ -72,17 +69,6 @@ pub fn settle(self: *Invites, invites: []const Inbox.Invite, rooms: []const Inbo
     return null;
 }
 
-/// The first line of `text`, at most `max_len` bytes.
-fn clip(text: Text) Text {
-    var end: usize = 0;
-    while (end < text.len and end <= max_len and !std.ascii.isControl(text[end])) end += 1;
-    if (end > max_len) {
-        end = max_len;
-        while (end > 0 and text[end] & 0xc0 == 0x80) end -= 1;
-    }
-    return text[0..end];
-}
-
 pub fn view(self: *Invites, c: *ui.Context, sys: design.System, invites: []const Inbox.Invite) ?Choice {
     if (invites.len == 0) return null;
     const tk = sys.tokens;
@@ -94,9 +80,11 @@ pub fn view(self: *Invites, c: *ui.Context, sys: design.System, invites: []const
         ui.key(c, c.print("invite:{s}", .{invite.room_id}));
         const card = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).border(tk.outline_variant).borderW(1);
         defer card.end();
-        ui.text(c, clip(invite.title), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, design.clip(invite.title), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+        if (invite.is_space) ui.text(c, "Space", .{ .size = 11, .color = tk.on_surface_variant });
+        if (invite.is_direct) ui.text(c, "Direct message", .{ .size = 11, .color = tk.on_surface_variant });
         // Wrapped, never cut: the ID is what tells the user who is asking.
-        ui.text(c, if (invite.inviter) |id| clip(id) else "Unknown inviter", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, if (invite.inviter) |id| design.clip(id) else "Unknown inviter", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
         if (answer) |a| if (a.failure) |kind| {
             ui.text(c, c.print("Action failed: {s}", .{@tagName(kind)}), .{ .size = 11, .color = tk.info, .wrap = true });
         };

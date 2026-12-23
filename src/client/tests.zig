@@ -1322,3 +1322,144 @@ test "relations of an encrypted room are sent encrypted, once, and reconciled af
     try std.testing.expectEqual(1, items[0].thread_reply_count);
     try std.testing.expectEqualStrings("secret edit", items[1].reply_to.?.body.?);
 }
+
+/// A joined room of `/sync`: a name, and `m.space` with its children when `space_children` is set.
+fn joinedRoomState(comptime name: Text, comptime space_children: ?[]const Text) Text {
+    comptime {
+        const tail = ",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$e\",\"origin_server_ts\":1,\"content\":";
+        var events: Text = "{\"type\":\"m.room.name\",\"state_key\":\"\"" ++ tail ++ "{\"name\":\"" ++ name ++ "\"}}";
+        if (space_children) |children| {
+            events = events ++ ",{\"type\":\"m.room.create\",\"state_key\":\"\"" ++ tail ++ "{\"type\":\"m.space\",\"room_version\":\"11\"}}";
+            for (children) |child| events = events ++ ",{\"type\":\"m.space.child\",\"state_key\":\"" ++ child ++ "\"" ++ tail ++ "{\"via\":[\"matrix.test\"]}}";
+        }
+        return "{\"state_after\":{\"events\":[" ++ events ++ "]}}";
+    }
+}
+
+test "spaces are not rooms, reach nested rooms through cycles, and only the outermost are top level" {
+    var server: TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(_: *TestServer, target: Text, _: Text, _: Text) TestServer.Reply {
+            if (std.mem.find(u8, target, "since=") != null) return .{ .status = "200 OK", .body = "{\"next_batch\":\"s1\"}" };
+            if (std.mem.find(u8, target, "/sync") == null) return .{ .status = "404 Not Found", .body = "{}" };
+            return .{
+                .status = "200 OK",
+                .body = comptime ("{\"next_batch\":\"s1\",\"rooms\":{\"join\":{" ++
+                    "\"!work:matrix.test\":" ++ joinedRoomState("Work", &.{ "!team:matrix.test", "!general:matrix.test", "!unjoined:matrix.test" }) ++
+                    // A cycle back to the outer space.
+                    ",\"!team:matrix.test\":" ++ joinedRoomState("Team", &.{ "!work:matrix.test", "!deep:matrix.test" }) ++
+                    ",\"!x:matrix.test\":" ++ joinedRoomState("Xray", &.{"!y:matrix.test"}) ++
+                    ",\"!y:matrix.test\":" ++ joinedRoomState("Yankee", &.{"!x:matrix.test"}) ++
+                    ",\"!general:matrix.test\":" ++ joinedRoomState("General", null) ++
+                    ",\"!deep:matrix.test\":" ++ joinedRoomState("Deep", null) ++
+                    ",\"!loose:matrix.test\":" ++ joinedRoomState("Loose", null) ++ "}}}"),
+            };
+        }
+    }.handle);
+    defer server.deinit();
+    var p: Party = undefined;
+    try p.start(&server, alice, "D1", false);
+    defer p.deinit();
+    try p.sync(1);
+
+    const joined = p.worker.rooms.items;
+    try std.testing.expectEqual(3, joined.len);
+    for (joined, [_]Text{ "Deep", "General", "Loose" }) |room, name| try std.testing.expectEqualStrings(name, room.title);
+
+    const spaces = p.worker.rooms.spaces;
+    try std.testing.expectEqual(4, spaces.len);
+    for (spaces, [_]Text{ "Team", "Work", "Xray", "Yankee" }) |space, name| try std.testing.expectEqualStrings(name, space.title);
+    // Work and Team list each other, so the first one by title stands for both.
+    try std.testing.expect(spaces[0].top_level and !spaces[1].top_level);
+    try std.testing.expect(spaces[2].top_level and !spaces[3].top_level);
+    for (spaces[0..2]) |space| {
+        for ([_]Text{ "!general:matrix.test", "!deep:matrix.test" }) |id| try std.testing.expect(space.contains(id));
+        try std.testing.expect(!space.contains("!loose:matrix.test"));
+    }
+}
+
+/// Records directory requests with their full path, and answers them.
+const DirectoryServer = struct {
+    fn handle(server: *TestServer, request: TestServer.Request) TestServer.Reply {
+        const self: *Recorder = @ptrCast(@alignCast(server.userdata.?));
+        if (std.mem.endsWith(u8, request.target, "/refresh")) _ = server.refresh_calls.fetchAdd(1, .monotonic);
+        if (EmptySync.reply(request.target)) |known| return known;
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        const a = self.arena.allocator();
+        const line = std.fmt.allocPrint(a, "{s} {s} {s}", .{ request.method, request.target["/_matrix/client/".len..], request.body }) catch unreachable;
+        self.lines.append(a, line) catch unreachable;
+        if (self.next) |once| {
+            self.next = null;
+            return once;
+        }
+        if (std.mem.find(u8, line, "/hierarchy") != null) return .{ .status = "200 OK", .body = hierarchy_page };
+        if (std.mem.find(u8, line, "publicRooms") != null) return .{ .status = "200 OK", .body = "{\"chunk\":[],\"next_batch\":\"p2\"}" };
+        return .{ .status = "200 OK", .body = "{\"room_id\":\"!a:matrix.test\"}" };
+    }
+
+    const hierarchy_page =
+        \\{"rooms":[
+        \\{"room_id":"!s:matrix.test","name":"Work","room_type":"m.space","num_joined_members":3,"world_readable":false,"guest_can_join":false,
+        \\ "children_state":[{"type":"m.space.child","state_key":"!a:matrix.test","sender":"@bob:matrix.test","origin_server_ts":1,"content":{"via":["one.test","two.test"]}}]},
+        \\{"room_id":"!a:matrix.test","name":"Secret\nplans","canonical_alias":"#a:matrix.test","join_rule":"knock","encryption":"m.megolm.v1.aes-sha2","num_joined_members":7,"world_readable":false,"guest_can_join":false,"children_state":[]}
+        \\],"next_batch":"n 2"}
+    ;
+};
+
+test "space and public directory requests page with the server token, refresh once, and report failures" {
+    var recorder: Recorder = .{};
+    defer recorder.arena.deinit();
+    var server: TestServer = undefined;
+    try server.start(io, Recorder.unused);
+    server.userdata = &recorder;
+    server.request_handler = DirectoryServer.handle;
+    defer server.deinit();
+    var a: Party = undefined;
+    try a.start(&server, alice, "A", false);
+    defer a.deinit();
+    try a.sync(1);
+
+    {
+        var action = try a.act(.{ .space_hierarchy = .{ .room_id = "!s:matrix.test" } });
+        defer action.deinit();
+        const page = action.outcome.?.directory;
+        try std.testing.expectEqualStrings("n 2", page.next_batch.?);
+        try std.testing.expectEqual(2, page.rooms.len);
+        try std.testing.expect(page.rooms[0].is_space and !page.rooms[0].encrypted);
+        const room = page.rooms[1];
+        try std.testing.expectEqualStrings("Secret\nplans", room.name.?);
+        try std.testing.expectEqualStrings("#a:matrix.test", room.alias.?);
+        try std.testing.expect(room.encrypted and !room.is_space and room.join_rule == .knock);
+        try std.testing.expectEqual(7, room.members);
+        try std.testing.expectEqualStrings("!a:matrix.test", page.links[0].room_id);
+        try std.testing.expectEqualStrings("two.test", page.links[0].via[1]);
+    }
+    try std.testing.expectEqualStrings("GET v1/rooms/%21s%3Amatrix.test/hierarchy?limit=50 ", recorder.lines.getLast());
+    try a.expectOutcome(.{ .space_hierarchy = .{ .room_id = "!s:matrix.test", .from = "n 2" } }, .directory);
+    try std.testing.expectEqualStrings("GET v1/rooms/%21s%3Amatrix.test/hierarchy?limit=50&from=n%202 ", recorder.lines.getLast());
+
+    {
+        var action = try a.act(.{ .public_rooms = .{ .search_term = "zig", .server = "other.test", .since = "p1" } });
+        defer action.deinit();
+        // An empty page with a token is not the end.
+        try std.testing.expectEqual(0, action.outcome.?.directory.rooms.len);
+        try std.testing.expectEqualStrings("p2", action.outcome.?.directory.next_batch.?);
+    }
+    try std.testing.expectEqualStrings("POST v3/publicRooms?server=other.test {\"limit\":50,\"since\":\"p1\",\"filter\":{\"generic_search_term\":\"zig\"}}", recorder.lines.getLast());
+
+    try a.expectOutcome(.{ .knock_room = .{ .room = "!a:matrix.test", .via = &.{"one.test"} } }, .room_id);
+    try std.testing.expectEqualStrings("POST v3/knock/%21a%3Amatrix.test?via=one.test {}", recorder.lines.getLast());
+
+    const before = recorder.lines.items.len;
+    recorder.next = .{ .status = "401 Unauthorized", .body = "{\"errcode\":\"M_UNKNOWN_TOKEN\",\"error\":\"expired\"}" };
+    try a.expectOutcome(.{ .public_rooms = .{} }, .directory);
+    try std.testing.expectEqual(before + 2, recorder.lines.items.len);
+    try std.testing.expectEqual(1, server.refresh_calls.load(.acquire));
+
+    recorder.next = .{ .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"no\"}" };
+    _ = try a.expectFailure(.{ .space_hierarchy = .{ .room_id = "!s:matrix.test" } }, .forbidden);
+    _ = try a.expectFailure(.{ .public_rooms = .{ .server = "not a server" } }, .invalid_request);
+    a.worker.offline = true;
+    _ = try a.expectFailure(.{ .public_rooms = .{} }, .offline);
+}

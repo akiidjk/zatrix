@@ -40,6 +40,22 @@ pub const Invite = struct {
     encrypted: bool = false,
     is_space: bool = false,
 };
+/// A joined space.
+pub const Space = struct {
+    id: Text,
+    title: Text,
+    /// Every room and space reachable below it, joined or not, down to `max_space_depth`.
+    reachable: []const Text = &.{},
+    /// Not below another joined space. Of spaces that list each other, one is top level.
+    top_level: bool = true,
+
+    // ponytail: linear, so filtering is rooms x reachable per frame. A set if large Spaces lag.
+    pub fn contains(self: Space, room_id: Text) bool {
+        for (self.reachable) |id| if (std.mem.eql(u8, id, room_id)) return true;
+        return false;
+    }
+};
+const max_space_depth = 8;
 pub const Reaction = struct {
     key: Text,
     count: usize,
@@ -126,6 +142,7 @@ const Rooms = struct {
     arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa),
     items: []const Room = &.{},
     invites: []const Invite = &.{},
+    spaces: []const Space = &.{},
     pub fn deinit(self: *Rooms) void {
         self.arena.deinit();
         self.* = .{};
@@ -167,11 +184,16 @@ fn invite(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text, us
             result.is_direct = direct == .bool and direct.bool;
         }
     }
-    if (try stateDoc(room, "m.room.create", "")) |doc| {
-        defer doc.deinit();
-        if (field(doc.value, "content")) |content| result.is_space = std.mem.eql(u8, string(content, "type") orelse "", "m.space");
-    }
+    result.is_space = try isSpace(room);
     return result;
+}
+
+/// Also reads the stripped state of an invite, which `community_events.Create.parse` refuses.
+fn isSpace(room: *const matrix.SyncStore.Room) !bool {
+    const doc = try stateDoc(room, "m.room.create", "") orelse return false;
+    defer doc.deinit();
+    const content = field(doc.value, "content") orelse return false;
+    return std.mem.eql(u8, string(content, "type") orelse "", "m.space");
 }
 
 /// The parsed state event, or null if it is missing or malformed.
@@ -769,6 +791,7 @@ pub const Worker = struct {
         const a = result.arena.allocator();
         var list: std.ArrayList(Room) = .empty;
         var invites: std.ArrayList(Invite) = .empty;
+        var spaces: std.ArrayList(Space) = .empty;
         var iter = sync_client.store.rooms.iterator();
         while (iter.next()) |entry| {
             if (entry.value_ptr.membership == .invite) {
@@ -777,6 +800,17 @@ pub const Worker = struct {
             }
             if (entry.value_ptr.membership != .join) continue;
             const id = try a.dupe(u8, entry.key_ptr.*);
+            if (try isSpace(entry.value_ptr)) {
+                // ponytail: one walk per space, O(spaces x tree). Cache by sync position if accounts with many spaces lag.
+                var tree = try matrix.spaces.walk(gpa, &sync_client.store, id, .{ .max_depth = max_space_depth });
+                defer tree.deinit();
+                var below: std.array_hash_map.String(void) = .empty;
+                for (tree.nodes[1..]) |node| {
+                    if (!std.mem.eql(u8, node.room_id, id)) try below.put(a, try a.dupe(u8, node.room_id), {});
+                }
+                try spaces.append(a, .{ .id = id, .title = try title(a, entry.value_ptr, id), .reachable = below.keys() });
+                continue;
+            }
             const encrypted = Crypto.isEncrypted(entry.value_ptr);
             const members = try extractMembers(a, entry.value_ptr);
             const member_count = @max(entry.value_ptr.joined_member_count, @as(u64, members.len));
@@ -796,8 +830,22 @@ pub const Worker = struct {
                 return std.ascii.lessThanIgnoreCase(x.title, y.title);
             }
         }.less);
+        std.mem.sort(Space, spaces.items, {}, struct {
+            fn less(_: void, x: Space, y: Space) bool {
+                return switch (std.ascii.orderIgnoreCase(x.title, y.title)) {
+                    .eq => std.mem.lessThan(u8, x.id, y.id),
+                    else => |order| order == .lt,
+                };
+            }
+        }.less);
+        for (spaces.items, 0..) |*space, index| {
+            space.top_level = for (spaces.items, 0..) |other, other_index| {
+                if (other_index != index and other.contains(space.id) and (!space.contains(other.id) or other_index < index)) break false;
+            } else true;
+        }
         result.items = list.items;
         result.invites = invites.items;
+        result.spaces = spaces.items;
         return result;
     }
 

@@ -813,7 +813,12 @@ pub fn railButton(
     } else if (!active and monogram != null) {
         box = box.border(sys.tokens.outline_variant).borderW(1);
     }
-    if (help_text) |tip| box = box.tooltip(tip, .{});
+    if (help_text) |tip| {
+        box = box.tooltip(tip, .{});
+        ui.access.describe(c, box.index, .{ .role = .button, .label = tip, .selected = active });
+    }
+    const it = c.interact(box.index, .{ .focusable = true });
+    if (c.focus == box.id()) box = box.border(sys.theme.text).borderW(2);
     if (monogram) |txt| {
         ui.text(c, txt, .{ .size = 11, .weight = .bold, .color = if (active) sys.theme.accent_text else sys.theme.text });
     } else if (kind) |k| {
@@ -826,7 +831,22 @@ pub fn railButton(
         dot_wrap.end();
     }
     box.end();
-    return box.clicked();
+    if (it.clicked) c.changed = true;
+    return it.clicked;
+}
+
+/// The longest Matrix identifier.
+const max_text = 255;
+
+/// The first line of untrusted `text`, at most `max_text` bytes.
+pub fn clip(text: []const u8) []const u8 {
+    var end: usize = 0;
+    while (end < text.len and end <= max_text and !std.ascii.isControl(text[end])) end += 1;
+    if (end > max_text) {
+        end = max_text;
+        while (end > 0 and text[end] & 0xc0 == 0x80) end -= 1;
+    }
+    return text[0..end];
 }
 
 pub fn filterPill(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sys: System) bool {
