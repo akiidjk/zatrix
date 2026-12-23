@@ -2110,6 +2110,7 @@ pub fn view(
             .backup_backed_up = self.backup_backed_up,
             .backup_replaced = self.backup_replaced,
             .notice = self.action_notice,
+            .rooms = rooms,
         });
         switch (s_act) {
             .close => self.main_view = .timeline,
@@ -2139,6 +2140,12 @@ pub fn view(
                 _ = self.worker.submit(.{ .recover = .{ .recovery_key = key } });
                 std.crypto.secureZero(u8, @constCast(self.settings.recovery_key.text()));
                 self.settings.recovery_key.set("");
+                c.changed = true;
+            },
+            .set_room_notifications => |rn| {
+                if (self.worker.submit(.{ .set_room_notifications = .{ .room_id = rn.room_id, .mode = rn.mode } }) == null) {
+                    self.setNotice("Could not change notifications.");
+                }
                 c.changed = true;
             },
             .none => {},
