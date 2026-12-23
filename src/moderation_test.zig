@@ -460,3 +460,25 @@ test "making someone Admin warns that it cannot be undone, and name and join rul
     try app.click("Confirm public");
     try app.waitText("Join rule: Public");
 }
+
+test "Room Moderation & Access full screen switches tabs and edits real room state" {
+    var app: App = undefined;
+    try app.start(alice, admin_levels);
+    defer app.deinit();
+
+    app.state.workspace.side_panel_tab = .details;
+    app.frame();
+    try app.waitText("Room moderation & access");
+    try app.click("Room moderation & access");
+    try app.waitText("Room Identity");
+    try app.waitText("Who can join");
+    try app.waitText("Name, Topic & Access");
+
+    try app.click("Members & Roles");
+    try app.waitText("Robert");
+    try app.click("Banned Users");
+    try app.waitText("No banned users in this room.");
+
+    try app.click("Back to timeline");
+    try std.testing.expectEqual(.timeline, app.state.workspace.main_view);
+}

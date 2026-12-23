@@ -72,6 +72,7 @@ pub const MainView = enum {
     diagnostics,
     settings,
     search,
+    moderation,
 };
 
 pub const RoomFilter = enum {
@@ -1701,6 +1702,11 @@ fn viewSidePanel(
 
             const actions = design.sectionCard(c, sys);
             ui.text(c, "Quick views", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+            if (!is_preview and ui.button(c, "Room moderation & access", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+                self.main_view = .moderation;
+                self.moderation.full_tab = .general;
+                c.changed = true;
+            }
             if (ui.button(c, "Open media & files", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.main_view = .media_files;
             }
@@ -2461,6 +2467,19 @@ pub fn view(
                     } else self.setNotice("You are no longer in that room.");
                     c.changed = true;
                 },
+            }
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
+            return action;
+        },
+        .moderation => {
+            if (active) |room| {
+                if (self.moderation.viewFull(c, system, room, user_id)) {
+                    self.main_view = .timeline;
+                    c.changed = true;
+                }
+            } else {
+                self.main_view = .timeline;
             }
             if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
