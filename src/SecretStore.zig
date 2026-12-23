@@ -1,6 +1,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const SecretStore = @This();
+pub const keychain = @import("keychain.zig");
+pub const dpapi = @import("dpapi.zig");
 const gpa = std.heap.c_allocator;
 
 pub const max_secret_bytes: usize = 64 * 1024;
@@ -21,7 +23,7 @@ pub const StoreError = error{
     OutOfMemory,
 };
 
-const VTable = struct {
+pub const VTable = struct {
     load: *const fn (ctx: ?*anyopaque, io: std.Io, allocator: std.mem.Allocator) error{OutOfMemory}!LoadOutcome,
     save: *const fn (ctx: ?*anyopaque, io: std.Io, payload: []const u8) StoreError!void,
     clear: *const fn (ctx: ?*anyopaque, io: std.Io) StoreError!void,
@@ -36,14 +38,20 @@ pub fn isAlwaysUnavailable(self: SecretStore) bool {
     return self.vtable == &unavailable_vtable;
 }
 
+/// The service of the session item in Secret Service and in the macOS Keychain.
+const item_service = "org.zatrix.Session";
+
 /// Returns the OS-protected credential backend when supported on this target.
 /// On Linux, `has_session_bus` gates runtime loading of `libsecret-1.so.0` so headless
 /// environments without a D-Bus session bus stay memory-only without spawning a bus daemon.
-pub fn platform(has_session_bus: bool) SecretStore {
-    if (builtin.os.tag == .linux and has_session_bus) {
-        return .{ .vtable = &LinuxSecretService.vtable };
-    }
-    return unavailable;
+/// Windows keeps a protected file below `data_root`, which must outlive the store.
+pub fn platform(has_session_bus: bool, data_root: *const []const u8) SecretStore {
+    return switch (builtin.os.tag) {
+        .linux => if (has_session_bus) .{ .vtable = &LinuxSecretService.vtable } else unavailable,
+        .macos => keychain.store(item_service),
+        .windows => dpapi.fileStore(dpapi.Dpapi, data_root),
+        else => unavailable,
+    };
 }
 
 pub fn load(self: SecretStore, io: std.Io, allocator: std.mem.Allocator) error{OutOfMemory}!LoadOutcome {
@@ -86,7 +94,7 @@ const LinuxSecretService = if (builtin.os.tag == .linux) struct {
     const secret_service_open_session: c_int = 1 << 1;
     const secret_schema_none: c_int = 0;
     const default_collection: [*:0]const u8 = "default";
-    const schema_name: [*:0]const u8 = "org.zatrix.Session";
+    const schema_name: [*:0]const u8 = item_service;
     const item_label: [*:0]const u8 = "Zatrix Matrix session";
     const attr_application: [*:0]const u8 = "application";
     const attr_slot: [*:0]const u8 = "slot";
@@ -393,4 +401,9 @@ test "fake secret store saves, overwrites, clears and rejects invalid payloads" 
     fake.available = false;
     try std.testing.expect(try s.load(io, std.testing.allocator) == .unavailable);
     try std.testing.expectError(error.Unavailable, s.clear(io));
+}
+
+test {
+    _ = keychain;
+    _ = dpapi;
 }
