@@ -34,7 +34,7 @@ zig build test-secret-store
 
 `src/secret_store_test.sh` runs `src/secret_store_probe.zig` inside a clean environment (`env -i`) with temporary `HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, and `XDG_RUNTIME_DIR`, a private `dbus-run-session`, and a private headlessly unlocked `gnome-keyring-daemon`. The probe refuses to run unless those isolation markers are present, uses synthetic JSON payloads only, verifies `save`, `load`, `replace`, and `clear`, logs no secrets, and removes all temporary files and daemons on exit.
 
-On macOS the step writes, reads and removes one item of the service `org.zatrix.SecretStoreTest` in the default keychain; CI makes a temporary keychain the default first. On Windows it uses a data root of its own below `%TEMP%`. Neither touches the item of the app. Both are configured in CI but have not been run on real macOS or Windows yet.
+On macOS the step writes, reads and removes one item of the service `org.zatrix.SecretStoreTest` in the default keychain; CI makes a temporary keychain the default first. On Windows it uses a data root of its own below `%TEMP%`. Neither touches the item of the app. CI runs both.
 
 The Synapse probe creates a room after initial remembered sign-in, sends a random marker using the [Matrix send endpoint](https://spec.matrix.org/latest/client-server-api/#put_matrixclientv3roomsroomidsendeventtypetxnid), verifies SQLite cache files contain no passwords or tokens, restarts `State` to verify automatic `Session.init` + `whoami` restoration with the same user and device, verifies logout clears saved credentials so the next start stays signed out, and tests registration with duplicate-username rejection. The fixture removes its temporary cache on exit.
 
