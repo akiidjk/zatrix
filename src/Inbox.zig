@@ -44,6 +44,8 @@ pub const Reaction = struct {
     key: Text,
     count: usize,
     reacted_by_me: bool = false,
+    /// The own reaction, to redact it.
+    own_event_id: ?Text = null,
 };
 
 pub const ReplyPreview = struct {
@@ -79,6 +81,13 @@ pub const Message = struct {
     reply_to: ?ReplyPreview = null,
     thread_root_id: ?Text = null,
     thread_reply_count: usize = 0,
+    /// Set for a readable `m.room.message`.
+    msgtype: ?Text = null,
+    /// `m.mentions` of the displayed content, which an edit has to keep.
+    mentions: []const Text = &.{},
+    mentions_room: bool = false,
+    /// Relates to another event by a `rel_type`, so it cannot start a thread.
+    has_rel_type: bool = false,
 };
 
 pub fn utcDay(timestamp_ms: u64) u64 {
@@ -188,6 +197,15 @@ fn messageFromValue(a: std.mem.Allocator, event: std.json.Value) !?Message {
 fn messageWithContent(a: std.mem.Allocator, event: std.json.Value, content: std.json.Value) !?Message {
     var result = try messageEnvelope(a, event, string(content, "body") orelse return null) orelse return null;
     result.media = try Media.parse(a, content);
+    if (string(content, "msgtype")) |msgtype| result.msgtype = try a.dupe(u8, msgtype);
+    if (field(content, "m.mentions")) |mentions| {
+        if (field(mentions, "room")) |room| result.mentions_room = room == .bool and room.bool;
+        if (field(mentions, "user_ids")) |ids| if (ids == .array) {
+            var users: std.ArrayList(Text) = .empty;
+            for (ids.array.items) |id| if (id == .string) try users.append(a, try a.dupe(u8, id.string));
+            result.mentions = users.items;
+        };
+    }
     return result;
 }
 
@@ -1025,6 +1043,11 @@ pub const Worker = struct {
         const a = action.arena.allocator();
         const http = &self.http.?;
         if (action.request == .send_media) return self.sendMediaEvent(io, a, ctx, action.request.send_media);
+        switch (action.request) {
+            .send_relation => |*request| return self.sendRelation(io, a, ctx, request),
+            .redact_event => |*request| return self.redactEvent(io, a, ctx, request),
+            else => {},
+        }
         if (try RoomActions.run(io, a, http, ctx.session, db, action.request)) |outcome| return outcome;
         return self.crypto.run(.{ .io = io, .a = a, .http = http, .session = ctx.session, .rooms = &self.client.?.store }, action.request);
     }
@@ -1041,6 +1064,48 @@ pub const Worker = struct {
         };
         // Refused by the SDK if the room became encrypted since the upload.
         return switch (try self.client.?.sendMedia(a, .{ .room_id = media.room_id, .transaction_id = &media.transaction_id, .content = content }, .{})) {
+            .sent => |sent| .{ .sent = .{ .event_id = sent.event_id } },
+            .failed => |reason| .{ .failed = .from(reason, io) },
+        };
+    }
+
+    /// Encrypts the event if the room is encrypted. Never sends it in plaintext then.
+    fn sendRelation(self: *Worker, io: std.Io, a: std.mem.Allocator, ctx: *const WorkContext, request: *Action.SendRelation) !Action.Outcome {
+        if (request.transaction_id == null) request.transaction_id = matrix.send.newTransactionId(io);
+        const transaction_id: Text = &request.transaction_id.?;
+        const event_type = request.kind.eventType();
+        const content = try Action.Relations.content(a, request.kind, request.body, ctx.session.user_id);
+        const client = &self.client.?;
+        const room = client.store.rooms.getPtr(request.room_id);
+        if (!Crypto.enabled or room == null or !Crypto.isEncrypted(room.?)) {
+            var out = try client.sendEvent(a, .{ .room_id = request.room_id, .transaction_id = transaction_id, .event_type = event_type, .content_json = content }, .{});
+            switch (out) {
+                .sent => |sent| return .{ .sent = .{ .event_id = sent.event_id } },
+                .failed => |reason| {
+                    // The room became encrypted, and the store does not know it yet.
+                    if (!Crypto.enabled or reason != .encrypted_room) return .{ .failed = .from(reason, io) };
+                    out.deinit(a);
+                },
+            }
+        }
+        return switch (try self.crypto.sendEvent(io, &self.http.?, ctx.session, request.room_id, transaction_id, event_type, content)) {
+            .sent => |event_id| {
+                defer gpa.free(event_id);
+                return .{ .sent = .{ .event_id = try a.dupe(u8, event_id) } };
+            },
+            .failed => |failure| .{ .failed = failure },
+            .unavailable => .{ .failed = .{ .kind = .crypto_unavailable, .retryable = true } },
+        };
+    }
+
+    /// A redaction is never encrypted, so it is the same in both kinds of room.
+    fn redactEvent(self: *Worker, io: std.Io, a: std.mem.Allocator, ctx: *const WorkContext, request: *Action.RedactEvent) !Action.Outcome {
+        if (request.transaction_id == null) request.transaction_id = matrix.send.newTransactionId(io);
+        return switch (try matrix.rooms.redact(&self.http.?, a, ctx.session, .{
+            .room_id = request.room_id,
+            .event_id = request.event_id,
+            .transaction_id = &request.transaction_id.?,
+        }, .{})) {
             .sent => |sent| .{ .sent = .{ .event_id = sent.event_id } },
             .failed => |reason| .{ .failed = .from(reason, io) },
         };
@@ -1799,7 +1864,21 @@ pub const Reader = struct {
         return .{ .object = merged };
     }
 
-    fn extractReactions(a: std.mem.Allocator, rel_view: *const matrix.RelationView, event_id: Text, self_user: Text) ![]const Reaction {
+    /// The own reaction events that still count, by target and key.
+    fn ownReactions(wa: std.mem.Allocator, rel_view: *const matrix.RelationView, events: []const std.json.Value, self_user: Text) !std.StringHashMapUnmanaged(Text) {
+        var own: std.StringHashMapUnmanaged(Text) = .empty;
+        for (events) |event| {
+            const relation = matrix.relations.decode(event);
+            if (relation != .reaction) continue;
+            const id = string(event, "event_id") orelse continue;
+            if (rel_view.redacted.contains(id)) continue;
+            if (!std.mem.eql(u8, string(event, "sender") orelse continue, self_user)) continue;
+            try own.put(wa, try std.mem.concat(wa, u8, &.{ relation.reaction.target, "\x00", relation.reaction.key }), id);
+        }
+        return own;
+    }
+
+    fn extractReactions(a: std.mem.Allocator, rel_view: *const matrix.RelationView, event_id: Text, self_user: Text, own: *const std.StringHashMapUnmanaged(Text)) ![]const Reaction {
         const keys = rel_view.reactions.get(event_id) orelse return &.{};
         if (keys.count() == 0) return &.{};
         var out: std.ArrayList(Reaction) = .empty;
@@ -1812,6 +1891,8 @@ pub const Reader = struct {
                 .count = count,
                 .reacted_by_me = entry.value_ptr.contains(self_user),
             });
+            const lookup = try std.mem.concat(a, u8, &.{ event_id, "\x00", entry.key_ptr.* });
+            if (own.get(lookup)) |id| out.items[out.items.len - 1].own_event_id = try a.dupe(u8, id);
         }
         std.mem.sort(Reaction, out.items, {}, struct {
             fn less(_: void, x: Reaction, y: Reaction) bool {
@@ -1942,6 +2023,7 @@ pub const Reader = struct {
 
         var rel_view = try matrix.RelationView.init(wa, relation_events.items);
         defer rel_view.deinit();
+        const own_reactions = try ownReactions(wa, &rel_view, relation_events.items, key.user_id);
 
         var list: std.ArrayList(Message) = .empty;
         // Iterate oldest -> newest (loaded was queried newest -> oldest).
@@ -1986,10 +2068,13 @@ pub const Reader = struct {
                 if (rel_view.events.get(row.event_id)) |entry| {
                     msg.edited = entry.edit != null;
                 }
-                msg.reactions = try extractReactions(a, &rel_view, row.event_id, key.user_id);
+                msg.reactions = try extractReactions(a, &rel_view, row.event_id, key.user_id, &own_reactions);
                 if (rel_view.replyTo(row.event_id)) |target_id| {
                     msg.reply_to = try buildReplyPreview(a, &rel_view, target_id);
                 }
+                if (field(row.value, "content")) |content| if (field(content, "m.relates_to")) |related| {
+                    msg.has_rel_type = field(related, "rel_type") != null;
+                };
                 if (relation == .thread) {
                     msg.thread_root_id = try a.dupe(u8, relation.thread.root);
                 }

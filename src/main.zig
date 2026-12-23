@@ -625,6 +625,7 @@ test {
     _ = Inbox;
     _ = @import("Workspace.zig");
     _ = @import("registration.zig");
+    _ = @import("relations_test.zig");
 }
 
 test "build details open and close without a session" {

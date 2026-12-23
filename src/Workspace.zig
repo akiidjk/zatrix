@@ -14,6 +14,7 @@ const ImageCache = @import("ui/ImageCache.zig");
 const ConnectionStates = @import("ui/ConnectionStates.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Settings = @import("ui/Settings.zig");
+const MessageActions = @import("ui/MessageActions.zig");
 const Workspace = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
@@ -175,6 +176,7 @@ attachment_notice: bool = false,
 spaces: SpaceOverview = .{},
 invites: Invites = .{},
 threads: ThreadView = .{},
+message_actions: MessageActions = .{},
 media: MediaFiles = .{},
 settings: Settings = .{},
 customization: design.ThemeCustomization = .{},
@@ -225,6 +227,14 @@ fn roomStateEntryAlloc(self: *Workspace, room_id: Text) !*RoomState {
     errdefer gpa.free(key);
     try self.room_states.put(gpa, key, .{});
     return self.room_states.getPtr(key).?;
+}
+
+/// Thread drafts live with the room drafts, so sign-out purges them alike.
+fn threadDraft(self: *Workspace, room_id: Text, root: Text) !struct { draft: *Draft, key: Text } {
+    var buf: [512]u8 = undefined;
+    const key = try std.fmt.bufPrint(&buf, "{s}\x1f{s}", .{ room_id, root });
+    const draft = try self.draftEntryAlloc(key);
+    return .{ .draft = draft, .key = self.drafts.getKey(key).? };
 }
 
 pub fn draftFor(self: *Workspace, room_id: Text) ?*ui.TextBuffer {
@@ -518,6 +528,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.spaces.deinit();
     self.invites.deinit();
     self.threads.deinit(gpa);
+    self.message_actions.deinit();
     self.settings.deinit();
 }
 
@@ -590,6 +601,7 @@ fn select(self: *Workspace, io: std.Io, id: ?Text) void {
     self.attachment_notice = false;
     self.setStagedNotice(null);
     self.setActiveThreadRoot(null);
+    self.message_actions.roomChanged();
 }
 
 fn messageKey(buf: *[64]u8, m: Inbox.Message, idx: usize) Text {
@@ -991,6 +1003,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             body_wrap.end();
             block.end();
         }
+        self.message_actions.trigger(c, m);
         row.end();
         item.end();
 
@@ -1122,6 +1135,18 @@ fn applyCompletedActions(self: *Workspace) bool {
             idx += 1;
             continue;
         };
+        if (act.request == .send_relation or act.request == .redact_event) {
+            const done = self.message_actions.complete(act);
+            if (done.draft_key) |key| if (self.drafts.getPtr(key)) |draft| {
+                // Text typed while it was on its way stays.
+                if (std.mem.eql(u8, draft.buffer.text(), done.text)) draft.buffer.set("");
+            };
+            if (!done.kept) act.deinit();
+            self.reader.dirty = true;
+            any = true;
+            idx += 1;
+            continue;
+        }
         const is_silent = self.silent_action_ids.remove(act.id);
         if (self.backfill_action_id != null and self.backfill_action_id.? == act.id) {
             self.backfill_action_id = null;
@@ -1339,6 +1364,8 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.quick_switcher_open = false;
         } else if (self.command_palette_open) {
             self.command_palette_open = false;
+        } else if (self.main_view == .timeline and self.message_actions.escape()) {
+            return;
         } else if (self.main_view != .timeline) {
             self.main_view = .timeline;
         } else if (self.side_panel_open) {
@@ -1434,6 +1461,11 @@ fn viewSidePanel(
     if (self.side_panel_tab == .threads) {
         const crypto_ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
         const read_only = is_preview or (room.encrypted and !crypto_ready);
+        const live: ?ThreadView.Live = if (is_preview or self.message_actions.env == null) null else blk: {
+            const root = self.active_thread_root orelse break :blk .{ .actions = &self.message_actions };
+            const entry = self.threadDraft(room.id, root) catch break :blk .{ .actions = &self.message_actions };
+            break :blk .{ .actions = &self.message_actions, .draft = &entry.draft.buffer, .draft_key = entry.key };
+        };
         const t_act = self.threads.view(
             c,
             sys,
@@ -1444,6 +1476,7 @@ fn viewSidePanel(
             is_preview,
             self.reader.messages.items,
             self.active_thread_root,
+            live,
         );
         switch (t_act) {
             .select_thread => |rid| {
@@ -1816,6 +1849,8 @@ pub fn view(
     session: ?*const @import("matrix").auth.Session,
     preset: *usize,
 ) Action {
+    // Borrows the frame's room and messages, so it never outlives the frame.
+    self.message_actions.env = null;
     self.handleShortcuts(c);
     const tk = system.tokens;
     var action: Action = .none;
@@ -2322,8 +2357,37 @@ pub fn view(
 
     const messages: []const Inbox.Message = if (session != null) self.reader.messages.items else if (std.mem.eql(u8, room.id, "design")) &sample_messages else &.{.{ .sender = "@morgan:example.org", .time = "10:24", .body = "Encrypted message" }};
     if (session != null) self.maybeSendReadReceipt(c, io, room.id, messages);
+    if (session) |s| {
+        const ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
+        self.message_actions.env = .{
+            .worker = &self.worker,
+            .room = room.id,
+            .me = s.user_id,
+            .can_send = !room.encrypted or ready,
+            .messages = messages,
+            .compact = compact,
+            .generation = self.session_generation,
+            .seen_edit_ids = &self.seen_edit_ids,
+        };
+        self.message_actions.update();
+        // A mode of the thread panel ends with the panel.
+        if (self.message_actions.panel_root) |thread| {
+            const shown = !compact and self.side_panel_open and self.side_panel_tab == .threads and
+                std.mem.eql(u8, self.active_thread_root orelse "", thread);
+            if (!shown) self.message_actions.cancel();
+        }
+    }
     self.viewTimeline(c, io, room, messages, session != null, if (session) |s| s.user_id else null);
 
+    if (self.message_actions.open_thread) |thread| {
+        self.message_actions.open_thread = null;
+        defer gpa.free(thread);
+        self.setActiveThreadRoot(thread);
+        self.side_panel_open = true;
+        self.side_panel_tab = .threads;
+        if (self.threadDraft(room.id, thread)) |entry| entry.draft.buffer.focus() else |_| {}
+        c.changed = true;
+    }
     design.hLine(c, tk.outline_variant);
 
     // Drag-over affordance bar when dragging files onto the live chat pane
@@ -2361,6 +2425,8 @@ pub fn view(
     if (session != null) {
         self.renderTransferBar(c, io, system, false);
     }
+
+    self.message_actions.failures(c, system);
 
     if (session == null) {
         ui.text(c, if (room.encrypted) "Encrypted rooms are read-only until E2EE is available" else "Preview mode. Sign in to send messages.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
@@ -2423,6 +2489,7 @@ pub fn view(
             att_bar.end();
         }
 
+        self.message_actions.banner(c, system);
         ui.key(c, "ws-composer-bar");
         const bar = ui.div(c).row().wFull().itemsCenter().gap(8);
         defer bar.end();
@@ -2430,26 +2497,39 @@ pub fn view(
             self.openAttachDialog(io);
             c.changed = true;
         }
-        ui.key(c, c.print("composer:{d}:{s}", .{ self.session_generation, room.id }));
-        const submitted = ui.textField(c, &draft.buffer, .{
+        const moded = self.message_actions.active();
+        const field_text = self.message_actions.buffer(&draft.buffer);
+        const editing = field_text != &draft.buffer;
+        self.message_actions.takeFocus(field_text);
+        ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
+        const field = ui.textField(c, field_text, .{
             .placeholder = if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message",
             .width = .fill,
             .size = system.control,
             .multiline = true,
-        }).submitted;
-        self.trackEditId(draft.buffer.last_id);
+        });
+        self.message_actions.afterField(c, field, field_text);
         self.updateLocalTyping(io, room.id, draft.buffer.text());
-        const clicked = ui.button(c, "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
-        if (submitted or clicked) {
-            const text = draft.buffer.text();
-            if (self.staged_attachment != null) {
+        const clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true, .disabled = moded and self.message_actions.isSending(room.id) }).clicked;
+        if (field.submitted or clicked) {
+            const text = field_text.text();
+            // `moded` is from before the field, which can start an edit.
+            if (moded) {
+                if (self.staged_attachment != null) {
+                    self.setStagedNotice("Remove the attachment to send a reply or an edit.");
+                } else {
+                    self.message_actions.submit(room.id, text);
+                    self.clearLocalTyping(room.id);
+                }
+                c.changed = true;
+            } else if (self.staged_attachment != null) {
                 if (self.sendStagedAttachment(room, text) != null) {
                     draft.buffer.set("");
                     self.clearLocalTyping(room.id);
                     self.send_error = false;
                 }
                 c.changed = true;
-            } else if (std.mem.trim(u8, text, " \t\r\n").len > 0 and draft.pending_request == null) {
+            } else if (std.mem.trim(u8, text, " \t\r\n").len > 0 and draft.pending_request == null and !self.message_actions.isSending(room.id)) {
                 if (self.worker.storage_failed) {
                     self.send_error = true;
                 } else if (gpa.dupe(u8, text)) |copy| {
@@ -2681,16 +2761,8 @@ fn renderMessageContent(
         }
     }
     if (m.media) |media_content| self.renderMediaAttachment(c, sys, io, room_id, media_content);
-    if (m.reactions.len > 0) {
-        const rrow = ui.div(c).row().wFull().gap(4).wrapRows(4);
-        for (m.reactions) |r| {
-            const bg = if (r.reacted_by_me) tk.primary_container else tk.surface_low;
-            const fg = if (r.reacted_by_me) tk.on_primary_container else sys.theme.text;
-            const bd = if (r.reacted_by_me) tk.outline else tk.outline_variant;
-            design.badge(c, c.print("{s} {d}", .{ r.key, r.count }), bg, fg, bd);
-        }
-        rrow.end();
-    }
+    self.message_actions.pills(c, sys, m);
+    self.message_actions.bar(c, m);
     if (m.thread_reply_count > 0) {
         if (m.event_id) |eid| {
             const trow = ui.div(c).row().itemsCenter().gap(6);
