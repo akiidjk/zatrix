@@ -141,10 +141,9 @@ fn act(io: std.Io, device: *Device, others: []const *Device, request: Action.Req
         if (worker.poll(io, state.data_root, &state.session.?, state.secret_store, state.remembered)) {
             state.workspace.reader.dirty = true;
         }
-        var done = worker.takeCompletedActions();
-        defer Inbox.Worker.freeActionList(&done);
-        for (done.items, 0..) |action, index| if (action.id == id) {
-            var mine = done.orderedRemove(index);
+        // The other outcomes belong to the workspace, which waits for them.
+        for (worker.completed_actions.items, 0..) |action, index| if (action.id == id) {
+            var mine = worker.completed_actions.orderedRemove(index);
             switch (mine.outcome.?) {
                 .failed => |failure| {
                     std.log.err("{s} failed: {s} (HTTP {?d})", .{ @tagName(request), @tagName(failure.kind), failure.status });
