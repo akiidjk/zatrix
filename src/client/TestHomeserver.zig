@@ -25,6 +25,8 @@ account_data: std.StringArrayHashMapUnmanaged(Value) = .empty,
 backups: std.ArrayList(Backup) = .empty,
 media: std.ArrayList(struct { bytes: Text, content_type: Text }) = .empty,
 max_upload: usize = 1024 * 1024,
+/// Content of `m.push_rules`, sent with every first sync.
+push_rules: ?Text = null,
 /// Account password, asked for when an identity is replaced.
 password: Text = "synthetic-password",
 /// Grows with every change of device or cross-signing keys.
@@ -304,6 +306,7 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
     const key_count = if (self.find(device)) |entry| entry.one_time_keys.count() else 0;
     return reply(a, .{
         .next_batch = try std.fmt.allocPrint(a, "{d}_{d}_{d}", .{ self.events.items.len, self.to_device.items.len, self.key_changes }),
+        .account_data = .{ .events = if (is_first and self.push_rules != null) @as([]const Value, &.{try toValue(a, .{ .type = "m.push_rules", .content = try parse(a, self.push_rules.?) })}) else &.{} },
         .rooms = .{ .join = Value{ .object = join } },
         .to_device = .{ .events = messages.items },
         .device_lists = .{ .changed = changed },

@@ -30,6 +30,8 @@ To verify the live Linux Secret Service adapter (`SecretStore.platform(true)` vi
 zig build test-secret-store
 ```
 
+`zig build test-notify` runs `src/notify_probe.zig` against `src/notify_server.py` (needs `python3` with PyGObject) on a private session bus that activates no service, so no notification reaches the desktop.
+
 `zig build synapse -Dcrypto=true` adds the encrypted scenario in `src/synapse_crypto.zig` to the live Synapse test. Two disposable users drive the desktop state, its worker and `Action` requests with fake secret stores: an encrypted room with invite and join, messages in both directions rendered in each window and stored as `m.room.encrypted` on the server, cross-signing (password authentication when replacing the identity), key backup, recovery on a second device, SAS verification and a restart of both devices of one user. It logs no secrets or message text.
 
 Two limits of the pinned SDK shape the scenario:

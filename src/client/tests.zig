@@ -27,7 +27,7 @@ const rooms = [_]TestHomeserver.Room{
 };
 
 /// One signed-in device with its own data directory and keyring.
-const Party = struct {
+pub const Party = struct {
     tmp: std.testing.TmpDir,
     root: [:0]u8,
     keyring: SecretStore.Fake = .{},
@@ -35,7 +35,7 @@ const Party = struct {
     session: matrix.auth.Session,
     worker: Inbox.Worker = .{},
 
-    fn start(self: *Party, server: *const TestServer, user: Text, device: Text, remembered: bool) !void {
+    pub fn start(self: *Party, server: *const TestServer, user: Text, device: Text, remembered: bool) !void {
         var url: [64]u8 = undefined;
         var token: [64]u8 = undefined;
         var refresh: [64]u8 = undefined;
@@ -56,7 +56,7 @@ const Party = struct {
         if (remembered) try session_mod.save(self.keyring.store(), io, gpa, &self.session);
     }
 
-    fn deinit(self: *Party) void {
+    pub fn deinit(self: *Party) void {
         self.worker.deinit(io);
         self.session.deinit(gpa);
         self.keyring.deinit();
@@ -65,16 +65,16 @@ const Party = struct {
     }
 
     /// Like closing and opening the app.
-    fn restart(self: *Party) void {
+    pub fn restart(self: *Party) void {
         self.worker.deinit(io);
     }
 
-    fn poll(self: *Party) void {
+    pub fn poll(self: *Party) void {
         _ = self.worker.poll(io, self.root, &self.session, self.keyring.store(), self.remembered);
     }
 
     /// Runs until the worker saved `count` more syncs, and sent everything they caused.
-    fn sync(self: *Party, count: usize) !void {
+    pub fn sync(self: *Party, count: usize) !void {
         var synced: usize = 0;
         for (0..4000) |_| {
             const is_received = self.worker.active_job == .sync_poll and self.worker.done.load(.acquire);
@@ -99,11 +99,11 @@ const Party = struct {
     }
 
     /// The caller frees the returned action.
-    fn act(self: *Party, request: Action.Request) !Action {
+    pub fn act(self: *Party, request: Action.Request) !Action {
         return self.finish(self.worker.submit(request) orelse return error.Refused);
     }
 
-    fn expectOutcome(self: *Party, request: Action.Request, tag: std.meta.Tag(Action.Outcome)) !void {
+    pub fn expectOutcome(self: *Party, request: Action.Request, tag: std.meta.Tag(Action.Outcome)) !void {
         var action = try self.act(request);
         defer action.deinit();
         if (action.outcome.? != tag) {
@@ -134,7 +134,7 @@ const Party = struct {
     }
 
     /// Sends a text and waits until the outbox was flushed.
-    fn send(self: *Party, room: Text, body: Text) !void {
+    pub fn send(self: *Party, room: Text, body: Text) !void {
         _ = self.worker.enqueueText(room, body) orelse return error.Refused;
         try self.sync(1);
     }

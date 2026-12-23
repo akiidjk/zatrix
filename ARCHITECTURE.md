@@ -8,6 +8,8 @@ Network, persistence and media decoding must stay off the UI thread. The SDK own
 
 Platform adapters provide notifications, shortcuts, clipboard, dialogs, file handling, deep links, tray behavior and secrets. Use Secret Service on Linux, Keychain on macOS and Credential Manager or DPAPI on Windows. Do not persist secrets when a protected store is unavailable. Desktop releases require E2EE.
 
+After a sync is committed, `src/client/Notices.zig` applies the account push rules to the new events of joined rooms, and `src/ui/Notifications.zig` formats what the settings allow and calls the `src/notify.zig` adapter off the UI thread. Room notification modes are read from and written to the push rules (`src/client/PushRules.zig`), never local state.
+
 ## Read-only workspace and session restoration
 
 Opt-in session persistence ("Remember this device") stores one single-account session record in OS-protected credential storage off the UI thread. On Linux, `SecretStore` loads `libsecret-1.so.0` at runtime and uses Secret Service (`org.zatrix.Session`, default collection) when a session D-Bus is present; when unavailable (or on targets without a native adapter yet), Zatrix stays memory-only and states so in the UI without writing credentials to SQLite, files, argv or logs.

@@ -5,7 +5,8 @@ const ui = nanoui.ui;
 const design = @import("design.zig");
 const Gallery = @import("Gallery.zig");
 const Inbox = @import("Inbox.zig");
-pub const SecretStore = @import("SecretStore.zig");
+pub const Notify = @import("notify.zig");
+const SecretStore = @import("SecretStore.zig");
 pub const session_mod = @import("session.zig");
 
 pub const panic = nanoui.panic;
@@ -47,7 +48,9 @@ pub fn main(init: nanoui.Init) !void {
         if (std.mem.eql(u8, arg, "--components")) state.components = true;
     }
     if (!state.preview and !state.components) {
-        state.secret_store = SecretStore.platform(hasLinuxSessionBus(&vars, app.io));
+        const has_session_bus = hasLinuxSessionBus(&vars, app.io);
+        state.secret_store = SecretStore.platform(has_session_bus);
+        state.workspace.notifications.adapter = Notify.platform(has_session_bus);
     }
     defer state.deinit();
     _ = try app.newWindow(.{
@@ -485,6 +488,10 @@ pub const State = struct {
             }
         };
 
+        // Here, so that signing out still closes what is shown.
+        self.workspace.notifications.pump(self.io);
+        if (self.workspace.notifications.isBusy()) c.frameIn(0.05);
+
         const system = design.presets[self.gallery.preset].withCustomization(self.workspace.customization);
         system.apply(c);
         const tk = system.tokens;
@@ -621,11 +628,13 @@ pub const State = struct {
 
 test {
     _ = SecretStore;
+    _ = Notify;
     _ = session_mod;
     _ = Inbox;
     _ = @import("Workspace.zig");
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
+    _ = @import("notifications_test.zig");
 }
 
 test "build details open and close without a session" {
