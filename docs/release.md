@@ -1,15 +1,32 @@
 # Release Procedure
 
-Zatrix publishes native binaries for Linux, Windows, and macOS using GoReleaser and GitHub Actions (`.github/workflows/release.yml`).
+Zatrix publishes archives with end-to-end encryption (`-Dcrypto=true`) for Linux, Windows and macOS through GitHub Actions (`.github/workflows/release.yml`).
 
-- **Linux & Windows** (`x86_64`, `aarch64`): cross-compiled in `ReleaseSafe` mode by GoReleaser's Zig builder on `ubuntu-latest`.
-- **macOS** (`arm64`, `amd64`): built in `ReleaseSafe` mode on `macos-latest` (required because `nanoui` links Apple system frameworks via Xcode SDK) and attached to the same GitHub Release and `checksums.txt`.
+The encryption library is a Rust `cdylib` that only builds natively, so each target builds in `ReleaseSafe` mode on its own runner:
+
+| Target | Runner | Archive |
+| --- | --- | --- |
+| Linux `x86_64` | `ubuntu-22.04` | `zatrix_<version>_linux_amd64.tar.gz` |
+| Linux `aarch64` | `ubuntu-22.04-arm` | `zatrix_<version>_linux_arm64.tar.gz` |
+| Windows `x86_64` | `windows-latest` | `zatrix_<version>_windows_amd64.zip` |
+| Windows `aarch64` | `windows-11-arm` | `zatrix_<version>_windows_arm64.zip` |
+| macOS Apple Silicon | `macos-latest` | `zatrix_<version>_darwin_arm64.tar.gz` |
+| macOS Intel | `macos-15-intel` | `zatrix_<version>_darwin_amd64.tar.gz` |
+
+Each archive holds the binary, the encryption library beside it, `LICENSE`, `README.md` and `CHANGELOG.md`. Each job unpacks its archive, removes the build directories and renders one frame with the unpacked binary.
+
+Linux archives are built on Ubuntu 22.04 and support glibc 2.35 or later. Each Linux job logs the newest glibc symbol version it needs. When GitHub retires those runners, a newer image raises this minimum: update this page and the release notes text.
+
+## Known gaps
+
+- Archives ship no third-party notices for the Rust crates statically linked into the encryption library, or for other bundled dependencies.
+- macOS and Windows binaries are not signed or notarized.
 
 ## Prerequisites
 
 - Clean `main` branch with green CI.
 - `zig` matching `minimum_zig_version` / CI version (`0.17.1`).
-- `goreleaser` v2 installed locally for optional dry-runs.
+- Rust via `rustup`. The SDK pins the toolchain.
 
 ## Step-by-Step Release
 
@@ -21,10 +38,9 @@ Zatrix publishes native binaries for Linux, Windows, and macOS using GoReleaser 
    ```sh
    zig build ci
    zig build ci -Doptimize=ReleaseSafe
-   goreleaser check
-   goreleaser release --snapshot --clean
+   zig build ci -Dcrypto=true
+   zig build ci -Dcrypto=true -Doptimize=ReleaseSafe
    ```
-   Inspect `dist/` to confirm archives and `checksums.txt` are generated cleanly.
 4. **Commit and merge** to `main`:
    ```sh
    git commit -m "chore(release): prepare v<VERSION>"
@@ -34,7 +50,7 @@ Zatrix publishes native binaries for Linux, Windows, and macOS using GoReleaser 
    git tag -a v<VERSION> -m "Release v<VERSION>"
    git push origin main v<VERSION>
    ```
-   The workflow verifies that the tag matches `build.zig.zon`, runs `zig build ci`, builds macOS archives, cross-compiles Linux and Windows binaries, generates `checksums.txt`, and publishes the GitHub Release.
+   The workflow verifies that the tag matches `build.zig.zon`, runs `zig build ci` with and without encryption, builds and checks the six archives, writes `checksums.txt`, attests the files and publishes the GitHub Release with generated notes. Tags containing `-` become pre-releases.
 6. **Post-release verification**:
    - Confirm all platform archives (`linux`, `windows`, `darwin` for `amd64` and `arm64`) and `checksums.txt` are present on the GitHub Release page.
    - Verify one downloaded archive against `checksums.txt` (`sha256sum -c`).
@@ -42,7 +58,7 @@ Zatrix publishes native binaries for Linux, Windows, and macOS using GoReleaser 
 
 ## Dry-Run in CI
 
-Trigger the **Release** workflow manually (`workflow_dispatch`) from GitHub Actions to run a full snapshot build across `ubuntu-latest` and `macos-latest` without publishing a release.
+Trigger the **Release** workflow manually (`workflow_dispatch`) from GitHub Actions to build and check all six archives without publishing. They stay attached to the run for 7 days.
 
 ## Rollback
 

@@ -2,7 +2,6 @@
 zig-out/
 zig-pkg/
 dist/
-dist-macos/
 *.o
 
 .env
