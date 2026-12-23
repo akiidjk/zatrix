@@ -96,6 +96,7 @@ pub fn main(init: std.process.Init) !void {
             return error.SendFailed;
         }
         try waitFor(&state, &tester, &marker);
+        try @import("synapse_relations.zig").exercise(&state, &tester);
     }
 
     // 2. Verify SQLite cache never stores passwords or tokens.

@@ -4,6 +4,7 @@ const std = @import("std");
 const matrix = @import("matrix");
 const session_mod = @import("../session.zig");
 const Crypto = @import("Crypto.zig");
+pub const Relations = @import("Relations.zig");
 const Action = @This();
 const Text = []const u8;
 
@@ -48,6 +49,8 @@ pub const Request = union(enum) {
     fetch_thumbnail: Thumbnail,
     save_media: struct { source: matrix.media_events.Source, path: Text, overwrite: bool = false },
     send_media: SendMedia,
+    send_relation: SendRelation,
+    redact_event: RedactEvent,
 
     /// Transfers run beside the sync loop, and everything else runs inside the work step.
     pub fn isTransfer(self: Request) bool {
@@ -93,6 +96,25 @@ pub const SendMedia = struct {
     /// Set by the worker once the file is uploaded. A retried action then sends only the event.
     uploaded: ?matrix.media_events.MediaContent = null,
     transaction_id: [32]u8 = @splat('0'),
+};
+
+/// A reply, edit, reaction or thread message.
+// ponytail: these and redactions live only in memory, so a restart drops an unsent one. The SDK
+// outbox stores only plain text: queue them there once it takes event content.
+pub const SendRelation = struct {
+    room_id: Text,
+    kind: Relations.Kind,
+    /// Empty for a reaction.
+    body: Text = "",
+    /// Set by the worker. A retried action keeps it, so the server drops a duplicate.
+    transaction_id: ?[32]u8 = null,
+};
+
+pub const RedactEvent = struct {
+    room_id: Text,
+    event_id: Text,
+    /// As in `SendRelation`.
+    transaction_id: ?[32]u8 = null,
 };
 
 pub const Outcome = union(enum) {

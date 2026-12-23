@@ -139,6 +139,16 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
         const old = (try parse(a, bytes)).object.get("refresh_token").?.string;
         return reply(a, .{ .access_token = try std.mem.concat(a, u8, &.{ "tok-", old["ref-".len..] }), .refresh_token = old });
     }
+    if (std.mem.endsWith(u8, target, "/login")) {
+        // The one password sign-in of the UI tests: the first registered device.
+        const device = self.users.keys()[0];
+        return reply(a, .{
+            .flows = &[_]struct { type: Text }{.{ .type = "m.login.password" }},
+            .user_id = self.users.values()[0],
+            .device_id = device,
+            .access_token = try std.mem.concat(a, u8, &.{ "tok-", device }),
+        });
+    }
     const prefix = "Bearer tok-";
     if (!std.mem.startsWith(u8, request.auth, prefix)) return error.MissingToken;
     const device = try a.dupe(u8, request.auth[prefix.len..]);
@@ -159,6 +169,7 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     const body: Value = if (bytes.len == 0) .null else try parse(a, bytes);
     if (!std.mem.startsWith(u8, target, client_path)) return error.UnexpectedTarget;
     const path = target[client_path.len..];
+    if (std.mem.eql(u8, path, "logout")) return empty;
     if (std.mem.startsWith(u8, path, "account/whoami")) return reply(a, .{ .user_id = user, .device_id = device });
     if (std.mem.startsWith(u8, path, "sync")) return self.sync(user, device, path);
     if (std.mem.eql(u8, path, "keys/upload")) return self.uploadKeys(user, device, body);
@@ -194,6 +205,27 @@ fn roomRequest(self: *TestHomeserver, user: Text, device: Text, path: Text, body
         var joined: ObjectMap = .empty;
         for (room.members) |member| try joined.put(a, member, .{ .object = .empty });
         return reply(a, .{ .joined = Value{ .object = joined } });
+    }
+    if (std.mem.startsWith(u8, action, "redact/")) {
+        var parts = std.mem.splitScalar(u8, action["redact/".len..], '/');
+        const redacts = std.Uri.percentDecodeInPlace(try a.dupe(u8, parts.next().?));
+        const transaction_id = try std.mem.concat(a, u8, &.{ device, "/", parts.next().? });
+        for (self.events.items) |event| {
+            if (std.mem.eql(u8, event.transaction_id, transaction_id)) return reply(a, .{ .event_id = event.value.object.get("event_id").? });
+        }
+        const event_id = try std.fmt.allocPrint(a, "$event{d}", .{self.events.items.len});
+        try self.events.append(a, .{ .room = room.id, .transaction_id = transaction_id, .value = try toValue(a, .{
+            .type = "m.room.redaction",
+            .sender = user,
+            .event_id = event_id,
+            .origin_server_ts = 1,
+            .redacts = redacts,
+            .content = .{ .redacts = redacts },
+        }) });
+        return reply(a, .{ .event_id = event_id });
+    }
+    for ([_]Text{ "typing/", "read_markers", "receipt/" }) |quiet| {
+        if (std.mem.startsWith(u8, action, quiet)) return empty;
     }
     if (!std.mem.startsWith(u8, action, "send/")) return error.UnexpectedTarget;
     var parts = std.mem.splitScalar(u8, action["send/".len..], '/');

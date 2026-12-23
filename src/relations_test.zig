@@ -1,0 +1,394 @@
+//! Headless user flows of replies, edits, reactions, redactions and threads against the loopback
+//! homeserver, which stores what it gets and returns it through sync.
+const std = @import("std");
+const ui = @import("nanoui").ui;
+const desktop = @import("main.zig");
+const Inbox = @import("Inbox.zig");
+const MessageActions = @import("ui/MessageActions.zig");
+/// Comptime, so the labels can be concatenated.
+inline fn reactionLabel(comptime key: []const u8) []const u8 {
+    return comptime MessageActions.reactionLabel(key);
+}
+const TestHomeserver = @import("client/TestHomeserver.zig");
+const gpa = std.heap.c_allocator;
+const io = std.testing.io;
+const Text = []const u8;
+
+const alice = "@alice:matrix.test";
+const bob = "@bob:matrix.test";
+const plain = "!plain:matrix.test";
+const secret = "!secret:matrix.test";
+
+const App = struct {
+    hub: TestHomeserver,
+    tmp: std.testing.TmpDir,
+    root: [:0]u8,
+    state: desktop.State,
+    tester: ui.Tester,
+
+    /// Signs in and opens a plain room that holds one message of bob.
+    fn start(self: *App, width: f32) !void {
+        try self.hub.start(&.{
+            .{ .id = plain, .encrypted = false, .members = &.{ alice, bob } },
+            .{ .id = secret, .encrypted = true, .members = &.{ alice, bob } },
+        });
+        try self.hub.register(alice, "A");
+        try self.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"from bob\"}");
+        self.tmp = std.testing.tmpDir(.{});
+        self.root = try self.tmp.dir.realPathFileAlloc(io, ".", gpa);
+        self.state = .{ .io = io, .data_root = self.root };
+        try self.tester.init(std.testing.allocator, self.state.uiView(), .{ .width = width, .height = 720 });
+        try desktop.settleRequest(&self.state, &self.tester);
+        var url: [64]u8 = undefined;
+        self.state.server.set(try self.hub.server.baseUrl(&url));
+        self.state.user.set("alice");
+        self.state.password.set("synthetic");
+        try self.tester.clickText("Sign in");
+        try desktop.settleRequest(&self.state, &self.tester);
+        errdefer self.deinit();
+        // A narrow window shows the room list first.
+        if (width < 780) {
+            try self.waitText(plain);
+            try self.click(plain);
+        } else try self.open(plain);
+        try self.waitText("from bob");
+    }
+
+    fn deinit(self: *App) void {
+        self.tester.deinit();
+        self.state.deinit();
+        self.hub.deinit();
+        gpa.free(self.root);
+        self.tmp.cleanup();
+    }
+
+    fn open(self: *App, room: Text) !void {
+        self.state.workspace.pending_select = try gpa.dupe(u8, room);
+        self.frame();
+    }
+
+    fn frame(self: *App) void {
+        self.tester.ctx.changed = true;
+        self.tester.settle(0.1);
+    }
+
+    fn waitText(self: *App, text: Text) !void {
+        for (0..400) |_| {
+            self.tester.settle(0.05);
+            if (self.tester.hasText(text)) return;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        std.debug.print("missing text: {s}\n", .{text});
+        return error.TextTimeout;
+    }
+
+    fn waitGone(self: *App, text: Text) !void {
+        for (0..400) |_| {
+            self.tester.settle(0.05);
+            if (!self.tester.hasText(text)) return;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        std.debug.print("text stays: {s}\n", .{text});
+        return error.TextTimeout;
+    }
+
+    fn click(self: *App, label: Text) !void {
+        try self.tester.clickText(label);
+        self.frame();
+    }
+
+    /// The actions button of the message whose text is `body`.
+    fn trigger(self: *App, body: Text) !ui.Rect {
+        const at = self.tester.findText(body) orelse return error.MissingMessage;
+        var best: ?ui.Rect = null;
+        for (self.tester.ctx.nodes.items) |node| {
+            if (node.content != .text or !std.mem.eql(u8, node.content.text.str, "···")) continue;
+            if (best == null or @abs(node.rect.y - at.y) < @abs(best.?.y - at.y)) best = node.rect;
+        }
+        const found = best orelse return error.MissingActions;
+        // Its own row, not the one above or below.
+        if (@abs(found.y - at.y) > 40) return error.MissingActions;
+        return found;
+    }
+
+    /// Waits until sync returned the message, which is when it has actions.
+    fn synced(self: *App, body: Text) !void {
+        for (0..400) |_| {
+            self.tester.settle(0.05);
+            if (self.trigger(body)) |_| return else |_| {}
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        return error.TextTimeout;
+    }
+
+    fn actions(self: *App, body: Text) !void {
+        const rect = try self.trigger(body);
+        self.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        self.frame();
+    }
+
+    fn act(self: *App, body: Text, label: Text) !void {
+        try self.actions(body);
+        try self.click(label);
+    }
+
+    fn enter(self: *App, text: Text) void {
+        self.tester.typeText(text);
+        self.tester.key(.enter);
+        self.frame();
+    }
+
+    fn draft(self: *App, room: Text) *ui.TextBuffer {
+        return self.state.workspace.draftFor(room).?;
+    }
+
+    /// Waits for the server to hold `count` events and returns the content of the last.
+    fn sent(self: *App, count: usize) !Text {
+        for (0..400) |_| {
+            self.tester.settle(0.05);
+            self.hub.mutex.lockUncancelable(io);
+            defer self.hub.mutex.unlock(io);
+            if (self.hub.events.items.len >= count) {
+                try std.testing.expectEqual(count, self.hub.events.items.len);
+                const content = self.hub.events.items[count - 1].value.object.get("content").?;
+                return std.json.Stringify.valueAlloc(self.hub.arena.allocator(), content, .{});
+            }
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        return error.NothingSent;
+    }
+
+    fn expectContains(content: Text, part: Text) !void {
+        if (std.mem.find(u8, content, part) != null) return;
+        std.debug.print("{s} not in {s}\n", .{ part, content });
+        return error.TestExpectedContent;
+    }
+};
+
+test "reply: Escape cancels and keeps the draft, sending clears it and the sync shows the quote" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+
+    app.draft(plain).set("half written");
+    try app.act("from bob", "Reply");
+    try std.testing.expect(app.tester.hasText("Replying to " ++ bob));
+    app.tester.key(.escape);
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
+    try std.testing.expectEqualStrings("half written", app.draft(plain).text());
+
+    try app.act("from bob", "Reply");
+    app.draft(plain).set("");
+    app.enter("answer");
+    const content = try app.sent(2);
+    try App.expectContains(content, "\"m.in_reply_to\":{\"event_id\":\"$event0\"}");
+    try App.expectContains(content, "\"user_ids\":[\"" ++ bob ++ "\"]");
+    try app.waitText("answer");
+    try app.waitGone("Replying to " ++ bob);
+    try std.testing.expectEqualStrings("", app.draft(plain).text());
+}
+
+test "edit: ArrowUp edits the last own message, the room draft survives, Save replaces it" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.draft(plain).set("mine");
+    app.frame();
+    try app.click("Send");
+    _ = try app.sent(2);
+    try app.synced("mine");
+    // Another user's message offers no edit and no delete.
+    try app.actions("from bob");
+    try std.testing.expect(!app.tester.hasText("Edit") and !app.tester.hasText("Delete"));
+    app.tester.key(.escape);
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+
+    // With text in the composer, ArrowUp moves the caret and nothing else.
+    app.draft(plain).set("next");
+    app.draft(plain).focus();
+    app.frame();
+    app.tester.key(.up);
+    app.frame();
+    try std.testing.expect(!app.tester.hasText("Editing message"));
+
+    app.draft(plain).set("");
+    app.frame();
+    app.tester.key(.up);
+    app.frame();
+    try std.testing.expect(app.tester.hasText("Editing message"));
+    try std.testing.expectEqualStrings("mine", app.state.workspace.message_actions.edit_buffer.text());
+    try app.click("Cancel");
+    try std.testing.expect(!app.tester.hasText("Editing message"));
+
+    app.draft(plain).set("next");
+    try app.act("mine", "Edit");
+    app.enter(" indeed");
+    const content = try app.sent(3);
+    try App.expectContains(content, "\"body\":\"* mine indeed\"");
+    try App.expectContains(content, "\"rel_type\":\"m.replace\",\"event_id\":\"$event1\"");
+    try app.waitText("mine indeed");
+    try app.waitText("(edited)");
+    try app.waitGone("Editing message");
+    try std.testing.expectEqualStrings("next", app.draft(plain).text());
+}
+
+test "a failed reply keeps its text, and Retry reuses the transaction" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway", .after = true };
+    try app.act("from bob", "Reply");
+    app.enter("kept");
+    try app.waitText("Could not send reply: server");
+    try std.testing.expectEqualStrings("kept", app.draft(plain).text());
+    try std.testing.expect(app.tester.hasText("Replying to " ++ bob));
+    try app.click("Retry");
+    try app.waitGone("Could not send reply: server");
+    try app.waitGone("Replying to " ++ bob);
+    _ = try app.sent(2);
+    try std.testing.expectEqual(2, app.hub.count("/send/m.room.message/"));
+    try std.testing.expectEqualStrings("", app.draft(plain).text());
+}
+
+test "react adds once from the fixed set, and its pill removes the own reaction" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.act("from bob", "React");
+    try app.click(reactionLabel("👍"));
+    try App.expectContains(try app.sent(2), "\"rel_type\":\"m.annotation\",\"event_id\":\"$event0\",\"key\":\"👍\"");
+    try app.waitText(reactionLabel("👍") ++ " 1");
+    try app.click(reactionLabel("👍") ++ " 1");
+    try app.waitGone(reactionLabel("👍") ++ " 1");
+    try App.expectContains(try app.sent(3), "\"redacts\":\"$event1\"");
+
+    // Someone else's reaction is joined by pressing its pill.
+    try app.hub.events.append(app.hub.arena.allocator(), .{ .room = plain, .transaction_id = "B/1", .value = try std.json.parseFromSliceLeaky(std.json.Value, app.hub.arena.allocator(),
+        \\{"type":"m.reaction","sender":"@bob:matrix.test","event_id":"$bobs","origin_server_ts":2,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$event0","key":"🎉"}}}
+    , .{}) });
+    try app.waitText(reactionLabel("🎉") ++ " 1");
+    try app.click(reactionLabel("🎉") ++ " 1");
+    try app.waitText(reactionLabel("🎉") ++ " 2");
+}
+
+test "delete asks first, and a deleted message has no actions" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.draft(plain).set("mine");
+    app.frame();
+    try app.click("Send");
+    _ = try app.sent(2);
+    try app.synced("mine");
+
+    try app.act("mine", "Delete");
+    try std.testing.expect(app.tester.hasText("Delete this message?"));
+    try app.click("Keep");
+    try std.testing.expectEqual(0, app.hub.count("/redact/"));
+
+    try app.act("mine", "Delete");
+    try app.click("Delete message");
+    try app.waitText("Message deleted");
+    try std.testing.expectEqual(1, app.hub.count("/redact/%24event1/"));
+    try std.testing.expectError(error.MissingActions, app.trigger("Message deleted"));
+}
+
+test "a deleted target and a room change leave the composer mode, and sign-out purges it" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.draft(plain).set("room draft");
+    try app.act("from bob", "Reply");
+    try app.open(secret);
+    try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
+    try app.open(plain);
+    try app.waitText("from bob");
+    try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
+    try std.testing.expectEqualStrings("room draft", app.draft(plain).text());
+
+    try app.act("from bob", "Reply");
+    try app.hub.events.append(app.hub.arena.allocator(), .{ .room = plain, .transaction_id = "B/2", .value = try std.json.parseFromSliceLeaky(std.json.Value, app.hub.arena.allocator(),
+        \\{"type":"m.room.redaction","sender":"@bob:matrix.test","event_id":"$gone","origin_server_ts":2,"redacts":"$event0","content":{"redacts":"$event0"}}
+    , .{}) });
+    try app.waitText("The message was deleted.");
+    try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
+    try std.testing.expectEqualStrings("room draft", app.draft(plain).text());
+
+    try app.click("Sign out");
+    try desktop.settleRequest(&app.state, &app.tester);
+    const after = &app.state.workspace.message_actions;
+    try std.testing.expect(after.mode == .none and after.ops.items.len == 0);
+    try std.testing.expectEqualStrings("", after.edit_buffer.text());
+}
+
+test "a thread starts from a message, and the panel composer writes into it" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.draft(plain).set("room draft");
+    try app.act("from bob", "Reply in thread");
+    try app.waitText("No thread replies in the loaded history.");
+    app.enter("first");
+    const first = try app.sent(2);
+    try App.expectContains(first, "\"rel_type\":\"m.thread\",\"event_id\":\"$event0\",\"is_falling_back\":true,\"m.in_reply_to\":{\"event_id\":\"$event0\"}");
+    try app.waitText("1 reply");
+    app.enter("second");
+    // The first text was cleared, so nothing is left of it in the second.
+    const second = try app.sent(3);
+    try App.expectContains(second, "\"body\":\"second\"");
+    try App.expectContains(second, "\"is_falling_back\":true,\"m.in_reply_to\":{\"event_id\":\"$event1\"}");
+    try app.waitText("2 replies");
+
+    // A genuine reply inside the thread.
+    try app.act("first", "Reply");
+    app.enter("third");
+    try App.expectContains(try app.sent(4), "\"is_falling_back\":false,\"m.in_reply_to\":{\"event_id\":\"$event1\"}");
+    try app.waitText("third");
+    try std.testing.expectEqualStrings("room draft", app.draft(plain).text());
+}
+
+test "a narrow window writes in threads from the room composer" {
+    var app: App = undefined;
+    try app.start(600);
+    defer app.deinit();
+    try app.act("from bob", "Reply in thread");
+    try std.testing.expect(app.tester.hasText("Replying in thread"));
+    app.enter("narrow");
+    try App.expectContains(try app.sent(2), "\"rel_type\":\"m.thread\",\"event_id\":\"$event0\"");
+}
+
+test "actions are reachable by keyboard focus" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const target = try app.trigger("from bob");
+    for (0..80) |_| {
+        app.tester.key(.tab);
+        app.frame();
+        const rect = app.tester.ctx.rects.get(app.tester.ctx.focus) orelse continue;
+        if (rect.contains(.{ .x = target.x + 1, .y = target.y + 1 }) and rect.h < 40) break;
+    } else return error.NotFocusable;
+    app.tester.key(.enter);
+    app.frame();
+    try std.testing.expect(app.tester.hasText("Reply in thread"));
+}
+
+test "an encrypted room without encryption offers no reply, but can delete" {
+    if (Inbox.Crypto.enabled) return;
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.hub.events.append(app.hub.arena.allocator(), .{ .room = secret, .transaction_id = "A/9", .value = try std.json.parseFromSliceLeaky(std.json.Value, app.hub.arena.allocator(),
+        \\{"type":"m.room.encrypted","sender":"@alice:matrix.test","event_id":"$sealed","origin_server_ts":2,"content":{}}
+    , .{}) });
+    try app.open(secret);
+    try app.waitText("Encrypted message");
+    try app.actions("Encrypted message");
+    try std.testing.expect(!app.tester.hasText("Reply") and !app.tester.hasText("React"));
+    try app.click("Delete");
+    try app.click("Delete message");
+    try app.waitText("Message deleted");
+}

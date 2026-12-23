@@ -2,6 +2,7 @@ const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
+const MessageActions = @import("MessageActions.zig");
 const ThreadView = @This();
 
 pub const Reply = struct {
@@ -11,6 +12,14 @@ pub const Reply = struct {
     body: []const u8,
     edited: bool = false,
     redacted: bool = false,
+};
+
+/// What a signed-in thread panel can do.
+pub const Live = struct {
+    actions: *MessageActions,
+    /// Composer text of the open thread.
+    draft: ?*ui.TextBuffer = null,
+    draft_key: []const u8 = "",
 };
 
 pub const Action = union(enum) {
@@ -59,6 +68,7 @@ pub fn view(
     is_preview: bool,
     live_messages: []const Inbox.Message,
     active_root_id: ?[]const u8,
+    live: ?Live,
 ) Action {
     const tk = sys.tokens;
 
@@ -66,7 +76,7 @@ pub fn view(
     defer wrap.end();
 
     if (!is_preview) {
-        return viewLive(c, sys, room_title, live_messages, active_root_id);
+        return viewLive(c, sys, room_title, live_messages, active_root_id, live);
     }
 
     {
@@ -145,11 +155,17 @@ fn viewLive(
     room_title: []const u8,
     messages: []const Inbox.Message,
     active_root_id: ?[]const u8,
+    live: ?Live,
 ) Action {
     const tk = sys.tokens;
     var action: Action = .none;
 
     if (active_root_id) |root_id| {
+        const actions: ?*MessageActions = if (live) |l| l.actions else null;
+        if (actions) |a| a.env.?.panel_root = root_id;
+        defer if (actions) |a| {
+            a.env.?.panel_root = null;
+        };
         {
             const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
             if (ui.button(c, "All threads", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
@@ -173,7 +189,8 @@ fn viewLive(
                 }
             }
             if (root_msg) |rm| {
-                renderLiveMessage(c, sys, rm);
+                ui.key(c, "thread-root");
+                renderLiveMessage(c, sys, rm, actions);
             } else {
                 ui.text(c, root_id, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 ui.text(c, "Thread root is outside the loaded message window.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
@@ -200,18 +217,14 @@ fn viewLive(
                     const rid = m.thread_root_id orelse continue;
                     if (!std.mem.eql(u8, rid, root_id)) continue;
                     ui.key(c, c.print("tmsg:{d}", .{idx}));
-                    renderLiveMessage(c, sys, m);
+                    renderLiveMessage(c, sys, m, actions);
                 }
             }
             stream.end();
         }
 
         design.hLine(c, tk.outline_variant);
-        {
-            const comp = ui.div(c).column().wFull().p(10).gap(4).bg(tk.surface);
-            ui.text(c, "Read-only thread view. Sending thread replies will be enabled once SDK relation sending is added.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
-            comp.end();
-        }
+        if (live) |l| if (l.draft) |draft| l.actions.threadComposer(c, sys, draft, l.draft_key);
         return action;
     }
 
@@ -282,7 +295,7 @@ fn viewLive(
     return action;
 }
 
-fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message) void {
+fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actions: ?*MessageActions) void {
     const tk = sys.tokens;
     const col = ui.div(c).column().wFull().gap(4);
     if (m.reply_to) |rep| {
@@ -299,15 +312,10 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message) void 
         .edited = m.edited,
         .redacted = m.redacted,
     });
-    if (m.reactions.len > 0) {
-        const rrow = ui.div(c).row().wFull().pl(34).gap(4).wrapRows(4);
-        for (m.reactions) |r| {
-            const bg = if (r.reacted_by_me) tk.primary_container else tk.surface_high;
-            const fg = if (r.reacted_by_me) tk.on_primary_container else sys.theme.text;
-            const bd = if (r.reacted_by_me) tk.outline else tk.outline_variant;
-            design.badge(c, c.print("{s} {d}", .{ r.key, r.count }), bg, fg, bd);
-        }
-        rrow.end();
+    if (actions) |a| {
+        a.pills(c, sys, m);
+        a.trigger(c, m);
+        a.bar(c, m);
     }
     col.end();
 }
