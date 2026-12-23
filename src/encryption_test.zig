@@ -54,6 +54,7 @@ const Device = struct {
         try self.tester.clickText("Sign in");
         try desktop.settleRequest(&self.state, &self.tester);
         try std.testing.expect(self.state.session != null);
+        self.state.workspace.setup.banner_dismissed = false;
     }
 
     fn deinit(self: *Device) void {

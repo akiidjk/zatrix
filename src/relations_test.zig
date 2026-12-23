@@ -59,8 +59,6 @@ const App = struct {
         try self.tester.clickText("Sign in");
         try desktop.settleRequest(&self.state, &self.tester);
         errdefer self.deinit();
-        // The encryption banner of crypto builds appears later and would move the rows under test.
-        self.state.workspace.setup.banner_dismissed = true;
         // A narrow window shows the room list first.
         if (width < 780) {
             try self.waitText(plain);

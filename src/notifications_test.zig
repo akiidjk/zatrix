@@ -480,6 +480,7 @@ const App = struct {
         });
         self.state.session_verified = true;
         self.state.workspace.notifications.adapter = self.fake.notify();
+        self.state.workspace.setup.banner_dismissed = true;
         try self.tester.init(std.testing.allocator, .init(&self.state, State.view), .{ .width = 1100, .height = 760 });
     }
 

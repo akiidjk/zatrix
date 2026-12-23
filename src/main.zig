@@ -714,7 +714,11 @@ test "insecure remote URL is rejected and the password is cleared" {
 pub fn settleRequest(state: *State, tester: *ui.Tester) !void {
     for (0..1600) |_| {
         tester.settle(0.05);
-        if (state.pending == null) return;
+        if (state.pending == null) {
+            // It appears late and would move the rows that a test clicks.
+            state.workspace.setup.banner_dismissed = true;
+            return;
+        }
         try std.Io.sleep(state.io, .fromMilliseconds(20), .awake);
     }
     return error.RequestTimeout;
