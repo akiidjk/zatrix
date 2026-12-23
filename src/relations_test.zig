@@ -1,4 +1,4 @@
-//! Headless user flows of replies, edits, reactions, redactions and threads against the loopback
+//! Headless user flows of replies, edits, reactions, redactions, threads and earlier history against the loopback
 //! homeserver, which stores what it gets and returns it through sync.
 const std = @import("std");
 const ui = @import("nanoui").ui;
@@ -28,11 +28,21 @@ const App = struct {
 
     /// Signs in and opens a plain room that holds one message of bob.
     fn start(self: *App, width: f32) !void {
+        try self.startLimited(width, null);
+        try self.waitText("from bob");
+    }
+
+    /// With a limit, older messages of bob come first, and the first sync leaves out what exceeds it.
+    fn startLimited(self: *App, width: f32, first_sync_limit: ?usize) !void {
         try self.hub.start(&.{
             .{ .id = plain, .encrypted = false, .members = &.{ alice, bob } },
             .{ .id = secret, .encrypted = true, .members = &.{ alice, bob } },
         });
         try self.hub.register(alice, "A");
+        self.hub.first_sync_limit = first_sync_limit;
+        if (first_sync_limit != null) {
+            inline for (.{ "oldest", "older", "old" }) |body| try self.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"" ++ body ++ "\"}");
+        }
         try self.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"from bob\"}");
         self.tmp = std.testing.tmpDir(.{});
         self.root = try self.tmp.dir.realPathFileAlloc(io, ".", gpa);
@@ -51,7 +61,6 @@ const App = struct {
             try self.waitText(plain);
             try self.click(plain);
         } else try self.open(plain);
-        try self.waitText("from bob");
     }
 
     fn deinit(self: *App) void {
@@ -391,4 +400,23 @@ test "an encrypted room without encryption offers no reply, but can delete" {
     try app.click("Delete");
     try app.click("Delete message");
     try app.waitText("Message deleted");
+}
+
+test "a short room offers the history before its first sync until it is complete" {
+    // With a limit of zero, the room opens without any message.
+    for ([_]usize{ 1, 0 }) |limit| {
+        var app: App = undefined;
+        try app.startLimited(1200, limit);
+        defer app.deinit();
+        for (0..2) |_| {
+            try app.waitText("Load earlier messages");
+            try std.testing.expect(!app.tester.hasText("Beginning of " ++ plain));
+            try std.testing.expect(!app.tester.hasText("oldest"));
+            try app.click("Load earlier messages");
+            try app.waitGone("Loading earlier messages…");
+        }
+        for ([_]Text{ "oldest", "older", "old", "from bob" }) |body| try app.waitText(body);
+        try app.waitGone("Load earlier messages");
+        try std.testing.expectEqual(2, app.hub.count("/messages?"));
+    }
 }

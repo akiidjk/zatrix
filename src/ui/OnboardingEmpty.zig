@@ -12,13 +12,14 @@ pub fn emptyFilter(c: *ui.Context, sys: design.System, heading: []const u8, deta
     return ui.button(c, action_label, .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
 }
 
-/// Renders the timeline header shown when a room has no cached messages.
-pub fn beginningOfRoom(c: *ui.Context, sys: design.System, room_title: []const u8, encrypted: bool) void {
+/// Renders the timeline header shown when a room has no cached messages. With `has_earlier`, the
+/// server holds history that was not loaded, so this is not the beginning.
+pub fn noMessages(c: *ui.Context, sys: design.System, room_title: []const u8, encrypted: bool, has_earlier: bool) void {
     const tk = sys.tokens;
     const box = ui.div(c).column().wFull().p(20).itemsCenter().gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
     defer box.end();
     design.icon(c, if (encrypted) .lock else .forum, 22, if (encrypted) tk.success else tk.on_surface_variant);
-    ui.text(c, c.print("Beginning of {s}", .{room_title}), .{ .size = sys.scaleFont(15), .weight = .semibold, .color = sys.theme.text });
+    ui.text(c, if (has_earlier) room_title else c.print("Beginning of {s}", .{room_title}), .{ .size = sys.scaleFont(15), .weight = .semibold, .color = sys.theme.text });
     ui.text(
         c,
         if (encrypted)

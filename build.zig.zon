@@ -7,8 +7,8 @@
             .hash = "nanoui-0.15.0-we0KMa4VeQC9jXmvwfN20_BAii-vOuMgwQj2u5ZLhXRb",
         },
         .matrix_sdk = .{
-            .url = "https://github.com/akiidjk/matrix-sdk-zig/archive/refs/tags/v1.1.0.tar.gz",
-            .hash = "matrix_sdk-1.1.0-Q1EocyunLgB0f_eHjG1ybGG1byLmacu4sThyxMeZF6hi",
+            .url = "https://github.com/akiidjk/matrix-sdk-zig/archive/refs/tags/v1.1.1.tar.gz",
+            .hash = "matrix_sdk-1.1.1-Q1Eoc03CLgDo1UhIaKScIXqrQtRW1f5TvpgjeVOPBVv1",
         },
     },
     .minimum_zig_version = "0.17.0",
