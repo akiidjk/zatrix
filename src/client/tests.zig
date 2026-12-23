@@ -6,6 +6,9 @@ const SecretStore = @import("../SecretStore.zig");
 const session_mod = @import("../session.zig");
 const Inbox = @import("../Inbox.zig");
 const Action = @import("Action.zig");
+test {
+    _ = Action.Relations;
+}
 const Crypto = @import("Crypto.zig");
 const Media = @import("Media.zig");
 const TestHomeserver = @import("TestHomeserver.zig");
@@ -1174,4 +1177,148 @@ test "invites come from stripped state and survive a restart from the cache" {
         try std.testing.expect(space.inviter == null);
         try std.testing.expect(!space.is_direct and !space.encrypted and space.is_space);
     }
+}
+
+/// The body of the request that stored event `index`, and its type.
+fn expectEvent(hub: *TestHomeserver, index: usize, kind: Text, content: Text) !void {
+    const event = hub.events.items[index].value.object;
+    try std.testing.expectEqualStrings(kind, event.get("type").?.string);
+    const actual = try std.json.Stringify.valueAlloc(gpa, event.get("content").?, .{});
+    defer gpa.free(actual);
+    try std.testing.expectEqualStrings(content, actual);
+}
+
+fn relation(room: Text, kind: Action.Relations.Kind, body: Text) Action.Request {
+    return .{ .send_relation = .{ .room_id = room, .kind = kind, .body = body } };
+}
+
+/// Fails once after the server stored the event, then retries the same action.
+fn loseAnswerAndRetry(party: *Party, hub: *TestHomeserver, request: Action.Request, match: Text) !void {
+    hub.fault = .{ .match = match, .status = "502 Bad Gateway", .after = true };
+    const failed = try party.act(request);
+    try std.testing.expect(failed.outcome.? == .failed and failed.outcome.?.failed.retryable);
+    try std.testing.expect(party.worker.retryAction(failed));
+    var sent = try party.finish(failed.id);
+    defer sent.deinit();
+    try std.testing.expect(sent.outcome.? == .sent);
+}
+
+const reply_to_bob: Action.Relations.Kind = .{ .reply = .{ .event_id = "$event0", .sender = bob } };
+
+test "a plain room gets each relation and a redaction with exact content, once, across retries" {
+    var hub: TestHomeserver = undefined;
+    try hub.start(&rooms);
+    defer hub.deinit();
+    var a: Party = undefined;
+    try startAll(&hub, &.{.{ &a, alice, "A" }});
+    defer a.deinit();
+    try a.sync(1);
+    try hub.receiveMessage(plain_room, bob, "{\"msgtype\":\"m.text\",\"body\":\"root\"}");
+
+    try loseAnswerAndRetry(&a, &hub, relation(plain_room, reply_to_bob, "re"), "/send/m.room.message/");
+    try std.testing.expectEqual(2, hub.count("/send/m.room.message/"));
+    try std.testing.expectEqual(2, hub.events.items.len);
+    try expectEvent(&hub, 1, "m.room.message", "{\"msgtype\":\"m.text\",\"body\":\"re\",\"m.mentions\":{\"user_ids\":[\"@bob:matrix.test\"]},\"m.relates_to\":{\"m.in_reply_to\":{\"event_id\":\"$event0\"}}}");
+
+    // An expired token is refreshed, and the transaction stays.
+    hub.fault = .{ .match = "/send/m.reaction/", .status = "401 Unauthorized", .body = "{\"errcode\":\"M_UNKNOWN_TOKEN\",\"error\":\"expired\"}" };
+    try a.expectOutcome(relation(plain_room, .{ .reaction = .{ .event_id = "$event0", .key = "👍" } }, ""), .sent);
+    try std.testing.expectEqual(2, hub.count("/send/m.reaction/"));
+    try expectEvent(&hub, 2, "m.reaction", "{\"m.relates_to\":{\"rel_type\":\"m.annotation\",\"event_id\":\"$event0\",\"key\":\"👍\"}}");
+
+    try a.expectOutcome(relation(plain_room, .{ .edit = .{ .event_id = "$event1", .msgtype = "m.text" } }, "re!"), .sent);
+    try expectEvent(&hub, 3, "m.room.message", "{\"msgtype\":\"m.text\",\"body\":\"* re!\",\"m.mentions\":{},\"m.new_content\":{\"msgtype\":\"m.text\",\"body\":\"re!\",\"m.mentions\":{}},\"m.relates_to\":{\"rel_type\":\"m.replace\",\"event_id\":\"$event1\"}}");
+    try a.expectOutcome(relation(plain_room, .{ .thread = .{ .root = "$event0", .latest = "$event0" } }, "in thread"), .sent);
+    try a.sync(2);
+    {
+        var reader = try a.read(plain_room, .all);
+        defer reader.deinit(io);
+        const items = reader.messages.items;
+        try std.testing.expectEqual(3, items.len);
+        try std.testing.expectEqualStrings("m.text", items[0].msgtype.?);
+        try std.testing.expectEqualStrings("$event2", items[0].reactions[0].own_event_id.?);
+        try std.testing.expectEqualStrings("re!", items[1].body);
+        try std.testing.expect(items[1].edited);
+        try std.testing.expectEqualStrings("$event0", items[2].thread_root_id.?);
+        try std.testing.expectEqual(1, items[0].thread_reply_count);
+    }
+
+    try loseAnswerAndRetry(&a, &hub, .{ .redact_event = .{ .room_id = plain_room, .event_id = "$event2" } }, "/redact/");
+    try std.testing.expectEqual(2, hub.count("/redact/%24event2/"));
+    try std.testing.expectEqual(6, hub.events.items.len);
+    try a.sync(2);
+    var reader = try a.read(plain_room, .all);
+    defer reader.deinit(io);
+    try std.testing.expectEqual(0, reader.messages.items[0].reactions.len);
+}
+
+test "relations never reach a room as plaintext when it is encrypted or its state is unknown" {
+    var hub: TestHomeserver = undefined;
+    try hub.start(&rooms);
+    defer hub.deinit();
+    var a: Party = undefined;
+    try startAll(&hub, &.{.{ &a, alice, "A" }});
+    defer a.deinit();
+    try a.sync(1);
+
+    hub.fault = .{ .match = "/state/m.room.encryption", .status = "500 Internal Server Error", .count = 2 };
+    const unknown = relation(plain_room, reply_to_bob, "must stay here");
+    var action = try a.act(unknown);
+    defer action.deinit();
+    try std.testing.expect(action.outcome.? == .failed);
+    try std.testing.expectEqual(0, hub.count("/send/"));
+    hub.fault = null;
+
+    if (!Crypto.enabled) {
+        _ = try a.expectFailure(relation(secret_room, reply_to_bob, "must stay here"), .encrypted_room);
+        try std.testing.expectEqual(0, hub.count("/send/"));
+    }
+    // A redaction carries no content, so both kinds of room take it.
+    try a.expectOutcome(.{ .redact_event = .{ .room_id = secret_room, .event_id = "$event0" } }, .sent);
+    try hub.expectNeverReceived("must stay here");
+
+    // The room became encrypted, and the next sync has not said so.
+    hub.rooms.items[1].encrypted = true;
+    if (!Crypto.enabled) _ = try a.expectFailure(unknown, .encrypted_room) else try a.expectOutcome(unknown, .sent);
+    try hub.expectNeverReceived("must stay here");
+    try std.testing.expectEqual(0, hub.count("/send/m.room.message/"));
+}
+
+test "relations of an encrypted room are sent encrypted, once, and reconciled after decryption" {
+    if (!Crypto.enabled) return;
+    var hub: TestHomeserver = undefined;
+    try hub.start(&rooms);
+    defer hub.deinit();
+    var a: Party = undefined;
+    var b: Party = undefined;
+    try startAll(&hub, &.{ .{ &a, alice, "A" }, .{ &b, bob, "B" } });
+    defer a.deinit();
+    defer b.deinit();
+    try a.sync(1);
+    try b.sync(1);
+    try a.sync(2);
+    try a.send(secret_room, "secret root");
+
+    const root: Action.Relations.Target = .{ .event_id = "$event0", .sender = alice };
+    try loseAnswerAndRetry(&a, &hub, relation(secret_room, .{ .reply = root }, "secret reply"), "/send/m.room.encrypted/");
+    try std.testing.expectEqual(2, hub.events.items.len);
+    try a.expectOutcome(relation(secret_room, .{ .edit = .{ .event_id = "$event0", .msgtype = "m.text" } }, "secret edit"), .sent);
+    try a.expectOutcome(relation(secret_room, .{ .reaction = .{ .event_id = "$event0", .key = "👍" } }, ""), .sent);
+    try a.expectOutcome(relation(secret_room, .{ .thread = .{ .root = "$event0", .latest = "$event1" } }, "secret thread"), .sent);
+    for (hub.events.items) |event| try std.testing.expectEqualStrings("m.room.encrypted", event.value.object.get("type").?.string);
+    // The server aggregates on the cleartext relation.
+    try std.testing.expectEqualStrings("m.annotation", hub.events.items[3].value.object.get("content").?.object.get("m.relates_to").?.object.get("rel_type").?.string);
+    for ([_]Text{ "secret root", "secret reply", "secret edit", "secret thread" }) |text| try hub.expectNeverReceived(text);
+    try std.testing.expectEqual(0, hub.count("/send/m.room.message/"));
+    try std.testing.expectEqual(0, hub.count("/send/m.reaction/"));
+
+    try b.sync(2);
+    var reader = try b.read(secret_room, .all);
+    defer reader.deinit(io);
+    const items = reader.messages.items;
+    try std.testing.expectEqual(3, items.len);
+    try std.testing.expectEqualStrings("secret edit", items[0].body);
+    try std.testing.expectEqual(1, items[0].reactions[0].count);
+    try std.testing.expectEqual(1, items[0].thread_reply_count);
+    try std.testing.expectEqualStrings("secret edit", items[1].reply_to.?.body.?);
 }

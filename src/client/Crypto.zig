@@ -553,6 +553,14 @@ pub fn sendEntry(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *
     return sendResult(io, try mc.Outbox.sendEntry(&self.engine.?.client, io, gpa, http, session, entry, .{}));
 }
 
+/// Encrypts and sends one event of any type. `content_json` carries its relation, if any.
+pub fn sendEvent(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *const Session, room_id: Text, transaction_id: Text, event_type: Text, content_json: Text) !SendResult {
+    if (!enabled or self.getStatus() != .ready) return .unavailable;
+    try self.mutex.lock(io);
+    defer self.mutex.unlock(io);
+    return sendResult(io, try self.engine.?.client.sendEncryptedEvent(io, gpa, http, session, .{ .room_id = room_id, .transaction_id = transaction_id, .event_type = event_type, .content_json = content_json }, .{}));
+}
+
 /// Encrypts and sends the event of an uploaded file.
 pub fn sendMedia(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *const Session, room_id: Text, transaction_id: Text, content: matrix.media_events.MediaContent) !SendResult {
     if (!enabled or self.getStatus() != .ready) return .unavailable;
