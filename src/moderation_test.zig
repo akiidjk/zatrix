@@ -93,9 +93,14 @@ const Party = struct {
     fn synced(self: *Party, part: Text) !void {
         for (0..60_000) |_| {
             self.poll();
-            if (self.worker.active_job == .sync_poll) if (self.worker.client) |*client| if (client.store.rooms.getPtr(room)) |found| {
-                if (part.len == 0) return;
-                if (found.stateEvent("m.room.power_levels", "")) |raw| if (std.mem.find(u8, raw.bytes, part) != null) return;
+            if (self.worker.active_job == .sync_poll) if (self.worker.client) |*client| {
+                // The running sync writes the store.
+                client.store_mutex.lockUncancelable(io);
+                defer client.store_mutex.unlock(io);
+                if (client.store.rooms.getPtr(room)) |found| {
+                    if (part.len == 0) return;
+                    if (found.stateEvent("m.room.power_levels", "")) |raw| if (std.mem.find(u8, raw.bytes, part) != null) return;
+                }
             };
             try std.Io.sleep(io, .fromMilliseconds(1), .awake);
         }
