@@ -31,6 +31,9 @@ pub fn run(
         .set_read_markers => |r| return try convert(io, try rooms.setReadMarkers(http, a, session, r, .{})),
         .upload_filter => |filter| return try convert(io, try rooms.uploadFilter(http, a, session, filter, .{})),
         .backfill_room => |r| return try backfill(io, a, http, session, db, r.room_id),
+        .knock_room => |r| return try convert(io, try rooms.knock(http, a, session, r, .{})),
+        .space_hierarchy => |r| return try hierarchy(io, a, http, session, .{ .room_id = r.room_id, .from = r.from, .limit = page_size }),
+        .public_rooms => |r| return try publicRooms(io, a, http, session, r),
         else => return null,
     }
 }
@@ -41,6 +44,75 @@ fn convert(io: std.Io, outcome: anytype) !Action.Outcome {
         .failed => |reason| .{ .failed = .from(reason, io) },
         inline else => |payload, tag| @unionInit(Action.Outcome, @tagName(tag), payload),
     };
+}
+
+const max_directory_bytes = 4 * 1024 * 1024;
+
+/// The page stays in the arena `a`, so its strings are not copied.
+fn hierarchy(
+    io: std.Io,
+    a: std.mem.Allocator,
+    http: *matrix.HttpClient,
+    session: *const matrix.auth.Session,
+    request: matrix.spaces.HierarchyRequest,
+) error{ Canceled, ConcurrencyUnavailable, OutOfMemory }!Action.Outcome {
+    const page = switch (try matrix.spaces.hierarchy(http, a, session, request, .{ .max_body_bytes = max_directory_bytes })) {
+        .page => |page| page,
+        .failed => |reason| return .{ .failed = .from(reason, io) },
+    };
+    var found: std.ArrayList(Action.DirectoryRoom) = .empty;
+    var links: std.ArrayList(Action.Link) = .empty;
+    for (page.rooms) |room| {
+        try found.append(a, .{
+            .id = room.room_id.bytes,
+            .name = room.name,
+            .topic = room.topic,
+            .alias = if (room.canonical_alias) |alias| alias.bytes else null,
+            .members = room.num_joined_members,
+            .join_rule = room.join_rule,
+            .is_space = room.isSpace(),
+            .encrypted = room.encryption != null,
+        });
+        for (room.children) |child| {
+            var via: std.ArrayList(Text) = .empty;
+            var servers = child.via.iterator();
+            while (servers.next()) |server| try via.append(a, server.bytes);
+            try links.append(a, .{ .room_id = child.room_id.bytes, .via = via.items });
+        }
+    }
+    return .{ .directory = .{ .rooms = found.items, .links = links.items, .next_batch = page.next_batch } };
+}
+
+fn publicRooms(
+    io: std.Io,
+    a: std.mem.Allocator,
+    http: *matrix.HttpClient,
+    session: *const matrix.auth.Session,
+    request: Action.PublicRooms,
+) !Action.Outcome {
+    const page = switch (try matrix.directory.publicRooms(http, a, session, .{
+        .server = request.server,
+        .search_term = request.search_term,
+        .since = request.since,
+        .limit = page_size,
+    }, .{ .max_body_bytes = max_directory_bytes })) {
+        .page => |page| page,
+        .failed => |reason| return .{ .failed = .from(reason, io) },
+    };
+    // A room of another server's list is joined through that server.
+    const via: []const Text = if (request.server) |server| try a.dupe(Text, &.{server}) else &.{};
+    var found: std.ArrayList(Action.DirectoryRoom) = .empty;
+    for (page.rooms) |room| try found.append(a, .{
+        .id = room.room_id.bytes,
+        .name = room.name,
+        .topic = room.topic,
+        .alias = if (room.canonical_alias) |alias| alias.bytes else null,
+        .members = room.num_joined_members,
+        .join_rule = room.join_rule,
+        .is_space = room.isSpace(),
+        .via = via,
+    });
+    return .{ .directory = .{ .rooms = found.items, .next_batch = page.next_batch } };
 }
 
 const Gap = Store.Gap;

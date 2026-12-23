@@ -2469,11 +2469,10 @@ test "Stitch spaces rail, space overview, media files, and diagnostics views" {
     // Space Overview via rail monogram
     try tester.clickText("ZC");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Zatrix Core / Space directory"));
-    try std.testing.expect(tester.hasText("Rooms & sub-spaces"));
-    try tester.clickText("Join room");
-    tester.settle(0.2);
-    try std.testing.expect(state.workspace.spaces.joined_override[4]);
+    try std.testing.expect(tester.hasText("Zatrix Core / Space"));
+    try std.testing.expect(tester.hasText("Rooms in this Space"));
+    try std.testing.expect(tester.hasText("Community"));
+    try std.testing.expect(tester.hasText("Request to join"));
 
     // Back to timeline & open contextual side panel -> Threads + Files
     try tester.clickText("Back to timeline");
@@ -3332,4 +3331,313 @@ test "a cached invite shows after an offline restart, where Accept fails like ot
     try tester.clickText("Accept");
     try waitText(&state, &tester, "Action failed: offline");
     try std.testing.expectEqual(@as(usize, 0), hub.joins.load(.acquire));
+}
+
+/// A homeserver with a Space "Acme" that nests "Team" (which lists Acme again), and a directory.
+const SpaceHub = struct {
+    server: session_mod.TestServer = undefined,
+    url: [64]u8 = undefined,
+    body: [8192]u8 = undefined,
+    mutex: std.Io.Mutex = .init,
+    log: [8192]u8 = undefined,
+    log_len: usize = 0,
+    left: std.atomic.Value(bool) = .init(false),
+    fail: std.atomic.Value(bool) = .init(false),
+    hold: std.atomic.Value(bool) = .init(false),
+    listings: std.atomic.Value(usize) = .init(0),
+
+    fn start(self: *SpaceHub) !void {
+        try self.server.start(std.testing.io, InviteHub.unused);
+        self.server.request_handler = handle;
+        self.server.userdata = self;
+    }
+
+    fn event(comptime kind: []const u8, comptime key: []const u8, comptime content: []const u8) []const u8 {
+        return "{\"type\":\"" ++ kind ++ "\",\"state_key\":\"" ++ key ++ "\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$e\",\"origin_server_ts\":1,\"content\":" ++ content ++ "}";
+    }
+
+    fn room(comptime name: []const u8) []const u8 {
+        return "{\"state_after\":{\"events\":[" ++ event("m.room.name", "", "{\"name\":\"" ++ name ++ "\"}") ++ "]}}";
+    }
+
+    fn space(comptime name: []const u8, comptime first: []const u8, comptime second: []const u8) []const u8 {
+        const via = "{\"via\":[\"matrix.test\"]}";
+        return "{\"state_after\":{\"events\":[" ++ event("m.room.name", "", "{\"name\":\"" ++ name ++ "\"}") ++ "," ++
+            event("m.room.create", "", "{\"type\":\"m.space\",\"room_version\":\"11\"}") ++ "," ++
+            event("m.space.child", first, via) ++ "," ++ event("m.space.child", second, via) ++ "]}}";
+    }
+
+    fn summary(comptime id: []const u8, comptime name: []const u8, comptime extra: []const u8) []const u8 {
+        return "{\"room_id\":\"" ++ id ++ "\",\"name\":\"" ++ name ++ "\",\"num_joined_members\":4,\"world_readable\":false,\"guest_can_join\":false,\"children_state\":[]" ++ extra ++ "}";
+    }
+
+    fn sync(self: *SpaceHub) []const u8 {
+        const rooms = comptime "\"!general:matrix.test\":" ++ room("General") ++ ",\"!deep:matrix.test\":" ++ room("Deep") ++
+            ",\"!loose:matrix.test\":" ++ room("Loose") ++
+            ",\"!team:matrix.test\":" ++ space("Team", "!acme:matrix.test", "!deep:matrix.test");
+        const acme = comptime ",\"!acme:matrix.test\":" ++ space("Acme", "!general:matrix.test", "!team:matrix.test");
+        const left = self.left.load(.acquire);
+        const invites = comptime "\"!club:matrix.test\":{\"invite_state\":{\"events\":[" ++ event("m.room.create", "", "{\"type\":\"m.space\"}") ++ "]}}," ++
+            "\"!dm:matrix.test\":{\"invite_state\":{\"events\":[" ++ event("m.room.member", "@alice:matrix.test", "{\"membership\":\"invite\",\"is_direct\":true}") ++ "]}}";
+        return std.fmt.bufPrint(&self.body, "{{\"next_batch\":\"b1\",\"rooms\":{{\"invite\":{{{s}}},\"join\":{{{s}{s}}},\"leave\":{{{s}}}}}}}", .{
+            invites,
+            rooms,
+            if (left) "" else acme,
+            if (left) "\"!acme:matrix.test\":{}" else "",
+        }) catch unreachable;
+    }
+
+    const first_page = "{\"rooms\":[" ++
+        summary("!acme:matrix.test", "Acme", ",\"room_type\":\"m.space\"") ++ "," ++
+        summary("!general:matrix.test", "General", "") ++ "," ++
+        summary("!lab:via.test", "Open lab", ",\"topic\":\"first line\\nsecond line\"") ++ "," ++
+        summary("!knock:matrix.test", "Knock room", ",\"join_rule\":\"knock\"") ++ "," ++
+        summary("!closed:matrix.test", "Closed room", ",\"join_rule\":\"invite\"") ++
+        "],\"next_batch\":\"h2\"}";
+
+    fn handle(server: *session_mod.TestServer, request: session_mod.TestServer.Request) session_mod.TestServer.Reply {
+        const self: *SpaceHub = @ptrCast(@alignCast(server.userdata.?));
+        const target = request.target;
+        const has = struct {
+            fn f(haystack: []const u8, needle: []const u8) bool {
+                return std.mem.find(u8, haystack, needle) != null;
+            }
+        }.f;
+        if (std.mem.endsWith(u8, target, "/login")) return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\",\"access_token\":\"tok_space\"}" };
+        if (has(target, "/sync")) return .{ .status = "200 OK", .body = self.sync() };
+        if (std.mem.endsWith(u8, target, "/logout")) return .{ .status = "200 OK", .body = "{}" };
+        const hierarchy = has(target, "/hierarchy");
+        const directory = has(target, "/publicRooms");
+        const joins = has(target, "/join/") or has(target, "/knock/") or std.mem.endsWith(u8, target, "/createRoom");
+        if (!hierarchy and !directory and !joins) return .{ .status = "404 Not Found", .body = "{}" };
+        self.record(target, request.body);
+        if (joins) return .{ .status = "200 OK", .body = "{\"room_id\":\"!lab:via.test\"}" };
+        _ = self.listings.fetchAdd(1, .monotonic);
+        while (self.hold.load(.acquire)) std.Io.sleep(server.io, .fromMilliseconds(5), .awake) catch break;
+        if (self.fail.load(.acquire)) return .{ .status = "500 Internal Server Error", .body = "{}" };
+        if (directory) {
+            if (has(request.body, "\"since\":\"p2\"")) return .{ .status = "200 OK", .body = comptime ("{\"chunk\":[" ++ summary("!p:other.test", "Second public", "") ++ "]}") };
+            return .{ .status = "200 OK", .body = comptime ("{\"chunk\":[" ++ summary("!z:other.test", "Zig public", "") ++ "],\"next_batch\":\"p2\"}") };
+        }
+        if (has(target, "from=h2")) return .{ .status = "200 OK", .body = "{\"rooms\":[],\"next_batch\":\"h3\"}" };
+        if (has(target, "from=h3")) return .{ .status = "200 OK", .body = comptime ("{\"rooms\":[" ++ summary("!late:matrix.test", "Later room", "") ++ "]}") };
+        // The via of "Open lab" is named by a link of its parent.
+        return .{ .status = "200 OK", .body = comptime blk: {
+            const link = "\"children_state\":[{\"type\":\"m.space.child\",\"state_key\":\"!lab:via.test\",\"sender\":\"@bob:matrix.test\",\"origin_server_ts\":1,\"content\":{\"via\":[\"via.test\"]}}]";
+            const at = std.mem.find(u8, first_page, "\"children_state\":[]").?;
+            break :blk first_page[0..at] ++ link ++ first_page[at + "\"children_state\":[]".len ..];
+        } };
+    }
+
+    fn record(self: *SpaceHub, target: []const u8, body: []const u8) void {
+        self.mutex.lockUncancelable(std.testing.io);
+        defer self.mutex.unlock(std.testing.io);
+        const line = std.fmt.bufPrint(self.log[self.log_len..], "{s} {s}\n", .{ target, body }) catch return;
+        self.log_len += line.len;
+    }
+
+    fn saw(self: *SpaceHub, needle: []const u8) bool {
+        self.mutex.lockUncancelable(std.testing.io);
+        defer self.mutex.unlock(std.testing.io);
+        return std.mem.find(u8, self.log[0..self.log_len], needle) != null;
+    }
+};
+
+const SpaceUi = struct {
+    hub: SpaceHub = .{},
+    tmp: std.testing.TmpDir = undefined,
+    root: [:0]u8 = undefined,
+    state: State = undefined,
+    tester: ui.Tester = undefined,
+
+    fn start(self: *SpaceUi) !void {
+        const io = std.testing.io;
+        self.tmp = std.testing.tmpDir(.{});
+        self.root = try self.tmp.dir.realPathFileAlloc(io, ".", gpa);
+        self.hub = .{};
+        try self.hub.start();
+        self.state = .{ .io = io, .data_root = self.root };
+        try self.tester.init(std.testing.allocator, .init(&self.state, State.view), .{ .width = 1040, .height = 720 });
+        try settleRequest(&self.state, &self.tester);
+        self.state.server.set(try self.hub.server.baseUrl(&self.hub.url));
+        self.state.user.set("alice");
+        self.state.password.set("synthetic");
+        try self.tester.clickText("Sign in");
+        try settleRequest(&self.state, &self.tester);
+        try self.wait("Loose");
+    }
+
+    fn deinit(self: *SpaceUi) void {
+        self.hub.hold.store(false, .release);
+        self.tester.deinit();
+        self.state.deinit();
+        self.hub.server.deinit();
+        gpa.free(self.root);
+        self.tmp.cleanup();
+    }
+
+    fn wait(self: *SpaceUi, text: []const u8) !void {
+        try waitText(&self.state, &self.tester, text);
+    }
+
+    fn click(self: *SpaceUi, text: []const u8) !void {
+        try self.wait(text);
+        try self.tester.clickText(text);
+        self.tester.settle(0.05);
+    }
+
+    fn has(self: *SpaceUi, text: []const u8) bool {
+        return self.tester.hasText(text);
+    }
+
+    fn waitRequest(self: *SpaceUi, needle: []const u8) !void {
+        for (0..400) |_| {
+            self.tester.settle(0.05);
+            if (self.hub.saw(needle)) return;
+            try std.Io.sleep(self.state.io, .fromMilliseconds(15), .awake);
+        }
+        return error.RequestTimeout;
+    }
+
+    fn home(self: *SpaceUi) void {
+        // The first item of the rail has an icon and no text.
+        self.tester.click(28, 30);
+        self.tester.settle(0.05);
+    }
+
+    fn explore(self: *SpaceUi) void {
+        self.state.workspace.main_view = .space_overview;
+        self.tester.ctx.changed = true;
+        self.tester.settle(0.2);
+    }
+};
+
+test "a Space is not a room, its rail item filters nested rooms, and leaving it returns to Home" {
+    var s: SpaceUi = .{};
+    try s.start();
+    defer s.deinit();
+    try std.testing.expect(s.has("General") and s.has("Deep"));
+    try std.testing.expect(!s.has("Acme") and !s.has("Team"));
+    try std.testing.expect(s.has("Space") and s.has("Direct message"));
+    // Only the outer Space is on the rail, under its title for screen readers.
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var elements: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&s.tester.ctx, arena.allocator(), &elements);
+    var acme: usize = 0;
+    for (elements.items) |element| {
+        if (element.role == .button and std.mem.eql(u8, element.label, "Acme")) acme += 1;
+        try std.testing.expect(!std.mem.eql(u8, element.label, "Team"));
+    }
+    try std.testing.expectEqual(1, acme);
+
+    // Keyboard: the second focus stop, after Home.
+    s.tester.key(.tab);
+    s.tester.key(.tab);
+    s.tester.key(.enter);
+    try s.wait("Show all");
+    try std.testing.expect(s.has("Deep") and !s.has("Loose"));
+    // Syncs keep the selection.
+    s.tester.settle(1);
+    try std.testing.expect(!s.has("Loose"));
+    s.home();
+    try s.wait("Loose");
+
+    try s.click("A");
+    try std.testing.expect(!s.has("Loose"));
+    s.hub.left.store(true, .release);
+    try s.wait("Loose");
+    try std.testing.expectEqual(null, s.state.workspace.space_id);
+}
+
+test "a Space lists unjoined rooms, joins through their via servers, knocks, and loads more" {
+    var s: SpaceUi = .{};
+    try s.start();
+    defer s.deinit();
+    try s.click("A");
+    try s.wait("Open lab");
+    try std.testing.expect(s.has("Knock room") and s.has("Closed room") and s.has("Invite only"));
+    try std.testing.expect(s.has("first line") and !s.has("first line\nsecond line"));
+
+    try s.click("Join");
+    try s.waitRequest("/join/%21lab%3Avia.test?via=via.test");
+    try s.click("Request to join");
+    try s.waitRequest("/knock/%21knock%3Amatrix.test");
+    try s.wait("Request sent");
+
+    // An empty page with a token is not the end.
+    try s.click("Load more");
+    try s.waitRequest("from=h2");
+    try s.click("Load more");
+    try s.waitRequest("from=h3");
+    try s.wait("Later room");
+    try std.testing.expect(!s.has("Load more"));
+
+    try s.click("Open");
+    try std.testing.expectEqual(.timeline, s.state.workspace.main_view);
+}
+
+test "a failed Space listing can be retried, and a late one is ignored" {
+    var s: SpaceUi = .{};
+    try s.start();
+    defer s.deinit();
+    s.hub.fail.store(true, .release);
+    try s.click("A");
+    try s.wait("Could not load rooms: server");
+    s.hub.fail.store(false, .release);
+    try s.click("Retry");
+    try s.wait("Open lab");
+
+    s.home();
+    s.hub.hold.store(true, .release);
+    const before = s.hub.listings.load(.acquire);
+    try s.click("A");
+    try waitCount(&s.state, &s.tester, &s.hub.listings, before + 1);
+    try s.wait("Loading rooms…");
+    s.home();
+    s.explore();
+    s.hub.hold.store(false, .release);
+    s.tester.settle(1);
+    try std.Io.sleep(s.state.io, .fromMilliseconds(200), .awake);
+    s.tester.settle(0.5);
+    try std.testing.expect(!s.has("Open lab"));
+    try std.testing.expectEqual(0, s.state.workspace.spaces.listing.rooms.items.len);
+    try std.testing.expect(s.has("Explore public rooms"));
+}
+
+test "public rooms are searched on a named server, paged, and joined through it" {
+    var s: SpaceUi = .{};
+    try s.start();
+    defer s.deinit();
+    s.explore();
+    s.state.workspace.spaces.search.set("zig");
+    s.state.workspace.spaces.server.set("other.test");
+    try s.click("Search");
+    try s.wait("Zig public");
+    try std.testing.expect(s.hub.saw("/publicRooms?server=other.test {\"limit\":50,\"filter\":{\"generic_search_term\":\"zig\"}}"));
+    // Editing the fields does not change the search being paged.
+    s.state.workspace.spaces.search.set("other");
+    try s.click("Load more");
+    try s.wait("Second public");
+    try std.testing.expect(s.hub.saw("{\"limit\":50,\"since\":\"p2\",\"filter\":{\"generic_search_term\":\"zig\"}}"));
+    try s.click("Join");
+    try s.waitRequest("/join/%21z%3Aother.test?via=other.test");
+}
+
+test "a Space is created without encryption, and sign-out forgets the selected one" {
+    var s: SpaceUi = .{};
+    try s.start();
+    defer s.deinit();
+    s.explore();
+    s.state.workspace.spaces.space_name.set("Guild");
+    try s.click("Create Space");
+    try s.waitRequest("\"creation_content\":{\"type\":\"m.space\"}");
+    try s.wait("Space created");
+    try std.testing.expect(!s.hub.saw("m.room.encryption"));
+
+    try s.click("A");
+    try std.testing.expect(s.state.workspace.space_id != null);
+    try s.click("Sign out");
+    try s.wait("Sign in");
+    try std.testing.expectEqual(null, s.state.workspace.space_id);
 }

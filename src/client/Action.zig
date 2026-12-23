@@ -26,6 +26,11 @@ pub const Request = union(enum) {
     /// JSON object of a sync filter.
     upload_filter: Text,
     backfill_room: struct { room_id: Text },
+    knock_room: matrix.rooms.KnockRequest,
+    /// One page of the rooms below a space, joined or not.
+    space_hierarchy: struct { room_id: Text, from: ?Text = null },
+    /// One page of the published room list of `server`, or of the homeserver.
+    public_rooms: PublicRooms,
 
     cross_signing_status,
     user_identity: struct { user_id: Text },
@@ -76,6 +81,37 @@ pub const CreateRoom = struct {
     encrypted: bool = false,
 };
 
+pub const PublicRooms = struct {
+    search_term: ?Text = null,
+    server: ?Text = null,
+    since: ?Text = null,
+};
+
+/// A room as a directory describes it. Every text is unproven and unbounded server text.
+pub const DirectoryRoom = struct {
+    id: Text,
+    name: ?Text = null,
+    topic: ?Text = null,
+    alias: ?Text = null,
+    members: u64 = 0,
+    join_rule: matrix.community_events.JoinRule = .public,
+    is_space: bool = false,
+    /// False does not prove that the room is unencrypted.
+    encrypted: bool = false,
+    /// Servers to join through. A hierarchy lists them in `Directory.links` instead.
+    via: []const Text = &.{},
+};
+
+/// The servers a space names for one of its children. The child can be on a later page.
+pub const Link = struct { room_id: Text, via: []const Text };
+
+pub const Directory = struct {
+    rooms: []const DirectoryRoom,
+    links: []const Link = &.{},
+    /// Null when no rooms follow. A page can be empty while it is set.
+    next_batch: ?Text = null,
+};
+
 pub const Thumbnail = struct {
     content: matrix.media_events.MediaContent,
     width: u32,
@@ -121,6 +157,7 @@ pub const Outcome = union(enum) {
     done,
     room_id: Text,
     filter_id: Text,
+    directory: Directory,
     backfilled: struct {
         saved: usize,
         /// The room has another gap that can be fetched with the same request.

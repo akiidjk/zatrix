@@ -168,6 +168,8 @@ session_generation: u64 = 1,
 // Stitch UI shell state
 main_view: MainView = .timeline,
 room_filter: RoomFilter = .all,
+/// The Space that filters the room list. Null is Home.
+space_id: ?[]u8 = null,
 side_panel_open: bool = false,
 side_panel_tab: SideTab = .details,
 quick_switcher_open: bool = false,
@@ -473,9 +475,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         purgeEditId(ctx, self.overlay_query.last_id);
         purgeEditId(ctx, self.command_query.last_id);
         purgeEditId(ctx, self.invite_input.last_id);
-        purgeEditId(ctx, self.spaces.filter.last_id);
-        purgeEditId(ctx, self.spaces.join_input.last_id);
-        purgeEditId(ctx, self.spaces.create_input.last_id);
+        for (self.spaces.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         purgeEditId(ctx, self.threads.draft.last_id);
         purgeEditId(ctx, self.settings.recovery_key.last_id);
         var seen_iter = self.seen_edit_ids.keyIterator();
@@ -519,6 +519,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     if (self.inspected_devices) |*devs| devs.deinit();
     if (self.pending_select) |id| gpa.free(id);
     if (self.selected) |id| gpa.free(id);
+    if (self.space_id) |id| gpa.free(id);
     if (self.backup_version) |v| gpa.free(v);
     if (self.action_notice) |n| gpa.free(n);
     self.query.deinit();
@@ -602,6 +603,27 @@ fn select(self: *Workspace, io: std.Io, id: ?Text) void {
     self.setStagedNotice(null);
     self.setActiveThreadRoot(null);
     self.message_actions.roomChanged();
+}
+
+/// Filters the room list to a Space, or to nothing for Home. A listing in flight is forgotten.
+fn selectSpace(self: *Workspace, id: ?Text) void {
+    const next = if (id) |key| gpa.dupe(u8, key) catch return else null;
+    if (self.space_id) |old| gpa.free(old);
+    self.space_id = next;
+    self.spaces.leave();
+}
+
+fn findSpace(spaces: []const Inbox.Space, id: ?Text) ?Inbox.Space {
+    const key = id orelse return null;
+    for (spaces) |space| if (std.mem.eql(u8, space.id, key)) return space;
+    return null;
+}
+
+/// The first letters of the first two words.
+fn monogram(c: *ui.Context, title: Text) Text {
+    var words = std.mem.tokenizeAny(u8, design.clip(title), " ");
+    const first = initial(words.next() orelse return "#");
+    return c.print("{s}{s}", .{ first, if (words.next()) |word| initial(word) else "" });
 }
 
 fn messageKey(buf: *[64]u8, m: Inbox.Message, idx: usize) Text {
@@ -1157,6 +1179,14 @@ fn applyCompletedActions(self: *Workspace) bool {
         if (is_leave) self.leave_action_id = null;
         const is_devices = self.devices_action_id != null and self.devices_action_id.? == act.id;
         if (is_devices) self.devices_action_id = null;
+        const completion = self.spaces.complete(&act);
+        if (completion != .other) {
+            if (completion == .notice) self.setNotice(completion.notice);
+            any = true;
+            act.deinit();
+            idx += 1;
+            continue;
+        }
         if (self.invites.complete(act.id, outcome)) {
             // The room is selected once sync delivers it, so `.room_id` must not select it now.
             any = true;
@@ -1381,20 +1411,42 @@ fn viewSpacesRail(
     preset: *usize,
     total_mentions: u64,
     user_id: Text,
+    spaces: []const Inbox.Space,
 ) void {
     const tk = sys.tokens;
     ui.key(c, "ws-rail");
     const rail = ui.div(c).column().w(design.space.rail).hFull().bg(tk.surface_lowest).py(12).itemsCenter().gap(8);
     defer rail.end();
 
-    if (design.railButton(c, "rail-home", .home, null, self.main_view == .home, 0, false, sys, "Home")) {
-        self.main_view = if (self.main_view == .home) .timeline else .home;
+    if (design.railButton(c, "rail-home", .home, null, self.space_id == null and self.main_view == .home, 0, false, sys, "Home")) {
+        if (self.space_id != null) {
+            self.selectSpace(null);
+            self.main_view = .timeline;
+        } else {
+            self.main_view = if (self.main_view == .home) .timeline else .home;
+        }
     }
 
     ui.div(c).w(24).h(1).bg(tk.surface_highest).end();
 
-    if (design.railButton(c, "rail-space-zc", null, "ZC", self.main_view == .space_overview or self.main_view == .timeline, 0, false, sys, "Zatrix Core Space")) {
-        self.main_view = if (self.main_view == .space_overview) .timeline else .space_overview;
+    {
+        // Scrolls, so many Spaces cannot push the buttons below off the window.
+        const list = ui.div(c).column().maxH(@max(36, c.size.h - 440)).scrollY().itemsCenter().gap(8);
+        defer list.end();
+        for (spaces) |space| {
+            if (!space.top_level) continue;
+            const current = std.mem.eql(u8, self.space_id orelse "", space.id);
+            const key = c.print("rail-space:{s}", .{space.id});
+            if (design.railButton(c, key, null, monogram(c, space.title), current, 0, false, sys, c.print("{s}", .{design.clip(space.title)}))) {
+                // A second click goes back to the conversation.
+                if (current and self.main_view == .space_overview) {
+                    self.main_view = .timeline;
+                } else {
+                    if (!current) self.selectSpace(space.id);
+                    self.main_view = .space_overview;
+                }
+            }
+        }
     }
     if (design.railButton(c, "rail-dms", .forum, null, self.main_view == .timeline and self.room_filter == .direct, 0, false, sys, "Direct messages")) {
         self.room_filter = if (self.room_filter == .direct) .all else .direct;
@@ -1865,6 +1917,10 @@ pub fn view(
     const compact = c.size.w < design.space.compact_breakpoint;
     const rooms = if (session == null) &sample_rooms else self.worker.rooms.items;
     const user_id: Text = if (session) |s| s.user_id else "@alex:example.org";
+    const spaces: []const Inbox.Space = if (session == null) &sample_spaces else self.worker.rooms.spaces;
+    // The Space was left, or its sync is not there anymore.
+    if (self.space_id != null and findSpace(spaces, self.space_id) == null) self.selectSpace(null);
+    const space = findSpace(spaces, self.space_id);
     if (self.invites.settle(self.worker.rooms.invites, self.worker.rooms.items)) |id| {
         defer gpa.free(id);
         self.select(io, id);
@@ -1933,7 +1989,7 @@ pub fn view(
 
     // A. Spaces Rail (desktop only; collapses automatically on <780px)
     if (!compact) {
-        self.viewSpacesRail(c, system, preset, total_mentions, user_id);
+        self.viewSpacesRail(c, system, preset, total_mentions, user_id, spaces);
         design.vLine(c, tk.outline_variant);
     }
 
@@ -2016,6 +2072,18 @@ pub fn view(
             heading.end();
         }
         design.hLine(c, tk.outline_variant);
+        if (space) |selected_space| {
+            const row = ui.div(c).row().wFull().px(12).py(6).itemsCenter().gap(8);
+            ui.text(c, design.clip(selected_space.title), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+            ui.spacer(c);
+            const all = design.link(c, "Show all");
+            row.end();
+            if (all) {
+                self.selectSpace(null);
+                if (self.main_view == .space_overview) self.main_view = .timeline;
+                c.changed = true;
+            }
+        }
 
         // Search input & filter pills
         {
@@ -2054,6 +2122,7 @@ pub fn view(
         }
         var count: usize = 0;
         for (rooms) |room| {
+            if (space) |selected_space| if (!selected_space.contains(room.id)) continue;
             if (!matchesFilter(room, self.room_filter, self.query.text())) continue;
             count += 1;
             const current = std.mem.eql(u8, self.selected orelse "", room.id);
@@ -2089,6 +2158,7 @@ pub fn view(
                 if (OnboardingEmpty.emptyFilter(c, system, "No matching rooms", "Adjust your search query or active filter pills.", "Clear filters")) {
                     self.query.set("");
                     self.room_filter = .all;
+                    self.selectSpace(null);
                     c.changed = true;
                 }
             } else {
@@ -2152,7 +2222,13 @@ pub fn view(
             return action;
         },
         .space_overview => {
-            const s_act = self.spaces.view(c, system, SpaceOverview.sample_space, rooms, session == null, self.action_notice);
+            if (session == null and space != null) self.spaces.showPreview(space.?.id, &SpaceOverview.sample_directory);
+            const s_act = self.spaces.view(c, system, .{
+                .space = space,
+                .rooms = rooms,
+                .spaces = spaces,
+                .status_notice = self.action_notice,
+            });
             switch (s_act) {
                 .back_to_timeline => self.main_view = .timeline,
                 .open_room => |id| {
@@ -2165,17 +2241,21 @@ pub fn view(
                     }
                     self.main_view = .timeline;
                 },
-                .join_room => |target| {
-                    _ = self.worker.joinRoom(.{ .room = target });
-                    self.setNotice("Joining room…");
+                .open_space => |id| {
+                    self.selectSpace(id);
                     c.changed = true;
                 },
-                .create_room => |cr| {
-                    _ = self.worker.createRoom(.{ .options = .{ .name = cr.name }, .encrypted = cr.encrypted });
-                    self.setNotice("Creating room…");
+                // The preview has no server.
+                .submit => |request| if (session != null) {
+                    self.spaces.submitted(request, self.worker.submit(request));
+                    switch (request) {
+                        .join_room => self.setNotice("Joining room…"),
+                        .create_room => self.setNotice("Creating…"),
+                        else => {},
+                    }
                     c.changed = true;
                 },
-                .toggle_join, .none => {},
+                .none => {},
             }
             if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
@@ -2904,6 +2984,9 @@ const sample_rooms = [_]Inbox.Room{
     .{ .id = "m", .title = "Morgan", .notification_count = 2 },
     .{ .id = "general", .title = "General" },
     .{ .id = "docs", .title = "Documentation" },
+};
+const sample_spaces = [_]Inbox.Space{
+    .{ .id = "core", .title = "Zatrix Core", .reachable = &.{ "design", "dev", "m", "general", "docs" } },
 };
 const sample_messages = [_]Inbox.Message{
     .{ .event_id = "$s1", .sender = "@morgan:example.org", .time = "23:52", .timestamp_ms = 1_700_005_920_000, .body = "I put the first set of sketches in the design room." },

@@ -18,6 +18,8 @@ The sync worker separates pure `/sync` long-polling (`SyncClient.next`) from non
 
 ## Client integration and desktop shell
 
+A sync snapshot lists joined Spaces apart from rooms, each with what `matrix.spaces.walk` reaches below it; the rail filters the room list by that. `src/ui/SpaceOverview.zig` pages `spaces.hierarchy` and `directory.publicRooms` through worker actions, holds one listing at a time and drops the pages of a listing the user left.
+
 `Worker.submit` runs room actions (`createRoom`, `joinRoom`, `leaveRoom`, `inviteUser`, `setTyping`, `sendReceipt`, `setReadMarkers`, `uploadFilter`) and server-history gap backfill (`messages.get` plus `Store.fillGap`) off the UI thread (`src/client/Rooms.zig`, `src/client/Action.zig`). Each call refreshes once on `401 M_UNKNOWN_TOKEN`. `Inbox.Reader` exposes server gap presence (`has_server_gap`) so the timeline offers **Load earlier messages** at the start of cached history.
 
 End-to-end encryption (`src/client/Crypto.zig`) compiles behind `-Dcrypto=true`. Without it, `Crypto.Status` stays `.disabled` and encrypted rooms remain read-only. With `-Dcrypto=true`, each device opens its own encrypted `matrix_crypto.Machine` store using a passphrase kept in `SecretStore` for remembered sessions, or in memory otherwise. Sync commits follow the two-store order: `matrix_crypto.replay.applyUpdate` runs before the SQLite commit, followed by `flushOutgoingRequests`. Decryption runs on read with a bounded zeroed cache and attaches trust state (`verified`, `trust_state`) to each message. Encrypted sends go through `matrix_crypto.Outbox`, while cross-signing, SAS verification, room key backup, and SSSS recovery run through `Action.Request` with secret zeroing (`Action.wipeSecrets` and `session.zeroing_gpa`).
