@@ -30,6 +30,16 @@ pub const Room = struct {
     members: []const RoomMember = &.{},
     pinned_event_ids: []const Text = &.{},
 };
+/// A room that invited the user. Built from stripped state, so every field is unproven text of a stranger.
+pub const Invite = struct {
+    room_id: Text,
+    title: Text,
+    /// Sender of the invitation, or null if the server sent no member event for it.
+    inviter: ?Text = null,
+    is_direct: bool = false,
+    encrypted: bool = false,
+    is_space: bool = false,
+};
 pub const Reaction = struct {
     key: Text,
     count: usize,
@@ -102,7 +112,16 @@ fn Snapshot(comptime T: type) type {
         }
     };
 }
-const Rooms = Snapshot(Room);
+/// Joined rooms and invites of one sync position, in one arena.
+const Rooms = struct {
+    arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa),
+    items: []const Room = &.{},
+    invites: []const Invite = &.{},
+    pub fn deinit(self: *Rooms) void {
+        self.arena.deinit();
+        self.* = .{};
+    }
+};
 const Messages = Snapshot(Message);
 const Verifications = Snapshot(Crypto.Verification);
 
@@ -127,6 +146,32 @@ fn title(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text) !Te
         if (string(content, key)) |name| return a.dupe(u8, name);
     }
     return if (room.heroes.len > 0) a.dupe(u8, room.heroes[0]) else id;
+}
+
+fn invite(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text, user_id: Text) !Invite {
+    var result: Invite = .{ .room_id = id, .title = try title(a, room, id), .encrypted = Crypto.isEncrypted(room) };
+    if (try stateDoc(room, "m.room.member", user_id)) |doc| {
+        defer doc.deinit();
+        if (string(doc.value, "sender")) |sender| result.inviter = try a.dupe(u8, sender);
+        if (field(doc.value, "content")) |content| {
+            const direct = field(content, "is_direct") orelse std.json.Value.null;
+            result.is_direct = direct == .bool and direct.bool;
+        }
+    }
+    if (try stateDoc(room, "m.room.create", "")) |doc| {
+        defer doc.deinit();
+        if (field(doc.value, "content")) |content| result.is_space = std.mem.eql(u8, string(content, "type") orelse "", "m.space");
+    }
+    return result;
+}
+
+/// The parsed state event, or null if it is missing or malformed.
+fn stateDoc(room: *const matrix.SyncStore.Room, kind: Text, state_key: Text) !?std.json.Parsed(std.json.Value) {
+    const raw = room.stateEvent(kind, state_key) orelse return null;
+    return matrix.parseJson(gpa, raw.bytes) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => null,
+    };
 }
 
 fn messageFromValue(a: std.mem.Allocator, event: std.json.Value) !?Message {
@@ -705,8 +750,13 @@ pub const Worker = struct {
         errdefer result.deinit();
         const a = result.arena.allocator();
         var list: std.ArrayList(Room) = .empty;
+        var invites: std.ArrayList(Invite) = .empty;
         var iter = sync_client.store.rooms.iterator();
         while (iter.next()) |entry| {
+            if (entry.value_ptr.membership == .invite) {
+                const id = try a.dupe(u8, entry.key_ptr.*);
+                try invites.append(a, try invite(a, entry.value_ptr, id, sync_client.session.user_id));
+            }
             if (entry.value_ptr.membership != .join) continue;
             const id = try a.dupe(u8, entry.key_ptr.*);
             const encrypted = Crypto.isEncrypted(entry.value_ptr);
@@ -729,6 +779,7 @@ pub const Worker = struct {
             }
         }.less);
         result.items = list.items;
+        result.invites = invites.items;
         return result;
     }
 

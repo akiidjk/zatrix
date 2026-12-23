@@ -1129,3 +1129,49 @@ test "Inbox.Reader reconciles M9 replies, edits, redactions, reactions, and thre
     try std.testing.expectEqualStrings("$t1", msgs[4].reply_to.?.event_id);
     try std.testing.expectEqualStrings("First thread reply", msgs[4].reply_to.?.body.?);
 }
+
+test "invites come from stripped state and survive a restart from the cache" {
+    var server: TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(_: *TestServer, target: Text, _: Text, _: Text) TestServer.Reply {
+            if (std.mem.find(u8, target, "/sync") == null) return .{ .status = "404 Not Found", .body = "{}" };
+            return .{ .status = "200 OK", .body =
+            \\{"next_batch":"i1","rooms":{"invite":{
+            \\"!dm:matrix.test":{"invite_state":{"events":[
+            \\{"type":"m.room.encryption","state_key":"","sender":"@bob:matrix.test","content":{"algorithm":"m.megolm.v1.aes-sha2"}},
+            \\{"type":"m.room.member","state_key":"@alice:matrix.test","sender":"@bob:matrix.test","content":{"membership":"invite","is_direct":true}}]}},
+            \\"!space:matrix.test":{"invite_state":{"events":[
+            \\{"type":"m.room.create","state_key":"","sender":"@bob:matrix.test","content":{"type":"m.space"}},
+            \\{"type":"m.room.name","state_key":"","sender":"@bob:matrix.test","content":{"name":"Team"}}]}}}}}
+            };
+        }
+    }.handle);
+    defer server.deinit();
+
+    var p: Party = undefined;
+    try p.start(&server, alice, "D1", false);
+    defer p.deinit();
+
+    try p.sync(1);
+    for (0..2) |pass| {
+        if (pass == 1) {
+            p.restart();
+            p.worker.startOffline();
+            for (0..4000) |_| {
+                p.poll();
+                if (p.worker.loaded) break;
+                try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+            }
+        }
+        try std.testing.expectEqual(@as(usize, 0), p.worker.rooms.items.len);
+        const invites = p.worker.rooms.invites;
+        try std.testing.expectEqual(@as(usize, 2), invites.len);
+        const dm, const space = if (std.mem.eql(u8, invites[0].room_id, "!dm:matrix.test")) .{ invites[0], invites[1] } else .{ invites[1], invites[0] };
+        try std.testing.expectEqualStrings("!dm:matrix.test", dm.title);
+        try std.testing.expectEqualStrings(bob, dm.inviter.?);
+        try std.testing.expect(dm.is_direct and dm.encrypted and !dm.is_space);
+        try std.testing.expectEqualStrings("Team", space.title);
+        try std.testing.expect(space.inviter == null);
+        try std.testing.expect(!space.is_direct and !space.encrypted and space.is_space);
+    }
+}
