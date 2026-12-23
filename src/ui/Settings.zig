@@ -523,7 +523,8 @@ fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
     const shortcuts = [_][2][]const u8{
         .{ "Quick switcher", "Ctrl+K" },
         .{ "Command palette", "Ctrl+Shift+P" },
-        .{ "Focus room filter", "Ctrl+F" },
+        .{ "Search messages", "Ctrl+F" },
+        .{ "Focus room filter", "Ctrl+Shift+F" },
         .{ "Open settings", "Ctrl+," },
         .{ "Close active overlay / panel", "Escape" },
         .{ "Edit previous message (empty composer)", "ArrowUp" },

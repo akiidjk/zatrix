@@ -21,7 +21,7 @@ const alice = "@alice:matrix.test";
 const bob = "@bob:matrix.test";
 const secret_room = "!secret:matrix.test";
 const plain_room = "!plain:matrix.test";
-const rooms = [_]TestHomeserver.Room{
+pub const rooms = [_]TestHomeserver.Room{
     .{ .id = secret_room, .encrypted = true, .members = &.{ alice, bob } },
     .{ .id = plain_room, .encrypted = false, .members = &.{ alice, bob } },
 };
@@ -112,7 +112,7 @@ pub const Party = struct {
         }
     }
 
-    fn expectFailure(self: *Party, request: Action.Request, kind: Action.Failure.Kind) !Action.Failure {
+    pub fn expectFailure(self: *Party, request: Action.Request, kind: Action.Failure.Kind) !Action.Failure {
         var action = try self.act(request);
         defer action.deinit();
         try std.testing.expect(action.outcome.? == .failed);
@@ -160,7 +160,7 @@ pub const Party = struct {
     }
 
     /// Whether any file of the data directory contains `needle`.
-    fn diskContains(self: *Party, needle: Text) !bool {
+    pub fn diskContains(self: *Party, needle: Text) !bool {
         var walker = try self.tmp.dir.walk(gpa);
         defer walker.deinit();
         while (try walker.next(io)) |entry| {
@@ -173,7 +173,7 @@ pub const Party = struct {
     }
 };
 
-fn startAll(hub: *TestHomeserver, parties: []const struct { *Party, Text, Text }) !void {
+pub fn startAll(hub: *TestHomeserver, parties: []const struct { *Party, Text, Text }) !void {
     for (parties) |party| {
         try hub.register(party[1], party[2]);
         try party[0].start(&hub.server, party[1], party[2], false);

@@ -6,6 +6,7 @@ const session_mod = @import("../session.zig");
 const Crypto = @import("Crypto.zig");
 pub const Relations = @import("Relations.zig");
 const PushRules = @import("PushRules.zig");
+const Search = @import("Search.zig");
 const Action = @This();
 const Text = []const u8;
 
@@ -33,6 +34,10 @@ pub const Request = union(enum) {
     /// One page of the published room list of `server`, or of the homeserver.
     public_rooms: PublicRooms,
     set_room_notifications: struct { room_id: Text, mode: PushRules.Mode },
+    /// One page of the server search.
+    search_server: Search.Server,
+    /// One page of the search of cached encrypted history.
+    search_history: Search.History,
 
     cross_signing_status,
     user_identity: struct { user_id: Text },
@@ -71,7 +76,7 @@ pub const Request = union(enum) {
     /// Needs no server, so it also runs while offline.
     pub fn isLocal(self: Request) bool {
         return switch (self) {
-            .cross_signing_status, .user_identity, .user_devices, .export_room_keys, .import_room_keys, .disable_backup => true,
+            .cross_signing_status, .user_identity, .user_devices, .export_room_keys, .import_room_keys, .disable_backup, .search_history => true,
             else => false,
         };
     }
@@ -160,6 +165,8 @@ pub const Outcome = union(enum) {
     room_id: Text,
     filter_id: Text,
     directory: Directory,
+    search_page: Search.Page,
+    history_page: Search.HistoryPage,
     backfilled: struct {
         saved: usize,
         /// The room has another gap that can be fetched with the same request.
