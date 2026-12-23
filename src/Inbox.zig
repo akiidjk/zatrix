@@ -7,6 +7,10 @@ pub const Action = @import("client/Action.zig");
 pub const Crypto = @import("client/Crypto.zig");
 pub const Media = @import("client/Media.zig");
 pub const RoomActions = @import("client/Rooms.zig");
+pub const Notices = @import("client/Notices.zig");
+pub const PushRules = @import("client/PushRules.zig");
+pub const Moderation = @import("client/Moderation.zig");
+const Search = @import("client/Search.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
 const Session = matrix.auth.Session;
@@ -27,6 +31,8 @@ pub const Room = struct {
     notification_count: u64 = 0,
     highlight_count: u64 = 0,
     joined_member_count: u64 = 0,
+    /// Null until the push rules of the account are synced.
+    notify_mode: ?PushRules.Mode = null,
     members: []const RoomMember = &.{},
     pinned_event_ids: []const Text = &.{},
 };
@@ -143,6 +149,8 @@ const Rooms = struct {
     items: []const Room = &.{},
     invites: []const Invite = &.{},
     spaces: []const Space = &.{},
+    moderation: ?Moderation.State = null,
+
     pub fn deinit(self: *Rooms) void {
         self.arena.deinit();
         self.* = .{};
@@ -160,7 +168,7 @@ pub fn string(value: std.json.Value, key: Text) ?Text {
     return if (v == .string and v.string.len != 0) v.string else null;
 }
 
-fn title(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text) !Text {
+pub fn title(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text) !Text {
     for ([_]Text{ "m.room.name", "m.room.canonical_alias" }, [_]Text{ "name", "alias" }) |kind, key| {
         const raw = room.stateEvent(kind, "") orelse continue;
         var doc = matrix.parseJson(gpa, raw.bytes) catch |err| switch (err) {
@@ -419,8 +427,10 @@ pub const Worker = struct {
         verifications: ?Verifications = null,
         typing_updates: std.ArrayList(TypingUpdate) = .empty,
         outbox_report: OutboxReport = .unchanged,
+        notices: Notices.List = .empty,
 
         fn deinit(self: *WorkResult) void {
+            Notices.free(&self.notices);
             if (self.kind == .rooms) self.kind.rooms.snapshot.deinit();
             freeCommandList(&self.completed_commands);
             freeActionList(&self.completed_actions);
@@ -487,6 +497,12 @@ pub const Worker = struct {
     retry_requested: bool = false,
     rooms: Rooms = .{},
     typing_rooms: std.StringHashMapUnmanaged([][]u8) = .empty,
+    /// What to notify since the UI last took it. Free with `Notices.free`.
+    notices: Notices.List = .empty,
+    /// The first sync of a worker brings what happened while it did not run, so it notifies nothing.
+    notify_armed: bool = false,
+    /// A `focus_moderation` action that owns its request. Used by work steps only.
+    moderation_focus: ?Action = null,
     ready: bool = false,
     loaded: bool = false,
     offline: bool = false,
@@ -785,13 +801,25 @@ pub const Worker = struct {
         return out;
     }
 
-    fn snapshotRooms(sync_client: *const matrix.SyncClient) !Rooms {
+    /// Keeps the focus of the moderation panel, so that every snapshot answers for it.
+    fn focusModeration(self: *Worker, focus: Moderation.Focus) !Action.Outcome {
+        const next = try Action.init(0, .{ .focus_moderation = focus });
+        if (self.moderation_focus) |*old| old.deinit();
+        self.moderation_focus = next;
+        return .done;
+    }
+
+    fn snapshotRooms(self: *const Worker) !Rooms {
+        const sync_client = &self.client.?;
         var result: Rooms = .{};
         errdefer result.deinit();
         const a = result.arena.allocator();
         var list: std.ArrayList(Room) = .empty;
         var invites: std.ArrayList(Invite) = .empty;
         var spaces: std.ArrayList(Space) = .empty;
+        var rules_arena: std.heap.ArenaAllocator = .init(gpa);
+        defer rules_arena.deinit();
+        const rules = try PushRules.ruleset(rules_arena.allocator(), &sync_client.store);
         var iter = sync_client.store.rooms.iterator();
         while (iter.next()) |entry| {
             if (entry.value_ptr.membership == .invite) {
@@ -821,6 +849,7 @@ pub const Worker = struct {
                 .notification_count = entry.value_ptr.notification_count,
                 .highlight_count = entry.value_ptr.highlight_count,
                 .joined_member_count = member_count,
+                .notify_mode = if (rules) |r| PushRules.mode(r, id) else null,
                 .members = members,
                 .pinned_event_ids = try extractPinnedEventIds(a, entry.value_ptr),
             });
@@ -846,6 +875,9 @@ pub const Worker = struct {
         result.items = list.items;
         result.invites = invites.items;
         result.spaces = spaces.items;
+        if (self.moderation_focus) |*focus| {
+            result.moderation = try Moderation.snapshot(a, &sync_client.store, sync_client.session.user_id, focus.request.focus_moderation);
+        }
         return result;
     }
 
@@ -1063,7 +1095,7 @@ pub const Worker = struct {
         }
         ctx.outbox_report = .{ .finished = waiting };
         if (!outbox_changed) return null;
-        const rooms = snapshotRooms(&self.client.?) catch return .{ .kind = .storage_failed, .save_status = save_status.* };
+        const rooms = self.snapshotRooms() catch return .{ .kind = .storage_failed, .save_status = save_status.* };
         return .{
             .kind = .{ .rooms = .{ .snapshot = rooms, .synced = false, .verified = true, .outbox_changed = true } },
             .save_status = save_status.*,
@@ -1094,8 +1126,13 @@ pub const Worker = struct {
         switch (action.request) {
             .send_relation => |*request| return self.sendRelation(io, a, ctx, request),
             .redact_event => |*request| return self.redactEvent(io, a, ctx, request),
+            .set_room_notifications => |r| return PushRules.set(io, a, http, ctx.session, &self.client.?.store, r.room_id, r.mode),
+            .focus_moderation => |focus| return self.focusModeration(focus),
+            .search_server => |request| return Search.server(io, a, http, ctx.session, &self.client.?.store, request),
+            .search_history => |request| return Search.history(io, a, &self.crypto, db, request),
             else => {},
         }
+        if (try Moderation.run(io, a, http, ctx.session, &self.client.?.store, action.request)) |outcome| return outcome;
         if (try RoomActions.run(io, a, http, ctx.session, db, action.request)) |outcome| return outcome;
         return self.crypto.run(.{ .io = io, .a = a, .http = http, .session = ctx.session, .rooms = &self.client.?.store }, action.request);
     }
@@ -1181,10 +1218,18 @@ pub const Worker = struct {
         return null;
     }
 
-    fn runLocalActions(self: *Worker, io: std.Io, ctx: *WorkContext) void {
+    fn runLocalActions(self: *Worker, io: std.Io, ctx: *WorkContext, db: *Store) void {
         for (ctx.actions.items) |*action| {
             if (!action.request.isLocal()) {
                 action.fail(.offline);
+                continue;
+            }
+            if (action.request == .focus_moderation) {
+                action.outcome = self.focusModeration(action.request.focus_moderation) catch |err| .{ .failed = .fromError(err) };
+                continue;
+            }
+            if (action.request == .search_history) {
+                action.outcome = Search.history(io, action.arena.allocator(), &self.crypto, db, action.request.search_history) catch |err| .{ .failed = .fromError(err) };
                 continue;
             }
             action.outcome = self.crypto.run(.{
@@ -1260,10 +1305,10 @@ pub const Worker = struct {
             .db = &db,
             .rooms = &self.client.?.store,
         });
-        if (ctx.local_only) self.runLocalActions(io, ctx);
+        if (ctx.local_only) self.runLocalActions(io, ctx, &db);
         if (is_new_client) {
             if (ctx.local_only or ctx.cache_only or !self.loaded) {
-                const rooms = snapshotRooms(&self.client.?) catch {
+                const rooms = self.snapshotRooms() catch {
                     if (ctx.sync_update != null) self.dropClient();
                     return .{
                         .kind = .storage_failed,
@@ -1305,10 +1350,18 @@ pub const Worker = struct {
                     .outbox_dirty_update = outbox_dirty_update,
                 };
             };
-            const rooms = snapshotRooms(&self.client.?) catch {
+            // An initial sync only holds history.
+            const notices: Notices.List = if (self.notify_armed and update.changes.since != null)
+                Notices.collect(io, update, &self.client.?.store, &self.crypto, ctx.session.user_id) catch .empty
+            else
+                .empty;
+            self.notify_armed = true;
+            const rooms = self.snapshotRooms() catch {
                 var owned_tu = typing_updates;
                 for (owned_tu.items) |*tu| tu.deinit();
                 owned_tu.deinit(gpa);
+                var owned_notices = notices;
+                Notices.free(&owned_notices);
                 self.dropClient();
                 return .{
                     .kind = .storage_failed,
@@ -1323,11 +1376,12 @@ pub const Worker = struct {
                 .outbox_dirty_update = outbox_dirty_update,
                 .reconcile_needed_update = reconcile_needed_update,
                 .typing_updates = typing_updates,
+                .notices = notices,
             };
         }
 
         if (ctx.local_only or ctx.cache_only or ctx.commands.items.len > 0) {
-            const rooms = snapshotRooms(&self.client.?) catch return .{
+            const rooms = self.snapshotRooms() catch return .{
                 .kind = .storage_failed,
                 .save_status = save_status,
                 .outbox_dirty_update = outbox_dirty_update,
@@ -1393,7 +1447,7 @@ pub const Worker = struct {
             return owned;
         }
 
-        const rooms = snapshotRooms(&self.client.?) catch return .{
+        const rooms = self.snapshotRooms() catch return .{
             .kind = .storage_failed,
             .save_status = save_status,
             .reconcile_needed_update = reconcile_needed_update,
@@ -1509,6 +1563,10 @@ pub const Worker = struct {
             }
         }
         result.typing_updates.deinit(gpa);
+        // Dropping a notification under memory pressure loses nothing.
+        if (self.notices.appendSlice(session_mod.zeroing_gpa, result.notices.items)) |_| {
+            result.notices.deinit(session_mod.zeroing_gpa);
+        } else |_| Notices.free(&result.notices);
         for (result.completed_actions.items) |action| self.completeAction(action);
         result.completed_actions.deinit(gpa);
         if (result.completed_commands.items.len > 0) {
@@ -1807,7 +1865,9 @@ pub const Worker = struct {
         freeCommandList(&self.completed_commands);
         freeActionList(&self.actions);
         freeActionList(&self.completed_actions);
+        if (self.moderation_focus) |*action| action.deinit();
         self.verifications.deinit();
+        Notices.free(&self.notices);
         var typing_iter = self.typing_rooms.iterator();
         while (typing_iter.next()) |entry| {
             gpa.free(entry.key_ptr.*);
@@ -1875,6 +1935,15 @@ pub const Reader = struct {
         return true;
     }
 
+    /// Widens the window towards an older message, fourfold per read up to `max_pinned_limit`.
+    pub fn loadTowards(self: *Reader) bool {
+        if (self.loading_older or !self.has_older or self.limit >= max_pinned_limit) return false;
+        self.requested_limit = @min(max_pinned_limit, self.limit *| 4);
+        self.loading_older = true;
+        self.dirty = true;
+        return true;
+    }
+
     pub fn setLimit(self: *Reader, limit: usize) void {
         self.limit = @max(default_page_size, limit);
         self.requested_limit = null;
@@ -1903,7 +1972,7 @@ pub const Reader = struct {
         trust_state: Crypto.Trust = .none,
     };
 
-    fn normalizeDecryptedEvent(wa: std.mem.Allocator, outer: std.json.Value, inner: std.json.Value, event_id: Text) !std.json.Value {
+    pub fn normalizeDecryptedEvent(wa: std.mem.Allocator, outer: std.json.Value, inner: std.json.Value, event_id: Text) !std.json.Value {
         if (outer != .object or inner != .object) return inner;
         var merged = try outer.object.clone(wa);
         if (inner.object.get("type")) |t| try merged.put(wa, "type", t);

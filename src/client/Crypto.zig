@@ -98,6 +98,8 @@ pub const BackupStatus = struct {
     server_version: ?Text = null,
     /// Another client replaced or deleted the backup, which turned it off on this device.
     replaced: bool = false,
+    /// The secret storage of the account holds the key of a backup, so its recovery key opens it.
+    recoverable: bool = false,
 };
 pub const Recovered = struct { backup: RecoverState, cross_signing: RecoverState, keys: ImportResult };
 pub const Bootstrap = struct {
@@ -332,7 +334,7 @@ fn learnRooms(self: *Crypto, io: std.Io, a: std.mem.Allocator, changes: []const 
             const doc = matrix.parseJson(a, item.event.bytes) catch continue;
             var event = doc.value;
             if (std.mem.eql(u8, Inbox.string(event, "type") orelse continue, encrypted_type)) {
-                event = switch (try self.decryptLocked(io, a, change.room_id, item.event_id, item.event)) {
+                event = switch (try self.decryptLocked(io, a, change.room_id, item.event_id, item.event, true)) {
                     .event => |decrypted| decrypted.value,
                     .failed => continue,
                 };
@@ -404,10 +406,20 @@ pub fn decrypt(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text, e
     if (self.getStatus() != .ready) return .{ .failed = .crypto_unavailable };
     try self.mutex.lock(io);
     defer self.mutex.unlock(io);
-    return self.decryptLocked(io, a, room_id, event_id, raw);
+    return self.decryptLocked(io, a, room_id, event_id, raw, true);
 }
 
-fn decryptLocked(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text, event_id: Text, raw: matrix.sync.RawEvent) error{ Canceled, OutOfMemory }!Decrypted {
+/// Like `decrypt`, without keeping the plaintext: a scan of history would flush the cache.
+pub fn decryptUncached(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text, event_id: Text, raw: matrix.sync.RawEvent) error{ Canceled, OutOfMemory }!Decrypted {
+    if (!enabled) return .{ .failed = .crypto_disabled };
+    if (try self.cached(io, a, room_id, event_id)) |hit| return hit;
+    if (self.getStatus() != .ready) return .{ .failed = .crypto_unavailable };
+    try self.mutex.lock(io);
+    defer self.mutex.unlock(io);
+    return self.decryptLocked(io, a, room_id, event_id, raw, false);
+}
+
+fn decryptLocked(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text, event_id: Text, raw: matrix.sync.RawEvent, keep: bool) error{ Canceled, OutOfMemory }!Decrypted {
     if (self.engine == null) return .{ .failed = .crypto_unavailable };
     const result = self.engine.?.client.decryptRoomEvent(io, a, room_id, raw) catch |err| return switch (err) {
         error.Canceled => error.Canceled,
@@ -416,8 +428,10 @@ fn decryptLocked(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text,
         error.StoreError, error.RuntimeError => .{ .failed = .crypto_unavailable },
         else => .{ .failed = .invalid },
     };
-    const cached_json = std.json.Stringify.valueAlloc(a, result.doc.value, .{}) catch result.json;
-    self.remember(io, room_id, event_id, cached_json) catch {};
+    if (keep) {
+        const cached_json = std.json.Stringify.valueAlloc(a, result.doc.value, .{}) catch result.json;
+        self.remember(io, room_id, event_id, cached_json) catch {};
+    }
     return .{ .event = .{ .value = result.event, .trust = trustOf(result.encryption_info) } };
 }
 
@@ -726,6 +740,10 @@ fn runLocked(self: *Crypto, ctx: RunContext, request: Action.Request) !Action.Ou
                 out.backed_up = 0;
             };
             out.replaced = self.backup_replaced;
+            if (out.version != null) switch (try isBackupRecoverable(http, a, session)) {
+                .known => |known| out.recoverable = known,
+                .failed => |reason| return .{ .failed = .from(reason, io) },
+            };
             return .{ .backup = out };
         },
         .enable_backup => |r| return self.enableBackup(ctx, http, r),
@@ -767,6 +785,23 @@ fn bootstrap(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, request: 
             auth = .{ .password = .{ .user = ctx.session.user_id, .password = password, .session = challenge.session } };
         },
     };
+}
+
+/// Whether the default key of the secret storage encrypts the backup key. The SDK writes the default
+/// key last, so a setup that broke off is not recoverable.
+// ponytail: cannot tell that the stored key is of an older backup, which needs the recovery key.
+fn isBackupRecoverable(http: *matrix.HttpClient, a: std.mem.Allocator, session: *const matrix.auth.Session) !union(enum) { known: bool, failed: @FieldType(matrix.account_data.GetOutcome, "failed") } {
+    var contents: [2]std.json.Value = undefined;
+    for (&contents, [_]Text{ "m.secret_storage.default_key", "m.megolm_backup.v1" }) |*content, kind| {
+        switch (try matrix.account_data.get(http, a, session, kind, .{})) {
+            .content => |bytes| content.* = (matrix.parseJson(a, bytes) catch return .{ .known = false }).value,
+            .not_found => return .{ .known = false },
+            .failed => |reason| return .{ .failed = reason },
+        }
+    }
+    const key_id = Inbox.string(contents[0], "key") orelse return .{ .known = false };
+    const encrypted = Inbox.field(contents[1], "encrypted") orelse return .{ .known = false };
+    return .{ .known = Inbox.field(encrypted, key_id) != null };
 }
 
 fn enableBackup(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, request: EnableBackup) !Action.Outcome {

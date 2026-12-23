@@ -260,6 +260,60 @@ test "a first device sets up encryption, and the recovery key is shown once and 
     }
 }
 
+test "a backup without a recovery key is not called ready, also after a restart" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+
+    a.openSecurity();
+    try a.click("Set up encryption");
+    // The backup is created, and then its key cannot be stored.
+    hub.fault = .{ .match = "/account_data/m.secret_storage.key.", .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"synthetic\"}" };
+    try a.click("Turn on key backup");
+    try a.waitText("Key backup setup did not finish. No recovery key was created.");
+    try std.testing.expectEqual(1, hub.backups.items.len);
+
+    // A restart forgets the failure, but the server still tells.
+    a.setup().deinit();
+    a.setup().* = .{};
+    try a.waitText("Key backup is on, but no recovery key can open it.");
+    try a.idle();
+    try std.testing.expect(!a.tester.hasText(ready));
+    try a.click("Create recovery key");
+    const key = try a.newKey();
+    defer gpa.free(key);
+    try a.click("I saved my recovery key");
+    try a.waitText(ready);
+    try std.testing.expectEqual(1, hub.backups.items.len);
+}
+
+test "a failed identity reset is not repeated without a new confirmation" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    gpa.free(try a.setUpAll());
+    var c: Device = undefined;
+    try c.start(&hub, 2);
+    defer c.deinit();
+
+    c.openSecurity();
+    try c.click("Reset identity…");
+    hub.fault = .{ .match = "keys/device_signing/upload", .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"synthetic\"}" };
+    try c.click("Reset identity");
+    try c.waitText("Encryption setup did not finish.");
+    try c.idle();
+    try std.testing.expect(!c.tester.hasText("Retry"));
+    try std.testing.expect(c.tester.hasText("Reset identity…"));
+}
+
 test "a second device never creates an identity by itself, and takes it over with the recovery key" {
     try skipWithoutCrypto();
     var hub: TestHomeserver = undefined;

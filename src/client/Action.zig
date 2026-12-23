@@ -5,6 +5,9 @@ const matrix = @import("matrix");
 const session_mod = @import("../session.zig");
 const Crypto = @import("Crypto.zig");
 pub const Relations = @import("Relations.zig");
+const PushRules = @import("PushRules.zig");
+const Moderation = @import("Moderation.zig");
+const Search = @import("Search.zig");
 const Action = @This();
 const Text = []const u8;
 
@@ -31,6 +34,21 @@ pub const Request = union(enum) {
     space_hierarchy: struct { room_id: Text, from: ?Text = null },
     /// One page of the published room list of `server`, or of the homeserver.
     public_rooms: PublicRooms,
+    set_room_notifications: struct { room_id: Text, mode: PushRules.Mode },
+    /// What the moderation panel shows. Only changes the next room snapshot.
+    focus_moderation: Moderation.Focus,
+    kick_user: matrix.rooms.ModerationRequest,
+    ban_user: matrix.rooms.ModerationRequest,
+    unban_user: matrix.rooms.ModerationRequest,
+    set_role: struct { room_id: Text, user_id: Text, role: Moderation.Role },
+    set_room_name: struct { room_id: Text, name: Text },
+    set_room_topic: struct { room_id: Text, topic: Text },
+    /// Public, or invite only.
+    set_join_rule: struct { room_id: Text, public: bool },
+    /// One page of the server search.
+    search_server: Search.Server,
+    /// One page of the search of cached encrypted history.
+    search_history: Search.History,
 
     cross_signing_status,
     /// `fetch` asks the server for the keys of the user first, so that a null identity is proven.
@@ -72,7 +90,7 @@ pub const Request = union(enum) {
     /// Needs no server, so it also runs while offline.
     pub fn isLocal(self: Request) bool {
         return switch (self) {
-            .cross_signing_status, .user_devices, .export_room_keys, .import_room_keys, .disable_backup, .save_recovery_key => true,
+            .cross_signing_status, .user_devices, .export_room_keys, .import_room_keys, .disable_backup, .save_recovery_key, .search_history, .focus_moderation => true,
             .user_identity => |r| !r.fetch,
             else => false,
         };
@@ -162,6 +180,8 @@ pub const Outcome = union(enum) {
     room_id: Text,
     filter_id: Text,
     directory: Directory,
+    search_page: Search.Page,
+    history_page: Search.HistoryPage,
     backfilled: struct {
         saved: usize,
         /// The room has another gap that can be fetched with the same request.
@@ -232,6 +252,8 @@ pub const Failure = struct {
         encryption_unknown,
         /// The verification is unknown or out of order, or another device holds the cross-signing identity.
         invalid_state,
+        /// The room has no usable `m.room.power_levels` to change.
+        unusable_power_levels,
         wrong_recovery_key,
         hash_mismatch,
         file,

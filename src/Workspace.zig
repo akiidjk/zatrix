@@ -7,6 +7,7 @@ const Inbox = @import("Inbox.zig");
 const SecretStore = @import("SecretStore.zig");
 const session_mod = @import("session.zig");
 const SpaceOverview = @import("ui/SpaceOverview.zig");
+const Search = @import("ui/Search.zig");
 const Invites = @import("ui/Invites.zig");
 const ThreadView = @import("ui/ThreadView.zig");
 const MediaFiles = @import("ui/MediaFiles.zig");
@@ -15,7 +16,9 @@ const ConnectionStates = @import("ui/ConnectionStates.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Settings = @import("ui/Settings.zig");
 const EncryptionSetup = @import("ui/EncryptionSetup.zig");
+const Notifications = @import("ui/Notifications.zig");
 const MessageActions = @import("ui/MessageActions.zig");
+const Moderation = @import("ui/Moderation.zig");
 const Workspace = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
@@ -72,6 +75,7 @@ pub const MainView = enum {
     media_files,
     diagnostics,
     settings,
+    search,
 };
 
 pub const RoomFilter = enum {
@@ -180,11 +184,14 @@ quick_switcher_open: bool = false,
 command_palette_open: bool = false,
 attachment_notice: bool = false,
 spaces: SpaceOverview = .{},
+search: Search = .{},
 invites: Invites = .{},
 threads: ThreadView = .{},
 message_actions: MessageActions = .{},
+moderation: Moderation = .{},
 media: MediaFiles = .{},
 settings: Settings = .{},
+notifications: Notifications = .{},
 customization: design.ThemeCustomization = .{},
 
 // Z7 media staging, decoded image cache, and transfer tracking
@@ -466,6 +473,7 @@ fn submitSilentAction(self: *Workspace, id: ?u64) void {
 }
 
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
+    self.search.deinit();
     // Deinitialize readers before worker so neither reader can dereference `worker.crypto` after deinit.
     self.reader.deinit(io);
     self.media_reader.deinit(io);
@@ -530,6 +538,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.threads.deinit(gpa);
     self.message_actions.deinit();
     self.setup.deinit();
+    self.moderation.deinit();
 }
 
 /// Resets workspace state for a new session, purging NanoUI composer undo history and
@@ -538,13 +547,18 @@ pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     const next_gen = self.session_generation + 1;
     const saved_cust = self.customization;
     self.clearBuffers(io, c);
+    // Outlives the session, so that its notifications can still be closed.
+    self.notifications.signOut(io);
+    const kept = self.notifications;
     self.* = .{
         .session_generation = next_gen,
         .customization = saved_cust,
+        .notifications = kept,
     };
 }
 
 pub fn deinit(self: *Workspace, io: std.Io) void {
+    self.notifications.deinit(io);
     self.clearBuffers(io, null);
     self.* = .{};
 }
@@ -602,6 +616,7 @@ fn select(self: *Workspace, io: std.Io, id: ?Text) void {
     self.setStagedNotice(null);
     self.setActiveThreadRoot(null);
     self.message_actions.roomChanged();
+    self.moderation.roomChanged();
 }
 
 /// Filters the room list to a Space, or to nothing for Home. A listing in flight is forgotten.
@@ -705,7 +720,9 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
     // While switching rooms, doing an initial load, or recovering from a failed initial read,
     // keep the placeholder outside the room's `scrollBox` so NanoUI never clamps the room's
     // saved scroll offset to 0 or wipes its unread watermark.
-    if (allow_load_older and messages.len == 0 and (self.reader.job != null or self.reader.dirty or self.reader.failed)) {
+    // A room that is known to miss history stays, or each sync would take its link away.
+    const is_reading = (self.reader.job != null or self.reader.dirty) and !self.reader.has_server_gap;
+    if (allow_load_older and messages.len == 0 and (is_reading or self.reader.failed)) {
         const loading = ui.div(c).column().wFull().grow().p(22);
         if (!self.reader.failed) {
             ui.text(c, "Loading messages…", .{ .color = c.theme.muted });
@@ -809,7 +826,9 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
     }
 
     const show_load_older = allow_load_older and (self.reader.has_older or self.reader.loading_older);
-    const show_history_start = allow_load_older and !show_load_older and rs.loaded_limit > Inbox.Reader.default_page_size and messages.len > 0;
+    const has_server_gap = allow_load_older and self.reader.has_server_gap;
+    const show_history_start = allow_load_older and !show_load_older and
+        (has_server_gap or (rs.loaded_limit > Inbox.Reader.default_page_size and messages.len > 0));
     const content_hash = hashMessages(messages);
     if (rs.anchor_body_id != 0 and (!at_end or rs.loading_older_anchor) and !dragging_thumb) {
         if (content_hash != rs.last_content_hash or width_changed or show_load_older != rs.last_show_load_older) {
@@ -882,7 +901,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         // so non-renderable final pages never shift message bodies upward even at scroll offset 0.
         ui.key(c, "load-older");
         const top_bar = ui.div(c).row().wFull().h(36).itemsCenter().justifyCenter().pb(6);
-        if (allow_load_older and self.reader.has_server_gap) {
+        if (has_server_gap) {
             if (self.backfill_action_id != null) {
                 ui.text(c, "Loading earlier messages…", .{ .size = 13, .color = c.theme.muted });
             } else if (design.link(c, "Load earlier messages")) {
@@ -902,7 +921,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
     }
 
     if (messages.len == 0 and !self.reader.failed) {
-        OnboardingEmpty.beginningOfRoom(c, sys, room.title, room.encrypted);
+        OnboardingEmpty.noMessages(c, sys, room.title, room.encrypted, has_server_gap);
     }
 
     var next_anchor_id: u64 = 0;
@@ -967,7 +986,8 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
 
         ui.key(c, row_key);
         const top_pad: f32 = if (is_first_visible or date_changed or is_unread_boundary) 0 else if (grouped) grp_gap else msg_gap;
-        const item = ui.div(c).column().wFull().pt(top_pad);
+        var item = ui.div(c).column().wFull().pt(top_pad);
+        if (self.search.isTarget(m.event_id)) item = item.bg(c.theme.surface_hover);
         const row = ui.div(c).row().wFull().gap(12);
         var body_id: u64 = 0;
         if (!grouped) {
@@ -1028,6 +1048,21 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         row.end();
         item.end();
 
+        // Rows have a position one frame after they first appear.
+        if (self.search.wantsScroll(m.event_id)) {
+            if (prev_box_rect != null and c.rects.get(body_id) != null) {
+                const content_y = (c.rects.get(body_id).?.y - prev_box_rect.?.y) + rect_scroll;
+                ui.setScrollOffset(c, scroll_id, .y, @max(0, content_y - 60));
+                c.scroll_follow.put(c.gpa, scroll_id, false) catch {};
+                rs.following = false;
+                rs.anchor_body_id = 0;
+                rs.anchor_pos = m.position;
+                adjusted = true;
+                self.search.jump.?.done = true;
+            }
+            c.frameIn(0);
+        }
+
         if (!adjusted and next_anchor_id == 0 and prev_box_rect != null and (!at_end or rs.loading_older_anchor)) {
             if (c.rects.get(body_id)) |br| {
                 if (br.y + br.h > prev_box_rect.?.y) {
@@ -1082,7 +1117,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
     }
 }
 
-fn initial(name: Text) Text {
+pub fn initial(name: Text) Text {
     if (name.len == 0) return "#";
     const start: usize = if (name.len > 1 and name[0] == '@') 1 else 0;
     const len = std.unicode.utf8ByteSequenceLength(name[start]) catch return "#";
@@ -1156,6 +1191,11 @@ fn applyCompletedActions(self: *Workspace) bool {
             idx += 1;
             continue;
         };
+        if (self.moderation.complete(&act)) {
+            any = true;
+            idx += 1;
+            continue;
+        }
         if (act.request == .send_relation or act.request == .redact_event) {
             const done = self.message_actions.complete(act);
             if (done.draft_key) |key| if (self.drafts.getPtr(key)) |draft| {
@@ -1191,6 +1231,12 @@ fn applyCompletedActions(self: *Workspace) bool {
         if (is_leave) self.leave_action_id = null;
         const is_devices = self.devices_action_id != null and self.devices_action_id.? == act.id;
         if (is_devices) self.devices_action_id = null;
+        if (self.search.complete(&act)) {
+            any = true;
+            act.deinit();
+            idx += 1;
+            continue;
+        }
         const completion = self.spaces.complete(&act);
         if (completion != .other) {
             if (completion == .notice) self.setNotice(completion.notice);
@@ -1370,6 +1416,20 @@ pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("m
     return self.worker.invalid_reason;
 }
 
+fn openSearch(self: *Workspace, c: *ui.Context) void {
+    self.quick_switcher_open = false;
+    self.command_palette_open = false;
+    self.search.open(if (self.main_view == .search) self.search.restore_focus else c.focus);
+    self.main_view = .search;
+    c.changed = true;
+}
+
+fn closeSearch(self: *Workspace, c: *ui.Context) void {
+    self.main_view = .timeline;
+    c.focus = self.search.restore_focus;
+    c.changed = true;
+}
+
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (c.shortcut(.{ .key = 'k', .cmd = true })) {
         self.quick_switcher_open = !self.quick_switcher_open;
@@ -1389,17 +1449,27 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
         self.quick_switcher_open = false;
         self.command_palette_open = false;
         self.main_view = if (self.main_view == .settings) .timeline else .settings;
-    } else if (c.shortcut(.{ .key = 'f', .cmd = true })) {
+    } else if (c.shortcut(.{ .key = 'f', .cmd = true, .shift = true })) {
         self.quick_switcher_open = false;
         self.command_palette_open = false;
+        // The settings screen and a compact room have no room list.
+        const compact = c.size.w < design.space.compact_breakpoint;
+        if (compact or self.main_view == .settings) self.main_view = .timeline;
+        if (compact) self.show_room = false;
         self.query.focus();
+    } else if (c.shortcut(.{ .key = 'f', .cmd = true })) {
+        self.openSearch(c);
     } else if (c.shortcut(.{ .key = ui.Shortcut.escape })) {
         if (self.quick_switcher_open) {
             self.quick_switcher_open = false;
         } else if (self.command_palette_open) {
             self.command_palette_open = false;
+        } else if (self.main_view == .timeline and self.moderation.escape()) {
+            c.changed = true;
         } else if (self.main_view == .timeline and self.message_actions.escape()) {
             return;
+        } else if (self.main_view == .search) {
+            self.closeSearch(c);
         } else if (self.main_view != .timeline) {
             self.main_view = .timeline;
         } else if (self.side_panel_open) {
@@ -1616,7 +1686,15 @@ fn viewSidePanel(
                     c.changed = true;
                 }
                 mgmt.end();
+                self.moderation.settings(c, sys);
             }
+
+            if (room.notify_mode) |mode| if (Notifications.roomModeView(c, sys, mode)) |picked| {
+                if (self.worker.submit(.{ .set_room_notifications = .{ .room_id = room.id, .mode = picked } }) == null) {
+                    self.setNotice("Could not change notifications.");
+                }
+                c.changed = true;
+            };
 
             const actions = design.sectionCard(c, sys);
             ui.text(c, "Quick views", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
@@ -1654,7 +1732,10 @@ fn viewSidePanel(
                 }
             } else {
                 const crypto_ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
-                const row = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+                const own = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+                const row = ui.div(c).row().wFull().gap(10).itemsCenter().control();
+                const own_hit = c.interact(row.index, .{ .focusable = true });
+                c.addA11y(row.index, .button, "You (signed in)", "", false, true);
                 const av = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
                 ui.text(c, initial(user_id), .{ .size = 10, .weight = .bold });
                 av.end();
@@ -1663,6 +1744,12 @@ fn viewSidePanel(
                 ui.text(c, "You (signed in)", .{ .size = 11, .color = tk.on_surface_variant });
                 col.end();
                 row.end();
+                if (own_hit.clicked) {
+                    self.moderation.toggle(user_id);
+                    c.changed = true;
+                }
+                self.moderation.details(c, sys, user_id);
+                own.end();
 
                 var other_count: usize = 0;
                 for (room.members) |member| {
@@ -1670,18 +1757,8 @@ fn viewSidePanel(
                     other_count += 1;
                     ui.key(c, c.print("mem:{s}", .{member.user_id}));
                     const mcard = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-                    const mrow = ui.div(c).row().wFull().gap(10).itemsCenter();
-                    const label = member.display_name orelse member.user_id;
-                    const mav = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
-                    ui.text(c, initial(label), .{ .size = 10, .weight = .bold });
-                    mav.end();
-                    const mcol = ui.div(c).column().grow().gap(1);
-                    ui.text(c, label, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-                    if (member.display_name != null) {
-                        ui.text(c, member.user_id, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
-                    }
-                    mcol.end();
-                    mrow.end();
+                    if (Moderation.person(c, sys, member.user_id, member.display_name)) self.moderation.toggle(member.user_id);
+                    self.moderation.details(c, sys, member.user_id);
                     if (crypto_ready) {
                         const act_row = ui.div(c).row().wFull().gap(6);
                         if (ui.button(c, "Verify", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
@@ -1722,6 +1799,7 @@ fn viewSidePanel(
                     }
                     mcard.end();
                 }
+                self.moderation.others(c, sys);
                 if (other_count == 0) {
                     ui.text(c, "Other room members are not listed here yet.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
                 }
@@ -1862,6 +1940,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
         .{ .label = "Toggle side panel", .hint = "Panel", .id = 5 },
         .{ .label = "Open threads", .hint = "Threads", .id = 6 },
         .{ .label = "Clear room filters", .hint = "Filter", .id = 7 },
+        .{ .label = "Search messages", .hint = "Ctrl+F", .id = 8 },
     };
 
     const list = ui.div(c).column().wFull().maxH(300).scrollY().p(6).gap(2);
@@ -1894,6 +1973,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
                     self.room_filter = .all;
                     self.query.set("");
                 },
+                8 => self.openSearch(c),
                 else => {},
             }
             c.changed = true;
@@ -1964,6 +2044,11 @@ pub fn view(
     if (active) |room| {
         if (!std.mem.eql(u8, self.selected orelse "", room.id)) self.select(io, room.id);
     } else if (self.selected != null) self.select(io, null);
+    self.moderation.env = null;
+    if (session != null) if (self.selected) |id| {
+        self.moderation.env = .{ .worker = &self.worker, .room = id, .generation = self.session_generation, .seen_edit_ids = &self.seen_edit_ids };
+        self.moderation.focus(&self.worker, id);
+    };
     if (session) |s| if (self.selected) |id| {
         if (self.room_states.getPtr(id)) |rs| {
             var pin = rs.pinnedMinPos();
@@ -2000,6 +2085,13 @@ pub fn view(
     var total_mentions: u64 = 0;
     for (rooms) |r| total_mentions += r.highlight_count;
 
+    const visible: ?Text = if (self.main_view == .timeline and c.input.window_active and (!compact or self.show_room)) blk: {
+        const id = self.selected orelse break :blk null;
+        const rs = self.room_states.getPtr(id) orelse break :blk null;
+        break :blk if (rs.following) id else null;
+    } else null;
+    self.notifications.receive(&self.worker.notices, &self.settings, visible);
+
     // Persistent status alert banners
     if (self.worker.storage_failed or self.worker.offline) {
         const msg = if (self.worker.storage_failed) "Local storage unavailable" else "Offline — showing cached rooms";
@@ -2032,6 +2124,7 @@ pub fn view(
 
     // Full Settings screen replaces the sidebar with its own category sidebar
     if (self.main_view == .settings) {
+        self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
         const s_act = self.settings.view(c, system, preset, &self.customization, user_id, session == null, .{
             .status = self.worker.crypto.getStatus(),
             .verifications = self.worker.verifications.items,
@@ -2334,6 +2427,35 @@ pub fn view(
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
+        .search => {
+            const found = self.search.view(c, system, .{
+                .io = io,
+                .worker = &self.worker,
+                .rooms = rooms,
+                .room = active,
+                .signed_in = session != null,
+            });
+            self.trackEditId(self.search.query.last_id);
+            switch (found) {
+                .none => {},
+                .close => self.closeSearch(c),
+                .open => |hit| {
+                    for (rooms) |r| {
+                        if (!std.mem.eql(u8, r.id, hit.room_id)) continue;
+                        self.search.startJump(hit.room_id, hit.event_id);
+                        if (!std.mem.eql(u8, self.selected orelse "", r.id)) self.queueSelect(r.id);
+                        self.show_room = true;
+                        self.main_view = .timeline;
+                        c.frameIn(0);
+                        break;
+                    } else self.setNotice("You are no longer in that room.");
+                    c.changed = true;
+                },
+            }
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
+            return action;
+        },
         .timeline => {},
         .settings => unreachable,
     }
@@ -2409,12 +2531,8 @@ pub fn view(
                     ui.text(c, metric, .{ .size = 11, .color = tk.on_surface_variant });
                     status_grp.end();
                 }
-                if (design.iconButton(c, "hdr-search", .search, self.quick_switcher_open, system, "Search / Quick switcher (Ctrl+K)")) {
-                    self.quick_switcher_open = !self.quick_switcher_open;
-                    if (self.quick_switcher_open) {
-                        self.overlay_query.set("");
-                        self.overlay_query.focus();
-                    }
+                if (design.iconButton(c, "hdr-search", .search, false, system, "Search messages (Ctrl+F)")) {
+                    self.openSearch(c);
                 }
                 if (design.iconButton(c, "hdr-threads", .forum, self.side_panel_open and self.side_panel_tab == .threads, system, "Threads")) {
                     if (self.side_panel_open and self.side_panel_tab == .threads) {
@@ -2465,6 +2583,7 @@ pub fn view(
             .can_send = !room.encrypted or ready,
             .messages = messages,
             .compact = compact,
+            .can_redact_others = if (self.moderation.state()) |found| found.redact_others != .denied else false,
             .generation = self.session_generation,
             .seen_edit_ids = &self.seen_edit_ids,
         };
@@ -2476,6 +2595,20 @@ pub fn view(
             if (!shown) self.message_actions.cancel();
         }
     }
+    if (session != null) switch (self.search.step(.{
+        .room_id = room.id,
+        .reader = &self.reader,
+        .worker = &self.worker,
+        .backfill = &self.backfill_action_id,
+    })) {
+        .wait => {},
+        .open_thread => |thread| if (!compact) {
+            self.setActiveThreadRoot(thread);
+            self.side_panel_open = true;
+            self.side_panel_tab = .threads;
+        },
+        .too_old => self.setStagedNotice("This message is too old to jump to."),
+    };
     self.viewTimeline(c, io, room, messages, session != null, if (session) |s| s.user_id else null);
 
     if (self.message_actions.open_thread) |thread| {
@@ -2652,6 +2785,8 @@ pub fn view(
 }
 
 fn maybeSendReadReceipt(self: *Workspace, c: *ui.Context, io: std.Io, room_id: Text, messages: []const Inbox.Message) void {
+    // A message is not read while the window is in the background.
+    if (!c.input.window_active) return;
     if (!self.settings.send_read_receipts or self.worker.offline or self.worker.storage_failed or !self.worker.ready) return;
     var latest_eid: ?Text = null;
     var i = messages.len;

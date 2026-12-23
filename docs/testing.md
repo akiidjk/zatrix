@@ -32,12 +32,11 @@ To verify the live Linux Secret Service adapter (`SecretStore.platform` via `lib
 zig build test-secret-store
 ```
 
+`zig build test-notify` runs `src/notify_probe.zig` against `src/notify_server.py` (needs `python3` with PyGObject) on a private session bus that activates no service, so no notification reaches the desktop.
+
 `zig build synapse -Dcrypto=true` adds the encrypted scenario in `src/synapse_crypto.zig` to the live Synapse test. Two disposable users drive the desktop state, its worker and `Action` requests with fake secret stores: an encrypted room with invite and join, messages in both directions rendered in each window and stored as `m.room.encrypted` on the server, cross-signing (password authentication when replacing the identity), key backup, recovery on a second device, SAS verification and a restart of both devices of one user. It logs no secrets or message text.
 
-Two limits of the pinned SDK shape the scenario:
-
-- A room seen for the first time records no history gap, so a new device cannot load anything older than its first sync window. The second device therefore signs in before verification adds more events.
-- The crypto backend keeps the sender trust it computed when a room key arrived. Messages whose key arrived before the sender was verified stay **Unverified**. Only keys received afterwards show as verified.
+One limit of the pinned SDK shapes the scenario: the crypto backend keeps the sender trust it computed when a room key arrived. Messages whose key arrived before the sender was verified stay **Unverified**. Only keys received afterwards show as verified.
 
 `src/secret_store_test.sh` runs `src/secret_store_probe.zig` inside a clean environment (`env -i`) with temporary `HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, and `XDG_RUNTIME_DIR`, a private `dbus-run-session`, and a private headlessly unlocked `gnome-keyring-daemon`. The probe refuses to run unless those isolation markers are present, uses synthetic JSON payloads only, verifies `save`, `load`, `replace`, and `clear`, logs no secrets, and removes all temporary files and daemons on exit.
 

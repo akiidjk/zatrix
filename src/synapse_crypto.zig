@@ -459,9 +459,8 @@ pub fn main(init: std.process.Init) !void {
         }
         std.log.info("step 3 passed: cross-signing and key backup", .{});
 
-        // 5. A second device reads the history only after recovery. It runs before SAS, because the
-        // SDK records no history gap for a room it sees for the first time: whatever the first sync
-        // leaves out cannot be loaded, and the verification events would push the messages out.
+        // 5. A second device reads the history only after recovery. It runs before SAS, so
+        // that the verification events do not push the messages out of its first sync.
         {
             var second = try Device.open(init, roots[2], &fakes[2]);
             defer second.close(gpa);

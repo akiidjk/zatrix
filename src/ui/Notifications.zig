@@ -1,0 +1,235 @@
+//! Turns the worker's notices into desktop notifications, as private as the settings ask, and shows
+//! the notification mode of a room. One call to the OS runs at a time, off the UI thread.
+const std = @import("std");
+const ui = @import("nanoui").ui;
+const design = @import("../design.zig");
+const session_mod = @import("../session.zig");
+const Notify = @import("../notify.zig");
+const Notices = @import("../client/Notices.zig");
+const PushRules = @import("../client/PushRules.zig");
+const Settings = @import("Settings.zig");
+const Notifications = @This();
+/// Wipes freed memory, because the text may be decrypted.
+const gpa = session_mod.zeroing_gpa;
+const Text = []const u8;
+
+const Mode = enum(usize) { generic = 0, names = 1, full = 2 };
+/// Rooms of one batch that are notified one by one. More become one summary.
+const max_rooms = 3;
+const max_queued = 16;
+
+const Job = struct {
+    /// Empty for the summary.
+    room_id: []u8,
+    /// Null closes the notification of the room.
+    text: ?struct { summary: []u8, body: []u8, sound: bool } = null,
+
+    fn deinit(self: *Job) void {
+        gpa.free(self.room_id);
+        if (self.text) |text| {
+            gpa.free(text.summary);
+            gpa.free(text.body);
+        }
+        self.* = undefined;
+    }
+};
+
+const Result = union(enum) { shown: u32, closed, failed };
+
+adapter: Notify = .unavailable,
+/// The last notification could not be shown.
+failed: bool = false,
+queue: std.ArrayList(Job) = .empty,
+running: ?struct { job: Job, future: std.Io.Future(Result) } = null,
+done: std.atomic.Value(bool) = .init(false),
+/// Notification of each room that has one, and of the summary under an empty key.
+ids: std.StringHashMapUnmanaged(u32) = .empty,
+
+/// Waits for the call in flight, which is bounded by the timeout of the adapter.
+fn finish(self: *Notifications, io: std.Io) void {
+    const running = if (self.running) |*running| running else return;
+    const result = running.future.await(io);
+    var job = running.job;
+    self.running = null;
+    self.record(job.room_id, result);
+    job.deinit();
+}
+
+pub fn deinit(self: *Notifications, io: std.Io) void {
+    self.finish(io);
+    for (self.queue.items) |*job| job.deinit();
+    self.queue.deinit(gpa);
+    var keys = self.ids.keyIterator();
+    while (keys.next()) |key| gpa.free(key.*);
+    self.ids.deinit(gpa);
+    self.* = .{ .adapter = self.adapter };
+}
+
+/// Consumes `notices`. `visible` is the room that the user looks at, at its latest message.
+pub fn receive(self: *Notifications, notices: *Notices.List, settings: *const Settings, visible: ?Text) void {
+    defer Notices.free(notices);
+    var rooms: u32 = 0;
+    var count: u32 = 0;
+    var sound = false;
+    for (notices.items) |notice| {
+        if (notice.kind == .read) {
+            self.close(notice.room_id);
+        } else if (!isRoom(notice, visible)) {
+            rooms += 1;
+            count += notice.count;
+            sound = sound or notice.sound;
+        }
+    }
+    if (visible) |room_id| self.close(room_id);
+    if (!settings.desktop_notifications or self.adapter.isAlwaysUnavailable()) return;
+    // Dropping a notification under memory pressure loses nothing.
+    if (rooms > max_rooms) {
+        self.push("", gpa.dupe(u8, "Zatrix"), std.fmt.allocPrint(gpa, "{d} new messages in {d} rooms", .{ count, rooms }), sound and settings.notification_sounds) catch {};
+        return;
+    }
+    const mode: Mode = @fromBackingInt(@intCast(@min(settings.notification_mode, 2)));
+    for (notices.items) |notice| {
+        if (notice.kind != .message or isRoom(notice, visible)) continue;
+        self.push(notice.room_id, summaryText(notice, mode), bodyText(notice, mode), notice.sound and settings.notification_sounds) catch {};
+    }
+}
+
+fn isRoom(notice: Notices.Notice, room_id: ?Text) bool {
+    return std.mem.eql(u8, room_id orelse return false, notice.room_id);
+}
+
+/// Generic mode reads nothing of a notice but the count.
+fn summaryText(notice: Notices.Notice, mode: Mode) error{OutOfMemory}![]u8 {
+    return gpa.dupe(u8, if (mode == .generic) "Zatrix" else notice.room);
+}
+
+fn bodyText(notice: Notices.Notice, mode: Mode) error{OutOfMemory}![]u8 {
+    if (mode == .generic) return gpa.dupe(u8, if (notice.count == 1) "New message" else "New messages");
+    if (mode == .full and notice.body.len > 0) {
+        if (notice.count == 1) return std.fmt.allocPrint(gpa, "{s}: {s}", .{ notice.sender, notice.body });
+        return std.fmt.allocPrint(gpa, "{s}: {s} (+{d} more)", .{ notice.sender, notice.body, notice.count - 1 });
+    }
+    if (notice.count == 1) return std.fmt.allocPrint(gpa, "New message from {s}", .{notice.sender});
+    return std.fmt.allocPrint(gpa, "{d} new messages, latest from {s}", .{ notice.count, notice.sender });
+}
+
+/// Takes ownership of the texts.
+fn push(self: *Notifications, room_id: Text, summary: error{OutOfMemory}![]u8, body: error{OutOfMemory}![]u8, sound: bool) !void {
+    errdefer {
+        if (summary) |text| gpa.free(text) else |_| {}
+        if (body) |text| gpa.free(text) else |_| {}
+    }
+    const title = try summary;
+    const line = try body;
+    // Only the newest text of a room counts.
+    self.unqueue(room_id);
+    if (self.queue.items.len == max_queued) {
+        var oldest = self.queue.orderedRemove(0);
+        oldest.deinit();
+    }
+    try self.queue.ensureUnusedCapacity(gpa, 1);
+    self.queue.appendAssumeCapacity(.{ .room_id = try gpa.dupe(u8, room_id), .text = .{ .summary = title, .body = line, .sound = sound } });
+}
+
+fn unqueue(self: *Notifications, room_id: Text) void {
+    var index: usize = 0;
+    while (index < self.queue.items.len) {
+        if (std.mem.eql(u8, self.queue.items[index].room_id, room_id)) {
+            var job = self.queue.orderedRemove(index);
+            job.deinit();
+        } else index += 1;
+    }
+}
+
+/// Closes the notification of a room that was read.
+fn close(self: *Notifications, room_id: Text) void {
+    self.unqueue(room_id);
+    const is_running = if (self.running) |running| std.mem.eql(u8, running.job.room_id, room_id) else false;
+    if (!is_running and !self.ids.contains(room_id)) return;
+    self.queue.ensureUnusedCapacity(gpa, 1) catch return;
+    self.queue.appendAssumeCapacity(.{ .room_id = gpa.dupe(u8, room_id) catch return });
+}
+
+/// Queues the closing of every notification of the account that signs out. Afterwards no thread
+/// uses `self`, so it can be moved.
+pub fn signOut(self: *Notifications, io: std.Io) void {
+    self.finish(io);
+    for (self.queue.items) |*job| job.deinit();
+    self.queue.clearRetainingCapacity();
+    var keys = self.ids.keyIterator();
+    while (keys.next()) |key| self.close(key.*);
+}
+
+pub fn isBusy(self: *const Notifications) bool {
+    return self.running != null or self.queue.items.len > 0;
+}
+
+/// Records the finished call and starts the next one. Call it each frame.
+pub fn pump(self: *Notifications, io: std.Io) void {
+    if (self.running != null and !self.done.load(.acquire)) return;
+    self.finish(io);
+    while (self.queue.items.len > 0) {
+        var job = self.queue.orderedRemove(0);
+        const id = self.ids.get(job.room_id);
+        if (job.text == null and id == null) {
+            job.deinit();
+            continue;
+        }
+        self.done.store(false, .monotonic);
+        const future = io.concurrent(run, .{ self, io, job, id orelse 0 }) catch {
+            self.failed = true;
+            job.deinit();
+            continue;
+        };
+        self.running = .{ .job = job, .future = future };
+        return;
+    }
+}
+
+fn run(self: *Notifications, io: std.Io, job: Job, id: u32) Result {
+    defer self.done.store(true, .release);
+    const text = job.text orelse {
+        // The server may have dropped it already.
+        self.adapter.close(io, id) catch {};
+        return .closed;
+    };
+    const shown = self.adapter.show(io, .{ .summary = text.summary, .body = text.body, .replaces = id, .sound = text.sound }) catch return .failed;
+    return .{ .shown = shown };
+}
+
+fn record(self: *Notifications, room_id: Text, result: Result) void {
+    switch (result) {
+        .shown => |id| {
+            self.failed = false;
+            if (self.ids.getPtr(room_id)) |slot| {
+                slot.* = id;
+                return;
+            }
+            const key = gpa.dupe(u8, room_id) catch return;
+            self.ids.put(gpa, key, id) catch gpa.free(key);
+        },
+        .closed => if (self.ids.fetchRemove(room_id)) |old| gpa.free(old.key),
+        .failed => self.failed = true,
+    }
+}
+
+/// Returns the mode that the user picked.
+pub fn roomModeView(c: *ui.Context, sys: design.System, current: PushRules.Mode) ?PushRules.Mode {
+    var picked: ?PushRules.Mode = null;
+    const card = design.sectionCard(c, sys);
+    defer card.end();
+    ui.text(c, "Notifications", .{ .size = 12, .weight = .semibold, .color = sys.tokens.on_surface_variant });
+    for (std.enums.values(PushRules.Mode)) |mode| {
+        const label = switch (mode) {
+            .default => "Account default",
+            .all => "All messages",
+            .mentions => "Mentions only",
+            .mute => "Mute",
+        };
+        const selected = mode == current;
+        // A mark beside the color names the current mode.
+        const shown = if (selected) c.print("{s} ✓", .{label}) else label;
+        if (ui.button(c, shown, .{ .variant = if (selected) .primary else .ghost, .width = .fill, .size = 12, .focusable = true }).clicked and !selected) picked = mode;
+    }
+    return picked;
+}

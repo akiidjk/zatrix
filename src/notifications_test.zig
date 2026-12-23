@@ -1,0 +1,595 @@
+//! What the worker, the dispatcher and the settings do about notifications.
+const std = @import("std");
+const matrix = @import("matrix");
+const ui = @import("nanoui").ui;
+const State = @import("main.zig").State;
+const Notify = @import("notify.zig");
+const Notifications = @import("ui/Notifications.zig");
+const PushRules = @import("client/PushRules.zig");
+const session_mod = @import("session.zig");
+const Inbox = @import("Inbox.zig");
+const Crypto = @import("client/Crypto.zig");
+const Notices = @import("client/Notices.zig");
+const tests = @import("client/tests.zig");
+const TestHomeserver = @import("client/TestHomeserver.zig");
+const TestServer = session_mod.TestServer;
+const Party = tests.Party;
+const gpa = std.heap.c_allocator;
+const io = std.testing.io;
+const Text = []const u8;
+
+const alice = "@alice:matrix.test";
+const bob = "@bob:matrix.test";
+
+const rules =
+    \\{"global":{"override":[
+    \\{"rule_id":".m.rule.master","default":true,"enabled":false,"actions":[]},
+    \\{"rule_id":"!muted:matrix.test","default":false,"enabled":true,"actions":[],"conditions":[{"kind":"event_match","key":"room_id","pattern":"!muted:matrix.test"}]},
+    \\{"rule_id":".m.rule.is_user_mention","default":true,"enabled":true,"actions":["notify",{"set_tweak":"sound","value":"default"},{"set_tweak":"highlight"}],"conditions":[{"kind":"event_property_contains","key":"content.m\\.mentions.user_ids","value":"@alice:matrix.test"}]},
+    \\{"rule_id":".m.rule.suppress_edits","default":true,"enabled":true,"actions":[],"conditions":[{"kind":"event_property_is","key":"content.m\\.relates_to.rel_type","value":"m.replace"}]}
+    \\],"room":[{"rule_id":"!quiet:matrix.test","default":false,"enabled":true,"actions":[]}],
+    \\"underride":[
+    \\{"rule_id":".m.rule.message","default":true,"enabled":true,"actions":["notify"],"conditions":[{"kind":"event_match","key":"type","pattern":"m.room.message"}]},
+    \\{"rule_id":".m.rule.encrypted","default":true,"enabled":true,"actions":["notify"],"conditions":[{"kind":"event_match","key":"type","pattern":"m.room.encrypted"}]}
+    \\]}}
+;
+
+/// Answers the sync after `since = sN` with `batches[N]` once it is released, else with nothing new.
+const Script = struct {
+    server: TestServer = undefined,
+    batches: []const Text,
+    released: std.atomic.Value(usize) = .init(1),
+    arena: std.heap.ArenaAllocator = .init(gpa),
+    mutex: std.Io.Mutex = .init,
+    /// "METHOD target body" of every push rule and read marker request.
+    log: std.ArrayList(Text) = .empty,
+
+    fn logged(self: *Script, part: Text) usize {
+        self.mutex.lockUncancelable(self.server.io);
+        defer self.mutex.unlock(self.server.io);
+        var total: usize = 0;
+        for (self.log.items) |line| total += @intFromBool(std.mem.find(u8, line, part) != null);
+        return total;
+    }
+
+    fn start(self: *Script) !void {
+        try self.server.start(io, unused);
+        self.server.request_handler = handle;
+    }
+
+    fn deinit(self: *Script) void {
+        self.server.deinit();
+        self.arena.deinit();
+    }
+
+    fn unused(_: *TestServer, _: Text, _: Text, _: Text) TestServer.Reply {
+        unreachable;
+    }
+
+    fn handle(server: *TestServer, request: TestServer.Request) TestServer.Reply {
+        const self: *Script = @fieldParentPtr("server", server);
+        if (std.mem.find(u8, request.target, "/sync") != null) {
+            var index: usize = 0;
+            if (std.mem.find(u8, request.target, "since=s")) |at| {
+                index = std.fmt.parseInt(usize, std.mem.sliceTo(request.target[at + "since=s".len ..], '&'), 10) catch 0;
+            }
+            self.mutex.lockUncancelable(server.io);
+            defer self.mutex.unlock(server.io);
+            const a = self.arena.allocator();
+            const is_released = index < @min(self.released.load(.acquire), self.batches.len);
+            const events = if (is_released) self.batches[index] else "";
+            const next = index + @intFromBool(is_released);
+            const body = std.fmt.allocPrint(a, "{{\"next_batch\":\"s{d}\"{s}{s}}}", .{ next, if (events.len == 0) "" else ",", events }) catch return .{ .status = "500 Internal Server Error", .body = "{}" };
+            return .{ .status = "200 OK", .body = body };
+        }
+        if (std.mem.find(u8, request.target, "/pushrules/") != null or std.mem.find(u8, request.target, "/read_markers") != null) {
+            self.mutex.lockUncancelable(server.io);
+            defer self.mutex.unlock(server.io);
+            const a = self.arena.allocator();
+            const line = std.fmt.allocPrint(a, "{s} {s} {s}", .{ request.method, request.target, request.body }) catch return .{ .status = "500 Internal Server Error", .body = "{}" };
+            self.log.append(a, line) catch return .{ .status = "500 Internal Server Error", .body = "{}" };
+            // The server has no rule to delete.
+            if (std.mem.eql(u8, request.method, "DELETE")) return .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"none\"}" };
+            return .{ .status = "200 OK", .body = "{}" };
+        }
+        if (std.mem.find(u8, request.target, "/messages") != null) {
+            return .{ .status = "200 OK", .body = comptime "{\"start\":\"p1\",\"end\":\"p0\",\"chunk\":[" ++ said("y", "older") ++ "]}" };
+        }
+        if (std.mem.find(u8, request.target, "/keys/") != null) return .{ .status = "200 OK", .body = "{\"one_time_key_counts\":{}}" };
+        return .{ .status = "404 Not Found", .body = "{}" };
+    }
+};
+
+inline fn member(comptime user: Text, comptime name: Text) Text {
+    return "{\"type\":\"m.room.member\",\"state_key\":\"" ++ user ++ "\",\"sender\":\"" ++ user ++ "\",\"event_id\":\"$m" ++ name ++ "\",\"origin_server_ts\":1,\"content\":{\"membership\":\"join\",\"displayname\":\"" ++ name ++ "\"}}";
+}
+
+inline fn roomState(comptime name: Text) Text {
+    return "\"state\":{\"events\":[{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$n" ++ name ++ "\",\"origin_server_ts\":1,\"content\":{\"name\":\"" ++ name ++ "\"}}," ++ member(alice, "Alice") ++ "," ++ member(bob, "Bob") ++ "]}";
+}
+
+inline fn text(comptime id: Text, comptime sender: Text, comptime content: Text) Text {
+    return "{\"type\":\"m.room.message\",\"sender\":\"" ++ sender ++ "\",\"event_id\":\"$" ++ id ++ "\",\"origin_server_ts\":1000,\"content\":" ++ content ++ "}";
+}
+
+inline fn said(comptime id: Text, comptime body: Text) Text {
+    return text(id, bob, "{\"msgtype\":\"m.text\",\"body\":\"" ++ body ++ "\"}");
+}
+
+inline fn room(comptime id: Text, comptime events: Text) Text {
+    return "\"!" ++ id ++ ":matrix.test\":{\"timeline\":{\"events\":[" ++ events ++ "]}}";
+}
+
+inline fn joined(comptime rooms: Text) Text {
+    return "\"rooms\":{\"join\":{" ++ rooms ++ "}}";
+}
+
+const room_names = [_]Text{ "plain", "muted", "quiet", "other", "fourth" };
+
+inline fn initialBatch() Text {
+    comptime var rooms: Text = "";
+    inline for (room_names, 0..) |name, index| {
+        rooms = rooms ++ (if (index == 0) "" else ",") ++ "\"!" ++ name ++ ":matrix.test\":{" ++ roomState(name) ++ ",\"timeline\":{\"events\":[" ++ said("old" ++ name, "history") ++ "]}}";
+    }
+    return "\"account_data\":{\"events\":[{\"type\":\"m.push_rules\",\"content\":" ++ rules ++ "}]}," ++ joined(rooms);
+}
+
+/// Signs in, takes the initial sync, then returns what each later batch notifies.
+const Harness = struct {
+    script: Script,
+    party: Party,
+
+    fn start(self: *Harness, batches: []const Text) !void {
+        self.script = .{ .batches = batches };
+        try self.script.start();
+        errdefer self.script.deinit();
+        try self.party.start(&self.script.server, alice, "A", false);
+        try self.party.sync(1);
+        try std.testing.expectEqual(0, self.party.worker.notices.items.len);
+    }
+
+    fn deinit(self: *Harness) void {
+        self.party.deinit();
+        self.script.deinit();
+    }
+
+    /// The caller frees the result with `Notices.free`.
+    fn next(self: *Harness) !Notices.List {
+        _ = self.script.released.fetchAdd(1, .release);
+        // The request in flight may be older than the release.
+        try self.party.sync(2);
+        defer self.party.worker.notices = .empty;
+        return self.party.worker.notices;
+    }
+
+    fn expectNothing(self: *Harness) !void {
+        var list = try self.next();
+        defer Notices.free(&list);
+        for (list.items) |notice| try std.testing.expectEqual(.read, notice.kind);
+    }
+};
+
+test "one notification per room and batch carries the count and the latest message" {
+    var h: Harness = undefined;
+    try h.start(&.{ initialBatch(), joined(room("plain", said("a", "first") ++ "," ++ said("b", "line one\\nline\\u0007 two\\u202e"))) });
+    defer h.deinit();
+    var list = try h.next();
+    defer Notices.free(&list);
+    try std.testing.expectEqual(1, list.items.len);
+    const notice = list.items[0];
+    try std.testing.expectEqual(.message, notice.kind);
+    try std.testing.expectEqualStrings("!plain:matrix.test", notice.room_id);
+    try std.testing.expectEqualStrings("plain", notice.room);
+    try std.testing.expectEqualStrings("Bob", notice.sender);
+    try std.testing.expectEqualStrings("line one line two", notice.body);
+    try std.testing.expectEqual(2, notice.count);
+    try std.testing.expect(!notice.sound);
+}
+
+test "muted rooms stay silent, and mention only rooms notify mentions with their sound" {
+    const mention = text("q", bob, "{\"msgtype\":\"m.text\",\"body\":\"ping\",\"m.mentions\":{\"user_ids\":[\"@alice:matrix.test\"]}}");
+    var h: Harness = undefined;
+    try h.start(&.{
+        initialBatch(),
+        joined(room("muted", text("x", bob, "{\"msgtype\":\"m.text\",\"body\":\"muted mention\",\"m.mentions\":{\"user_ids\":[\"@alice:matrix.test\"]}}")) ++ "," ++ room("quiet", said("y", "not for you"))),
+        joined(room("quiet", mention)),
+    });
+    defer h.deinit();
+    try h.expectNothing();
+    var list = try h.next();
+    defer Notices.free(&list);
+    try std.testing.expectEqual(1, list.items.len);
+    try std.testing.expectEqualStrings("ping", list.items[0].body);
+    try std.testing.expect(list.items[0].sound);
+}
+
+test "own events, read events, redacted events, edits and duplicates notify nothing" {
+    var h: Harness = undefined;
+    try h.start(&.{
+        initialBatch(),
+        // Own message, which also reads what came before it.
+        joined(room("plain", said("a", "before my answer") ++ "," ++ text("b", alice, "{\"msgtype\":\"m.text\",\"body\":\"mine\"}"))),
+        // Read on another device.
+        joined("\"!plain:matrix.test\":{\"timeline\":{\"events\":[" ++ said("c", "read elsewhere") ++ "]},\"ephemeral\":{\"events\":[{\"type\":\"m.receipt\",\"content\":{\"$c\":{\"m.read.private\":{\"@alice:matrix.test\":{\"ts\":2}}}}}]}}"),
+        joined("\"!plain:matrix.test\":{\"timeline\":{\"events\":[" ++ said("d", "fully read") ++ "]},\"account_data\":{\"events\":[{\"type\":\"m.fully_read\",\"content\":{\"event_id\":\"$d\"}}]}}"),
+        joined(room("plain", said("e", "regretted") ++ ",{\"type\":\"m.room.redaction\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$r\",\"origin_server_ts\":3,\"redacts\":\"$e\",\"content\":{}}," ++
+            "{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$f\",\"origin_server_ts\":3,\"content\":{},\"unsigned\":{\"redacted_because\":{}}}")),
+        joined(room("plain", text("g", bob, "{\"msgtype\":\"m.text\",\"body\":\"* fixed\",\"m.relates_to\":{\"rel_type\":\"m.replace\",\"event_id\":\"$a\"}}"))),
+        // Sent again by the server.
+        joined(room("plain", said("a", "before my answer") ++ "," ++ said("c", "read elsewhere"))),
+        // Joining a room brings its history.
+        joined("\"!new:matrix.test\":{\"timeline\":{\"events\":[" ++ said("h", "old talk") ++ "," ++ member(alice, "Alice") ++ "]}}"),
+    });
+    defer h.deinit();
+    for (0..7) |_| try h.expectNothing();
+}
+
+test "reading elsewhere closes the notification of the room" {
+    var h: Harness = undefined;
+    try h.start(&.{
+        initialBatch(),
+        joined("\"!plain:matrix.test\":{\"ephemeral\":{\"events\":[{\"type\":\"m.receipt\",\"content\":{\"$oldplain\":{\"m.read\":{\"@alice:matrix.test\":{\"ts\":2}}}}}]}}"),
+    });
+    defer h.deinit();
+    var list = try h.next();
+    defer Notices.free(&list);
+    try std.testing.expectEqual(1, list.items.len);
+    try std.testing.expectEqual(.read, list.items[0].kind);
+    try std.testing.expectEqualStrings("!plain:matrix.test", list.items[0].room_id);
+}
+
+test "the first sync after a restart notifies nothing, and later ones do" {
+    var h: Harness = undefined;
+    try h.start(&.{ initialBatch(), joined(room("plain", said("a", "while away"))), joined(room("plain", said("b", "live"))) });
+    defer h.deinit();
+    h.party.restart();
+    try h.expectNothing();
+    try std.testing.expectEqual(0, h.party.worker.notices.items.len);
+    var list = try h.next();
+    defer Notices.free(&list);
+    try std.testing.expectEqual(1, list.items.len);
+    try std.testing.expectEqualStrings("live", list.items[0].body);
+}
+
+test "history fetched by backfill notifies nothing" {
+    var h: Harness = undefined;
+    try h.start(&.{ initialBatch(), "\"rooms\":{\"join\":{\"!plain:matrix.test\":{\"timeline\":{\"limited\":true,\"prev_batch\":\"p1\",\"events\":[" ++ said("z", "newest") ++ "]}}}}" });
+    defer h.deinit();
+    var live = try h.next();
+    Notices.free(&live);
+    try h.party.expectOutcome(.{ .backfill_room = .{ .room_id = "!plain:matrix.test" } }, .backfilled);
+    try h.party.sync(1);
+    try std.testing.expectEqual(0, h.party.worker.notices.items.len);
+}
+
+test "encrypted messages notify their decrypted text, and mention only rooms see encrypted mentions" {
+    if (!Crypto.enabled) return;
+    const secret = "!secret:matrix.test";
+    const quiet = "!quiet:matrix.test";
+    var hub: TestHomeserver = undefined;
+    try hub.start(&.{
+        .{ .id = secret, .encrypted = true, .members = &.{ alice, bob } },
+        .{ .id = quiet, .encrypted = true, .members = &.{ alice, bob } },
+    });
+    defer hub.deinit();
+    hub.push_rules = rules;
+    var a: Party = undefined;
+    var b: Party = undefined;
+    try hub.register(alice, "A");
+    try a.start(&hub.server, alice, "A", false);
+    defer a.deinit();
+    try hub.register(bob, "B");
+    try b.start(&hub.server, bob, "B", false);
+    defer b.deinit();
+    try a.sync(1);
+    try b.sync(1);
+    try a.sync(2);
+    Notices.free(&a.worker.notices);
+
+    try b.send(secret, "synthetic secret text");
+    try b.send(quiet, "nobody is mentioned");
+    try a.sync(2);
+    try std.testing.expectEqual(1, a.worker.notices.items.len);
+    try std.testing.expectEqualStrings(secret, a.worker.notices.items[0].room_id);
+    try std.testing.expectEqualStrings("synthetic secret text", a.worker.notices.items[0].body);
+}
+
+fn testNotice(room_id: Text, count: u32, sound: bool) !Notices.Notice {
+    const zeroing = session_mod.zeroing_gpa;
+    return .{
+        .kind = .message,
+        .room_id = try zeroing.dupe(u8, room_id),
+        .room = try zeroing.dupe(u8, "Secret project"),
+        .sender = try zeroing.dupe(u8, "Morgan"),
+        .body = try zeroing.dupe(u8, "the launch is on Friday"),
+        .count = count,
+        .sound = sound,
+    };
+}
+
+const Settings = @import("ui/Settings.zig");
+
+/// The dispatcher with a fake adapter. `deliver` runs until every call was made.
+const Desk = struct {
+    fake: Notify.Fake = .{},
+    notifications: Notifications = .{},
+    settings: Settings = .{},
+
+    fn deinit(self: *Desk) void {
+        self.notifications.deinit(io);
+        self.fake.deinit();
+    }
+
+    fn receive(self: *Desk, notices: []const Notices.Notice, visible: ?Text) !void {
+        self.notifications.adapter = self.fake.notify();
+        var list: Notices.List = .empty;
+        try list.appendSlice(session_mod.zeroing_gpa, notices);
+        self.notifications.receive(&list, &self.settings, visible);
+        try self.deliver();
+    }
+
+    fn deliver(self: *Desk) !void {
+        for (0..2000) |_| {
+            self.notifications.pump(io);
+            if (!self.notifications.isBusy()) return;
+            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+        }
+        return error.Timeout;
+    }
+};
+
+test "generic alerts pass no room, sender or text to the adapter" {
+    var desk: Desk = .{};
+    defer desk.deinit();
+    try desk.receive(&.{ try testNotice("!a:x", 1, true), try testNotice("!b:x", 2, false) }, null);
+    try std.testing.expectEqual(2, desk.fake.shown.items.len);
+    for (desk.fake.shown.items) |shown| {
+        try std.testing.expectEqualStrings("Zatrix", shown.summary);
+        for ([_]Text{ "Secret", "Morgan", "launch", "!a:x" }) |private| {
+            try std.testing.expect(std.mem.find(u8, shown.body, private) == null);
+        }
+    }
+    try std.testing.expectEqualStrings("New message", desk.fake.shown.items[0].body);
+    try std.testing.expectEqualStrings("New messages", desk.fake.shown.items[1].body);
+    try std.testing.expect(desk.fake.shown.items[0].sound);
+    try std.testing.expect(!desk.fake.shown.items[1].sound);
+}
+
+test "names and full content add what the user chose, and the sound toggle silences" {
+    var desk: Desk = .{ .settings = .{ .notification_mode = 1, .notification_sounds = false } };
+    defer desk.deinit();
+    try desk.receive(&.{try testNotice("!a:x", 1, true)}, null);
+    try std.testing.expectEqualStrings("Secret project", desk.fake.shown.items[0].summary);
+    try std.testing.expectEqualStrings("New message from Morgan", desk.fake.shown.items[0].body);
+    try std.testing.expect(!desk.fake.shown.items[0].sound);
+    desk.settings.notification_mode = 2;
+    try desk.receive(&.{try testNotice("!a:x", 3, false)}, null);
+    try std.testing.expectEqualStrings("Morgan: the launch is on Friday (+2 more)", desk.fake.shown.items[1].body);
+    // The second one takes the place of the first.
+    try std.testing.expectEqual(desk.fake.shown.items[0].id, desk.fake.shown.items[1].replaces);
+}
+
+test "the visible room, a disabled setting and a failing server show nothing" {
+    var desk: Desk = .{};
+    defer desk.deinit();
+    try desk.receive(&.{try testNotice("!a:x", 1, false)}, "!a:x");
+    desk.settings.desktop_notifications = false;
+    try desk.receive(&.{try testNotice("!b:x", 1, false)}, null);
+    try std.testing.expectEqual(0, desk.fake.shown.items.len);
+    desk.settings.desktop_notifications = true;
+    desk.fake.fail = true;
+    try desk.receive(&.{try testNotice("!b:x", 1, false)}, null);
+    try std.testing.expect(desk.notifications.failed);
+}
+
+test "reading a room, opening it and signing out close its notification" {
+    var desk: Desk = .{};
+    defer desk.deinit();
+    try desk.receive(&.{ try testNotice("!a:x", 1, false), try testNotice("!b:x", 1, false), try testNotice("!c:x", 1, false) }, null);
+    try desk.receive(&.{.{ .kind = .read, .room_id = try session_mod.zeroing_gpa.dupe(u8, "!a:x") }}, null);
+    try std.testing.expectEqualSlices(u32, &.{1}, desk.fake.closed.items);
+    try desk.receive(&.{}, "!b:x");
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2 }, desk.fake.closed.items);
+    desk.notifications.signOut(io);
+    try desk.deliver();
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, desk.fake.closed.items);
+}
+
+test "more rooms than the cap become one summary without names" {
+    var desk: Desk = .{ .settings = .{ .notification_mode = 2 } };
+    defer desk.deinit();
+    try desk.receive(&.{ try testNotice("!a:x", 2, false), try testNotice("!b:x", 1, true), try testNotice("!c:x", 1, false), try testNotice("!d:x", 1, false), try testNotice("!e:x", 9, false) }, "!e:x");
+    try std.testing.expectEqual(1, desk.fake.shown.items.len);
+    try std.testing.expectEqualStrings("Zatrix", desk.fake.shown.items[0].summary);
+    try std.testing.expectEqualStrings("5 new messages in 4 rooms", desk.fake.shown.items[0].body);
+    try std.testing.expect(desk.fake.shown.items[0].sound);
+}
+
+test "the room mode comes from the synced rules" {
+    var h: Harness = undefined;
+    try h.start(&.{initialBatch()});
+    defer h.deinit();
+    var found: usize = 0;
+    for (h.party.worker.rooms.items) |item| {
+        const expected: PushRules.Mode = if (std.mem.eql(u8, item.title, "muted")) .mute else if (std.mem.eql(u8, item.title, "quiet")) .mentions else .default;
+        try std.testing.expectEqual(expected, item.notify_mode.?);
+        found += 1;
+    }
+    try std.testing.expectEqual(room_names.len, found);
+}
+
+test "changing a room mode sends the rule requests of the specification" {
+    var h: Harness = undefined;
+    try h.start(&.{initialBatch()});
+    defer h.deinit();
+    const Case = struct { room: Text, mode: PushRules.Mode, requests: []const Text };
+    const base = " /_matrix/client/v3/pushrules/global/";
+    const plain = "%21plain%3Amatrix.test";
+    const muted = "%21muted%3Amatrix.test";
+    for ([_]Case{
+        .{ .room = "!plain:matrix.test", .mode = .mute, .requests = &.{
+            "PUT" ++ base ++ "override/" ++ plain ++ " {\"actions\":[],\"conditions\":[{\"kind\":\"event_match\",\"key\":\"room_id\",\"pattern\":\"!plain:matrix.test\"}]}",
+            "PUT" ++ base ++ "override/" ++ plain ++ "/enabled {\"enabled\":true}",
+            "DELETE" ++ base ++ "room/" ++ plain ++ " ",
+        } },
+        .{ .room = "!muted:matrix.test", .mode = .all, .requests = &.{
+            "PUT" ++ base ++ "room/" ++ muted ++ " {\"actions\":[\"notify\",{\"set_tweak\":\"sound\",\"value\":\"default\"}]}",
+            "PUT" ++ base ++ "room/" ++ muted ++ "/enabled {\"enabled\":true}",
+            "DELETE" ++ base ++ "override/" ++ muted ++ " ",
+        } },
+        .{ .room = "!plain:matrix.test", .mode = .mentions, .requests = &.{
+            "PUT" ++ base ++ "room/" ++ plain ++ " {\"actions\":[]}",
+            "PUT" ++ base ++ "room/" ++ plain ++ "/enabled {\"enabled\":true}",
+            "DELETE" ++ base ++ "override/" ++ plain ++ " ",
+        } },
+        .{ .room = "!plain:matrix.test", .mode = .default, .requests = &.{
+            "DELETE" ++ base ++ "room/" ++ plain ++ " ",
+            "DELETE" ++ base ++ "override/" ++ plain ++ " ",
+        } },
+    }) |case| {
+        h.script.log.clearRetainingCapacity();
+        try h.party.expectOutcome(.{ .set_room_notifications = .{ .room_id = case.room, .mode = case.mode } }, .done);
+        try std.testing.expectEqual(case.requests.len, h.script.log.items.len);
+        for (case.requests, h.script.log.items) |expected, actual| try std.testing.expectEqualStrings(expected, actual);
+    }
+}
+
+/// The whole app signed in to the script server, with a fake notification adapter.
+const App = struct {
+    tmp: std.testing.TmpDir,
+    root: [:0]u8,
+    script: Script,
+    fake: Notify.Fake = .{},
+    state: State,
+    tester: ui.Tester,
+
+    fn start(self: *App, batches: []const Text) !void {
+        self.fake = .{};
+        self.tmp = std.testing.tmpDir(.{});
+        self.root = try self.tmp.dir.realPathFileAlloc(io, ".", gpa);
+        self.script = .{ .batches = batches };
+        try self.script.start();
+        var url: [64]u8 = undefined;
+        self.state = .{ .io = io, .data_root = self.root, .restore_checked = true };
+        self.state.session = try matrix.auth.Session.init(gpa, .{
+            .base_url = try self.script.server.baseUrl(&url),
+            .scheme_policy = session_mod.scheme_policy,
+            .user_id = alice,
+            .device_id = "A",
+            .access_token = "tok-A",
+        });
+        self.state.session_verified = true;
+        self.state.workspace.notifications.adapter = self.fake.notify();
+        try self.tester.init(std.testing.allocator, .init(&self.state, State.view), .{ .width = 1100, .height = 760 });
+    }
+
+    fn deinit(self: *App) void {
+        self.tester.deinit();
+        self.state.deinit();
+        self.fake.deinit();
+        self.script.deinit();
+        gpa.free(self.root);
+        self.tmp.cleanup();
+    }
+
+    fn step(self: *App) !void {
+        self.tester.settle(0.05);
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+
+    fn waitText(self: *App, wanted: Text) !void {
+        for (0..600) |_| {
+            try self.step();
+            if (self.tester.hasText(wanted)) return;
+        }
+        return error.Timeout;
+    }
+
+    fn click(self: *App, label: Text) !void {
+        try self.waitText(label);
+        try self.tester.clickText(label);
+        try self.step();
+    }
+};
+
+test "the room details change the mode of the room" {
+    var app: App = undefined;
+    try app.start(&.{initialBatch()});
+    defer app.deinit();
+    app.state.workspace.side_panel_open = true;
+    try app.click("muted");
+    try app.waitText("Mute ✓");
+    try app.click("Mentions only");
+    for (0..600) |_| {
+        try app.step();
+        if (app.script.logged("DELETE /_matrix/client/v3/pushrules/global/override/%21muted") == 1) break;
+    }
+    try std.testing.expectEqual(1, app.script.logged("PUT /_matrix/client/v3/pushrules/global/room/%21muted%3Amatrix.test {\"actions\":[]}"));
+    try std.testing.expectEqual(1, app.script.logged("DELETE /_matrix/client/v3/pushrules/global/override/%21muted"));
+}
+
+test "the open room of a focused window notifies nothing, and a background window does not read" {
+    var app: App = undefined;
+    try app.start(&.{ initialBatch(), joined(room("plain", said("a", "while you were away"))) });
+    defer app.deinit();
+    try app.click("plain");
+    try app.waitText("history");
+    // The receipt of this first read must not arrive after the window goes to the background.
+    for (0..600) |_| {
+        try app.step();
+        if (app.script.logged("/read_markers") > 0) break;
+    }
+    for (0..30) |_| try app.step();
+    try std.testing.expectEqual(0, app.fake.shown.items.len);
+    const read_while_focused = app.script.logged("/read_markers");
+    try std.testing.expect(read_while_focused > 0);
+
+    // The next sync delivers a message while the window is in the background.
+    app.tester.ctx.input.window_active = false;
+    app.script.released.store(2, .release);
+    for (0..600) |_| {
+        try app.step();
+        if (app.fake.shown.items.len > 0 and app.tester.hasText("while you were away")) break;
+    }
+    for (0..30) |_| try app.step();
+    try std.testing.expectEqual(1, app.fake.shown.items.len);
+    try std.testing.expectEqual(read_while_focused, app.script.logged("/read_markers"));
+
+    // Looking at it again closes the notification and reads the room.
+    app.tester.ctx.input.window_active = true;
+    for (0..600) |_| {
+        try app.step();
+        if (app.fake.closed.items.len == 1 and app.script.logged("/read_markers") > read_while_focused) break;
+    }
+    try std.testing.expectEqual(1, app.fake.closed.items.len);
+    try std.testing.expect(app.script.logged("/read_markers") > read_while_focused);
+}
+
+test "notification settings warn about full content and say when the system has none" {
+    var fake: Notify.Fake = .{};
+    defer fake.deinit();
+    var state: State = .{ .io = io, .preview = true };
+    defer state.deinit();
+    state.workspace.main_view = .settings;
+    state.workspace.settings.tab = .notifications;
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Not available on this system yet"));
+    try std.testing.expect(!tester.hasText("Desktop notifications"));
+
+    state.workspace.notifications.adapter = fake.notify();
+    tester.settle(0.2);
+    try std.testing.expect(!tester.hasText("Not available on this system yet"));
+    try std.testing.expect(!tester.hasText("Unread badge counters"));
+    try std.testing.expectEqual(0, state.workspace.settings.notification_mode);
+    try std.testing.expect(!tester.hasText("The system may store notification text, including text of encrypted messages."));
+    try tester.clickText("Full content");
+    tester.settle(0.2);
+    try std.testing.expectEqual(2, state.workspace.settings.notification_mode);
+    try std.testing.expect(tester.hasText("The system may store notification text, including text of encrypted messages."));
+    try tester.clickText("Desktop notifications");
+    tester.settle(0.2);
+    try std.testing.expect(!state.workspace.settings.desktop_notifications);
+}

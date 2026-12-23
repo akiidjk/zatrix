@@ -18,13 +18,13 @@ const gpa = std.heap.c_allocator;
 const zeroing = session_mod.zeroing_gpa;
 pub const min_passphrase = 8;
 
-pub const Step = enum { checking, set_up, not_held, no_backup, ready };
+pub const Step = enum { checking, set_up, not_held, no_backup, no_recovery_key, ready };
 
 /// What `complete` did with a finished action.
 pub const Effect = enum { ignored, consumed, keys_imported };
 
 const Op = enum { check, bootstrap, enable_backup, back_up, turn_off, recover, verify, save_key, export_keys, import_keys };
-const Backup = struct { on: bool, server: bool, replaced: bool, total: usize, backed_up: usize };
+const Backup = struct { on: bool, recoverable: bool, server: bool, replaced: bool, total: usize, backed_up: usize };
 
 /// Load the state again at the next chance.
 stale: bool = true,
@@ -117,7 +117,9 @@ pub fn holdsKey(self: *const EncryptionSetup) bool {
 pub fn step(self: *const EncryptionSetup) Step {
     if (!(self.has_identity orelse return .checking)) return .set_up;
     if (!(self.holds_identity orelse return .checking)) return .not_held;
-    return if ((self.backup orelse return .checking).on) .ready else .no_backup;
+    const backup = self.backup orelse return .checking;
+    if (!backup.on) return .no_backup;
+    return if (backup.recoverable) .ready else .no_recovery_key;
 }
 
 /// Asks for the state of the account once the worker can reach the server.
@@ -158,6 +160,7 @@ pub fn complete(self: *EncryptionSetup, action: *const Action) Effect {
         switch (outcome) {
             .backup => |b| self.backup = .{
                 .on = b.version != null,
+                .recoverable = b.recoverable,
                 .server = b.server_version != null,
                 .replaced = b.replaced,
                 .total = b.total,
@@ -293,6 +296,7 @@ pub fn view(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: 
             .set_up => "Encryption is not set up for this account.",
             .not_held => "This device does not hold your encryption identity.",
             .no_backup => "Cross-signing is ready. Key backup is off on this device.",
+            .no_recovery_key => "Key backup is on, but no recovery key can open it.",
             .ready => "Cross-signing and key backup are ready.",
         });
         if (ui.button(c, "Refresh status", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
@@ -305,7 +309,7 @@ pub fn view(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: 
         .checking => {},
         .set_up => self.viewSetUp(c, sys, worker),
         .not_held => self.viewNotHeld(c, sys, worker, user_id),
-        .no_backup => self.viewNoBackup(c, sys, worker),
+        .no_backup, .no_recovery_key => self.viewNoBackup(c, sys, worker),
         .ready => self.viewReady(c, sys, worker),
     }
     self.viewFailure(c, sys, worker);
@@ -376,7 +380,7 @@ fn viewNotHeld(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worke
 
 fn viewNoBackup(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: *Inbox.Worker) void {
     const backup = self.backup.?;
-    if (backup.server or self.found == .backup) {
+    if ((backup.server and !backup.on) or self.found == .backup) {
         if (backup.replaced) warn(c, sys, "Another device replaced or deleted the key backup.");
         say(c, sys, "A key backup exists on the server, but this device does not use it. Connect to it with its recovery key, or replace it.");
         self.viewRecoveryField(c, sys, worker, "Use recovery key");
@@ -392,7 +396,7 @@ fn viewNoBackup(self: *EncryptionSetup, c: *ui.Context, sys: design.System, work
         self.viewReplace(c, sys, worker);
     } else {
         say(c, sys, "Key backup keeps your encrypted history readable on a new device. A recovery key is shown once at the end: have somewhere ready to save it.");
-        if (self.button(c, "Turn on key backup", .primary)) {
+        if (self.button(c, if (backup.on) "Create recovery key" else "Turn on key backup", .primary)) {
             self.replace = false;
             self.enableBackup(worker, null);
         }
@@ -469,6 +473,8 @@ fn viewFailure(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worke
     };
     warn(c, sys, what);
     warn(c, sys, describe(failure.op, failure.kind));
+    // Resetting the identity takes a new confirmation, because the account can change meanwhile.
+    if (failure.op == .bootstrap and self.reset) return;
     // A request with a secret is repeated from its field, which was wiped.
     const retry: ?Action.Request = switch (failure.op) {
         .bootstrap => .{ .bootstrap_cross_signing = .{ .reset = self.reset } },
@@ -607,6 +613,7 @@ pub fn banner(self: *EncryptionSetup, c: *ui.Context, sys: design.System) bool {
         .set_up => "Encryption is not set up for your account.",
         .not_held => "This device is not verified.",
         .no_backup => "Key backup is off on this device.",
+        .no_recovery_key => "Your key backup has no recovery key.",
     };
     ui.key(c, "e2ee-banner");
     const wrap = ui.div(c).column().wFull();
