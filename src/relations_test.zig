@@ -33,6 +33,9 @@ const App = struct {
             .{ .id = secret, .encrypted = true, .members = &.{ alice, bob } },
         });
         try self.hub.register(alice, "A");
+        // bob runs the plain room, so alice may delete only her own messages there.
+        try self.hub.setState(plain, "m.room.create", "", bob, "{\"room_version\":\"11\"}");
+        try self.hub.setState(plain, "m.room.power_levels", "", bob, "{\"users\":{\"" ++ bob ++ "\":100}}");
         try self.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"from bob\"}");
         self.tmp = std.testing.tmpDir(.{});
         self.root = try self.tmp.dir.realPathFileAlloc(io, ".", gpa);

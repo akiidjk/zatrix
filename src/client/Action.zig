@@ -5,6 +5,7 @@ const matrix = @import("matrix");
 const session_mod = @import("../session.zig");
 const Crypto = @import("Crypto.zig");
 pub const Relations = @import("Relations.zig");
+const Moderation = @import("Moderation.zig");
 const Action = @This();
 const Text = []const u8;
 
@@ -31,6 +32,16 @@ pub const Request = union(enum) {
     space_hierarchy: struct { room_id: Text, from: ?Text = null },
     /// One page of the published room list of `server`, or of the homeserver.
     public_rooms: PublicRooms,
+    /// What the moderation panel shows. Only changes the next room snapshot.
+    focus_moderation: Moderation.Focus,
+    kick_user: matrix.rooms.ModerationRequest,
+    ban_user: matrix.rooms.ModerationRequest,
+    unban_user: matrix.rooms.ModerationRequest,
+    set_role: struct { room_id: Text, user_id: Text, role: Moderation.Role },
+    set_room_name: struct { room_id: Text, name: Text },
+    set_room_topic: struct { room_id: Text, topic: Text },
+    /// Public, or invite only.
+    set_join_rule: struct { room_id: Text, public: bool },
 
     cross_signing_status,
     user_identity: struct { user_id: Text },
@@ -69,7 +80,7 @@ pub const Request = union(enum) {
     /// Needs no server, so it also runs while offline.
     pub fn isLocal(self: Request) bool {
         return switch (self) {
-            .cross_signing_status, .user_identity, .user_devices, .export_room_keys, .import_room_keys, .disable_backup => true,
+            .cross_signing_status, .user_identity, .user_devices, .export_room_keys, .import_room_keys, .disable_backup, .focus_moderation => true,
             else => false,
         };
     }
@@ -228,6 +239,8 @@ pub const Failure = struct {
         encryption_unknown,
         /// The verification is unknown or out of order, or another device holds the cross-signing identity.
         invalid_state,
+        /// The room has no usable `m.room.power_levels` to change.
+        unusable_power_levels,
         wrong_recovery_key,
         hash_mismatch,
         file,

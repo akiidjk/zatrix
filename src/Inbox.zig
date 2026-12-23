@@ -7,6 +7,7 @@ pub const Action = @import("client/Action.zig");
 pub const Crypto = @import("client/Crypto.zig");
 pub const Media = @import("client/Media.zig");
 pub const RoomActions = @import("client/Rooms.zig");
+pub const Moderation = @import("client/Moderation.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
 const Session = matrix.auth.Session;
@@ -143,6 +144,8 @@ const Rooms = struct {
     items: []const Room = &.{},
     invites: []const Invite = &.{},
     spaces: []const Space = &.{},
+    moderation: ?Moderation.State = null,
+
     pub fn deinit(self: *Rooms) void {
         self.arena.deinit();
         self.* = .{};
@@ -487,6 +490,8 @@ pub const Worker = struct {
     retry_requested: bool = false,
     rooms: Rooms = .{},
     typing_rooms: std.StringHashMapUnmanaged([][]u8) = .empty,
+    /// A `focus_moderation` action that owns its request. Used by work steps only.
+    moderation_focus: ?Action = null,
     ready: bool = false,
     loaded: bool = false,
     offline: bool = false,
@@ -785,7 +790,16 @@ pub const Worker = struct {
         return out;
     }
 
-    fn snapshotRooms(sync_client: *const matrix.SyncClient) !Rooms {
+    /// Keeps the focus of the moderation panel, so that every snapshot answers for it.
+    fn focusModeration(self: *Worker, focus: Moderation.Focus) !Action.Outcome {
+        const next = try Action.init(0, .{ .focus_moderation = focus });
+        if (self.moderation_focus) |*old| old.deinit();
+        self.moderation_focus = next;
+        return .done;
+    }
+
+    fn snapshotRooms(self: *const Worker) !Rooms {
+        const sync_client = &self.client.?;
         var result: Rooms = .{};
         errdefer result.deinit();
         const a = result.arena.allocator();
@@ -846,6 +860,9 @@ pub const Worker = struct {
         result.items = list.items;
         result.invites = invites.items;
         result.spaces = spaces.items;
+        if (self.moderation_focus) |*focus| {
+            result.moderation = try Moderation.snapshot(a, &sync_client.store, sync_client.session.user_id, focus.request.focus_moderation);
+        }
         return result;
     }
 
@@ -1063,7 +1080,7 @@ pub const Worker = struct {
         }
         ctx.outbox_report = .{ .finished = waiting };
         if (!outbox_changed) return null;
-        const rooms = snapshotRooms(&self.client.?) catch return .{ .kind = .storage_failed, .save_status = save_status.* };
+        const rooms = self.snapshotRooms() catch return .{ .kind = .storage_failed, .save_status = save_status.* };
         return .{
             .kind = .{ .rooms = .{ .snapshot = rooms, .synced = false, .verified = true, .outbox_changed = true } },
             .save_status = save_status.*,
@@ -1094,8 +1111,10 @@ pub const Worker = struct {
         switch (action.request) {
             .send_relation => |*request| return self.sendRelation(io, a, ctx, request),
             .redact_event => |*request| return self.redactEvent(io, a, ctx, request),
+            .focus_moderation => |focus| return self.focusModeration(focus),
             else => {},
         }
+        if (try Moderation.run(io, a, http, ctx.session, &self.client.?.store, action.request)) |outcome| return outcome;
         if (try RoomActions.run(io, a, http, ctx.session, db, action.request)) |outcome| return outcome;
         return self.crypto.run(.{ .io = io, .a = a, .http = http, .session = ctx.session, .rooms = &self.client.?.store }, action.request);
     }
@@ -1187,6 +1206,10 @@ pub const Worker = struct {
                 action.fail(.offline);
                 continue;
             }
+            if (action.request == .focus_moderation) {
+                action.outcome = self.focusModeration(action.request.focus_moderation) catch |err| .{ .failed = .fromError(err) };
+                continue;
+            }
             action.outcome = self.crypto.run(.{
                 .io = io,
                 .a = action.arena.allocator(),
@@ -1263,7 +1286,7 @@ pub const Worker = struct {
         if (ctx.local_only) self.runLocalActions(io, ctx);
         if (is_new_client) {
             if (ctx.local_only or ctx.cache_only or !self.loaded) {
-                const rooms = snapshotRooms(&self.client.?) catch {
+                const rooms = self.snapshotRooms() catch {
                     if (ctx.sync_update != null) self.dropClient();
                     return .{
                         .kind = .storage_failed,
@@ -1305,7 +1328,7 @@ pub const Worker = struct {
                     .outbox_dirty_update = outbox_dirty_update,
                 };
             };
-            const rooms = snapshotRooms(&self.client.?) catch {
+            const rooms = self.snapshotRooms() catch {
                 var owned_tu = typing_updates;
                 for (owned_tu.items) |*tu| tu.deinit();
                 owned_tu.deinit(gpa);
@@ -1327,7 +1350,7 @@ pub const Worker = struct {
         }
 
         if (ctx.local_only or ctx.cache_only or ctx.commands.items.len > 0) {
-            const rooms = snapshotRooms(&self.client.?) catch return .{
+            const rooms = self.snapshotRooms() catch return .{
                 .kind = .storage_failed,
                 .save_status = save_status,
                 .outbox_dirty_update = outbox_dirty_update,
@@ -1393,7 +1416,7 @@ pub const Worker = struct {
             return owned;
         }
 
-        const rooms = snapshotRooms(&self.client.?) catch return .{
+        const rooms = self.snapshotRooms() catch return .{
             .kind = .storage_failed,
             .save_status = save_status,
             .reconcile_needed_update = reconcile_needed_update,
@@ -1807,6 +1830,7 @@ pub const Worker = struct {
         freeCommandList(&self.completed_commands);
         freeActionList(&self.actions);
         freeActionList(&self.completed_actions);
+        if (self.moderation_focus) |*action| action.deinit();
         self.verifications.deinit();
         var typing_iter = self.typing_rooms.iterator();
         while (typing_iter.next()) |entry| {

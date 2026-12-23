@@ -21,6 +21,8 @@ identities: std.StringArrayHashMapUnmanaged(ObjectMap) = .empty,
 to_device: std.ArrayList(struct { device: Text, event: Value }) = .empty,
 rooms: std.ArrayList(Room) = .empty,
 events: std.ArrayList(Event) = .empty,
+/// State set after the start, besides the joined members of `rooms`. The latest of a key wins.
+state: std.ArrayList(struct { room: Text, value: Value }) = .empty,
 account_data: std.StringArrayHashMapUnmanaged(Value) = .empty,
 backups: std.ArrayList(Backup) = .empty,
 media: std.ArrayList(struct { bytes: Text, content_type: Text }) = .empty,
@@ -71,6 +73,28 @@ pub fn receiveMessage(self: *TestHomeserver, room: Text, sender: Text, content: 
         .origin_server_ts = 1,
         .content = try parse(a, content),
     }) });
+}
+
+/// Sets a state event of the room, as another user would.
+pub fn setState(self: *TestHomeserver, room: Text, kind: Text, state_key: Text, sender: Text, content: Text) !void {
+    self.mutex.lockUncancelable(self.server.io);
+    defer self.mutex.unlock(self.server.io);
+    const a = self.arena.allocator();
+    _ = try self.addState(room, kind, state_key, sender, try parse(a, try a.dupe(u8, content)));
+}
+
+fn addState(self: *TestHomeserver, room: Text, kind: Text, state_key: Text, sender: Text, content: Value) !Text {
+    const a = self.arena.allocator();
+    const event_id = try std.fmt.allocPrint(a, "$state{d}", .{self.state.items.len});
+    try self.state.append(a, .{ .room = try a.dupe(u8, room), .value = try toValue(a, .{
+        .type = try a.dupe(u8, kind),
+        .state_key = try a.dupe(u8, state_key),
+        .sender = try a.dupe(u8, sender),
+        .event_id = event_id,
+        .origin_server_ts = 1,
+        .content = content,
+    }) });
+    return event_id;
 }
 
 pub fn addMedia(self: *TestHomeserver, bytes: Text) !Text {
@@ -186,11 +210,11 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
         }
         return reply(a, self.account_data.get(path) orelse return not_found);
     }
-    if (std.mem.startsWith(u8, path, "rooms/")) return self.roomRequest(user, device, path["rooms/".len..], body);
+    if (std.mem.startsWith(u8, path, "rooms/")) return self.roomRequest(request.method, user, device, path["rooms/".len..], body);
     return error.UnexpectedTarget;
 }
 
-fn roomRequest(self: *TestHomeserver, user: Text, device: Text, path: Text, body: Value) !TestServer.Reply {
+fn roomRequest(self: *TestHomeserver, method: Text, user: Text, device: Text, path: Text, body: Value) !TestServer.Reply {
     const a = self.arena.allocator();
     const slash = std.mem.findScalar(u8, path, '/') orelse return error.UnexpectedTarget;
     const id = std.Uri.percentDecodeInPlace(try a.dupe(u8, path[0..slash]));
@@ -200,6 +224,27 @@ fn roomRequest(self: *TestHomeserver, user: Text, device: Text, path: Text, body
     const action = path[slash + 1 ..];
     if (std.mem.startsWith(u8, action, "state/m.room.encryption")) {
         return if (room.encrypted) .{ .status = "200 OK", .body = "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}" } else not_found;
+    }
+    if (std.mem.startsWith(u8, action, "state/")) {
+        var parts = std.mem.splitScalar(u8, action["state/".len..], '/');
+        const kind = std.Uri.percentDecodeInPlace(try a.dupe(u8, parts.next().?));
+        const state_key = std.Uri.percentDecodeInPlace(try a.dupe(u8, parts.rest()));
+        if (std.mem.eql(u8, method, "PUT")) return reply(a, .{ .event_id = try self.addState(room.id, kind, state_key, user, body) });
+        var index = self.state.items.len;
+        while (index > 0) {
+            index -= 1;
+            const event = self.state.items[index];
+            const found = event.value.object;
+            if (!std.mem.eql(u8, event.room, room.id) or !std.mem.eql(u8, found.get("type").?.string, kind)) continue;
+            if (std.mem.eql(u8, found.get("state_key").?.string, state_key)) return reply(a, found.get("content").?);
+        }
+        return not_found;
+    }
+    for ([_]struct { Text, Text }{ .{ "kick", "leave" }, .{ "ban", "ban" }, .{ "unban", "leave" } }) |moderation| {
+        if (!std.mem.eql(u8, action, moderation[0])) continue;
+        const target = body.object.get("user_id").?.string;
+        _ = try self.addState(room.id, "m.room.member", target, user, try toValue(a, .{ .membership = moderation[1] }));
+        return empty;
     }
     if (std.mem.eql(u8, action, "joined_members")) {
         var joined: ObjectMap = .empty;
@@ -245,10 +290,10 @@ fn roomRequest(self: *TestHomeserver, user: Text, device: Text, path: Text, body
     return reply(a, .{ .event_id = event_id });
 }
 
-/// The position of a sync is `<events>_<to-device messages>_<key changes>`.
+/// The position of a sync is `<events>_<to-device messages>_<key changes>_<state events>`.
 fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer.Reply {
     const a = self.arena.allocator();
-    var since: [3]usize = @splat(0);
+    var since: [4]usize = @splat(0);
     var is_first = true;
     if (std.mem.find(u8, path, "since=")) |index| {
         is_first = false;
@@ -280,6 +325,7 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
                 .content = .{ .algorithm = "m.megolm.v1.aes-sha2" },
             }));
         }
+        for (self.state.items[since[3]..]) |event| if (std.mem.eql(u8, event.room, room.id)) try state.append(a, event.value);
         var timeline: std.ArrayList(Value) = .empty;
         for (self.events.items[since[0]..]) |event| if (std.mem.eql(u8, event.room, room.id)) {
             var value = event.value;
@@ -303,7 +349,7 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
     } else &.{};
     const key_count = if (self.find(device)) |entry| entry.one_time_keys.count() else 0;
     return reply(a, .{
-        .next_batch = try std.fmt.allocPrint(a, "{d}_{d}_{d}", .{ self.events.items.len, self.to_device.items.len, self.key_changes }),
+        .next_batch = try std.fmt.allocPrint(a, "{d}_{d}_{d}_{d}", .{ self.events.items.len, self.to_device.items.len, self.key_changes, self.state.items.len }),
         .rooms = .{ .join = Value{ .object = join } },
         .to_device = .{ .events = messages.items },
         .device_lists = .{ .changed = changed },
