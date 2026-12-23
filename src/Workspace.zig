@@ -7,6 +7,7 @@ const Inbox = @import("Inbox.zig");
 const SecretStore = @import("SecretStore.zig");
 const session_mod = @import("session.zig");
 const SpaceOverview = @import("ui/SpaceOverview.zig");
+const Invites = @import("ui/Invites.zig");
 const ThreadView = @import("ui/ThreadView.zig");
 const MediaFiles = @import("ui/MediaFiles.zig");
 const ImageCache = @import("ui/ImageCache.zig");
@@ -172,6 +173,7 @@ quick_switcher_open: bool = false,
 command_palette_open: bool = false,
 attachment_notice: bool = false,
 spaces: SpaceOverview = .{},
+invites: Invites = .{},
 threads: ThreadView = .{},
 media: MediaFiles = .{},
 settings: Settings = .{},
@@ -514,6 +516,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.command_query.deinit();
     self.invite_input.deinit();
     self.spaces.deinit();
+    self.invites.deinit();
     self.threads.deinit(gpa);
     self.settings.deinit();
 }
@@ -1129,6 +1132,13 @@ fn applyCompletedActions(self: *Workspace) bool {
         if (is_leave) self.leave_action_id = null;
         const is_devices = self.devices_action_id != null and self.devices_action_id.? == act.id;
         if (is_devices) self.devices_action_id = null;
+        if (self.invites.complete(act.id, outcome)) {
+            // The room is selected once sync delivers it, so `.room_id` must not select it now.
+            any = true;
+            act.deinit();
+            idx += 1;
+            continue;
+        }
         const transfer_idx = self.findTransferIndex(act.id);
         var moved_action = false;
         if (!is_silent) any = true;
@@ -1820,6 +1830,12 @@ pub fn view(
     const compact = c.size.w < design.space.compact_breakpoint;
     const rooms = if (session == null) &sample_rooms else self.worker.rooms.items;
     const user_id: Text = if (session) |s| s.user_id else "@alex:example.org";
+    if (self.invites.settle(self.worker.rooms.invites, self.worker.rooms.items)) |id| {
+        defer gpa.free(id);
+        self.select(io, id);
+        self.show_room = true;
+        self.main_view = .timeline;
+    }
     const active: ?Inbox.Room = for (rooms) |room| {
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break room;
     } else if (rooms.len > 0) rooms[0] else null;
@@ -1994,6 +2010,13 @@ pub fn view(
         ui.key(c, c.print("room-list:{d}", .{self.session_generation}));
         const list = ui.div(c).column().wFull().grow().scrollY().p(6).gap(2);
         self.trackScrollId(list.c.node(list.index).id);
+        if (self.invites.view(c, system, self.worker.rooms.invites)) |choice| {
+            self.invites.answered(choice, if (choice.accept)
+                self.worker.joinRoom(.{ .room = choice.room_id })
+            else
+                self.worker.leaveRoom(choice.room_id));
+            c.changed = true;
+        }
         var count: usize = 0;
         for (rooms) |room| {
             if (!matchesFilter(room, self.room_filter, self.query.text())) continue;
