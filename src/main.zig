@@ -3113,3 +3113,222 @@ test "M9 relations render edits, redactions, reactions, reply quotes, and intera
     tester.settle(0.1);
     try std.testing.expect(tester.hasText("Open thread"));
 }
+
+/// A homeserver with one joined room and one invite, whose membership the test controls.
+const InviteHub = struct {
+    server: session_mod.TestServer = undefined,
+    membership: std.atomic.Value(Membership) = .init(.invite),
+    hold: std.atomic.Value(bool) = .init(false),
+    reject: std.atomic.Value(bool) = .init(false),
+    down: std.atomic.Value(bool) = .init(false),
+    joins: std.atomic.Value(usize) = .init(0),
+    leaves: std.atomic.Value(usize) = .init(0),
+    /// Receipts, read markers and media requests.
+    reads: std.atomic.Value(usize) = .init(0),
+    url: [64]u8 = undefined,
+    body: [2048]u8 = undefined,
+
+    const Membership = enum(u8) { invite, join, leave };
+    const inviter = "@a-very-long-inviter-localpart-that-cannot-fit-in-the-sidebar:matrix.test";
+
+    fn start(self: *InviteHub) !void {
+        try self.server.start(std.testing.io, unused);
+        self.server.request_handler = handle;
+        self.server.userdata = self;
+    }
+
+    fn unused(_: *session_mod.TestServer, _: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+        unreachable;
+    }
+
+    fn handle(server: *session_mod.TestServer, request: session_mod.TestServer.Request) session_mod.TestServer.Reply {
+        const self: *InviteHub = @ptrCast(@alignCast(server.userdata.?));
+        const target = request.target;
+        if (std.mem.endsWith(u8, target, "/login")) return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\",\"access_token\":\"tok_invite\"}" };
+        if (self.down.load(.acquire)) return .{ .status = "503 Service Unavailable", .body = "{}" };
+        if (std.mem.find(u8, target, "/sync") != null) return .{ .status = "200 OK", .body = self.sync() };
+        const is_join = std.mem.find(u8, target, "/join/") != null;
+        if (is_join or std.mem.endsWith(u8, target, "/leave")) {
+            _ = (if (is_join) &self.joins else &self.leaves).fetchAdd(1, .monotonic);
+            while (self.hold.load(.acquire)) std.Io.sleep(server.io, .fromMilliseconds(5), .awake) catch break;
+            if (self.reject.load(.acquire)) return .{ .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"no\"}" };
+            self.membership.store(if (is_join) .join else .leave, .release);
+            return .{ .status = "200 OK", .body = if (is_join) "{\"room_id\":\"!new:matrix.test\"}" else "{}" };
+        }
+        if (std.mem.find(u8, target, "!new") != null or std.mem.find(u8, target, "%21new") != null or std.mem.find(u8, target, "/media/") != null) {
+            if (self.membership.load(.acquire) == .invite) _ = self.reads.fetchAdd(1, .monotonic);
+        }
+        return .{ .status = "404 Not Found", .body = "{}" };
+    }
+
+    fn sync(self: *InviteHub) []const u8 {
+        const joined = "\"!old:matrix.test\":{\"state_after\":{\"events\":[{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$o\",\"origin_server_ts\":1,\"content\":{\"name\":\"Old room\"}}]}}";
+        const name = "{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"" ++ inviter ++ "\",\"event_id\":\"$n\",\"origin_server_ts\":1,\"content\":{\"name\":\"Secret plans\"}}";
+        const member = "{\"type\":\"m.room.member\",\"state_key\":\"@alice:matrix.test\",\"sender\":\"" ++ inviter ++ "\",\"content\":{\"membership\":\"invite\"}}";
+        const rest = switch (self.membership.load(.acquire)) {
+            .invite => "},\"invite\":{\"!new:matrix.test\":{\"invite_state\":{\"events\":[" ++ name ++ "," ++ member ++ "]}}}",
+            .join => ",\"!new:matrix.test\":{\"state_after\":{\"events\":[" ++ name ++ "]}}}",
+            .leave => "},\"leave\":{\"!new:matrix.test\":{}}",
+        };
+        return std.fmt.bufPrint(&self.body, "{{\"next_batch\":\"b1\",\"rooms\":{{\"join\":{{{s}{s}}}}}", .{ joined, rest }) catch unreachable;
+    }
+
+    fn signIn(self: *InviteHub, state: *State, tester: *ui.Tester) !void {
+        try settleRequest(state, tester);
+        state.server.set(try self.server.baseUrl(&self.url));
+        state.user.set("alice");
+        state.password.set("synthetic");
+        try tester.clickText("Sign in");
+        try settleRequest(state, tester);
+        try waitText(state, tester, "Old room");
+    }
+};
+
+fn waitGone(state: *State, tester: *ui.Tester, text: []const u8) !void {
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (!tester.hasText(text)) return;
+        try std.Io.sleep(state.io, .fromMilliseconds(15), .awake);
+    }
+    return error.TextTimeout;
+}
+
+fn waitCount(state: *State, tester: *ui.Tester, count: *std.atomic.Value(usize), expected: usize) !void {
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (count.load(.acquire) >= expected) return;
+        try std.Io.sleep(state.io, .fromMilliseconds(15), .awake);
+    }
+    return error.RequestTimeout;
+}
+
+test "an invite shows its full inviter ID, and Accept joins once and opens the room" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    var hub: InviteHub = .{};
+    try hub.start();
+    defer hub.server.deinit();
+
+    var state: State = .{ .io = io, .data_root = root };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    try hub.signIn(&state, &tester);
+
+    try waitText(&state, &tester, "Invites");
+    try std.testing.expect(tester.hasText("Secret plans"));
+    // The whole ID wraps inside the sidebar instead of being cut.
+    const id = tester.findText(InviteHub.inviter) orelse return error.TextNotFound;
+    const list = tester.findText("Old room") orelse return error.TextNotFound;
+    try std.testing.expect(id.x + id.w < list.x + 280);
+
+    hub.hold.store(true, .release);
+    try tester.clickText("Accept");
+    try waitCount(&state, &tester, &hub.joins, 1);
+    try tester.clickText("Accept");
+    try tester.clickText("Decline");
+    tester.settle(0.2);
+    hub.hold.store(false, .release);
+
+    try waitGone(&state, &tester, "Invites");
+    try std.testing.expectEqualStrings("!new:matrix.test", state.workspace.selected.?);
+    try std.testing.expectEqual(@as(usize, 1), hub.joins.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 0), hub.leaves.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 0), hub.reads.load(.acquire));
+}
+
+test "a failed Decline shows a notice and can be repeated until the invite is gone" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    var hub: InviteHub = .{};
+    try hub.start();
+    defer hub.server.deinit();
+
+    var state: State = .{ .io = io, .data_root = root };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    try hub.signIn(&state, &tester);
+    try waitText(&state, &tester, "Invites");
+
+    hub.reject.store(true, .release);
+    try tester.clickText("Decline");
+    try waitText(&state, &tester, "Action failed: forbidden");
+    try std.testing.expect(tester.hasText("Secret plans"));
+
+    hub.reject.store(false, .release);
+    try tester.clickText("Decline");
+    try waitGone(&state, &tester, "Invites");
+    try std.testing.expect(!tester.hasText("Secret plans"));
+    try std.testing.expectEqual(@as(usize, 2), hub.leaves.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 0), hub.joins.load(.acquire));
+}
+
+test "a withdrawn invite disappears" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    var hub: InviteHub = .{};
+    try hub.start();
+    defer hub.server.deinit();
+
+    var state: State = .{ .io = io, .data_root = root };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    try hub.signIn(&state, &tester);
+    try waitText(&state, &tester, "Invites");
+
+    hub.membership.store(.leave, .release);
+    try waitGone(&state, &tester, "Invites");
+    try std.testing.expect(!tester.hasText("Secret plans"));
+}
+
+test "a cached invite shows after an offline restart, where Accept fails like other room actions" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    var hub: InviteHub = .{};
+    try hub.start();
+    defer hub.server.deinit();
+    var fake: SecretStore.Fake = .{};
+    defer fake.deinit();
+
+    {
+        var state: State = .{ .io = io, .data_root = root, .secret_store = fake.store() };
+        defer state.deinit();
+        var tester: ui.Tester = undefined;
+        try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+        defer tester.deinit();
+        try settleRequest(&state, &tester);
+        try tester.clickText("Remember this device");
+        try hub.signIn(&state, &tester);
+        try waitText(&state, &tester, "Invites");
+    }
+
+    hub.down.store(true, .release);
+    var state: State = .{ .io = io, .data_root = root, .secret_store = fake.store() };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Offline — showing cached rooms");
+    try waitText(&state, &tester, "Secret plans");
+    try tester.clickText("Accept");
+    try waitText(&state, &tester, "Action failed: offline");
+    try std.testing.expectEqual(@as(usize, 0), hub.joins.load(.acquire));
+}
