@@ -1,37 +1,94 @@
-# Zatrix
+<div align="center">
 
-A native Matrix desktop client written in Zig with [NanoUI](https://github.com/justrach/nanoui/tree/v0.15.0). Licensed under [AGPL-3.0](LICENSE).
+<img src="docs/logo.svg" alt="Zatrix logo" width="180">
 
-**Experimental Matrix sign-in.** Enter the trusted homeserver base URL, username or Matrix ID and password for a disposable test account. Zatrix checks for password support through [matrix-sdk-zig](https://github.com/akiidjk/matrix-sdk-zig) before submitting credentials. Use HTTPS except for local loopback tests.
+<h1>Zatrix</h1>
 
-Select **Create account** to register on a trusted homeserver. Enter a local username such as `alice` and a password. Add a registration token if the server requires one. Zatrix checks username availability when supported and signs in after registration. For email, CAPTCHA, terms or other verification steps, complete signup on the server's website.
+<em>A fast, native Matrix desktop client written in Zig — no Electron, no browser engine.</em>
 
-Sign out before closing to revoke the session on the server and remove any remembered credentials. By default, sessions stay in memory only and are discarded when you close the window. When an OS secret store is available (Linux Secret Service via `libsecret-1.so.0`), check **Remember this device** to persist a single account across restarts; macOS, Windows, and headless environments without a session D-Bus stay memory-only. On startup, Zatrix verifies a remembered session with the homeserver (refreshing expired tokens automatically) and opens cached rooms if the server is temporarily unreachable. After sign-in, filter joined rooms (unread counts show a pill; mentions add an `@` cue) and select one to browse cached history in 50-event pages (**Load older messages** expands the local window without losing your reading position) and send text messages (Enter sends, Shift+Enter inserts a line break). Adjacent synced messages from the same author within 5 minutes are grouped under UTC date dividers; when scrolled up, new arrivals show a **New messages** divider and a **Jump to latest** action without moving your viewport. Drafts are preserved per room while signed in and cleared only after SQLite commits the queued message. Outgoing messages are queued durably in the SQLite outbox off the UI thread, shown inline with text delivery status (`Sending…`, `Queued offline`, `Sent`, `Failed to send` with **Dismiss**), retried with the same transaction ID when you select **Retry**, and reconciled automatically when echoed by sync. **Load older messages** also fetches older history from the server. Attachments can be sent, previewed and saved (drag-and-drop is not yet available on Linux). Edits, redactions, reactions, replies and threads are shown but cannot be sent yet. Multi-account, spaces, search and notifications are unavailable. See [Features](docs/features.md).
+<p>
+  <a href="https://github.com/akiidjk/zatrix/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/akiidjk/zatrix/ci.yml?branch=main&label=CI&style=flat-square&labelColor=141518&color=2F6FED&logo=githubactions&logoColor=white"></a>
+  <a href="https://ziglang.org/download/"><img alt="Zig 0.17" src="https://img.shields.io/badge/Zig-0.17-2F6FED?style=flat-square&labelColor=141518&logo=zig&logoColor=F7A41D"></a>
+  <a href="https://spec.matrix.org/v1.19/"><img alt="Matrix v1.19" src="https://img.shields.io/badge/Matrix-v1.19-2F6FED?style=flat-square&labelColor=141518&logo=matrix&logoColor=white"></a>
+  <a href="docs/roadmap.md"><img alt="Platforms: Linux, macOS, Windows" src="https://img.shields.io/badge/Desktop-Linux%20%7C%20macOS%20%7C%20Windows-2F6FED?style=flat-square&labelColor=141518"></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-2F6FED?style=flat-square&labelColor=141518"></a>
+</p>
 
-**Encryption** is experimental and unaudited. Release archives include it. Source builds need `-Dcrypto=true`; without it encrypted rooms are read-only. Encryption keys are kept across restarts only with **Remember this device**.
+[Quick start](#quick-start) · [Features](docs/features.md) · [Design](docs/design.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
 
-**Local data** — SQLite stores unencrypted events and room state separately for each homeserver, user and device, and never stores passwords or access tokens. Closing the window or signing out leaves these cache files on disk. A fresh login may use a different device and start a new cache. The application uses the `zatrix` folder under `LOCALAPPDATA`, `XDG_DATA_HOME` or `~/.local/share`. Use a disposable account on a trusted device.
+<br>
 
-## Appearance
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/preview-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/preview-light.png">
+  <img src="docs/preview-dark.png" alt="Zatrix desktop workspace preview" width="840">
+</picture>
 
-Run `zig build run -- --preview` for a synthetic read-only workspace without signing in. Add `--paper` for the light theme.
+</div>
 
-Zatrix starts in Mono, a dark monochrome theme. Open **UI components** to try Paper or Cobalt and explore the controls. Run `zig build run -- --components` to open the catalog directly. The selection lasts until you quit.
+---
 
-## Build and run
+## Why Zatrix
 
-Use Zig 0.17.1 or the supported minimum 0.17.0. The first build fetches pinned dependencies. Linux needs GTK 3 or 4 and a working graphics context for the window. macOS needs the platform SDK. Windows targets Win32.
+- **Native, zero Electron.** Built in Zig with [NanoUI](https://github.com/justrach/nanoui) and [matrix-sdk-zig](https://github.com/akiidjk/matrix-sdk-zig). Starts instantly and runs natively on Linux, macOS and Windows.
+- **Familiar workspace.** A Spaces rail, filterable room list with unread and `@` mention pills, grouped timelines, and a collapsible side panel for details, members, files, threads and pinned messages.
+- **Offline-first & resilient.** Local SQLite caching and a durable outbox preserve drafts per room, queue messages offline, and retry with the same transaction ID on reconnect.
+- **End-to-end encryption.** Experimental E2EE via `matrix_crypto`, included in release archives and enabled in source builds with `-Dcrypto=true`, with cross-signing, SAS verification, key backup, and encrypted media that never downgrades to plaintext.
+
+## Quick start
+
+Requires **Zig 0.17.0+** (GTK 3 or 4 on Linux, platform SDK on macOS, Win32 on Windows). Add [rustup](https://rustup.rs) only when building with `-Dcrypto=true`, which builds for the host system only. Without it, encrypted rooms are read-only.
 
 ```sh
-zig build
-zig build run
-zig build test
-zig build ci
-zig build ci -Doptimize=ReleaseSafe
+git clone https://github.com/akiidjk/zatrix.git
+cd zatrix
+
+zig build run                   # Launch Zatrix
+zig build run -Dcrypto=true     # Launch with E2EE enabled
 ```
 
-Add `-Dcrypto=true` to these commands for end-to-end encryption. It needs Rust via `rustup` and only builds for the host system.
+Want to explore the interface without signing in?
 
-The default test suite runs without a display or system keyring. On Linux with `dbus-run-session`, `gnome-keyring-daemon`, and `libsecret-1.so.0`, run `zig build test-secret-store` to exercise the live Secret Service adapter in an isolated temporary keyring. For an offscreen render on Linux run `zig build run -- --nanoui-snapshot=zig-out/preview.png` after building.
+```sh
+zig build run -- --preview          # Read-only sample workspace (Mono)
+zig build run -- --preview --paper  # Read-only sample workspace (Paper)
+zig build run -- --components       # Interactive UI & theme catalog
+```
 
-[Architecture](ARCHITECTURE.md) · [Design](docs/design.md) · [Roadmap](docs/roadmap.md) · [Features](docs/features.md) · [Tests](docs/testing.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+## Themes & shortcuts
+
+Zatrix ships with three built-in presets — **Mono** (dark monochrome, default), **Paper** (daylight light) and **Cobalt** (deep slate with cobalt accents) — plus live density, corner radius, accent and contrast controls.
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+K` | Quick switcher |
+| `Ctrl+Shift+P` | Command palette |
+| `Ctrl+F` | Search |
+| `Ctrl+,` | Settings |
+| `Enter` / `Shift+Enter` | Send message / insert newline |
+
+## Status
+
+Zatrix is **experimental** and under active development. Track implemented capabilities in [Features](docs/features.md) and upcoming milestones in the [Roadmap](docs/roadmap.md).
+
+> [!IMPORTANT]
+> No independent party has [audited the security](SECURITY.md) of Zatrix — use a disposable test account.
+> - Sessions stay **in memory** by default; opt-in **Remember this device** uses the Linux Secret Service (`libsecret`) when available. Encryption keys are kept across restarts only with this option.
+> - The local SQLite cache holds **unencrypted** message history on disk and persists after sign-out.
+
+## Development
+
+```sh
+zig build test                # Offline headless UI & client tests (no display or keyring)
+zig build ci                  # Format check, build and tests
+zig build ci -Dcrypto=true    # Full CI suite with E2EE
+zig build test-secret-store   # Isolated Linux Secret Service test (D-Bus + gnome-keyring)
+```
+
+For an offscreen Linux snapshot, run `zig build run -- --preview --nanoui-snapshot=zig-out/preview.png`.
+
+Read [Contributing](CONTRIBUTING.md) first. [Architecture](ARCHITECTURE.md), [design](docs/design.md), [tests](docs/testing.md) and [security](SECURITY.md) go deeper.
+
+## License
+
+[AGPL-3.0](LICENSE)
