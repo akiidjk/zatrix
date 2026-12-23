@@ -6,7 +6,7 @@ const design = @import("design.zig");
 const Gallery = @import("Gallery.zig");
 const Inbox = @import("Inbox.zig");
 pub const Notify = @import("notify.zig");
-const SecretStore = @import("SecretStore.zig");
+pub const SecretStore = @import("SecretStore.zig");
 pub const session_mod = @import("session.zig");
 
 pub const panic = nanoui.panic;
@@ -49,7 +49,7 @@ pub fn main(init: nanoui.Init) !void {
     }
     if (!state.preview and !state.components) {
         const has_session_bus = hasLinuxSessionBus(&vars, app.io);
-        state.secret_store = SecretStore.platform(has_session_bus);
+        state.secret_store = SecretStore.platform(has_session_bus, &state.data_root);
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
     }
     defer state.deinit();
