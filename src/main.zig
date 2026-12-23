@@ -47,7 +47,7 @@ pub fn main(init: nanoui.Init) !void {
         if (std.mem.eql(u8, arg, "--components")) state.components = true;
     }
     if (!state.preview and !state.components) {
-        state.secret_store = SecretStore.platform(hasLinuxSessionBus(&vars, app.io));
+        state.secret_store = SecretStore.platform(hasLinuxSessionBus(&vars, app.io), &state.data_root);
     }
     defer state.deinit();
     _ = try app.newWindow(.{
