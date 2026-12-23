@@ -8,4 +8,5 @@ sed 's/^enable_registration: false$/enable_registration: true\nenable_registrati
 noop="$fixture/noop.sh"
 printf '#!/bin/sh\nexit 0\n' > "$noop"
 chmod +x "$noop"
-ZATRIX_TEST_ROOT="$fixture" sh "$fixture/check.sh" "$2" "$noop" "$noop" "$noop" "$noop" "$noop" "$noop"
+# The SDK fixture gives its second program both passwords. With -Dcrypto=true that is the encrypted probe.
+ZATRIX_TEST_ROOT="$fixture" sh "$fixture/check.sh" "$2" "${3:-$noop}" "$noop" "$noop" "$noop" "$noop" "$noop"
