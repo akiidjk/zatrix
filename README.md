@@ -74,7 +74,7 @@ Zatrix is **experimental** and under active development. Track implemented capab
 
 > [!IMPORTANT]
 > No independent party has [audited the security](SECURITY.md) of Zatrix — use a disposable test account.
-> - Sessions stay **in memory** by default; opt-in **Remember this device** uses the Linux Secret Service (`libsecret`) when available. Encryption keys are kept across restarts only with this option.
+> - Sessions stay **in memory** by default; opt-in **Remember this device** uses the Linux Secret Service (`libsecret`), the macOS Keychain or a DPAPI-protected file on Windows, when available. The macOS and Windows stores are experimental: only automated tests have run them there. macOS releases are unsigned, so macOS may ask for permission again after an update. Encryption keys are kept across restarts only with this option.
 > - The local SQLite cache holds **unencrypted** message history on disk and persists after sign-out.
 
 ## Development
@@ -83,7 +83,7 @@ Zatrix is **experimental** and under active development. Track implemented capab
 zig build test                # Offline headless UI & client tests (no display or keyring)
 zig build ci                  # Format check, build and tests
 zig build ci -Dcrypto=true    # Full CI suite with E2EE
-zig build test-secret-store   # Isolated Linux Secret Service test (D-Bus + gnome-keyring)
+zig build test-secret-store   # Live secret store test (Linux needs D-Bus + gnome-keyring)
 ```
 
 For an offscreen Linux snapshot, run `zig build run -- --preview --nanoui-snapshot=zig-out/preview.png`.

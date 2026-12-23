@@ -630,6 +630,28 @@ test "session encode and decode roundtrip through Session.init and reject invali
     ));
 }
 
+test "a record with long tokens is kept whole" {
+    const a = std.testing.allocator;
+    // Longer than a Windows credential (2560 bytes), which is why that system uses a file.
+    const token: [2000]u8 = @splat('t');
+    var source = try auth.Session.init(a, .{
+        .base_url = "https://matrix.example.invalid",
+        .scheme_policy = scheme_policy,
+        .user_id = "@synthetic:example.invalid",
+        .access_token = &token,
+        .device_id = "SYNTHDEV1",
+        .refresh_token = &token,
+    });
+    defer source.deinit(a);
+    const payload = try encodeAlloc(a, &source);
+    defer freeSecret(a, payload);
+    try std.testing.expect(payload.len > 2560 and payload.len <= SecretStore.max_secret_bytes);
+    var restored = try decode(a, payload);
+    defer restored.deinit(a);
+    try std.testing.expectEqualStrings(&token, restored.access_token);
+    try std.testing.expectEqualStrings(&token, restored.refresh_token.?);
+}
+
 test "crypto passphrase is created once, survives token saves, and is bound to its device" {
     const a = std.testing.allocator;
     const io = std.testing.io;
