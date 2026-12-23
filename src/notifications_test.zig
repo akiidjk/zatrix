@@ -534,9 +534,15 @@ test "the open room of a focused window notifies nothing, and a background windo
     defer app.deinit();
     try app.click("plain");
     try app.waitText("history");
+    // The receipt of this first read must not arrive after the window goes to the background.
+    for (0..600) |_| {
+        try app.step();
+        if (app.script.logged("/read_markers") > 0) break;
+    }
     for (0..30) |_| try app.step();
     try std.testing.expectEqual(0, app.fake.shown.items.len);
     const read_while_focused = app.script.logged("/read_markers");
+    try std.testing.expect(read_while_focused > 0);
 
     // The next sync delivers a message while the window is in the background.
     app.tester.ctx.input.window_active = false;
