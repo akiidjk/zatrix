@@ -7,6 +7,7 @@ const Inbox = @import("Inbox.zig");
 const SecretStore = @import("SecretStore.zig");
 const session_mod = @import("session.zig");
 const SpaceOverview = @import("ui/SpaceOverview.zig");
+const Search = @import("ui/Search.zig");
 const Invites = @import("ui/Invites.zig");
 const ThreadView = @import("ui/ThreadView.zig");
 const MediaFiles = @import("ui/MediaFiles.zig");
@@ -68,6 +69,7 @@ pub const MainView = enum {
     media_files,
     diagnostics,
     settings,
+    search,
 };
 
 pub const RoomFilter = enum {
@@ -176,6 +178,7 @@ quick_switcher_open: bool = false,
 command_palette_open: bool = false,
 attachment_notice: bool = false,
 spaces: SpaceOverview = .{},
+search: Search = .{},
 invites: Invites = .{},
 threads: ThreadView = .{},
 message_actions: MessageActions = .{},
@@ -466,6 +469,7 @@ fn submitSilentAction(self: *Workspace, id: ?u64) void {
 }
 
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
+    self.search.deinit();
     // Deinitialize readers before worker so neither reader can dereference `worker.crypto` after deinit.
     self.reader.deinit(io);
     self.media_reader.deinit(io);
@@ -968,7 +972,8 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
 
         ui.key(c, row_key);
         const top_pad: f32 = if (is_first_visible or date_changed or is_unread_boundary) 0 else if (grouped) grp_gap else msg_gap;
-        const item = ui.div(c).column().wFull().pt(top_pad);
+        var item = ui.div(c).column().wFull().pt(top_pad);
+        if (self.search.isTarget(m.event_id)) item = item.bg(c.theme.surface_hover);
         const row = ui.div(c).row().wFull().gap(12);
         var body_id: u64 = 0;
         if (!grouped) {
@@ -1028,6 +1033,21 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         self.message_actions.trigger(c, m);
         row.end();
         item.end();
+
+        // Rows have a position one frame after they first appear.
+        if (self.search.wantsScroll(m.event_id)) {
+            if (prev_box_rect != null and c.rects.get(body_id) != null) {
+                const content_y = (c.rects.get(body_id).?.y - prev_box_rect.?.y) + rect_scroll;
+                ui.setScrollOffset(c, scroll_id, .y, @max(0, content_y - 60));
+                c.scroll_follow.put(c.gpa, scroll_id, false) catch {};
+                rs.following = false;
+                rs.anchor_body_id = 0;
+                rs.anchor_pos = m.position;
+                adjusted = true;
+                self.search.jump.?.done = true;
+            }
+            c.frameIn(0);
+        }
 
         if (!adjusted and next_anchor_id == 0 and prev_box_rect != null and (!at_end or rs.loading_older_anchor)) {
             if (c.rects.get(body_id)) |br| {
@@ -1179,6 +1199,12 @@ fn applyCompletedActions(self: *Workspace) bool {
         if (is_leave) self.leave_action_id = null;
         const is_devices = self.devices_action_id != null and self.devices_action_id.? == act.id;
         if (is_devices) self.devices_action_id = null;
+        if (self.search.complete(&act)) {
+            any = true;
+            act.deinit();
+            idx += 1;
+            continue;
+        }
         const completion = self.spaces.complete(&act);
         if (completion != .other) {
             if (completion == .notice) self.setNotice(completion.notice);
@@ -1366,6 +1392,20 @@ pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("m
     return self.worker.invalid_reason;
 }
 
+fn openSearch(self: *Workspace, c: *ui.Context) void {
+    self.quick_switcher_open = false;
+    self.command_palette_open = false;
+    self.search.open(if (self.main_view == .search) self.search.restore_focus else c.focus);
+    self.main_view = .search;
+    c.changed = true;
+}
+
+fn closeSearch(self: *Workspace, c: *ui.Context) void {
+    self.main_view = .timeline;
+    c.focus = self.search.restore_focus;
+    c.changed = true;
+}
+
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (c.shortcut(.{ .key = 'k', .cmd = true })) {
         self.quick_switcher_open = !self.quick_switcher_open;
@@ -1385,10 +1425,16 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
         self.quick_switcher_open = false;
         self.command_palette_open = false;
         self.main_view = if (self.main_view == .settings) .timeline else .settings;
-    } else if (c.shortcut(.{ .key = 'f', .cmd = true })) {
+    } else if (c.shortcut(.{ .key = 'f', .cmd = true, .shift = true })) {
         self.quick_switcher_open = false;
         self.command_palette_open = false;
+        // The settings screen and a compact room have no room list.
+        const compact = c.size.w < design.space.compact_breakpoint;
+        if (compact or self.main_view == .settings) self.main_view = .timeline;
+        if (compact) self.show_room = false;
         self.query.focus();
+    } else if (c.shortcut(.{ .key = 'f', .cmd = true })) {
+        self.openSearch(c);
     } else if (c.shortcut(.{ .key = ui.Shortcut.escape })) {
         if (self.quick_switcher_open) {
             self.quick_switcher_open = false;
@@ -1396,6 +1442,8 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.command_palette_open = false;
         } else if (self.main_view == .timeline and self.message_actions.escape()) {
             return;
+        } else if (self.main_view == .search) {
+            self.closeSearch(c);
         } else if (self.main_view != .timeline) {
             self.main_view = .timeline;
         } else if (self.side_panel_open) {
@@ -1852,6 +1900,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
         .{ .label = "Toggle side panel", .hint = "Panel", .id = 5 },
         .{ .label = "Open threads", .hint = "Threads", .id = 6 },
         .{ .label = "Clear room filters", .hint = "Filter", .id = 7 },
+        .{ .label = "Search messages", .hint = "Ctrl+F", .id = 8 },
     };
 
     const list = ui.div(c).column().wFull().maxH(300).scrollY().p(6).gap(2);
@@ -1884,6 +1933,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
                     self.room_filter = .all;
                     self.query.set("");
                 },
+                8 => self.openSearch(c),
                 else => {},
             }
             c.changed = true;
@@ -2315,6 +2365,35 @@ pub fn view(
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
+        .search => {
+            const found = self.search.view(c, system, .{
+                .io = io,
+                .worker = &self.worker,
+                .rooms = rooms,
+                .room = active,
+                .signed_in = session != null,
+            });
+            self.trackEditId(self.search.query.last_id);
+            switch (found) {
+                .none => {},
+                .close => self.closeSearch(c),
+                .open => |hit| {
+                    for (rooms) |r| {
+                        if (!std.mem.eql(u8, r.id, hit.room_id)) continue;
+                        self.search.startJump(hit.room_id, hit.event_id);
+                        if (!std.mem.eql(u8, self.selected orelse "", r.id)) self.queueSelect(r.id);
+                        self.show_room = true;
+                        self.main_view = .timeline;
+                        c.frameIn(0);
+                        break;
+                    } else self.setNotice("You are no longer in that room.");
+                    c.changed = true;
+                },
+            }
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
+            return action;
+        },
         .timeline => {},
         .settings => unreachable,
     }
@@ -2390,12 +2469,8 @@ pub fn view(
                     ui.text(c, metric, .{ .size = 11, .color = tk.on_surface_variant });
                     status_grp.end();
                 }
-                if (design.iconButton(c, "hdr-search", .search, self.quick_switcher_open, system, "Search / Quick switcher (Ctrl+K)")) {
-                    self.quick_switcher_open = !self.quick_switcher_open;
-                    if (self.quick_switcher_open) {
-                        self.overlay_query.set("");
-                        self.overlay_query.focus();
-                    }
+                if (design.iconButton(c, "hdr-search", .search, false, system, "Search messages (Ctrl+F)")) {
+                    self.openSearch(c);
                 }
                 if (design.iconButton(c, "hdr-threads", .forum, self.side_panel_open and self.side_panel_tab == .threads, system, "Threads")) {
                     if (self.side_panel_open and self.side_panel_tab == .threads) {
@@ -2457,6 +2532,20 @@ pub fn view(
             if (!shown) self.message_actions.cancel();
         }
     }
+    if (session != null) switch (self.search.step(.{
+        .room_id = room.id,
+        .reader = &self.reader,
+        .worker = &self.worker,
+        .backfill = &self.backfill_action_id,
+    })) {
+        .wait => {},
+        .open_thread => |thread| if (!compact) {
+            self.setActiveThreadRoot(thread);
+            self.side_panel_open = true;
+            self.side_panel_tab = .threads;
+        },
+        .too_old => self.setStagedNotice("This message is too old to jump to."),
+    };
     self.viewTimeline(c, io, room, messages, session != null, if (session) |s| s.user_id else null);
 
     if (self.message_actions.open_thread) |thread| {

@@ -332,7 +332,7 @@ fn learnRooms(self: *Crypto, io: std.Io, a: std.mem.Allocator, changes: []const 
             const doc = matrix.parseJson(a, item.event.bytes) catch continue;
             var event = doc.value;
             if (std.mem.eql(u8, Inbox.string(event, "type") orelse continue, encrypted_type)) {
-                event = switch (try self.decryptLocked(io, a, change.room_id, item.event_id, item.event)) {
+                event = switch (try self.decryptLocked(io, a, change.room_id, item.event_id, item.event, true)) {
                     .event => |decrypted| decrypted.value,
                     .failed => continue,
                 };
@@ -404,10 +404,20 @@ pub fn decrypt(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text, e
     if (self.getStatus() != .ready) return .{ .failed = .crypto_unavailable };
     try self.mutex.lock(io);
     defer self.mutex.unlock(io);
-    return self.decryptLocked(io, a, room_id, event_id, raw);
+    return self.decryptLocked(io, a, room_id, event_id, raw, true);
 }
 
-fn decryptLocked(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text, event_id: Text, raw: matrix.sync.RawEvent) error{ Canceled, OutOfMemory }!Decrypted {
+/// Like `decrypt`, without keeping the plaintext: a scan of history would flush the cache.
+pub fn decryptUncached(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text, event_id: Text, raw: matrix.sync.RawEvent) error{ Canceled, OutOfMemory }!Decrypted {
+    if (!enabled) return .{ .failed = .crypto_disabled };
+    if (try self.cached(io, a, room_id, event_id)) |hit| return hit;
+    if (self.getStatus() != .ready) return .{ .failed = .crypto_unavailable };
+    try self.mutex.lock(io);
+    defer self.mutex.unlock(io);
+    return self.decryptLocked(io, a, room_id, event_id, raw, false);
+}
+
+fn decryptLocked(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text, event_id: Text, raw: matrix.sync.RawEvent, keep: bool) error{ Canceled, OutOfMemory }!Decrypted {
     if (self.engine == null) return .{ .failed = .crypto_unavailable };
     const result = self.engine.?.client.decryptRoomEvent(io, a, room_id, raw) catch |err| return switch (err) {
         error.Canceled => error.Canceled,
@@ -416,8 +426,10 @@ fn decryptLocked(self: *Crypto, io: std.Io, a: std.mem.Allocator, room_id: Text,
         error.StoreError, error.RuntimeError => .{ .failed = .crypto_unavailable },
         else => .{ .failed = .invalid },
     };
-    const cached_json = std.json.Stringify.valueAlloc(a, result.doc.value, .{}) catch result.json;
-    self.remember(io, room_id, event_id, cached_json) catch {};
+    if (keep) {
+        const cached_json = std.json.Stringify.valueAlloc(a, result.doc.value, .{}) catch result.json;
+        self.remember(io, room_id, event_id, cached_json) catch {};
+    }
     return .{ .event = .{ .value = result.event, .trust = trustOf(result.encryption_info) } };
 }
 
