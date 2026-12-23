@@ -473,3 +473,23 @@ test "an encrypted room is searched on this device only, and Ctrl+Shift+F still 
     s.tester.typeText("Secr");
     try std.testing.expectEqualStrings("Secr", s.state.workspace.query.text());
 }
+
+test "search UI displays Stitch header, scope sidebar on wide windows, result count and Jump to message" {
+    var s: Ui = .{};
+    try s.start();
+    defer s.deinit();
+    s.tester.resize(1200, 720);
+    s.tester.settle(0.2);
+
+    s.open();
+    try s.wait("SCOPE");
+    try s.wait("Ctrl+F");
+    s.submit("needle");
+    try s.wait("Needle from long ago");
+    try s.wait("1 result");
+    try s.wait("Jump to message");
+
+    try s.click("Jump to message");
+    try s.wait("Needle from long ago");
+    try std.testing.expectEqual(.timeline, s.state.workspace.main_view);
+}
