@@ -5,11 +5,6 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
-    inputs:
-      snapshot:
-        description: 'Run a snapshot dry-run without publishing a GitHub release'
-        type: boolean
-        default: true
 
 concurrency:
   group: release-${{ github.ref }}
@@ -22,7 +17,7 @@ jobs:
   verify:
     name: Verify
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -31,6 +26,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
           version: '0.17.1'
+          cache-size-limit: 6144
 
       - name: Validate release tag and build.zig.zon version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -47,19 +43,47 @@ jobs:
             exit 1
           fi
 
-      - name: Run CI checks (Debug)
-        run: zig build ci
+      - name: Run CI checks
+        run: |
+          zig build ci
+          zig build ci -Doptimize=ReleaseSafe
 
-      - name: Run CI checks (ReleaseSafe)
-        run: zig build ci -Doptimize=ReleaseSafe
+      - name: Install the Rust toolchain pinned by the SDK
+        run: |
+          zig build --fetch -Dcrypto=true
+          cd zig-pkg/matrix_sdk-*/crypto/ffi
+          rustup toolchain install --no-self-update
 
-  # nanoui links Apple system frameworks (AppKit, Metal, WebKit, etc.) via Xcode SDK,
-  # so macOS binaries must be built on a macOS runner rather than cross-compiled on Linux.
-  build-macos:
-    name: Build macOS
+      - name: Run CI checks with encryption
+        run: |
+          zig build ci -Dcrypto=true
+          zig build ci -Dcrypto=true -Doptimize=ReleaseSafe
+
+  # The encryption library only builds natively, so each target needs its own runner.
+  build:
+    name: Build ${{ matrix.os }} ${{ matrix.arch }}
     needs: verify
-    runs-on: macos-latest
-    timeout-minutes: 25
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The runner's glibc is the minimum the Linux archives require.
+          - { runner: ubuntu-22.04, os: linux, arch: amd64, flags: -Dcpu=baseline }
+          - { runner: ubuntu-22.04-arm, os: linux, arch: arm64, flags: -Dcpu=baseline }
+          - { runner: windows-latest, os: windows, arch: amd64, flags: -Dcpu=baseline }
+          - { runner: windows-11-arm, os: windows, arch: arm64, flags: -Dcpu=baseline }
+          # An explicit target keeps Zig's default minimum macOS version, not the runner's.
+          - { runner: macos-latest, os: darwin, arch: arm64, flags: -Dtarget=aarch64-macos }
+          - { runner: macos-15-intel, os: darwin, arch: amd64, flags: -Dtarget=x86_64-macos }
+    defaults:
+      run:
+        shell: bash
+    env:
+      OS: ${{ matrix.os }}
+      ARCH: ${{ matrix.arch }}
+      FLAGS: ${{ matrix.flags }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -68,41 +92,76 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
           version: '0.17.1'
+          # A release build starts from an empty cache.
+          use-cache: false
 
-      - name: Build and package macOS binaries
+      - name: Install the Rust toolchain pinned by the SDK
+        run: |
+          zig build --fetch -Dcrypto=true
+          cd zig-pkg/matrix_sdk-*/crypto/ffi
+          rustup toolchain install --no-self-update
+
+      - name: Build and package
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
+          VERSION=snapshot
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then VERSION="${GITHUB_REF_NAME#v}"; fi
+          NAME="zatrix_${VERSION}_${OS}_${ARCH}"
+          # Link the MSVC runtime statically: users need no Visual C++ redistributable.
+          if [ "$OS" = windows ]; then export RUSTFLAGS="-C target-feature=+crt-static"; fi
+          zig build -Doptimize=ReleaseSafe -Dcrypto=true "$FLAGS"
+          mkdir -p "dist/stage/$NAME"
+          case "$OS" in
+            linux) cp zig-out/bin/zatrix zig-out/lib/libmatrix_crypto.so "dist/stage/$NAME/" ;;
+            darwin) cp zig-out/bin/zatrix zig-out/lib/libmatrix_crypto.dylib "dist/stage/$NAME/" ;;
+            windows) cp zig-out/bin/zatrix.exe zig-out/bin/*.dll "dist/stage/$NAME/" ;;
+          esac
+          cp LICENSE README.md CHANGELOG.md "dist/stage/$NAME/"
+          if [ "$OS" = windows ]; then
+            (cd dist/stage && 7z a -tzip "../$NAME.zip" "$NAME")
           else
-            VERSION="snapshot"
+            COPYFILE_DISABLE=1 tar -czf "dist/$NAME.tar.gz" -C dist/stage "$NAME"
           fi
-          mkdir -p dist-macos
-          for PAIR in "aarch64-macos:arm64" "x86_64-macos:amd64"; do
-            TARGET="${PAIR%%:*}"
-            ARCH="${PAIR##*:}"
-            ARCHIVE_NAME="zatrix_${VERSION}_darwin_${ARCH}"
-            rm -rf zig-out
-            zig build -Doptimize=ReleaseSafe -Dtarget="${TARGET}"
-            test -x zig-out/bin/zatrix
-            file zig-out/bin/zatrix
-            STAGE="$(mktemp -d)"
-            mkdir -p "${STAGE}/${ARCHIVE_NAME}"
-            cp zig-out/bin/zatrix LICENSE README.md CHANGELOG.md "${STAGE}/${ARCHIVE_NAME}/"
-            COPYFILE_DISABLE=1 tar -czf "dist-macos/${ARCHIVE_NAME}.tar.gz" -C "${STAGE}" "${ARCHIVE_NAME}"
-            rm -rf "${STAGE}"
-          done
-          shasum -a 256 dist-macos/*.tar.gz
 
-      - uses: actions/upload-artifact@v4
+      - name: Check the unpacked archive
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # Without the build directories, the library can only come from the archive.
+          rm -rf zig-out .zig-cache dist/stage
+          mkdir dist/check
+          if [ "$OS" = windows ]; then
+            7z x -odist/check dist/zatrix_*.zip
+          else
+            tar -xzf dist/zatrix_*.tar.gz -C dist/check
+          fi
+          cd dist/check/zatrix_*
+          case "$OS" in
+            linux)
+              # By absolute path: with ./zatrix, older ldd prints the library as <dir>/./<name>.
+              ldd "$PWD/zatrix"
+              ldd "$PWD/zatrix" | grep -F "libmatrix_crypto.so => $PWD/libmatrix_crypto.so"
+              echo "Requires $(objdump -T zatrix libmatrix_crypto.so | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1)"
+              ;;
+            darwin)
+              otool -L zatrix
+              otool -L zatrix | grep -F '@rpath/libmatrix_crypto.dylib'
+              ;;
+          esac
+          # Fails before main if a library is missing.
+          ./zatrix --preview --nanoui-snapshot=smoke.png
+          test -s smoke.png
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: macos-archives
-          path: dist-macos/*.tar.gz
-          retention-days: 1
+          name: archive-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/zatrix_*
+          if-no-files-found: error
+          retention-days: 7
 
   release:
     name: Release
-    needs: [verify, build-macos]
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -110,46 +169,50 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          fetch-depth: 0
-          persist-credentials: false
+          pattern: archive-*
+          merge-multiple: true
+          path: dist
 
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
-        with:
-          version: '0.17.1'
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: macos-archives
-          path: dist-macos
-
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v6
-        with:
-          distribution: goreleaser
-          version: '~> v2'
-          args: ${{ startsWith(github.ref, 'refs/tags/v') && 'release --clean' || 'release --snapshot --clean' }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Attest build provenance
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: |
-            dist/*.tar.gz
-            dist/*.zip
-            dist-macos/*.tar.gz
-            dist/checksums.txt
-
-      - name: Publish job summary
-        if: always() && hashFiles('dist/checksums.txt') != ''
+      - name: Write checksums
         run: |
+          set -euo pipefail
+          cd dist
+          sha256sum zatrix_* > checksums.txt
           {
             echo "## Release Artifacts (${GITHUB_REF_NAME})"
-            echo ""
             echo '```'
-            cat dist/checksums.txt
+            cat checksums.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest build provenance
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: dist/*
+
+      # Manual runs stop here: only a pushed tag publishes.
+      - name: Create the GitHub release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<NOTES
+          Prebuilt archives with end-to-end encryption (experimental) for Linux (glibc 2.35 or later), macOS and Windows, on x86_64 (amd64) and aarch64 (arm64). Keep the files of an archive together.
+
+          Verify a download:
+
+          \`\`\`sh
+          sha256sum -c checksums.txt --ignore-missing   # macOS: shasum -a 256 -c
+          gh attestation verify <archive> --repo ${GITHUB_REPOSITORY}
+          \`\`\`
+
+          [Changelog](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/CHANGELOG.md) · [Security policy](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/SECURITY.md)
+          NOTES
+          PRERELEASE=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then PRERELEASE=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file notes.md --generate-notes "${PRERELEASE[@]}"
