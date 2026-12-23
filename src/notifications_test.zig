@@ -636,3 +636,18 @@ test "settings change the mode of a room even where the system shows no notifica
     }
     try std.testing.expect(app.script.logged("PUT /_matrix/client/v3/pushrules/global/room/") > 0);
 }
+
+test "the room settings that load late do not move the notification modes" {
+    var app: App = undefined;
+    try app.start(&.{initialBatch()});
+    defer app.deinit();
+    app.state.workspace.side_panel_open = true;
+    try app.click("muted");
+    try app.waitText("Mute ✓");
+    try app.waitText("Room settings");
+    // They appear once the worker checked the permissions, so everything above them stays in place.
+    const late = app.tester.findText("Room settings").?;
+    for ([_]Text{ "Mentions only", "Room moderation & access", "Open media & files", "Leave room" }) |label| {
+        try std.testing.expect(app.tester.findText(label).?.y < late.y);
+    }
+}
