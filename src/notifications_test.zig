@@ -593,3 +593,18 @@ test "notification settings warn about full content and say when the system has 
     tester.settle(0.2);
     try std.testing.expect(!state.workspace.settings.desktop_notifications);
 }
+
+test "the room settings that load late do not move the notification modes" {
+    var app: App = undefined;
+    try app.start(&.{initialBatch()});
+    defer app.deinit();
+    app.state.workspace.side_panel_open = true;
+    try app.click("muted");
+    try app.waitText("Mute ✓");
+    try app.waitText("Room settings");
+    // They appear once the worker checked the permissions, so everything above them stays in place.
+    const late = app.tester.findText("Room settings").?;
+    for ([_]Text{ "Mentions only", "Open media & files", "Leave room" }) |label| {
+        try std.testing.expect(app.tester.findText(label).?.y < late.y);
+    }
+}
