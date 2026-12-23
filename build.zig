@@ -20,6 +20,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "build_options", .module = build_options_mod },
         },
     });
+    linkSecretStore(module, target.result.os.tag);
     module.addImport("matrix", sdk.module("matrix"));
     module.addImport("matrix_sqlite", sdk.module("matrix_sqlite"));
     const crypto_lib_name: []const u8 = switch (target.result.os.tag) {
@@ -75,6 +76,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "matrix_sqlite", .module = sdk.module("matrix_sqlite") },
         },
     });
+    linkSecretStore(probe_mod, target.result.os.tag);
     if (crypto_enabled) probe_mod.addImport("matrix_crypto", sdk.module("matrix_crypto"));
     const probe = b.addExecutable(.{
         .name = "zatrix-synapse",
@@ -86,21 +88,35 @@ pub fn build(b: *std.Build) void {
     synapse.addArtifactArg(probe);
     synapse.has_side_effects = true;
     b.step("synapse", "Exercise registration and sign-in against disposable Synapse").dependOn(&synapse.step);
-    const secret_probe = b.addExecutable(.{
-        .name = "zatrix-secret-store-probe",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/secret_store_probe.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        }),
+    const secret_mod = b.createModule(.{
+        .root_source_file = b.path("src/secret_store_probe.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
     });
-    const secret_store_test = b.addSystemCommand(&.{"sh"});
-    secret_store_test.addFileArg(b.path("src/secret_store_test.sh"));
-    secret_store_test.addArtifactArg(secret_probe);
+    linkSecretStore(secret_mod, target.result.os.tag);
+    const secret_probe = b.addExecutable(.{ .name = "zatrix-secret-store-probe", .root_module = secret_mod });
+    // Linux needs a disposable keyring daemon around the probe.
+    const secret_store_test = if (target.result.os.tag == .linux) blk: {
+        const script = b.addSystemCommand(&.{"sh"});
+        script.addFileArg(b.path("src/secret_store_test.sh"));
+        script.addArtifactArg(secret_probe);
+        break :blk script;
+    } else b.addRunArtifact(secret_probe);
     secret_store_test.has_side_effects = true;
-    b.step("test-secret-store", "Exercise live Linux Secret Service adapter in an isolated keyring").dependOn(&secret_store_test.step);
+    b.step("test-secret-store", "Exercise the live OS secret store with disposable items").dependOn(&secret_store_test.step);
     const ci = b.step("ci", "Run all foundation checks");
     ci.dependOn(check);
     ci.dependOn(test_step);
+}
+
+fn linkSecretStore(module: *std.Build.Module, os: std.Target.Os.Tag) void {
+    switch (os) {
+        .macos => {
+            module.linkFramework("CoreFoundation", .{});
+            module.linkFramework("Security", .{});
+        },
+        .windows => module.linkSystemLibrary("crypt32", .{}),
+        else => {},
+    }
 }
