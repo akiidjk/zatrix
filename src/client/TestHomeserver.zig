@@ -34,6 +34,8 @@ log: std.ArrayList(Text) = .empty,
 bodies: std.ArrayList(Text) = .empty,
 /// Answers the next `count` requests whose log line contains `match`, with `after` once they took effect.
 fault: ?struct { match: Text, status: Text, body: Text = "{}", count: usize = 1, after: bool = false } = null,
+/// Events per room in a first sync. The rest needs `/messages`, which answers with pages of two.
+first_sync_limit: ?usize = null,
 /// Delays media downloads.
 hold_media: std.atomic.Value(bool) = .init(false),
 
@@ -206,6 +208,18 @@ fn roomRequest(self: *TestHomeserver, user: Text, device: Text, path: Text, body
         for (room.members) |member| try joined.put(a, member, .{ .object = .empty });
         return reply(a, .{ .joined = Value{ .object = joined } });
     }
+    const messages = "messages?dir=b&from=before";
+    if (std.mem.startsWith(u8, action, messages)) {
+        var older: std.ArrayList(Value) = .empty;
+        for (self.events.items) |event| if (std.mem.eql(u8, event.room, id)) try older.append(a, event.value);
+        const end = try std.fmt.parseInt(usize, std.mem.sliceTo(action[messages.len..], '&'), 10);
+        const first = end -| 2;
+        const page = older.items[first..end];
+        std.mem.reverse(Value, page);
+        const start_token = try std.fmt.allocPrint(a, "before{d}", .{end});
+        if (first == 0) return reply(a, .{ .start = start_token, .chunk = page });
+        return reply(a, .{ .start = start_token, .end = try std.fmt.allocPrint(a, "before{d}", .{first}), .chunk = page });
+    }
     if (std.mem.startsWith(u8, action, "redact/")) {
         var parts = std.mem.splitScalar(u8, action["redact/".len..], '/');
         const redacts = std.Uri.percentDecodeInPlace(try a.dupe(u8, parts.next().?));
@@ -290,7 +304,12 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
             try timeline.append(a, value);
         };
         if (state.items.len == 0 and timeline.items.len == 0) continue;
-        try join.put(a, room.id, try toValue(a, .{ .state = .{ .events = state.items }, .timeline = .{ .events = timeline.items } }));
+        const left_out = if (is_first) timeline.items.len -| (self.first_sync_limit orelse timeline.items.len) else 0;
+        try join.put(a, room.id, try toValue(a, .{ .state = .{ .events = state.items }, .timeline = .{
+            .events = timeline.items[left_out..],
+            .limited = left_out > 0,
+            .prev_batch = try std.fmt.allocPrint(a, "before{d}", .{left_out}),
+        } }));
     }
     var messages: std.ArrayList(Value) = .empty;
     for (self.to_device.items[since[1]..]) |message| {

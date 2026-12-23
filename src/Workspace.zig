@@ -710,7 +710,9 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
     // While switching rooms, doing an initial load, or recovering from a failed initial read,
     // keep the placeholder outside the room's `scrollBox` so NanoUI never clamps the room's
     // saved scroll offset to 0 or wipes its unread watermark.
-    if (allow_load_older and messages.len == 0 and (self.reader.job != null or self.reader.dirty or self.reader.failed)) {
+    // A room that is known to miss history stays, or each sync would take its link away.
+    const is_reading = (self.reader.job != null or self.reader.dirty) and !self.reader.has_server_gap;
+    if (allow_load_older and messages.len == 0 and (is_reading or self.reader.failed)) {
         const loading = ui.div(c).column().wFull().grow().p(22);
         if (!self.reader.failed) {
             ui.text(c, "Loading messages…", .{ .color = c.theme.muted });
@@ -814,7 +816,9 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
     }
 
     const show_load_older = allow_load_older and (self.reader.has_older or self.reader.loading_older);
-    const show_history_start = allow_load_older and !show_load_older and rs.loaded_limit > Inbox.Reader.default_page_size and messages.len > 0;
+    const has_server_gap = allow_load_older and self.reader.has_server_gap;
+    const show_history_start = allow_load_older and !show_load_older and
+        (has_server_gap or (rs.loaded_limit > Inbox.Reader.default_page_size and messages.len > 0));
     const content_hash = hashMessages(messages);
     if (rs.anchor_body_id != 0 and (!at_end or rs.loading_older_anchor) and !dragging_thumb) {
         if (content_hash != rs.last_content_hash or width_changed or show_load_older != rs.last_show_load_older) {
@@ -887,7 +891,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         // so non-renderable final pages never shift message bodies upward even at scroll offset 0.
         ui.key(c, "load-older");
         const top_bar = ui.div(c).row().wFull().h(36).itemsCenter().justifyCenter().pb(6);
-        if (allow_load_older and self.reader.has_server_gap) {
+        if (has_server_gap) {
             if (self.backfill_action_id != null) {
                 ui.text(c, "Loading earlier messages…", .{ .size = 13, .color = c.theme.muted });
             } else if (design.link(c, "Load earlier messages")) {
@@ -907,7 +911,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
     }
 
     if (messages.len == 0 and !self.reader.failed) {
-        OnboardingEmpty.beginningOfRoom(c, sys, room.title, room.encrypted);
+        OnboardingEmpty.noMessages(c, sys, room.title, room.encrypted, has_server_gap);
     }
 
     var next_anchor_id: u64 = 0;
