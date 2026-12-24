@@ -265,9 +265,11 @@ const Parser = struct {
                     const label = s[i + 1 .. middle];
                     if (url.len > 0 and end < s.len and s[end] == ')' and honest(label)) {
                         try p.emit(s[plain..i], look, null);
+                        const apart = startsApart(p.out.items) and endsApart(s[end + 1 ..]);
                         try p.emit(label, look, url);
-                        // A label can look like another address than it opens.
-                        if (namesOther(label, host(url))) {
+                        // A label can look like another address than it opens, also together with
+                        // what is next to it.
+                        if (!apart or !(onlyWords(label) or names(label, host(url)))) {
                             try p.emit(" (", look, url);
                             try p.emit(host(url), look, url);
                             try p.emit(")", look, url);
@@ -357,7 +359,7 @@ fn closes(s: Text, from: usize, marker: Text) ?usize {
 /// The length of the web address that `s` starts with, without the punctuation of the sentence.
 fn urlLength(s: Text) usize {
     const scheme: usize = if (std.mem.startsWith(u8, s, "https://")) 8 else if (std.mem.startsWith(u8, s, "http://")) 7 else return 0;
-    if (scheme == s.len or !std.ascii.isAlphanumeric(s[scheme])) return 0;
+    if (scheme == s.len or !(std.ascii.isAlphanumeric(s[scheme]) or s[scheme] >= 0x80)) return 0;
     var end = scheme;
     var depth: usize = 0;
     while (end < s.len) : (end += 1) switch (s[end]) {
@@ -380,7 +382,7 @@ fn urlLength(s: Text) usize {
         };
         break;
     }
-    return end;
+    return if (end == scheme) 0 else end;
 }
 
 /// Whether a character starts here that shows nothing or turns the direction of the text, U+200B to
@@ -407,18 +409,37 @@ fn host(url: Text) Text {
     return authority[if (std.mem.findScalarLast(u8, authority, '@')) |at| at + 1 else 0..];
 }
 
-/// Whether a word of the label looks like a host other than this one.
-fn namesOther(label: Text, target: Text) bool {
-    var words = std.mem.tokenizeAny(u8, label, " \t\r,;()");
-    while (words.next()) |word| {
-        const name = word[0 .. std.mem.findAny(u8, word, "/?#") orelse word.len];
-        const dot = std.mem.findScalar(u8, name, '.') orelse continue;
-        if (dot == 0 or dot + 1 == name.len) continue;
-        const real = if (std.ascii.startsWithIgnoreCase(target, "www.")) target[4..] else target;
-        const shown = if (std.ascii.startsWithIgnoreCase(name, "www.")) name[4..] else name;
-        if (!std.ascii.eqlIgnoreCase(shown, real)) return true;
-    }
-    return false;
+/// Whether a label is ordinary words, which no one takes for an address. Punctuation beyond ASCII can
+/// look like a dot or a slash, or like nothing.
+fn onlyWords(label: Text) bool {
+    for (label, 0..) |ch, i| switch (ch) {
+        '/', '\\', '@', 0xc2, 0xe2, 0xef => return false,
+        0xe3 => if (std.mem.startsWith(u8, label[i + 1 ..], "\x80") or std.mem.startsWith(u8, label[i + 1 ..], "\x85\xa4")) return false,
+        '.', ':' => if (i + 1 < label.len and label[i + 1] != ' ') return false,
+        else => {},
+    };
+    return true;
+}
+
+/// Whether the label is an address at this host, without the scheme.
+fn names(label: Text, target: Text) bool {
+    const shown = label[0 .. std.mem.findAny(u8, label, "/?#") orelse label.len];
+    return std.ascii.eqlIgnoreCase(withoutWww(shown), withoutWww(target));
+}
+
+fn withoutWww(name: Text) Text {
+    return if (std.ascii.startsWithIgnoreCase(name, "www.")) name[4..] else name;
+}
+
+fn startsApart(before: Text) bool {
+    return before.len == 0 or std.mem.findScalar(u8, " \t\r\n([{\"'", before[before.len - 1]) != null;
+}
+
+fn endsApart(after: Text) bool {
+    const rest = after[std.mem.findNone(u8, after, "*_~") orelse after.len ..];
+    if (rest.len == 0) return true;
+    if (rest[0] == '.' or rest[0] == ':') return rest.len == 1 or std.mem.findScalar(u8, " \t\r\n", rest[1]) != null;
+    return std.mem.findScalar(u8, " \t\r\n)]},;!?\"'", rest[0]) != null;
 }
 
 fn expectBlocks(body: Text, expected: Text) !void {
@@ -471,6 +492,29 @@ test "web addresses are links without the punctuation around them" {
     // A label that looks like another address shows the real one too.
     try expectBlocks("[www.good.example](https://bad.example/x)", "text(<@https://bad.example/x:www.good.example><@https://bad.example/x: (><@https://bad.example/x:bad.example><@https://bad.example/x:)>)");
     try expectBlocks("[a.example/x](https://www.a.example/y)", "text(<@https://www.a.example/y:a.example/x>)");
+    for ([_][2]Text{
+        .{ "[", "good.example/login" },
+        .{ "https:[", "//good.example/login" },
+        .{ "[", "/good.example" },
+        .{ "[", "https\u{2236}//good.example" },
+        .{ "[", "good\u{2024}example" },
+        .{ "[", "\u{2800}" },
+        .{ "[", "\u{3164}" },
+        .{ "good[", "\u{ff0e}example" },
+        .{ "good[", "example" },
+    }) |case| {
+        var buf: [2][256]u8 = undefined;
+        const url = "https://bad.example";
+        try expectBlocks(
+            try std.fmt.bufPrint(&buf[0], "{s}{s}]({s})", .{ case[0], case[1], url }),
+            try std.fmt.bufPrint(&buf[1], "text({s}<@{s}:{s}><@{s}: (><@{s}:bad.example><@{s}:)>)", .{ case[0][0 .. case[0].len - 1], url, case[1], url, url, url }),
+        );
+    }
+    // Also in pieces.
+    try expectBlocks("[good](http://b)[.example](http://b)", "text(<@http://b:good><@http://b: (><@http://b:b><@http://b:)><@http://b:.example><@http://b: (><@http://b:b><@http://b:)>)");
+    try expectBlocks("**[good](http://b)**[.example](http://b)", "text(<b@http://b:good><@http://b:.example><@http://b: (><@http://b:b><@http://b:)>)");
+    try expectBlocks("([the docs: part 2.](http://b)), **[имя](http://b)**.", "text((<@http://b:the docs: part 2.>), <b@http://b:имя>.)");
+    try expectBlocks("https://пример.рф/x https://。", "text(<@https://пример.рф/x:https://пример.рф/x> https://。)");
     try std.testing.expectEqualStrings("bad.example", host("https://good.example@bad.example/x"));
     for ([_]Text{ "[ ](https", "[https:/\u{200b}/good.example](https" }) |label| {
         const text = try std.mem.concat(std.testing.allocator, u8, &.{ label, "://bad.example)" });
