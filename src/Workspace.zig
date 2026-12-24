@@ -203,7 +203,8 @@ staged_notice: ?[]u8 = null,
 image_cache: ImageCache = .{},
 transfers: std.ArrayList(Transfer) = .empty,
 /// Pictures that were loaded without being asked for, by the hash of their cache key.
-auto_fetched: std.AutoHashMapUnmanaged(u64, void) = .empty,
+/// True once loaded: if the cache forgets such a picture, it may load again after it left the view.
+auto_fetched: std.AutoHashMapUnmanaged(u64, bool) = .empty,
 active_thread_root: ?[]u8 = null,
 
 // Live M6/M7/M8 action state
@@ -400,13 +401,16 @@ pub fn requestFetchMedia(self: *Workspace, source: matrix.media_events.Source, c
 /// Loads a picture that came into view, once. One that fails waits for the button.
 fn autoFetch(self: *Workspace, content: matrix.media_events.MediaContent, cache_key: Text, label: Text) void {
     if (self.worker.offline or !self.worker.ready) return;
-    // A larger one costs too much to load unasked.
-    if (content.info) |info| if ((info.size orelse 0) > 20 * 1024 * 1024) return;
+    // What the cache would refuse is not worth it.
+    const limit = ImageCache.max_entry_bytes;
+    if (content.info) |info| if ((info.size orelse 0) > limit) return;
     const seen = self.auto_fetched.getOrPut(gpa, std.hash.Wyhash.hash(0, cache_key)) catch return;
     if (seen.found_existing) return;
+    seen.value_ptr.* = false;
     const id = self.worker.submit(.{ .fetch_media = .{
         .source = content.source,
         .content_type = if (content.info) |info| info.mimetype else null,
+        .max_bytes = limit,
     } }) orelse {
         _ = self.auto_fetched.remove(seen.key_ptr.*);
         return;
@@ -1426,8 +1430,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                     var removed = self.transfers.orderedRemove(ti);
                     defer removed.deinit();
                     if (removed.cache_key) |k| {
-                        // The cache can forget it, and then it may load again.
-                        _ = self.auto_fetched.remove(std.hash.Wyhash.hash(0, k));
+                        if (self.auto_fetched.getPtr(std.hash.Wyhash.hash(0, k))) |loaded| loaded.* = true;
                         if (!self.image_cache.put(k, m.bytes, m.content_type)) self.image_cache.putBroken(k);
                     }
                 } else {
@@ -3243,17 +3246,22 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
     var key_buf: [256]u8 = undefined;
     const is_image = ImageCache.isSupportedImageContent(content);
     const cache_key = if (is_image) ImageCache.sourceKey(&key_buf, content.source) else null;
-    const cached_bytes = if (cache_key) |k| self.image_cache.get(k) else null;
+    const cached_bytes = if (cache_key) |k| self.image_cache.peek(k) else null;
     const active_id = if (cache_key) |k| self.hasActiveTransferForKey(k) else null;
 
     if (is_image) {
         // The picture knows its size better than its sender.
         const real = if (cached_bytes) |bytes| ui.imageSize(c, cache_key.?, bytes) else null;
+        const largest = sys.chat.pictureBox();
         const box = if (real) |size|
-            ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), sys.chat.pictureBox().w, sys.chat.pictureBox().h)
+            ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), largest.w, largest.h)
         else
-            ImageCache.fittedBox(if (content.info) |info| info.w else null, if (content.info) |info| info.h else null, 400, 300);
+            ImageCache.fittedBox(if (content.info) |info| info.w else null, if (content.info) |info| info.h else null, largest.w, largest.h);
         const wrap = ui.div(c).column().gap(4).maxW(@max(box.w, 220));
+        // As of the last frame.
+        const in_view = if (c.rects.get(c.node(wrap.index).id)) |r| r.y < c.size.h and r.y + r.h > 0 else false;
+        // All messages are drawn, so only those in view count as used.
+        if (in_view) _ = self.image_cache.get(cache_key.?);
         if (cached_bytes) |bytes| {
             if (!ui.image(c, .{ .key = cache_key.?, .bytes = bytes, .box = box, .radius = design.radii.sm })) {
                 const fallback = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).p(6).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
@@ -3263,9 +3271,10 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         } else {
             // Room for the button in the place of a small picture.
             const placeholder = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center().gap(6).column();
-            // In view, as of the last frame.
-            const in_view = if (c.rects.get(c.node(placeholder.index).id)) |r| r.y < c.size.h and r.y + r.h > 0 else false;
-            if (sys.chat.auto_pictures and active_id == null and in_view) self.autoFetch(content, cache_key.?, label);
+            if (!in_view) {
+                const hash = std.hash.Wyhash.hash(0, cache_key.?);
+                if (self.auto_fetched.get(hash) orelse false) _ = self.auto_fetched.remove(hash);
+            } else if (sys.chat.auto_pictures and active_id == null) self.autoFetch(content, cache_key.?, label);
             design.icon(c, if (content.source == .encrypted) .lock else .image, 20, if (content.source == .encrypted) tk.success else tk.on_surface_variant);
             if (active_id) |tid| {
                 if (self.worker.media.progress(tid)) |prog| {

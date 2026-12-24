@@ -339,7 +339,7 @@ fn senderInitial(sender: []const u8) []const u8 {
 fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply) void {
     const tk = sys.tokens;
     const row = ui.div(c).row().wFull().gap(8);
-    {
+    if (sys.chat.avatars) {
         const av = ui.div(c).size(26, 26).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
         ui.text(c, rep.initials, .{ .size = 10, .weight = .bold });
         av.end();

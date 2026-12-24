@@ -156,7 +156,8 @@ pub fn view(
         if (!compact and ui.button(c, "Reset defaults", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
             preset.* = 0;
             custom.reset();
-            self.choose(.{});
+            // Not what others may see of the user, which nobody expects to change here.
+            self.choose(.{ .send_read_receipts = self.send_read_receipts, .show_typing = self.show_typing });
             self.saved_notice = false;
             c.changed = true;
         }
@@ -676,7 +677,7 @@ fn viewChat(c: *ui.Context, sys: design.System, chat: *design.Chat, compact: boo
         defer card.end();
         ui.text(c, "Pictures", .{ .size = sys.scaleFont(16), .weight = .semibold });
         _ = ui.toggle(c, "Load pictures automatically", &chat.auto_pictures);
-        hint(c, sys, "Up to 20 MB each, once they are in view.");
+        hint(c, sys, "Up to 8 MB each, once they are in view.");
         choice(c, sys, "Largest size", &.{ "Small", "Medium", "Large" }, &chat.picture_size, compact);
     }
     {

@@ -236,7 +236,8 @@ pub const System = struct {
     chat: Chat = .{},
 
     pub fn apply(self: System, c: *ui.Context) void {
-        c.reduced_motion = self.reduced_motion;
+        // The other one is what macOS asks for.
+        c.reduced_motion = self.reduced_motion or c.reduce_motion;
         c.theme = self.theme;
         c.theme_chosen = self.theme;
     }

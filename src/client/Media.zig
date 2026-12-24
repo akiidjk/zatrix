@@ -224,7 +224,7 @@ fn execute(self: *Media, slot: *Slot, job: Job) anyerror!?Outcome {
     const a = slot.action.arena.allocator();
     return switch (slot.action.request) {
         .fetch_media => |r| blk: {
-            var outcome = try self.fetch(a, slot, job, r.source, r.content_type);
+            var outcome = try self.fetch(a, slot, job, r.source, r.content_type, r.max_bytes);
             // Only for showing. `save_media` writes the file as it is.
             if (outcome == .media) if (try Picture.toPng(a, job.io, outcome.media.bytes)) |done| {
                 outcome.media = .{ .bytes = done.png, .content_type = "image/png" };
@@ -283,10 +283,10 @@ fn receive(job: Job, result: anyerror!matrix.media.DownloadOutcome) !Received {
     };
 }
 
-fn fetch(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, source: events.Source, hint: ?Text) !Outcome {
+fn fetch(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, source: events.Source, hint: ?Text, max_bytes: u64) !Outcome {
     switch (source) {
         .plain => |uri| {
-            const options: matrix.media.DownloadOptions = .{ .max_body_bytes = max_fetch_bytes, .progress = slot.callback() };
+            const options: matrix.media.DownloadOptions = .{ .max_body_bytes = max_bytes, .progress = slot.callback() };
             return self.fetchPlain(a, slot, job, .{ .original = uri }, hint, options);
         },
         .encrypted => |file| {
@@ -304,7 +304,7 @@ fn fetch(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, source: even
             if (job.offline) return refuse(.offline);
             var ciphertext: std.Io.Writer.Allocating = .init(gpa);
             defer ciphertext.deinit();
-            switch (try receive(job, matrix.media.download(job.http, a, &slot.session, file.url, &ciphertext.writer, .{ .max_body_bytes = max_fetch_bytes, .progress = slot.callback() }))) {
+            switch (try receive(job, matrix.media.download(job.http, a, &slot.session, file.url, &ciphertext.writer, .{ .max_body_bytes = max_bytes, .progress = slot.callback() }))) {
                 .content_type => {},
                 .failed => |failure| return .{ .failed = failure },
             }
@@ -340,7 +340,7 @@ fn thumbnail(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request:
     const own: ?events.ThumbnailSource = if (content.info) |info| info.thumbnail_source else null;
     const uri = blk: {
         if (own) |source| switch (source) {
-            .encrypted => |file| return self.fetch(a, slot, job, .{ .encrypted = file }, if (content.info.?.thumbnail_info) |info| info.mimetype else null),
+            .encrypted => |file| return self.fetch(a, slot, job, .{ .encrypted = file }, if (content.info.?.thumbnail_info) |info| info.mimetype else null, max_fetch_bytes),
             .plain => |uri| break :blk uri,
         };
         // A server cannot scale encrypted media.
@@ -383,7 +383,7 @@ fn save(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, source: event
     };
     const is_cached = if (try self.getCache(io, job.key)) |cache| try cache.contains(io, key) else false;
     if (is_cached or job.offline) {
-        const outcome = try self.fetch(a, slot, job, source, null);
+        const outcome = try self.fetch(a, slot, job, source, null, max_fetch_bytes);
         if (outcome == .failed) return outcome;
         writer.interface.writeAll(outcome.media.bytes) catch return writeFailure(&writer);
     } else {

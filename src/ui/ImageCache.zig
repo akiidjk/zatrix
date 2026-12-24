@@ -148,6 +148,11 @@ pub fn get(self: *ImageCache, key: Text) ?Text {
     return entry.bytes;
 }
 
+/// Without counting as a use.
+pub fn peek(self: *const ImageCache, key: Text) ?Text {
+    return if (self.entries.get(key)) |entry| entry.bytes else null;
+}
+
 pub fn contains(self: *const ImageCache, key: Text) bool {
     return self.entries.contains(key);
 }

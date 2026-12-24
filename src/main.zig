@@ -54,16 +54,19 @@ pub fn main(init: nanoui.Init) !void {
     defer iter.deinit();
     while (iter.next()) |arg| {
         if (std.mem.eql(u8, arg, "--preview")) state.preview = true;
-        if (std.mem.eql(u8, arg, "--paper")) state.gallery.preset = 1;
+        if (std.mem.eql(u8, arg, "--paper")) state.forced_theme = 1;
         if (std.mem.eql(u8, arg, "--components")) state.components = true;
     }
     if (state.preview or state.components) {
         state.preferences.enabled = false;
+        state.preferences.unreadable = false;
     } else {
         const has_session_bus = hasLinuxSessionBus(&vars, app.io);
         state.secret_store = SecretStore.platform(has_session_bus, &state.data_root);
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
     }
+    state.workspace.settings.save_failed = state.preferences.unreadable;
+    if (state.forced_theme) |theme| state.gallery.preset = theme;
     defer state.deinit();
     _ = try app.newWindow(.{
         .title = "Zatrix",
@@ -282,6 +285,8 @@ pub const State = struct {
     preview: bool = false,
     data_root: []const u8 = "",
     preferences: Preferences = .{},
+    /// Of the command line, for this run only unless the user picks another one.
+    forced_theme: ?usize = null,
     gallery: Gallery = .{},
     components: bool = false,
     details: bool = false,
@@ -309,7 +314,8 @@ pub const State = struct {
     }
 
     fn currentChoices(self: *const State) Preferences.Choices {
-        return .{ .theme = self.gallery.preset, .look = self.workspace.customization, .app = self.workspace.settings.choices() };
+        const theme = if (self.forced_theme == self.gallery.preset) self.preferences.stored.theme else self.gallery.preset;
+        return .{ .theme = theme, .look = self.workspace.customization, .app = self.workspace.settings.choices() };
     }
 
     fn afterFrame(self: *State, c: *ui.Context) void {
@@ -338,6 +344,7 @@ pub const State = struct {
         // A choice made just before closing.
         const choices = self.currentChoices();
         while (self.preferences.step(self.io, self.data_root, choices) == .waiting) {}
+        self.preferences.retry(self.io, self.data_root);
         self.workspace.deinit(self.io);
         if (self.pending) |*job| self.finish(job.cancel(self.io));
         if (self.session) |*s| s.deinit(gpa);
@@ -2964,6 +2971,27 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     }
     try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
     state.workspace.settings.show_typing = false;
+
+    // If the cache forgets it while it is in view, it does not load over and over.
+    state.workspace.image_cache.clear();
+    for (0..30) |_| {
+        tester.ctx.changed = true;
+        tester.settle(0.05);
+        try std.testing.expectEqual(0, state.workspace.transfers.items.len);
+    }
+    try std.testing.expect(tester.hasText("Load preview"));
+    // It does once it left the view.
+    state.workspace.main_view = .settings;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    state.workspace.main_view = .timeline;
+    for (0..400) |_| {
+        tester.ctx.changed = true;
+        tester.settle(0.05);
+        if (state.workspace.image_cache.contains("mxc://matrix.test/z7img")) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
 
     // 6. Sign out wipes image cache and transfer list.
     try tester.clickText("Sign out");
