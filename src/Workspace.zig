@@ -13,6 +13,7 @@ const Invites = @import("ui/Invites.zig");
 const ThreadView = @import("ui/ThreadView.zig");
 const MediaFiles = @import("ui/MediaFiles.zig");
 const ImageCache = @import("ui/ImageCache.zig");
+const PictureViewer = @import("ui/PictureViewer.zig");
 const ConnectionStates = @import("ui/ConnectionStates.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Settings = @import("ui/Settings.zig");
@@ -210,6 +211,7 @@ staged_attachment: ?ImageCache.StagedAttachment = null,
 staged_count: u64 = 0,
 staged_notice: ?[]u8 = null,
 image_cache: ImageCache = .{},
+picture_viewer: PictureViewer = .{},
 transfers: std.ArrayList(Transfer) = .empty,
 /// Pictures that were loaded without being asked for, by the hash of their cache key.
 /// True once loaded: if the cache forgets such a picture, it may load again after it left the view.
@@ -562,6 +564,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     if (self.staged_notice) |n| gpa.free(n);
     if (self.active_thread_root) |t| gpa.free(t);
     self.image_cache.deinit();
+    self.picture_viewer.deinit();
     self.silent_action_ids.deinit(gpa);
     var rec_iter = self.last_receipts.iterator();
     while (rec_iter.next()) |entry| {
@@ -1547,6 +1550,7 @@ fn closeSearch(self: *Workspace, c: *ui.Context) void {
 }
 
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
+    if (self.picture_viewer.keys(c)) return;
     if (c.shortcut(.{ .key = 'k', .cmd = true })) {
         self.quick_switcher_open = !self.quick_switcher_open;
         self.command_palette_open = false;
@@ -1970,6 +1974,7 @@ fn viewSidePanel(
                     self.openSaveDialogAndSave(sv.source, sv.filename);
                     c.changed = true;
                 },
+                .show => |content| self.picture_viewer.open(c, content, self.selected),
                 .back, .none => {},
             }
             self.renderTransferBar(c, io, sys, true);
@@ -2198,6 +2203,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
 /// A new recovery key is lost once its panel goes, so nothing in the app navigates away from it.
 fn holdRecoveryKey(self: *Workspace, c: *ui.Context) void {
     if (!self.setup.holdsKey()) return;
+    self.picture_viewer.close(c);
     if (self.main_view == .settings and self.settings.tab == .account and !self.quick_switcher_open and !self.command_palette_open) return;
     self.main_view = .settings;
     self.settings.tab = .account;
@@ -2205,6 +2211,15 @@ fn holdRecoveryKey(self: *Workspace, c: *ui.Context) void {
     self.command_palette_open = false;
     c.changed = true;
     c.frameIn(0);
+}
+
+fn viewPicture(self: *Workspace, c: *ui.Context, sys: design.System) void {
+    // Only what is in the window costs memory, so the timeline does not get more expensive.
+    ui.imageLimits(c, .{ .picture_side = 3072, .atlas_side = 4096 });
+    if (!self.picture_viewer.view(c, sys, &self.image_cache, self.selected)) return;
+    const shown = self.picture_viewer.shown orelse return;
+    self.openSaveDialogAndSave(shown.source, shown.label);
+    c.changed = true;
 }
 
 /// Runs after the frame was built, so that it sees where its clicks led.
@@ -2228,6 +2243,8 @@ pub fn view(
     self.handleShortcuts(c);
     self.holdRecoveryKey(c);
     defer self.settleSetup(c);
+    // Over everything else, so after it.
+    defer self.viewPicture(c, system);
     if (session) |signed_in| self.setup.poll(&self.worker, signed_in.user_id);
     // Closed in any way, the room picker forgets the message.
     if (!self.quick_switcher_open) {
@@ -2644,6 +2661,7 @@ pub fn view(
                     self.openSaveDialogAndSave(sv.source, sv.filename);
                     c.changed = true;
                 },
+                .show => |content| self.picture_viewer.open(c, content, self.selected),
                 .none => {},
             }
             if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
@@ -3396,7 +3414,12 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         // All messages are drawn, so only those in view count as used.
         if (in_view) _ = self.image_cache.get(cache_key.?);
         if (cached_bytes) |bytes| {
-            if (!ui.image(c, .{ .key = cache_key.?, .bytes = bytes, .box = box, .radius = design.radii.sm })) {
+            if (real != null) {
+                const picture = PictureViewer.button(c, label);
+                _ = ui.image(c, .{ .key = cache_key.?, .bytes = bytes, .box = box, .radius = design.radii.sm });
+                picture.end();
+                if (picture.clicked()) self.picture_viewer.open(c, content, self.selected);
+            } else {
                 const fallback = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).p(6).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
                 ui.text(c, "Cannot show this picture. Save it to open it elsewhere.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
                 fallback.end();

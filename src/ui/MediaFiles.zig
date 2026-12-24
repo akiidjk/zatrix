@@ -4,6 +4,7 @@ const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const ImageCache = @import("ImageCache.zig");
+const PictureViewer = @import("PictureViewer.zig");
 const MediaFiles = @This();
 
 /// Preview-only view-model types for `--preview` mode.
@@ -41,6 +42,8 @@ pub const Action = union(enum) {
         source: matrix.media_events.Source,
         filename: []const u8,
     },
+    /// Open the picture in the viewer.
+    show: matrix.media_events.MediaContent,
 };
 
 active_tab: usize = 0,
@@ -127,7 +130,9 @@ pub fn viewPanel(
                 ui.key(c, c.print("lm:{d}", .{idx}));
                 const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
                 if (cached_bytes) |bytes| {
-                    if (!ImageCache.thumbnail(c, cache_key.?, bytes, 34, design.radii.sm)) {
+                    if (ui.imageSize(c, cache_key.?, bytes) != null) {
+                        if (thumbnail(c, cache_key.?, bytes, 34, label)) action = .{ .show = media };
+                    } else {
                         const thumb = ui.div(c).size(34, 34).rounded(design.radii.sm).bg(tk.surface_high).center();
                         design.icon(c, if (media.source == .encrypted) .lock else .image, 15, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
                         thumb.end();
@@ -299,7 +304,9 @@ pub fn viewFull(
                 ui.key(c, c.print("fm:{d}", .{idx}));
                 const row = ui.div(c).row().wFull().px(14).py(10).itemsCenter().gap(12).hover(tk.surface_high);
                 if (cached_bytes) |bytes| {
-                    if (!ImageCache.thumbnail(c, cache_key.?, bytes, 48, design.radii.sm)) {
+                    if (ui.imageSize(c, cache_key.?, bytes) != null) {
+                        if (thumbnail(c, cache_key.?, bytes, 48, label)) action = .{ .show = media };
+                    } else {
                         design.icon(c, if (media.source == .encrypted) .lock else .image, 16, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
                     }
                 } else {
@@ -426,4 +433,12 @@ pub fn viewFull(
     }
 
     return action;
+}
+
+/// True if it was clicked.
+fn thumbnail(c: *ui.Context, key: []const u8, bytes: []const u8, side: f32, label: []const u8) bool {
+    const box = PictureViewer.button(c, label);
+    _ = ImageCache.thumbnail(c, key, bytes, side, design.radii.sm);
+    box.end();
+    return box.clicked();
 }

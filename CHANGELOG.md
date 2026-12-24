@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Click a picture to see it over the whole window. Zoom with the wheel, a pinch, a click or `+` and `-`, drag to move it, and close it with Escape.
 - Pin and unpin messages from their menu, and jump to one from the Pinned panel.
 - The three dots beside every message are gone. Point at a message, right-click it, or reach its actions with Tab.
 - Older messages load by themselves while you scroll up, from this device first and then from the server.

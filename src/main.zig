@@ -2764,6 +2764,93 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     }
 }
 
+fn pictureRect(tester: *ui.Tester, bytes: []const u8, viewer: bool) ?ui.Rect {
+    var found: ?ui.Rect = null;
+    for (tester.ctx.nodes.items) |n| if (n.content == .image and n.content.image.source == .encoded and std.mem.eql(u8, n.content.image.source.encoded, bytes)) {
+        // The viewer is drawn last.
+        if (found == null or viewer) found = n.rect;
+    };
+    return found;
+}
+
+/// The picture of the timeline opens over the window, zooms and moves there, and closes again.
+fn viewPicture(state: *State, tester: *ui.Tester, key: []const u8, bytes: []const u8, width: f32, height: f32) !void {
+    const viewer = &state.workspace.picture_viewer;
+    const draft = state.workspace.draftFor("!plain:matrix.test").?;
+    const small = pictureRect(tester, bytes, false).?;
+    const middle: ui.Point = .{ .x = 520, .y = 384 };
+    tester.click(small.x + 5, small.y + 5);
+    tester.settle(0.2);
+    try std.testing.expectEqualStrings(key, viewer.shown.?.key);
+    try std.testing.expect(tester.hasText("100%"));
+    // A small picture keeps its size, in the middle below the bar.
+    var rect = pictureRect(tester, bytes, true).?;
+    try std.testing.expectEqual(width, rect.w);
+    try std.testing.expectApproxEqAbs(middle.x, rect.x + rect.w / 2, 1);
+    try std.testing.expectApproxEqAbs(middle.y, rect.y + rect.h / 2, 1);
+
+    // The wheel zooms, and does not scroll what is behind.
+    tester.scroll(middle.x, middle.y, 96);
+    rect = pictureRect(tester, bytes, true).?;
+    try std.testing.expect(rect.w > width * 1.5 and rect.w < width * 1.7);
+    try std.testing.expectApproxEqAbs(rect.w / rect.h, width / height, 0.1);
+    tester.scroll(middle.x, middle.y, -960);
+    try std.testing.expectEqual(1, viewer.zoom);
+    tester.pinch(middle.x, middle.y, 2, 0, 0);
+    try std.testing.expectEqual(2, viewer.zoom);
+
+    // Keys zoom too, and never reach the message.
+    tester.typeText("+0xy");
+    tester.settle(0.1);
+    try std.testing.expectEqual(1, viewer.zoom);
+    try std.testing.expectEqualStrings("", draft.text());
+
+    // A click zooms in where it is, and out again.
+    tester.click(middle.x + 20, middle.y);
+    try std.testing.expectEqual(2.5, viewer.zoom);
+    tester.click(middle.x, middle.y);
+    try std.testing.expectEqual(1, viewer.zoom);
+
+    // What is larger than the window can be moved, up to its edge.
+    tester.settle(0.1);
+    for (0..3) |_| {
+        try tester.clickText("Zoom in");
+        tester.settle(0.1);
+    }
+    try std.testing.expectEqual(8, viewer.zoom);
+    state.workspace.picture_viewer.zoom = 30;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    tester.drag(middle.x, middle.y, middle.x - 240, middle.y);
+    try std.testing.expectApproxEqAbs(0.6, viewer.center.x, 0.001);
+    try std.testing.expectEqual(30, viewer.zoom);
+    tester.drag(100, middle.y, 1000, middle.y);
+    tester.drag(100, middle.y, 1000, middle.y);
+    tester.drag(100, middle.y, 1000, middle.y);
+    try std.testing.expectApproxEqAbs(1040.0 / (30 * width) / 2.0, viewer.center.x, 0.001);
+
+    // Escape closes only the viewer, and a click beside the picture does the same.
+    _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
+    tester.settle(0.1);
+    try std.testing.expect(viewer.shown == null);
+    tester.click(small.x + 5, small.y + 5);
+    tester.settle(0.1);
+    try std.testing.expect(viewer.shown != null);
+    tester.click(20, 700);
+    tester.settle(0.1);
+    try std.testing.expect(viewer.shown == null);
+
+    // It never outlives the room it was opened in, nor the bytes of the picture.
+    tester.click(small.x + 5, small.y + 5);
+    state.workspace.pending_select = try gpa.dupe(u8, "!enc:matrix.test");
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(viewer.shown == null);
+    state.workspace.pending_select = try gpa.dupe(u8, "!plain:matrix.test");
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+}
+
 test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline PNG preview, save, and sign-out wipe" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -2947,6 +3034,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     }
     try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
     try std.testing.expect(saw_image);
+    try viewPicture(&state, &tester, "mxc://matrix.test/z7img", png_bytes, png_width, png_height);
 
     // 5. Save media via headless seam writes exact bytes to disk.
     const media_src = state.workspace.reader.messages.items[0].media.?.source;
