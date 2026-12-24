@@ -36,6 +36,8 @@ pub const Room = struct {
     notify_mode: ?PushRules.Mode = null,
     members: []const RoomMember = &.{},
     pinned_event_ids: []const Text = &.{},
+    /// The picture of each member that has one, as the member wrote it.
+    avatars: std.StringHashMapUnmanaged(Text) = .empty,
 };
 /// A room that invited the user. Built from stripped state, so every field is unproven text of a stranger.
 pub const Invite = struct {
@@ -703,7 +705,7 @@ pub const Worker = struct {
         return @ptrCast(list);
     }
 
-    fn extractMembers(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) ![]const RoomMember {
+    fn extractMembers(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, avatars: *std.StringHashMapUnmanaged(Text)) ![]const RoomMember {
         var list: std.ArrayList(RoomMember) = .empty;
         for (room.state.keys(), room.state.values()) |key, event| {
             if (!std.mem.eql(u8, key.event_type, "m.room.member")) continue;
@@ -719,6 +721,7 @@ pub const Worker = struct {
             const user_copy = try a.dupe(u8, key.state_key);
             const display_copy: ?Text = if (string(content, "displayname")) |dn| try a.dupe(u8, dn) else null;
             try list.append(a, .{ .user_id = user_copy, .display_name = display_copy });
+            if (string(content, "avatar_url")) |url| if (url.len > 0) try avatars.put(a, user_copy, try a.dupe(u8, url));
         }
         std.mem.sort(RoomMember, list.items, {}, struct {
             fn less(_: void, x: RoomMember, y: RoomMember) bool {
@@ -851,7 +854,8 @@ pub const Worker = struct {
                 continue;
             }
             const encrypted = Crypto.isEncrypted(entry.value_ptr);
-            const members = try extractMembers(a, entry.value_ptr);
+            var avatars: std.StringHashMapUnmanaged(Text) = .empty;
+            const members = try extractMembers(a, entry.value_ptr, &avatars);
             const member_count = @max(entry.value_ptr.joined_member_count, @as(u64, members.len));
             try list.append(a, .{
                 .id = id,
@@ -862,6 +866,7 @@ pub const Worker = struct {
                 .joined_member_count = member_count,
                 .notify_mode = if (rules) |r| PushRules.mode(r, id) else null,
                 .members = members,
+                .avatars = avatars,
                 .pinned_event_ids = try extractPinnedEventIds(a, entry.value_ptr),
             });
         }
@@ -1153,6 +1158,7 @@ pub const Worker = struct {
             .redact_event => |*request| return self.redactEvent(io, a, ctx, request),
             .set_room_notifications => |r| return PushRules.set(io, a, http, ctx.session, &self.client.?.store, r.room_id, r.mode),
             .focus_moderation => |focus| return self.focusModeration(focus),
+            .count_messages => |request| return Moderation.countMessages(io, db, request),
             .search_server => |request| return Search.server(io, a, http, ctx.session, &self.client.?.store, request),
             .search_history => |request| return Search.history(io, a, &self.crypto, db, request),
             else => {},
@@ -1251,6 +1257,10 @@ pub const Worker = struct {
             }
             if (action.request == .focus_moderation) {
                 action.outcome = self.focusModeration(action.request.focus_moderation) catch |err| .{ .failed = .fromError(err) };
+                continue;
+            }
+            if (action.request == .count_messages) {
+                action.outcome = Moderation.countMessages(io, db, action.request.count_messages) catch |err| .{ .failed = .fromError(err) };
                 continue;
             }
             if (action.request == .search_history) {

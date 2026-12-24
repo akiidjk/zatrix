@@ -483,6 +483,11 @@ pub fn step(self: *View, timeline: Timeline) Step {
     return .too_old;
 }
 
+/// The message of a search result is still being loaded.
+pub fn isJumping(self: *const View) bool {
+    return if (self.jump) |jump| !jump.done else false;
+}
+
 /// Whether the timeline has to scroll to this message now.
 pub fn wantsScroll(self: *const View, event_id: ?Text) bool {
     const jump = self.jump orelse return false;

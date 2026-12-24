@@ -231,8 +231,28 @@ test "name, topic and join rule: one write each, and the topic keeps unknown fie
     try std.testing.expectEqual(4, party.hub.count("PUT "));
 }
 
+test "pinning adds to the list on the server and keeps what it does not know" {
+    var party: Party = undefined;
+    try party.start();
+    defer party.deinit();
+    try govern(&party.hub, alice, admin_levels);
+    try party.synced(alice);
+    const path = "PUT " ++ rooms_path ++ "state/m.room.pinned_events";
+    // Not synced yet, as a pin of someone else a moment ago.
+    try party.hub.setState(room, "m.room.pinned_events", "", bob, "{\"pinned\":[\"$a\"],\"org.example.note\":1}");
+
+    try party.expect(.{ .pin_message = .{ .room_id = room, .event_id = "$b", .pinned = true } }, null);
+    try std.testing.expectEqualStrings("{\"pinned\":[\"$a\",\"$b\"],\"org.example.note\":1}", try lastBody(&party.hub, path));
+    try party.expect(.{ .pin_message = .{ .room_id = room, .event_id = "$b", .pinned = true } }, null);
+    try std.testing.expectEqual(1, party.hub.count(path));
+    try party.expect(.{ .pin_message = .{ .room_id = room, .event_id = "$a", .pinned = false } }, null);
+    try std.testing.expectEqualStrings("{\"pinned\":[\"$b\"],\"org.example.note\":1}", try lastBody(&party.hub, path));
+    try party.expect(.{ .pin_message = .{ .room_id = other, .event_id = "$c", .pinned = true } }, null);
+    try std.testing.expectEqualStrings("{\"pinned\":[\"$c\"]}", try lastBody(&party.hub, "PUT "));
+}
+
 /// The window, signed in as alice with the member list of the room open.
-const App = struct {
+pub const App = struct {
     hub: TestHomeserver,
     tmp: std.testing.TmpDir,
     root: [:0]u8,
@@ -240,7 +260,7 @@ const App = struct {
     tester: ui.Tester,
 
     /// Without a `creator`, the room has no create or power level event.
-    fn start(self: *App, creator: ?Text, levels: Text) !void {
+    pub fn start(self: *App, creator: ?Text, levels: Text) !void {
         try startHub(&self.hub);
         if (creator) |user| try govern(&self.hub, user, levels);
         try self.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"from bob\"}");
@@ -266,7 +286,7 @@ const App = struct {
         try self.waitText("Robert");
     }
 
-    fn deinit(self: *App) void {
+    pub fn deinit(self: *App) void {
         self.tester.deinit();
         self.state.deinit();
         self.hub.deinit();
@@ -279,12 +299,12 @@ const App = struct {
         self.frame();
     }
 
-    fn frame(self: *App) void {
+    pub fn frame(self: *App) void {
         self.tester.ctx.changed = true;
         self.tester.settle(0.1);
     }
 
-    fn waitText(self: *App, text: Text) !void {
+    pub fn waitText(self: *App, text: Text) !void {
         // Generous: the machine that runs the tests may be busy.
         for (0..4000) |_| {
             self.tester.settle(0.05);
@@ -305,8 +325,13 @@ const App = struct {
         return error.TextTimeout;
     }
 
-    fn click(self: *App, label: Text) !void {
+    pub fn click(self: *App, label: Text) !void {
         try self.tester.clickText(label);
+        self.frame();
+    }
+
+    pub fn escape(self: *App) void {
+        _ = self.tester.shortcut(.{ .key = ui.Shortcut.escape });
         self.frame();
     }
 
@@ -314,8 +339,10 @@ const App = struct {
     fn messageActions(self: *App) !void {
         for (0..4000) |_| {
             self.tester.settle(0.05);
-            if (self.tester.findText("···")) |rect| {
-                self.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+            for (self.tester.ctx.a11y_items.items) |item| {
+                if (!std.mem.eql(u8, item.label, "Message actions")) continue;
+                const rect = self.tester.ctx.rects.get(item.id) orelse continue;
+                self.tester.secondaryClick(rect.x - 40, rect.y + 6);
                 self.frame();
                 return;
             }
@@ -324,6 +351,45 @@ const App = struct {
         return error.TextTimeout;
     }
 };
+
+test "a click on a sender opens their card, which counts what they wrote in every part of the history" {
+    var app: App = undefined;
+    try app.start(alice, admin_levels);
+    defer app.deinit();
+    app.state.workspace.side_panel_open = false;
+    app.frame();
+    // A click beside the card closes it.
+    try app.click(bob);
+    try std.testing.expect(app.tester.hasText("Messages here"));
+    // Neither Tab nor a dropped file reaches what is behind.
+    for (0..60) |_| {
+        app.tester.key(.tab);
+        try std.testing.expect(app.tester.ctx.focus != app.state.workspace.draftFor(room).?.last_id);
+    }
+    app.tester.drop(600, 360, &.{"file:///synthetic"}, "");
+    try std.testing.expect(app.state.workspace.staged_notice == null);
+    app.tester.click(4, 700);
+    app.frame();
+    try std.testing.expect(!app.tester.hasText("Messages here"));
+
+    try app.hub.receiveMessage(room, alice, "{\"msgtype\":\"m.text\",\"body\":\"from alice\"}");
+    try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"* new\",\"m.new_content\":{\"msgtype\":\"m.text\",\"body\":\"new\"},\"m.relates_to\":{\"rel_type\":\"m.replace\",\"event_id\":\"$event0\"}}");
+    // Of an encrypted edit, only the relation can be read.
+    try app.hub.receive(room, bob, "m.room.encrypted", "{\"algorithm\":\"m.megolm.v1.aes-sha2\",\"ciphertext\":\"x\",\"m.relates_to\":{\"rel_type\":\"m.replace\",\"event_id\":\"$event0\"}}");
+    // More than one request reads.
+    for (0..2100) |_| try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"again\"}");
+    try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"last one\"}");
+    try app.waitText("last one");
+    try app.click(bob);
+    try app.waitText("Robert");
+    try app.waitText("2102");
+    for ([_]Text{ "Messages here", "First message", "Last message", "Rooms you share", "In this room" }) |label| try std.testing.expect(app.tester.hasText(label));
+    try app.waitText("Remove from room");
+    try app.click("Copy ID");
+    try std.testing.expectEqualStrings(bob, app.tester.clipboard.items);
+    app.escape();
+    try std.testing.expect(!app.tester.hasText("Messages here"));
+}
 
 test "denied actions are hidden" {
     var app: App = undefined;
@@ -334,9 +400,11 @@ test "denied actions are hidden" {
     for ([_]Text{ "Remove from room", "Ban", "Make Admin", "Make Moderator", "Make User" }) |label| {
         try std.testing.expect(!app.tester.hasText(label));
     }
+    app.escape();
     try app.messageActions();
     try std.testing.expect(app.tester.hasText("Reply"));
     try std.testing.expect(!app.tester.hasText("Delete"));
+    try std.testing.expect(!app.tester.hasText("Pin"));
     app.state.workspace.side_panel_tab = .details;
     app.frame();
     try app.waitText("Join rule: Invite only");
@@ -437,6 +505,22 @@ test "the message of another user is deleted after a confirmation that names the
     try std.testing.expectEqual(1, app.hub.count("/redact/"));
 }
 
+test "a message is pinned from its menu, shown from the panel and unpinned" {
+    var app: App = undefined;
+    try app.start(alice, admin_levels);
+    defer app.deinit();
+    try app.messageActions();
+    try app.waitText("Pin");
+    try app.click("Pin");
+    app.state.workspace.side_panel_tab = .pinned;
+    try app.waitText("Unpin");
+    try app.click("Show message");
+    try std.testing.expect(app.state.workspace.search.isTarget("$event0"));
+    try app.click("Unpin");
+    try app.waitText("No pinned messages in this room.");
+    try std.testing.expectEqual(2, app.hub.count("PUT "));
+}
+
 test "making someone Admin warns that it cannot be undone, and name and join rule change through sync" {
     var app: App = undefined;
     try app.start(alice, admin_levels);
@@ -451,6 +535,7 @@ test "making someone Admin warns that it cannot be undone, and name and join rul
     try std.testing.expect(app.tester.hasText("You cannot undo this."));
     try app.click("Confirm role");
     try app.waitText("Role: Admin");
+    app.escape();
 
     app.state.workspace.side_panel_tab = .details;
     app.frame();

@@ -37,12 +37,16 @@ pub const Request = union(enum) {
     set_room_notifications: struct { room_id: Text, mode: PushRules.Mode },
     /// What the moderation panel shows. Only changes the next room snapshot.
     focus_moderation: Moderation.Focus,
+    /// Counts what a user wrote, in the history on this device.
+    count_messages: Moderation.CountMessages,
     kick_user: matrix.rooms.ModerationRequest,
     ban_user: matrix.rooms.ModerationRequest,
     unban_user: matrix.rooms.ModerationRequest,
     set_role: struct { room_id: Text, user_id: Text, role: Moderation.Role },
     set_room_name: struct { room_id: Text, name: Text },
     set_room_topic: struct { room_id: Text, topic: Text },
+    /// Adds the event to the pinned messages of the room, or takes it away.
+    pin_message: struct { room_id: Text, event_id: Text, pinned: bool },
     /// Public, or invite only.
     set_join_rule: struct { room_id: Text, public: bool },
     /// One page of the server search.
@@ -51,7 +55,8 @@ pub const Request = union(enum) {
     search_history: Search.History,
 
     cross_signing_status,
-    user_identity: struct { user_id: Text },
+    /// `fetch` asks the server for the keys of the user first, so that a null identity is proven.
+    user_identity: struct { user_id: Text, fetch: bool = false },
     user_devices: struct { user_id: Text },
     set_device_trust: struct { user_id: Text, device_id: Text, trust: Crypto.LocalTrust },
     set_user_trust: struct { user_id: Text, trust: Crypto.UserTrust },
@@ -67,6 +72,8 @@ pub const Request = union(enum) {
     recover: struct { recovery_key: Text },
     export_room_keys: struct { path: Text, passphrase: Text, room_id: ?Text = null },
     import_room_keys: struct { path: Text, passphrase: Text },
+    /// Writes a new file that only the user can read, and never replaces one.
+    save_recovery_key: struct { path: Text, recovery_key: Text },
 
     fetch_media: struct { source: matrix.media_events.Source, content_type: ?Text = null, max_bytes: u64 = @import("Media.zig").max_fetch_bytes },
     fetch_thumbnail: Thumbnail,
@@ -75,10 +82,18 @@ pub const Request = union(enum) {
     send_relation: SendRelation,
     redact_event: RedactEvent,
 
+    /// The profile of the account, as the server has it.
+    own_profile,
+    /// Empty for none.
+    set_display_name: Text,
+    /// Uploads a local picture and shows it to everyone.
+    set_avatar: struct { path: Text },
+    remove_avatar,
+
     /// Transfers run beside the sync loop, and everything else runs inside the work step.
     pub fn isTransfer(self: Request) bool {
         return switch (self) {
-            .fetch_media, .fetch_thumbnail, .save_media => true,
+            .fetch_media, .fetch_thumbnail, .save_media, .set_avatar => true,
             .send_media => |media| media.uploaded == null,
             else => false,
         };
@@ -87,7 +102,8 @@ pub const Request = union(enum) {
     /// Needs no server, so it also runs while offline.
     pub fn isLocal(self: Request) bool {
         return switch (self) {
-            .cross_signing_status, .user_identity, .user_devices, .export_room_keys, .import_room_keys, .disable_backup, .search_history, .focus_moderation => true,
+            .cross_signing_status, .user_devices, .export_room_keys, .import_room_keys, .disable_backup, .save_recovery_key, .search_history, .focus_moderation, .count_messages => true,
+            .user_identity => |r| !r.fetch,
             else => false,
         };
     }
@@ -178,6 +194,8 @@ pub const Outcome = union(enum) {
     directory: Directory,
     search_page: Search.Page,
     history_page: Search.HistoryPage,
+    activity: Moderation.Activity,
+    profile: struct { display_name: ?Text = null, avatar_url: ?Text = null },
     backfilled: struct {
         saved: usize,
         /// The room has another gap that can be fetched with the same request.
@@ -366,6 +384,7 @@ fn secrets(self: *const Action) [1]?Text {
         .bootstrap_cross_signing => |r| r.password,
         .enable_backup => |r| r.recovery_key,
         .recover => |r| r.recovery_key,
+        .save_recovery_key => |r| r.recovery_key,
         inline .export_room_keys, .import_room_keys => |r| r.passphrase,
         else => null,
     }};

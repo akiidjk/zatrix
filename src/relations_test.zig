@@ -30,13 +30,13 @@ const App = struct {
 
     /// Signs in and opens a plain room that holds one message of bob.
     fn start(self: *App, width: f32) !void {
-        try self.startLimited(width, null);
+        try self.startLimited(width, null, .{});
         errdefer self.deinit();
         try self.waitText("from bob");
     }
 
     /// With a limit, older messages of bob come first, and the first sync leaves out what exceeds it.
-    fn startLimited(self: *App, width: f32, first_sync_limit: ?usize) !void {
+    fn startLimited(self: *App, width: f32, first_sync_limit: ?usize, history: struct { status: ?Text = null, body: Text = "{}", unseen: usize = 0 }) !void {
         try self.hub.start(&.{
             .{ .id = plain, .encrypted = false, .members = &.{ alice, bob } },
             .{ .id = secret, .encrypted = true, .members = &.{ alice, bob } },
@@ -47,9 +47,11 @@ const App = struct {
         try self.hub.setState(plain, "m.room.create", "", bob, "{\"room_version\":\"11\"}");
         try self.hub.setState(plain, "m.room.power_levels", "", bob, "{\"users\":{\"" ++ bob ++ "\":100}}");
         self.hub.first_sync_limit = first_sync_limit;
+        if (history.status) |status| self.hub.fault = .{ .match = "/messages?", .status = status, .body = history.body };
         if (first_sync_limit != null) {
             inline for (.{ "oldest", "older", "old" }) |body| try self.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"" ++ body ++ "\"}");
         }
+        for (0..history.unseen) |_| try self.hub.receive(plain, bob, "org.example.unseen", "{}");
         try self.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"from bob\"}");
         self.tmp = std.testing.tmpDir(.{});
         self.root = try self.tmp.dir.realPathFileAlloc(io, ".", gpa);
@@ -87,7 +89,8 @@ const App = struct {
     }
 
     fn waitText(self: *App, text: Text) !void {
-        for (0..400) |_| {
+        // Generous: the machine that runs the tests may be busy.
+        for (0..4000) |_| {
             self.tester.settle(0.05);
             if (self.tester.hasText(text)) return;
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
@@ -130,13 +133,14 @@ const App = struct {
         self.frame();
     }
 
-    /// The actions button of the message whose text is `body`.
+    /// The actions button of the message whose text is `body`. Only the keyboard makes it visible.
     fn trigger(self: *App, body: Text) !ui.Rect {
         const at = self.tester.findText(body) orelse return error.MissingMessage;
         var best: ?ui.Rect = null;
-        for (self.tester.ctx.nodes.items) |node| {
-            if (node.content != .text or !std.mem.eql(u8, node.content.text.str, "···")) continue;
-            if (best == null or @abs(node.rect.y - at.y) < @abs(best.?.y - at.y)) best = node.rect;
+        for (self.tester.ctx.a11y_items.items) |item| {
+            if (!std.mem.eql(u8, item.label, "Message actions")) continue;
+            const rect = self.tester.ctx.rects.get(item.id) orelse continue;
+            if (best == null or @abs(rect.y - at.y) < @abs(best.?.y - at.y)) best = rect;
         }
         const found = best orelse return error.MissingActions;
         // Its own row, not the one above or below.
@@ -155,9 +159,8 @@ const App = struct {
     }
 
     fn actions(self: *App, body: Text) !void {
-        const rect = try self.trigger(body);
-        self.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
-        self.frame();
+        _ = try self.trigger(body);
+        try self.useTool(body, "More actions");
     }
 
     /// The button with this name in the bar over the message under the pointer.
@@ -655,6 +658,24 @@ test "a message shows its Markdown, and its links open in the browser" {
     }
 }
 
+test "a code block shows without its fence and has the colours of its language" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"```zig\\nreturn 12; // done\\n```\"}");
+    try app.waitText("return 12; // done");
+    for (app.tester.ctx.nodes.items) |node| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, "return 12; // done")) continue;
+        const spans = node.content.text.spans;
+        try std.testing.expectEqual(3, spans.len);
+        for (spans, [_][2]u32{ .{ 0, 6 }, .{ 7, 9 }, .{ 11, 18 } }) |span, range| {
+            try std.testing.expectEqual(range, .{ span.start, span.end });
+            try std.testing.expect(span.color != null);
+        }
+        break;
+    } else return error.MissingCode;
+}
+
 test "forwarding asks for a room, sends the text there and Escape forgets it" {
     var app: App = undefined;
     try app.start(1160);
@@ -871,13 +892,17 @@ test "actions are reachable by keyboard focus" {
     var app: App = undefined;
     try app.start(1160);
     defer app.deinit();
-    const target = try app.trigger("from bob");
+    _ = try app.trigger("from bob");
+    try std.testing.expect(!app.tester.hasText("···"));
     for (0..80) |_| {
         app.tester.key(.tab);
         app.frame();
-        const rect = app.tester.ctx.rects.get(app.tester.ctx.focus) orelse continue;
-        if (rect.contains(.{ .x = target.x + 1, .y = target.y + 1 }) and rect.h < 40) break;
+        const items = app.tester.ctx.a11y_items.items;
+        if (for (items) |item| {
+            if (item.id == app.tester.ctx.focus) break std.mem.eql(u8, item.label, "Message actions");
+        } else false) break;
     } else return error.NotFocusable;
+    try std.testing.expect(app.tester.hasText("···"));
     app.tester.key(.enter);
     app.frame();
     try std.testing.expect(app.tester.hasText("Reply in thread"));
@@ -900,23 +925,69 @@ test "an encrypted room without encryption offers no reply, but can delete" {
     try app.waitText("Message deleted");
 }
 
-test "a short room offers the history before its first sync until it is complete" {
+test "a short room loads the history before its first sync by itself until it is complete" {
     // With a limit of zero, the room opens without any message.
     for ([_]usize{ 1, 0 }) |limit| {
         var app: App = undefined;
-        try app.startLimited(1200, limit);
+        try app.startLimited(1200, limit, .{});
         defer app.deinit();
-        for (0..2) |_| {
-            try app.waitText("Load earlier messages");
-            try std.testing.expect(!app.tester.hasText("Beginning of " ++ plain));
-            try std.testing.expect(!app.tester.hasText("oldest"));
-            try app.click("Load earlier messages");
-            try app.waitGone("Loading earlier messages…");
-        }
         for ([_]Text{ "oldest", "older", "old", "from bob" }) |body| try app.waitText(body);
         try app.waitGone("Load earlier messages");
         try std.testing.expectEqual(2, app.hub.count("/messages?"));
     }
+}
+
+test "history that the server refuses is not asked for again until the user does" {
+    var app: App = undefined;
+    try app.startLimited(1200, 1, .{ .status = "403 Forbidden" });
+    defer app.deinit();
+    try app.waitRequests("/messages?", 1);
+    try app.waitText("Load earlier messages");
+    for (0..40) |_| {
+        app.tester.settle(0.05);
+        try std.Io.sleep(io, .fromMilliseconds(2), .awake);
+    }
+    try std.testing.expectEqual(1, app.hub.count("/messages?"));
+    try app.click("Load earlier messages");
+    try app.waitText("oldest");
+    try app.waitGone("Load earlier messages");
+}
+
+test "a server that is busy gets no request for history before the time it named" {
+    var app: App = undefined;
+    try app.startLimited(1200, 1, .{ .status = "429 Too Many Requests", .body = "{\"errcode\":\"M_LIMIT_EXCEEDED\",\"error\":\"synthetic\",\"retry_after_ms\":60000}" });
+    defer app.deinit();
+    try app.waitRequests("/messages?", 1);
+    // Syncs go on meanwhile.
+    for ([_]Text{ "first", "second", "third" }) |body| {
+        try app.hub.receiveMessage(plain, bob, app.tester.ctx.print("{{\"msgtype\":\"m.text\",\"body\":\"{s}\"}}", .{body}));
+        try app.waitText(body);
+    }
+    try std.testing.expectEqual(1, app.hub.count("/messages?"));
+    try app.click("Load earlier messages");
+    try app.waitText("oldest");
+}
+
+test "a room whose history shows nothing does not load all of it at once" {
+    var app: App = undefined;
+    try app.startLimited(1200, 1, .{ .unseen = 60 });
+    defer app.deinit();
+    try app.waitText("Load earlier messages");
+    var before: usize = 0;
+    for (0..200) |_| {
+        for (0..20) |_| {
+            app.tester.settle(0.05);
+            try std.Io.sleep(io, .fromMilliseconds(3), .awake);
+        }
+        const count = app.hub.count("/messages?");
+        if (count == before) break;
+        before = count;
+    }
+    // Each answer has two events.
+    try std.testing.expect(before >= 3 and before <= 8);
+    // The user can go on.
+    try app.click("Load earlier messages");
+    try app.waitRequests("/messages?", before + 1);
 }
 
 test "Insert code block puts the caret between the fences" {

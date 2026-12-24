@@ -5,6 +5,7 @@ const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
+const Avatars = @import("Avatars.zig");
 const Moderation = @This();
 const Client = Inbox.Moderation;
 const Text = []const u8;
@@ -17,6 +18,7 @@ pub const Env = struct {
     /// Scopes text fields, so no undo history crosses sessions or rooms.
     generation: u64,
     seen_edit_ids: *std.AutoHashMapUnmanaged(u64, void),
+    avatars: *Avatars,
 };
 
 /// Where a request was started, which is where its failure shows.
@@ -37,8 +39,12 @@ const Confirm = enum { none, kick, ban, user, moderator, admin, public };
 pub const FullTab = enum { general, members, banned };
 
 env: ?Env = null,
-/// Selected member.
+/// The user whose card is open.
 member: ?[]u8 = null,
+/// What the user wrote here. Counted when the card opens.
+activity: Client.Activity = .{},
+/// The request that counts, or null if it failed.
+counting: ?u64 = null,
 bans_open: bool = false,
 full_tab: FullTab = .general,
 confirm: Confirm = .none,
@@ -84,17 +90,27 @@ fn select(self: *Moderation, user_id: ?Text) void {
     self.member = next;
     self.confirm = .none;
     self.reason.set("");
+    self.activity = .{};
+    self.counting = null;
+    if (next) |id| self.count(id);
 }
 
-/// Selects a member, or closes the selected one.
-pub fn toggle(self: *Moderation, user_id: Text) void {
-    const open = if (self.member) |selected| std.mem.eql(u8, selected, user_id) else false;
-    self.select(if (open) null else user_id);
+fn count(self: *Moderation, user_id: Text) void {
+    const env = self.env orelse return;
+    self.counting = env.worker.submit(.{ .count_messages = .{ .room_id = env.room, .user_id = user_id, .so_far = self.activity } });
+}
+
+/// Opens the card of a user of the room.
+pub fn open(self: *Moderation, c: *ui.Context, user_id: Text) void {
+    self.select(user_id);
+    // The field that had it must not get what is typed now.
+    c.focus = 0;
+    c.changed = true;
 }
 
 /// Closes the innermost layer. False if there was none.
 pub fn escape(self: *Moderation) bool {
-    if (self.confirm != .none) self.confirm = .none else if (self.editing != null) self.editing = null else return false;
+    if (self.confirm != .none) self.confirm = .none else if (self.member != null) self.select(null) else if (self.editing != null) self.editing = null else return false;
     return true;
 }
 
@@ -120,6 +136,13 @@ pub fn state(self: *const Moderation) ?*const Client.State {
 pub fn complete(self: *Moderation, action: *Inbox.Action) bool {
     switch (action.request) {
         .focus_moderation => {},
+        .count_messages => if (self.counting == action.id) {
+            self.counting = null;
+            if (action.outcome.? == .activity) {
+                self.activity = action.outcome.?.activity;
+                if (!self.activity.done) self.count(self.member.?);
+            }
+        },
         .kick_user, .ban_user, .unban_user, .set_role, .set_room_name, .set_room_topic, .set_join_rule => {
             const outcome = action.outcome.?;
             if (self.op) |*op| if (op.id == action.id) {
@@ -130,6 +153,8 @@ pub fn complete(self: *Moderation, action: *Inbox.Action) bool {
                 }
                 if (op.control == .name or op.control == .topic) self.editing = null;
                 if (op.control == .member) self.reason.set("");
+                // The user is gone, and so are their details.
+                if (action.request == .kick_user or action.request == .ban_user) if (self.member) |id| if (op.target == hashOf(id)) self.select(null);
                 self.op = null;
             };
         },
@@ -198,10 +223,75 @@ fn field(self: *Moderation, c: *ui.Context, buffer: *ui.TextBuffer, key: Text, p
     if (buffer.last_id != 0) env.seen_edit_ids.put(gpa, buffer.last_id, {}) catch {};
 }
 
-/// The full ID, role and actions of `user_id`, if it is the selected member.
-pub fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text) void {
-    const selected = self.member orelse return;
-    if (!std.mem.eql(u8, selected, user_id)) return;
+/// The card of the selected user, over the whole window. Only what was synced to this device, so
+/// opening it tells no server anything.
+pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, me: Text) void {
+    const user_id = self.member orelse return;
+    const env = self.env orelse return;
+    const tk = sys.tokens;
+    // What is behind cannot be reached with Tab.
+    c.focusable_ids.clearRetainingCapacity();
+    ui.key(c, "user-card");
+    const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
+    defer backdrop.end();
+    const beside = c.interact(backdrop.index, .{});
+    const modal = ui.div(c).column().w(@min(400, c.size.w - 32)).maxH(@max(120, c.size.h - 100)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).p(14).gap(10).scrollY().occlude();
+    defer modal.end();
+
+    var name: ?Text = null;
+    var in_room = false;
+    var shared: usize = 0;
+    for (rooms) |room| for (room.members) |member| {
+        if (!std.mem.eql(u8, member.user_id, user_id)) continue;
+        shared += 1;
+        if (std.mem.eql(u8, room.id, env.room)) {
+            in_room = true;
+            name = member.display_name;
+        }
+        break;
+    };
+    {
+        const top = ui.div(c).row().wFull().gap(12).itemsCenter();
+        defer top.end();
+        const avatar = ui.div(c).size(48, 48).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
+        env.avatars.view(c, avatar, user_id, @import("../Workspace.zig").initial(name orelse user_id), 48, sys.radius, 18);
+        avatar.end();
+        const column = ui.div(c).column().grow().gap(2);
+        defer column.end();
+        ui.text(c, design.clip(name orelse user_id), .{ .size = sys.scaleFont(15), .weight = .semibold, .truncate = .ellipsis });
+        note(c, sys, if (std.mem.eql(u8, user_id, me)) "You" else if (in_room) "In this room" else "Not in this room");
+    }
+    const id_row = ui.div(c).row().wFull().gap(8).itemsCenter();
+    const id_text = ui.div(c).grow();
+    ui.text(c, design.clip(user_id), .{ .size = 12, .wrap = true });
+    id_text.end();
+    if (ui.button(c, "Copy ID", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) c.clipboard.write(c.clipboard.ctx, user_id);
+    id_row.end();
+    design.hLine(c, tk.outline_variant);
+
+    const activity = self.activity;
+    const failed = !activity.done and self.counting == null;
+    fact(c, sys, "Messages here", if (failed) "Unknown" else c.print("{d}{s}", .{ activity.messages, if (activity.done) "" else "…" }));
+    if (activity.first_ms) |ms| fact(c, sys, "First message", sys.chat.clock.date(c, sys.chat.clock.day(ms)));
+    if (activity.last_ms) |ms| fact(c, sys, "Last message", sys.chat.clock.date(c, sys.chat.clock.day(ms)));
+    if (!std.mem.eql(u8, user_id, me)) fact(c, sys, "Rooms you share", c.print("{d}", .{shared}));
+    note(c, sys, "Counted in the history on this device. Scroll up in the room to load more.");
+    self.details(c, sys, user_id);
+    if (ui.button(c, "Close", .{ .variant = .ghost, .size = 12, .width = .fill, .focusable = true }).clicked or beside.clicked) {
+        self.select(null);
+        c.changed = true;
+    }
+}
+
+fn fact(c: *ui.Context, sys: design.System, label: Text, value: Text) void {
+    const row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8);
+    defer row.end();
+    ui.text(c, label, .{ .size = 12, .color = sys.tokens.on_surface_variant });
+    ui.text(c, value, .{ .size = 12, .weight = .semibold });
+}
+
+/// The role and actions of the selected user, once the worker checked them.
+fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text) void {
     const found = self.state() orelse return;
     const member = found.member orelse return;
     if (!std.mem.eql(u8, member.user_id, user_id)) return;
@@ -211,7 +301,6 @@ pub fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: T
     const box = ui.div(c).column().wFull().gap(6);
     defer box.end();
     design.hLine(c, sys.tokens.outline_variant);
-    ui.text(c, shown, .{ .size = 11, .wrap = true });
     const role = if (member.creator)
         "Creator"
     else if (member.level) |level| switch (level) {
@@ -309,10 +398,9 @@ pub fn others(self: *Moderation, c: *ui.Context, sys: design.System) void {
     if (found.invited.len > 0) ui.text(c, "Invited", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
     for (found.invited) |invited| {
         ui.key(c, c.print("invited:{s}", .{invited.user_id}));
-        const card = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-        defer card.end();
-        if (person(c, sys, invited.user_id, invited.display_name)) self.toggle(invited.user_id);
-        self.details(c, sys, invited.user_id);
+        const box = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+        defer box.end();
+        if (person(c, sys, self.env.?.avatars, invited.user_id, invited.display_name)) self.open(c, invited.user_id);
     }
     if (found.banned_count == 0) return;
     ui.key(c, "banned");
@@ -325,8 +413,8 @@ pub fn others(self: *Moderation, c: *ui.Context, sys: design.System) void {
     if (!self.bans_open) return;
     for (found.banned) |banned| {
         ui.key(c, c.print("ban:{s}", .{banned.user_id}));
-        const card = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-        defer card.end();
+        const panel = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+        defer panel.end();
         ui.text(c, design.clip(banned.user_id), .{ .size = 11, .wrap = true });
         if (banned.unban != .denied and self.button(c, "Unban", .secondary, true)) {
             self.submit(.bans, banned.user_id, "unban", .{ .unban_user = .{ .room_id = self.env.?.room, .user_id = banned.user_id } });
@@ -336,14 +424,14 @@ pub fn others(self: *Moderation, c: *ui.Context, sys: design.System) void {
 }
 
 /// A row that selects a person. True when it was pressed.
-pub fn person(c: *ui.Context, sys: design.System, user_id: Text, display_name: ?Text) bool {
+pub fn person(c: *ui.Context, sys: design.System, avatars: *Avatars, user_id: Text, display_name: ?Text) bool {
     const tk = sys.tokens;
     const label = design.clip(display_name orelse user_id);
     const row = ui.div(c).row().wFull().gap(10).itemsCenter().control();
     const interaction = c.interact(row.index, .{ .focusable = true });
     c.addA11y(row.index, .button, label, "", false, true);
     const avatar = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
-    ui.text(c, @import("../Workspace.zig").initial(label), .{ .size = 10, .weight = .bold });
+    avatars.view(c, avatar, user_id, @import("../Workspace.zig").initial(label), 28, sys.radius, 10);
     avatar.end();
     const column = ui.div(c).column().grow().gap(1);
     ui.text(c, label, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
@@ -358,8 +446,8 @@ pub fn person(c: *ui.Context, sys: design.System, user_id: Text, display_name: ?
 pub fn settings(self: *Moderation, c: *ui.Context, sys: design.System) void {
     const found = self.state() orelse return;
     const env = self.env.?;
-    const card = design.sectionCard(c, sys);
-    defer card.end();
+    const panel = design.sectionCard(c, sys);
+    defer panel.end();
     ui.text(c, "Room settings", .{ .size = 12, .weight = .semibold, .color = sys.tokens.on_surface_variant });
     self.textSetting(c, sys, .name, found.name, found.set_name);
     self.textSetting(c, sys, .topic, found.topic, found.set_topic);
@@ -427,7 +515,7 @@ fn textSetting(self: *Moderation, c: *ui.Context, sys: design.System, control: C
 
 /// Full-pane Stitch Room Moderation & Access view backed by real room moderation state.
 /// Returns true when the user navigates back to the timeline.
-pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.Room, user_id: Text) bool {
+pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *Avatars, room: Inbox.Room, user_id: Text) bool {
     const tk = sys.tokens;
     const compact = c.size.w < design.space.compact_breakpoint;
     var back = false;
@@ -519,13 +607,13 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inb
                     .{ .title = "Invite only", .desc = "Only invited users can enter", .active = active_rule == .invite },
                 };
                 for (cards) |rc| {
-                    const card = ui.div(c).column().grow().p(12).gap(4).rounded(sys.radius).bg(if (rc.active) tk.surface_high else tk.surface_low).border(if (rc.active) sys.theme.accent else tk.outline_variant).borderW(if (rc.active) 2 else 1);
+                    const panel = ui.div(c).column().grow().p(12).gap(4).rounded(sys.radius).bg(if (rc.active) tk.surface_high else tk.surface_low).border(if (rc.active) sys.theme.accent else tk.outline_variant).borderW(if (rc.active) 2 else 1);
                     const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
                     ui.text(c, rc.title, .{ .size = 13, .weight = .semibold });
                     if (rc.active) design.statusChip(c, sys, "Active", .info);
                     top.end();
                     ui.text(c, rc.desc, .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
-                    card.end();
+                    panel.end();
                 }
                 rule_grid.end();
                 // The other rules, such as restricted, admit people that no card describes.
@@ -551,9 +639,9 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inb
                     act_card.end();
                 }
             } else {
-                const card = design.sectionCard(c, sys);
+                const panel = design.sectionCard(c, sys);
                 ui.text(c, "Loading room permissions…", .{ .size = 12, .color = tk.on_surface_variant });
-                card.end();
+                panel.end();
             }
         },
         .members => {
@@ -565,8 +653,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inb
             const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
             {
                 const self_row = ui.div(c).column().wFull().p(12).gap(6);
-                if (person(c, sys, user_id, "You (signed in)")) self.toggle(user_id);
-                self.details(c, sys, user_id);
+                if (person(c, sys, avatars, user_id, "You (signed in)")) self.open(c, user_id);
                 self_row.end();
             }
             for (room.members) |member| {
@@ -574,8 +661,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inb
                 design.hLine(c, tk.outline_variant);
                 ui.key(c, c.print("fmem:{s}", .{member.user_id}));
                 const mrow = ui.div(c).column().wFull().p(12).gap(6);
-                if (person(c, sys, member.user_id, member.display_name)) self.toggle(member.user_id);
-                self.details(c, sys, member.user_id);
+                if (person(c, sys, avatars, member.user_id, member.display_name)) self.open(c, member.user_id);
                 mrow.end();
             }
             table.end();
@@ -603,9 +689,9 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inb
                 }
                 table.end();
             } else {
-                const card = design.sectionCard(c, sys);
+                const panel = design.sectionCard(c, sys);
                 ui.text(c, "Loading banned users…", .{ .size = 12, .color = tk.on_surface_variant });
-                card.end();
+                panel.end();
             }
         },
     }

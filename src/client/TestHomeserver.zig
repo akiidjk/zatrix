@@ -24,9 +24,12 @@ events: std.ArrayList(Event) = .empty,
 /// State set after the start, besides the joined members of `rooms`. The latest of a key wins.
 state: std.ArrayList(struct { room: Text, value: Value }) = .empty,
 account_data: std.StringArrayHashMapUnmanaged(Value) = .empty,
+profiles: std.StringArrayHashMapUnmanaged(ObjectMap) = .empty,
 backups: std.ArrayList(Backup) = .empty,
 media: std.ArrayList(struct { bytes: Text, content_type: Text }) = .empty,
 max_upload: usize = 1024 * 1024,
+/// Index of the registered device that the next password sign-in gets.
+login_device: usize = 0,
 /// Content of `m.push_rules`, sent with every first sync.
 push_rules: ?Text = null,
 /// Account password, asked for when an identity is replaced.
@@ -66,12 +69,17 @@ pub fn register(self: *TestHomeserver, user: Text, device: Text) !void {
 
 /// Adds a message that another user sent.
 pub fn receiveMessage(self: *TestHomeserver, room: Text, sender: Text, content: Text) !void {
+    try self.receive(room, sender, "m.room.message", content);
+}
+
+/// Adds an event of any type to the timeline.
+pub fn receive(self: *TestHomeserver, room: Text, sender: Text, kind: Text, content: Text) !void {
     self.mutex.lockUncancelable(self.server.io);
     defer self.mutex.unlock(self.server.io);
     const a = self.arena.allocator();
     const event_id = try std.fmt.allocPrint(a, "$event{d}", .{self.events.items.len});
     try self.events.append(a, .{ .room = room, .transaction_id = event_id, .value = try toValue(a, .{
-        .type = "m.room.message",
+        .type = kind,
         .sender = sender,
         .event_id = event_id,
         .origin_server_ts = 1,
@@ -168,11 +176,11 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
         return reply(a, .{ .access_token = try std.mem.concat(a, u8, &.{ "tok-", old["ref-".len..] }), .refresh_token = old });
     }
     if (std.mem.endsWith(u8, target, "/login")) {
-        // The one password sign-in of the UI tests: the first registered device.
-        const device = self.users.keys()[0];
+        // The password sign-in of the UI tests.
+        const device = self.users.keys()[self.login_device];
         return reply(a, .{
             .flows = &[_]struct { type: Text }{.{ .type = "m.login.password" }},
-            .user_id = self.users.values()[0],
+            .user_id = self.users.values()[self.login_device],
             .device_id = device,
             .access_token = try std.mem.concat(a, u8, &.{ "tok-", device }),
         });
@@ -213,6 +221,18 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
             return empty;
         }
         return reply(a, self.account_data.get(path) orelse return not_found);
+    }
+    if (std.mem.startsWith(u8, path, "profile/")) {
+        // By user, then by field.
+        const end = std.mem.findScalarPos(u8, path, "profile/".len, '/') orelse path.len;
+        const entry = try self.profiles.getOrPut(a, path[0..end]);
+        if (!entry.found_existing) entry.value_ptr.* = .empty;
+        if (is_get) return reply(a, Value{ .object = entry.value_ptr.* });
+        const field = path[end + 1 ..];
+        if (std.mem.eql(u8, request.method, "DELETE")) {
+            _ = entry.value_ptr.orderedRemove(field);
+        } else try entry.value_ptr.put(a, field, body.object.get(field).?);
+        return empty;
     }
     if (std.mem.startsWith(u8, path, "rooms/")) return self.roomRequest(request.method, user, device, path["rooms/".len..], body);
     return error.UnexpectedTarget;

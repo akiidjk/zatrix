@@ -13,7 +13,7 @@ pub fn exercise(state: *desktop.State, tester: *ui.Tester) !void {
     const me = state.session.?.user_id;
     var bob_buf: [256]u8 = undefined;
     const bob = try std.fmt.bufPrint(&bob_buf, "@bob{s}", .{me[std.mem.indexOfScalar(u8, me, ':') orelse return error.MissingServer ..]});
-    workspace.moderation.toggle(bob);
+    workspace.moderation.open(&tester.ctx, bob);
     workspace.moderation.bans_open = true;
 
     try submit(state, .{ .invite_user = .{ .room_id = room, .user_id = bob } });

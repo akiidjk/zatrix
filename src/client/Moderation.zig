@@ -2,6 +2,7 @@
 //! that do it. Permissions are predictions from synced state, and the server decides.
 const std = @import("std");
 const matrix = @import("matrix");
+const Store = @import("matrix_sqlite").Store;
 const Action = @import("Action.zig");
 const Inbox = @import("../Inbox.zig");
 const Moderation = @This();
@@ -35,6 +36,55 @@ pub const Role = enum {
 /// What the side panel shows. Only this is checked, never every member.
 pub const Focus = struct { room_id: Text, user_id: ?Text = null, bans: bool = false };
 
+/// How much of a room a user wrote, as far as this device has the history. One request reads one part.
+pub const Activity = struct {
+    /// Deleted ones too. The kind of a message that cannot be decrypted is unknown, so it counts.
+    messages: u64 = 0,
+    first_ms: ?u64 = null,
+    last_ms: ?u64 = null,
+    /// The oldest event read so far.
+    before: ?i64 = null,
+    done: bool = false,
+};
+
+pub const CountMessages = struct { room_id: Text, user_id: Text, so_far: Activity = .{} };
+
+/// Few enough to not hold back the sync.
+const count_page = 2000;
+
+/// Goes on where `request.so_far` stopped.
+pub fn countMessages(io: std.Io, db: *Store, request: CountMessages) !Action.Outcome {
+    const gpa = std.heap.c_allocator;
+    var out = request.so_far;
+    var rows = db.timeline(gpa, request.room_id, out.before, count_page) catch return .{ .failed = .{ .kind = .storage, .retryable = true } };
+    defer rows.deinit();
+    for (rows.items) |row| {
+        try io.checkCancel();
+        out.before = row.position;
+        const doc = matrix.parseJson(gpa, row.event.bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => continue,
+        };
+        defer doc.deinit();
+        const event = doc.value;
+        if (!std.mem.eql(u8, Inbox.string(event, "sender") orelse continue, request.user_id)) continue;
+        const kind = Inbox.string(event, "type") orelse continue;
+        if (!std.mem.eql(u8, kind, "m.room.message") and !std.mem.eql(u8, kind, "m.room.encrypted")) continue;
+        // In an encrypted event, only the relation of an edit can be read, not its new content.
+        if (Inbox.field(event, "content")) |content| if (Inbox.field(content, "m.relates_to")) |relation| {
+            if (std.mem.eql(u8, Inbox.string(relation, "rel_type") orelse "", "m.replace")) continue;
+        };
+        out.messages += 1;
+        const stamp = Inbox.field(event, "origin_server_ts") orelse continue;
+        if (stamp != .number_string) continue;
+        const ms = std.fmt.parseInt(u64, stamp.number_string, 10) catch continue;
+        out.first_ms = @min(ms, out.first_ms orelse ms);
+        out.last_ms = @max(ms, out.last_ms orelse ms);
+    }
+    out.done = rows.items.len < count_page;
+    return .{ .activity = out };
+}
+
 /// A role change that can be offered. `irreversible` if the account cannot undo it.
 pub const Offer = struct { irreversible: bool };
 
@@ -62,6 +112,7 @@ pub const State = struct {
     set_topic: Decision,
     set_join_rule: Decision,
     redact_others: Decision,
+    pin: Decision,
     invited: []const Inbox.RoomMember = &.{},
     banned_count: usize = 0,
     /// Filled while `Focus.bans`.
@@ -87,6 +138,7 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
         .set_topic = try check.can(.{ .send_state = .{ .event_type = "m.room.topic" } }),
         .set_join_rule = try check.can(.{ .send_state = .{ .event_type = "m.room.join_rules" } }),
         .redact_others = try check.can(.{ .redact = other }),
+        .pin = try check.can(.{ .send_state = .{ .event_type = "m.room.pinned_events" } }),
     };
     if (try stateContent(a, room, "m.room.name")) |content| state.name = try keep.dupe(u8, Inbox.string(content, "name") orelse "");
     if (try stateContent(a, room, "m.room.topic")) |content| state.topic = try keep.dupe(u8, Inbox.string(content, "topic") orelse "");
@@ -256,6 +308,7 @@ pub fn run(
             return try put(ctx, r.room_id, "m.room.name", try std.json.Stringify.valueAlloc(a, .{ .name = r.name }, .{}));
         },
         .set_room_topic => |r| return try setTopic(ctx, r.room_id, r.topic),
+        .pin_message => |r| return try pin(ctx, r.room_id, r.event_id, r.pinned),
         .set_join_rule => |r| return try put(ctx, r.room_id, "m.room.join_rules", if (r.public) "{\"join_rule\":\"public\"}" else "{\"join_rule\":\"invite\"}"),
         else => return null,
     }
@@ -318,6 +371,29 @@ fn setRole(ctx: Context, room_id: Text, user_id: Text, role: Role) !Action.Outco
     const own = UserId.parseHistorical(ctx.session.user_id) catch return invalid;
     if (try permissions.check(ctx.a, room, own, own, .{ .set_power_levels = content }) == .denied) return .{ .failed = .{ .kind = .forbidden } };
     return put(ctx, room_id, "m.room.power_levels", try std.json.Stringify.valueAlloc(ctx.a, content, .{}));
+}
+
+/// Reads the list right before the change, so that pins of others since the last sync stay.
+fn pin(ctx: Context, room_id: Text, event_id: Text, pinned: bool) !Action.Outcome {
+    var content: Value = switch (try read(ctx, room_id, "m.room.pinned_events")) {
+        .content => |value| value,
+        .missing => .{ .object = .empty },
+        .failed => |failure| return .{ .failed = failure },
+    };
+    if (content != .object) return .{ .failed = .{ .kind = .invalid_response } };
+    var list: std.json.Array = .init(ctx.a);
+    var found = false;
+    if (content.object.get("pinned")) |old| if (old == .array) for (old.array.items) |item| {
+        if (item == .string and std.mem.eql(u8, item.string, event_id)) {
+            found = true;
+            if (!pinned) continue;
+        }
+        try list.append(item);
+    };
+    if (found == pinned) return .done;
+    if (pinned) try list.append(.{ .string = event_id });
+    try content.object.put(ctx.a, "pinned", .{ .array = list });
+    return put(ctx, room_id, "m.room.pinned_events", try std.json.Stringify.valueAlloc(ctx.a, content, .{}));
 }
 
 /// Keeps unknown fields, and replaces the rich form (`m.topic`, Matrix 1.15) with the new text,

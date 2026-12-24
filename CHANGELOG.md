@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Users have their pictures, and **Settings → Account** (it was Security) changes your own picture and display name. They load only while **Load pictures automatically** is on.
+- Click a name or an avatar to see that user: their Matrix ID, role, how many messages they wrote here and since when, and the rooms you share. The moderation actions of a member moved there.
+- Code blocks have colours when their fence names the language, as in ` ```zig `. Around twenty languages are known, also HTML and diffs, and other clients are told the language too.
+- Click a picture to see it over the whole window. Zoom with the wheel, a pinch, a click or `+` and `-`, drag to move it, and close it with Escape.
+- Pin and unpin messages from their menu, and jump to one from the Pinned panel.
+- The three dots beside every message are gone. Point at a message, right-click it, or reach its actions with Tab.
+- Older messages load by themselves while you scroll up, from this device first and then from the server.
+- Set up encryption in the app: cross-signing, key backup with a recovery key, room key export and import, and blocking a device.
 - `@` suggests the members of the room. Alt+Up and Alt+Down go through the rooms, with Shift only the unread ones, arrows choose in the quick switcher, and typing goes to the composer without a click.
 - Settings last: they are kept in `settings.json` for the next start, also after signing out. A new Chat tab chooses what Enter does, avatars, grouping, Markdown, the actions under the pointer, the size of pictures, a 12-hour clock and the time zone. Times are now local instead of UTC, and pictures load once they are in view.
 - Other clients get the Markdown of a message as formatted text, and a Matrix ID or `@room` in a message, reply, edit or thread notifies those users. Matrix IDs with underscores no longer turn italic. The local database is upgraded, and earlier versions refuse it.

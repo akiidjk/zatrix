@@ -249,7 +249,12 @@ pub fn sourceKey(buf: []u8, source: matrix.media_events.Source) ?Text {
 
 pub fn looksLikeSupportedImage(bytes: Text, content_type: ?Text) bool {
     _ = content_type;
-    return isPng(bytes) or isJpeg(bytes) or isGif(bytes);
+    return contentType(bytes) != null;
+}
+
+/// The type of a picture that can be drawn, by its first bytes.
+pub fn contentType(bytes: Text) ?Text {
+    return if (isPng(bytes)) "image/png" else if (isJpeg(bytes)) "image/jpeg" else if (isGif(bytes)) "image/gif" else null;
 }
 
 pub fn isSupportedImageContent(content: matrix.media_events.MediaContent) bool {

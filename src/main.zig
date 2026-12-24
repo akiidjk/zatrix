@@ -554,7 +554,7 @@ pub const State = struct {
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(6).bg(tk.warning_container);
                 defer notice.end();
                 if (self.message) |msg| ui.text(c, msg, .{ .size = 13, .color = tk.on_warning_container });
-                if (self.logout_offline_failed and design.link(c, "Sign out on this device")) {
+                if (self.logout_offline_failed and !self.workspace.setup.blocksSignOut() and design.link(c, "Sign out on this device")) {
                     self.beginLogout(c, .{ .local_logout = .{
                         .store = self.secret_store,
                         .remembered = self.remembered,
@@ -691,11 +691,14 @@ test {
     _ = session_mod;
     _ = Inbox;
     _ = @import("Workspace.zig");
+    _ = @import("ui/Highlight.zig");
     _ = @import("ui/MessageText.zig");
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
+    _ = @import("encryption_test.zig");
     _ = @import("notifications_test.zig");
     _ = @import("moderation_test.zig");
+    _ = @import("profile_test.zig");
     _ = @import("search_tests.zig");
 }
 
@@ -773,7 +776,11 @@ test "insecure remote URL is rejected and the password is cleared" {
 pub fn settleRequest(state: *State, tester: *ui.Tester) !void {
     for (0..1600) |_| {
         tester.settle(0.05);
-        if (state.pending == null) return;
+        if (state.pending == null) {
+            // It appears late and would move the rows that a test clicks.
+            state.workspace.setup.banner_dismissed = true;
+            return;
+        }
         try std.Io.sleep(state.io, .fromMilliseconds(20), .awake);
     }
     return error.RequestTimeout;
@@ -2011,20 +2018,27 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
     try std.testing.expect(ui.scrollAtEnd(&tester.ctx, scroll_id));
     try std.testing.expect(!tester.hasText("Jump to latest"));
 
-    // Scroll to the very top to inspect "Load older messages" and anchor the top-loaded message.
+    // Near the top, the older messages load by themselves, and the message there stays in place.
     const box_rect = tester.ctx.rects.get(scroll_id) orelse return error.MissingScrollRect;
     ui.setScrollOffset(&tester.ctx, scroll_id, .y, 0);
     tester.settle(0.2);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
     try std.testing.expect(tester.hasText("Jump to latest"));
-    try std.testing.expect(tester.hasText("Load older messages"));
 
     const anchor_before_prepend = tester.findText("Msg 20") orelse return error.TextNotFound;
-    try tester.clickText("Load older messages");
-    for (0..400) |_| {
-        tester.settle(0.05);
-        if (state.workspace.reader.messages.items.len == 70) break;
-        try std.Io.sleep(io, .fromMilliseconds(15), .awake);
+    try std.testing.expect(anchor_before_prepend.y < box_rect.y + 120);
+    // Not even one frame shows it elsewhere.
+    var frames_after: usize = 0;
+    for (0..2000) |_| {
+        tester.frame();
+        const now_at = for (tester.ctx.nodes.items) |node| {
+            // A copy that nobody sees tells the height of what comes above.
+            if (node.content == .text and node.rect.y > -1000 and std.mem.eql(u8, node.content.text.str, "Msg 20")) break node.rect;
+        } else return error.TextNotFound;
+        try std.testing.expect(@abs(now_at.y - anchor_before_prepend.y) <= 2.0);
+        if (state.workspace.reader.messages.items.len == 70) frames_after += 1;
+        if (frames_after == 10) break;
+        try std.Io.sleep(io, .fromMilliseconds(3), .awake);
     }
     tester.settle(0.2);
     try std.testing.expectEqual(@as(usize, 70), state.workspace.reader.messages.items.len);
@@ -2634,7 +2648,7 @@ test "Stitch settings switches presets, customizes density and accent, and reset
     try std.testing.expect(tester.hasText("Custom"));
 
     // Check Security & Shortcuts tabs
-    try tester.clickText("Security");
+    try tester.clickText("Account");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("End-to-end encryption & verification"));
     try tester.clickText("Shortcuts");
@@ -2670,7 +2684,7 @@ test "Stitch compact window collapses rail and panels cleanly at 375px" {
     tester.ctx.changed = true;
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Appearance"));
-    try std.testing.expect(tester.hasText("Security"));
+    try std.testing.expect(tester.hasText("Account"));
     try tester.clickText("Done");
     tester.settle(0.2);
     try std.testing.expectEqual(@import("Workspace.zig").MainView.timeline, state.workspace.main_view);
@@ -2758,6 +2772,108 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     } else {
         try std.testing.expect(tester.hasText("Crypto disabled"));
     }
+}
+
+fn pictureRect(tester: *ui.Tester, bytes: []const u8, viewer: bool) ?ui.Rect {
+    var found: ?ui.Rect = null;
+    for (tester.ctx.nodes.items) |n| if (n.content == .image and n.content.image.source == .encoded and std.mem.eql(u8, n.content.image.source.encoded, bytes)) {
+        // The viewer is drawn last.
+        if (found == null or viewer) found = n.rect;
+    };
+    return found;
+}
+
+/// The picture of the timeline opens over the window, zooms and moves there, and closes again.
+fn viewPicture(state: *State, tester: *ui.Tester, key: []const u8, bytes: []const u8, width: f32, height: f32) !void {
+    const viewer = &state.workspace.picture_viewer;
+    const draft = state.workspace.draftFor("!plain:matrix.test").?;
+    const small = pictureRect(tester, bytes, false).?;
+    const middle: ui.Point = .{ .x = 520, .y = 384 };
+    tester.click(small.x + 5, small.y + 5);
+    tester.settle(0.2);
+    try std.testing.expectEqualStrings(key, viewer.shown.?.key);
+    try std.testing.expect(tester.hasText("100%"));
+    // A small picture keeps its size, in the middle below the bar.
+    var rect = pictureRect(tester, bytes, true).?;
+    try std.testing.expectEqual(width, rect.w);
+    try std.testing.expectApproxEqAbs(middle.x, rect.x + rect.w / 2, 1);
+    try std.testing.expectApproxEqAbs(middle.y, rect.y + rect.h / 2, 1);
+
+    // The wheel zooms, and does not scroll what is behind.
+    tester.scroll(middle.x, middle.y, 96);
+    rect = pictureRect(tester, bytes, true).?;
+    try std.testing.expect(rect.w > width * 1.5 and rect.w < width * 1.7);
+    try std.testing.expectApproxEqAbs(rect.w / rect.h, width / height, 0.1);
+    tester.scroll(middle.x, middle.y, -960);
+    try std.testing.expectEqual(1, viewer.zoom);
+    tester.pinch(middle.x, middle.y, 2, 0, 0);
+    try std.testing.expectEqual(2, viewer.zoom);
+
+    // Keys zoom too, and never reach the message.
+    tester.typeText("+0xy");
+    tester.settle(0.1);
+    try std.testing.expectEqual(1, viewer.zoom);
+    try std.testing.expectEqualStrings("", draft.text());
+
+    // A click zooms in where it is, and out again.
+    tester.click(middle.x + 20, middle.y);
+    try std.testing.expectEqual(2.5, viewer.zoom);
+    tester.click(middle.x, middle.y);
+    try std.testing.expectEqual(1, viewer.zoom);
+
+    // What is larger than the window can be moved, up to its edge.
+    tester.settle(0.1);
+    for (0..3) |_| {
+        try tester.clickText("Zoom in");
+        tester.settle(0.1);
+    }
+    try std.testing.expectEqual(8, viewer.zoom);
+    state.workspace.picture_viewer.zoom = 30;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    tester.drag(middle.x, middle.y, middle.x - 240, middle.y);
+    try std.testing.expectApproxEqAbs(0.6, viewer.center.x, 0.001);
+    try std.testing.expectEqual(30, viewer.zoom);
+    tester.drag(100, middle.y, 1000, middle.y);
+    tester.drag(100, middle.y, 1000, middle.y);
+    tester.drag(100, middle.y, 1000, middle.y);
+    try std.testing.expectApproxEqAbs(1040.0 / (30 * width) / 2.0, viewer.center.x, 0.001);
+
+    // Neither Tab nor a dropped file reaches what is behind.
+    for (0..20) |_| {
+        tester.key(.tab);
+        try std.testing.expect(tester.ctx.focus == 0 or tester.ctx.focus != draft.last_id);
+    }
+    tester.drop(middle.x, middle.y, &.{"file:///synthetic"}, "");
+    try std.testing.expect(state.workspace.staged_attachment == null and state.workspace.staged_notice == null);
+
+    // Escape closes only the viewer, and a click beside the picture does the same.
+    _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
+    tester.settle(0.1);
+    try std.testing.expect(viewer.shown == null);
+    tester.click(small.x + 5, small.y + 5);
+    tester.settle(0.1);
+    try std.testing.expect(viewer.shown != null);
+    tester.click(20, 700);
+    tester.settle(0.1);
+    try std.testing.expect(viewer.shown == null);
+
+    // The second click of a double click belongs to the opening.
+    tester.doubleClick(small.x + 5, small.y + 5);
+    tester.settle(0.1);
+    try std.testing.expect(viewer.shown != null and viewer.zoom == 1);
+    _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
+    tester.settle(0.1);
+
+    // It never outlives the room it was opened in, nor the bytes of the picture.
+    tester.click(small.x + 5, small.y + 5);
+    state.workspace.pending_select = try gpa.dupe(u8, "!enc:matrix.test");
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(viewer.shown == null);
+    state.workspace.pending_select = try gpa.dupe(u8, "!plain:matrix.test");
+    tester.ctx.changed = true;
+    tester.settle(0.2);
 }
 
 test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline PNG preview, save, and sign-out wipe" {
@@ -2943,6 +3059,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     }
     try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
     try std.testing.expect(saw_image);
+    try viewPicture(&state, &tester, "mxc://matrix.test/z7img", png_bytes, png_width, png_height);
 
     // 5. Save media via headless seam writes exact bytes to disk.
     const media_src = state.workspace.reader.messages.items[0].media.?.source;

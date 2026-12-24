@@ -105,6 +105,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "matrix_crypto", .module = sdk.module("matrix_crypto") },
             },
         }) });
+        crypto_probe.root_module.linkLibrary(webp);
         synapse.addFileArg(probe_files.addCopyFile(crypto_probe.getEmittedBin(), "zatrix-synapse-crypto"));
     } else synapse.addArtifactArg(probe);
     synapse.has_side_effects = true;

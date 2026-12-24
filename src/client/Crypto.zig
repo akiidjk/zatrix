@@ -98,6 +98,8 @@ pub const BackupStatus = struct {
     server_version: ?Text = null,
     /// Another client replaced or deleted the backup, which turned it off on this device.
     replaced: bool = false,
+    /// The secret storage of the account holds the key of a backup, so its recovery key opens it.
+    recoverable: bool = false,
 };
 pub const Recovered = struct { backup: RecoverState, cross_signing: RecoverState, keys: ImportResult };
 pub const Bootstrap = struct {
@@ -152,6 +154,21 @@ const Flow = struct {
     finished: ?[]u8 = null,
 };
 
+/// A backup whose recovery key the server did not confirm. It is not safe to call it recoverable, and
+/// only the same key can finish it.
+// ponytail: lives in memory, so after a restart only `isBackupRecoverable` tells. Keep a mark in the
+// crypto store if that is not enough.
+const Unfinished = struct {
+    /// Both owned by `zeroing_gpa`.
+    version: []u8,
+    key: mc.backup.RecoveryKey,
+    /// The user typed the key, so it is not a new one to show.
+    known: bool,
+    replace: bool,
+    /// The default key of the secret storage that the user agreed to replace. Owned by `zeroing_gpa`.
+    replaced_key: ?[]u8,
+};
+
 status: std.atomic.Value(Status) = .init(if (enabled) .closed else .disabled),
 mutex: std.Io.Mutex = .init,
 engine: if (enabled) ?Engine else void = if (enabled) null else {},
@@ -159,6 +176,7 @@ flows: std.ArrayList(Flow) = .empty,
 flush_needed: bool = false,
 flush_retry_at: ?std.Io.Timestamp = null,
 backup_replaced: bool = false,
+unfinished: if (enabled) ?Unfinished else void = if (enabled) null else {},
 /// Decrypted events by room and event ID, so that timelines do not wait for `mutex` during a send.
 cache: std.StringHashMapUnmanaged([]u8) = .empty,
 cache_bytes: usize = 0,
@@ -180,11 +198,20 @@ pub fn deinit(self: *Crypto) void {
         engine.client.deinit();
         engine.machine.deinit() catch {};
     };
+    if (enabled) self.dropUnfinished();
     for (self.flows.items) |flow| freeFlow(flow);
     self.flows.deinit(gpa);
     self.clearCacheLocked();
     self.cache.deinit(session_mod.zeroing_gpa);
     self.* = .{};
+}
+
+fn dropUnfinished(self: *Crypto) void {
+    const old = if (self.unfinished) |*old| old else return;
+    session_mod.zeroing_gpa.free(old.version);
+    if (old.replaced_key) |id| session_mod.zeroing_gpa.free(id);
+    old.key.deinit(session_mod.zeroing_gpa);
+    self.unfinished = null;
 }
 
 fn freeFlow(flow: Flow) void {
@@ -632,6 +659,14 @@ pub fn run(self: *Crypto, ctx: RunContext, request: Action.Request) error{Cancel
     };
 }
 
+fn writeFailure(err: anyerror) error{Canceled}!Action.Outcome {
+    return switch (err) {
+        error.Canceled => error.Canceled,
+        error.PathAlreadyExists => refuse(.file_exists),
+        else => refuse(.file),
+    };
+}
+
 fn refuse(kind: Failure.Kind) Action.Outcome {
     return .{ .failed = .{ .kind = kind, .retryable = kind == .crypto_unavailable } };
 }
@@ -643,7 +678,7 @@ fn runLocked(self: *Crypto, ctx: RunContext, request: Action.Request) !Action.Ou
     const session = ctx.session;
     switch (request) {
         .cross_signing_status => return .{ .cross_signing = try client.crossSigningStatus(io) },
-        .user_identity => |r| return .{ .identity = (try client.userIdentity(io, a, r.user_id)).value },
+        .user_identity => |r| if (!r.fetch) return .{ .identity = (try client.userIdentity(io, a, r.user_id)).value },
         .user_devices => |r| return .{ .devices = (try client.userDevices(io, a, r.user_id)).value },
         .disable_backup => {
             try client.disableBackup(io);
@@ -651,7 +686,12 @@ fn runLocked(self: *Crypto, ctx: RunContext, request: Action.Request) !Action.Ou
         },
         .export_room_keys => |r| {
             const file = try client.exportRoomKeys(io, a, r.room_id, r.passphrase, mc.backup.default_export_rounds);
-            Media.writeFile(io, r.path, file) catch |err| return if (err == error.Canceled) error.Canceled else refuse(.file);
+            Media.writeFile(io, r.path, file) catch |err| return writeFailure(err);
+            return .done;
+        },
+        .save_recovery_key => |r| {
+            const line = try std.mem.concat(a, u8, &.{ r.recovery_key, "\n" });
+            Media.writeFile(io, r.path, line) catch |err| return writeFailure(err);
             return .done;
         },
         .import_room_keys => |r| {
@@ -666,6 +706,17 @@ fn runLocked(self: *Crypto, ctx: RunContext, request: Action.Request) !Action.Ou
     }
     const http = ctx.http orelse return refuse(.offline);
     switch (request) {
+        // Only the fetching form gets here.
+        .user_identity => |r| {
+            const users = try std.json.Stringify.valueAlloc(a, &[_]Text{r.user_id}, .{});
+            const machine = self.engine.?.machine;
+            // Tracked, so that sync reports later changes.
+            try machine.updateTrackedUsers(users);
+            try client.queueRequests(io, try machine.queryKeys(a, users));
+            const sent = try self.sendQueued(io, http, session);
+            if (sent != .done) return sent;
+            return .{ .identity = (try client.userIdentity(io, a, r.user_id)).value };
+        },
         .set_device_trust => |r| {
             defer self.clearCache(io);
             try client.setDeviceTrust(io, r.user_id, r.device_id, r.trust);
@@ -714,6 +765,10 @@ fn runLocked(self: *Crypto, ctx: RunContext, request: Action.Request) !Action.Ou
                 out.backed_up = 0;
             };
             out.replaced = self.backup_replaced;
+            if (out.version != null) switch (try isBackupRecoverable(http, a, session)) {
+                .known => |known| out.recoverable = known and self.unfinished == null,
+                .failed => |reason| return .{ .failed = .from(reason, io) },
+            };
             return .{ .backup = out };
         },
         .enable_backup => |r| return self.enableBackup(ctx, http, r),
@@ -757,11 +812,53 @@ fn bootstrap(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, request: 
     };
 }
 
+/// Whether the default key of the secret storage encrypts a backup key. It can be the key of an older
+/// backup, or a default key whose confirmation got lost: `unfinished` knows about those.
+fn isBackupRecoverable(http: *matrix.HttpClient, a: std.mem.Allocator, session: *const matrix.auth.Session) !union(enum) { known: bool, failed: @FieldType(matrix.account_data.GetOutcome, "failed") } {
+    var contents: [2]std.json.Value = undefined;
+    for (&contents, [_]Text{ "m.secret_storage.default_key", "m.megolm_backup.v1" }) |*content, kind| {
+        switch (try matrix.account_data.get(http, a, session, kind, .{})) {
+            .content => |bytes| content.* = (matrix.parseJson(a, bytes) catch return .{ .known = false }).value,
+            .not_found => return .{ .known = false },
+            .failed => |reason| return .{ .failed = reason },
+        }
+    }
+    const key_id = Inbox.string(contents[0], "key") orelse return .{ .known = false };
+    const encrypted = Inbox.field(contents[1], "encrypted") orelse return .{ .known = false };
+    return .{ .known = Inbox.field(encrypted, key_id) != null };
+}
+
+/// The default key of the secret storage, null if there is none.
+fn defaultKey(io: std.Io, http: *matrix.HttpClient, a: std.mem.Allocator, session: *const matrix.auth.Session) !union(enum) { id: ?Text, failed: Action.Failure } {
+    return switch (try matrix.account_data.get(http, a, session, "m.secret_storage.default_key", .{})) {
+        .content => |content| .{ .id = Inbox.string((matrix.parseJson(a, content) catch return .{ .failed = .{ .kind = .invalid_response } }).value, "key") },
+        .not_found => .{ .id = null },
+        .failed => |reason| .{ .failed = .from(reason, io) },
+    };
+}
+
 fn enableBackup(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, request: EnableBackup) !Action.Outcome {
     const io = ctx.io;
     const a = ctx.a;
     const session = ctx.session;
     const client = &self.engine.?.client;
+
+    const current = (try client.backupStatus(io, a)).value.version;
+    if (self.unfinished) |*old| if (request.recovery_key == null and !request.replace) {
+        const live = switch (try client.serverBackup(io, a, http, session, .{})) {
+            .found => |found| found.version.fields().version,
+            .no_backup => "",
+            .failed => |reason| return .{ .failed = .from(reason, io) },
+        };
+        const stored = switch (try defaultKey(io, http, a, session)) {
+            .id => |id| id orelse old.key.key_id,
+            .failed => |failure| return .{ .failed = failure },
+        };
+        // What was confirmed holds only while the backup and the recovery key are still the same ones.
+        const same_key = std.mem.eql(u8, stored, old.key.key_id) or std.mem.eql(u8, stored, old.replaced_key orelse "");
+        if (same_key and std.mem.eql(u8, old.version, current orelse "") and std.mem.eql(u8, old.version, live)) return self.finishBackup(ctx, http);
+        self.dropUnfinished();
+    };
 
     // Checked before the backup exists, so that a refusal changes nothing on the server.
     var key: ?mc.backup.RecoveryKey = null;
@@ -769,16 +866,13 @@ fn enableBackup(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, reques
         .opened => |opened| key = opened,
         .no_secret_storage => return .no_secret_storage,
         .failed => |reason| return .{ .failed = .from(reason, io) },
-    } else if (!request.replace) switch (try matrix.account_data.get(http, a, session, "m.secret_storage.default_key", .{})) {
-        .content => |content| {
-            const doc = matrix.parseJson(a, content) catch return refuse(.invalid_response);
-            if (Inbox.string(doc.value, "key") != null) return .secret_storage_exists;
-        },
-        .not_found => {},
-        .failed => |reason| return .{ .failed = .from(reason, io) },
     };
+    const replaced_key = if (key != null) null else switch (try defaultKey(io, http, a, session)) {
+        .id => |id| id,
+        .failed => |failure| return .{ .failed = failure },
+    };
+    if (replaced_key != null and !request.replace) return .secret_storage_exists;
 
-    const current = (try client.backupStatus(io, a)).value.version;
     const version = if (current != null and !request.replace) current.? else switch (try client.createBackup(io, a, http, session, .{ .replace = request.replace })) {
         .created => |version| version,
         .exists => return .backup_exists,
@@ -787,14 +881,37 @@ fn enableBackup(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, reques
     self.backup_replaced = false;
     self.flush_needed = true;
 
-    const is_new = key == null;
-    if (is_new) key = try mc.backup.RecoveryKey.create(a);
-    switch (try client.setUpSecretStorage(io, a, http, session, &key.?, .{ .replace = request.replace })) {
+    const z = session_mod.zeroing_gpa;
+    const known = key != null;
+    self.dropUnfinished();
+    const kept = try z.dupe(u8, version);
+    const kept_key = if (replaced_key) |id| z.dupe(u8, id) catch |err| {
+        z.free(kept);
+        return err;
+    } else null;
+    const own = (if (key) |opened| mc.backup.RecoveryKey.open(z, opened.recovery_key, opened.key_id, opened.content_json) else mc.backup.RecoveryKey.create(z)) catch |err| {
+        z.free(kept);
+        if (kept_key) |id| z.free(id);
+        return err;
+    };
+    self.unfinished = .{ .version = kept, .key = own, .known = known, .replace = request.replace, .replaced_key = kept_key };
+    return self.finishBackup(ctx, http);
+}
+
+/// Stores the key of `unfinished` on the server, again if the last try broke off.
+fn finishBackup(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient) !Action.Outcome {
+    const work = &self.unfinished.?;
+    switch (try self.engine.?.client.setUpSecretStorage(ctx.io, ctx.a, http, ctx.session, &work.key, .{ .replace = work.replace })) {
         .stored => {},
         .exists => return .secret_storage_exists,
-        .failed => |reason| return .{ .failed = .from(reason, io) },
+        .failed => |reason| return .{ .failed = .from(reason, ctx.io) },
     }
-    return .{ .backup_enabled = .{ .version = version, .recovery_key = if (is_new) key.?.recovery_key else null } };
+    const out: Action.Outcome = .{ .backup_enabled = .{
+        .version = try ctx.a.dupe(u8, work.version),
+        .recovery_key = if (work.known) null else try ctx.a.dupe(u8, work.key.recovery_key),
+    } };
+    self.dropUnfinished();
+    return out;
 }
 
 fn recover(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, recovery_key: Text) !Action.Outcome {
@@ -810,6 +927,7 @@ fn recover(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, recovery_ke
     var out: Recovered = .{ .backup = states.backup, .cross_signing = states.cross_signing, .keys = .{ .imported = 0, .total = 0, .failed = 0 } };
     if (states.backup != .recovered) return .{ .recovered = out };
     self.backup_replaced = false;
+    self.dropUnfinished();
     switch (try client.restoreRoomKeys(io, a, http, ctx.session, .{})) {
         .restored => |keys| out.keys = keys,
         .no_backup => {},

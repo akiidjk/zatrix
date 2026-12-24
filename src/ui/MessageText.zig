@@ -4,6 +4,7 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Markdown = @import("../client/Markdown.zig");
+const Highlight = @import("Highlight.zig");
 const Block = Markdown.Block;
 const Text = []const u8;
 
@@ -47,13 +48,37 @@ pub fn view(c: *ui.Context, sys: design.System, body: Text, style: Style) void {
                 column.end();
                 row.end();
             },
-            .code => {
+            .code => |language| {
                 const box = ui.div(c).wFull().px(10).py(8).rounded(design.radii.sm).bg(sys.tokens.surface_lowest).border(sys.tokens.outline_variant).borderW(1);
-                ui.text(c, block.text, .{ .size = style.size, .color = style.color, .mono = true, .wrap = true });
+                code(c, sys, language, block.text, .{ .size = style.size, .color = style.color, .mono = true, .wrap = true });
                 box.end();
             },
         }
     }
+}
+
+fn code(c: *ui.Context, sys: design.System, language: Text, text: Text, style: ui.TextStyle) void {
+    const tokens = Highlight.tokens(c.alloc(), language, text) catch return ui.text(c, text, style);
+    const spans = c.alloc().alloc(ui.Span, tokens.len) catch return ui.text(c, text, style);
+    const tk = sys.tokens;
+    for (tokens, spans) |token, *span| {
+        const color = switch (token.kind) {
+            .comment => tk.on_surface_variant,
+            .string => tk.success,
+            .number => tk.warning,
+            .keyword => tk.info,
+            .function => tk.info.mix(tk.success, 0.5),
+            .removed => tk.@"error",
+        };
+        span.* = .{
+            .start = @intCast(token.start),
+            .end = @intCast(token.end),
+            .italic = token.kind == .comment,
+            // Dark enough on the light theme.
+            .color = if (sys.theme.dark or token.kind == .comment) color else color.mix(sys.theme.text, 0.2),
+        };
+    }
+    ui.richText(c, text, spans, style);
 }
 
 fn rich(c: *ui.Context, sys: design.System, block: Block, style: ui.TextStyle) void {

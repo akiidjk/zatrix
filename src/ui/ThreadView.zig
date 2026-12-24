@@ -3,6 +3,7 @@ const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const MessageActions = @import("MessageActions.zig");
+const Avatars = @import("Avatars.zig");
 const MessageText = @import("MessageText.zig");
 const ThreadView = @This();
 
@@ -90,7 +91,7 @@ pub fn view(
 
     {
         const root_box = ui.div(c).column().wFull().p(12).gap(6).bg(tk.surface);
-        renderReplyRow(c, sys, sample_root);
+        _ = renderReplyRow(c, sys, sample_root, null);
         root_box.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -100,16 +101,16 @@ pub fn view(
         const stream = ui.div(c).column().wFull().grow().scrollY().p(12).gap(12);
         ui.text(c, c.print("{d} replies", .{sample_replies.len + self.local_replies.items.len}), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
         for (sample_replies) |rep| {
-            renderReplyRow(c, sys, rep);
+            _ = renderReplyRow(c, sys, rep, null);
         }
         for (self.local_replies.items, 0..) |body, i| {
             ui.key(c, c.print("local-reply:{d}", .{i}));
-            renderReplyRow(c, sys, .{
+            _ = renderReplyRow(c, sys, .{
                 .sender = current_user,
                 .initials = "YO",
                 .time = "Now",
                 .body = body,
-            });
+            }, null);
         }
         stream.end();
     }
@@ -305,7 +306,7 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actio
         ui.text(c, rep.body orelse "Earlier message", .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
         q.end();
     }
-    renderReplyRow(c, sys, .{
+    const user_hit = renderReplyRow(c, sys, .{
         .sender = m.sender,
         .initials = senderInitial(m.sender),
         .time = switch (m.delivery) {
@@ -318,8 +319,13 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actio
         .body = m.body,
         .edited = m.edited,
         .redacted = m.redacted,
-    });
+    }, if (actions) |a| (if (a.env) |env| env.avatars else null) else null);
     if (actions) |a| {
+        if (user_hit) {
+            a.showUser(m.sender);
+            // The owner has already looked in this frame.
+            c.changed = true;
+        }
         _ = a.failedMessage(c, m);
         a.pills(c, sys, m);
         a.trigger(c, m);
@@ -336,18 +342,25 @@ fn senderInitial(sender: []const u8) []const u8 {
     return if (sender.len > 0) sender[0..1] else "?";
 }
 
-fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply) void {
+/// True when the avatar or name was pressed.
+fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Avatars) bool {
+    var hit = false;
     const tk = sys.tokens;
     const row = ui.div(c).row().wFull().gap(8);
     if (sys.chat.avatars) {
-        const av = ui.div(c).size(26, 26).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
-        ui.text(c, rep.initials, .{ .size = 10, .weight = .bold });
+        const av = ui.div(c).size(26, 26).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center().control();
+        hit = c.interact(av.index, .{}).clicked;
+        if (avatars) |a| a.view(c, av, rep.sender, rep.initials, 26, sys.radius, 10) else ui.text(c, rep.initials, .{ .size = 10, .weight = .bold });
         av.end();
     }
     {
         const col = ui.div(c).column().grow().gap(2);
         const meta = ui.div(c).row().wFull().itemsCenter().gap(6);
+        const sender = ui.div(c).row().control();
+        if (c.interact(sender.index, .{}).clicked) hit = true;
+        c.addA11y(sender.index, .button, rep.sender, "", false, true);
         ui.text(c, rep.sender, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+        sender.end();
         ui.text(c, rep.time, .{ .size = 11, .color = tk.on_surface_variant });
         if (rep.edited) {
             ui.text(c, "(edited)", .{ .size = 10, .color = tk.on_surface_variant });
@@ -362,4 +375,5 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply) void {
         col.end();
     }
     row.end();
+    return hit;
 }

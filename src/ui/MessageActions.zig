@@ -37,7 +37,11 @@ pub const Env = struct {
     can_send: bool,
     /// Whether the room may let the account delete messages of others.
     can_redact_others: bool = false,
+    /// Whether the room may let the account pin messages.
+    can_pin: bool = false,
+    pinned: []const Text = &.{},
     members: []const Inbox.RoomMember = &.{},
+    avatars: ?*@import("Avatars.zig") = null,
     messages: []const Inbox.Message,
     /// `messages` as the user sees them, after `project`.
     shown: []const Inbox.Message = &.{},
@@ -146,6 +150,8 @@ ops: std.ArrayList(Op) = .empty,
 forward: ?Forward = null,
 /// Set for the owner to show this thread.
 open_thread: ?[]u8 = null,
+/// Set for the owner to show the card of this user.
+open_user: ?[]u8 = null,
 focus_composer: bool = false,
 notice: ?Text = null,
 
@@ -156,6 +162,7 @@ pub fn deinit(self: *MessageActions) void {
     for (self.ops.items) |*op| op.deinit();
     self.ops.deinit(gpa);
     if (self.open_thread) |root| gpa.free(root);
+    if (self.open_user) |user| gpa.free(user);
     self.arena.deinit();
     self.edit_buffer.deinit();
 }
@@ -645,16 +652,21 @@ fn menuShows(self: *const MessageActions, event_id: Text) bool {
     return self.menu_in_panel == (self.env.?.panel_root != null) and std.mem.eql(u8, id, event_id);
 }
 
-/// The button that shows the actions of a message.
+/// The button that shows the actions of a message, for the keyboard: it only appears with the focus.
+/// The pointer has the buttons of `hover`.
 pub fn trigger(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
     if (self.env == null or !actionable(m)) return;
-    // Not `ui.button`, whose padding would make every row taller.
     ui.key(c, c.print("more:{s}", .{m.event_id.?}));
-    const box = ui.div(c).px(6).rounded(design.radii.sm).control();
+    const line = ui.div(c).absolute().offset(0, 0).wFull().row().justifyEnd();
+    defer line.end();
+    const box = ui.div(c).rounded(design.radii.sm).control();
+    defer box.end();
     const interaction = c.interact(box.index, .{ .focusable = true });
     c.addA11y(box.index, .button, "Message actions", "", false, true);
-    ui.text(c, "···", .{ .size = 10, .color = c.theme.muted });
-    box.end();
+    if (c.focus == box.id()) {
+        _ = box.px(6).bg(c.theme.surface);
+        ui.text(c, "···", .{ .size = 10, .color = c.theme.muted });
+    } else _ = box.size(1, 1);
     if (interaction.clicked) self.toggleMenu(c, m, .actions);
 }
 
@@ -763,6 +775,16 @@ pub fn bar(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
                 self.startForward(m);
                 done = true;
             }
+            // The state event of the room names the message by its ID, also in an encrypted room.
+            if (env.can_pin) {
+                const pinned = for (env.pinned) |id| {
+                    if (std.mem.eql(u8, id, eid)) break true;
+                } else false;
+                if (small(c, if (pinned) "Unpin" else "Pin")) {
+                    _ = env.worker.submit(.{ .pin_message = .{ .room_id = env.room, .event_id = eid, .pinned = !pinned } });
+                    done = true;
+                }
+            }
             if ((env.can_redact_others or std.mem.eql(u8, m.sender, env.me)) and small(c, "Delete")) self.menu_page = .delete;
         },
         .react => for (reaction_keys) |key| {
@@ -790,6 +812,11 @@ pub fn bar(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
         self.closeMenu();
         c.changed = true;
     }
+}
+
+pub fn showUser(self: *MessageActions, user_id: Text) void {
+    if (self.open_user) |old| gpa.free(old);
+    self.open_user = gpa.dupe(u8, user_id) catch null;
 }
 
 fn startThread(self: *MessageActions, root: Text) void {
