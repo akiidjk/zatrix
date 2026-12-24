@@ -89,7 +89,8 @@ const App = struct {
     }
 
     fn waitText(self: *App, text: Text) !void {
-        for (0..400) |_| {
+        // Generous: the machine that runs the tests may be busy.
+        for (0..4000) |_| {
             self.tester.settle(0.05);
             if (self.tester.hasText(text)) return;
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);

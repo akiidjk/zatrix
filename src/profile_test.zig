@@ -95,6 +95,7 @@ test "the own name and picture change in the settings and can be removed" {
     workspace.settings.tab = .account;
     try app.waitText("Save name");
     try waitRequests(&app, "GET /_matrix/client/v3/profile/", 1);
+    try waitIdle(&app);
 
     workspace.profile.name.set("  Alice Ä ");
     app.frame();
@@ -122,7 +123,10 @@ test "the own name and picture change in the settings and can be removed" {
     const path = try std.fs.path.join(gpa, &.{ root, "me.png" });
     defer gpa.free(path);
     workspace.profile.setPicture(&workspace.worker, path);
+    // A name that is not saved yet stays.
+    workspace.profile.name.set("Alicia");
     try waitDrawn(&app, bytes, 1);
+    try std.testing.expectEqualStrings("Alicia", workspace.profile.name.text());
     try std.testing.expectEqual(1, app.hub.count("/upload"));
     try std.testing.expectEqual(1, app.hub.count("/avatar_url"));
     // The name of the file is nobody's business.

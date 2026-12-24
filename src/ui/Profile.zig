@@ -53,9 +53,13 @@ pub fn complete(self: *Profile, worker: *Inbox.Worker, action: *Inbox.Action) bo
     self.running = null;
     switch (action.outcome.?) {
         .profile => |profile| {
+            const text = std.mem.trim(u8, self.name.text(), " \t\r\n");
+            const before = if (self.known) |old| old.outcome.?.profile.display_name orelse "" else "";
+            const name = profile.display_name orelse "";
+            // What is being typed stays.
+            if (std.mem.eql(u8, text, before) or std.mem.eql(u8, text, name)) self.name.set(name);
             if (self.known) |*old| old.deinit();
             self.known = action.*;
-            self.name.set(profile.display_name orelse "");
             return true;
         },
         .failed => |failure| switch (failure.kind) {
