@@ -1731,7 +1731,6 @@ fn viewSidePanel(
                     c.changed = true;
                 }
                 mgmt.end();
-                self.moderation.settings(c, sys);
             }
 
             if (room.notify_mode) |mode| if (Notifications.roomModeView(c, sys, mode)) |picked| {
@@ -1756,6 +1755,8 @@ fn viewSidePanel(
                 self.main_view = .diagnostics;
             }
             actions.end();
+            // Last, because it appears late and would move what is below it under the pointer.
+            self.moderation.settings(c, sys);
         },
         .members => {
             ui.text(c, "Room members", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
