@@ -811,7 +811,7 @@ test "registration uses a local username and never carries secrets across forms"
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Enter a username without @ or a server name."));
     // With the error the form can be taller than the window, depending on the system font.
-    tester.scroll(187, 320, 400);
+    tester.scroll(187, 320, -400);
     tester.settle(0.2);
     try tester.clickText("Back to sign in");
     tester.settle(0.2);
