@@ -430,6 +430,8 @@ fn viewReplace(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worke
     if (self.button(c, "Replace and create a new key", .danger)) {
         self.confirm = .none;
         self.replace = true;
+        // The user decided about it, so it is not offered again if this breaks off.
+        self.found = .none;
         wipe(&self.recovery_key);
         self.enableBackup(worker, null);
     }
