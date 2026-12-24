@@ -92,6 +92,15 @@ pub fn welcome(
         const card = design.sectionCard(c, sys);
         defer card.end();
         ui.text(c, "Workspace setup", .{ .size = sys.scaleFont(14), .weight = .semibold });
+        const row0 = ui.div(c).row().wFull().itemsCenter().gap(10);
+        design.icon(c, .check_circle, 16, if (online) tk.success else tk.warning);
+        const c0 = ui.div(c).column().grow().gap(2);
+        ui.text(c, if (online) "Account connected" else "Offline cache active", .{ .size = 13, .weight = .medium });
+        ui.text(c, if (online) "Rooms and Spaces follow your homeserver" else "Showing what is stored on this device", .{ .size = 12, .color = tk.on_surface_variant });
+        c0.end();
+        design.statusChip(c, sys, if (online) "READY" else "OFFLINE", if (online) .success else .warning);
+        row0.end();
+        design.hLine(c, tk.outline_variant);
         const row1 = ui.div(c).row().wFull().itemsCenter().gap(10);
         design.icon(c, .palette, 16, tk.info);
         const c1 = ui.div(c).column().grow().gap(2);

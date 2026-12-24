@@ -275,6 +275,7 @@ pub const State = struct {
     registering: bool = false,
     token: ui.TextBuffer = .{},
     password: ui.TextBuffer = .{},
+    show_password: bool = false,
     message: ?[]const u8 = null,
     session: ?auth.Session = null,
     pending: ?std.Io.Future(Result) = null,
@@ -299,6 +300,7 @@ pub const State = struct {
     }
 
     fn clearSecrets(self: *State) void {
+        self.show_password = false;
         std.crypto.secureZero(u8, self.password.buf.allocatedSlice());
         self.password.set("");
         std.crypto.secureZero(u8, self.token.buf.allocatedSlice());
@@ -503,6 +505,9 @@ pub const State = struct {
             const bar = ui.div(c).row().wFull().h(46).itemsCenter().justifyBetween().px(if (compact_bar) 12 else 20).bg(tk.surface_lowest);
             defer bar.end();
             design.brand(c);
+            const right = ui.div(c).row().itemsCenter().gap(8);
+            defer right.end();
+            _ = design.themeCycleButton(c, "auth-theme", &self.gallery.preset, system);
             if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
                 self.components = !self.components;
                 self.clearSecrets();
@@ -582,30 +587,50 @@ pub const State = struct {
             }
             const server_enter = system.field(c, &self.server, "Homeserver", "https://matrix.example.org", false);
             const user_enter = system.field(c, &self.user, if (self.registering) "Username" else "Username or Matrix ID", if (self.registering) "name" else "@name:example.org", false);
-            const submitted = system.field(c, &self.password, "Password", "Enter password", true);
+            const submitted = system.fieldSecret(c, &self.password, "Password", "Enter password", &self.show_password);
             const token_submitted = self.registering and system.field(c, &self.token, "Registration token (optional)", "Invitation token", true);
             // Move focus after building all fields so Enter reaches only one field.
             if (server_enter) self.user.focus();
             if (user_enter) self.password.focus();
             if (self.registering and submitted) self.token.focus();
             if (server_enter or user_enter or (self.registering and submitted)) c.changed = true;
-            const storage = ui.div(c).column().wFull().gap(4);
+            const storage = ui.div(c).column().wFull().gap(6);
             if (self.store_state == .available) {
                 _ = ui.checkbox(c, "Remember this device", &self.remember);
-            } else {
+            } else if (self.store_state == .read_failed) {
+                const lock_card = ui.div(c).column().wFull().p(10).gap(6).rounded(system.radius).bg(tk.surface).border(tk.warning).borderW(1);
+                {
+                    const hdr = ui.div(c).row().wFull().itemsCenter().gap(8);
+                    const ico = ui.div(c).size(28, 28).rounded(design.radii.sm).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
+                    design.icon(c, .lock, 15, tk.warning);
+                    ico.end();
+                    const col = ui.div(c).column().grow().gap(1);
+                    ui.text(c, "Keyring locked", .{ .size = 12, .weight = .semibold, .color = system.theme.text });
+                    ui.text(c, "Unlock to restore your active session.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                    col.end();
+                    hdr.end();
+                }
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(4);
-                ui.text(c, "System keyring unavailable. Sessions stay in memory only.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
-                if (self.store_state == .read_failed and design.link(c, "Retry keyring")) {
+                ui.text(c, "System keyring unavailable. Sessions stay in memory only.", .{ .size = 11, .color = c.theme.muted, .wrap = true });
+                if (design.link(c, "Retry keyring")) {
                     self.restore_checked = false;
                     self.message = null;
                     c.changed = true;
                 }
                 notice.end();
+                lock_card.end();
+            } else {
+                ui.text(c, "System keyring unavailable. Sessions stay in memory only.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
             }
             ui.text(c, "Messages are cached unencrypted on this device, even after sign-out.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
             storage.end();
             if (system.primary(c, if (self.registering) "Create account" else "Sign in") or (submitted and !self.registering) or token_submitted) self.submit();
-            if (self.message) |message| ui.text(c, message, .{ .size = 12, .color = tk.@"error", .wrap = true });
+            if (self.message) |message| {
+                const err_box = ui.div(c).row().wFull().px(8).py(5).gap(6).itemsCenter().rounded(system.radius).bg(tk.error_container).border(tk.@"error").borderW(1);
+                design.icon(c, .warning, 13, tk.on_error_container);
+                ui.text(c, message, .{ .size = 12, .color = tk.on_error_container, .wrap = true });
+                err_box.end();
+            }
         }
         if (self.pending != null) c.animating = true;
         {
@@ -785,6 +810,9 @@ test "registration uses a local username and never carries secrets across forms"
     try tester.clickText("Create account");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Enter a username without @ or a server name."));
+    // With the error the form can be taller than the window, depending on the system font.
+    tester.scroll(187, 320, -400);
+    tester.settle(0.2);
     try tester.clickText("Back to sign in");
     tester.settle(0.2);
     try std.testing.expect(state.password.text().len == 0);
@@ -3651,4 +3679,81 @@ test "a Space is created without encryption, and sign-out forgets the selected o
     try s.click("Sign out");
     try s.wait("Sign in");
     try std.testing.expectEqual(null, s.state.workspace.space_id);
+}
+
+test "sign-in screen theme toggle, password reveal scrub, and locked keyring card match Stitch AuthSession" {
+    var state: State = .{ .io = std.testing.io };
+    defer state.deinit();
+    state.user.set("@alex:zatrix.dev");
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    // Subtle theme cycler on sign-in switches Mono -> Paper -> Cobalt without losing input.
+    try std.testing.expect(tester.hasText("MONO"));
+    try tester.clickText("MONO");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("PAPER"));
+    try std.testing.expect(!tester.ctx.theme.dark);
+    try std.testing.expectEqualStrings("@alex:zatrix.dev", state.user.text());
+
+    // Password reveal toggles masking while still scrubbing NanoUI undo history.
+    try tester.clickText("Enter password");
+    tester.typeText("synthetic-secret");
+    tester.settle(0.1);
+    try std.testing.expect(!tester.hasText("synthetic-secret"));
+    try tester.clickText("Show");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("synthetic-secret"));
+    try std.testing.expect(tester.hasText("Hide"));
+    // Undo history must remain scrubbed even while revealed.
+    _ = tester.shortcut(.{ .key = 'z', .cmd = true });
+    try std.testing.expectEqualStrings("synthetic-secret", state.password.text());
+    // Switching to registration re-masks and clears the password.
+    try tester.clickText("Create account");
+    tester.settle(0.2);
+    try std.testing.expect(state.password.text().len == 0);
+    try std.testing.expect(tester.hasText("Show"));
+
+    // Locked keyring renders the Stitch session-recovery card with Retry keyring.
+    state.store_state = .read_failed;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Keyring locked"));
+    try std.testing.expect(tester.hasText("Retry keyring"));
+}
+
+test "workspace Stitch polish: Space identity banner, Settings preview, and Privacy link preview" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1080, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    // Sidebar footer exposes command palette hint and uppercase theme indicator.
+    try std.testing.expect(tester.hasText("Ctrl+Shift+P · Commands"));
+    try std.testing.expect(tester.hasText("MONO"));
+
+    // Selected Space view shows the Stitch identity banner with monogram and room count.
+    try tester.clickText("ZC");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Rooms in this Space"));
+    try std.testing.expect(tester.hasText("Rooms"));
+
+    // Settings Appearance live preview includes the unread divider and composer bar.
+    state.workspace.main_view = .settings;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("NEW"));
+    try std.testing.expect(tester.hasText("Message #general..."));
+
+    // Privacy tab displays the sample inline link preview when toggled on.
+    try tester.clickText("Privacy");
+    tester.settle(0.2);
+    try std.testing.expect(!tester.hasText("Example"));
+    try tester.clickText("Inline link previews");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Example"));
 }

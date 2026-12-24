@@ -72,6 +72,7 @@ pub const MainView = enum {
     diagnostics,
     settings,
     search,
+    moderation,
 };
 
 pub const RoomFilter = enum {
@@ -1460,7 +1461,7 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.quick_switcher_open = false;
         } else if (self.command_palette_open) {
             self.command_palette_open = false;
-        } else if (self.main_view == .timeline and self.moderation.escape()) {
+        } else if ((self.main_view == .timeline or self.main_view == .moderation) and self.moderation.escape()) {
             c.changed = true;
         } else if (self.main_view == .timeline and self.message_actions.escape()) {
             return;
@@ -1518,6 +1519,7 @@ fn viewSpacesRail(
             }
         }
     }
+    ui.div(c).w(24).h(1).bg(tk.surface_highest).end();
     if (design.railButton(c, "rail-dms", .forum, null, self.main_view == .timeline and self.room_filter == .direct, 0, false, sys, "Direct messages")) {
         self.room_filter = if (self.room_filter == .direct) .all else .direct;
         self.main_view = .timeline;
@@ -1531,6 +1533,11 @@ fn viewSpacesRail(
     }
     if (design.railButton(c, "rail-diag", if (self.worker.offline or self.worker.storage_failed) .cloud_off else .check_circle, null, self.main_view == .diagnostics, 0, false, sys, "Sync Diagnostics")) {
         self.main_view = if (self.main_view == .diagnostics) .timeline else .diagnostics;
+    }
+    if (design.railButton(c, "rail-add-space", .plus, null, self.space_id == null and self.main_view == .space_overview, 0, true, sys, "Explore & create rooms or spaces")) {
+        self.selectSpace(null);
+        self.main_view = .space_overview;
+        c.changed = true;
     }
 
     ui.spacer(c);
@@ -1565,7 +1572,8 @@ fn viewSidePanel(
     const tk = sys.tokens;
     design.vLine(c, tk.outline_variant);
     ui.key(c, "ws-side-panel");
-    const panel = ui.div(c).column().w(design.space.side_panel).hFull().bg(tk.surface_low);
+    const panel_w = if (self.side_panel_tab == .threads and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
+    const panel = ui.div(c).column().w(panel_w).hFull().bg(tk.surface_low);
     defer panel.end();
 
     // Tab strip (flush with the 48px unified Stitch navbar)
@@ -1694,6 +1702,11 @@ fn viewSidePanel(
 
             const actions = design.sectionCard(c, sys);
             ui.text(c, "Quick views", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+            if (!is_preview and ui.button(c, "Room moderation & access", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+                self.main_view = .moderation;
+                self.moderation.full_tab = .general;
+                c.changed = true;
+            }
             if (ui.button(c, "Open media & files", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.main_view = .media_files;
             }
@@ -2097,6 +2110,7 @@ pub fn view(
             .backup_backed_up = self.backup_backed_up,
             .backup_replaced = self.backup_replaced,
             .notice = self.action_notice,
+            .rooms = rooms,
         });
         switch (s_act) {
             .close => self.main_view = .timeline,
@@ -2126,6 +2140,12 @@ pub fn view(
                 _ = self.worker.submit(.{ .recover = .{ .recovery_key = key } });
                 std.crypto.secureZero(u8, @constCast(self.settings.recovery_key.text()));
                 self.settings.recovery_key.set("");
+                c.changed = true;
+            },
+            .set_room_notifications => |rn| {
+                if (self.worker.submit(.{ .set_room_notifications = .{ .room_id = rn.room_id, .mode = rn.mode } }) == null) {
+                    self.setNotice("Could not change notifications.");
+                }
                 c.changed = true;
             },
             .none => {},
@@ -2221,7 +2241,12 @@ pub fn view(
             const current = std.mem.eql(u8, self.selected orelse "", room.id);
             ui.key(c, room.id);
             const row = ui.div(c).wFull().px(8).py(self.customization.density.rowPadY()).rounded(system.radius).clip().bg(if (current) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
-            const sub: ?Text = if (session == null) sampleSubtitle(room.id) else null;
+            const draft_sub: ?Text = if (!current) blk: {
+                const d = self.drafts.get(room.id) orelse break :blk null;
+                const txt = std.mem.trim(u8, d.buffer.text(), " \t\r\n");
+                break :blk if (txt.len > 0) c.print("[Draft] {s}", .{design.clip(txt)}) else null;
+            } else null;
+            const sub: ?Text = draft_sub orelse if (session == null) sampleSubtitle(room.id) else null;
             const ts: ?Text = if (session == null) sampleTimestamp(room.id) else null;
             design.roomRow(
                 c,
@@ -2254,8 +2279,19 @@ pub fn view(
                     self.selectSpace(null);
                     c.changed = true;
                 }
+            } else if (self.worker.rooms.items.len == 0 and self.worker.isBusy() and !self.worker.ready) {
+                const skel = ui.div(c).column().wFull().p(6).gap(6);
+                ui.text(c, "Loading rooms…", .{ .size = 12, .color = c.theme.muted });
+                design.skeletonRoomRow(c, "skel-0", system, 1.0);
+                design.skeletonRoomRow(c, "skel-1", system, 0.72);
+                design.skeletonRoomRow(c, "skel-2", system, 0.48);
+                skel.end();
             } else {
-                ui.text(c, if (self.worker.rooms.items.len == 0 and self.worker.isBusy() and !self.worker.ready) "Loading rooms…" else "No joined rooms", .{ .color = c.theme.muted });
+                const empty = ui.div(c).column().wFull().p(16).itemsCenter().gap(6);
+                design.icon(c, .inbox, 20, tk.on_surface_variant);
+                ui.text(c, "No joined rooms", .{ .size = 12, .weight = .semibold, .color = system.theme.text });
+                ui.text(c, "Join a space or start a direct message to populate your sidebar.", .{ .size = 11, .color = c.theme.muted, .wrap = true });
+                empty.end();
             }
         }
         list.end();
@@ -2282,6 +2318,12 @@ pub fn view(
                 top_row.end();
             }
             ui.text(c, user_id, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+            if (!compact) {
+                const hint_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().pt(2);
+                ui.text(c, "Ctrl+Shift+P · Commands", .{ .size = 10, .color = tk.on_surface_variant });
+                ui.text(c, design.presetBadge(preset.*), .{ .size = 10, .weight = .medium, .color = tk.on_surface_variant });
+                hint_row.end();
+            }
             footer.end();
         }
         if (compact) {
@@ -2437,6 +2479,19 @@ pub fn view(
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
+        .moderation => {
+            if (active) |room| {
+                if (self.moderation.viewFull(c, system, room, user_id)) {
+                    self.main_view = .timeline;
+                    c.changed = true;
+                }
+            } else {
+                self.main_view = .timeline;
+            }
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
+            return action;
+        },
         .timeline => {},
         .settings => unreachable,
     }
@@ -2538,9 +2593,22 @@ pub fn view(
             }
         } else {
             ui.spacer(c);
+            const right = ui.div(c).row().itemsCenter().gap(4);
+            if (design.iconButton(c, "hdr-theme-m", .contrast, false, system, "Cycle theme")) {
+                preset.* = (preset.* + 1) % design.presets.len;
+                c.changed = true;
+            }
+            if (design.iconButton(c, "hdr-search-m", .search, self.quick_switcher_open, system, "Quick switcher")) {
+                self.quick_switcher_open = !self.quick_switcher_open;
+                if (self.quick_switcher_open) {
+                    self.overlay_query.set("");
+                    self.overlay_query.focus();
+                }
+            }
             if (design.iconButton(c, "hdr-settings-m", .settings, false, system, "Settings")) {
                 self.main_view = .settings;
             }
+            right.end();
         }
         header.end();
     }
@@ -2703,27 +2771,78 @@ pub fn view(
         }
 
         self.message_actions.banner(c, system);
-        ui.key(c, "ws-composer-bar");
-        const bar = ui.div(c).row().wFull().itemsCenter().gap(8);
-        defer bar.end();
-        if (!compact and design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, "Attach file")) {
-            self.openAttachDialog(io);
-            c.changed = true;
-        }
         const moded = self.message_actions.active();
         const field_text = self.message_actions.buffer(&draft.buffer);
         const editing = field_text != &draft.buffer;
         self.message_actions.takeFocus(field_text);
-        ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
-        const field = ui.textField(c, field_text, .{
-            .placeholder = if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message",
-            .width = .fill,
-            .size = system.control,
-            .multiline = true,
-        });
+        var field: ui.TextFieldResult = undefined;
+        var clicked = false;
+        if (compact) {
+            ui.key(c, "ws-composer-bar");
+            const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+            if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, "Attach file")) {
+                self.openAttachDialog(io);
+                c.changed = true;
+            }
+            ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
+            field = ui.textField(c, field_text, .{
+                .placeholder = if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message",
+                .width = .fill,
+                .size = system.control,
+                .multiline = true,
+            });
+            clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true, .disabled = moded and self.message_actions.isSending(room.id) }).clicked;
+            bar.end();
+        } else {
+            ui.key(c, "ws-composer-bar");
+            const card = ui.div(c).column().wFull().rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+            {
+                const top = ui.div(c).wFull().p(8);
+                ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
+                field = ui.textField(c, field_text, .{
+                    .placeholder = if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message",
+                    .width = .fill,
+                    .size = system.control,
+                    .multiline = true,
+                });
+                top.end();
+            }
+            design.hLine(c, tk.outline_variant);
+            {
+                const tools = ui.div(c).row().wFull().px(8).py(6).itemsCenter().justifyBetween().gap(8);
+                const left_tools = ui.div(c).row().itemsCenter().gap(4);
+                if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, "Attach file")) {
+                    self.openAttachDialog(io);
+                    c.changed = true;
+                }
+                if (design.iconButton(c, "cmp-code", .code, false, system, "Insert code block")) {
+                    const existing = field_text.text();
+                    const fenced = if (existing.len == 0)
+                        "```\n\n```"
+                    else
+                        c.print("{s}\n```\n\n```", .{existing});
+                    field_text.set(fenced);
+                    // On the empty line between the fences.
+                    field_text.want_caret = fenced.len - "\n```".len;
+                    field_text.focus();
+                    c.changed = true;
+                }
+                if (c.size.w >= 980) {
+                    ui.text(c, "Markdown formatting", .{ .size = 11, .color = tk.on_surface_variant });
+                }
+                left_tools.end();
+                const right_tools = ui.div(c).row().itemsCenter().gap(8);
+                if (!editing and std.mem.trim(u8, draft.buffer.text(), " \t\r\n").len > 0) {
+                    ui.text(c, "Draft", .{ .size = 11, .color = tk.on_surface_variant });
+                }
+                clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true, .disabled = moded and self.message_actions.isSending(room.id) }).clicked;
+                right_tools.end();
+                tools.end();
+            }
+            card.end();
+        }
         self.message_actions.afterField(c, field, field_text);
         self.updateLocalTyping(io, room.id, draft.buffer.text());
-        const clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true, .disabled = moded and self.message_actions.isSending(room.id) }).clicked;
         if (field.submitted or clicked) {
             const text = field_text.text();
             // `moded` is from before the field, which can start an edit.

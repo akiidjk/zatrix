@@ -34,11 +34,13 @@ const Op = struct {
 };
 
 const Confirm = enum { none, kick, ban, user, moderator, admin, public };
+pub const FullTab = enum { general, members, banned };
 
 env: ?Env = null,
 /// Selected member.
 member: ?[]u8 = null,
 bans_open: bool = false,
+full_tab: FullTab = .general,
 confirm: Confirm = .none,
 editing: ?Control = null,
 reason: ui.TextBuffer = .{},
@@ -62,6 +64,7 @@ pub fn roomChanged(self: *Moderation) void {
     self.env = null;
     self.select(null);
     self.bans_open = false;
+    self.full_tab = .general;
     self.editing = null;
     self.name.set("");
     self.topic.set("");
@@ -216,7 +219,12 @@ pub fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: T
         50 => "Moderator",
         else => c.print("{d}", .{level}),
     } else "Unknown";
-    note(c, sys, c.print("Role: {s}", .{role}));
+    {
+        const role_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
+        note(c, sys, c.print("Role: {s}", .{role}));
+        design.statusChip(c, sys, role, if (member.creator or (member.level != null and member.level.? >= 50)) .info else .neutral);
+        role_row.end();
+    }
 
     const remove: Text = if (member.membership == .invite) "Remove invite" else "Remove from room";
     const request: @import("matrix").rooms.ModerationRequest = .{
@@ -250,17 +258,25 @@ pub fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: T
             }
         },
         .kick => {
+            const alert = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(sys.tokens.error_container).border(sys.tokens.@"error").borderW(1);
             ui.text(c, if (member.membership == .invite)
                 c.print("Remove the invite of {s}?", .{shown})
             else
-                c.print("Remove {s} from the room?", .{shown}), .{ .size = 11, .wrap = true });
+                c.print("Remove {s} from the room?", .{shown}), .{ .size = 11, .color = sys.tokens.on_error_container, .wrap = true });
+            const brow = ui.div(c).row().gap(6);
             if (self.button(c, "Confirm removal", .danger, short)) self.submit(.member, user_id, "remove", .{ .kick_user = request });
             if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
+            brow.end();
+            alert.end();
         },
         .ban => {
-            ui.text(c, c.print("Ban {s}?", .{shown}), .{ .size = 11, .wrap = true });
+            const alert = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(sys.tokens.error_container).border(sys.tokens.@"error").borderW(1);
+            ui.text(c, c.print("Ban {s}?", .{shown}), .{ .size = 11, .color = sys.tokens.on_error_container, .wrap = true });
+            const brow = ui.div(c).row().gap(6);
             if (self.button(c, "Confirm ban", .danger, short)) self.submit(.member, user_id, "ban", .{ .ban_user = request });
             if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
+            brow.end();
+            alert.end();
         },
         .user, .moderator, .admin => {
             const value: Client.Role = switch (self.confirm) {
@@ -273,10 +289,14 @@ pub fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: T
                 self.confirm = .none;
                 return;
             };
-            ui.text(c, c.print("Change {s} to {s}?", .{ shown, value.label() }), .{ .size = 11, .wrap = true });
-            if (offer.irreversible) ui.text(c, "You cannot undo this.", .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
+            const alert = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(sys.tokens.warning_container).border(sys.tokens.warning).borderW(1);
+            ui.text(c, c.print("Change {s} to {s}?", .{ shown, value.label() }), .{ .size = 11, .color = sys.tokens.on_warning_container, .wrap = true });
+            if (offer.irreversible) ui.text(c, "You cannot undo this.", .{ .size = 11, .color = sys.tokens.on_warning_container, .weight = .semibold, .wrap = true });
+            const brow = ui.div(c).row().gap(6);
             if (self.button(c, "Confirm role", .primary, true)) self.submit(.member, user_id, "change the role", .{ .set_role = .{ .room_id = env.room, .user_id = member.user_id, .role = value } });
             if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
+            brow.end();
+            alert.end();
         },
     }
     self.status(c, sys, .member, user_id);
@@ -345,14 +365,7 @@ pub fn settings(self: *Moderation, c: *ui.Context, sys: design.System) void {
     self.textSetting(c, sys, .topic, found.topic, found.set_topic);
 
     const rule = found.join_rule orelse return;
-    note(c, sys, c.print("Join rule: {s}", .{switch (rule) {
-        .public => "Public",
-        .invite => "Invite only",
-        .knock => "Knock",
-        .restricted, .knock_restricted => "Restricted",
-        .private => "Private",
-        .unknown => "Unknown",
-    }}));
+    joinRuleNote(c, sys, rule);
     // Other rules carry conditions that switching would lose for good.
     if (found.set_join_rule != .denied and (rule == .public or rule == .invite)) {
         if (self.confirm == .public) {
@@ -366,6 +379,17 @@ pub fn settings(self: *Moderation, c: *ui.Context, sys: design.System) void {
         }
     }
     self.status(c, sys, .join_rule, "");
+}
+
+fn joinRuleNote(c: *ui.Context, sys: design.System, rule: @import("matrix").community_events.JoinRule) void {
+    note(c, sys, c.print("Join rule: {s}", .{switch (rule) {
+        .public => "Public",
+        .invite => "Invite only",
+        .knock => "Knock",
+        .restricted, .knock_restricted => "Restricted",
+        .private => "Private",
+        .unknown => "Unknown",
+    }}));
 }
 
 fn textSetting(self: *Moderation, c: *ui.Context, sys: design.System, control: Control, current: Text, allowed: @import("matrix").permissions.Decision) void {
@@ -399,4 +423,192 @@ fn textSetting(self: *Moderation, c: *ui.Context, sys: design.System, control: C
         if (self.button(c, "Cancel", .ghost, true)) self.editing = null;
     }
     self.status(c, sys, control, "");
+}
+
+/// Full-pane Stitch Room Moderation & Access view backed by real room moderation state.
+/// Returns true when the user navigates back to the timeline.
+pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.Room, user_id: Text) bool {
+    const tk = sys.tokens;
+    const compact = c.size.w < design.space.compact_breakpoint;
+    var back = false;
+
+    const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
+    defer root.end();
+
+    // 48px Stitch Moderation Header
+    {
+        const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
+        if (compact and design.iconButton(c, "mod-back", .chevron_left, false, sys, "Back")) back = true;
+        design.icon(c, .shield, 16, tk.on_surface_variant);
+        ui.text(c, c.print("Room Moderation & Access — {s}", .{design.clip(room.title)}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+        ui.spacer(c);
+        if (!compact and ui.button(c, "Back to timeline", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) back = true;
+        hdr.end();
+    }
+    design.hLine(c, tk.outline_variant);
+
+    if (compact) {
+        const tabs_bar = ui.div(c).row().wFull().px(10).py(8).gap(6).wrapRows(6).bg(tk.surface_low);
+        if (design.filterPill(c, "mod-m-gen", "Name, Topic & Access", self.full_tab == .general, sys)) self.full_tab = .general;
+        if (design.filterPill(c, "mod-m-mem", "Members & Roles", self.full_tab == .members, sys)) self.full_tab = .members;
+        if (design.filterPill(c, "mod-m-ban", "Banned Users", self.full_tab == .banned, sys)) {
+            self.full_tab = .banned;
+            self.bans_open = true;
+        }
+        tabs_bar.end();
+        design.hLine(c, tk.outline_variant);
+    }
+
+    const body = ui.div(c).row().wFull().grow();
+    defer body.end();
+
+    // Left Room Management Sidebar on desktop
+    if (!compact) {
+        const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
+        const tab_items = [_]struct { tab: FullTab, label: Text, icon: design.Icon }{
+            .{ .tab = .general, .label = "Name, Topic & Access", .icon = .shield },
+            .{ .tab = .members, .label = "Members & Roles", .icon = .users },
+            .{ .tab = .banned, .label = "Banned Users", .icon = .eye_off },
+        };
+        for (tab_items) |it| {
+            ui.key(c, c.print("mod-nav:{s}", .{@tagName(it.tab)}));
+            const active = self.full_tab == it.tab;
+            var item = ui.div(c).row().wFull().px(10).py(8).gap(9).itemsCenter().rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
+            if (active) item = item.border(tk.outline_variant).borderW(1);
+            design.icon(c, it.icon, 15, if (active) sys.theme.text else tk.on_surface_variant);
+            ui.text(c, it.label, .{ .size = 12, .weight = if (active) .semibold else .medium, .color = if (active) sys.theme.text else tk.on_surface_variant, .truncate = .ellipsis });
+            item.end();
+            if (item.clicked()) {
+                self.full_tab = it.tab;
+                if (it.tab == .banned) self.bans_open = true;
+                c.changed = true;
+            }
+        }
+        ui.spacer(c);
+        design.hLine(c, tk.outline_variant);
+        const foot = ui.div(c).column().wFull().pt(8).gap(2);
+        ui.text(c, design.clip(room.title), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, design.clip(room.id), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        foot.end();
+        nav.end();
+        design.vLine(c, tk.outline_variant);
+    }
+
+    const scroll = ui.div(c).column().grow().hFull().scrollY().p(if (compact) 14 else 24).gap(20);
+    defer scroll.end();
+    const inner = ui.div(c).column().wFull().maxW(780).gap(20);
+    defer inner.end();
+
+    const found = self.state();
+    switch (self.full_tab) {
+        .general => {
+            ui.text(c, "Room Identity", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            if (found) |st| {
+                const id_card = design.sectionCard(c, sys);
+                self.textSetting(c, sys, .name, st.name, st.set_name);
+                design.hLine(c, tk.outline_variant);
+                self.textSetting(c, sys, .topic, st.topic, st.set_topic);
+                id_card.end();
+
+                ui.text(c, "Who can join", .{ .size = sys.scaleFont(16), .weight = .semibold });
+                const rule_grid = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().gap(10);
+                const active_rule = st.join_rule orelse .unknown;
+                const cards = [_]struct { title: Text, desc: Text, active: bool }{
+                    .{ .title = "Public", .desc = "Anyone can join this room", .active = active_rule == .public },
+                    .{ .title = "Knock to join", .desc = "Users request access for approval", .active = active_rule == .knock },
+                    .{ .title = "Invite only", .desc = "Only invited users can enter", .active = active_rule == .invite },
+                };
+                for (cards) |rc| {
+                    const card = ui.div(c).column().grow().p(12).gap(4).rounded(sys.radius).bg(if (rc.active) tk.surface_high else tk.surface_low).border(if (rc.active) sys.theme.accent else tk.outline_variant).borderW(if (rc.active) 2 else 1);
+                    const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
+                    ui.text(c, rc.title, .{ .size = 13, .weight = .semibold });
+                    if (rc.active) design.statusChip(c, sys, "Active", .info);
+                    top.end();
+                    ui.text(c, rc.desc, .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                    card.end();
+                }
+                rule_grid.end();
+                // The other rules, such as restricted, admit people that no card describes.
+                switch (active_rule) {
+                    .public, .knock, .invite => {},
+                    else => joinRuleNote(c, sys, active_rule),
+                }
+
+                if (st.set_join_rule != .denied and (active_rule == .public or active_rule == .invite)) {
+                    const act_card = design.sectionCard(c, sys);
+                    if (self.confirm == .public) {
+                        ui.text(c, "Anyone will be able to join this room. Make it public?", .{ .size = 12, .color = tk.warning, .wrap = true });
+                        const row = ui.div(c).row().gap(8);
+                        if (self.button(c, "Confirm public", .danger, true)) self.submit(.join_rule, "", "change the join rule", .{ .set_join_rule = .{ .room_id = self.env.?.room, .public = true } });
+                        if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
+                        row.end();
+                    } else if (active_rule == .invite) {
+                        if (self.button(c, "Make public", .secondary, true)) self.confirm = .public;
+                    } else if (self.button(c, "Make invite only", .secondary, true)) {
+                        self.submit(.join_rule, "", "change the join rule", .{ .set_join_rule = .{ .room_id = self.env.?.room, .public = false } });
+                    }
+                    self.status(c, sys, .join_rule, "");
+                    act_card.end();
+                }
+            } else {
+                const card = design.sectionCard(c, sys);
+                ui.text(c, "Loading room permissions…", .{ .size = 12, .color = tk.on_surface_variant });
+                card.end();
+            }
+        },
+        .members => {
+            const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
+            ui.text(c, "Members & Roles", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            ui.text(c, c.print("{d} active {s}", .{ @max(@as(usize, 1), room.members.len), if (room.members.len <= 1) "member" else "members" }), .{ .size = 12, .color = tk.on_surface_variant });
+            top.end();
+
+            const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
+            {
+                const self_row = ui.div(c).column().wFull().p(12).gap(6);
+                if (person(c, sys, user_id, "You (signed in)")) self.toggle(user_id);
+                self.details(c, sys, user_id);
+                self_row.end();
+            }
+            for (room.members) |member| {
+                if (std.mem.eql(u8, member.user_id, user_id)) continue;
+                design.hLine(c, tk.outline_variant);
+                ui.key(c, c.print("fmem:{s}", .{member.user_id}));
+                const mrow = ui.div(c).column().wFull().p(12).gap(6);
+                if (person(c, sys, member.user_id, member.display_name)) self.toggle(member.user_id);
+                self.details(c, sys, member.user_id);
+                mrow.end();
+            }
+            table.end();
+        },
+        .banned => {
+            ui.text(c, "Banned Users", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            if (found) |st| {
+                const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
+                if (st.banned.len == 0) {
+                    const empty = ui.div(c).wFull().p(16);
+                    ui.text(c, if (st.banned_count > 0) "Loading banned users…" else "No banned users in this room.", .{ .size = 12, .color = tk.on_surface_variant });
+                    empty.end();
+                } else {
+                    for (st.banned, 0..) |banned, i| {
+                        if (i > 0) design.hLine(c, tk.outline_variant);
+                        ui.key(c, c.print("fban:{s}", .{banned.user_id}));
+                        const row = ui.div(c).row().wFull().p(12).itemsCenter().justifyBetween().gap(10);
+                        ui.text(c, design.clip(banned.user_id), .{ .size = 12, .weight = .medium, .wrap = true });
+                        if (banned.unban != .denied and self.button(c, "Unban", .secondary, true)) {
+                            self.submit(.bans, banned.user_id, "unban", .{ .unban_user = .{ .room_id = self.env.?.room, .user_id = banned.user_id } });
+                        }
+                        row.end();
+                        self.status(c, sys, .bans, banned.user_id);
+                    }
+                }
+                table.end();
+            } else {
+                const card = design.sectionCard(c, sys);
+                ui.text(c, "Loading banned users…", .{ .size = 12, .color = tk.on_surface_variant });
+                card.end();
+            }
+        },
+    }
+
+    return back;
 }

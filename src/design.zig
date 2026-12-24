@@ -262,14 +262,45 @@ pub const System = struct {
             .password = secret,
             .width = .fill,
         });
-        // NanoUI 0.15 records undo snapshots even for masked fields.
-        if (secret) {
-            if (c.edits.getPtr(buf.last_id)) |edit| {
-                for (&edit.undo.snaps) |*snap| std.crypto.secureZero(u8, snap.bytes);
-                edit.undo.deinit(c.gpa);
+        if (secret) scrubUndo(c, buf.last_id);
+        return result.submitted;
+    }
+
+    /// Secret input with a visibility toggle. Always scrubs NanoUI undo history even while revealed.
+    pub fn fieldSecret(self: System, c: *ui.Context, buf: *ui.TextBuffer, label: []const u8, hint: []const u8, revealed: *bool) bool {
+        const group = ui.div(c).column().wFull().gap(6);
+        defer group.end();
+        {
+            const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
+            defer top.end();
+            ui.text(c, label, .{ .size = self.scaleFont(12), .weight = .medium, .color = c.theme.text });
+            ui.key(c, "secret-toggle");
+            const toggle = ui.div(c).px(5).py(1).rounded(radii.sm).hover(self.tokens.surface_high).control();
+            const hit = c.interact(toggle.index, .{ .focusable = true });
+            c.addA11y(toggle.index, .button, if (revealed.*) "Hide password" else "Show password", "", false, true);
+            ui.text(c, if (revealed.*) "Hide" else "Show", .{ .size = 11, .weight = .medium, .color = self.tokens.on_surface_variant });
+            toggle.end();
+            if (hit.clicked) {
+                revealed.* = !revealed.*;
+                c.changed = true;
             }
         }
+        const result = ui.textField(c, buf, .{
+            .size = @max(self.control, 13),
+            .placeholder = hint,
+            .password = !revealed.*,
+            .width = .fill,
+        });
+        scrubUndo(c, buf.last_id);
         return result.submitted;
+    }
+
+    fn scrubUndo(c: *ui.Context, id: u64) void {
+        // NanoUI 0.15 records undo snapshots even for masked fields.
+        if (c.edits.getPtr(id)) |edit| {
+            for (&edit.undo.snaps) |*snap| std.crypto.secureZero(u8, snap.bytes);
+            edit.undo.deinit(c.gpa);
+        }
     }
 };
 
@@ -862,6 +893,40 @@ pub fn filterPill(c: *ui.Context, key_str: []const u8, label: []const u8, active
 
 pub fn sectionCard(c: *ui.Context, sys: System) ui.Div {
     return ui.div(c).column().wFull().p(space.lg).gap(space.sm).rounded(sys.radius).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1);
+}
+
+pub fn presetBadge(idx: usize) []const u8 {
+    return switch (idx) {
+        1 => "PAPER",
+        2 => "COBALT",
+        else => "MONO",
+    };
+}
+
+pub fn themeCycleButton(c: *ui.Context, key_str: []const u8, preset: *usize, sys: System) bool {
+    ui.key(c, key_str);
+    const box = ui.div(c).row().px(8).py(4).gap(5).itemsCenter().rounded(radii.sm).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).hover(sys.tokens.surface_high).tooltip("Cycle theme (Mono / Paper / Cobalt)", .{}).control();
+    icon(c, .contrast, 14, sys.tokens.on_surface_variant);
+    ui.text(c, presetBadge(preset.*), .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
+    box.end();
+    if (box.clicked()) {
+        preset.* = (preset.* + 1) % presets.len;
+        c.changed = true;
+        return true;
+    }
+    return false;
+}
+
+pub fn skeletonRoomRow(c: *ui.Context, key_str: []const u8, sys: System, alpha: f32) void {
+    ui.key(c, key_str);
+    const tk = sys.tokens;
+    const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface.alpha(alpha)).border(tk.outline_variant.alpha(alpha)).borderW(1);
+    defer card.end();
+    ui.div(c).size(30, 30).rounded(sys.radius).bg(tk.surface_high.alpha(alpha)).end();
+    const lines = ui.div(c).column().grow().gap(6);
+    defer lines.end();
+    ui.div(c).w(108).h(10).rounded(radii.sm).bg(tk.surface_high.alpha(alpha)).end();
+    ui.div(c).w(148).h(8).rounded(radii.sm).bg(tk.surface_highest.alpha(alpha)).end();
 }
 
 pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usize, highlight: usize) void {
