@@ -2833,7 +2833,7 @@ pub fn view(
     ui.key(c, "ws-chat");
     const chat = ui.div(c).column().grow().hFull().clip();
     if (session != null and active != null) {
-        const covered = self.picture_viewer.shown != null;
+        const covered = self.picture_viewer.shown != null or self.moderation.member != null;
         if (!covered) c.acceptDrop(chat.index);
         if (if (covered) null else c.dropAt(chat.index)) |drop| {
             if (drop.urls.len > 0) {

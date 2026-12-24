@@ -227,6 +227,8 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
     const user_id = self.member orelse return;
     const env = self.env orelse return;
     const tk = sys.tokens;
+    // What is behind cannot be reached with Tab.
+    c.focusable_ids.clearRetainingCapacity();
     ui.key(c, "user-card");
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
     defer backdrop.end();
