@@ -1397,7 +1397,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                     var removed = self.transfers.orderedRemove(ti);
                     defer removed.deinit();
                     if (removed.cache_key) |k| {
-                        _ = self.image_cache.put(k, m.bytes, m.content_type);
+                        if (!self.image_cache.put(k, m.bytes, m.content_type)) self.image_cache.putBroken(k);
                     }
                 } else {
                     var key_buf: [256]u8 = undefined;
@@ -1408,7 +1408,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                     };
                     if (src) |s| {
                         if (ImageCache.sourceKey(&key_buf, s)) |k| {
-                            _ = self.image_cache.put(k, m.bytes, m.content_type);
+                            if (!self.image_cache.put(k, m.bytes, m.content_type)) self.image_cache.putBroken(k);
                         }
                     }
                 }
@@ -3223,8 +3223,8 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         const wrap = ui.div(c).column().gap(4).maxW(@max(box.w, 220));
         if (cached_bytes) |bytes| {
             if (!ui.image(c, .{ .key = cache_key.?, .bytes = bytes, .box = box, .radius = design.radii.sm })) {
-                const fallback = ui.div(c).size(box.w, box.h).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
-                ui.text(c, "Could not decode image", .{ .size = 11, .color = tk.on_surface_variant });
+                const fallback = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).p(6).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
+                ui.text(c, "Cannot show this picture. Save it to open it elsewhere.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
                 fallback.end();
             }
         } else {

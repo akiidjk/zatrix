@@ -10,6 +10,11 @@
             .url = "https://github.com/akiidjk/matrix-sdk-zig/archive/refs/tags/v1.1.1.tar.gz",
             .hash = "matrix_sdk-1.1.1-Q1Eoc03CLgDo1UhIaKScIXqrQtRW1f5TvpgjeVOPBVv1",
         },
+        // v1.6.0, BSD-3-Clause. Only the decoder is compiled.
+        .libwebp = .{
+            .url = "git+https://github.com/webmproject/libwebp#4fa21912338357f89e4fd51cf2368325b59e9bd9",
+            .hash = "N-V-__8AAEIyewDs-Qt2FWog6ZRUCvQm_27MKKOfSk54_teC",
+        },
     },
     .minimum_zig_version = "0.17.0",
     .paths = .{ "build.zig", "build.zig.zon", "src", "LICENSE", "README.md" },

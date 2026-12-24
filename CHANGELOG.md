@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show WebP pictures everywhere, and AVIF, HEIC, JPEG XL, TIFF and BMP where the system can read them (gdk-pixbuf loaders on Linux, built in on macOS). Of an animation, the first frame shows.
 - Pictures keep their proportions, up to 400 × 300, and thumbnails are cropped instead of squeezed. A picture to send has a preview, and its size goes with the message.
 - Point at a message for large buttons to react, reply, open a thread, edit or forward it, or right-click it for all actions. Forward a text to another room. Enter picks the first room in the quick switcher.
 - What you do shows at once: messages, replies, edits, reactions, deletions, notification modes, read rooms and leaving a room no longer wait for the server. A failed one is undone or offers Retry. Returning to a recent room shows its messages immediately.

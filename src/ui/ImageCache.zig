@@ -5,6 +5,7 @@ const std = @import("std");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
 const session_mod = @import("../session.zig");
+const Picture = @import("../Picture.zig");
 const ImageCache = @This();
 const Text = []const u8;
 
@@ -121,6 +122,16 @@ pub fn put(self: *ImageCache, key: Text, bytes: Text, content_type: ?Text) bool 
     return true;
 }
 
+/// Remembers that a picture cannot be shown, so nobody is asked to load it again.
+pub fn putBroken(self: *ImageCache, key: Text) void {
+    const z = session_mod.zeroing_gpa;
+    if (self.entries.contains(key)) return;
+    const copy = z.dupe(u8, key) catch return;
+    self.clock +%= 1;
+    self.entries.put(z, copy, .{ .bytes = &.{}, .content_type = null, .last_used = self.clock }) catch return z.free(copy);
+    self.evict(copy);
+}
+
 fn evict(self: *ImageCache, keep_key: Text) void {
     const z = session_mod.zeroing_gpa;
     while (self.entries.count() > self.cap_entries or self.total_bytes > self.cap_bytes) {
@@ -170,7 +181,7 @@ pub fn isSupportedImageContent(content: matrix.media_events.MediaContent) bool {
             return std.ascii.eqlIgnoreCase(base, "image/png") or
                 std.ascii.eqlIgnoreCase(base, "image/jpeg") or
                 std.ascii.eqlIgnoreCase(base, "image/jpg") or
-                std.ascii.eqlIgnoreCase(base, "image/gif");
+                std.ascii.eqlIgnoreCase(base, "image/gif") or Picture.knows(base);
         };
         return true;
     }
@@ -260,8 +271,8 @@ pub fn readPicture(io: std.Io, path: Text) ?[]u8 {
     const z = session_mod.zeroing_gpa;
     const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, z, .limited(max_entry_bytes)) catch return null;
     if (looksLikeSupportedImage(bytes, null)) return bytes;
-    z.free(bytes);
-    return null;
+    defer z.free(bytes);
+    return Picture.toPng(z, bytes);
 }
 
 /// Converts a `file://` URL from a drop event into a local path, decoding `%XX`.

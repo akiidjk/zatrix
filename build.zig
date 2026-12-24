@@ -21,6 +21,8 @@ pub fn build(b: *std.Build) void {
         },
     });
     linkSecretStore(module, target.result.os.tag);
+    const webp = buildWebp(b, target, optimize);
+    module.linkLibrary(webp);
     module.addImport("matrix", sdk.module("matrix"));
     module.addImport("matrix_sqlite", sdk.module("matrix_sqlite"));
     const crypto_lib_name: []const u8 = switch (target.result.os.tag) {
@@ -77,6 +79,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     linkSecretStore(probe_mod, target.result.os.tag);
+    probe_mod.linkLibrary(webp);
     if (crypto_enabled) probe_mod.addImport("matrix_crypto", sdk.module("matrix_crypto"));
     const probe = b.addExecutable(.{
         .name = "zatrix-synapse",
@@ -141,6 +144,33 @@ pub fn build(b: *std.Build) void {
     const ci = b.step("ci", "Run all foundation checks");
     ci.dependOn(check);
     ci.dependOn(test_step);
+}
+
+/// The decoder of libwebp. Files for other processors compile to nothing.
+fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
+    const source = b.dependency("libwebp", .{});
+    const module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    module.addIncludePath(source.path("."));
+    module.addCSourceFiles(.{ .root = source.path("src"), .files = &.{
+        "dec/alpha_dec.c",             "dec/buffer_dec.c",             "dec/frame_dec.c",
+        "dec/idec_dec.c",              "dec/io_dec.c",                 "dec/quant_dec.c",
+        "dec/tree_dec.c",              "dec/vp8_dec.c",                "dec/vp8l_dec.c",
+        "dec/webp_dec.c",              "dsp/alpha_processing.c",       "dsp/alpha_processing_neon.c",
+        "dsp/alpha_processing_sse2.c", "dsp/alpha_processing_sse41.c", "dsp/cpu.c",
+        "dsp/dec.c",                   "dsp/dec_clip_tables.c",        "dsp/dec_neon.c",
+        "dsp/dec_sse2.c",              "dsp/dec_sse41.c",              "dsp/filters.c",
+        "dsp/filters_neon.c",          "dsp/filters_sse2.c",           "dsp/lossless.c",
+        "dsp/lossless_avx2.c",         "dsp/lossless_neon.c",          "dsp/lossless_sse2.c",
+        "dsp/lossless_sse41.c",        "dsp/rescaler.c",               "dsp/rescaler_neon.c",
+        "dsp/rescaler_sse2.c",         "dsp/upsampling.c",             "dsp/upsampling_neon.c",
+        "dsp/upsampling_sse2.c",       "dsp/upsampling_sse41.c",       "dsp/yuv.c",
+        "dsp/yuv_neon.c",              "dsp/yuv_sse2.c",               "dsp/yuv_sse41.c",
+        "utils/bit_reader_utils.c",    "utils/color_cache_utils.c",    "utils/filters_utils.c",
+        "utils/huffman_utils.c",       "utils/palette.c",              "utils/quant_levels_dec_utils.c",
+        "utils/random_utils.c",        "utils/rescaler_utils.c",       "utils/thread_utils.c",
+        "utils/utils.c",
+    } });
+    return b.addLibrary(.{ .name = "webpdecoder", .root_module = module });
 }
 
 fn linkSecretStore(module: *std.Build.Module, os: std.Target.Os.Tag) void {

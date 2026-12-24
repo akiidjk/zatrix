@@ -9,6 +9,7 @@ const Inbox = @import("../Inbox.zig");
 const Action = @import("Action.zig");
 const Crypto = @import("Crypto.zig");
 const Media = @This();
+const Picture = @import("../Picture.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
 const Session = matrix.auth.Session;
@@ -222,7 +223,14 @@ fn run(self: *Media, slot: *Slot, job: Job) void {
 fn execute(self: *Media, slot: *Slot, job: Job) anyerror!?Outcome {
     const a = slot.action.arena.allocator();
     return switch (slot.action.request) {
-        .fetch_media => |r| try self.fetch(a, slot, job, r.source, r.content_type),
+        .fetch_media => |r| blk: {
+            var outcome = try self.fetch(a, slot, job, r.source, r.content_type);
+            // Only for showing. `save_media` writes the file as it is.
+            if (outcome == .media) if (Picture.toPng(a, outcome.media.bytes)) |png| {
+                outcome.media = .{ .bytes = png, .content_type = "image/png" };
+            };
+            break :blk outcome;
+        },
         .fetch_thumbnail => |r| try self.thumbnail(a, slot, job, r),
         .save_media => |r| try self.save(a, slot, job, r.source, r.path, r.overwrite),
         .send_media => |*r| try self.upload(a, slot, job, r),
