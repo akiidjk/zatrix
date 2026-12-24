@@ -70,7 +70,10 @@ pub fn countMessages(io: std.Io, db: *Store, request: CountMessages) !Action.Out
         if (!std.mem.eql(u8, Inbox.string(event, "sender") orelse continue, request.user_id)) continue;
         const kind = Inbox.string(event, "type") orelse continue;
         if (!std.mem.eql(u8, kind, "m.room.message") and !std.mem.eql(u8, kind, "m.room.encrypted")) continue;
-        if (matrix.relations.decode(event) == .edit) continue;
+        // In an encrypted event, only the relation of an edit can be read, not its new content.
+        if (Inbox.field(event, "content")) |content| if (Inbox.field(content, "m.relates_to")) |relation| {
+            if (std.mem.eql(u8, Inbox.string(relation, "rel_type") orelse "", "m.replace")) continue;
+        };
         out.messages += 1;
         const stamp = Inbox.field(event, "origin_server_ts") orelse continue;
         if (stamp != .number_string) continue;
