@@ -42,6 +42,7 @@ pub fn parse(a: std.mem.Allocator, body: Text) error{OutOfMemory}!Document {
         };
         if (headingLevel(line)) |level| {
             try p.finish();
+            p.quoting = false;
             try p.inlineText(std.mem.trim(u8, line[level..], " \r"), .{});
             try p.finishAs(.{ .heading = level });
             continue;
@@ -119,6 +120,8 @@ const Parser = struct {
     }
 
     fn mention(p: *Parser, user: Text) !void {
+        // More do not fit into an event.
+        if (p.user_ids.items.len == 2048) return;
         for (p.user_ids.items) |known| if (std.mem.eql(u8, known, user)) return;
         try p.user_ids.append(p.a, user);
     }
@@ -191,7 +194,7 @@ const Parser = struct {
                     i += len;
                     continue;
                 }
-                if (!p.quoting and std.mem.startsWith(u8, s[i..], "@room") and (i + 5 == s.len or (s[i + 5] != '_' and !isWord(s[i + 5], '_')))) p.room = true;
+                if (!p.quoting and namesRoom(s[i..])) p.room = true;
             }
             const doubled = i + 1 < s.len and s[i + 1] == ch;
             const marker: ?struct { len: usize, slot: usize, look: Look } = switch (ch) {
@@ -231,11 +234,41 @@ fn userLength(s: Text) usize {
     if (local == 1) return 0;
     for (s[1..local]) |ch| if (!std.ascii.isAlphanumeric(ch) and std.mem.findScalar(u8, "._=-/+", ch) == null) return 0;
     var end = local + 1;
-    while (end < s.len and end <= 255 and (std.ascii.isAlphanumeric(s[end]) or std.mem.findScalar(u8, ".-:", s[end]) != null)) end += 1;
-    while (std.mem.findScalar(u8, ".-:", s[end - 1]) != null) end -= 1;
-    if (end <= local) return 0;
+    while (end < s.len and end <= 255 and (std.ascii.isAlphanumeric(s[end]) or s[end] == '.' or s[end] == '-')) end += 1;
+    // The rest of the name would make it another server, and a web address is none.
+    if (continues(s[end..]) or std.mem.startsWith(u8, s[end..], "://")) return 0;
+    if (std.mem.findPos(u8, s[0..end], local, "..")) |dots| end = dots;
+    while (s[end - 1] == '.' or s[end - 1] == '-') end -= 1;
+    if (end < s.len and s[end] == ':') {
+        var port = end + 1;
+        while (port < s.len and port <= end + 5 and std.ascii.isDigit(s[port])) port += 1;
+        if (port > end + 1 and (port == s.len or !(std.ascii.isAlphanumeric(s[port]) or continues(s[port..])))) end = port;
+    }
     _ = matrix.UserId.parseHistorical(s[0..end]) catch return 0;
     return end;
+}
+
+/// Whether a letter beyond ASCII or `_` follows, not punctuation or a picture.
+fn continues(s: Text) bool {
+    if (s.len == 0) return false;
+    return switch (s[0]) {
+        '_' => true,
+        0x80...0xff => !(s[0] == 0xc2 or s[0] == 0xe2 or s[0] >= 0xf0 or std.mem.startsWith(u8, s, "\xe3\x80") or
+            (s.len > 2 and s[0] == 0xef and s[1] == 0xbc and s[2] < 0xa0)),
+        else => false,
+    };
+}
+
+/// Whether `s` starts with `@room` as a word of its own, and not with a part of `@room/x`.
+fn namesRoom(s: Text) bool {
+    if (!std.mem.startsWith(u8, s, "@room")) return false;
+    const rest = s[5..];
+    if (rest.len == 0) return true;
+    return switch (rest[0]) {
+        '-', '/' => false,
+        '.' => rest.len == 1 or !std.ascii.isAlphanumeric(rest[1]),
+        else => |ch| !std.ascii.isAlphanumeric(ch) and !continues(rest),
+    };
 }
 
 fn wordBefore(s: Text, at: usize, marker: u8) bool {
@@ -372,8 +405,21 @@ pub fn html(a: std.mem.Allocator, document: Document, body: Text) error{OutOfMem
     if (body.len > max_shown or isPlain(document.blocks, body)) return null;
     var out: std.Io.Writer.Allocating = .init(a);
     writeHtml(&out.writer, document.blocks) catch return error.OutOfMemory;
-    // An event has at most 64 KiB, also encrypted and as an edit, which holds the body twice.
-    return if (body.len + out.written().len > 24 * 1024) null else out.written();
+    // An event has at most 64 KiB, encryption adds a third, and an edit holds the body and the
+    // mentions twice.
+    var size = 2 * jsonSize(body) + jsonSize(out.written());
+    for (document.user_ids) |user| size += 2 * (user.len + 3);
+    return if (size > 44 * 1024) null else out.written();
+}
+
+fn jsonSize(text: Text) usize {
+    var size = text.len;
+    for (text) |ch| size += switch (ch) {
+        '"', '\\', '\n', '\r', '\t' => 1,
+        0...8, 0x0b, 0x0c, 0x0e...0x1f => 5,
+        else => 0,
+    };
+    return size;
 }
 
 fn isPlain(blocks: []const Block, body: Text) bool {
@@ -421,7 +467,7 @@ fn writeRuns(w: *std.Io.Writer, block: Block) std.Io.Writer.Error!void {
         if (run.look.italic) try w.writeAll("<em>");
         if (run.look.strike) try w.writeAll("<del>");
         if (run.look.code) try w.writeAll("<code>");
-        try escape(w, block.text[run.start..run.end], true);
+        try escape(w, block.text[run.start..run.end], !run.look.code);
         if (run.look.code) try w.writeAll("</code>");
         if (run.look.strike) try w.writeAll("</del>");
         if (run.look.italic) try w.writeAll("</em>");
@@ -572,12 +618,15 @@ test "the HTML shows what Zatrix shows, and escapes the text" {
         .{ "- a\n  - b", "<p>• a<br>&nbsp;&nbsp;• b</p>" },
         .{ "[in](https://a.example/?a=1&b='2)", "<p><a href=\"https://a.example/?a=1&amp;b='2\">in</a></p>" },
         .{ "\\*a\\*", "<p>*a*</p>" },
+        .{ "a  `b  c`", "<p>a &nbsp;<code>b  c</code></p>" },
     }) |case| try std.testing.expectEqualStrings(case[1], (try html(a, try parse(a, case[0]), case[0])).?);
     for ([_]Text{ "", "hi", "a < b & c\n\nd", "see https://a.example/x_y", "@a_b_c:x.test" }) |plain|
         try std.testing.expectEqual(null, try html(a, try parse(a, plain), plain));
     var body: [max_shown]u8 = undefined;
-    for (&body, 0..) |*ch, i| ch.* = "**a** "[i % 6];
-    try std.testing.expectEqual(null, try html(a, try parse(a, &body), &body));
+    for ([_]Text{ "**a** ", "\\q**a** " }) |part| {
+        for (&body, 0..) |*ch, i| ch.* = part[i % part.len];
+        try std.testing.expectEqual(null, try html(a, try parse(a, &body), &body));
+    }
 }
 
 test "Matrix IDs in the text are mentions, except in code, quotes and links" {
@@ -593,6 +642,11 @@ test "Matrix IDs in the text are mentions, except in code, quotes and links" {
         .{ "@bob:x.test and\n- @eve:y.test", &.{ "@bob:x.test", "@eve:y.test" }, false },
         .{ "@room: hi", &.{}, true },
         .{ "hi @room, @rooms", &.{}, true },
+        .{ "> q\n# @bob:x.test and @room", bob, true },
+        .{ "«@bob:x.test» @bob:x.test。 @bob:x.test:hello @bob:x.test...ok", bob, false },
+        .{ "hi @room:https://a.example/x", &.{}, true },
+        .{ "@bob:https://a.example @bob:bücher.example @bob:exampleé.com @bob:x.é @bob:x.test_foo", &.{}, false },
+        .{ "@room/pkg @room-mates @room.example @roomé @room_x", &.{}, false },
         .{ "`@bob:x.test` `@room` https://matrix.to/#/@bob:x.test a@bob:x.test @bob: @:x @", &.{}, false },
         .{ "> @bob:x.test @room\n```\n@bob:x.test @room\n```\n@rooms me@room", &.{}, false },
     }) |case| {
@@ -600,5 +654,6 @@ test "Matrix IDs in the text are mentions, except in code, quotes and links" {
         try std.testing.expectEqualDeep(case[1], document.user_ids);
         try std.testing.expectEqual(case[2], document.room);
     }
+    try expectBlocks("@bob:https://a.example/x", "text(@bob:<@https://a.example/x:https://a.example/x>)");
     try expectBlocks("@_irc_bob:x.test is _here_", "text(@_irc_bob:x.test is <i:here>)");
 }

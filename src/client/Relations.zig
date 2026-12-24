@@ -38,7 +38,7 @@ pub const Kind = union(enum) {
 const InReplyTo = struct { event_id: Text };
 const Mentions = matrix.send.Mentions;
 
-/// Content JSON of `kind`. `body` is ignored for a reaction, and `me` is never mentioned. Pass an arena.
+/// Content JSON of `kind`. `body` is ignored for a reaction, and `me` is never added to the mentions. Pass an arena.
 pub fn content(a: std.mem.Allocator, kind: Kind, body: Text, me: Text) error{OutOfMemory}![]u8 {
     if (kind == .reaction) return stringify(a, .{
         .@"m.relates_to" = .{ .rel_type = "m.annotation", .event_id = kind.reaction.event_id, .key = kind.reaction.key },
