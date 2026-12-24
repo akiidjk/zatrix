@@ -416,7 +416,7 @@ fn host(url: Text) Text {
 /// look like a dot or a slash, or like nothing.
 fn onlyWords(label: Text) bool {
     for (label, 0..) |ch, i| switch (ch) {
-        '/', '\\', '@', 0xc2, 0xe2, 0xef => return false,
+        '/', '\\', '@', '(', 0xc2, 0xe2, 0xef => return false,
         0xe3 => if (std.mem.startsWith(u8, label[i + 1 ..], "\x80") or std.mem.startsWith(u8, label[i + 1 ..], "\x85\xa4")) return false,
         '.', ':' => if (i + 1 < label.len and label[i + 1] != ' ') return false,
         else => {},
@@ -442,10 +442,13 @@ fn startsApart(before: Text) bool {
 fn endsApart(after: Text) bool {
     const blanks = " \t\r\n";
     const rest = after[std.mem.findNone(u8, after, "*_~") orelse after.len ..];
-    // Text in parentheses could pose as the host that is shown there.
-    const next = std.mem.findNone(u8, rest, blanks ++ "*_~") orelse return true;
-    if (rest[next] == '(' or rest[next] == '[' and next + 1 < rest.len and rest[next + 1] == '(') return false;
-    if (next > 0 and std.mem.findScalar(u8, blanks, rest[0]) != null) return true;
+    // Text in parentheses could pose as the host that is shown there, also behind what shows nothing.
+    for (rest) |ch| switch (ch) {
+        '(' => return false,
+        'a'...'z', 'A'...'Z', '0'...'9', 0xc3...0xe1, 0xe4...0xee, 0xf0...0xff => break,
+        else => {},
+    };
+    if (rest.len == 0 or std.mem.findScalar(u8, blanks, rest[0]) != null) return true;
     if (std.mem.findScalar(u8, ".:,;", rest[0]) != null) return rest.len == 1 or std.mem.findScalar(u8, blanks, rest[1]) != null;
     return std.mem.findScalar(u8, ")]}!?\"'", rest[0]) != null;
 }
@@ -524,6 +527,16 @@ test "web addresses are links without the punctuation around them" {
     // Also with what follows the emphasis, and with what poses as the host.
     try expectBlocks("**[good](http://b)**.example", "text(<b@http://b:good><b@http://b: (><b@http://b:b><b@http://b:)>.example)");
     try expectBlocks("[in](http://b) (good.example)", "text(<@http://b:in><@http://b: (><@http://b:b><@http://b:)> (good.example))");
+    for ([_]Text{ " \u{200b}(good.example)", " \u{a0}(good.example)", " \x01(good.example)" }) |posing| {
+        var buf: [2][128]u8 = undefined;
+        try expectBlocks(
+            try std.fmt.bufPrint(&buf[0], "[in](http://b){s}", .{posing}),
+            try std.fmt.bufPrint(&buf[1], "text(<@http://b:in><@http://b: (><@http://b:b><@http://b:)>{s})", .{posing}),
+        );
+    }
+    try expectBlocks("[in](http://b) `(good)`", "text(<@http://b:in><@http://b: (><@http://b:b><@http://b:)> <c:(good)>)");
+    try expectBlocks("[in](http://b) [ (b)](http://b)", "text(<@http://b:in><@http://b: (><@http://b:b><@http://b:)> <@http://b: (b)><@http://b: (><@http://b:b><@http://b:)>)");
+    try expectBlocks("[in](http://b) or (x)", "text(<@http://b:in> or (x))");
     try expectBlocks("[in](http://b),com", "text(<@http://b:in><@http://b: (><@http://b:b><@http://b:)>,com)");
     try expectBlocks("[b/ good.example](http://b)", "text(<@http://b:b/ good.example><@http://b: (><@http://b:b><@http://b:)>)");
     try expectBlocks("([the docs: part 2.](http://b)), **[имя](http://b)**.", "text((<@http://b:the docs: part 2.>), <b@http://b:имя>.)");
