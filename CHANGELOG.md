@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `@` suggests the members of the room. Alt+Up and Alt+Down go through the rooms, with Shift only the unread ones, arrows choose in the quick switcher, and typing goes to the composer without a click.
 - Settings last: they are kept in `settings.json` for the next start, also after signing out. A new Chat tab chooses what Enter does, avatars, grouping, Markdown, the actions under the pointer, the size of pictures, a 12-hour clock and the time zone. Times are now local instead of UTC, and pictures load once they are in view.
 - Messages show basic Markdown: bold, italic, strikethrough, code, headings, quotes and lists. Web addresses are highlighted and open in the browser.
 - Show WebP pictures everywhere, and AVIF, HEIC, JPEG XL, TIFF and BMP where the system can read them (gdk-pixbuf loaders on Linux, built in on macOS). Of an animation, the first frame shows.

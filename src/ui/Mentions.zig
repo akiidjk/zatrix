@@ -26,13 +26,15 @@ pub fn escape(self: *Mentions) bool {
 /// Shows the suggestions above the field, and takes the keys that choose one from it. Call right
 /// before drawing the field.
 pub fn view(self: *Mentions, c: *ui.Context, sys: design.System, members: []const Inbox.RoomMember, me: Text, field: *ui.TextBuffer) void {
-    self.open = false;
     if (field.last_id == 0 or c.focus != field.last_id) return;
     const edit = c.edits.get(field.last_id) orelse return;
     const text = field.text();
     const caret = field.want_caret orelse edit.caret;
     if (edit.marked != null or caret > text.len or (edit.anchor != edit.caret and field.want_caret == null)) return;
-    const at = start(text[0..caret]) orelse return;
+    const at = start(text[0..caret]) orelse {
+        self.dismissed = 0;
+        return;
+    };
     const query = text[at + 1 .. caret];
     var hash: std.hash.Wyhash = .init(field.last_id);
     hash.update(std.mem.asBytes(&at));
@@ -64,16 +66,20 @@ pub fn view(self: *Mentions, c: *ui.Context, sys: design.System, members: []cons
             ui.key(c, member.user_id);
             const row = ui.div(c).row().wFull().h(row_h).px(8).gap(8).itemsCenter().rounded(sys.radius)
                 .bg(if (i == self.index) sys.tokens.primary_tint else sys.tokens.surface_highest).hover(sys.tokens.primary_tint).control();
-            if (member.display_name) |name| ui.text(c, name, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
-            ui.text(c, member.user_id, .{ .size = 11, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+            if (member.display_name) |name| ui.text(c, design.clip(name), .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
+            ui.text(c, design.clip(member.user_id), .{ .size = 11, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
             row.end();
-            if (row.clicked()) chosen = i;
+            // The press, as it also takes the focus from the field.
+            if (row.hovered() and c.input.pressed and c.input.button == .left) chosen = i;
         }
     }
     if (chosen) |i| {
         const id = found[i].user_id;
         const inserted = c.print("{s} ", .{id});
-        if (field.replace(at, caret, inserted) == inserted.len) field.want_caret = at + inserted.len;
+        // With the rest of the word, if the caret is inside it.
+        var end = caret;
+        while (end < text.len and (std.ascii.isAlphanumeric(text[end]) or text[end] == '_' or text[end] >= 0x80)) end += 1;
+        if (field.replace(at, end, inserted) == inserted.len) field.want_caret = at + inserted.len;
         field.focus();
         self.open = false;
         c.changed = true;

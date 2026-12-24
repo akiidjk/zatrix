@@ -153,8 +153,8 @@ pub const RoomState = struct {
 
 query: ui.TextBuffer = .{},
 overlay_query: ui.TextBuffer = .{},
-/// The entry of the quick switcher that Enter takes, and the text it belongs to.
-overlay_index: usize = 0,
+/// The room that the arrows chose in the quick switcher, by the hash of its ID, and the text it belongs to.
+overlay_room: ?u64 = null,
 overlay_hash: u64 = 0,
 command_query: ui.TextBuffer = .{},
 invite_input: ui.TextBuffer = .{},
@@ -1580,6 +1580,7 @@ fn stepRoom(self: *Workspace, c: *ui.Context, rooms: []const Inbox.Room, space: 
     const current = for (rooms, 0..) |room, i| {
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break i;
     } else 0;
+    if (rooms.len == 0) return;
     for (1..rooms.len) |n| {
         const room = rooms[(current + if (step.back) rooms.len - n else n) % rooms.len];
         if (space) |s| if (!s.contains(room.id)) continue;
@@ -2001,21 +2002,23 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
 
     const bar = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8);
     design.icon(c, .search, 16, tk.on_surface_variant);
-    var matches: usize = 0;
-    const q = std.mem.trim(u8, self.overlay_query.text(), " ");
-    for (rooms) |room| if (switches(room, q, forward != null, ready)) {
-        matches += 1;
-    };
+    // Copied, as the field can move its text.
+    const q = c.print("{s}", .{std.mem.trim(u8, self.overlay_query.text(), " ")});
     // The arrows start again with another text.
     const query_hash = std.hash.Wyhash.hash(0, q);
-    if (query_hash != self.overlay_hash) self.overlay_index = 0;
+    if (query_hash != self.overlay_hash) self.overlay_room = null;
     self.overlay_hash = query_hash;
     var moved = false;
+    var matches: usize = 0;
+    var index: ?usize = null;
+    for (rooms) |room| if (switches(room, q, forward != null, ready)) {
+        if (self.overlay_room == std.hash.Wyhash.hash(0, room.id)) index = matches;
+        matches += 1;
+    };
     if (matches > 0) if (design.takeListKey(c, false)) |key| {
-        self.overlay_index = (self.overlay_index + if (key == .up) matches - 1 else 1) % matches;
+        index = ((index orelse 0) + if (key == .up) matches - 1 else 1) % matches;
         moved = true;
     };
-    self.overlay_index = @min(self.overlay_index, matches -| 1);
     const field = ui.textField(c, &self.overlay_query, .{ .placeholder = if (forward == null) "Jump to room..." else "Forward to room...", .width = .fill, .size = 13 });
     self.trackEditId(self.overlay_query.last_id);
     if (design.iconButton(c, "qs-close", .close, false, sys, "Close (Escape)")) {
@@ -2034,7 +2037,8 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     var count: usize = 0;
     for (rooms) |room| {
         if (!switches(room, q, forward != null, ready)) continue;
-        const current = count == self.overlay_index;
+        const current = count == index orelse 0;
+        if (moved and current) self.overlay_room = std.hash.Wyhash.hash(0, room.id);
         count += 1;
         ui.key(c, c.print("qs:{s}", .{room.id}));
         const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).bg(if (current) tk.primary_tint else tk.surface_low).hover(tk.surface_high).control();
@@ -2053,7 +2057,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
         }
         row.end();
         // Enter never sends a message to a room nobody named.
-        if (row.clicked() or (field.submitted and current and (forward == null or q.len > 0 or self.overlay_index > 0))) {
+        if (row.clicked() or (field.submitted and current and (forward == null or q.len > 0 or index != null))) {
             if (forward) |f| {
                 if (self.echoes.send(io, &self.worker, room.id, f.body))
                     self.setStagedNotice(c.print("Forwarded to {s}", .{room.title}))
@@ -2157,7 +2161,12 @@ pub fn view(
     self.shown_messages = &.{};
     self.handleShortcuts(c);
     // Closed in any way, the room picker forgets the message.
-    if (!self.quick_switcher_open) self.message_actions.endForward();
+    if (!self.quick_switcher_open) {
+        self.message_actions.endForward();
+        self.overlay_room = null;
+    }
+    // Whichever composer shows suggestions says so again.
+    self.message_actions.mentions.open = false;
     const tk = system.tokens;
     var action: Action = .none;
 
@@ -2961,7 +2970,7 @@ pub fn view(
         self.message_actions.takeFocus(field_text);
         // Typing with nothing else in use writes to the room, from the first letter on. Space presses
         // a focused button.
-        if (field_text.last_id != 0 and c.focused_text == null and !self.quick_switcher_open and !self.command_palette_open and
+        if (field_text.last_id != 0 and !c.focus_is_text and !self.quick_switcher_open and !self.command_palette_open and
             c.input.chars.len > 0 and c.input.chars[0] > ' ' and !c.input.ctrl and !c.input.cmd and !c.input.alt)
         {
             c.focus = field_text.last_id;

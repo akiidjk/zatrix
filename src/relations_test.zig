@@ -575,6 +575,23 @@ test "a thread starts from a message, and the panel composer writes into it" {
     try std.testing.expectEqualStrings("room draft", app.draft(plain).text());
 }
 
+test "with the thread panel open, Escape closes only the suggestions of the room composer" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.act("from bob", "Reply in thread");
+    try app.waitText("No thread replies in the loaded history.");
+    const workspace = &app.state.workspace;
+    app.draft(plain).focus();
+    app.frame();
+    app.tester.typeText("@bo");
+    app.frame();
+    try std.testing.expect(workspace.message_actions.mentions.open);
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try std.testing.expect(!workspace.message_actions.mentions.open and workspace.side_panel_open);
+}
+
 test "a narrow window writes in threads from the room composer" {
     var app: App = undefined;
     try app.start(600);
@@ -800,10 +817,22 @@ test "the keyboard mentions members, walks the rooms and writes without a click"
     app.tester.key(.enter);
     app.frame();
     try std.testing.expectEqualStrings("hi " ++ bob ++ " ", draft.text());
+    // Without suggestions, Escape and Enter do what they always did.
+    try std.testing.expect(!workspace.message_actions.mentions.escape());
     app.tester.typeText("ok");
     app.frame();
     try std.testing.expectEqualStrings("hi " ++ bob ++ " ok", draft.text());
 
+    // Also inside a word, by a click.
+    draft.set("@bobby!");
+    draft.want_caret = 3;
+    app.frame();
+    app.frame();
+    try std.testing.expect(workspace.message_actions.mentions.open);
+    const box = app.tester.ctx.rects.get(draft.last_id).?;
+    app.tester.click(box.x + 40, box.y - 8 - 20);
+    app.frame();
+    try std.testing.expectEqualStrings(bob ++ " !", draft.text());
     const first = try gpa.dupe(u8, workspace.selected.?);
     defer gpa.free(first);
     try std.testing.expect(app.tester.shortcut(.{ .key = ui.Shortcut.down, .alt = true }));
@@ -825,6 +854,17 @@ test "the keyboard mentions members, walks the rooms and writes without a click"
     app.frame();
     try std.testing.expect(!workspace.quick_switcher_open);
     try std.testing.expectEqualStrings(second, workspace.selected.?);
+    // What the arrows chose is forgotten, so a message is not forwarded there unasked.
+    try app.open(plain);
+    try app.waitText("from bob");
+    _ = app.tester.shortcut(.{ .key = 'k', .cmd = true });
+    app.tester.key(.down);
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try app.useTool("from bob", "Forward message");
+    app.tester.key(.enter);
+    app.frame();
+    try std.testing.expect(workspace.message_actions.forward != null);
 }
 
 test "actions are reachable by keyboard focus" {
