@@ -30,13 +30,13 @@ const App = struct {
 
     /// Signs in and opens a plain room that holds one message of bob.
     fn start(self: *App, width: f32) !void {
-        try self.startLimited(width, null);
+        try self.startLimited(width, null, null);
         errdefer self.deinit();
         try self.waitText("from bob");
     }
 
     /// With a limit, older messages of bob come first, and the first sync leaves out what exceeds it.
-    fn startLimited(self: *App, width: f32, first_sync_limit: ?usize) !void {
+    fn startLimited(self: *App, width: f32, first_sync_limit: ?usize, history_fault: ?Text) !void {
         try self.hub.start(&.{
             .{ .id = plain, .encrypted = false, .members = &.{ alice, bob } },
             .{ .id = secret, .encrypted = true, .members = &.{ alice, bob } },
@@ -47,6 +47,7 @@ const App = struct {
         try self.hub.setState(plain, "m.room.create", "", bob, "{\"room_version\":\"11\"}");
         try self.hub.setState(plain, "m.room.power_levels", "", bob, "{\"users\":{\"" ++ bob ++ "\":100}}");
         self.hub.first_sync_limit = first_sync_limit;
+        if (history_fault) |status| self.hub.fault = .{ .match = "/messages?", .status = status };
         if (first_sync_limit != null) {
             inline for (.{ "oldest", "older", "old" }) |body| try self.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"" ++ body ++ "\"}");
         }
@@ -900,23 +901,32 @@ test "an encrypted room without encryption offers no reply, but can delete" {
     try app.waitText("Message deleted");
 }
 
-test "a short room offers the history before its first sync until it is complete" {
+test "a short room loads the history before its first sync by itself until it is complete" {
     // With a limit of zero, the room opens without any message.
     for ([_]usize{ 1, 0 }) |limit| {
         var app: App = undefined;
-        try app.startLimited(1200, limit);
+        try app.startLimited(1200, limit, null);
         defer app.deinit();
-        for (0..2) |_| {
-            try app.waitText("Load earlier messages");
-            try std.testing.expect(!app.tester.hasText("Beginning of " ++ plain));
-            try std.testing.expect(!app.tester.hasText("oldest"));
-            try app.click("Load earlier messages");
-            try app.waitGone("Loading earlier messages…");
-        }
         for ([_]Text{ "oldest", "older", "old", "from bob" }) |body| try app.waitText(body);
         try app.waitGone("Load earlier messages");
         try std.testing.expectEqual(2, app.hub.count("/messages?"));
     }
+}
+
+test "history that the server refuses is not asked for again until the user does" {
+    var app: App = undefined;
+    try app.startLimited(1200, 1, "403 Forbidden");
+    defer app.deinit();
+    try app.waitRequests("/messages?", 1);
+    try app.waitText("Load earlier messages");
+    for (0..40) |_| {
+        app.tester.settle(0.05);
+        try std.Io.sleep(io, .fromMilliseconds(2), .awake);
+    }
+    try std.testing.expectEqual(1, app.hub.count("/messages?"));
+    try app.click("Load earlier messages");
+    try app.waitText("oldest");
+    try app.waitGone("Load earlier messages");
 }
 
 test "Insert code block puts the caret between the fences" {

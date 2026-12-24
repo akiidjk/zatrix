@@ -2016,16 +2016,15 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
     try std.testing.expect(ui.scrollAtEnd(&tester.ctx, scroll_id));
     try std.testing.expect(!tester.hasText("Jump to latest"));
 
-    // Scroll to the very top to inspect "Load older messages" and anchor the top-loaded message.
+    // Near the top, the older messages load by themselves, and the message there stays in place.
     const box_rect = tester.ctx.rects.get(scroll_id) orelse return error.MissingScrollRect;
     ui.setScrollOffset(&tester.ctx, scroll_id, .y, 0);
     tester.settle(0.2);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
     try std.testing.expect(tester.hasText("Jump to latest"));
-    try std.testing.expect(tester.hasText("Load older messages"));
 
     const anchor_before_prepend = tester.findText("Msg 20") orelse return error.TextNotFound;
-    try tester.clickText("Load older messages");
+    try std.testing.expect(anchor_before_prepend.y < box_rect.y + 120);
     for (0..400) |_| {
         tester.settle(0.05);
         if (state.workspace.reader.messages.items.len == 70) break;

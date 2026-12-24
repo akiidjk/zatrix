@@ -143,6 +143,8 @@ pub const RoomState = struct {
     last_box_w: f32 = 0,
     last_window_w: f32 = 0,
     last_show_load_older: bool = false,
+    /// Scrolling near the top loads more.
+    more_history: bool = false,
 
     fn pinnedMinPos(self: *const RoomState) ?i64 {
         if (self.following) return null;
@@ -216,6 +218,9 @@ active_thread_root: ?[]u8 = null,
 
 // Live M6/M7/M8 action state
 backfill_action_id: ?u64 = null,
+/// Older messages could not be fetched. They are asked for again by hand, or after the sync with this
+/// number if another try can work.
+history_failed: ?u64 = null,
 invite_action_id: ?u64 = null,
 leave_action_id: ?u64 = null,
 devices_action_id: ?u64 = null,
@@ -680,6 +685,7 @@ fn select(self: *Workspace, io: std.Io, id: ?Text) void {
         self.typing_observed_room = null;
     }
     self.backfill_action_id = null;
+    self.history_failed = null;
     self.invite_action_id = null;
     self.invite_input.set("");
     self.leave_action_id = null;
@@ -780,7 +786,7 @@ pub fn afterFrame(self: *Workspace, c: *ui.Context) void {
     if (max_s <= 0) return;
     const at_end_now = ui.scrollAtEnd(c, rs.scroll_id);
     if (c.stats.retained) {
-        if (at_end_now != rs.following) {
+        if (at_end_now != rs.following or (rs.more_history and ui.scrollOffset(c, rs.scroll_id, .y) < history_lead)) {
             c.retain.scroll_scene_ok = false;
             c.frameIn(0);
         }
@@ -789,6 +795,26 @@ pub fn afterFrame(self: *Workspace, c: *ui.Context) void {
         // build directly on that scroll event instead of serving a stale retained scene.
         c.retain.scroll_scene_ok = false;
     }
+}
+
+/// How far from the top, in points, older messages start to load.
+const history_lead = 900;
+
+/// Loads the messages before the shown ones, from the cache first and then from the server.
+fn loadHistory(self: *Workspace, c: *ui.Context, rs: *RoomState, room_id: Text) void {
+    if (!self.reader.loadOlder()) {
+        if (!self.reader.has_server_gap or self.backfill_action_id != null) return;
+        self.history_failed = null;
+        self.backfill_action_id = self.worker.backfillRoom(room_id) orelse return;
+        // The top of the timeline tells how it goes.
+        self.submitSilentAction(self.backfill_action_id);
+    }
+    // At the end, the newest message stays in view instead.
+    if (!rs.following) {
+        rs.loading_older_anchor = true;
+        rs.older_load_settled = false;
+    }
+    c.changed = true;
 }
 
 fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, messages: []const Inbox.Message, allow_load_older: bool, current_user: ?Text) void {
@@ -916,6 +942,13 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
     const has_server_gap = allow_load_older and self.reader.has_server_gap;
     const show_history_start = allow_load_older and !show_load_older and
         (has_server_gap or (rs.loaded_limit > Inbox.Reader.default_page_size and messages.len > 0));
+    const can_ask = !self.worker.offline and if (self.history_failed) |sync| sync < self.worker.syncs else true;
+    rs.more_history = allow_load_older and !self.reader.failed and (self.reader.has_older or (has_server_gap and can_ask));
+    const idle = self.reader.job == null and !self.reader.dirty and self.backfill_action_id == null and !self.search.isJumping();
+    if (rs.more_history and idle and prev_box_rect != null and prev_scroll < history_lead and !dragging_thumb and !overscrolling and !settling_overscroll) {
+        // The message to keep in place is known one frame after scrolling away from the end.
+        if (at_end or rs.anchor_body_id != 0) self.loadHistory(c, rs, room.id) else c.frameIn(0);
+    }
     const content_hash = hashMessages(messages);
     if (rs.anchor_body_id != 0 and (!at_end or rs.loading_older_anchor) and !dragging_thumb) {
         if (content_hash != rs.last_content_hash or width_changed or show_load_older != rs.last_show_load_older) {
@@ -974,13 +1007,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         if (self.reader.loading_older) {
             ui.text(c, "Loading older messages…", .{ .size = 13, .color = c.theme.muted });
         } else if (design.link(c, "Load older messages")) {
-            if (self.reader.loadOlder()) {
-                rs.following = false;
-                c.scroll_follow.put(c.gpa, scroll_id, false) catch {};
-                rs.loading_older_anchor = true;
-                rs.older_load_settled = false;
-                c.changed = true;
-            }
+            self.loadHistory(c, rs, room.id);
         }
         top_bar.end();
     } else if (show_history_start) {
@@ -992,14 +1019,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             if (self.backfill_action_id != null) {
                 ui.text(c, "Loading earlier messages…", .{ .size = 13, .color = c.theme.muted });
             } else if (design.link(c, "Load earlier messages")) {
-                if (self.worker.backfillRoom(room.id)) |action_id| {
-                    self.backfill_action_id = action_id;
-                    rs.following = false;
-                    c.scroll_follow.put(c.gpa, scroll_id, false) catch {};
-                    rs.loading_older_anchor = true;
-                    rs.older_load_settled = false;
-                    c.changed = true;
-                }
+                self.loadHistory(c, rs, room.id);
             }
         } else {
             ui.text(c, "Beginning of cached history", .{ .size = 12, .color = c.theme.muted });
@@ -1310,6 +1330,8 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         const is_silent = self.silent_action_ids.remove(act.id);
         if (self.backfill_action_id != null and self.backfill_action_id.? == act.id) {
             self.backfill_action_id = null;
+            if (outcome == .failed) self.history_failed = if (outcome.failed.retryable) self.worker.syncs else std.math.maxInt(u64);
+            any = true;
         }
         const is_invite = self.invite_action_id != null and self.invite_action_id.? == act.id;
         if (is_invite) self.invite_action_id = null;
