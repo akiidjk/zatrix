@@ -1153,6 +1153,7 @@ pub const Worker = struct {
             .redact_event => |*request| return self.redactEvent(io, a, ctx, request),
             .set_room_notifications => |r| return PushRules.set(io, a, http, ctx.session, &self.client.?.store, r.room_id, r.mode),
             .focus_moderation => |focus| return self.focusModeration(focus),
+            .count_messages => |request| return Moderation.countMessages(io, db, request),
             .search_server => |request| return Search.server(io, a, http, ctx.session, &self.client.?.store, request),
             .search_history => |request| return Search.history(io, a, &self.crypto, db, request),
             else => {},
@@ -1251,6 +1252,10 @@ pub const Worker = struct {
             }
             if (action.request == .focus_moderation) {
                 action.outcome = self.focusModeration(action.request.focus_moderation) catch |err| .{ .failed = .fromError(err) };
+                continue;
+            }
+            if (action.request == .count_messages) {
+                action.outcome = Moderation.countMessages(io, db, action.request.count_messages) catch |err| .{ .failed = .fromError(err) };
                 continue;
             }
             if (action.request == .search_history) {

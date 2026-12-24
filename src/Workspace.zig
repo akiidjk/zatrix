@@ -1102,13 +1102,21 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         var body_id: u64 = 0;
         if (!grouped) {
             if (sys.chat.avatars) {
-                const avatar = ui.div(c).size(34, 34).rounded(sys.radius).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center();
+                const avatar = ui.div(c).size(34, 34).rounded(sys.radius).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center().control();
+                const hit = c.interact(avatar.index, .{});
                 ui.text(c, initial(m.sender), .{ .size = 12, .weight = .bold });
                 avatar.end();
+                if (hit.clicked) self.moderation.open(c, m.sender);
             }
             const block = ui.div(c).column().grow().gap(4);
             const meta = ui.div(c).row().wFull().itemsCenter().gap(8);
+            ui.key(c, "sender");
+            const sender = ui.div(c).row().control();
+            const sender_hit = c.interact(sender.index, .{});
+            c.addA11y(sender.index, .button, m.sender, "", false, true);
             ui.text(c, m.sender, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+            sender.end();
+            if (sender_hit.clicked) self.moderation.open(c, m.sender);
             const status_label = switch (m.delivery) {
                 .synced => sys.chat.clock.time(c, m),
                 .pending => "Sending…",
@@ -1902,11 +1910,7 @@ fn viewSidePanel(
                 ui.text(c, "You (signed in)", .{ .size = 11, .color = tk.on_surface_variant });
                 col.end();
                 row.end();
-                if (own_hit.clicked) {
-                    self.moderation.toggle(user_id);
-                    c.changed = true;
-                }
-                self.moderation.details(c, sys, user_id);
+                if (own_hit.clicked) self.moderation.open(c, user_id);
                 own.end();
 
                 var other_count: usize = 0;
@@ -1915,8 +1919,7 @@ fn viewSidePanel(
                     other_count += 1;
                     ui.key(c, c.print("mem:{s}", .{member.user_id}));
                     const mcard = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-                    if (Moderation.person(c, sys, member.user_id, member.display_name)) self.moderation.toggle(member.user_id);
-                    self.moderation.details(c, sys, member.user_id);
+                    if (Moderation.person(c, sys, member.user_id, member.display_name)) self.moderation.open(c, member.user_id);
                     if (crypto_ready) {
                         const act_row = ui.div(c).row().wFull().gap(6);
                         if (ui.button(c, "Verify", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
@@ -2245,6 +2248,7 @@ pub fn view(
     defer self.settleSetup(c);
     // Over everything else, so after it.
     defer self.viewPicture(c, system);
+    defer if (session) |s| if ((self.main_view == .timeline or self.main_view == .moderation) and !self.quick_switcher_open and !self.command_palette_open) self.moderation.card(c, system, self.worker.rooms.items, s.user_id);
     if (session) |signed_in| self.setup.poll(&self.worker, signed_in.user_id);
     // Closed in any way, the room picker forgets the message.
     if (!self.quick_switcher_open) {
@@ -2920,6 +2924,11 @@ pub fn view(
     };
     self.viewTimeline(c, io, room, messages, session != null, if (session) |s| s.user_id else null);
 
+    if (self.message_actions.open_user) |user| {
+        self.message_actions.open_user = null;
+        defer gpa.free(user);
+        self.moderation.open(c, user);
+    }
     if (self.message_actions.open_thread) |thread| {
         self.message_actions.open_thread = null;
         defer gpa.free(thread);
@@ -3047,7 +3056,7 @@ pub fn view(
         self.message_actions.takeFocus(field_text);
         // Typing with nothing else in use writes to the room, from the first letter on. Space presses
         // a focused button.
-        if (field_text.last_id != 0 and !c.focus_is_text and self.message_actions.menu == null and self.moderation.confirm == .none and !self.quick_switcher_open and !self.command_palette_open and
+        if (field_text.last_id != 0 and !c.focus_is_text and self.message_actions.menu == null and self.moderation.member == null and self.moderation.confirm == .none and !self.quick_switcher_open and !self.command_palette_open and
             c.input.chars.len > 0 and c.input.chars[0] > ' ' and !c.input.ctrl and !c.input.cmd and !c.input.alt)
         {
             c.focus = field_text.last_id;

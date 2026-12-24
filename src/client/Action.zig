@@ -37,6 +37,8 @@ pub const Request = union(enum) {
     set_room_notifications: struct { room_id: Text, mode: PushRules.Mode },
     /// What the moderation panel shows. Only changes the next room snapshot.
     focus_moderation: Moderation.Focus,
+    /// Counts what a user wrote, in the history on this device.
+    count_messages: Moderation.CountMessages,
     kick_user: matrix.rooms.ModerationRequest,
     ban_user: matrix.rooms.ModerationRequest,
     unban_user: matrix.rooms.ModerationRequest,
@@ -92,7 +94,7 @@ pub const Request = union(enum) {
     /// Needs no server, so it also runs while offline.
     pub fn isLocal(self: Request) bool {
         return switch (self) {
-            .cross_signing_status, .user_devices, .export_room_keys, .import_room_keys, .disable_backup, .save_recovery_key, .search_history, .focus_moderation => true,
+            .cross_signing_status, .user_devices, .export_room_keys, .import_room_keys, .disable_backup, .save_recovery_key, .search_history, .focus_moderation, .count_messages => true,
             .user_identity => |r| !r.fetch,
             else => false,
         };
@@ -184,6 +186,7 @@ pub const Outcome = union(enum) {
     directory: Directory,
     search_page: Search.Page,
     history_page: Search.HistoryPage,
+    activity: Moderation.Activity,
     backfilled: struct {
         saved: usize,
         /// The room has another gap that can be fetched with the same request.

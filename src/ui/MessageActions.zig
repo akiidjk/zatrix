@@ -149,6 +149,8 @@ ops: std.ArrayList(Op) = .empty,
 forward: ?Forward = null,
 /// Set for the owner to show this thread.
 open_thread: ?[]u8 = null,
+/// Set for the owner to show the card of this user.
+open_user: ?[]u8 = null,
 focus_composer: bool = false,
 notice: ?Text = null,
 
@@ -159,6 +161,7 @@ pub fn deinit(self: *MessageActions) void {
     for (self.ops.items) |*op| op.deinit();
     self.ops.deinit(gpa);
     if (self.open_thread) |root| gpa.free(root);
+    if (self.open_user) |user| gpa.free(user);
     self.arena.deinit();
     self.edit_buffer.deinit();
 }
@@ -808,6 +811,11 @@ pub fn bar(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
         self.closeMenu();
         c.changed = true;
     }
+}
+
+pub fn showUser(self: *MessageActions, user_id: Text) void {
+    if (self.open_user) |old| gpa.free(old);
+    self.open_user = gpa.dupe(u8, user_id) catch null;
 }
 
 fn startThread(self: *MessageActions, root: Text) void {

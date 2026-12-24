@@ -330,6 +330,11 @@ const App = struct {
         self.frame();
     }
 
+    fn escape(self: *App) void {
+        _ = self.tester.shortcut(.{ .key = ui.Shortcut.escape });
+        self.frame();
+    }
+
     /// Opens the actions of the message, the only one of the room.
     fn messageActions(self: *App) !void {
         for (0..4000) |_| {
@@ -347,6 +352,36 @@ const App = struct {
     }
 };
 
+test "a click on a sender opens their card, which counts what they wrote in every part of the history" {
+    var app: App = undefined;
+    try app.start(alice, admin_levels);
+    defer app.deinit();
+    app.state.workspace.side_panel_open = false;
+    app.frame();
+    // A click beside the card closes it.
+    try app.click(bob);
+    try std.testing.expect(app.tester.hasText("Messages here"));
+    app.tester.click(4, 700);
+    app.frame();
+    try std.testing.expect(!app.tester.hasText("Messages here"));
+
+    try app.hub.receiveMessage(room, alice, "{\"msgtype\":\"m.text\",\"body\":\"from alice\"}");
+    try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"* new\",\"m.new_content\":{\"msgtype\":\"m.text\",\"body\":\"new\"},\"m.relates_to\":{\"rel_type\":\"m.replace\",\"event_id\":\"$event0\"}}");
+    // More than one request reads.
+    for (0..2100) |_| try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"again\"}");
+    try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"last one\"}");
+    try app.waitText("last one");
+    try app.click(bob);
+    try app.waitText("Robert");
+    try app.waitText("2102");
+    for ([_]Text{ "Messages here", "First message", "Last message", "Rooms you share", "In this room" }) |label| try std.testing.expect(app.tester.hasText(label));
+    try app.waitText("Remove from room");
+    try app.click("Copy ID");
+    try std.testing.expectEqualStrings(bob, app.tester.clipboard.items);
+    app.escape();
+    try std.testing.expect(!app.tester.hasText("Messages here"));
+}
+
 test "denied actions are hidden" {
     var app: App = undefined;
     try app.start(bob, "{\"users\":{\"" ++ bob ++ "\":100}}");
@@ -356,6 +391,7 @@ test "denied actions are hidden" {
     for ([_]Text{ "Remove from room", "Ban", "Make Admin", "Make Moderator", "Make User" }) |label| {
         try std.testing.expect(!app.tester.hasText(label));
     }
+    app.escape();
     try app.messageActions();
     try std.testing.expect(app.tester.hasText("Reply"));
     try std.testing.expect(!app.tester.hasText("Delete"));
@@ -490,6 +526,7 @@ test "making someone Admin warns that it cannot be undone, and name and join rul
     try std.testing.expect(app.tester.hasText("You cannot undo this."));
     try app.click("Confirm role");
     try app.waitText("Role: Admin");
+    app.escape();
 
     app.state.workspace.side_panel_tab = .details;
     app.frame();
