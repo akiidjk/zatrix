@@ -2726,13 +2726,11 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
     defer gpa.free(root);
 
-    var px = [_]u8{
-        0,   0,   255, 255,
-        0,   255, 0,   255,
-        255, 0,   0,   255,
-        255, 255, 255, 255,
-    };
-    const png_bytes = try ui.png.encode(gpa, .{ .bytes = &px, .width = 2, .height = 2 });
+    // Wider than high, unlike what the event says below.
+    const png_width = 80;
+    const png_height = 40;
+    var px: [png_width * png_height * 4]u8 = @splat(255);
+    const png_bytes = try ui.png.encode(gpa, .{ .bytes = &px, .width = png_width, .height = png_height });
     defer gpa.free(png_bytes);
 
     const png_path = try std.fs.path.join(gpa, &.{ root, "sample.png" });
@@ -2747,7 +2745,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         upload_count: std.atomic.Value(usize) = .init(0),
         download_count: std.atomic.Value(usize) = .init(0),
         hold_download: std.atomic.Value(bool) = .init(false),
-        uploaded_buf: [4096]u8 = undefined,
+        uploaded_buf: [16384]u8 = undefined,
         uploaded_len: usize = 0,
         event_sent: std.atomic.Value(bool) = .init(false),
         mxc_url: []const u8 = "mxc://matrix.test/z7img",
@@ -2847,6 +2845,9 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("sample.png"));
     try std.testing.expect(tester.hasText("image"));
+    // The size goes with the message, so others can keep room for the picture.
+    try std.testing.expectEqual(@as(?u64, png_width), state.workspace.staged_attachment.?.width);
+    try std.testing.expectEqual(@as(?u64, png_height), state.workspace.staged_attachment.?.height);
     try std.testing.expect(tester.hasText("Remove"));
 
     // Remove button clears staged attachment.
@@ -2887,7 +2888,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     for (0..400) |_| {
         tester.settle(0.05);
         for (tester.ctx.nodes.items) |n| {
-            if (n.content == .image and n.rect.w > 24 and n.rect.h > 24) {
+            if (n.content == .image and n.rect.w == png_width and n.rect.h == png_height) {
                 saw_image = true;
             }
         }
@@ -2905,7 +2906,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         if (tmp.dir.access(io, "downloaded.png", .{})) |_| break else |_| {}
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
     }
-    const disk_bytes = try tmp.dir.readFileAlloc(io, "downloaded.png", gpa, .limited(4096));
+    const disk_bytes = try tmp.dir.readFileAlloc(io, "downloaded.png", gpa, .limited(16384));
     defer gpa.free(disk_bytes);
     try std.testing.expectEqualSlices(u8, png_bytes, disk_bytes);
 

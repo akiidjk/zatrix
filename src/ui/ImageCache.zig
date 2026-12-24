@@ -31,8 +31,13 @@ pub const StagedAttachment = struct {
     content_type: Text,
     width: ?u64 = null,
     height: ?u64 = null,
+    /// The file, for a preview. Null if it is no picture that can be shown.
+    picture: ?[]u8 = null,
+    /// Tells pictures apart, also of the same path.
+    id: u64 = 0,
 
     pub fn deinit(self: *StagedAttachment, gpa: std.mem.Allocator) void {
+        if (self.picture) |bytes| session_mod.zeroing_gpa.free(bytes);
         gpa.free(self.path);
         gpa.free(self.filename);
         self.* = undefined;
@@ -184,18 +189,28 @@ fn isGif(bytes: Text) bool {
     return bytes.len >= 6 and (std.mem.startsWith(u8, bytes, "GIF87a") or std.mem.startsWith(u8, bytes, "GIF89a"));
 }
 
-/// Computes a bounded display box preserving aspect ratio when dimensions are known.
+/// The largest box with the proportions of the picture that fits `max_w` × `max_h`. A small picture
+/// is not enlarged. Without a size, a box to wait in.
 pub fn fittedBox(raw_w: ?u64, raw_h: ?u64, max_w: f32, max_h: f32) ui.Size {
-    const w_u = raw_w orelse return .{ .w = @min(max_w, 240), .h = @min(max_h, 140) };
-    const h_u = raw_h orelse return .{ .w = @min(max_w, 240), .h = @min(max_h, 140) };
-    if (w_u == 0 or h_u == 0) return .{ .w = @min(max_w, 240), .h = @min(max_h, 140) };
-    const w: f32 = @floatFromInt(@min(w_u, 16_384));
-    const h: f32 = @floatFromInt(@min(h_u, 16_384));
+    const w: f32 = @floatFromInt(raw_w orelse 0);
+    const h: f32 = @floatFromInt(raw_h orelse 0);
+    if (w == 0 or h == 0) return .{ .w = @min(max_w, 240), .h = @min(max_h, 140) };
     const scale = @min(1.0, @min(max_w / w, max_h / h));
-    return .{
-        .w = @max(40, @round(w * scale)),
-        .h = @max(40, @round(h * scale)),
-    };
+    // A line of pixels stays visible.
+    return .{ .w = @max(1, @round(w * scale)), .h = @max(1, @round(h * scale)) };
+}
+
+/// The middle square of a picture, as `ui.image` takes it.
+fn middle(size: ui.Size) [4]f32 {
+    const x = if (size.w > size.h) (1 - size.h / size.w) / 2 else 0;
+    const y = if (size.h > size.w) (1 - size.w / size.h) / 2 else 0;
+    return .{ x, y, 1 - x, 1 - y };
+}
+
+/// A square that the picture covers. False if it cannot be read.
+pub fn thumbnail(c: *ui.Context, key: Text, bytes: Text, side: f32, radius: f32) bool {
+    const size = ui.imageSize(c, key, bytes) orelse return false;
+    return ui.image(c, .{ .key = key, .bytes = bytes, .box = .{ .w = side, .h = side }, .radius = radius, .part = middle(size) });
 }
 
 pub fn inferAttachment(path: Text) AttachmentInfo {
@@ -238,6 +253,15 @@ pub fn readFileSize(io: std.Io, path: Text) !u64 {
     const stat = try file.stat(io);
     if (stat.kind != .file) return error.NotRegularFile;
     return stat.size;
+}
+
+/// A picture file for a preview. Free with `session.zeroing_gpa`.
+pub fn readPicture(io: std.Io, path: Text) ?[]u8 {
+    const z = session_mod.zeroing_gpa;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, z, .limited(max_entry_bytes)) catch return null;
+    if (looksLikeSupportedImage(bytes, null)) return bytes;
+    z.free(bytes);
+    return null;
 }
 
 /// Converts a `file://` URL from a drop event into a local path, decoding `%XX`.
@@ -327,6 +351,12 @@ test "inferAttachment, fittedBox, and pathFromDropUrl behave accurately" {
     const box = fittedBox(800, 400, 320, 220);
     try std.testing.expectEqual(@as(f32, 320), box.w);
     try std.testing.expectEqual(@as(f32, 160), box.h);
+    // Proportions hold for every shape, and nothing grows.
+    try std.testing.expectEqual(ui.Size{ .w = 22, .h = 220 }, fittedBox(100, 1000, 320, 220));
+    try std.testing.expectEqual(ui.Size{ .w = 16, .h = 8 }, fittedBox(16, 8, 320, 220));
+    try std.testing.expectEqual(ui.Size{ .w = 320, .h = 1 }, fittedBox(20_000, 3, 320, 220));
+    try std.testing.expectEqual([4]f32{ 0.25, 0, 0.75, 1 }, middle(.{ .w = 200, .h = 100 }));
+    try std.testing.expectEqual([4]f32{ 0, 0.25, 1, 0.75 }, middle(.{ .w = 100, .h = 200 }));
 
     const decoded = (try pathFromDropUrl(std.testing.allocator, "file:///tmp/my%20photo.png")).?;
     defer std.testing.allocator.free(decoded);

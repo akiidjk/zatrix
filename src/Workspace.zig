@@ -195,6 +195,7 @@ customization: design.ThemeCustomization = .{},
 
 // Z7 media staging, decoded image cache, and transfer tracking
 staged_attachment: ?ImageCache.StagedAttachment = null,
+staged_count: u64 = 0,
 staged_notice: ?[]u8 = null,
 image_cache: ImageCache = .{},
 transfers: std.ArrayList(Transfer) = .empty,
@@ -329,7 +330,10 @@ pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
         .size = size,
         .msgtype = inferred.msgtype,
         .content_type = inferred.content_type,
+        .picture = if (inferred.msgtype == .image) ImageCache.readPicture(io, trimmed) else null,
+        .id = self.staged_count,
     };
+    self.staged_count += 1;
     self.setStagedNotice(null);
     self.attachment_notice = false;
     return true;
@@ -2828,7 +2832,13 @@ pub fn view(
             const size_str = MediaFiles.formatBytes(&size_buf, att.size);
             ui.key(c, "ws-staged-attachment");
             const att_bar = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(8).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-            design.icon(c, if (att.msgtype == .image or att.msgtype == .video) .image else .file_text, 14, tk.on_surface_variant);
+            const picture_key = c.print("staged:{d}", .{att.id});
+            const picture_size = if (att.picture) |bytes| ui.imageSize(c, picture_key, bytes) else null;
+            if (picture_size) |size| {
+                self.staged_attachment.?.width = @trunc(size.w);
+                self.staged_attachment.?.height = @trunc(size.h);
+                _ = ui.image(c, .{ .key = picture_key, .bytes = att.picture.?, .box = ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), 120, 72), .radius = design.radii.sm });
+            } else design.icon(c, if (att.msgtype == .image or att.msgtype == .video) .image else .file_text, 14, tk.on_surface_variant);
             ui.text(c, att.filename, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
             design.statusChip(c, system, @tagName(att.msgtype), .neutral);
             ui.text(c, c.print("{s} · {s}", .{ att.content_type, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
@@ -3201,12 +3211,12 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
     const active_id = if (cache_key) |k| self.hasActiveTransferForKey(k) else null;
 
     if (is_image) {
-        const box = ImageCache.fittedBox(
-            if (content.info) |info| info.w else null,
-            if (content.info) |info| info.h else null,
-            320,
-            220,
-        );
+        // The picture knows its size better than its sender.
+        const real = if (cached_bytes) |bytes| ui.imageSize(c, cache_key.?, bytes) else null;
+        const box = if (real) |size|
+            ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), 400, 300)
+        else
+            ImageCache.fittedBox(if (content.info) |info| info.w else null, if (content.info) |info| info.h else null, 400, 300);
         const wrap = ui.div(c).column().gap(4).maxW(@max(box.w, 220));
         if (cached_bytes) |bytes| {
             if (!ui.image(c, .{ .key = cache_key.?, .bytes = bytes, .box = box, .radius = design.radii.sm })) {
@@ -3215,7 +3225,8 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
                 fallback.end();
             }
         } else {
-            const placeholder = ui.div(c).size(box.w, box.h).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center().gap(6).column();
+            // Room for the button in the place of a small picture.
+            const placeholder = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center().gap(6).column();
             design.icon(c, if (content.source == .encrypted) .lock else .image, 20, if (content.source == .encrypted) tk.success else tk.on_surface_variant);
             if (active_id) |tid| {
                 if (self.worker.media.progress(tid)) |prog| {

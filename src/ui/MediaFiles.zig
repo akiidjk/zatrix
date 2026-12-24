@@ -127,7 +127,7 @@ pub fn viewPanel(
                 ui.key(c, c.print("lm:{d}", .{idx}));
                 const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
                 if (cached_bytes) |bytes| {
-                    if (!ui.image(c, .{ .key = cache_key.?, .bytes = bytes, .box = .{ .w = 34, .h = 34 }, .radius = design.radii.sm })) {
+                    if (!ImageCache.thumbnail(c, cache_key.?, bytes, 34, design.radii.sm)) {
                         const thumb = ui.div(c).size(34, 34).rounded(design.radii.sm).bg(tk.surface_high).center();
                         design.icon(c, if (media.source == .encrypted) .lock else .image, 15, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
                         thumb.end();
@@ -299,7 +299,7 @@ pub fn viewFull(
                 ui.key(c, c.print("fm:{d}", .{idx}));
                 const row = ui.div(c).row().wFull().px(14).py(10).itemsCenter().gap(12).hover(tk.surface_high);
                 if (cached_bytes) |bytes| {
-                    if (!ui.image(c, .{ .key = cache_key.?, .bytes = bytes, .box = .{ .w = 48, .h = 48 }, .radius = design.radii.sm })) {
+                    if (!ImageCache.thumbnail(c, cache_key.?, bytes, 48, design.radii.sm)) {
                         design.icon(c, if (media.source == .encrypted) .lock else .image, 16, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
                     }
                 } else {
