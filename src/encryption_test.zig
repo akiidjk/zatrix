@@ -320,6 +320,40 @@ test "a replacement that broke off is reported until the same key finishes it" {
     try a.waitText(ready);
 }
 
+test "a replacement that broke off never replaces the recovery key that another client made meanwhile" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    gpa.free(try a.setUpAll());
+    // Another client deleted the backup and left secret storage behind.
+    hub.backups.clearRetainingCapacity();
+    try a.click("Refresh status");
+    try a.click("Turn on key backup");
+    try a.click("Replace backup…");
+    const default_key = "PUT /_matrix/client/v3/user/%40alice%3Amatrix.test/account_data/m.secret_storage.default_key";
+    hub.fault = .{ .match = default_key, .status = "502 Bad Gateway", .after = true };
+    try a.click("Replace and create a new key");
+    try a.waitText("Key backup setup did not finish. No recovery key was created.");
+    try a.click("Refresh status");
+    // The old secret storage is gone, so nothing asks for its key.
+    try a.waitText("Create recovery key");
+    try std.testing.expect(!a.tester.hasText("Replace backup…"));
+    const puts = hub.count(default_key);
+    {
+        hub.mutex.lockUncancelable(hub.server.io);
+        defer hub.mutex.unlock(hub.server.io);
+        const stored = hub.account_data.getPtr("user/%40alice%3Amatrix.test/account_data/m.secret_storage.default_key") orelse return error.NoDefaultKey;
+        try stored.object.put(hub.arena.allocator(), "key", .{ .string = "newer" });
+    }
+    try a.click("Create recovery key");
+    try a.waitText("This account already has secret storage. Enter its recovery key to use it, or replace it.");
+    try std.testing.expectEqual(puts, hub.count(default_key));
+}
+
 test "a recovery key whose confirmation got lost is still shown, and no sign-out loses it" {
     try skipWithoutCrypto();
     var hub: TestHomeserver = undefined;
