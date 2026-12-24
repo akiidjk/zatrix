@@ -667,7 +667,7 @@ fn toggleMenu(self: *MessageActions, c: *ui.Context, m: Inbox.Message, page: Men
 
 /// Highlights the row under the pointer and floats its actions over the top right corner. A
 /// right-click opens the menu. The keyboard has the button of `trigger`. Call last in `row`.
-/// `top` is where the scroll box starts, above which nothing shows.
+/// `top` is where the scroll box starts, below which the actions stay.
 pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.Div, m: Inbox.Message, top: ?f32) void {
     // A message is no button, so it keeps the arrow.
     const hand = c.hand_cursor;
@@ -681,9 +681,9 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
     if (!actionable(m)) return;
     if (it.secondary_clicked) self.toggleMenu(c, m, .actions);
 
-    const lift = std.math.clamp(if (it.rect) |r| r.y - (top orelse r.y) else 0, 0, 20);
+    const lift = if (it.rect) |r| @min(20, r.y - (top orelse r.y)) else 0;
     ui.key(c, "hover-actions");
-    const line = ui.div(c).absolute().offset(0, -lift).row().wFull().justifyEnd();
+    const line = ui.div(c).absolute().offset(0, -lift).layer(1).row().wFull().justifyEnd();
     defer line.end();
     const box = ui.div(c).row().p(1).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1).shadowMd();
     defer box.end();
@@ -693,11 +693,23 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
     c.hand_cursor = hand;
     if (env.can_send) {
         if (tool(c, sys, .smile, "Add reaction")) self.toggleMenu(c, m, .react);
-        if (tool(c, sys, .reply, "Reply to message")) self.startReply(m);
-        if (canStartThread(env, m) and tool(c, sys, .forum, "Open thread")) self.startThread(m.thread_root_id orelse m.event_id.?);
+        if (tool(c, sys, .reply, "Reply to message")) {
+            self.closeMenu();
+            self.startReply(m);
+        }
+        if (canStartThread(env, m) and tool(c, sys, .forum, "Open thread")) {
+            self.closeMenu();
+            self.startThread(m.thread_root_id orelse m.event_id.?);
+        }
     }
-    if (editable(env, m) and tool(c, sys, .edit, "Edit message")) self.startEdit(m);
-    if (forwardable(m) and tool(c, sys, .forward, "Forward message")) self.startForward(m);
+    if (editable(env, m) and tool(c, sys, .edit, "Edit message")) {
+        self.closeMenu();
+        self.startEdit(m);
+    }
+    if (forwardable(m) and tool(c, sys, .forward, "Forward message")) {
+        self.closeMenu();
+        self.startForward(m);
+    }
     if (tool(c, sys, .more, "More actions")) self.toggleMenu(c, m, .actions);
 }
 
@@ -819,8 +831,10 @@ pub fn banner(self: *MessageActions, c: *ui.Context, sys: design.System) void {
         .thread => "Replying in thread",
     };
     ui.text(c, label, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-    if (self.mode == .reply) ui.text(c, self.mode.reply.preview, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
-    ui.spacer(c);
+    // The quoted text gets only the space that is left, on one line.
+    const quote = ui.div(c).row().w(0).grow().clip();
+    if (self.mode == .reply) ui.text(c, std.mem.sliceTo(self.mode.reply.preview, '\n'), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+    quote.end();
     if (small(c, "Cancel")) {
         self.cancel();
         c.changed = true;

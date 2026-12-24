@@ -18,6 +18,7 @@ const alice = "@alice:matrix.test";
 const bob = "@bob:matrix.test";
 const plain = "!plain:matrix.test";
 const secret = "!secret:matrix.test";
+const other = "!other:matrix.test";
 
 const App = struct {
     hub: TestHomeserver,
@@ -38,6 +39,7 @@ const App = struct {
         try self.hub.start(&.{
             .{ .id = plain, .encrypted = false, .members = &.{ alice, bob } },
             .{ .id = secret, .encrypted = true, .members = &.{ alice, bob } },
+            .{ .id = other, .encrypted = false, .members = &.{ alice, bob } },
         });
         try self.hub.register(alice, "A");
         // bob runs the plain room, so alice may delete only her own messages there.
@@ -61,10 +63,8 @@ const App = struct {
         try desktop.settleRequest(&self.state, &self.tester);
         errdefer self.deinit();
         // A narrow window shows the room list first.
-        if (width < 780) {
-            try self.waitText(plain);
-            try self.click(plain);
-        } else try self.open(plain);
+        try self.waitText(plain);
+        if (width < 780) try self.click(plain) else try self.open(plain);
     }
 
     fn deinit(self: *App) void {
@@ -613,18 +613,72 @@ test "forwarding asks for a room, sends the text there and Escape forgets it" {
     var app: App = undefined;
     try app.start(1160);
     defer app.deinit();
+    const secrets = app.shown(secret);
     try app.useTool("from bob", "Forward message");
     try std.testing.expect(app.tester.hasText("Forward to room..."));
+    // An encrypted room is offered only when it can be written to.
+    if (!Inbox.Crypto.enabled) try std.testing.expectEqual(secrets, app.shown(secret));
+    // No room was named, so Enter sends nothing.
+    app.tester.key(.enter);
+    app.frame();
+    try std.testing.expect(app.state.workspace.message_actions.forward != null);
     _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
     app.frame();
     try std.testing.expect(app.state.workspace.message_actions.forward == null);
 
     try app.act("from bob", "Forward");
-    app.enter("plain");
-    try std.testing.expect(app.tester.hasText("Forwarded to " ++ plain));
-    try std.testing.expectEqual(2, app.shown("from bob"));
+    app.enter("other");
+    try std.testing.expect(app.tester.hasText("Forwarded to " ++ other));
+    try std.testing.expectEqual(1, app.shown("from bob"));
     try App.expectContains(try app.sent(2), "\"body\":\"from bob\"");
+    try std.testing.expectEqualStrings(other, app.hub.events.items[1].room);
     try std.testing.expect(app.state.workspace.message_actions.forward == null);
+}
+
+test "a message is forwarded from the thread panel, by the bar and by the menu" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.act("from bob", "Reply in thread");
+    app.enter("in thread");
+    _ = try app.sent(2);
+    try app.synced("in thread");
+    try app.useTool("in thread", "Forward message");
+    app.enter("other");
+    try App.expectContains(try app.sent(3), "\"body\":\"in thread\"");
+    try app.act("in thread", "Forward");
+    app.enter("other");
+    try App.expectContains(try app.sent(4), "\"body\":\"in thread\"");
+    try std.testing.expectEqualStrings(other, app.hub.events.items[3].room);
+}
+
+test "the actions of a message whose top is scrolled out stay in view, and close its menu" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const lines: [80 * 6]u8 = comptime @bitCast(@as([80][6]u8, @splat("line\\n".*)));
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"" ++ lines ++ "end\"}");
+    try app.waitText(bob);
+    for (0..400) |_| {
+        app.frame();
+        if (app.state.workspace.reader.messages.items.len == 2) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    app.frame();
+    app.tester.moveTo(600, 400);
+    app.frame();
+    const more = app.tool("More actions") orelse return error.MissingTool;
+    try std.testing.expect(more.y > 48);
+    app.tester.click(more.x + 16, more.y + 16);
+    app.frame();
+    try std.testing.expect(app.state.workspace.message_actions.menu != null);
+    app.tester.moveTo(600, 400);
+    app.frame();
+    const reply = app.tool("Reply to message") orelse return error.MissingTool;
+    app.tester.click(reply.x + 16, reply.y + 16);
+    app.frame();
+    try std.testing.expect(app.tester.hasText("Replying to " ++ bob));
+    try std.testing.expect(app.state.workspace.message_actions.menu == null);
 }
 
 test "actions are reachable by keyboard focus" {

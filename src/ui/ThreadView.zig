@@ -190,7 +190,7 @@ fn viewLive(
             }
             if (root_msg) |rm| {
                 ui.key(c, "thread-root");
-                renderLiveMessage(c, sys, rm, actions);
+                renderLiveMessage(c, sys, rm, actions, null);
             } else {
                 ui.text(c, root_id, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 ui.text(c, "Thread root is outside the loaded message window.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
@@ -217,7 +217,7 @@ fn viewLive(
                     const rid = m.thread_root_id orelse continue;
                     if (!std.mem.eql(u8, rid, root_id)) continue;
                     ui.key(c, c.print("tmsg:{d}", .{idx}));
-                    renderLiveMessage(c, sys, m, actions);
+                    renderLiveMessage(c, sys, m, actions, if (c.rects.get(c.node(stream.index).id)) |r| r.y else null);
                 }
             }
             stream.end();
@@ -295,7 +295,7 @@ fn viewLive(
     return action;
 }
 
-fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actions: ?*MessageActions) void {
+fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actions: ?*MessageActions, top: ?f32) void {
     const tk = sys.tokens;
     const col = ui.div(c).column().wFull().gap(4);
     if (m.reply_to) |rep| {
@@ -323,8 +323,7 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actio
         a.pills(c, sys, m);
         a.trigger(c, m);
         a.bar(c, m);
-        // The panel is clipped above its first message.
-        a.hover(c, sys, col, m, null);
+        a.hover(c, sys, col, m, top);
     }
     col.end();
 }

@@ -1951,8 +1951,8 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
             design.badge(c, c.print("{d}", .{room.notification_count}), tk.surface_high, sys.theme.text, tk.outline_variant);
         }
         row.end();
-        // Enter takes the first match.
-        if (row.clicked() or (field.submitted and count == 1)) {
+        // Enter takes the first match, but never sends a message to a room nobody named.
+        if (row.clicked() or (field.submitted and count == 1 and (forward == null or q.len > 0))) {
             if (forward) |f| {
                 if (self.echoes.send(io, &self.worker, room.id, f.body))
                     self.setStagedNotice(c.print("Forwarded to {s}", .{room.title}))
@@ -2579,6 +2579,13 @@ pub fn view(
         if (!compact and self.side_panel_open and active != null) {
             self.viewSidePanel(c, io, system, active.?, user_id, session == null);
         }
+        // After the timeline and the thread panel, which both can ask for it.
+        if (self.message_actions.forward != null and !self.quick_switcher_open) {
+            self.quick_switcher_open = true;
+            self.overlay_query.set("");
+            self.overlay_query.focus();
+            c.changed = true;
+        }
         if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
         if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
     }
@@ -2724,12 +2731,6 @@ pub fn view(
     };
     self.viewTimeline(c, io, room, messages, session != null, if (session) |s| s.user_id else null);
 
-    if (self.message_actions.forward != null and !self.quick_switcher_open) {
-        self.quick_switcher_open = true;
-        self.overlay_query.set("");
-        self.overlay_query.focus();
-        c.changed = true;
-    }
     if (self.message_actions.open_thread) |thread| {
         self.message_actions.open_thread = null;
         defer gpa.free(thread);
