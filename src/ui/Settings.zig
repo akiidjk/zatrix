@@ -524,14 +524,15 @@ fn viewAccount(
 fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, existing: Action) Action {
     const tk = sys.tokens;
     var action = existing;
-    {
+    system: {
         const card = design.sectionCard(c, sys);
         defer card.end();
         ui.text(c, "Notifications", .{ .size = sys.scaleFont(16), .weight = .semibold });
         const muted = tk.on_surface_variant;
         if (self.system_notifications == .unavailable) {
             ui.text(c, "Not available on this system yet", .{ .size = 12, .color = muted, .wrap = true });
-            return action;
+            // The modes below are push rules of the account and apply to its other devices too.
+            break :system;
         }
         if (self.system_notifications == .failing) {
             ui.text(c, "The notification service did not answer.", .{ .size = 12, .color = tk.warning, .wrap = true });
@@ -654,7 +655,7 @@ fn viewPrivacy(self: *Settings, c: *ui.Context, sys: design.System) void {
         ui.text(c, "zatrix.dev/roadmap", .{ .size = 11, .color = tk.on_surface_variant });
         ui.text(c, "Zatrix Desktop Release Notes", .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
         col.end();
-        ui.text(c, "Preview active", .{ .size = 11, .weight = .medium, .color = tk.success });
+        ui.text(c, "Example", .{ .size = 11, .weight = .medium, .color = tk.on_surface_variant });
         sample.end();
     }
 }

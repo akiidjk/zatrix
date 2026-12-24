@@ -482,3 +482,44 @@ test "Room Moderation & Access full screen switches tabs and edits real room sta
     try app.click("Back to timeline");
     try std.testing.expectEqual(.timeline, app.state.workspace.main_view);
 }
+
+test "Escape in the full view first withdraws the open question" {
+    var app: App = undefined;
+    try app.start(alice, admin_levels);
+    defer app.deinit();
+    app.state.workspace.side_panel_tab = .details;
+    app.frame();
+    try app.waitText("Room moderation & access");
+    try app.click("Room moderation & access");
+    try app.waitText("Make public");
+    try app.click("Make public");
+    try std.testing.expect(app.tester.hasText("Confirm public"));
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try std.testing.expect(!app.tester.hasText("Confirm public"));
+    try std.testing.expectEqual(.moderation, app.state.workspace.main_view);
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try std.testing.expectEqual(.timeline, app.state.workspace.main_view);
+}
+
+test "the full view names a restricted join rule and never calls an unloaded ban list empty" {
+    var app: App = undefined;
+    try app.start(alice, admin_levels);
+    defer app.deinit();
+    try app.hub.setState(room, "m.room.join_rules", "", alice, "{\"join_rule\":\"restricted\"}");
+    try app.hub.setState(room, "m.room.member", carol, alice, "{\"membership\":\"ban\"}");
+    try app.waitText("Banned users (1)");
+    app.state.workspace.side_panel_tab = .details;
+    app.frame();
+    try app.waitText("Join rule: Restricted");
+    app.state.workspace.side_panel_open = false;
+    app.state.workspace.main_view = .moderation;
+    app.frame();
+    try std.testing.expect(app.tester.hasText("Who can join"));
+    try std.testing.expect(app.tester.hasText("Join rule: Restricted"));
+    try std.testing.expect(!app.tester.hasText("Active"));
+    try app.click("Banned Users");
+    try std.testing.expect(!app.tester.hasText("No banned users in this room."));
+    try app.waitText("Unban");
+}

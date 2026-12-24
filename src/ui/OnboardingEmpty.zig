@@ -96,7 +96,7 @@ pub fn welcome(
         design.icon(c, .check_circle, 16, if (online) tk.success else tk.warning);
         const c0 = ui.div(c).column().grow().gap(2);
         ui.text(c, if (online) "Account connected" else "Offline cache active", .{ .size = 13, .weight = .medium });
-        ui.text(c, "All spaces & direct messages ready", .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, if (online) "Rooms and Spaces follow your homeserver" else "Showing what is stored on this device", .{ .size = 12, .color = tk.on_surface_variant });
         c0.end();
         design.statusChip(c, sys, if (online) "READY" else "OFFLINE", if (online) .success else .warning);
         row0.end();

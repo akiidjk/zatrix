@@ -618,3 +618,21 @@ test "notification settings show live privacy preview and per-room mode override
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Elena Rostova: Updated the Q4 workspace milestones."));
 }
+
+test "settings change the mode of a room even where the system shows no notifications" {
+    var app: App = undefined;
+    try app.start(&.{initialBatch()});
+    defer app.deinit();
+    app.state.workspace.notifications.adapter = .unavailable;
+    app.state.workspace.main_view = .settings;
+    app.state.workspace.settings.tab = .notifications;
+    try app.waitText("Per-Room Modes");
+    try std.testing.expect(app.tester.hasText("Not available on this system yet"));
+    // No room of the batch has this mode yet.
+    try app.click("All messages");
+    for (0..600) |_| {
+        try app.step();
+        if (app.script.logged("PUT /_matrix/client/v3/pushrules/global/room/") > 0) break;
+    }
+    try std.testing.expect(app.script.logged("PUT /_matrix/client/v3/pushrules/global/room/") > 0);
+}

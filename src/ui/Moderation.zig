@@ -365,14 +365,7 @@ pub fn settings(self: *Moderation, c: *ui.Context, sys: design.System) void {
     self.textSetting(c, sys, .topic, found.topic, found.set_topic);
 
     const rule = found.join_rule orelse return;
-    note(c, sys, c.print("Join rule: {s}", .{switch (rule) {
-        .public => "Public",
-        .invite => "Invite only",
-        .knock => "Knock",
-        .restricted, .knock_restricted => "Restricted",
-        .private => "Private",
-        .unknown => "Unknown",
-    }}));
+    joinRuleNote(c, sys, rule);
     // Other rules carry conditions that switching would lose for good.
     if (found.set_join_rule != .denied and (rule == .public or rule == .invite)) {
         if (self.confirm == .public) {
@@ -386,6 +379,17 @@ pub fn settings(self: *Moderation, c: *ui.Context, sys: design.System) void {
         }
     }
     self.status(c, sys, .join_rule, "");
+}
+
+fn joinRuleNote(c: *ui.Context, sys: design.System, rule: @import("matrix").community_events.JoinRule) void {
+    note(c, sys, c.print("Join rule: {s}", .{switch (rule) {
+        .public => "Public",
+        .invite => "Invite only",
+        .knock => "Knock",
+        .restricted, .knock_restricted => "Restricted",
+        .private => "Private",
+        .unknown => "Unknown",
+    }}));
 }
 
 fn textSetting(self: *Moderation, c: *ui.Context, sys: design.System, control: Control, current: Text, allowed: @import("matrix").permissions.Decision) void {
@@ -510,9 +514,9 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inb
                 const rule_grid = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().gap(10);
                 const active_rule = st.join_rule orelse .unknown;
                 const cards = [_]struct { title: Text, desc: Text, active: bool }{
-                    .{ .title = "Public", .desc = "Anyone can find and join this room", .active = active_rule == .public },
-                    .{ .title = "Knock to join", .desc = "Users request access for approval", .active = active_rule == .knock or active_rule == .knock_restricted },
-                    .{ .title = "Invite only", .desc = "Only invited users can enter", .active = active_rule == .invite or active_rule == .private or active_rule == .restricted },
+                    .{ .title = "Public", .desc = "Anyone can join this room", .active = active_rule == .public },
+                    .{ .title = "Knock to join", .desc = "Users request access for approval", .active = active_rule == .knock },
+                    .{ .title = "Invite only", .desc = "Only invited users can enter", .active = active_rule == .invite },
                 };
                 for (cards) |rc| {
                     const card = ui.div(c).column().grow().p(12).gap(4).rounded(sys.radius).bg(if (rc.active) tk.surface_high else tk.surface_low).border(if (rc.active) sys.theme.accent else tk.outline_variant).borderW(if (rc.active) 2 else 1);
@@ -524,6 +528,11 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inb
                     card.end();
                 }
                 rule_grid.end();
+                // The other rules, such as restricted, admit people that no card describes.
+                switch (active_rule) {
+                    .public, .knock, .invite => {},
+                    else => joinRuleNote(c, sys, active_rule),
+                }
 
                 if (st.set_join_rule != .denied and (active_rule == .public or active_rule == .invite)) {
                     const act_card = design.sectionCard(c, sys);
@@ -550,7 +559,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inb
         .members => {
             const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
             ui.text(c, "Members & Roles", .{ .size = sys.scaleFont(16), .weight = .semibold });
-            ui.text(c, c.print("{d} active {s}", .{ @max(@as(usize, 1), room.members.len), if (room.members.len == 1) "member" else "members" }), .{ .size = 12, .color = tk.on_surface_variant });
+            ui.text(c, c.print("{d} active {s}", .{ @max(@as(usize, 1), room.members.len), if (room.members.len <= 1) "member" else "members" }), .{ .size = 12, .color = tk.on_surface_variant });
             top.end();
 
             const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
@@ -577,7 +586,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inb
                 const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
                 if (st.banned.len == 0) {
                     const empty = ui.div(c).wFull().p(16);
-                    ui.text(c, "No banned users in this room.", .{ .size = 12, .color = tk.on_surface_variant });
+                    ui.text(c, if (st.banned_count > 0) "Loading banned users…" else "No banned users in this room.", .{ .size = 12, .color = tk.on_surface_variant });
                     empty.end();
                 } else {
                     for (st.banned, 0..) |banned, i| {

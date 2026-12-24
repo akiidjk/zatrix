@@ -810,6 +810,9 @@ test "registration uses a local username and never carries secrets across forms"
     try tester.clickText("Create account");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Enter a username without @ or a server name."));
+    // With the error the form can be taller than the window, depending on the system font.
+    tester.scroll(187, 320, 400);
+    tester.settle(0.2);
     try tester.clickText("Back to sign in");
     tester.settle(0.2);
     try std.testing.expect(state.password.text().len == 0);
@@ -3749,8 +3752,8 @@ test "workspace Stitch polish: Space identity banner, Settings preview, and Priv
     // Privacy tab displays the sample inline link preview when toggled on.
     try tester.clickText("Privacy");
     tester.settle(0.2);
-    try std.testing.expect(!tester.hasText("Preview active"));
+    try std.testing.expect(!tester.hasText("Example"));
     try tester.clickText("Inline link previews");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Preview active"));
+    try std.testing.expect(tester.hasText("Example"));
 }

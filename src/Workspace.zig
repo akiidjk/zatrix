@@ -1461,7 +1461,7 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.quick_switcher_open = false;
         } else if (self.command_palette_open) {
             self.command_palette_open = false;
-        } else if (self.main_view == .timeline and self.moderation.escape()) {
+        } else if ((self.main_view == .timeline or self.main_view == .moderation) and self.moderation.escape()) {
             c.changed = true;
         } else if (self.main_view == .timeline and self.message_actions.escape()) {
             return;
@@ -2822,6 +2822,8 @@ pub fn view(
                     else
                         c.print("{s}\n```\n\n```", .{existing});
                     field_text.set(fenced);
+                    // On the empty line between the fences.
+                    field_text.want_caret = fenced.len - "\n```".len;
                     field_text.focus();
                     c.changed = true;
                 }
@@ -2831,7 +2833,7 @@ pub fn view(
                 left_tools.end();
                 const right_tools = ui.div(c).row().itemsCenter().gap(8);
                 if (!editing and std.mem.trim(u8, draft.buffer.text(), " \t\r\n").len > 0) {
-                    ui.text(c, "Draft saved", .{ .size = 11, .color = tk.on_surface_variant });
+                    ui.text(c, "Draft", .{ .size = 11, .color = tk.on_surface_variant });
                 }
                 clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true, .disabled = moded and self.message_actions.isSending(room.id) }).clicked;
                 right_tools.end();

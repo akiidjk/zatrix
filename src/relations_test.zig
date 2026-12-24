@@ -423,3 +423,16 @@ test "a short room offers the history before its first sync until it is complete
         try std.testing.expectEqual(2, app.hub.count("/messages?"));
     }
 }
+
+test "Insert code block puts the caret between the fences" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    // The button is the icon left of this label.
+    const label = app.tester.findText("Markdown formatting").?;
+    app.tester.click(label.x - 19, label.y + label.h / 2);
+    app.frame();
+    app.tester.typeText("x");
+    app.frame();
+    try std.testing.expectEqualStrings("```\nx\n```", app.draft(plain).text());
+}
