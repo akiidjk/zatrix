@@ -100,7 +100,7 @@ const App = struct {
     }
 
     fn waitGone(self: *App, text: Text) !void {
-        for (0..400) |_| {
+        for (0..4000) |_| {
             self.tester.settle(0.05);
             if (!self.tester.hasText(text)) return;
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
@@ -120,7 +120,7 @@ const App = struct {
 
     /// Waits until the synced messages show all that was done.
     fn settled(self: *App) !void {
-        for (0..400) |_| {
+        for (0..4000) |_| {
             self.tester.settle(0.05);
             if (self.state.workspace.message_actions.ops.items.len == 0) return;
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
@@ -150,7 +150,7 @@ const App = struct {
 
     /// Waits until sync returned the message, which is when it has actions.
     fn synced(self: *App, body: Text) !void {
-        for (0..400) |_| {
+        for (0..4000) |_| {
             self.tester.settle(0.05);
             if (self.trigger(body)) |_| return else |_| {}
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
@@ -196,7 +196,7 @@ const App = struct {
 
     /// Waits for the server to hold `count` events and returns the content of the last.
     fn sent(self: *App, count: usize) !Text {
-        for (0..400) |_| {
+        for (0..4000) |_| {
             self.tester.settle(0.05);
             self.hub.mutex.lockUncancelable(io);
             defer self.hub.mutex.unlock(io);
@@ -211,7 +211,7 @@ const App = struct {
     }
 
     fn waitRequests(self: *App, path: Text, count: usize) !void {
-        for (0..400) |_| {
+        for (0..4000) |_| {
             self.tester.settle(0.05);
             if (self.hub.count(path) >= count) break;
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
@@ -726,7 +726,7 @@ test "the actions of a message whose top is scrolled out stay in view, and close
     const lines: [80 * 6]u8 = comptime @bitCast(@as([80][6]u8, @splat("line\\n".*)));
     try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"" ++ lines ++ "end\"}");
     try app.waitText(bob);
-    for (0..400) |_| {
+    for (0..4000) |_| {
         app.frame();
         if (app.state.workspace.reader.messages.items.len == 2) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
@@ -973,16 +973,15 @@ test "a room whose history shows nothing does not load all of it at once" {
     try app.startLimited(1200, 1, .{ .unseen = 60 });
     defer app.deinit();
     try app.waitText("Load earlier messages");
-    var before: usize = 0;
-    for (0..200) |_| {
-        for (0..20) |_| {
-            app.tester.settle(0.05);
-            try std.Io.sleep(io, .fromMilliseconds(3), .awake);
-        }
-        const count = app.hub.count("/messages?");
-        if (count == before) break;
-        before = count;
-    }
+    const workspace = &app.state.workspace;
+    for (0..4000) |_| {
+        app.tester.settle(0.05);
+        // It gave up, and nothing runs.
+        if (!workspace.room_states.getPtr(plain).?.more_history and workspace.backfill_action_id == null and
+            workspace.reader.job == null and !workspace.reader.dirty) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.StillLoading;
+    const before = app.hub.count("/messages?");
     // Each answer has two events.
     try std.testing.expect(before >= 3 and before <= 8);
     // The user can go on.

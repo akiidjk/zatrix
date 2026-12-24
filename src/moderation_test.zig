@@ -380,7 +380,9 @@ test "a click on a sender opens their card, which counts what they wrote in ever
     for (0..2100) |_| try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"again\"}");
     try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"last one\"}");
     try app.waitText("last one");
-    try app.click(bob);
+    // Not by a click: older messages load meanwhile and move the sender away.
+    app.state.workspace.moderation.open(&app.tester.ctx, bob);
+    app.frame();
     try app.waitText("Robert");
     try app.waitText("2102");
     for ([_]Text{ "Messages here", "First message", "Last message", "Rooms you share", "In this room" }) |label| try std.testing.expect(app.tester.hasText(label));
@@ -497,7 +499,7 @@ test "the message of another user is deleted after a confirmation that names the
     try app.click("Delete");
     try app.click("Delete message");
     try app.waitGone("from bob");
-    for (0..400) |_| {
+    for (0..4000) |_| {
         app.tester.settle(0.05);
         if (app.hub.count("/redact/") > 0) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);

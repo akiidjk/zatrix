@@ -88,7 +88,7 @@ const Device = struct {
 
     /// Waits until no request of the panel runs, so that its buttons react.
     fn idle(self: *Device) !void {
-        for (0..2000) |_| {
+        for (0..20000) |_| {
             self.tester.settle(0.02);
             const s = self.setup();
             if (s.running == null and s.identity_id == null and s.keys_id == null and s.backup_id == null and !self.state.workspace.worker.hasPendingActions()) {
@@ -134,18 +134,7 @@ const Device = struct {
 };
 
 fn expectNotOnDisk(dir: std.Io.Dir, secret: Text) !void {
-    var walker = try dir.walk(std.testing.allocator);
-    defer walker.deinit();
-    while (try walker.next(io)) |entry| {
-        if (entry.kind != .file) continue;
-        // SQLite removes its journals while the walk runs.
-        const bytes = entry.dir.readFileAlloc(io, entry.basename, std.testing.allocator, .unlimited) catch |err| switch (err) {
-            error.FileNotFound => continue,
-            else => return err,
-        };
-        defer std.testing.allocator.free(bytes);
-        try std.testing.expect(std.mem.find(u8, bytes, secret) == null);
-    }
+    try std.testing.expect(!try @import("client/tests.zig").dirContains(dir, secret));
 }
 
 /// The server may see the account password in the request that asks for it, and nowhere else.

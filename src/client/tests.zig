@@ -161,17 +161,39 @@ pub const Party = struct {
 
     /// Whether any file of the data directory contains `needle`.
     pub fn diskContains(self: *Party, needle: Text) !bool {
-        var walker = try self.tmp.dir.walk(gpa);
-        defer walker.deinit();
-        while (try walker.next(io)) |entry| {
-            if (entry.kind != .file) continue;
-            const bytes = try entry.dir.readFileAlloc(io, entry.basename, gpa, .limited(64 * 1024 * 1024));
-            defer gpa.free(bytes);
-            if (std.mem.find(u8, bytes, needle) != null) return true;
-        }
-        return false;
+        return dirContains(self.tmp.dir, needle);
     }
 };
+
+/// Whether a file under `dir` has these bytes. The app may still be using the files.
+pub fn dirContains(dir: std.Io.Dir, needle: Text) !bool {
+    var walker = try dir.walk(gpa);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        const bytes = try readBusyFile(entry.dir, entry.basename) orelse continue;
+        defer gpa.free(bytes);
+        if (std.mem.find(u8, bytes, needle) != null) return true;
+    }
+    return false;
+}
+
+/// Null if the file is gone, as SQLite removes its journals. Windows refuses to open one while that
+/// is under way.
+fn readBusyFile(dir: std.Io.Dir, name: Text) !?[]u8 {
+    var tries: usize = 0;
+    while (true) : (tries += 1) {
+        return dir.readFileAlloc(io, name, gpa, .limited(64 * 1024 * 1024)) catch |err| switch (err) {
+            error.FileNotFound => return null,
+            error.OutOfMemory, error.StreamTooLong => return err,
+            else => {
+                if (tries == 1000) return err;
+                try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+                continue;
+            },
+        };
+    }
+}
 
 pub fn startAll(hub: *TestHomeserver, parties: []const struct { *Party, Text, Text }) !void {
     for (parties) |party| {
