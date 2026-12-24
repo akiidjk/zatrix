@@ -663,6 +663,7 @@ test {
     _ = session_mod;
     _ = Inbox;
     _ = @import("Workspace.zig");
+    _ = @import("ui/MessageText.zig");
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
     _ = @import("notifications_test.zig");

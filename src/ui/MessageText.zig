@@ -520,7 +520,7 @@ test "web addresses are links without the punctuation around them" {
     }
     // Also in pieces.
     try expectBlocks("[good](http://b)[.example](http://b)", "text(<@http://b:good><@http://b: (><@http://b:b><@http://b:)><@http://b:.example><@http://b: (><@http://b:b><@http://b:)>)");
-    try expectBlocks("**[good](http://b)**[.example](http://b)", "text(<b@http://b:good><@http://b:.example><@http://b: (><@http://b:b><@http://b:)>)");
+    try expectBlocks("**[good](http://b)**[.example](http://b)", "text(<b@http://b:good><b@http://b: (><b@http://b:b><b@http://b:)><@http://b:.example><@http://b: (><@http://b:b><@http://b:)>)");
     // Also with what follows the emphasis, and with what poses as the host.
     try expectBlocks("**[good](http://b)**.example", "text(<b@http://b:good><b@http://b: (><b@http://b:b><b@http://b:)>.example)");
     try expectBlocks("[in](http://b) (good.example)", "text(<@http://b:in><@http://b: (><@http://b:b><@http://b:)> (good.example))");
