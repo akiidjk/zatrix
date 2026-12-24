@@ -2837,6 +2837,14 @@ fn viewPicture(state: *State, tester: *ui.Tester, key: []const u8, bytes: []cons
     tester.drag(100, middle.y, 1000, middle.y);
     try std.testing.expectApproxEqAbs(1040.0 / (30 * width) / 2.0, viewer.center.x, 0.001);
 
+    // Neither Tab nor a dropped file reaches what is behind.
+    for (0..20) |_| {
+        tester.key(.tab);
+        try std.testing.expect(tester.ctx.focus == 0 or tester.ctx.focus != draft.last_id);
+    }
+    tester.drop(middle.x, middle.y, &.{"file:///synthetic"}, "");
+    try std.testing.expect(state.workspace.staged_attachment == null and state.workspace.staged_notice == null);
+
     // Escape closes only the viewer, and a click beside the picture does the same.
     _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
     tester.settle(0.1);
@@ -2847,6 +2855,13 @@ fn viewPicture(state: *State, tester: *ui.Tester, key: []const u8, bytes: []cons
     tester.click(20, 700);
     tester.settle(0.1);
     try std.testing.expect(viewer.shown == null);
+
+    // The second click of a double click belongs to the opening.
+    tester.doubleClick(small.x + 5, small.y + 5);
+    tester.settle(0.1);
+    try std.testing.expect(viewer.shown != null and viewer.zoom == 1);
+    _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
+    tester.settle(0.1);
 
     // It never outlives the room it was opened in, nor the bytes of the picture.
     tester.click(small.x + 5, small.y + 5);
