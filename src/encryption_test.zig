@@ -292,6 +292,127 @@ test "a backup without a recovery key is not called ready, also after a restart"
     try std.testing.expectEqual(1, hub.backups.items.len);
 }
 
+test "a replacement that broke off is reported until the same key finishes it" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    gpa.free(try a.setUpAll());
+    try a.click("Turn off backup…");
+    try a.click("Turn off backup");
+    try a.click("Replace backup…");
+    // The old key and the old secret stay on the server, and look like a backup that can be recovered.
+    hub.fault = .{ .match = "/account_data/m.secret_storage.key.", .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"synthetic\"}" };
+    try a.click("Replace and create a new key");
+    try a.waitText("Key backup setup did not finish. No recovery key was created.");
+    try a.click("Refresh status");
+    try a.waitText("Key backup is on, but no recovery key can open it.");
+    try a.idle();
+    try std.testing.expect(!a.tester.hasText(ready));
+    try std.testing.expect(!a.tester.hasText("Retry"));
+    try a.click("Create recovery key");
+    gpa.free(try a.newKey());
+    try std.testing.expectEqual(2, hub.backups.items.len);
+    try a.click("I saved my recovery key");
+    try a.waitText(ready);
+}
+
+test "a recovery key whose confirmation got lost is still shown, and no sign-out loses it" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    a.openSecurity();
+    try a.click("Set up encryption");
+    const default_key = "PUT /_matrix/client/v3/user/%40alice%3Amatrix.test/account_data/m.secret_storage.default_key";
+    hub.fault = .{ .match = default_key, .status = "502 Bad Gateway", .after = true };
+    try a.click("Turn on key backup");
+    try std.testing.expect(a.setup().running != null);
+    try a.tester.clickText("Sign out");
+    a.frame();
+    try std.testing.expect(a.state.session != null and a.state.pending == null);
+    try a.waitText("Key backup setup did not finish. No recovery key was created.");
+    try std.testing.expectEqual(1, hub.count(default_key));
+    try a.click("Refresh status");
+    try a.waitText("Key backup is on, but no recovery key can open it.");
+    try a.click("Create recovery key");
+    const key = try a.newKey();
+    defer gpa.free(key);
+    a.state.logout_offline_failed = true;
+    a.frame();
+    try std.testing.expect(!a.tester.hasText("Sign out on this device"));
+    try std.testing.expectEqual(1, hub.backups.items.len);
+    try a.click("I saved my recovery key");
+    try a.waitText(ready);
+    // It is the key that the server has.
+    var c: Device = undefined;
+    try c.start(&hub, 2);
+    defer c.deinit();
+    c.openSecurity();
+    try c.waitText(not_held);
+    c.setup().recovery_key.set(key);
+    try c.click("Use recovery key");
+    try c.waitText(ready);
+}
+
+test "a verified device notices the identity that arrives after the verification" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    gpa.free(try a.setUpAll());
+    var c: Device = undefined;
+    try c.start(&hub, 2);
+    defer c.deinit();
+    c.openSecurity();
+    try c.waitText(not_held);
+    try c.click("Verify this device");
+    try meet(&a, &c, .received);
+    try step(&a, .accept_request);
+    try meet(&c, &a, .ready);
+    try step(&c, .start_sas);
+    try meet(&a, &c, .start_received);
+    try step(&a, .accept_sas);
+    try meet(&a, &c, .keys_exchanged);
+    try meet(&c, &a, .keys_exchanged);
+    try step(&a, .confirm);
+    try step(&c, .confirm);
+    try meet(&c, &a, .done);
+    for (0..1500) |_| {
+        a.tester.settle(0.02);
+        c.tester.settle(0.02);
+        if (!c.tester.hasText(not_held)) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.StillNotHeld;
+}
+
+/// Runs both devices until the verification of `one` is in `phase`.
+fn meet(one: *Device, other: *Device, phase: @FieldType(Inbox.Crypto.Verification, "phase")) !void {
+    for (0..3000) |_| {
+        one.tester.settle(0.02);
+        other.tester.settle(0.02);
+        for (one.state.workspace.worker.verifications.items) |flow| if (flow.phase == phase) return;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    std.debug.print("no verification is {t}\n", .{phase});
+    return error.Timeout;
+}
+
+fn step(device: *Device, action: Inbox.Crypto.VerificationAction) !void {
+    const worker = &device.state.workspace.worker;
+    const flows = worker.verifications.items;
+    _ = worker.submit(.{ .verification_action = .{ .user_id = alice, .flow_id = flows[flows.len - 1].flow_id, .action = action } }) orelse return error.Refused;
+}
+
 test "a failed identity reset is not repeated without a new confirmation" {
     try skipWithoutCrypto();
     var hub: TestHomeserver = undefined;
