@@ -40,10 +40,12 @@ pub fn knows(mime: Text) bool {
 pub const Converted = struct { png: []u8, width: ?u64, height: ?u64 };
 
 /// Null if the picture is of another format, damaged, or the system cannot read it. Runs on any thread.
-pub fn toPng(gpa: std.mem.Allocator, io: std.Io, bytes: Text) ?Converted {
+pub fn toPng(gpa: std.mem.Allocator, io: std.Io, bytes: Text) std.Io.Cancelable!?Converted {
     const kind = detect(bytes) orelse return null;
     // gdk-pixbuf aborts the process on some pictures, so it gets its own. A test has no such mode.
-    if (kind != .webp and builtin.os.tag == .linux and !builtin.is_test) return ask(gpa, io, &.{ "/proc/self/exe", helper_flag }, bytes) catch null;
+    if (kind != .webp and builtin.os.tag == .linux and !builtin.is_test) {
+        return ask(gpa, io, &.{ "/proc/self/exe", helper_flag }, bytes) catch |err| if (err == error.Canceled) error.Canceled else null;
+    }
     return convert(gpa, kind, bytes) catch null;
 }
 
@@ -63,17 +65,22 @@ fn convert(gpa: std.mem.Allocator, kind: Kind, bytes: Text) !Converted {
     };
 }
 
-/// The argument that makes this program convert one picture from its input to its output.
+/// The argument that makes this program convert one picture from its input to its output. The next one
+/// is the directory for temporary files.
 pub const helper_flag = "--convert-picture";
 const max_file = 128 * 1024 * 1024;
 
 extern "c" fn alarm(seconds: c_uint) c_uint;
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
 /// The whole work of the helper. The answer is the size, then the PNG.
-pub fn serve(gpa: std.mem.Allocator, io: std.Io) !void {
+pub fn serve(gpa: std.mem.Allocator, io: std.Io, scratch: [:0]const u8) !void {
     if (builtin.os.tag != .linux) return error.Unsupported;
+    // Loaders can write the picture to a file, which `ask` deletes.
+    if (setenv("TMPDIR", scratch, 1) != 0) return error.OutOfMemory;
     // A hostile picture may cost neither the memory nor the time of the user. A dump would hold it.
     try std.posix.setrlimit(.AS, .{ .cur = 2 << 30, .max = 2 << 30 });
+    try std.posix.setrlimit(.CORE, .{ .cur = 0, .max = 0 });
     _ = std.os.linux.prctl(@backingInt(std.os.linux.PR.SET_DUMPABLE), 0, 0, 0, 0);
     _ = alarm(20);
     var buffer: [4096]u8 = undefined;
@@ -89,21 +96,42 @@ pub fn serve(gpa: std.mem.Allocator, io: std.Io) !void {
     try std.Io.File.stdout().writeStreamingAll(io, done.png);
 }
 
-/// Has `argv` convert the picture. Whatever happens to it, this process goes on.
+/// Has `argv` convert the picture, with a directory of its own as the last argument. Whatever happens
+/// to it, this process goes on and nothing of the picture stays on the disk.
 fn ask(gpa: std.mem.Allocator, io: std.Io, argv: []const Text, bytes: Text) !Converted {
-    var child = try std.process.spawn(io, .{ .argv = argv, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
+    const root = for ([_][*:0]const u8{ "XDG_RUNTIME_DIR", "TMPDIR" }) |name| {
+        const value = std.mem.span(std.c.getenv(name) orelse continue);
+        if (std.fs.path.isAbsolute(value)) break value;
+    } else "/tmp";
+    var random: [16]u8 = undefined;
+    io.random(&random);
+    const scratch = try std.fmt.allocPrint(gpa, "{s}/zatrix-{x}", .{ root, &random });
+    defer gpa.free(scratch);
+    try std.Io.Dir.createDirAbsolute(io, scratch, .fromMode(0o700));
+    defer {
+        const old = io.swapCancelProtection(.blocked);
+        defer _ = io.swapCancelProtection(old);
+        std.Io.Dir.cwd().deleteTree(io, scratch) catch {};
+    }
+    const all = try std.mem.concat(gpa, Text, &.{ argv, &.{scratch} });
+    defer gpa.free(all);
+    var child = try std.process.spawn(io, .{ .argv = all, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
     defer child.kill(io);
     try child.stdin.?.writeStreamingAll(io, bytes);
     child.stdin.?.close(io);
     child.stdin = null;
     var buffer: [4096]u8 = undefined;
     var out = child.stdout.?.reader(io, &buffer);
-    const head = (try out.interface.takeArray(8)).*;
-    const png = try out.interface.allocRemaining(gpa, .limited(max_side * max_side * 5));
+    const head = (out.interface.takeArray(8) catch |err| return readError(&out, err)).*;
+    const png = out.interface.allocRemaining(gpa, .limited(max_side * max_side * 5)) catch |err| return readError(&out, err);
     errdefer gpa.free(png);
     const term = try child.wait(io);
     if (!term.success() or !std.mem.startsWith(u8, png, "\x89PNG")) return error.Damaged;
     return .{ .png = png, .width = std.mem.readInt(u32, head[0..4], .little), .height = std.mem.readInt(u32, head[4..8], .little) };
+}
+
+fn readError(out: *const std.Io.File.Reader, err: anyerror) anyerror {
+    return if (err == error.ReadFailed) out.err orelse err else err;
 }
 
 /// Premultiplied BGRA without padding, and the size before it was scaled down, if known.
@@ -247,7 +275,7 @@ test "a WebP picture becomes a PNG of the same proportions, and damage is refuse
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     const file = @embedFile("testdata/picture.webp");
-    const done = toPng(gpa, io, file) orelse return error.NotDecoded;
+    const done = try toPng(gpa, io, file) orelse return error.NotDecoded;
     defer gpa.free(done.png);
     const d = try ui.png.decode(gpa, done.png);
     defer d.deinit(gpa);
@@ -257,8 +285,8 @@ test "a WebP picture becomes a PNG of the same proportions, and damage is refuse
     // Red on the left, half transparent blue on the right.
     try std.testing.expectEqual([4]u8{ 0, 0, 255, 255 }, d.bgra[0..4].*);
     try std.testing.expectEqual([4]u8{ 128, 0, 0, 128 }, d.bgra[1023 * 4 ..][0..4].*);
-    for ([_]usize{ 0, 12, 20, 30, file.len / 2 }) |len| try std.testing.expect(toPng(gpa, io, file[0..len]) == null);
-    try std.testing.expect(toPng(gpa, io, "\x89PNG\r\n\x1a\n and nothing that needs help") == null);
+    for ([_]usize{ 0, 12, 20, 30, file.len / 2 }) |len| try std.testing.expect(try toPng(gpa, io, file[0..len]) == null);
+    try std.testing.expect(try toPng(gpa, io, "\x89PNG\r\n\x1a\n and nothing that needs help") == null);
 }
 
 test "an animation shows its first frame in its place on the canvas, whatever the file claims" {
@@ -267,11 +295,11 @@ test "an animation shows its first frame in its place on the canvas, whatever th
     const file = @embedFile("testdata/animated.webp");
     var bytes: [file.len]u8 = file.*;
     const canvas = std.mem.find(u8, file, "VP8X").? + 12;
-    const first = toPng(gpa, io, file) orelse return error.NotDecoded;
+    const first = try toPng(gpa, io, file) orelse return error.NotDecoded;
     gpa.free(first.png);
     // A canvas twice as wide, with the frame at its left.
     std.mem.writeInt(u24, bytes[canvas..][0..3], @intCast(first.width.? * 2 - 1), .little);
-    const wide = toPng(gpa, io, &bytes) orelse return error.NotDecoded;
+    const wide = try toPng(gpa, io, &bytes) orelse return error.NotDecoded;
     defer gpa.free(wide.png);
     try std.testing.expectEqual(first.width.? * 2, wide.width.?);
     try std.testing.expectEqual(first.height.?, wide.height.?);
@@ -280,12 +308,12 @@ test "an animation shows its first frame in its place on the canvas, whatever th
     try std.testing.expectEqual(0, d.bgra[(d.width - 1) * 4 + 3]);
     // More pixels than allowed.
     @memset(bytes[canvas..][0..6], 0xff);
-    try std.testing.expect(toPng(gpa, io, &bytes) == null);
+    try std.testing.expect(try toPng(gpa, io, &bytes) == null);
     // No damage may crash.
     for (0..file.len) |i| for ([_]u8{ 0x01, 0x80, 0xff }) |flip| {
         bytes = file.*;
         bytes[i] ^= flip;
-        if (toPng(gpa, io, &bytes)) |done| gpa.free(done.png);
+        if (try toPng(gpa, io, &bytes)) |done| gpa.free(done.png);
     };
 }
 
@@ -305,9 +333,36 @@ test "a helper that dies, fails or talks nonsense costs only the picture" {
     try std.testing.expect(done.width.? == 1 and done.height.? == 2);
 }
 
+test "a helper leaves no file behind when it dies or is cancelled" {
+    if (builtin.os.tag != .linux) return;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const note = try std.fmt.allocPrint(gpa, ".zig-cache/tmp/{s}/dir", .{tmp.sub_path});
+    defer gpa.free(note);
+    for ([_]Text{ "kill -KILL $$", "exec sleep 60" }, [_]anyerror{ error.EndOfStream, error.Canceled }) |end, expected| {
+        const script = try std.fmt.allocPrint(gpa, "cat >\"$0/picture\"; stat -c %a \"$0\" >{s}.part; echo \"$0\" >>{s}.part; mv {s}.part {s}; {s}", .{ note, note, note, note, end });
+        defer gpa.free(script);
+        var asked = try io.concurrent(ask, .{ gpa, io, &[_]Text{ "/bin/sh", "-c", script }, "secret" });
+        const path = for (0..2000) |_| {
+            break tmp.dir.readFileAlloc(io, "dir", gpa, .limited(4096)) catch {
+                try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+                continue;
+            };
+        } else "";
+        defer gpa.free(path);
+        const result = if (expected == error.Canceled) asked.cancel(io) else asked.await(io);
+        try std.testing.expectError(expected, result);
+        try std.testing.expect(std.mem.startsWith(u8, path, "700\n/"));
+        try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, std.mem.trim(u8, path[4..], "\n"), .{}));
+        try tmp.dir.deleteFile(io, "dir");
+    }
+}
+
 test "the system reads a BMP, or it is refused" {
     const gpa = std.testing.allocator;
-    const done = toPng(gpa, std.testing.io, @embedFile("testdata/picture.bmp")) orelse {
+    const done = try toPng(gpa, std.testing.io, @embedFile("testdata/picture.bmp")) orelse {
         if (builtin.os.tag == .macos) return error.NotDecoded;
         return error.SkipZigTest;
     };

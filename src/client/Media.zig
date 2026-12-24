@@ -226,7 +226,7 @@ fn execute(self: *Media, slot: *Slot, job: Job) anyerror!?Outcome {
         .fetch_media => |r| blk: {
             var outcome = try self.fetch(a, slot, job, r.source, r.content_type);
             // Only for showing. `save_media` writes the file as it is.
-            if (outcome == .media) if (Picture.toPng(a, job.io, outcome.media.bytes)) |done| {
+            if (outcome == .media) if (try Picture.toPng(a, job.io, outcome.media.bytes)) |done| {
                 outcome.media = .{ .bytes = done.png, .content_type = "image/png" };
             };
             break :blk outcome;

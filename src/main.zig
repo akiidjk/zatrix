@@ -32,7 +32,7 @@ pub fn main(init: nanoui.Init) !void {
     if (nanoui.Init == std.process.Init and @import("builtin").os.tag == .linux) {
         var args = init.minimal.args.iterate();
         _ = args.next();
-        if (args.next()) |arg| if (std.mem.eql(u8, arg, Picture.helper_flag)) return Picture.serve(gpa, init.io);
+        if (args.next()) |arg| if (std.mem.eql(u8, arg, Picture.helper_flag)) return Picture.serve(gpa, init.io, args.next() orelse return error.MissingArgument);
     }
     const app = try nanoui.App.create(init, .{ .name = "Zatrix" });
     defer app.destroy();

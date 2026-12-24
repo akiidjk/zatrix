@@ -105,7 +105,7 @@ const Conversion = struct {
     }
 
     fn run(self: *Conversion) void {
-        self.result = Picture.toPng(z, self.io, self.bytes);
+        self.result = Picture.toPng(z, self.io, self.bytes) catch null;
         self.done.store(true, .release);
         self.leave();
     }
