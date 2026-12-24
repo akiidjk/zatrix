@@ -566,6 +566,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
 pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     const next_gen = self.session_generation + 1;
     const saved_cust = self.customization;
+    // NanoUI outlives the session too, and keeps pictures by key.
+    const staged = self.staged_count;
     self.clearBuffers(io, c);
     // Outlives the session, so that its notifications can still be closed.
     self.notifications.signOut(io);
@@ -573,6 +575,7 @@ pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.* = .{
         .session_generation = next_gen,
         .customization = saved_cust,
+        .staged_count = staged,
         .notifications = kept,
     };
 }

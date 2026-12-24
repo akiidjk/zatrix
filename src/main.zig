@@ -2748,6 +2748,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         uploaded_buf: [16384]u8 = undefined,
         uploaded_len: usize = 0,
         event_sent: std.atomic.Value(bool) = .init(false),
+        size_sent: std.atomic.Value(bool) = .init(false),
         mxc_url: []const u8 = "mxc://matrix.test/z7img",
         sync_buf: [1024]u8 = undefined,
     };
@@ -2784,6 +2785,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
                 return .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"not encrypted\"}" };
             }
             if (std.mem.find(u8, target, "/send/m.room.message/") != null) {
+                c.size_sent.store(std.mem.find(u8, body, "\"w\":80") != null and std.mem.find(u8, body, "\"h\":40") != null, .release);
                 c.event_sent.store(true, .release);
                 return .{ .status = "200 OK", .body = "{\"event_id\":\"$img_ev1\"}" };
             }
@@ -2873,6 +2875,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     try tester.clickText("Send");
     try waitText(&state, &tester, "Load preview");
     try std.testing.expectEqual(@as(usize, 1), cap.upload_count.load(.acquire));
+    try std.testing.expect(cap.size_sent.load(.acquire));
     try std.testing.expectEqualSlices(u8, png_bytes, cap.uploaded_buf[0..cap.uploaded_len]);
 
     // 4. Hold download, trigger Load preview, cancel, then Retry to complete inline PNG rendering.
@@ -2915,6 +2918,20 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     try settleRequest(&state, &tester);
     try std.testing.expectEqual(@as(usize, 0), state.workspace.image_cache.entries.count());
     try std.testing.expectEqual(@as(usize, 0), state.workspace.transfers.items.len);
+
+    // 7. A picture of the next session is not taken for one of the last, which NanoUI still has.
+    const other_png = try ui.png.encode(gpa, .{ .bytes = px[0 .. 20 * 60 * 4], .width = 20, .height = 60 });
+    defer gpa.free(other_png);
+    try tmp.dir.writeFile(io, .{ .sub_path = "sample.png", .data = other_png });
+    state.password.set("synthetic");
+    try tester.clickText("Sign in");
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Media Room");
+    try std.testing.expect(state.workspace.stageAttachment(io, png_path));
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try std.testing.expectEqual(@as(?u64, 20), state.workspace.staged_attachment.?.width);
+    try std.testing.expectEqual(@as(?u64, 60), state.workspace.staged_attachment.?.height);
 }
 
 test "Z7 live pinned messages, members, typing indicator, deduplicated read markers, and Details invite/leave" {
