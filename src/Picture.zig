@@ -96,18 +96,27 @@ pub fn serve(gpa: std.mem.Allocator, io: std.Io, scratch: [:0]const u8) !void {
     try std.Io.File.stdout().writeStreamingAll(io, done.png);
 }
 
+/// A new directory that only this user can enter, away from the disk if possible.
+fn scratchDir(gpa: std.mem.Allocator, io: std.Io) ![]u8 {
+    var random: [16]u8 = undefined;
+    io.random(&random);
+    for ([_]?[*:0]const u8{ std.c.getenv("XDG_RUNTIME_DIR"), std.c.getenv("TMPDIR"), "/tmp" }) |root| {
+        const base = std.mem.span(root orelse continue);
+        if (!std.fs.path.isAbsolute(base)) continue;
+        const path = try std.fmt.allocPrint(gpa, "{s}/zatrix-{x}", .{ base, &random });
+        if (std.Io.Dir.createDirAbsolute(io, path, .fromMode(0o700))) |_| return path else |err| {
+            gpa.free(path);
+            if (err == error.Canceled) return error.Canceled;
+        }
+    }
+    return error.NoScratchDir;
+}
+
 /// Has `argv` convert the picture, with a directory of its own as the last argument. Whatever happens
 /// to it, this process goes on and nothing of the picture stays on the disk.
 fn ask(gpa: std.mem.Allocator, io: std.Io, argv: []const Text, bytes: Text) !Converted {
-    const root = for ([_][*:0]const u8{ "XDG_RUNTIME_DIR", "TMPDIR" }) |name| {
-        const value = std.mem.span(std.c.getenv(name) orelse continue);
-        if (std.fs.path.isAbsolute(value)) break value;
-    } else "/tmp";
-    var random: [16]u8 = undefined;
-    io.random(&random);
-    const scratch = try std.fmt.allocPrint(gpa, "{s}/zatrix-{x}", .{ root, &random });
+    const scratch = try scratchDir(gpa, io);
     defer gpa.free(scratch);
-    try std.Io.Dir.createDirAbsolute(io, scratch, .fromMode(0o700));
     defer {
         const old = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(old);
@@ -125,7 +134,11 @@ fn ask(gpa: std.mem.Allocator, io: std.Io, argv: []const Text, bytes: Text) !Con
     const head = (out.interface.takeArray(8) catch |err| return readError(&out, err)).*;
     const png = out.interface.allocRemaining(gpa, .limited(max_side * max_side * 5)) catch |err| return readError(&out, err);
     errdefer gpa.free(png);
-    const term = try child.wait(io);
+    // It closed its output, so it is about to end. A cancelled wait would never reap it.
+    const old = io.swapCancelProtection(.blocked);
+    const waited = child.wait(io);
+    _ = io.swapCancelProtection(old);
+    const term = try waited;
     if (!term.success() or !std.mem.startsWith(u8, png, "\x89PNG")) return error.Damaged;
     return .{ .png = png, .width = std.mem.readInt(u32, head[0..4], .little), .height = std.mem.readInt(u32, head[4..8], .little) };
 }
