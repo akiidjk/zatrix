@@ -44,6 +44,11 @@ pub fn main(init: nanoui.Init) !void {
     const fallback = if (state.data_root.len == 0) try std.fs.path.join(gpa, &.{ vars.get("HOME") orelse "", ".local", "share" }) else null;
     defer if (fallback) |path| gpa.free(path);
     if (fallback) |path| state.data_root = path;
+    // Before the arguments, which win.
+    const choices = state.preferences.load(app.io, state.data_root);
+    state.gallery.preset = choices.theme;
+    state.workspace.customization = choices.look;
+    state.workspace.settings.choose(choices.app);
     const args = if (nanoui.Init == std.process.Init) init.minimal.args else init.args;
     var iter = try args.iterateAllocator(gpa);
     defer iter.deinit();
@@ -52,7 +57,9 @@ pub fn main(init: nanoui.Init) !void {
         if (std.mem.eql(u8, arg, "--paper")) state.gallery.preset = 1;
         if (std.mem.eql(u8, arg, "--components")) state.components = true;
     }
-    if (!state.preview and !state.components) {
+    if (state.preview or state.components) {
+        state.preferences.enabled = false;
+    } else {
         const has_session_bus = hasLinuxSessionBus(&vars, app.io);
         state.secret_store = SecretStore.platform(has_session_bus, &state.data_root);
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
@@ -69,6 +76,7 @@ pub fn main(init: nanoui.Init) !void {
 
 const matrix = @import("matrix");
 const Picture = @import("Picture.zig");
+const Preferences = @import("Preferences.zig");
 const auth = matrix.auth;
 const gpa = std.heap.c_allocator;
 
@@ -273,6 +281,7 @@ pub const State = struct {
     logout_offline_failed: bool = false,
     preview: bool = false,
     data_root: []const u8 = "",
+    preferences: Preferences = .{},
     gallery: Gallery = .{},
     components: bool = false,
     details: bool = false,
@@ -299,7 +308,19 @@ pub const State = struct {
         return v;
     }
 
+    fn currentChoices(self: *const State) Preferences.Choices {
+        return .{ .theme = self.gallery.preset, .look = self.workspace.customization, .app = self.workspace.settings.choices() };
+    }
+
     fn afterFrame(self: *State, c: *ui.Context) void {
+        switch (self.preferences.step(self.io, self.data_root, self.currentChoices())) {
+            .unchanged => {},
+            .waiting => c.frameIn(0.2),
+            .saved, .failed => |result| {
+                self.workspace.settings.save_failed = result == .failed;
+                if (result == .failed) c.changed = true;
+            },
+        }
         if (!self.components and (self.preview or self.session != null)) {
             self.workspace.afterFrame(c);
         }
@@ -314,6 +335,9 @@ pub const State = struct {
     }
 
     pub fn deinit(self: *State) void {
+        // A choice made just before closing.
+        const choices = self.currentChoices();
+        while (self.preferences.step(self.io, self.data_root, choices) == .waiting) {}
         self.workspace.deinit(self.io);
         if (self.pending) |*job| self.finish(job.cancel(self.io));
         if (self.session) |*s| s.deinit(gpa);
@@ -1716,6 +1740,7 @@ test "UI send enqueues, sends, reconciles without duplicates, and handles failed
 
     var state: State = .{ .io = io, .data_root = root };
     defer state.deinit();
+    state.workspace.customization.chat.clock.zone = .utc;
     var tester: ui.Tester = undefined;
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
     defer tester.deinit();
@@ -1734,6 +1759,10 @@ test "UI send enqueues, sends, reconciles without duplicates, and handles failed
     try tester.clickText("Send");
     try waitText(&state, &tester, "Hello UI");
     try waitText(&state, &tester, "01:02 UTC");
+    state.workspace.customization.chat.clock.hours = .h12;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try std.testing.expect(tester.hasText("1:02 AM UTC"));
     try std.testing.expectEqual(@as(usize, 1), state.workspace.reader.messages.items.len);
     try std.testing.expectEqual(Inbox.Delivery.synced, state.workspace.reader.messages.items[0].delivery);
     try std.testing.expectEqualStrings("", state.workspace.draftFor("!u:matrix.test").?.text());
@@ -1879,6 +1908,7 @@ test "timeline groups adjacent messages within 5 minutes and shows UTC date divi
     const base_url = try server.baseUrl(&url_buf);
     var state: State = .{ .io = io, .data_root = root };
     defer state.deinit();
+    state.workspace.customization.chat.clock.zone = .utc;
     var tester: ui.Tester = undefined;
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
     defer tester.deinit();
@@ -2827,6 +2857,8 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     const base_url = try server.baseUrl(&url_buf);
     var state: State = .{ .io = io, .data_root = root };
     defer state.deinit();
+    // The button is tried first.
+    state.workspace.customization.chat.auto_pictures = false;
     var tester: ui.Tester = undefined;
     try tester.init(std.testing.allocator, state.uiView(), .{ .width = 1040, .height = 720 });
     defer tester.deinit();
@@ -2920,11 +2952,27 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     defer gpa.free(disk_bytes);
     try std.testing.expectEqualSlices(u8, png_bytes, disk_bytes);
 
+    // A picture in view loads by itself if the user wants that, and says nothing.
+    state.workspace.image_cache.clear();
+    state.workspace.customization.chat.auto_pictures = true;
+    for (0..400) |_| {
+        tester.ctx.changed = true;
+        tester.settle(0.05);
+        try std.testing.expect(!tester.hasText("Downloading media..."));
+        if (state.workspace.image_cache.contains("mxc://matrix.test/z7img")) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
+    state.workspace.settings.show_typing = false;
+
     // 6. Sign out wipes image cache and transfer list.
     try tester.clickText("Sign out");
     try settleRequest(&state, &tester);
     try std.testing.expectEqual(@as(usize, 0), state.workspace.image_cache.entries.count());
     try std.testing.expectEqual(@as(usize, 0), state.workspace.transfers.items.len);
+    // What the user chose is not part of the account.
+    try std.testing.expect(!state.workspace.settings.show_typing);
+    try std.testing.expect(state.workspace.customization.chat.auto_pictures);
 
     // 7. A picture of the next session is not taken for one of the last, which NanoUI still has.
     const other_png = try ui.png.encode(gpa, .{ .bytes = px[0 .. 20 * 60 * 4], .width = 20, .height = 60 });

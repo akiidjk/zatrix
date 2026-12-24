@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Settings last: they are kept in `settings.json` for the next start, also after signing out. A new Chat tab chooses what Enter does, avatars, grouping, Markdown, the actions under the pointer, the size of pictures, a 12-hour clock and the time zone. Times are now local instead of UTC, and pictures load once they are in view.
 - Messages show basic Markdown: bold, italic, strikethrough, code, headings, quotes and lists. Web addresses are highlighted and open in the browser.
 - Show WebP pictures everywhere, and AVIF, HEIC, JPEG XL, TIFF and BMP where the system can read them (gdk-pixbuf loaders on Linux, built in on macOS). Of an animation, the first frame shows.
 - Pictures keep their proportions, up to 400 × 300, and thumbnails are cropped instead of squeezed. A picture to send has a preview, and its size goes with the message.

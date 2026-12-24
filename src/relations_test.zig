@@ -740,6 +740,42 @@ test "the actions do not stay behind for a message that is scrolled away" {
     try std.testing.expect(target.y + target.h > 48 and target.y < 500);
 }
 
+test "Enter can start a new line, and the chat settings change the messages" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const chat = &app.state.workspace.customization.chat;
+    app.state.workspace.main_view = .settings;
+    app.frame();
+    try app.click("Chat");
+    try app.click("Enter sends the message");
+    try std.testing.expect(!chat.enter_sends);
+    try app.click("Show avatars");
+    try app.click("Show actions under the pointer");
+    try app.click("Done");
+
+    app.draft(plain).focus();
+    app.frame();
+    app.enter("**one**");
+    app.enter("two");
+    try std.testing.expectEqualStrings("**one**\ntwo\n", app.draft(plain).text());
+    app.tester.ctx.input.ctrl = true;
+    app.tester.key(.enter);
+    app.tester.ctx.input.ctrl = false;
+    app.frame();
+    try App.expectContains(try app.sent(2), "\"body\":\"**one**\\ntwo");
+    try std.testing.expect(!app.tester.hasText("**one**\ntwo\n"));
+    chat.markdown = false;
+    app.frame();
+    try std.testing.expect(app.tester.hasText("**one**\ntwo\n") or app.tester.hasText("**one**\ntwo"));
+
+    // Neither avatars nor the buttons under the pointer.
+    try std.testing.expect(!app.tester.hasText("b"));
+    try app.tester.hoverText("from bob");
+    app.frame();
+    try std.testing.expect(app.tool("Reply to message") == null);
+}
+
 test "actions are reachable by keyboard focus" {
     var app: App = undefined;
     try app.start(1160);

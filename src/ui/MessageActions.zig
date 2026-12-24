@@ -680,6 +680,7 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
     const env = self.env orelse return;
     if (!actionable(m)) return;
     if (it.secondary_clicked) self.toggleMenu(c, m, .actions);
+    if (!sys.chat.hover_actions) return;
 
     // The pointer on the actions keeps its message hovered, also once that is scrolled away.
     if (it.rect) |r| if (top) |t| if (r.y + r.h <= t) return;
@@ -935,7 +936,7 @@ pub fn threadComposer(self: *MessageActions, c: *ui.Context, sys: design.System,
     self.takeFocus(text);
     const editing = text == &self.edit_buffer;
     ui.key(c, c.print("thread-composer:{d}:{s}:{s}", .{ env.generation, draft_key, if (editing) self.mode.edit.edit.event_id else "" }));
-    const field = ui.textField(c, text, .{ .placeholder = "Reply in thread...", .width = .fill, .size = sys.scaleFont(12), .multiline = true });
+    const field = design.composer(c, sys, text, "Reply in thread...", sys.scaleFont(12));
     self.afterField(c, field, text);
     design.hLine(c, tk.outline_variant);
     const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween();

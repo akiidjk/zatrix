@@ -139,7 +139,7 @@ pub fn viewPanel(
                 }
                 const meta = ui.div(c).column().grow().gap(2);
                 ui.text(c, label, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
-                ui.text(c, c.print("{s} · {s} · {s}", .{ m.sender, size_str, m.time }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.text(c, c.print("{s} · {s} · {s}", .{ m.sender, size_str, sys.chat.clock.time(c, m) }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 meta.end();
                 const btns = ui.div(c).row().gap(4);
                 if (ui.button(c, "Fetch", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {

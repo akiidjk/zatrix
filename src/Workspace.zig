@@ -32,6 +32,8 @@ pub const Transfer = struct {
     state: State = .active,
     failure: ?Inbox.Action.Failure.Kind = null,
     failed_action: ?Inbox.Action = null,
+    /// Nobody asked for it, so only the picture itself tells how it goes.
+    quiet: bool = false,
 
     pub const Kind = enum { upload, download, thumbnail, save };
     pub const State = enum { active, done, failed, canceled };
@@ -200,6 +202,8 @@ staged_count: u64 = 0,
 staged_notice: ?[]u8 = null,
 image_cache: ImageCache = .{},
 transfers: std.ArrayList(Transfer) = .empty,
+/// Pictures that were loaded without being asked for, by the hash of their cache key.
+auto_fetched: std.AutoHashMapUnmanaged(u64, void) = .empty,
 active_thread_root: ?[]u8 = null,
 
 // Live M6/M7/M8 action state
@@ -393,6 +397,25 @@ pub fn requestFetchMedia(self: *Workspace, source: matrix.media_events.Source, c
     return id;
 }
 
+/// Loads a picture that came into view, once. One that fails waits for the button.
+fn autoFetch(self: *Workspace, content: matrix.media_events.MediaContent, cache_key: Text, label: Text) void {
+    if (self.worker.offline or !self.worker.ready) return;
+    // A larger one costs too much to load unasked.
+    if (content.info) |info| if ((info.size orelse 0) > 20 * 1024 * 1024) return;
+    const seen = self.auto_fetched.getOrPut(gpa, std.hash.Wyhash.hash(0, cache_key)) catch return;
+    if (seen.found_existing) return;
+    const id = self.worker.submit(.{ .fetch_media = .{
+        .source = content.source,
+        .content_type = if (content.info) |info| info.mimetype else null,
+    } }) orelse {
+        _ = self.auto_fetched.remove(seen.key_ptr.*);
+        return;
+    };
+    self.submitSilentAction(id);
+    self.trackTransfer(id, .thumbnail, label, cache_key);
+    if (self.findTransferIndex(id)) |index| self.transfers.items[index].quiet = true;
+}
+
 /// Starts saving media to `path` via `Action.Request.save_media`. Headless-testable seam.
 pub fn requestSaveMedia(self: *Workspace, source: matrix.media_events.Source, path: Text, label: Text, overwrite: bool) ?u64 {
     const id = self.worker.submit(.{ .save_media = .{
@@ -522,6 +545,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.drafts.deinit(gpa);
     for (self.transfers.items) |*t| t.deinit();
     self.transfers.deinit(gpa);
+    self.auto_fetched.deinit(gpa);
     self.clearStagedAttachment();
     if (self.staged_notice) |n| gpa.free(n);
     if (self.active_thread_root) |t| gpa.free(t);
@@ -567,6 +591,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
 pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     const next_gen = self.session_generation + 1;
     const saved_cust = self.customization;
+    const choices = self.settings.choices();
     // NanoUI outlives the session too, and keeps pictures by key.
     const staged = self.staged_count;
     self.clearBuffers(io, c);
@@ -579,6 +604,8 @@ pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         .staged_count = staged,
         .notifications = kept,
     };
+    // They belong to the user of this computer, not to the account.
+    self.settings.choose(choices);
 }
 
 pub fn deinit(self: *Workspace, io: std.Io) void {
@@ -1008,13 +1035,12 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             const ts = m.timestamp_ms orelse break :blk false;
             const prev_i = prev_visible_idx orelse break :blk true;
             const prev_ts = messages[prev_i].timestamp_ms orelse break :blk m.delivery == .synced;
-            break :blk Inbox.utcDay(ts) != Inbox.utcDay(prev_ts);
+            break :blk sys.chat.clock.day(ts) != sys.chat.clock.day(prev_ts);
         };
         if (date_changed) {
-            const day = Inbox.utcDay(m.timestamp_ms.?);
-            var date_buf: [14]u8 = undefined;
-            const label = Inbox.formatUtcDate(day, &date_buf);
-            // Key each date divider by the first message in its run so recurring UTC days
+            const day = sys.chat.clock.day(m.timestamp_ms.?);
+            const label = sys.chat.clock.date(c, day);
+            // Key each date divider by the first message in its run so recurring days
             // (out-of-order origin timestamps) never collide in NanoUI's ID map.
             renderSectionDivider(c, c.print("date:{d}:{s}", .{ day, row_key }), label, false, mention_color);
         }
@@ -1025,7 +1051,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         }
 
         const grouped = blk: {
-            if (date_changed or is_unread_boundary) break :blk false;
+            if (date_changed or is_unread_boundary or !sys.chat.grouped) break :blk false;
             const prev_i = prev_visible_idx orelse break :blk false;
             const prev = messages[prev_i];
             // A row that shows how its delivery went has its own header.
@@ -1046,14 +1072,16 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         const row = ui.div(c).row().wFull().gap(12);
         var body_id: u64 = 0;
         if (!grouped) {
-            const avatar = ui.div(c).size(34, 34).rounded(sys.radius).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center();
-            ui.text(c, initial(m.sender), .{ .size = 12, .weight = .bold });
-            avatar.end();
+            if (sys.chat.avatars) {
+                const avatar = ui.div(c).size(34, 34).rounded(sys.radius).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center();
+                ui.text(c, initial(m.sender), .{ .size = 12, .weight = .bold });
+                avatar.end();
+            }
             const block = ui.div(c).column().grow().gap(4);
             const meta = ui.div(c).row().wFull().itemsCenter().gap(8);
             ui.text(c, m.sender, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
             const status_label = switch (m.delivery) {
-                .synced => c.print("{s} UTC", .{m.time}),
+                .synced => sys.chat.clock.time(c, m),
                 .pending => "Sending…",
                 .queued_offline => "Queued offline",
                 .sent => "Sent",
@@ -1090,7 +1118,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             body_wrap.end();
             block.end();
         } else {
-            ui.div(c).w(34).h(1).end();
+            if (sys.chat.avatars) ui.div(c).w(34).h(1).end();
             const block = ui.div(c).column().grow();
             ui.key(c, "body");
             const body_wrap = ui.div(c).column().wFull().gap(4);
@@ -1398,6 +1426,8 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                     var removed = self.transfers.orderedRemove(ti);
                     defer removed.deinit();
                     if (removed.cache_key) |k| {
+                        // The cache can forget it, and then it may load again.
+                        _ = self.auto_fetched.remove(std.hash.Wyhash.hash(0, k));
                         if (!self.image_cache.put(k, m.bytes, m.content_type)) self.image_cache.putBroken(k);
                     }
                 } else {
@@ -1413,7 +1443,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                         }
                     }
                 }
-                self.setNotice("Media downloaded to local cache");
+                if (!is_silent) self.setNotice("Media downloaded to local cache");
             },
             .sent => {
                 if (transfer_idx) |ti| {
@@ -1427,13 +1457,18 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             .no_secret_storage => self.setNotice("No server key backup found"),
             .failed => |fail| {
                 if (transfer_idx) |ti| {
-                    const t = &self.transfers.items[ti];
-                    t.state = if (fail.kind == .canceled) .canceled else .failed;
-                    t.failure = fail.kind;
-                    if (t.failed_action) |*old| old.deinit();
-                    if (!act.hasSecrets()) {
-                        t.failed_action = act;
-                        moved_action = true;
+                    if (self.transfers.items[ti].quiet) {
+                        var removed = self.transfers.orderedRemove(ti);
+                        removed.deinit();
+                    } else {
+                        const t = &self.transfers.items[ti];
+                        t.state = if (fail.kind == .canceled) .canceled else .failed;
+                        t.failure = fail.kind;
+                        if (t.failed_action) |*old| old.deinit();
+                        if (!act.hasSecrets()) {
+                            t.failed_action = act;
+                            moved_action = true;
+                        }
                     }
                 }
                 if (!is_silent) {
@@ -2874,12 +2909,7 @@ pub fn view(
                 c.changed = true;
             }
             ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
-            field = ui.textField(c, field_text, .{
-                .placeholder = if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message",
-                .width = .fill,
-                .size = system.control,
-                .multiline = true,
-            });
+            field = design.composer(c, system, field_text, if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message", system.control);
             clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
             bar.end();
         } else {
@@ -2888,12 +2918,7 @@ pub fn view(
             {
                 const top = ui.div(c).wFull().p(8);
                 ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
-                field = ui.textField(c, field_text, .{
-                    .placeholder = if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message",
-                    .width = .fill,
-                    .size = system.control,
-                    .multiline = true,
-                });
+                field = design.composer(c, system, field_text, if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message", system.control);
                 top.end();
             }
             design.hLine(c, tk.outline_variant);
@@ -3084,7 +3109,7 @@ fn renderTransferBar(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     var i: usize = 0;
     while (i < self.transfers.items.len) {
         const t = &self.transfers.items[i];
-        if (t.state == .done) {
+        if (t.state == .done or t.quiet) {
             i += 1;
             continue;
         }
@@ -3172,7 +3197,10 @@ fn renderMessageContent(
         ui.text(c, m.body, .{ .size = body_size, .color = tk.on_surface_variant, .wrap = true });
     } else {
         // Muted until the server has it.
-        MessageText.view(c, sys, m.body, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null });
+        if (!sys.chat.markdown)
+            ui.text(c, m.body, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null, .wrap = true })
+        else
+            MessageText.view(c, sys, m.body, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null });
         if (grouped and m.edited) {
             ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });
         }
@@ -3222,7 +3250,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         // The picture knows its size better than its sender.
         const real = if (cached_bytes) |bytes| ui.imageSize(c, cache_key.?, bytes) else null;
         const box = if (real) |size|
-            ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), 400, 300)
+            ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), sys.chat.pictureBox().w, sys.chat.pictureBox().h)
         else
             ImageCache.fittedBox(if (content.info) |info| info.w else null, if (content.info) |info| info.h else null, 400, 300);
         const wrap = ui.div(c).column().gap(4).maxW(@max(box.w, 220));
@@ -3235,6 +3263,9 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         } else {
             // Room for the button in the place of a small picture.
             const placeholder = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center().gap(6).column();
+            // In view, as of the last frame.
+            const in_view = if (c.rects.get(c.node(placeholder.index).id)) |r| r.y < c.size.h and r.y + r.h > 0 else false;
+            if (sys.chat.auto_pictures and active_id == null and in_view) self.autoFetch(content, cache_key.?, label);
             design.icon(c, if (content.source == .encrypted) .lock else .image, 20, if (content.source == .encrypted) tk.success else tk.on_surface_variant);
             if (active_id) |tid| {
                 if (self.worker.media.progress(tid)) |prog| {

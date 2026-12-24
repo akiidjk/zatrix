@@ -1,4 +1,5 @@
 const std = @import("std");
+const Clock = @import("Clock.zig");
 const ui = @import("nanoui").ui;
 const Color = ui.Color;
 
@@ -125,6 +126,15 @@ pub const accent_swatches = [_]AccentSwatch{
     .{ .name = "Slate", .color = .hex(0x767982), .ink = .white },
 };
 
+/// A text field for messages. Its result says whether to send.
+pub fn composer(c: *ui.Context, sys: System, text: *ui.TextBuffer, placeholder: []const u8, size: f32) ui.TextFieldResult {
+    const shift = c.input.shift;
+    defer c.input.shift = shift;
+    // The field starts a new line with Shift+Enter.
+    if (!sys.chat.enter_sends and c.input.key == .enter and !c.input.ctrl and !c.input.cmd) c.input.shift = true;
+    return ui.textField(c, text, .{ .placeholder = placeholder, .width = .fill, .size = size, .multiline = true });
+}
+
 /// Semantic and surface tokens beyond NanoUI's base `ui.Theme`.
 pub const Tokens = struct {
     surface_lowest: Color,
@@ -160,6 +170,31 @@ pub const Tokens = struct {
 
 pub const Tone = enum { neutral, info, success, warning, danger };
 
+/// How conversations look and behave.
+pub const Chat = struct {
+    clock: Clock = .{},
+    /// Otherwise Ctrl+Enter does, and Enter starts a new line.
+    enter_sends: bool = true,
+    /// Bold, lists, code and more. Otherwise a text shows as it was typed.
+    markdown: bool = true,
+    /// Messages of the same author within a few minutes share one header.
+    grouped: bool = true,
+    avatars: bool = true,
+    /// The buttons over the message under the pointer.
+    hover_actions: bool = true,
+    /// Loads a picture once it is in view.
+    auto_pictures: bool = true,
+    picture_size: enum { small, medium, large } = .medium,
+
+    pub fn pictureBox(self: Chat) ui.Size {
+        return switch (self.picture_size) {
+            .small => .{ .w = 240, .h = 180 },
+            .medium => .{ .w = 400, .h = 300 },
+            .large => .{ .w = 640, .h = 480 },
+        };
+    }
+};
+
 pub const ThemeCustomization = struct {
     accent_swatch: usize = 0,
     density: Density = .default,
@@ -168,6 +203,7 @@ pub const ThemeCustomization = struct {
     high_contrast: bool = false,
     reduced_motion: bool = false,
     rtl: bool = false,
+    chat: Chat = .{},
 
     pub fn isCustom(self: ThemeCustomization) bool {
         return self.accent_swatch != 0 or
@@ -197,8 +233,10 @@ pub const System = struct {
     high_contrast: bool = false,
     reduced_motion: bool = false,
     rtl: bool = false,
+    chat: Chat = .{},
 
     pub fn apply(self: System, c: *ui.Context) void {
+        c.reduced_motion = self.reduced_motion;
         c.theme = self.theme;
         c.theme_chosen = self.theme;
     }
@@ -211,6 +249,7 @@ pub const System = struct {
         next.high_contrast = cust.high_contrast;
         next.reduced_motion = cust.reduced_motion;
         next.rtl = cust.rtl;
+        next.chat = cust.chat;
         next.gap = switch (cust.density) {
             .compact => 12,
             .default => 16,

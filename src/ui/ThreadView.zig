@@ -281,7 +281,7 @@ fn viewLive(
         const card = design.sectionCard(c, sys);
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
         ui.text(c, m.sender, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-        ui.text(c, c.print("{s} UTC", .{m.time}), .{ .size = 11, .color = tk.on_surface_variant });
+        ui.text(c, sys.chat.clock.time(c, m), .{ .size = 11, .color = tk.on_surface_variant });
         top.end();
         ui.text(c, m.body, .{ .size = 12, .color = if (m.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
         const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
@@ -309,7 +309,7 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actio
         .sender = m.sender,
         .initials = senderInitial(m.sender),
         .time = switch (m.delivery) {
-            .synced => c.print("{s} UTC", .{m.time}),
+            .synced => sys.chat.clock.time(c, m),
             .pending => "Sending…",
             .queued_offline => "Queued offline",
             .sent => "Sent",
@@ -355,6 +355,8 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply) void {
         meta.end();
         if (rep.redacted)
             ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true })
+        else if (!sys.chat.markdown)
+            ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = sys.theme.text, .wrap = true })
         else
             MessageText.view(c, sys, rep.body, .{ .size = sys.scaleFont(12), .color = sys.theme.text });
         col.end();
