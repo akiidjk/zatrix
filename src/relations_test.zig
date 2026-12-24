@@ -656,6 +656,24 @@ test "a message shows its Markdown, and its links open in the browser" {
     }
 }
 
+test "a code block shows without its fence and has the colours of its language" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"```zig\\nreturn 12; // done\\n```\"}");
+    try app.waitText("return 12; // done");
+    for (app.tester.ctx.nodes.items) |node| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, "return 12; // done")) continue;
+        const spans = node.content.text.spans;
+        try std.testing.expectEqual(3, spans.len);
+        for (spans, [_][2]u32{ .{ 0, 6 }, .{ 7, 9 }, .{ 11, 18 } }) |span, range| {
+            try std.testing.expectEqual(range, .{ span.start, span.end });
+            try std.testing.expect(span.color != null);
+        }
+        break;
+    } else return error.MissingCode;
+}
+
 test "forwarding asks for a room, sends the text there and Escape forgets it" {
     var app: App = undefined;
     try app.start(1160);

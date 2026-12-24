@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Code blocks have colours when their fence names the language, as in ` ```zig `. Around twenty languages are known, also HTML and diffs, and other clients are told the language too.
 - Click a picture to see it over the whole window. Zoom with the wheel, a pinch, a click or `+` and `-`, drag to move it, and close it with Escape.
 - Pin and unpin messages from their menu, and jump to one from the Pinned panel.
 - The three dots beside every message are gone. Point at a message, right-click it, or reach its actions with Tab.

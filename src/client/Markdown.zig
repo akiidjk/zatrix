@@ -9,7 +9,8 @@ pub const max_shown = 16 * 1024;
 pub const Look = packed struct { bold: bool = false, italic: bool = false, strike: bool = false, code: bool = false };
 pub const Run = struct { start: usize, end: usize, look: Look, url: ?Text = null };
 pub const Block = struct {
-    kind: union(enum) { text, heading: usize, quote, code },
+    /// Code has the language that its fence names, or an empty one.
+    kind: union(enum) { text, heading: usize, quote, code: Text },
     /// Without markers.
     text: Text,
     /// In order and apart from each other. Text between them has no style.
@@ -32,7 +33,7 @@ pub fn parse(a: std.mem.Allocator, body: Text) error{OutOfMemory}!Document {
         if (!p.endless_fence and fence(line)) if (closingFence(lines.rest())) |code_len| {
             try p.finish();
             const code = lines.rest()[0..code_len];
-            try p.blocks.append(a, .{ .kind = .code, .text = std.mem.trimEnd(u8, code, "\r\n") });
+            try p.blocks.append(a, .{ .kind = .{ .code = language(line) }, .text = std.mem.trimEnd(u8, code, "\r\n") });
             lines.index = lines.index.? + code_len;
             // The line of the closing fence.
             _ = lines.next();
@@ -70,6 +71,11 @@ fn fence(line: Text) bool {
     const rest = std.mem.trim(u8, line, " \r");
     // The rest of the line can name a language, which does not show. More than a word would be lost.
     return std.mem.startsWith(u8, rest, "```") and std.mem.findAny(u8, rest[3..], "` ") == null;
+}
+
+/// The language of a line that is a `fence`.
+fn language(line: Text) Text {
+    return std.mem.trimStart(u8, std.mem.trim(u8, line, " \r"), "`");
 }
 
 /// The length of the code before the closing fence.
@@ -446,8 +452,14 @@ fn writeHtml(w: *std.Io.Writer, blocks: []const Block) std.Io.Writer.Error!void 
             try writeRuns(w, block);
             try w.writeAll("</blockquote>");
         },
-        .code => {
-            try w.writeAll("<pre><code>");
+        .code => |name| {
+            try w.writeAll("<pre><code");
+            if (name.len > 0) {
+                try w.writeAll(" class=\"language-");
+                try escape(w, name, false);
+                try w.writeAll("\"");
+            }
+            try w.writeAll(">");
             try escape(w, block.text, false);
             try w.writeAll("</code></pre>");
         },
@@ -614,6 +626,8 @@ test "the HTML shows what Zatrix shows, and escapes the text" {
     const a = arena.allocator();
     for ([_][2]Text{
         .{ "a **b *c*** ~~d~~ `<e>`", "<p>a <strong>b </strong><strong><em>c</em></strong> <del>d</del> <code>&lt;e&gt;</code></p>" },
+        .{ "```zig\nx\n```", "<pre><code class=\"language-zig\">x</code></pre>" },
+        .{ "```a\"><b>\nx\n```", "<pre><code class=\"language-a&quot;&gt;&lt;b&gt;\">x</code></pre>" },
         .{ "# T\n<script>&\n> q\n```\n<b>\n  \"x\"\n```", "<h1>T</h1><p>&lt;script&gt;&amp;</p><blockquote>q</blockquote><pre><code>&lt;b&gt;\n  &quot;x&quot;</code></pre>" },
         .{ "- a\n  - b", "<p>• a<br>&nbsp;&nbsp;• b</p>" },
         .{ "[in](https://a.example/?a=1&b='2)", "<p><a href=\"https://a.example/?a=1&amp;b='2\">in</a></p>" },
