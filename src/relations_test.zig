@@ -681,6 +681,36 @@ test "the actions of a message whose top is scrolled out stay in view, and close
     try std.testing.expect(app.state.workspace.message_actions.menu == null);
 }
 
+test "the actions do not stay behind for a message that is scrolled away" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    for (0..40) |i| {
+        var buf: [64]u8 = undefined;
+        try app.hub.receiveMessage(plain, bob, try std.fmt.bufPrint(&buf, "{{\"msgtype\":\"m.text\",\"body\":\"line {d}\"}}", .{i}));
+    }
+    try app.waitText("line 39");
+    for (0..5) |_| app.tester.scroll(600, 300, 40);
+    app.frame();
+    app.tester.moveTo(600, 80);
+    app.frame();
+    const more = app.tool("More actions") orelse return error.MissingTool;
+    const start = app.tester.findText("line 39").?.y;
+    // Like a touchpad, so the pointer never leaves the actions.
+    for (0..30) |_| app.tester.scroll(more.x + 16, more.y + 4, -6);
+    app.frame();
+    try std.testing.expect(app.tester.findText("line 39").?.y < start - 100);
+    // Off the gap between two rows.
+    app.tester.moveTo(more.x + 16, more.y + 10);
+    app.frame();
+    const reply = app.tool("Reply to message") orelse return error.MissingTool;
+    app.tester.click(reply.x + 16, reply.y + 16);
+    app.frame();
+    // In the timeline and as the quote of the composer.
+    const target = app.tester.findText(app.state.workspace.message_actions.mode.reply.preview).?;
+    try std.testing.expect(target.y + target.h > 48 and target.y < 500);
+}
+
 test "actions are reachable by keyboard focus" {
     var app: App = undefined;
     try app.start(1160);

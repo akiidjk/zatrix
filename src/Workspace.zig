@@ -1934,7 +1934,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     design.hLine(c, tk.outline_variant);
 
     const list = ui.div(c).column().wFull().maxH(280).scrollY().p(6).gap(2);
-    const q = self.overlay_query.text();
+    const q = std.mem.trim(u8, self.overlay_query.text(), " ");
     var count: usize = 0;
     for (rooms) |room| {
         if (q.len > 0 and std.ascii.findIgnoreCase(room.title, q) == null) continue;

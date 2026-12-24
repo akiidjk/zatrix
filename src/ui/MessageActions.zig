@@ -681,6 +681,8 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
     if (!actionable(m)) return;
     if (it.secondary_clicked) self.toggleMenu(c, m, .actions);
 
+    // The pointer on the actions keeps its message hovered, also once that is scrolled away.
+    if (it.rect) |r| if (top) |t| if (r.y + r.h <= t) return;
     const lift = if (it.rect) |r| @min(20, r.y - (top orelse r.y)) else 0;
     ui.key(c, "hover-actions");
     const line = ui.div(c).absolute().offset(0, -lift).layer(1).row().wFull().justifyEnd();
