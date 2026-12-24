@@ -165,6 +165,8 @@ const Unfinished = struct {
     /// The user typed the key, so it is not a new one to show.
     known: bool,
     replace: bool,
+    /// The default key of the secret storage that the user agreed to replace. Owned by `zeroing_gpa`.
+    replaced_key: ?[]u8,
 };
 
 status: std.atomic.Value(Status) = .init(if (enabled) .closed else .disabled),
@@ -207,6 +209,7 @@ pub fn deinit(self: *Crypto) void {
 fn dropUnfinished(self: *Crypto) void {
     const old = if (self.unfinished) |*old| old else return;
     session_mod.zeroing_gpa.free(old.version);
+    if (old.replaced_key) |id| session_mod.zeroing_gpa.free(id);
     old.key.deinit(session_mod.zeroing_gpa);
     self.unfinished = null;
 }
@@ -825,6 +828,15 @@ fn isBackupRecoverable(http: *matrix.HttpClient, a: std.mem.Allocator, session: 
     return .{ .known = Inbox.field(encrypted, key_id) != null };
 }
 
+/// The default key of the secret storage, null if there is none.
+fn defaultKey(io: std.Io, http: *matrix.HttpClient, a: std.mem.Allocator, session: *const matrix.auth.Session) !union(enum) { id: ?Text, failed: Action.Failure } {
+    return switch (try matrix.account_data.get(http, a, session, "m.secret_storage.default_key", .{})) {
+        .content => |content| .{ .id = Inbox.string((matrix.parseJson(a, content) catch return .{ .failed = .{ .kind = .invalid_response } }).value, "key") },
+        .not_found => .{ .id = null },
+        .failed => |reason| .{ .failed = .from(reason, io) },
+    };
+}
+
 fn enableBackup(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, request: EnableBackup) !Action.Outcome {
     const io = ctx.io;
     const a = ctx.a;
@@ -838,8 +850,13 @@ fn enableBackup(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, reques
             .no_backup => "",
             .failed => |reason| return .{ .failed = .from(reason, io) },
         };
-        // What was confirmed for this backup holds only while it is still the one in use.
-        if (std.mem.eql(u8, old.version, current orelse "") and std.mem.eql(u8, old.version, live)) return self.finishBackup(ctx, http);
+        const stored = switch (try defaultKey(io, http, a, session)) {
+            .id => |id| id orelse old.key.key_id,
+            .failed => |failure| return .{ .failed = failure },
+        };
+        // What was confirmed holds only while the backup and the recovery key are still the same ones.
+        const same_key = std.mem.eql(u8, stored, old.key.key_id) or std.mem.eql(u8, stored, old.replaced_key orelse "");
+        if (same_key and std.mem.eql(u8, old.version, current orelse "") and std.mem.eql(u8, old.version, live)) return self.finishBackup(ctx, http);
         self.dropUnfinished();
     };
 
@@ -849,14 +866,12 @@ fn enableBackup(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, reques
         .opened => |opened| key = opened,
         .no_secret_storage => return .no_secret_storage,
         .failed => |reason| return .{ .failed = .from(reason, io) },
-    } else if (!request.replace) switch (try matrix.account_data.get(http, a, session, "m.secret_storage.default_key", .{})) {
-        .content => |content| {
-            const doc = matrix.parseJson(a, content) catch return refuse(.invalid_response);
-            if (Inbox.string(doc.value, "key") != null) return .secret_storage_exists;
-        },
-        .not_found => {},
-        .failed => |reason| return .{ .failed = .from(reason, io) },
     };
+    const replaced_key = if (key != null) null else switch (try defaultKey(io, http, a, session)) {
+        .id => |id| id,
+        .failed => |failure| return .{ .failed = failure },
+    };
+    if (replaced_key != null and !request.replace) return .secret_storage_exists;
 
     const version = if (current != null and !request.replace) current.? else switch (try client.createBackup(io, a, http, session, .{ .replace = request.replace })) {
         .created => |version| version,
@@ -870,11 +885,16 @@ fn enableBackup(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, reques
     const known = key != null;
     self.dropUnfinished();
     const kept = try z.dupe(u8, version);
-    const own = (if (key) |opened| mc.backup.RecoveryKey.open(z, opened.recovery_key, opened.key_id, opened.content_json) else mc.backup.RecoveryKey.create(z)) catch |err| {
+    const kept_key = if (replaced_key) |id| z.dupe(u8, id) catch |err| {
         z.free(kept);
         return err;
+    } else null;
+    const own = (if (key) |opened| mc.backup.RecoveryKey.open(z, opened.recovery_key, opened.key_id, opened.content_json) else mc.backup.RecoveryKey.create(z)) catch |err| {
+        z.free(kept);
+        if (kept_key) |id| z.free(id);
+        return err;
     };
-    self.unfinished = .{ .version = kept, .key = own, .known = known, .replace = request.replace };
+    self.unfinished = .{ .version = kept, .key = own, .known = known, .replace = request.replace, .replaced_key = kept_key };
     return self.finishBackup(ctx, http);
 }
 

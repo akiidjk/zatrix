@@ -68,12 +68,17 @@ pub fn register(self: *TestHomeserver, user: Text, device: Text) !void {
 
 /// Adds a message that another user sent.
 pub fn receiveMessage(self: *TestHomeserver, room: Text, sender: Text, content: Text) !void {
+    try self.receive(room, sender, "m.room.message", content);
+}
+
+/// Adds an event of any type to the timeline.
+pub fn receive(self: *TestHomeserver, room: Text, sender: Text, kind: Text, content: Text) !void {
     self.mutex.lockUncancelable(self.server.io);
     defer self.mutex.unlock(self.server.io);
     const a = self.arena.allocator();
     const event_id = try std.fmt.allocPrint(a, "$event{d}", .{self.events.items.len});
     try self.events.append(a, .{ .room = room, .transaction_id = event_id, .value = try toValue(a, .{
-        .type = "m.room.message",
+        .type = kind,
         .sender = sender,
         .event_id = event_id,
         .origin_server_ts = 1,
