@@ -118,7 +118,7 @@ test "the own name and picture change in the settings and can be removed" {
     defer gpa.free(text);
     workspace.profile.setPicture(&workspace.worker, text);
     try app.waitText("This file cannot be read, or is no picture that can be used.");
-    try std.testing.expectEqual(0, app.hub.count("/upload"));
+    try std.testing.expectEqual(0, app.hub.count("/media/v3/upload"));
 
     const path = try std.fs.path.join(gpa, &.{ root, "me.png" });
     defer gpa.free(path);
@@ -127,7 +127,7 @@ test "the own name and picture change in the settings and can be removed" {
     workspace.profile.name.set("Alicia");
     try waitDrawn(&app, bytes, 1);
     try std.testing.expectEqualStrings("Alicia", workspace.profile.name.text());
-    try std.testing.expectEqual(1, app.hub.count("/upload"));
+    try std.testing.expectEqual(1, app.hub.count("/media/v3/upload"));
     try std.testing.expectEqual(1, app.hub.count("/avatar_url"));
     // The name of the file is nobody's business.
     try std.testing.expectEqual(0, app.hub.count("me.png"));
