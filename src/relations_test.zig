@@ -29,6 +29,7 @@ const App = struct {
     /// Signs in and opens a plain room that holds one message of bob.
     fn start(self: *App, width: f32) !void {
         try self.startLimited(width, null);
+        errdefer self.deinit();
         try self.waitText("from bob");
     }
 
@@ -425,9 +426,13 @@ test "what the server did without a response counts as done" {
 
     app.hub.fault = .{ .match = "/send/m.reaction/", .status = "502 Bad Gateway", .after = true };
     try app.act("from bob", "React");
-    try app.click(reactionLabel("👍"));
-    try app.waitText(reactionLabel("👍") ++ " 1");
-    try app.click(reactionLabel("👍") ++ " 1");
+    {
+        // The server answers only after the change of mind.
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        try app.click(reactionLabel("👍"));
+        try app.click(reactionLabel("👍") ++ " 1");
+    }
     try app.waitRequests("/redact/", 1);
     try std.testing.expect(!app.tester.hasText(reactionLabel("👍") ++ " 1"));
 }
