@@ -357,6 +357,8 @@ pub const Worker = struct {
             request_id: u64,
             room_id: []u8,
             body: []u8,
+            /// Null to make one off the UI thread.
+            transaction_id: ?[32]u8 = null,
             status: EnqueueStatus = .pending,
         },
         dismiss: []u8,
@@ -649,7 +651,7 @@ pub const Worker = struct {
         if (self.active_job != .none) self.retry_requested = true;
     }
 
-    fn enqueueTextAlloc(self: *Worker, room_id: Text, body: Text) !u64 {
+    fn enqueueTextAlloc(self: *Worker, room_id: Text, body: Text, transaction_id: ?[32]u8) !u64 {
         if (self.storage_failed) return error.StorageFailed;
         if (std.mem.trim(u8, body, " \t\r\n").len == 0) return error.InvalidMessage;
         if (!matrix.send.isValid(.{ .room_id = room_id, .transaction_id = "0", .body = body })) return error.InvalidMessage;
@@ -662,6 +664,7 @@ pub const Worker = struct {
             .request_id = request_id,
             .room_id = room_copy,
             .body = body_copy,
+            .transaction_id = transaction_id,
         } });
         self.next_request_id += 1;
         return request_id;
@@ -670,7 +673,12 @@ pub const Worker = struct {
     /// Queues an outgoing text message to be persisted and sent off the UI thread.
     /// Returns a request ID acknowledged in `acked_enqueues` or `failed_enqueues` after SQLite runs.
     pub fn enqueueText(self: *Worker, room_id: Text, body: Text) ?u64 {
-        return self.enqueueTextAlloc(room_id, body) catch null;
+        return self.enqueueTextAlloc(room_id, body, null) catch null;
+    }
+
+    /// As `enqueueText`, under a transaction ID that the caller already shows.
+    pub fn enqueueTextAs(self: *Worker, room_id: Text, body: Text, transaction_id: [32]u8) ?u64 {
+        return self.enqueueTextAlloc(room_id, body, transaction_id) catch null;
     }
 
     fn dismissOutboxAlloc(self: *Worker, transaction_id: Text) !void {
@@ -910,7 +918,7 @@ pub const Worker = struct {
         for (commands, 0..) |*cmd, idx| {
             switch (cmd.*) {
                 .enqueue => |*e| {
-                    const txn_id = matrix.send.newTransactionId(io);
+                    const txn_id = e.transaction_id orelse matrix.send.newTransactionId(io);
                     _ = db.enqueueOutbox(.{
                         .room_id = e.room_id,
                         .transaction_id = &txn_id,
@@ -1923,6 +1931,48 @@ pub const Reader = struct {
     loading_older: bool = false,
     failed: bool = false,
     dirty: bool = false,
+    /// Reads of this room so far, and the last one that `messages` comes from.
+    started: u64 = 0,
+    finished: u64 = 0,
+
+    /// What a room showed when the user left it, to show at once when they return.
+    pub const Page = struct {
+        messages: Messages,
+        limit: usize,
+        has_older: bool,
+        has_server_gap: bool,
+        gap_token: ?Text,
+        gap_position: ?i64,
+
+        pub fn deinit(self: *Page) void {
+            self.messages.deinit();
+        }
+    };
+
+    /// Moves the shown messages out. Null if there are none.
+    pub fn takePage(self: *Reader) ?Page {
+        if (self.messages.items.len == 0) return null;
+        defer self.messages = .{};
+        return .{
+            .messages = self.messages,
+            .limit = self.limit,
+            .has_older = self.has_older,
+            .has_server_gap = self.has_server_gap,
+            .gap_token = self.gap_token,
+            .gap_position = self.gap_position,
+        };
+    }
+
+    /// Shows a page until the next read replaces it.
+    pub fn putPage(self: *Reader, page: Page) void {
+        self.messages.deinit();
+        self.messages = page.messages;
+        self.limit = page.limit;
+        self.has_older = page.has_older;
+        self.has_server_gap = page.has_server_gap;
+        self.gap_token = page.gap_token;
+        self.gap_position = page.gap_position;
+    }
 
     /// Expands the cached history window by one page without clearing currently displayed messages.
     /// Keeps `limit` unchanged until the expanded read succeeds so failures do not double-increment.
@@ -2241,6 +2291,7 @@ pub const Reader = struct {
             if (result) |res| {
                 self.messages.deinit();
                 self.messages = res.messages;
+                self.finished = self.started;
                 self.has_older = res.has_older;
                 self.has_server_gap = res.gap != null;
                 self.gap_token = if (res.gap) |gap| gap.to else null;
@@ -2269,6 +2320,7 @@ pub const Reader = struct {
                 return;
             };
             self.done.store(false, .monotonic);
+            self.started += 1;
             self.job = io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos, ReadOptions{ .crypto = self.crypto, .filter = self.filter } }) catch {
                 self.failed = true;
                 self.requested_limit = null;

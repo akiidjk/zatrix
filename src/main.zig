@@ -3063,7 +3063,14 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     try std.testing.expectEqual(@as(usize, 1), stats.invites.load(.acquire));
 
     try tester.clickText("Leave room");
-    try waitText(&state, &tester, "Left room");
+    // The room is gone at once, before the server answers.
+    tester.settle(0.05);
+    try std.testing.expect(tester.hasText("Your conversations will appear here"));
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (stats.leaves.load(.acquire) > 0) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
     try std.testing.expectEqual(@as(usize, 1), stats.leaves.load(.acquire));
 }
 

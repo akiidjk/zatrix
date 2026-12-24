@@ -1,11 +1,13 @@
 //! Reply, edit, react, delete and thread actions on messages, and the composer mode they set.
-//! Nothing is echoed locally: the next sync delivers the result.
+//! A request shows as done at once (`project`), until a sync delivers the result or it fails.
 const std = @import("std");
 const builtin = @import("builtin");
 const nanoui = @import("nanoui");
+const matrix = @import("matrix");
 const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
+const Echoes = @import("Echoes.zig");
 const session_mod = @import("../session.zig");
 const Relations = Inbox.Action.Relations;
 const MessageActions = @This();
@@ -26,6 +28,7 @@ pub fn reactionLabel(key: Text) Text {
 
 /// What the current frame shows. Set before any other function of a frame is called.
 pub const Env = struct {
+    io: std.Io,
     worker: *Inbox.Worker,
     room: Text,
     me: Text,
@@ -59,13 +62,26 @@ const Op = struct {
     target: []u8,
     /// Reaction key.
     key: []u8,
-    /// Whose text this is. Null for reactions and redactions.
-    draft_key: ?[]u8,
+    /// The text of a reply, an edit or a thread message.
+    body: []u8,
+    /// The thread that the text belongs to.
+    root: ?[]u8 = null,
+    transaction_id: [32]u8,
+    at_ms: u64,
+    /// Set once the server has it.
+    event_id: ?[]u8 = null,
+    /// The user changed their mind about a reaction before it was there.
+    undo: bool = false,
     state: enum { sending, sent, failed } = .sending,
     failure: Inbox.Action.Failure.Kind = .internal,
     action: ?Inbox.Action = null,
 
     const Kind = enum { reply, edit, thread, reaction, unreact, redact };
+
+    /// It adds a row to the timeline, which shows its failure.
+    fn isMessage(self: Op) bool {
+        return self.kind == .reply or self.kind == .thread;
+    }
 
     fn label(self: Op) Text {
         return switch (self.kind) {
@@ -82,7 +98,10 @@ const Op = struct {
         gpa.free(self.room);
         gpa.free(self.target);
         gpa.free(self.key);
-        if (self.draft_key) |key| gpa.free(key);
+        std.crypto.secureZero(u8, self.body);
+        gpa.free(self.body);
+        if (self.root) |root| gpa.free(root);
+        if (self.event_id) |id| gpa.free(id);
         if (self.action) |*action| action.deinit();
     }
 };
@@ -152,69 +171,149 @@ pub fn update(self: *MessageActions) void {
         self.cancel();
         self.notice = "The message was deleted.";
     };
+    const now = Echoes.nowMs(env.io);
     var index: usize = 0;
     while (index < self.ops.items.len) {
         const op = self.ops.items[index];
-        const visible = op.state == .sent and std.mem.eql(u8, op.room, env.room) and if (find(env.messages, op.target)) |m| switch (op.kind) {
-            .reaction => reacted(m, op.key),
-            .unreact => !reacted(m, op.key),
-            .redact => m.redacted,
-            else => true,
-        } else false;
-        if (visible) self.remove(index) else index += 1;
+        const shown = op.state == .sent and std.mem.eql(u8, op.room, env.room) and visible(env.messages, op);
+        // A later change can hide the result, for example another edit from elsewhere.
+        const stale = op.state == .sent and now -| op.at_ms > stale_ms;
+        if (!shown and !stale) {
+            index += 1;
+            continue;
+        }
+        const again: ?Inbox.Message = if (shown and op.undo) find(env.messages, op.target) else null;
+        if (again) |m| {
+            const key = self.arena.allocator().dupe(u8, op.key) catch "";
+            self.remove(index);
+            if (key.len > 0) self.toggle(m, key);
+        } else self.remove(index);
     }
 }
 
-pub const Cleared = struct {
-    /// The draft that was sent, if its text is still `text`.
-    draft_key: ?Text = null,
-    text: Text = "",
-    /// The action is kept for Retry and must not be freed.
-    kept: bool = false,
-};
+const stale_ms = 60_000;
 
-/// Takes a completed relation or redaction. The result borrows from `action` and from this value.
-pub fn complete(self: *MessageActions, action: Inbox.Action) Cleared {
+/// Whether the synced messages show the result of `op`.
+fn visible(messages: []const Inbox.Message, op: Op) bool {
+    if (op.isMessage()) return for (messages) |m| {
+        if (std.mem.eql(u8, m.event_id orelse continue, op.event_id orelse return true)) break true;
+    } else false;
+    const m = find(messages, op.target) orelse return false;
+    return switch (op.kind) {
+        .reaction => reacted(m, op.key),
+        .unreact => !reacted(m, op.key),
+        .redact => m.redacted,
+        .edit => m.redacted or (m.edited and std.mem.eql(u8, m.body, op.body)),
+        .reply, .thread => unreachable,
+    };
+}
+
+/// The synced messages of `env.room` with the requests that they do not show yet.
+pub fn project(self: *const MessageActions, a: std.mem.Allocator) []const Inbox.Message {
+    const env = self.env.?;
+    const raw = env.messages;
+    var list: std.ArrayList(Inbox.Message) = .empty;
+    for (self.ops.items) |op| {
+        if (!std.mem.eql(u8, op.room, env.room) or (op.state == .failed and !op.isMessage())) continue;
+        if (list.items.len == 0) list.appendSlice(a, raw) catch return raw;
+        if (op.isMessage()) {
+            self.addMessage(a, &list, op) catch return raw;
+            continue;
+        }
+        const m = for (list.items) |*m| {
+            if (std.mem.eql(u8, m.event_id orelse continue, op.target)) break m;
+        } else continue;
+        switch (op.kind) {
+            .reaction, .unreact => m.reactions = withReaction(a, m.reactions, op.key, (op.kind == .reaction) != op.undo) catch return raw,
+            .edit => {
+                m.body = a.dupe(u8, op.body) catch return raw;
+                m.edited = true;
+            },
+            .redact => m.* = .{
+                .sender = m.sender,
+                .body = "Message deleted",
+                .time = m.time,
+                .timestamp_ms = m.timestamp_ms,
+                .position = m.position,
+                .event_id = m.event_id,
+                .transaction_id = m.transaction_id,
+                .redacted = true,
+                .thread_root_id = m.thread_root_id,
+                .thread_reply_count = m.thread_reply_count,
+            },
+            .reply, .thread => unreachable,
+        }
+    }
+    return if (list.items.len == 0) raw else list.items;
+}
+
+fn addMessage(self: *const MessageActions, a: std.mem.Allocator, list: *std.ArrayList(Inbox.Message), op: Op) !void {
+    const env = self.env.?;
+    if (op.event_id != null and visible(env.messages, op)) return;
+    if (op.root) |root| for (list.items) |*m| {
+        if (std.mem.eql(u8, m.event_id orelse continue, root)) m.thread_reply_count += 1;
+    };
+    const quoted = if (op.kind == .reply) find(list.items, op.target) else null;
+    try list.append(a, .{
+        .sender = env.me,
+        .body = try a.dupe(u8, op.body),
+        .time = Echoes.clock(a, op.at_ms),
+        .timestamp_ms = op.at_ms,
+        .delivery = switch (op.state) {
+            .sending => .pending,
+            .sent => .sent,
+            .failed => .failed,
+        },
+        .transaction_id = try a.dupe(u8, &op.transaction_id),
+        .reply_to = if (op.kind == .reply) .{
+            .event_id = try a.dupe(u8, op.target),
+            .sender = if (quoted) |m| m.sender else null,
+            .body = if (quoted) |m| m.body else null,
+        } else null,
+        .thread_root_id = if (op.root) |root| try a.dupe(u8, root) else null,
+    });
+}
+
+fn withReaction(a: std.mem.Allocator, old: []const Inbox.Reaction, key: Text, add: bool) ![]const Inbox.Reaction {
+    var list: std.ArrayList(Inbox.Reaction) = .empty;
+    var found = false;
+    for (old) |r| {
+        var next = r;
+        if (std.mem.eql(u8, r.key, key)) {
+            found = true;
+            if (add != r.reacted_by_me) {
+                if (add) next.count += 1 else next.count -|= 1;
+                next.reacted_by_me = add;
+            }
+            if (next.count == 0) continue;
+        }
+        try list.append(a, next);
+    }
+    if (add and !found) try list.append(a, .{ .key = try a.dupe(u8, key), .count = 1, .reacted_by_me = true });
+    return list.items;
+}
+
+/// Takes a completed relation or redaction. True if the action is kept for Retry and must not be
+/// freed.
+pub fn complete(self: *MessageActions, action: Inbox.Action) bool {
     const index = for (self.ops.items, 0..) |op, index| {
         if (op.id == action.id) break index;
-    } else return .{};
+    } else return false;
     const op = &self.ops.items[index];
     const outcome = action.outcome.?;
     if (outcome == .failed) {
+        if (op.undo) {
+            self.remove(index);
+            return false;
+        }
         op.state = .failed;
         op.failure = outcome.failed.kind;
         op.action = action;
-        return .{ .kept = true };
+        return true;
     }
-    const body = if (action.request == .send_relation) action.request.send_relation.body else "";
-    var cleared: Cleared = .{};
-    switch (op.kind) {
-        .reply, .thread => {
-            cleared = .{ .draft_key = op.draft_key, .text = body };
-            if (self.modeIs(op.kind, op.target)) self.cancel();
-        },
-        // Text typed while the edit was on its way keeps the mode.
-        .edit => if (self.modeIs(.edit, op.target) and std.mem.eql(u8, self.edit_buffer.text(), body)) self.cancel(),
-        .reaction, .unreact, .redact => {
-            op.state = .sent;
-            return .{};
-        },
-    }
-    // The draft key outlives the removed operation until the caller is done with it.
-    if (cleared.draft_key != null) {
-        cleared.draft_key = self.arena.allocator().dupe(u8, cleared.draft_key.?) catch null;
-    }
-    self.remove(index);
-    return cleared;
-}
-
-fn modeIs(self: *const MessageActions, kind: Op.Kind, target: Text) bool {
-    return switch (self.mode) {
-        .none => false,
-        .reply => |reply| kind == .reply and std.mem.eql(u8, reply.to.event_id, target),
-        .edit => |edit| kind == .edit and std.mem.eql(u8, edit.edit.event_id, target),
-        .thread => |root| kind == .thread and std.mem.eql(u8, root, target),
-    };
+    op.state = .sent;
+    if (outcome == .sent) op.event_id = gpa.dupe(u8, outcome.sent.event_id) catch null;
+    return false;
 }
 
 fn remove(self: *MessageActions, index: usize) void {
@@ -319,30 +418,29 @@ pub fn buffer(self: *MessageActions, draft: *ui.TextBuffer) *ui.TextBuffer {
     return if (self.active() and self.mode == .edit) &self.edit_buffer else draft;
 }
 
-pub fn isSending(self: *const MessageActions, draft_key: Text) bool {
-    for (self.ops.items) |op| {
-        if (op.state == .sending) if (op.draft_key) |key| if (std.mem.eql(u8, key, draft_key)) return true;
-    }
-    return false;
-}
-
-/// Sends the composer text as its mode, or the thread panel, says. The text stays until success.
-pub fn submit(self: *MessageActions, draft_key: Text, text: Text) void {
+/// Sends the composer text as its mode, or the thread panel, says. Clears it and leaves the mode
+/// once the request is queued, which then owns the text.
+pub fn submit(self: *MessageActions, draft: *ui.TextBuffer) void {
     const env = self.env.?;
-    if (std.mem.trim(u8, text, " \t\r\n").len == 0 or self.isSending(draft_key)) return;
+    const text = self.buffer(draft).text();
+    if (std.mem.trim(u8, text, " \t\r\n").len == 0) return;
     const mode: Mode = if (self.active()) self.mode else .none;
-    switch (mode) {
-        .reply => |reply| if (reply.root) |root| {
-            self.send(.reply, reply.to.event_id, "", draft_key, .{ .thread = .{ .root = root, .latest = latest(env.messages, root), .reply_to = reply.to } }, text);
-        } else self.send(.reply, reply.to.event_id, "", draft_key, .{ .reply = reply.to }, text),
-        .edit => |edit| if (std.mem.eql(u8, text, edit.original)) {
-            self.cancel();
-        } else self.send(.edit, edit.edit.event_id, "", draft_key, .{ .edit = edit.edit }, text),
-        .thread => |root| self.send(.thread, root, "", draft_key, .{ .thread = .{ .root = root, .latest = latest(env.messages, root) } }, text),
-        .none => if (env.panel_root) |root| {
-            self.send(.thread, root, "", draft_key, .{ .thread = .{ .root = root, .latest = latest(env.messages, root) } }, text);
+    const queued = switch (mode) {
+        .reply => |reply| reply: {
+            const root = reply.root orelse break :reply self.send(.reply, reply.to.event_id, "", .{ .reply = reply.to }, text);
+            break :reply self.send(.reply, reply.to.event_id, "", .{ .thread = .{ .root = root, .latest = latest(env.messages, root), .reply_to = reply.to } }, text);
         },
-    }
+        .edit => |edit| std.mem.eql(u8, text, edit.original) or
+            self.send(.edit, edit.edit.event_id, "", .{ .edit = edit.edit }, text),
+        .thread => |root| self.send(.thread, root, "", .{ .thread = .{ .root = root, .latest = latest(env.messages, root) } }, text),
+        .none => if (env.panel_root) |root|
+            self.send(.thread, root, "", .{ .thread = .{ .root = root, .latest = latest(env.messages, root) } }, text)
+        else
+            false,
+    };
+    if (!queued) return;
+    if (mode != .edit) draft.set("");
+    if (mode != .none) self.cancel();
 }
 
 fn latest(messages: []const Inbox.Message, root: Text) Text {
@@ -355,39 +453,64 @@ fn latest(messages: []const Inbox.Message, root: Text) Text {
     return root;
 }
 
-/// The same request again keeps its transaction ID, so the server cannot get it twice. A text is
-/// matched by its draft and target, anything else by target and key.
-fn send(self: *MessageActions, kind: Op.Kind, target: Text, key: Text, draft_key: ?Text, relation: ?Relations.Kind, body: Text) void {
+/// Queues a request and shows its result. False if it could not be queued.
+fn send(self: *MessageActions, kind: Op.Kind, target: Text, key: Text, relation: ?Relations.Kind, body: Text) bool {
     const env = self.env.?;
-    for (self.ops.items, 0..) |op, index| {
-        if (!std.mem.eql(u8, op.room, env.room) or !std.mem.eql(u8, op.target, target) or !std.mem.eql(u8, op.key, key)) continue;
-        if (draft_key) |wanted| {
-            if (op.kind != kind or !std.mem.eql(u8, op.draft_key orelse continue, wanted)) continue;
-        } else if (op.draft_key != null) continue;
-        // Waiting for the server or for sync.
-        if (op.state != .failed) return;
-        if (op.kind == kind and (draft_key == null or std.mem.eql(u8, op.action.?.request.send_relation.body, body))) return self.retry(index);
+    var index: usize = 0;
+    while (index < self.ops.items.len) {
+        const op = self.ops.items[index];
+        const replaced = op.state == .failed and !op.isMessage() and std.mem.eql(u8, op.room, env.room) and
+            std.mem.eql(u8, op.target, target) and std.mem.eql(u8, op.key, key);
+        if (!replaced) {
+            index += 1;
+            continue;
+        }
+        // The same request again keeps its transaction ID, so the server cannot get it twice.
+        if (op.kind == kind and std.mem.eql(u8, op.body, body)) {
+            self.retry(index);
+            return true;
+        }
         self.remove(index);
-        break;
     }
     self.notice = null;
-    const request: Inbox.Action.Request = if (relation) |value|
-        .{ .send_relation = .{ .room_id = env.room, .kind = value, .body = body } }
-    else
-        .{ .redact_event = .{ .room_id = env.room, .event_id = if (kind == .unreact) ownReaction(env, target, key) orelse return else target } };
-    self.track(kind, target, key, draft_key, env.worker.submit(request)) catch {
+    self.queue(kind, target, key, relation, body) catch {
         self.notice = "Could not queue the request.";
+        return false;
     };
+    return true;
 }
 
-fn track(self: *MessageActions, kind: Op.Kind, target: Text, key: Text, draft_key: ?Text, id: ?u64) !void {
-    var op: Op = .{ .id = id orelse return error.Refused, .kind = kind, .room = &.{}, .target = &.{}, .key = &.{}, .draft_key = null };
+fn queue(self: *MessageActions, kind: Op.Kind, target: Text, key: Text, relation: ?Relations.Kind, body: Text) !void {
+    const env = self.env.?;
+    var op: Op = .{
+        .id = 0,
+        .kind = kind,
+        .room = &.{},
+        .target = &.{},
+        .key = &.{},
+        .body = &.{},
+        .transaction_id = matrix.send.newTransactionId(env.io),
+        .at_ms = Echoes.nowMs(env.io),
+    };
     errdefer op.deinit();
-    op.room = try gpa.dupe(u8, self.env.?.room);
+    op.room = try gpa.dupe(u8, env.room);
     op.target = try gpa.dupe(u8, target);
     op.key = try gpa.dupe(u8, key);
-    if (draft_key) |value| op.draft_key = try gpa.dupe(u8, value);
-    try self.ops.append(gpa, op);
+    op.body = try gpa.dupe(u8, body);
+    if (relation) |value| if (value == .thread) {
+        op.root = try gpa.dupe(u8, value.thread.root);
+    };
+    try self.ops.ensureUnusedCapacity(gpa, 1);
+    const request: Inbox.Action.Request = if (relation) |value|
+        .{ .send_relation = .{ .room_id = env.room, .kind = value, .body = body, .transaction_id = op.transaction_id } }
+    else
+        .{ .redact_event = .{
+            .room_id = env.room,
+            .event_id = if (kind == .unreact) ownReaction(env, target, key) orelse return error.Unknown else target,
+            .transaction_id = op.transaction_id,
+        } };
+    op.id = env.worker.submit(request) orelse return error.Refused;
+    self.ops.appendAssumeCapacity(op);
 }
 
 fn ownReaction(env: Env, target: Text, key: Text) ?Text {
@@ -411,16 +534,18 @@ fn retry(self: *MessageActions, index: usize) void {
 /// Adds the own reaction, or removes it if it is there.
 fn toggle(self: *MessageActions, m: Inbox.Message, key: Text) void {
     const target = m.event_id.?;
-    if (reacted(m, key)) return self.send(.unreact, target, key, null, null, "");
-    if (!self.env.?.can_send) return;
-    self.send(.reaction, target, key, null, .{ .reaction = .{ .event_id = target, .key = key } }, "");
-}
-
-fn pending(self: *const MessageActions, event_id: Text, key: Text) bool {
-    for (self.ops.items) |op| {
-        if (op.state != .failed and op.draft_key == null and std.mem.eql(u8, op.target, event_id) and std.mem.eql(u8, op.key, key)) return true;
+    // The event of a reaction on its way is unknown, so it is taken back once it is there.
+    for (self.ops.items) |*op| {
+        if (op.state == .failed or (op.kind != .reaction and op.kind != .unreact)) continue;
+        if (!std.mem.eql(u8, op.target, target) or !std.mem.eql(u8, op.key, key)) continue;
+        op.undo = !op.undo;
+        return;
     }
-    return false;
+    if (reacted(m, key)) {
+        _ = self.send(.unreact, target, key, null, "");
+    } else if (self.env.?.can_send) {
+        _ = self.send(.reaction, target, key, .{ .reaction = .{ .event_id = target, .key = key } }, "");
+    }
 }
 
 fn small(c: *ui.Context, label: Text) bool {
@@ -483,7 +608,7 @@ pub fn bar(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
         },
         .react => for (reaction_keys) |key| {
             ui.key(c, key);
-            if (ui.button(c, reactionLabel(key), .{ .variant = .ghost, .size = 13, .focusable = true, .disabled = self.pending(eid, key) }).clicked) {
+            if (ui.button(c, reactionLabel(key), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) {
                 // Choosing a reaction that is already there keeps it.
                 if (!reacted(m, key)) self.toggle(m, key);
                 done = true;
@@ -496,7 +621,7 @@ pub fn bar(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
             else
                 ui.text(c, c.print("Delete the message of {s}?", .{design.clip(m.sender)}), .{ .size = 11, .wrap = true });
             if (ui.button(c, "Delete message", .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
-                self.send(.redact, eid, "", null, null, "");
+                _ = self.send(.redact, eid, "", null, "");
                 done = true;
             }
             if (small(c, "Keep")) done = true;
@@ -531,7 +656,7 @@ pub fn pills(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbox
             design.badge(c, c.print("{s} {d}", .{ reactionLabel(r.key), r.count }), sys.tokens.surface_low, sys.theme.text, sys.tokens.outline_variant);
             continue;
         };
-        const disabled = !actionable(m) or (!env.can_send and !r.reacted_by_me) or self.pending(m.event_id.?, r.key);
+        const disabled = !actionable(m) or (!env.can_send and !r.reacted_by_me);
         ui.key(c, r.key);
         if (ui.button(c, c.print("{s} {d}", .{ reactionLabel(r.key), r.count }), .{ .variant = if (r.reacted_by_me) .primary else .secondary, .size = 11, .focusable = true, .disabled = disabled }).clicked) {
             self.toggle(m, r.key);
@@ -569,7 +694,7 @@ pub fn failures(self: *MessageActions, c: *ui.Context, sys: design.System) void 
     var index: usize = 0;
     while (index < self.ops.items.len) {
         const op = self.ops.items[index];
-        if (op.state != .failed or !std.mem.eql(u8, op.room, env.room)) {
+        if (op.state != .failed or op.isMessage() or !std.mem.eql(u8, op.room, env.room)) {
             index += 1;
             continue;
         }
@@ -587,6 +712,24 @@ pub fn failures(self: *MessageActions, c: *ui.Context, sys: design.System) void 
         }
         index += 1;
     }
+}
+
+/// Retry and Dismiss of a failed reply or thread message. False if `m` is not one.
+pub fn failedMessage(self: *MessageActions, c: *ui.Context, m: Inbox.Message) bool {
+    const id = m.transaction_id orelse return false;
+    for (self.ops.items, 0..) |op, index| {
+        if (!op.isMessage() or op.state != .failed or !std.mem.eql(u8, &op.transaction_id, id)) continue;
+        ui.text(c, c.print("Could not {s}: {t}", .{ op.label(), op.failure }), .{ .size = 11, .color = c.theme.muted });
+        if (small(c, "Retry")) {
+            self.retry(index);
+            c.changed = true;
+        } else if (small(c, "Dismiss")) {
+            self.remove(index);
+            c.changed = true;
+        }
+        return true;
+    }
+    return false;
 }
 
 /// The part of composing that the room composer and the thread composer share, run after the
@@ -634,10 +777,10 @@ pub fn threadComposer(self: *MessageActions, c: *ui.Context, sys: design.System,
     design.hLine(c, tk.outline_variant);
     const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween();
     ui.text(c, if (editing) "Editing reply" else "In thread", .{ .size = 11, .color = tk.on_surface_variant });
-    const clicked = ui.button(c, if (editing) "Save" else "Reply", .{ .variant = .primary, .size = 12, .focusable = true, .disabled = self.isSending(draft_key) }).clicked;
+    const clicked = ui.button(c, if (editing) "Save" else "Reply", .{ .variant = .primary, .size = 12, .focusable = true }).clicked;
     foot.end();
     if (field.submitted or clicked) {
-        self.submit(draft_key, text.text());
+        self.submit(draft);
         c.changed = true;
     }
 }

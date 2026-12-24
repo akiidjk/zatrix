@@ -4,6 +4,7 @@ const ui = nanoui.ui;
 const matrix = @import("matrix");
 const design = @import("design.zig");
 const Inbox = @import("Inbox.zig");
+const Echoes = @import("ui/Echoes.zig");
 const SecretStore = @import("SecretStore.zig");
 const session_mod = @import("session.zig");
 const SpaceOverview = @import("ui/SpaceOverview.zig");
@@ -106,19 +107,13 @@ pub const Action = enum {
     sign_out,
 };
 
+const RoomPage = struct { room: []u8, page: Inbox.Reader.Page };
+const max_pages = 8;
+
 pub const Draft = struct {
     buffer: ui.TextBuffer = .{},
-    pending_request: ?u64 = null,
-    pending_text: ?[]u8 = null,
-
-    fn clearPending(self: *Draft) void {
-        if (self.pending_text) |txt| gpa.free(txt);
-        self.pending_text = null;
-        self.pending_request = null;
-    }
 
     fn deinit(self: *Draft) void {
-        self.clearPending();
         self.buffer.deinit();
     }
 };
@@ -185,6 +180,13 @@ search: Search = .{},
 invites: Invites = .{},
 threads: ThreadView = .{},
 message_actions: MessageActions = .{},
+echoes: Echoes = .{},
+/// Rooms that were open before, so that they show at once again. The newest is last.
+pages: std.ArrayList(RoomPage) = .empty,
+/// The user sent something, so the end of the timeline comes into view.
+follow_sent: bool = false,
+/// The messages of the current frame, with what is on its way. In the memory of the frame.
+shown_messages: []const Inbox.Message = &.{},
 moderation: Moderation = .{},
 media: MediaFiles = .{},
 settings: Settings = .{},
@@ -469,6 +471,12 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
     return id;
 }
 
+fn setNotifyMode(self: *Workspace, room: Text, mode: Inbox.PushRules.Mode) void {
+    const id = self.worker.submit(.{ .set_room_notifications = .{ .room_id = room, .mode = mode } }) orelse
+        return self.setNotice("Could not change notifications.");
+    self.echoes.setMode(room, mode, id);
+}
+
 fn submitSilentAction(self: *Workspace, id: ?u64) void {
     if (id) |aid| self.silent_action_ids.put(gpa, aid, {}) catch {};
 }
@@ -539,6 +547,12 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.invites.deinit();
     self.threads.deinit(gpa);
     self.message_actions.deinit();
+    self.echoes.deinit();
+    for (self.pages.items) |*p| {
+        gpa.free(p.room);
+        p.page.deinit();
+    }
+    self.pages.deinit(gpa);
     self.moderation.deinit();
     self.settings.deinit();
 }
@@ -565,12 +579,26 @@ pub fn deinit(self: *Workspace, io: std.Io) void {
     self.* = .{};
 }
 
+fn keepPage(self: *Workspace) void {
+    const room = self.selected orelse return;
+    self.pages.ensureUnusedCapacity(gpa, 1) catch return;
+    const copy = gpa.dupe(u8, room) catch return;
+    const page = self.reader.takePage() orelse return gpa.free(copy);
+    self.pages.appendAssumeCapacity(.{ .room = copy, .page = page });
+    if (self.pages.items.len <= max_pages) return;
+    var oldest = self.pages.orderedRemove(0);
+    gpa.free(oldest.room);
+    oldest.page.deinit();
+}
+
 fn select(self: *Workspace, io: std.Io, id: ?Text) void {
     const next = if (id) |key| gpa.dupe(u8, key) catch {
         self.reader.failed = true;
         return;
     } else null;
+    self.keepPage();
     self.reader.deinit(io);
+    self.echoes.roomChanged();
     self.media_reader.deinit(io);
     self.media_reader.filter = .media;
     if (self.selected) |old| gpa.free(old);
@@ -580,6 +608,12 @@ fn select(self: *Workspace, io: std.Io, id: ?Text) void {
             self.reader.setLimit(rs.loaded_limit);
             self.reader.setPinnedMinPos(rs.pinnedMinPos());
         }
+        for (self.pages.items, 0..) |p, index| if (std.mem.eql(u8, p.room, key)) {
+            self.reader.putPage(p.page);
+            gpa.free(p.room);
+            _ = self.pages.orderedRemove(index);
+            break;
+        };
     }
     self.reader.dirty = next != null;
     self.media_reader.dirty = next != null;
@@ -814,6 +848,14 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             c.scroll_follow.put(c.gpa, scroll_id, true) catch {};
         }
     }
+    if (self.follow_sent) {
+        self.follow_sent = false;
+        ui.scrollToEnd(c, scroll_id);
+        c.scroll_follow.put(c.gpa, scroll_id, true) catch {};
+        rs.following = true;
+        rs.anchor_body_id = 0;
+        rs.anchor_pos = null;
+    }
     const at_end = rs.following;
 
     // Always complete `loading_older_anchor` after one post-load layout pass (even on 0-delta or missing anchor).
@@ -955,7 +997,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         const date_changed = blk: {
             const ts = m.timestamp_ms orelse break :blk false;
             const prev_i = prev_visible_idx orelse break :blk true;
-            const prev_ts = messages[prev_i].timestamp_ms orelse break :blk true;
+            const prev_ts = messages[prev_i].timestamp_ms orelse break :blk m.delivery == .synced;
             break :blk Inbox.utcDay(ts) != Inbox.utcDay(prev_ts);
         };
         if (date_changed) {
@@ -976,7 +1018,8 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             if (date_changed or is_unread_boundary) break :blk false;
             const prev_i = prev_visible_idx orelse break :blk false;
             const prev = messages[prev_i];
-            if (prev.delivery != .synced or m.delivery != .synced) break :blk false;
+            // A row that shows how its delivery went has its own header.
+            for ([_]Inbox.Delivery{ prev.delivery, m.delivery }) |d| if (d == .failed or d == .queued_offline) break :blk false;
             if (!std.mem.eql(u8, prev.sender, m.sender)) break :blk false;
             const prev_ts = prev.timestamp_ms orelse break :blk false;
             const curr_ts = m.timestamp_ms orelse break :blk false;
@@ -1024,7 +1067,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             if (m.delivery == .failed) {
                 if (m.transaction_id) |txn_id| {
                     ui.key(c, txn_id);
-                    if (design.link(c, "Dismiss")) {
+                    if (!self.message_actions.failedMessage(c, m) and design.link(c, "Dismiss")) {
                         if (self.worker.dismissOutbox(txn_id)) c.changed = true;
                     }
                 }
@@ -1148,38 +1191,33 @@ fn applyDraftAcknowledgements(self: *Workspace) bool {
     for (completed.items) |cmd| {
         if (cmd != .enqueue) continue;
         const e = cmd.enqueue;
-        var iter = self.drafts.valueIterator();
-        while (iter.next()) |draft| {
-            if (draft.pending_request != e.request_id) continue;
-            if (e.status == .acked) {
-                if (draft.pending_text) |submitted| {
-                    if (std.mem.eql(u8, draft.buffer.text(), submitted)) {
-                        draft.buffer.set("");
-                    }
-                }
-                self.send_error = false;
-            } else {
-                // Keep draft.buffer intact so user text is never lost on SQLite failure.
-                self.send_error = true;
-            }
-            draft.clearPending();
-            any = true;
-            break;
-        }
+        any = true;
+        if (e.status == .acked) {
+            self.echoes.stored(e.request_id, self.selected, self.reader.started + 1);
+            self.send_error = false;
+        } else if (self.echoes.refused(e.request_id)) |text| self.restoreText(text);
     }
-    if (self.worker.storage_failed) {
-        // Unconditionally unlock any remaining pending drafts on storage failure, even if
-        // an allocation prevented copying their failure receipts, while keeping draft text intact.
-        var iter = self.drafts.valueIterator();
-        while (iter.next()) |draft| {
-            if (draft.pending_request != null) {
-                draft.clearPending();
-                self.send_error = true;
-                any = true;
-            }
-        }
-    }
+    // Also without a receipt, which an allocation can prevent.
+    if (self.worker.storage_failed) while (self.echoes.refused(null)) |text| {
+        self.restoreText(text);
+        any = true;
+    };
     return any;
+}
+
+/// A text that could not be stored goes back into the draft, before what was typed since.
+fn restoreText(self: *Workspace, text: Echoes.Refused) void {
+    defer {
+        gpa.free(text.room);
+        gpa.free(text.body);
+    }
+    self.send_error = true;
+    const draft = self.draftEntryAlloc(text.room) catch return;
+    const typed = draft.buffer.text();
+    if (typed.len == 0) return draft.buffer.set(text.body);
+    const both = std.mem.concat(gpa, u8, &.{ text.body, "\n", typed }) catch return;
+    defer gpa.free(both);
+    draft.buffer.set(both);
 }
 
 fn applyCompletedActions(self: *Workspace) bool {
@@ -1199,17 +1237,13 @@ fn applyCompletedActions(self: *Workspace) bool {
             continue;
         }
         if (act.request == .send_relation or act.request == .redact_event) {
-            const done = self.message_actions.complete(act);
-            if (done.draft_key) |key| if (self.drafts.getPtr(key)) |draft| {
-                // Text typed while it was on its way stays.
-                if (std.mem.eql(u8, draft.buffer.text(), done.text)) draft.buffer.set("");
-            };
-            if (!done.kept) act.deinit();
+            if (!self.message_actions.complete(act)) act.deinit();
             self.reader.dirty = true;
             any = true;
             idx += 1;
             continue;
         }
+        if (outcome == .failed) self.echoes.failed(act.id);
         const is_silent = self.silent_action_ids.remove(act.id);
         if (self.backfill_action_id != null and self.backfill_action_id.? == act.id) {
             self.backfill_action_id = null;
@@ -1604,7 +1638,7 @@ fn viewSidePanel(
             user_id,
             read_only,
             is_preview,
-            self.reader.messages.items,
+            self.shown_messages,
             self.active_thread_root,
             live,
         );
@@ -1683,7 +1717,7 @@ fn viewSidePanel(
                 }).clicked and self.leave_action_id == null) {
                     if (self.worker.leaveRoom(room.id)) |aid| {
                         self.leave_action_id = aid;
-                        self.setNotice("Leaving room...");
+                        self.echoes.leave(room.id, aid);
                     } else {
                         self.setNotice("Could not leave room.");
                     }
@@ -1694,9 +1728,7 @@ fn viewSidePanel(
             }
 
             if (room.notify_mode) |mode| if (Notifications.roomModeView(c, sys, mode)) |picked| {
-                if (self.worker.submit(.{ .set_room_notifications = .{ .room_id = room.id, .mode = picked } }) == null) {
-                    self.setNotice("Could not change notifications.");
-                }
+                self.setNotifyMode(room.id, picked);
                 c.changed = true;
             };
 
@@ -1996,6 +2028,7 @@ pub fn view(
 ) Action {
     // Borrows the frame's room and messages, so it never outlives the frame.
     self.message_actions.env = null;
+    self.shown_messages = &.{};
     self.handleShortcuts(c);
     const tk = system.tokens;
     var action: Action = .none;
@@ -2008,7 +2041,7 @@ pub fn view(
         self.select(io, next_id);
     }
     const compact = c.size.w < design.space.compact_breakpoint;
-    const rooms = if (session == null) &sample_rooms else self.worker.rooms.items;
+    const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items);
     const user_id: Text = if (session) |s| s.user_id else "@alex:example.org";
     const spaces: []const Inbox.Space = if (session == null) &sample_spaces else self.worker.rooms.spaces;
     // The Space was left, or its sync is not there anymore.
@@ -2064,15 +2097,17 @@ pub fn view(
         c.frameIn(if (self.reader.job != null or self.media_reader.job != null or !self.worker.ready) 0.05 else 0.25);
     }
 
-    var total_mentions: u64 = 0;
-    for (rooms) |r| total_mentions += r.highlight_count;
-
     const visible: ?Text = if (self.main_view == .timeline and c.input.window_active and (!compact or self.show_room)) blk: {
         const id = self.selected orelse break :blk null;
         const rs = self.room_states.getPtr(id) orelse break :blk null;
         break :blk if (rs.following) id else null;
     } else null;
     self.notifications.receive(&self.worker.notices, &self.settings, visible);
+    if (visible) |id| for (self.worker.rooms.items) |room| if (std.mem.eql(u8, room.id, id)) {
+        self.echoes.markRead(room);
+    };
+    var total_mentions: u64 = 0;
+    for (rooms) |r| total_mentions += r.highlight_count;
 
     // Persistent status alert banners
     if (self.worker.storage_failed or self.worker.offline) {
@@ -2143,9 +2178,7 @@ pub fn view(
                 c.changed = true;
             },
             .set_room_notifications => |rn| {
-                if (self.worker.submit(.{ .set_room_notifications = .{ .room_id = rn.room_id, .mode = rn.mode } }) == null) {
-                    self.setNotice("Could not change notifications.");
-                }
+                self.setNotifyMode(rn.room_id, rn.mode);
                 c.changed = true;
             },
             .none => {},
@@ -2621,11 +2654,12 @@ pub fn view(
         }
     }
 
-    const messages: []const Inbox.Message = if (session != null) self.reader.messages.items else if (std.mem.eql(u8, room.id, "design")) &sample_messages else &.{.{ .sender = "@morgan:example.org", .time = "10:24", .body = "Encrypted message" }};
+    var messages: []const Inbox.Message = if (session != null) self.reader.messages.items else if (std.mem.eql(u8, room.id, "design")) &sample_messages else &.{.{ .sender = "@morgan:example.org", .time = "10:24", .body = "Encrypted message" }};
     if (session != null) self.maybeSendReadReceipt(c, io, room.id, messages);
     if (session) |s| {
         const ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
         self.message_actions.env = .{
+            .io = io,
             .worker = &self.worker,
             .room = room.id,
             .me = s.user_id,
@@ -2637,6 +2671,9 @@ pub fn view(
             .seen_edit_ids = &self.seen_edit_ids,
         };
         self.message_actions.update();
+        messages = self.message_actions.project(c.alloc());
+        messages = self.echoes.messages(c.alloc(), room.id, s.user_id, self.worker.offline, messages, self.reader.finished);
+        self.shown_messages = messages;
         // A mode of the thread panel ends with the panel.
         if (self.message_actions.panel_root) |thread| {
             const shown = !compact and self.side_panel_open and self.side_panel_tab == .threads and
@@ -2791,7 +2828,7 @@ pub fn view(
                 .size = system.control,
                 .multiline = true,
             });
-            clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true, .disabled = moded and self.message_actions.isSending(room.id) }).clicked;
+            clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
             bar.end();
         } else {
             ui.key(c, "ws-composer-bar");
@@ -2835,7 +2872,7 @@ pub fn view(
                 if (!editing and std.mem.trim(u8, draft.buffer.text(), " \t\r\n").len > 0) {
                     ui.text(c, "Draft", .{ .size = 11, .color = tk.on_surface_variant });
                 }
-                clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true, .disabled = moded and self.message_actions.isSending(room.id) }).clicked;
+                clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
                 right_tools.end();
                 tools.end();
             }
@@ -2850,7 +2887,8 @@ pub fn view(
                 if (self.staged_attachment != null) {
                     self.setStagedNotice("Remove the attachment to send a reply or an edit.");
                 } else {
-                    self.message_actions.submit(room.id, text);
+                    self.message_actions.submit(&draft.buffer);
+                    self.follow_sent = !editing;
                     self.clearLocalTyping(room.id);
                 }
                 c.changed = true;
@@ -2861,21 +2899,12 @@ pub fn view(
                     self.send_error = false;
                 }
                 c.changed = true;
-            } else if (std.mem.trim(u8, text, " \t\r\n").len > 0 and draft.pending_request == null and !self.message_actions.isSending(room.id)) {
-                if (self.worker.storage_failed) {
-                    self.send_error = true;
-                } else if (gpa.dupe(u8, text)) |copy| {
-                    if (self.worker.enqueueText(room.id, text)) |req_id| {
-                        draft.pending_request = req_id;
-                        draft.pending_text = copy;
-                        self.clearLocalTyping(room.id);
-                        self.send_error = false;
-                    } else {
-                        gpa.free(copy);
-                        self.send_error = true;
-                    }
-                } else |_| {
-                    self.send_error = true;
+            } else if (std.mem.trim(u8, text, " \t\r\n").len > 0) {
+                self.send_error = !self.echoes.send(io, &self.worker, room.id, text);
+                if (!self.send_error) {
+                    draft.buffer.set("");
+                    self.clearLocalTyping(room.id);
+                    self.follow_sent = true;
                 }
                 c.changed = true;
             }
@@ -3089,7 +3118,8 @@ fn renderMessageContent(
     if (m.redacted) {
         ui.text(c, m.body, .{ .size = body_size, .color = tk.on_surface_variant, .wrap = true });
     } else {
-        ui.text(c, m.body, .{ .size = body_size, .wrap = true });
+        // Muted until the server has it.
+        ui.text(c, m.body, .{ .size = body_size, .wrap = true, .color = if (m.delivery == .pending) tk.on_surface_variant else null });
         if (grouped and m.edited) {
             ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });
         }

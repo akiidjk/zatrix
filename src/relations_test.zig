@@ -170,6 +170,15 @@ const App = struct {
         return error.NothingSent;
     }
 
+    fn waitRequests(self: *App, path: Text, count: usize) !void {
+        for (0..400) |_| {
+            self.tester.settle(0.05);
+            if (self.hub.count(path) >= count) break;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        try std.testing.expectEqual(count, self.hub.count(path));
+    }
+
     fn expectContains(content: Text, part: Text) !void {
         if (std.mem.find(u8, content, part) != null) return;
         std.debug.print("{s} not in {s}\n", .{ part, content });
@@ -255,13 +264,13 @@ test "a failed reply keeps its text, and Retry reuses the transaction" {
     try app.act("from bob", "Reply");
     app.enter("kept");
     try app.waitText("Could not send reply: server");
-    try std.testing.expectEqualStrings("kept", app.draft(plain).text());
-    try std.testing.expect(app.tester.hasText("Replying to " ++ bob));
+    // The timeline has the text, so the composer is free for another.
+    try std.testing.expect(app.tester.hasText("kept") and app.tester.hasText("Failed to send"));
+    try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
     try app.click("Retry");
-    try app.waitGone("Could not send reply: server");
-    try app.waitGone("Replying to " ++ bob);
+    try std.testing.expect(!app.tester.hasText("Could not send reply: server"));
+    try app.waitRequests("/send/m.room.message/", 2);
     _ = try app.sent(2);
-    try std.testing.expectEqual(2, app.hub.count("/send/m.room.message/"));
     try std.testing.expectEqualStrings("", app.draft(plain).text());
 }
 
@@ -286,6 +295,72 @@ test "react adds once from the fixed set, and its pill removes the own reaction"
     try app.waitText(reactionLabel("🎉") ++ " 2");
 }
 
+test "what the user does shows before the server knows, and follows every change of mind" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const shown = struct {
+        fn count(a: *App, text: Text) usize {
+            var n: usize = 0;
+            for (a.tester.ctx.nodes.items) |node| {
+                if (node.content == .text and std.mem.eql(u8, node.content.text.str, text)) n += 1;
+            }
+            return n;
+        }
+    }.count;
+    // Two texts in a row, without waiting for the first.
+    app.draft(plain).focus();
+    app.frame();
+    for ([_]Text{ "one", "two" }) |text| {
+        app.enter(text);
+        try std.testing.expectEqual(1, shown(&app, text));
+        try std.testing.expectEqualStrings("", app.draft(plain).text());
+    }
+    try App.expectContains(try app.sent(3), "\"body\":\"two\"");
+    try app.synced("two");
+    try std.testing.expectEqual(1, shown(&app, "one"));
+    try std.testing.expectEqual(1, shown(&app, "two"));
+
+    // A reaction taken back at once ends up removed on the server.
+    const pill = reactionLabel("👍") ++ " 1";
+    try app.act("from bob", "React");
+    try app.click(reactionLabel("👍"));
+    try std.testing.expect(app.tester.hasText(pill));
+    try app.click(pill);
+    try std.testing.expect(!app.tester.hasText(pill));
+    try app.waitRequests("/redact/", 1);
+    try app.waitGone(pill);
+}
+
+test "an edit shows at once, and the old text returns when it fails" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.draft(plain).set("mine");
+    app.frame();
+    try app.click("Send");
+    try app.synced("mine");
+    app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway", .after = false };
+    try app.act("mine", "Edit");
+    app.enter("!");
+    try std.testing.expect(app.tester.hasText("mine!"));
+    try std.testing.expect(!app.tester.hasText("Editing message"));
+    try app.waitText("Could not save edit: server");
+    try std.testing.expect(app.tester.hasText("mine") and !app.tester.hasText("mine!"));
+}
+
+test "a room that was open before shows its messages in the first frame" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.open(secret);
+    try app.waitGone("from bob");
+    app.state.workspace.pending_select = try gpa.dupe(u8, plain);
+    app.tester.ctx.changed = true;
+    app.tester.settle(0);
+    try std.testing.expect(app.tester.hasText("from bob"));
+}
+
 test "delete asks first, and a deleted message has no actions" {
     var app: App = undefined;
     try app.start(1160);
@@ -303,8 +378,8 @@ test "delete asks first, and a deleted message has no actions" {
 
     try app.act("mine", "Delete");
     try app.click("Delete message");
-    try app.waitText("Message deleted");
-    try std.testing.expectEqual(1, app.hub.count("/redact/%24event1/"));
+    try std.testing.expect(app.tester.hasText("Message deleted"));
+    try app.waitRequests("/redact/%24event1/", 1);
     try std.testing.expectError(error.MissingActions, app.trigger("Message deleted"));
 }
 
@@ -346,6 +421,7 @@ test "a thread starts from a message, and the panel composer writes into it" {
     app.enter("first");
     const first = try app.sent(2);
     try App.expectContains(first, "\"rel_type\":\"m.thread\",\"event_id\":\"$event0\",\"is_falling_back\":true,\"m.in_reply_to\":{\"event_id\":\"$event0\"}");
+    try app.synced("first");
     try app.waitText("1 reply");
     app.enter("second");
     // The first text was cleared, so nothing is left of it in the second.
