@@ -2308,8 +2308,6 @@ fn holdRecoveryKey(self: *Workspace, c: *ui.Context) void {
 }
 
 fn viewPicture(self: *Workspace, c: *ui.Context, sys: design.System) void {
-    // Only what is in the window costs memory, so the timeline does not get more expensive.
-    ui.imageLimits(c, .{ .picture_side = 3072, .atlas_side = 4096 });
     if (!self.picture_viewer.view(c, sys, &self.image_cache, self.selected)) return;
     const shown = self.picture_viewer.shown orelse return;
     self.openSaveDialogAndSave(shown.source, shown.label);
@@ -2850,8 +2848,9 @@ pub fn view(
     ui.key(c, "ws-chat");
     const chat = ui.div(c).column().grow().hFull().clip();
     if (session != null and active != null) {
-        c.acceptDrop(chat.index);
-        if (c.dropAt(chat.index)) |drop| {
+        const covered = self.picture_viewer.shown != null or self.moderation.member != null;
+        if (!covered) c.acceptDrop(chat.index);
+        if (if (covered) null else c.dropAt(chat.index)) |drop| {
             if (drop.urls.len > 0) {
                 if (ImageCache.pathFromDropUrl(gpa, drop.urls[0]) catch null) |local_path| {
                     defer gpa.free(local_path);

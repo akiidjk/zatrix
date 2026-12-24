@@ -23,7 +23,6 @@ zoom: f32 = 1,
 /// The point of the picture, 0 to 1, in the middle of the window.
 center: ui.Point = middle,
 drag: ?struct { from: ui.Point, center: ui.Point, moved: bool = false } = null,
-restore_focus: u64 = 0,
 
 const middle: ui.Point = .{ .x = 0.5, .y = 0.5 };
 const Shown = struct {
@@ -50,14 +49,12 @@ pub fn open(self: *PictureViewer, c: *ui.Context, content: matrix.media_events.M
         .room = roomKey(room),
     };
     // The field that had it must not get what is typed now.
-    self.restore_focus = c.focus;
     c.focus = 0;
     c.changed = true;
 }
 
 pub fn close(self: *PictureViewer, c: *ui.Context) void {
     if (self.shown == null) return;
-    c.focus = self.restore_focus;
     c.changed = true;
     _ = self.arena.reset(.free_all);
     self.* = .{ .arena = self.arena };
@@ -148,6 +145,8 @@ pub fn view(self: *PictureViewer, c: *ui.Context, sys: design.System, cache: *Im
         return false;
     }
     const tk = sys.tokens;
+    // What is behind cannot be reached with Tab.
+    c.focusable_ids.clearRetainingCapacity();
     ui.key(c, "picture-viewer");
     const backdrop = ui.div(c).fixed().sizeFull().column().bg(tk.surface_lowest).layer(20).occlude();
     defer backdrop.end();
@@ -168,6 +167,12 @@ pub fn view(self: *PictureViewer, c: *ui.Context, sys: design.System, cache: *Im
     c.wants_wheel = true;
     self.pointer(c, picture.?, area, it.hovered);
     const at = self.place(picture.?, area);
+    // Each step costs a decoding of the whole picture, so there are few. Only what is in the window
+    // costs memory, so the timeline does not get more expensive.
+    const wanted = @max(at.size.w, at.size.h) * c.scale;
+    ui.imageLimits(c, .{ .picture_side = for ([_]u32{ 1024, 1440, 2048 }) |side| {
+        if (wanted <= @as(f32, @floatFromInt(side))) break side;
+    } else 3072, .atlas_side = 4096 });
     _ = ui.image(c, .{ .key = shown.key, .bytes = bytes, .box = .{ .w = at.seen.w, .h = at.seen.h }, .radius = 0, .part = .{ at.left, at.top, at.right(), at.bottom() } });
     stage.end();
     var beside = false;
@@ -190,15 +195,18 @@ fn pointer(self: *PictureViewer, c: *ui.Context, picture: ui.Size, area: ui.Rect
         self.zoomAt(picture, area, in.mouse, self.zoom * in.zoom * @exp(std.math.clamp(in.scroll.y, -200, 200) * 0.005));
         c.changed = true;
     }
-    if (in.pressed and over and in.button == .left) self.drag = .{ .from = in.mouse, .center = self.center };
+    // The second press of a double click belongs to the first, which may have opened this.
+    if (in.pressed and over and in.button == .left and in.click_count < 2) self.drag = .{ .from = in.mouse, .center = self.center };
     const drag = if (self.drag) |*drag| drag else return;
     c.wants_moves = true;
     const by: ui.Point = .{ .x = in.mouse.x - drag.from.x, .y = in.mouse.y - drag.from.y };
     if (@abs(by.x) > 3 or @abs(by.y) > 3) drag.moved = true;
     if (!drag.moved) return;
     const size = self.place(picture, area).size;
+    const before = self.center;
     self.center = .{ .x = drag.center.x - by.x / size.w, .y = drag.center.y - by.y / size.h };
-    c.changed = true;
+    _ = self.place(picture, area);
+    if (!std.meta.eql(before, self.center)) c.changed = true;
 }
 
 /// A picture that opens the viewer with a click. Ended by the caller, who then asks `clicked`.

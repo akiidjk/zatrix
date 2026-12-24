@@ -374,6 +374,13 @@ test "a click on a sender opens their card, which counts what they wrote in ever
     try app.click(bob);
     try app.waitText("Robert");
     try app.waitText("2102");
+    // Neither Tab nor a dropped file reaches what is behind.
+    for (0..12) |_| {
+        app.tester.key(.tab);
+        try std.testing.expect(app.tester.ctx.focus != app.state.workspace.draftFor(room).?.last_id);
+    }
+    app.tester.drop(600, 360, &.{"file:///synthetic"}, "");
+    try std.testing.expect(app.state.workspace.staged_notice == null);
     for ([_]Text{ "Messages here", "First message", "Last message", "Rooms you share", "In this room" }) |label| try std.testing.expect(app.tester.hasText(label));
     try app.waitText("Remove from room");
     try app.click("Copy ID");
