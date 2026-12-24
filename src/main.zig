@@ -2026,10 +2026,18 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
 
     const anchor_before_prepend = tester.findText("Msg 20") orelse return error.TextNotFound;
     try std.testing.expect(anchor_before_prepend.y < box_rect.y + 120);
-    for (0..400) |_| {
-        tester.settle(0.05);
-        if (state.workspace.reader.messages.items.len == 70) break;
-        try std.Io.sleep(io, .fromMilliseconds(15), .awake);
+    // Not even one frame shows it elsewhere.
+    var frames_after: usize = 0;
+    for (0..2000) |_| {
+        tester.frame();
+        const now_at = for (tester.ctx.nodes.items) |node| {
+            // A copy that nobody sees tells the height of what comes above.
+            if (node.content == .text and node.rect.y > -1000 and std.mem.eql(u8, node.content.text.str, "Msg 20")) break node.rect;
+        } else return error.TextNotFound;
+        try std.testing.expect(@abs(now_at.y - anchor_before_prepend.y) <= 2.0);
+        if (state.workspace.reader.messages.items.len == 70) frames_after += 1;
+        if (frames_after == 10) break;
+        try std.Io.sleep(io, .fromMilliseconds(3), .awake);
     }
     tester.settle(0.2);
     try std.testing.expectEqual(@as(usize, 70), state.workspace.reader.messages.items.len);

@@ -146,6 +146,16 @@ pub const RoomState = struct {
     last_show_load_older: bool = false,
     /// Scrolling near the top loads more.
     more_history: bool = false,
+    /// How many messages the last load found, and how many loads in a row added none.
+    loaded_messages: usize = 0,
+    empty_loads: u8 = 0,
+    /// The oldest message in the scrolled content, as a hash of its key.
+    first_row: u64 = 0,
+    /// Older messages that are laid out above the content, to know their height before they go in.
+    staged_rows: usize = 0,
+    /// The text of the oldest message in the content, there and among the staged rows, and what each of
+    /// the two is below.
+    staged_ids: struct { body: u64 = 0, top: u64 = 0, old_body: u64 = 0, old_top: u64 = 0 } = .{},
 
     fn pinnedMinPos(self: *const RoomState) ?i64 {
         if (self.following) return null;
@@ -220,9 +230,9 @@ active_thread_root: ?[]u8 = null,
 
 // Live M6/M7/M8 action state
 backfill_action_id: ?u64 = null,
-/// Older messages could not be fetched. They are asked for again by hand, or after the sync with this
-/// number if another try can work.
-history_failed: ?u64 = null,
+/// Older messages could not be fetched. They are asked for again by hand, or if another try can work,
+/// after the sync with this number and this time.
+history_failed: ?struct { sync: u64, until: std.Io.Timestamp } = null,
 invite_action_id: ?u64 = null,
 leave_action_id: ?u64 = null,
 devices_action_id: ?u64 = null,
@@ -732,6 +742,16 @@ fn messageKey(buf: *[64]u8, m: Inbox.Message, idx: usize) Text {
     return std.fmt.bufPrint(buf, "msg:{d}", .{idx}) catch "msg";
 }
 
+/// How far below the box `top` the box `id` is in the last frame.
+fn distance(c: *const ui.Context, top: u64, id: u64) f32 {
+    return (c.rects.get(id) orelse return 0).y - (c.rects.get(top) orelse return 0).y;
+}
+
+fn rowHash(m: Inbox.Message, idx: usize) u64 {
+    var buf: [64]u8 = undefined;
+    return std.hash.Wyhash.hash(0, messageKey(&buf, m, idx));
+}
+
 fn hashMessages(messages: []const Inbox.Message) u64 {
     var hasher = std.hash.Wyhash.init(messages.len);
     for (messages) |m| {
@@ -802,6 +822,12 @@ pub fn afterFrame(self: *Workspace, c: *ui.Context) void {
 
 /// How far from the top, in points, older messages start to load.
 const history_lead = 900;
+
+/// Events such as state changes show nothing. After this many loads in a row without a message, the
+/// next one needs a click, or a room full of them would load all its history at once.
+const max_empty_loads = 5;
+/// If the server does not say when to ask it again.
+const history_retry_ms = 30_000;
 
 /// Loads the messages before the shown ones, from the cache first and then from the server.
 fn loadHistory(self: *Workspace, c: *ui.Context, rs: *RoomState, room_id: Text) void {
@@ -941,18 +967,54 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         }
     }
 
+    const content_hash = hashMessages(messages);
+    // Older messages, and a copy of the message below them, are first laid out where nobody sees them, as
+    // their height is not known yet. One frame later they are in the content, whose scroll position moves
+    // with them.
+    const fresh: usize = if (at_end or dragging_thumb or prev_box_rect == null or rs.first_row == 0) 0 else for (messages, 0..) |m, index| {
+        if (rowHash(m, index) == rs.first_row) break index;
+    } else 0;
+    var staging = false;
+    if (fresh > 0) {
+        if (rs.staged_rows == fresh) {
+            // Without a text to compare, the anchor below does it, one frame late.
+            const known = rs.staged_ids.body != 0 and rs.staged_ids.old_body != 0;
+            const ids: @TypeOf(rs.staged_ids) = if (known) rs.staged_ids else .{};
+            // Under other messages, the oldest one can lose its header and the date above it.
+            const by = distance(c, ids.top, ids.body) - distance(c, ids.old_top, ids.old_body);
+            const moved = @max(0, ui.scrollOffset(c, scroll_id, .y) + by);
+            ui.setScrollOffset(c, scroll_id, .y, moved);
+            // Not a move of the user, which could end up following the newest message.
+            c.scroll_seen.put(c.gpa, scroll_id, moved) catch {};
+            c.scroll_follow.put(c.gpa, scroll_id, false) catch {};
+        } else staging = true;
+        c.frameIn(0);
+    }
+    rs.staged_rows = if (staging) fresh else 0;
+    if (!staging) rs.first_row = if (messages.len > 0) rowHash(messages[0], 0) else 0;
+
     const show_load_older = allow_load_older and (self.reader.has_older or self.reader.loading_older);
     const has_server_gap = allow_load_older and self.reader.has_server_gap;
     const show_history_start = allow_load_older and !show_load_older and
         (has_server_gap or (rs.loaded_limit > Inbox.Reader.default_page_size and messages.len > 0));
-    const can_ask = !self.worker.offline and if (self.history_failed) |sync| sync < self.worker.syncs else true;
-    rs.more_history = allow_load_older and !self.reader.failed and (self.reader.has_older or (has_server_gap and can_ask));
+    const can_ask = !self.worker.offline and if (self.history_failed) |failed|
+        failed.sync < self.worker.syncs and failed.until.nanoseconds <= std.Io.Timestamp.now(io, .awake).nanoseconds
+    else
+        true;
+    rs.more_history = allow_load_older and !self.reader.failed and rs.empty_loads < max_empty_loads and
+        (self.reader.has_older or (has_server_gap and can_ask));
     const idle = self.reader.job == null and !self.reader.dirty and self.backfill_action_id == null and !self.search.isJumping();
     if (rs.more_history and idle and prev_box_rect != null and prev_scroll < history_lead and !dragging_thumb and !overscrolling and !settling_overscroll) {
-        // The message to keep in place is known one frame after scrolling away from the end.
-        if (at_end or rs.anchor_body_id != 0) self.loadHistory(c, rs, room.id) else c.frameIn(0);
+        // The message to keep in place is known one frame after scrolling away from the end, and what the
+        // last load brought has to be in its place before the distance to the top counts.
+        if (content_hash != rs.last_content_hash or adjusted or fresh > 0 or rs.loading_older_anchor or !(at_end or rs.anchor_body_id != 0)) {
+            c.frameIn(0);
+        } else {
+            rs.empty_loads = if (messages.len > rs.loaded_messages) 0 else rs.empty_loads + 1;
+            rs.loaded_messages = messages.len;
+            self.loadHistory(c, rs, room.id);
+        }
     }
-    const content_hash = hashMessages(messages);
     if (rs.anchor_body_id != 0 and (!at_end or rs.loading_older_anchor) and !dragging_thumb) {
         if (content_hash != rs.last_content_hash or width_changed or show_load_older != rs.last_show_load_older) {
             c.frameIn(0);
@@ -1010,6 +1072,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         if (self.reader.loading_older) {
             ui.text(c, "Loading older messages…", .{ .size = 13, .color = c.theme.muted });
         } else if (design.link(c, "Load older messages")) {
+            rs.empty_loads = 0;
             self.loadHistory(c, rs, room.id);
         }
         top_bar.end();
@@ -1022,6 +1085,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             if (self.backfill_action_id != null) {
                 ui.text(c, "Loading earlier messages…", .{ .size = 13, .color = c.theme.muted });
             } else if (design.link(c, "Load earlier messages")) {
+                rs.empty_loads = 0;
                 self.loadHistory(c, rs, room.id);
             }
         } else {
@@ -1042,7 +1106,24 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
     const grp_gap = self.customization.density.groupGap();
     const body_size = sys.scaleFont(14);
     var prev_visible_idx: ?usize = null;
-    for (messages, 0..) |m, idx| {
+    const staged_box = if (staging) blk: {
+        ui.key(c, "older-rows");
+        const box = ui.div(c).absolute().offset(0, -1_000_000).column().wFull();
+        rs.staged_ids = .{ .top = c.node(box.index).id };
+        break :blk box;
+    } else null;
+    for (0..messages.len + @intFromBool(staging)) |step| {
+        const in_stage = staging and step <= fresh;
+        const idx = if (staging and !in_stage) step - 1 else step;
+        const m = messages[idx];
+        if (staging and step == fresh + 1) {
+            staged_box.?.end();
+            ui.key(c, "content-rows");
+            const top = ui.div(c).wFull().h(0);
+            rs.staged_ids.old_top = c.node(top.index).id;
+            top.end();
+            prev_visible_idx = null;
+        }
         // Hide thread replies from the main timeline when their root is in the loaded window;
         // clicking the root's thread pill opens them in the contextual Threads panel.
         if (m.thread_root_id) |root_id| {
@@ -1156,6 +1237,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             body_wrap.end();
             block.end();
         }
+        if (staging and idx == fresh) (if (in_stage) &rs.staged_ids.body else &rs.staged_ids.old_body).* = body_id;
         self.message_actions.trigger(c, m);
         self.message_actions.hover(c, sys, row, m, if (prev_box_rect) |r| r.y else null);
         row.end();
@@ -1333,7 +1415,10 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         const is_silent = self.silent_action_ids.remove(act.id);
         if (self.backfill_action_id != null and self.backfill_action_id.? == act.id) {
             self.backfill_action_id = null;
-            if (outcome == .failed) self.history_failed = if (outcome.failed.retryable) self.worker.syncs else std.math.maxInt(u64);
+            if (outcome == .failed) self.history_failed = .{
+                .sync = if (outcome.failed.retryable) self.worker.syncs else std.math.maxInt(u64),
+                .until = std.Io.Timestamp.now(io, .awake).addDuration(.fromMilliseconds(@intCast(@min(outcome.failed.retry_after_ms orelse history_retry_ms, std.time.ms_per_day)))),
+            };
             any = true;
         }
         const is_invite = self.invite_action_id != null and self.invite_action_id.? == act.id;
