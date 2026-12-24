@@ -554,7 +554,7 @@ pub const State = struct {
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(6).bg(tk.warning_container);
                 defer notice.end();
                 if (self.message) |msg| ui.text(c, msg, .{ .size = 13, .color = tk.on_warning_container });
-                if (self.logout_offline_failed and design.link(c, "Sign out on this device")) {
+                if (self.logout_offline_failed and !self.workspace.setup.blocksSignOut() and design.link(c, "Sign out on this device")) {
                     self.beginLogout(c, .{ .local_logout = .{
                         .store = self.secret_store,
                         .remembered = self.remembered,

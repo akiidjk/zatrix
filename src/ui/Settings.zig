@@ -497,8 +497,8 @@ fn viewAccount(
     ui.text(c, if (is_preview) "Exit preview session" else "Sign out of Zatrix", .{ .size = 13, .weight = .semibold });
     ui.text(c, if (is_preview) "Return to the sign-in screen." else "Local unencrypted room cache stays on disk after sign-out.", .{ .size = 12, .color = tk.on_surface_variant });
     out_col.end();
-    const holds_key = if (e2ee.setup) |setup| setup.holdsKey() else false;
-    if (ui.button(c, if (is_preview) "Exit preview" else "Sign out", .{ .variant = .danger, .size = 12, .focusable = true, .disabled = holds_key }).clicked) {
+    const blocked = if (e2ee.setup) |setup| setup.blocksSignOut() else false;
+    if (ui.button(c, if (is_preview) "Exit preview" else "Sign out", .{ .variant = .danger, .size = 12, .focusable = true, .disabled = blocked }).clicked) {
         action = .sign_out;
     }
     out_row.end();
