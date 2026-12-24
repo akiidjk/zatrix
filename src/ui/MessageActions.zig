@@ -645,16 +645,21 @@ fn menuShows(self: *const MessageActions, event_id: Text) bool {
     return self.menu_in_panel == (self.env.?.panel_root != null) and std.mem.eql(u8, id, event_id);
 }
 
-/// The button that shows the actions of a message.
+/// The button that shows the actions of a message, for the keyboard: it only appears with the focus.
+/// The pointer has the buttons of `hover`.
 pub fn trigger(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
     if (self.env == null or !actionable(m)) return;
-    // Not `ui.button`, whose padding would make every row taller.
     ui.key(c, c.print("more:{s}", .{m.event_id.?}));
-    const box = ui.div(c).px(6).rounded(design.radii.sm).control();
+    const line = ui.div(c).absolute().offset(0, 0).wFull().row().justifyEnd();
+    defer line.end();
+    const box = ui.div(c).rounded(design.radii.sm).control();
+    defer box.end();
     const interaction = c.interact(box.index, .{ .focusable = true });
     c.addA11y(box.index, .button, "Message actions", "", false, true);
-    ui.text(c, "···", .{ .size = 10, .color = c.theme.muted });
-    box.end();
+    if (c.focus == box.id()) {
+        _ = box.px(6).bg(c.theme.surface);
+        ui.text(c, "···", .{ .size = 10, .color = c.theme.muted });
+    } else _ = box.size(1, 1);
     if (interaction.clicked) self.toggleMenu(c, m, .actions);
 }
 

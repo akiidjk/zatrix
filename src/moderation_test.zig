@@ -314,8 +314,10 @@ const App = struct {
     fn messageActions(self: *App) !void {
         for (0..4000) |_| {
             self.tester.settle(0.05);
-            if (self.tester.findText("···")) |rect| {
-                self.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+            for (self.tester.ctx.a11y_items.items) |item| {
+                if (!std.mem.eql(u8, item.label, "Message actions")) continue;
+                const rect = self.tester.ctx.rects.get(item.id) orelse continue;
+                self.tester.secondaryClick(rect.x - 40, rect.y + 6);
                 self.frame();
                 return;
             }

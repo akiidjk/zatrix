@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The three dots beside every message are gone. Point at a message, right-click it, or reach its actions with Tab.
 - Older messages load by themselves while you scroll up, from this device first and then from the server.
 - Set up encryption in the app: cross-signing, key backup with a recovery key, room key export and import, and blocking a device.
 - `@` suggests the members of the room. Alt+Up and Alt+Down go through the rooms, with Shift only the unread ones, arrows choose in the quick switcher, and typing goes to the composer without a click.

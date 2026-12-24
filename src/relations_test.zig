@@ -131,13 +131,14 @@ const App = struct {
         self.frame();
     }
 
-    /// The actions button of the message whose text is `body`.
+    /// The actions button of the message whose text is `body`. Only the keyboard makes it visible.
     fn trigger(self: *App, body: Text) !ui.Rect {
         const at = self.tester.findText(body) orelse return error.MissingMessage;
         var best: ?ui.Rect = null;
-        for (self.tester.ctx.nodes.items) |node| {
-            if (node.content != .text or !std.mem.eql(u8, node.content.text.str, "···")) continue;
-            if (best == null or @abs(node.rect.y - at.y) < @abs(best.?.y - at.y)) best = node.rect;
+        for (self.tester.ctx.a11y_items.items) |item| {
+            if (!std.mem.eql(u8, item.label, "Message actions")) continue;
+            const rect = self.tester.ctx.rects.get(item.id) orelse continue;
+            if (best == null or @abs(rect.y - at.y) < @abs(best.?.y - at.y)) best = rect;
         }
         const found = best orelse return error.MissingActions;
         // Its own row, not the one above or below.
@@ -156,9 +157,8 @@ const App = struct {
     }
 
     fn actions(self: *App, body: Text) !void {
-        const rect = try self.trigger(body);
-        self.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
-        self.frame();
+        _ = try self.trigger(body);
+        try self.useTool(body, "More actions");
     }
 
     /// The button with this name in the bar over the message under the pointer.
@@ -872,13 +872,17 @@ test "actions are reachable by keyboard focus" {
     var app: App = undefined;
     try app.start(1160);
     defer app.deinit();
-    const target = try app.trigger("from bob");
+    _ = try app.trigger("from bob");
+    try std.testing.expect(!app.tester.hasText("···"));
     for (0..80) |_| {
         app.tester.key(.tab);
         app.frame();
-        const rect = app.tester.ctx.rects.get(app.tester.ctx.focus) orelse continue;
-        if (rect.contains(.{ .x = target.x + 1, .y = target.y + 1 }) and rect.h < 40) break;
+        const items = app.tester.ctx.a11y_items.items;
+        if (for (items) |item| {
+            if (item.id == app.tester.ctx.focus) break std.mem.eql(u8, item.label, "Message actions");
+        } else false) break;
     } else return error.NotFocusable;
+    try std.testing.expect(app.tester.hasText("···"));
     app.tester.key(.enter);
     app.frame();
     try std.testing.expect(app.tester.hasText("Reply in thread"));
