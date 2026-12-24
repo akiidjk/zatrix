@@ -44,11 +44,6 @@ pub fn main(init: nanoui.Init) !void {
     const fallback = if (state.data_root.len == 0) try std.fs.path.join(gpa, &.{ vars.get("HOME") orelse "", ".local", "share" }) else null;
     defer if (fallback) |path| gpa.free(path);
     if (fallback) |path| state.data_root = path;
-    // Before the arguments, which win.
-    const choices = state.preferences.load(app.io, state.data_root);
-    state.gallery.preset = choices.theme;
-    state.workspace.customization = choices.look;
-    state.workspace.settings.choose(choices.app);
     const args = if (nanoui.Init == std.process.Init) init.minimal.args else init.args;
     var iter = try args.iterateAllocator(gpa);
     defer iter.deinit();
@@ -57,10 +52,11 @@ pub fn main(init: nanoui.Init) !void {
         if (std.mem.eql(u8, arg, "--paper")) state.forced_theme = 1;
         if (std.mem.eql(u8, arg, "--components")) state.components = true;
     }
-    if (state.preview or state.components) {
-        state.preferences.enabled = false;
-        state.preferences.unreadable = false;
-    } else {
+    if (!state.preview and !state.components) {
+        const choices = state.preferences.load(app.io, state.data_root);
+        state.gallery.preset = choices.theme;
+        state.workspace.customization = choices.look;
+        state.workspace.settings.choose(choices.app);
         const has_session_bus = hasLinuxSessionBus(&vars, app.io);
         state.secret_store = SecretStore.platform(has_session_bus, &state.data_root);
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
@@ -319,6 +315,7 @@ pub const State = struct {
     }
 
     fn afterFrame(self: *State, c: *ui.Context) void {
+        if (self.forced_theme != self.gallery.preset) self.forced_theme = null;
         switch (self.preferences.step(self.io, self.data_root, self.currentChoices())) {
             .unchanged => {},
             .waiting => c.frameIn(0.2),

@@ -122,7 +122,7 @@ pub fn viewPanel(
                 const size_str = formatBytes(&size_buf, if (media.info) |info| info.size else null);
                 var key_buf: [256]u8 = undefined;
                 const cache_key = if (ImageCache.isSupportedImageContent(media)) ImageCache.sourceKey(&key_buf, media.source) else null;
-                const cached_bytes = if (image_cache) |ic| if (cache_key) |k| ic.get(k) else null else null;
+                const cached_bytes = if (image_cache) |ic| if (cache_key) |k| ic.peek(k) else null else null;
                 const label = media.filename orelse media.body;
                 ui.key(c, c.print("lm:{d}", .{idx}));
                 const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
@@ -294,7 +294,7 @@ pub fn viewFull(
                 const size_str = formatBytes(&size_buf, if (media.info) |info| info.size else null);
                 var key_buf: [256]u8 = undefined;
                 const cache_key = if (ImageCache.isSupportedImageContent(media)) ImageCache.sourceKey(&key_buf, media.source) else null;
-                const cached_bytes = if (image_cache) |ic| if (cache_key) |k| ic.get(k) else null else null;
+                const cached_bytes = if (image_cache) |ic| if (cache_key) |k| ic.peek(k) else null else null;
                 const label = media.filename orelse media.body;
                 ui.key(c, c.print("fm:{d}", .{idx}));
                 const row = ui.div(c).row().wFull().px(14).py(10).itemsCenter().gap(12).hover(tk.surface_high);
