@@ -321,7 +321,11 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actio
         .redacted = m.redacted,
     }, if (actions) |a| (if (a.env) |env| env.avatars else null) else null);
     if (actions) |a| {
-        if (user_hit) a.showUser(m.sender);
+        if (user_hit) {
+            a.showUser(m.sender);
+            // The owner has already looked in this frame.
+            c.changed = true;
+        }
         _ = a.failedMessage(c, m);
         a.pills(c, sys, m);
         a.trigger(c, m);

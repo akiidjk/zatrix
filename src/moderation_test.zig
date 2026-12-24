@@ -361,12 +361,21 @@ test "a click on a sender opens their card, which counts what they wrote in ever
     // A click beside the card closes it.
     try app.click(bob);
     try std.testing.expect(app.tester.hasText("Messages here"));
+    // Neither Tab nor a dropped file reaches what is behind.
+    for (0..60) |_| {
+        app.tester.key(.tab);
+        try std.testing.expect(app.tester.ctx.focus != app.state.workspace.draftFor(room).?.last_id);
+    }
+    app.tester.drop(600, 360, &.{"file:///synthetic"}, "");
+    try std.testing.expect(app.state.workspace.staged_notice == null);
     app.tester.click(4, 700);
     app.frame();
     try std.testing.expect(!app.tester.hasText("Messages here"));
 
     try app.hub.receiveMessage(room, alice, "{\"msgtype\":\"m.text\",\"body\":\"from alice\"}");
     try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"* new\",\"m.new_content\":{\"msgtype\":\"m.text\",\"body\":\"new\"},\"m.relates_to\":{\"rel_type\":\"m.replace\",\"event_id\":\"$event0\"}}");
+    // Of an encrypted edit, only the relation can be read.
+    try app.hub.receive(room, bob, "m.room.encrypted", "{\"algorithm\":\"m.megolm.v1.aes-sha2\",\"ciphertext\":\"x\",\"m.relates_to\":{\"rel_type\":\"m.replace\",\"event_id\":\"$event0\"}}");
     // More than one request reads.
     for (0..2100) |_| try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"again\"}");
     try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"last one\"}");
@@ -374,13 +383,6 @@ test "a click on a sender opens their card, which counts what they wrote in ever
     try app.click(bob);
     try app.waitText("Robert");
     try app.waitText("2102");
-    // Neither Tab nor a dropped file reaches what is behind.
-    for (0..12) |_| {
-        app.tester.key(.tab);
-        try std.testing.expect(app.tester.ctx.focus != app.state.workspace.draftFor(room).?.last_id);
-    }
-    app.tester.drop(600, 360, &.{"file:///synthetic"}, "");
-    try std.testing.expect(app.state.workspace.staged_notice == null);
     for ([_]Text{ "Messages here", "First message", "Last message", "Rooms you share", "In this room" }) |label| try std.testing.expect(app.tester.hasText(label));
     try app.waitText("Remove from room");
     try app.click("Copy ID");
