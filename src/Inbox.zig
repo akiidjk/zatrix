@@ -1,5 +1,6 @@
 const std = @import("std");
 const matrix = @import("matrix");
+const Markdown = @import("client/Markdown.zig");
 const Store = @import("matrix_sqlite").Store;
 const SecretStore = @import("SecretStore.zig");
 const session_mod = @import("session.zig");
@@ -913,6 +914,18 @@ pub const Worker = struct {
         }
     }
 
+    /// Shows other clients the Markdown as HTML, and notifies the users in the text.
+    fn composeText(a: std.mem.Allocator, room_id: Text, transaction_id: Text, body: Text) !matrix.send.TextMessage {
+        const document = try Markdown.parse(a, body);
+        return .{
+            .room_id = room_id,
+            .transaction_id = transaction_id,
+            .body = body,
+            .formatted_body = try Markdown.html(a, document, body),
+            .mentions = .{ .user_ids = document.user_ids, .room = document.room },
+        };
+    }
+
     fn applyCommands(io: std.Io, db: *Store, commands: []PendingCommand) ApplyOutcome {
         var changed = false;
         var storage_failed = false;
@@ -921,11 +934,13 @@ pub const Worker = struct {
             switch (cmd.*) {
                 .enqueue => |*e| {
                     const txn_id = e.transaction_id orelse matrix.send.newTransactionId(io);
-                    _ = db.enqueueOutbox(.{
-                        .room_id = e.room_id,
-                        .transaction_id = &txn_id,
-                        .body = e.body,
-                    }) catch |err| switch (err) {
+                    var arena: std.heap.ArenaAllocator = .init(gpa);
+                    defer arena.deinit();
+                    const composed = composeText(arena.allocator(), e.room_id, &txn_id, e.body) catch {
+                        e.status = .failed;
+                        continue;
+                    };
+                    _ = db.enqueueOutbox(composed) catch |err| switch (err) {
                         error.DuplicateTransactionId, error.InvalidMessage => {
                             e.status = .failed;
                             continue;

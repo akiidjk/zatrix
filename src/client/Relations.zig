@@ -1,6 +1,7 @@
 //! Content of the events that relate to another one (Matrix v1.19).
 const std = @import("std");
 const matrix = @import("matrix");
+const Markdown = @import("Markdown.zig");
 const Text = []const u8;
 
 /// The event that is replied to.
@@ -35,22 +36,34 @@ pub const Kind = union(enum) {
 };
 
 const InReplyTo = struct { event_id: Text };
-const Mentions = struct { user_ids: ?[]const Text = null, room: ?bool = null };
+const Mentions = matrix.send.Mentions;
 
-/// Content JSON of `kind`. `body` is ignored for a reaction, and `me` is never mentioned.
+/// Content JSON of `kind`. `body` is ignored for a reaction, and `me` is never mentioned. Pass an arena.
 pub fn content(a: std.mem.Allocator, kind: Kind, body: Text, me: Text) error{OutOfMemory}![]u8 {
-    var one: [1]Text = undefined;
+    if (kind == .reaction) return stringify(a, .{
+        .@"m.relates_to" = .{ .rel_type = "m.annotation", .event_id = kind.reaction.event_id, .key = kind.reaction.key },
+    });
+    const document = try Markdown.parse(a, body);
+    const html = try Markdown.html(a, document, body);
+    const format: ?Text = if (html == null) null else "org.matrix.custom.html";
     return switch (kind) {
         .reply => |to| stringify(a, .{
             .msgtype = "m.text",
             .body = body,
-            .@"m.mentions" = mention(&one, to.sender, me),
+            .format = format,
+            .formatted_body = html,
+            .@"m.mentions" = Mentions{ .user_ids = try without(a, &.{ &.{to.sender}, document.user_ids }, &.{me}), .room = document.room },
             .@"m.relates_to" = .{ .@"m.in_reply_to" = InReplyTo{ .event_id = to.event_id } },
         }),
         .thread => |thread| stringify(a, .{
             .msgtype = "m.text",
             .body = body,
-            .@"m.mentions" = if (thread.reply_to) |to| mention(&one, to.sender, me) else Mentions{},
+            .format = format,
+            .formatted_body = html,
+            .@"m.mentions" = Mentions{
+                .user_ids = try without(a, &.{ if (thread.reply_to) |to| &.{to.sender} else &.{}, document.user_ids }, &.{me}),
+                .room = document.room,
+            },
             .@"m.relates_to" = .{
                 .rel_type = "m.thread",
                 .event_id = thread.root,
@@ -59,34 +72,41 @@ pub fn content(a: std.mem.Allocator, kind: Kind, body: Text, me: Text) error{Out
             },
         }),
         .edit => |edit| blk: {
-            const fallback = try std.mem.concat(a, u8, &.{ "* ", body });
-            defer a.free(fallback);
+            const added = try without(a, &.{document.user_ids}, try std.mem.concat(a, Text, &.{ edit.mentions, &.{me} }));
             break :blk stringify(a, .{
                 .msgtype = edit.msgtype,
-                .body = fallback,
-                // Only new mentions notify again, and an edit here adds none.
-                .@"m.mentions" = Mentions{},
+                .body = try std.mem.concat(a, u8, &.{ "* ", body }),
+                // Only new mentions notify again.
+                .@"m.mentions" = Mentions{ .user_ids = added, .room = document.room and !edit.mentions_room },
                 .@"m.new_content" = .{
                     .msgtype = edit.msgtype,
                     .body = body,
+                    .format = format,
+                    .formatted_body = html,
                     .@"m.mentions" = Mentions{
-                        .user_ids = if (edit.mentions.len > 0) edit.mentions else null,
-                        .room = if (edit.mentions_room) true else null,
+                        .user_ids = try std.mem.concat(a, Text, &.{ edit.mentions, added }),
+                        .room = document.room or edit.mentions_room,
                     },
                 },
                 .@"m.relates_to" = .{ .rel_type = "m.replace", .event_id = edit.event_id },
             });
         },
-        .reaction => |reaction| stringify(a, .{
-            .@"m.relates_to" = .{ .rel_type = "m.annotation", .event_id = reaction.event_id, .key = reaction.key },
-        }),
+        .reaction => unreachable,
     };
 }
 
-fn mention(one: *[1]Text, user: Text, me: Text) Mentions {
-    if (std.mem.eql(u8, user, me)) return .{};
-    one[0] = user;
-    return .{ .user_ids = one };
+/// The users of all lists, each once, except `excluded`.
+fn without(a: std.mem.Allocator, lists: []const []const Text, excluded: []const Text) ![]const Text {
+    var users: std.ArrayList(Text) = .empty;
+    for (lists) |list| for (list) |user| {
+        if (!contains(excluded, user) and !contains(users.items, user)) try users.append(a, user);
+    };
+    return users.items;
+}
+
+fn contains(users: []const Text, user: Text) bool {
+    for (users) |other| if (std.mem.eql(u8, other, user)) return true;
+    return false;
 }
 
 fn stringify(a: std.mem.Allocator, value: anytype) error{OutOfMemory}![]u8 {
@@ -151,4 +171,20 @@ test "a thread message falls back to the latest event unless it replies to one" 
     defer reply.arena.deinit();
     try std.testing.expectEqualStrings("$t", reply.relation.thread.reply_to.?);
     try reply.expectJson("{\"msgtype\":\"m.text\",\"body\":\"b\",\"m.mentions\":{\"user_ids\":[\"@bob:x\"]},\"m.relates_to\":{\"rel_type\":\"m.thread\",\"event_id\":\"$r\",\"is_falling_back\":false,\"m.in_reply_to\":{\"event_id\":\"$t\"}}}");
+}
+
+test "formatting and mentions in the text are sent, and an edit notifies only new users" {
+    const text = "**hi** @eve:x @bob:x @me:x @room";
+    const formatted = "\"body\":\"" ++ text ++ "\",\"format\":\"org.matrix.custom.html\",\"formatted_body\":\"<p><strong>hi</strong> @eve:x @bob:x @me:x @room</p>\",";
+    var reply = try Decoded.init(.{ .reply = .{ .event_id = "$a", .sender = "@bob:x" } }, text);
+    defer reply.arena.deinit();
+    try reply.expectJson("{\"msgtype\":\"m.text\"," ++ formatted ++ "\"m.mentions\":{\"user_ids\":[\"@bob:x\",\"@eve:x\"],\"room\":true},\"m.relates_to\":{\"m.in_reply_to\":{\"event_id\":\"$a\"}}}");
+
+    var thread = try Decoded.init(.{ .thread = .{ .root = "$r", .latest = "$l" } }, text);
+    defer thread.arena.deinit();
+    try thread.expectJson("{\"msgtype\":\"m.text\"," ++ formatted ++ "\"m.mentions\":{\"user_ids\":[\"@eve:x\",\"@bob:x\"],\"room\":true},\"m.relates_to\":{\"rel_type\":\"m.thread\",\"event_id\":\"$r\",\"is_falling_back\":true,\"m.in_reply_to\":{\"event_id\":\"$l\"}}}");
+
+    var edit = try Decoded.init(.{ .edit = .{ .event_id = "$o", .msgtype = "m.text", .mentions = &.{"@bob:x"}, .mentions_room = true } }, text);
+    defer edit.arena.deinit();
+    try edit.expectJson("{\"msgtype\":\"m.text\",\"body\":\"* " ++ text ++ "\",\"m.mentions\":{\"user_ids\":[\"@eve:x\"]},\"m.new_content\":{\"msgtype\":\"m.text\"," ++ formatted ++ "\"m.mentions\":{\"user_ids\":[\"@bob:x\",\"@eve:x\"],\"room\":true}},\"m.relates_to\":{\"rel_type\":\"m.replace\",\"event_id\":\"$o\"}}");
 }
