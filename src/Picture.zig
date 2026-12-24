@@ -36,57 +36,130 @@ pub fn knows(mime: Text) bool {
     } else false;
 }
 
-/// The picture as PNG, scaled down to what can be drawn. Null if it is another format, damaged, or
-/// the system cannot read it. Runs on any thread.
-pub fn toPng(gpa: std.mem.Allocator, bytes: Text) ?[]u8 {
+/// A PNG, scaled down to what can be drawn, and the size of the picture it was made from.
+pub const Converted = struct { png: []u8, width: ?u64, height: ?u64 };
+
+/// Null if the picture is of another format, damaged, or the system cannot read it. Runs on any thread.
+pub fn toPng(gpa: std.mem.Allocator, io: std.Io, bytes: Text) ?Converted {
     const kind = detect(bytes) orelse return null;
-    const picture = (if (kind == .webp)
+    // gdk-pixbuf aborts the process on some pictures, so it gets its own. A test has no such mode.
+    if (kind != .webp and builtin.os.tag == .linux and !builtin.is_test) return ask(gpa, io, &.{ "/proc/self/exe", helper_flag }, bytes) catch null;
+    return convert(gpa, kind, bytes) catch null;
+}
+
+fn convert(gpa: std.mem.Allocator, kind: Kind, bytes: Text) !Converted {
+    const picture = try if (kind == .webp)
         webp(gpa, bytes)
     else switch (builtin.os.tag) {
         .linux => Pixbuf.decode(gpa, bytes),
         .macos => native(gpa, bytes),
         else => error.Unsupported,
-    }) catch return null;
+    };
     defer gpa.free(picture.bgra);
-    return ui.png.encode(gpa, .{ .bytes = picture.bgra, .width = picture.width, .height = picture.height }) catch null;
+    return .{
+        .png = try ui.png.encode(gpa, .{ .bytes = picture.bgra, .width = picture.width, .height = picture.height }),
+        .width = picture.full_width,
+        .height = picture.full_height,
+    };
 }
 
-/// Premultiplied BGRA without padding.
-const Pixels = struct { bgra: []u8, width: u32, height: u32 };
+/// The argument that makes this program convert one picture from its input to its output.
+pub const helper_flag = "--convert-picture";
+const max_file = 128 * 1024 * 1024;
+
+extern "c" fn alarm(seconds: c_uint) c_uint;
+
+/// The whole work of the helper. The answer is the size, then the PNG.
+pub fn serve(gpa: std.mem.Allocator, io: std.Io) !void {
+    if (builtin.os.tag != .linux) return error.Unsupported;
+    // A hostile picture may cost neither the memory nor the time of the user. A dump would hold it.
+    try std.posix.setrlimit(.AS, .{ .cur = 2 << 30, .max = 2 << 30 });
+    _ = std.os.linux.prctl(@backingInt(std.os.linux.PR.SET_DUMPABLE), 0, 0, 0, 0);
+    _ = alarm(20);
+    var buffer: [4096]u8 = undefined;
+    var in = std.Io.File.stdin().reader(io, &buffer);
+    const bytes = try in.interface.allocRemaining(gpa, .limited(max_file));
+    defer gpa.free(bytes);
+    const done = try convert(gpa, detect(bytes) orelse return error.Unsupported, bytes);
+    defer gpa.free(done.png);
+    var head: [8]u8 = undefined;
+    std.mem.writeInt(u32, head[0..4], @intCast(done.width orelse 0), .little);
+    std.mem.writeInt(u32, head[4..8], @intCast(done.height orelse 0), .little);
+    try std.Io.File.stdout().writeStreamingAll(io, &head);
+    try std.Io.File.stdout().writeStreamingAll(io, done.png);
+}
+
+/// Has `argv` convert the picture. Whatever happens to it, this process goes on.
+fn ask(gpa: std.mem.Allocator, io: std.Io, argv: []const Text, bytes: Text) !Converted {
+    var child = try std.process.spawn(io, .{ .argv = argv, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
+    defer child.kill(io);
+    try child.stdin.?.writeStreamingAll(io, bytes);
+    child.stdin.?.close(io);
+    child.stdin = null;
+    var buffer: [4096]u8 = undefined;
+    var out = child.stdout.?.reader(io, &buffer);
+    const head = (try out.interface.takeArray(8)).*;
+    const png = try out.interface.allocRemaining(gpa, .limited(max_side * max_side * 5));
+    errdefer gpa.free(png);
+    const term = try child.wait(io);
+    if (!term.success() or !std.mem.startsWith(u8, png, "\x89PNG")) return error.Damaged;
+    return .{ .png = png, .width = std.mem.readInt(u32, head[0..4], .little), .height = std.mem.readInt(u32, head[4..8], .little) };
+}
+
+/// Premultiplied BGRA without padding, and the size before it was scaled down, if known.
+const Pixels = struct { bgra: []u8, width: u32, height: u32, full_width: ?u64, full_height: ?u64 };
 
 fn native(gpa: std.mem.Allocator, bytes: Text) !Pixels {
     const d = try ui.decodeImage(gpa, bytes, max_side);
-    return .{ .bgra = d.bgra, .width = d.w, .height = d.h };
+    return .{ .bgra = d.bgra, .width = d.w, .height = d.h, .full_width = null, .full_height = null };
 }
 
 extern fn WebPGetInfo(data: [*]const u8, size: usize, width: *c_int, height: *c_int) c_int;
 extern fn WebPDecodeBGRAInto(data: [*]const u8, size: usize, out: [*]u8, out_size: usize, stride: c_int) ?[*]u8;
 
 fn webp(gpa: std.mem.Allocator, file: Text) !Pixels {
-    const bytes = firstFrame(file);
+    const frame = firstFrame(file);
     var w: c_int = 0;
     var h: c_int = 0;
-    if (WebPGetInfo(bytes.ptr, bytes.len, &w, &h) == 0 or w <= 0 or h <= 0) return error.Damaged;
-    const width: u32 = @intCast(w);
-    const height: u32 = @intCast(h);
+    if (WebPGetInfo(frame.data.ptr, frame.data.len, &w, &h) == 0 or w <= 0 or h <= 0) return error.Damaged;
+    const width: u32 = frame.width orelse @intCast(w);
+    const height: u32 = frame.height orelse @intCast(h);
     if (@as(u64, width) * height > max_pixels) return error.TooLarge;
-    const full = try gpa.alloc(u8, @as(usize, width) * height * 4);
+    if (@as(u64, frame.x) + @as(u32, @intCast(w)) > width or @as(u64, frame.y) + @as(u32, @intCast(h)) > height) return error.Damaged;
+    const stride = @as(usize, width) * 4;
+    const full = try gpa.alloc(u8, stride * height);
     defer gpa.free(full);
-    if (WebPDecodeBGRAInto(bytes.ptr, bytes.len, full.ptr, full.len, w * 4) == null) return error.Damaged;
-    return shrink(gpa, full, width, height, width * 4, .{ 0, 1, 2, 3 });
+    @memset(full, 0);
+    const at = full[stride * frame.y + frame.x * 4 ..];
+    if (WebPDecodeBGRAInto(frame.data.ptr, frame.data.len, at.ptr, at.len, @intCast(stride)) == null) return error.Damaged;
+    return shrink(gpa, full, width, height, stride, .{ 0, 1, 2, 3 });
 }
 
+/// Where the picture is on its canvas. Without a canvas, it is all there is.
+const Frame = struct { data: Text, x: u32 = 0, y: u32 = 0, width: ?u32 = null, height: ?u32 = null };
+
 /// libwebp's plain decoder refuses animations, but takes the data of a single frame.
-fn firstFrame(file: Text) Text {
+fn firstFrame(file: Text) Frame {
+    var frame: Frame = .{ .data = file };
     var at: usize = 12;
     while (at + 8 <= file.len) {
         const len = std.mem.readInt(u32, file[at + 4 ..][0..4], .little);
         const data = file[at + 8 ..];
         if (len > data.len) break;
-        if (std.mem.eql(u8, file[at..][0..4], "ANMF")) return if (len > 16) data[16..len] else file;
+        const chunk = file[at..][0..4];
+        if (std.mem.eql(u8, chunk, "VP8X") and len >= 10) {
+            frame.width = @as(u32, std.mem.readInt(u24, data[4..7], .little)) + 1;
+            frame.height = @as(u32, std.mem.readInt(u24, data[7..10], .little)) + 1;
+        } else if (std.mem.eql(u8, chunk, "ANMF")) {
+            if (len <= 16) break;
+            frame.x = @as(u32, std.mem.readInt(u24, data[0..3], .little)) * 2;
+            frame.y = @as(u32, std.mem.readInt(u24, data[3..6], .little)) * 2;
+            frame.data = data[16..len];
+            return frame;
+        }
         at += 8 + @as(usize, len) + (len & 1);
     }
-    return file;
+    return frame;
 }
 
 /// Averages straight pixels down to `max_side`, premultiplied. `order` says where blue, green, red
@@ -115,7 +188,7 @@ fn shrink(gpa: std.mem.Allocator, src: Text, w: u32, h: u32, stride: usize, orde
         for (0..3) |i| px[i] = @intCast(sum[i] / (n * 255));
         px[3] = @intCast(sum[3] / n);
     };
-    return .{ .bgra = out, .width = nw, .height = nh };
+    return .{ .bgra = out, .width = nw, .height = nh, .full_width = w, .full_height = h };
 }
 
 /// Loaded when first needed, so nothing is missing at start without it.
@@ -172,31 +245,74 @@ const Pixbuf = struct {
 
 test "a WebP picture becomes a PNG of the same proportions, and damage is refused" {
     const gpa = std.testing.allocator;
+    const io = std.testing.io;
     const file = @embedFile("testdata/picture.webp");
-    const png = toPng(gpa, file) orelse return error.NotDecoded;
-    defer gpa.free(png);
-    const d = try ui.png.decode(gpa, png);
+    const done = toPng(gpa, io, file) orelse return error.NotDecoded;
+    defer gpa.free(done.png);
+    const d = try ui.png.decode(gpa, done.png);
     defer d.deinit(gpa);
     try std.testing.expectEqual(1024, d.width);
     try std.testing.expectEqual(512, d.height);
+    try std.testing.expect(done.width.? > 1024 and done.width.? == done.height.? * 2);
     // Red on the left, half transparent blue on the right.
     try std.testing.expectEqual([4]u8{ 0, 0, 255, 255 }, d.bgra[0..4].*);
     try std.testing.expectEqual([4]u8{ 128, 0, 0, 128 }, d.bgra[1023 * 4 ..][0..4].*);
+    for ([_]usize{ 0, 12, 20, 30, file.len / 2 }) |len| try std.testing.expect(toPng(gpa, io, file[0..len]) == null);
+    try std.testing.expect(toPng(gpa, io, "\x89PNG\r\n\x1a\n and nothing that needs help") == null);
+}
 
-    const animated = toPng(gpa, @embedFile("testdata/animated.webp")) orelse return error.NotDecoded;
-    gpa.free(animated);
-    for ([_]usize{ 0, 12, 20, 30, file.len / 2 }) |len| try std.testing.expect(toPng(gpa, file[0..len]) == null);
-    try std.testing.expect(toPng(gpa, "\x89PNG\r\n\x1a\n and nothing that needs help") == null);
+test "an animation shows its first frame in its place on the canvas, whatever the file claims" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const file = @embedFile("testdata/animated.webp");
+    var bytes: [file.len]u8 = file.*;
+    const canvas = std.mem.find(u8, file, "VP8X").? + 12;
+    const first = toPng(gpa, io, file) orelse return error.NotDecoded;
+    gpa.free(first.png);
+    // A canvas twice as wide, with the frame at its left.
+    std.mem.writeInt(u24, bytes[canvas..][0..3], @intCast(first.width.? * 2 - 1), .little);
+    const wide = toPng(gpa, io, &bytes) orelse return error.NotDecoded;
+    defer gpa.free(wide.png);
+    try std.testing.expectEqual(first.width.? * 2, wide.width.?);
+    try std.testing.expectEqual(first.height.?, wide.height.?);
+    const d = try ui.png.decode(gpa, wide.png);
+    defer d.deinit(gpa);
+    try std.testing.expectEqual(0, d.bgra[(d.width - 1) * 4 + 3]);
+    // More pixels than allowed.
+    @memset(bytes[canvas..][0..6], 0xff);
+    try std.testing.expect(toPng(gpa, io, &bytes) == null);
+    // No damage may crash.
+    for (0..file.len) |i| for ([_]u8{ 0x01, 0x80, 0xff }) |flip| {
+        bytes = file.*;
+        bytes[i] ^= flip;
+        if (toPng(gpa, io, &bytes)) |done| gpa.free(done.png);
+    };
+}
+
+test "a helper that dies, fails or talks nonsense costs only the picture" {
+    if (builtin.os.tag != .linux) return;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const large: [200_000]u8 = @splat('x');
+    for ([_]Text{ "kill -ABRT $$", "cat >/dev/null; kill -ABRT $$", "cat", "exit 0", "cat >/dev/null; printf '12345678\\211PNG'; exit 1" }) |script| {
+        if (ask(gpa, io, &.{ "/bin/sh", "-c", script }, &large)) |done| {
+            gpa.free(done.png);
+            return error.Accepted;
+        } else |_| {}
+    }
+    const done = try ask(gpa, io, &.{ "/bin/sh", "-c", "cat >/dev/null; printf '\\001\\0\\0\\0\\002\\0\\0\\0\\211PNG'" }, &large);
+    defer gpa.free(done.png);
+    try std.testing.expect(done.width.? == 1 and done.height.? == 2);
 }
 
 test "the system reads a BMP, or it is refused" {
     const gpa = std.testing.allocator;
-    const png = toPng(gpa, @embedFile("testdata/picture.bmp")) orelse {
+    const done = toPng(gpa, std.testing.io, @embedFile("testdata/picture.bmp")) orelse {
         if (builtin.os.tag == .macos) return error.NotDecoded;
         return error.SkipZigTest;
     };
-    defer gpa.free(png);
-    const d = try ui.png.decode(gpa, png);
+    defer gpa.free(done.png);
+    const d = try ui.png.decode(gpa, done.png);
     defer d.deinit(gpa);
     try std.testing.expectEqual(4, d.width);
     try std.testing.expectEqual(2, d.height);

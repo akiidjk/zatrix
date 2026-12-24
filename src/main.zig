@@ -29,6 +29,11 @@ fn hasLinuxSessionBus(vars: *const std.process.Environ.Map, io: std.Io) bool {
 }
 
 pub fn main(init: nanoui.Init) !void {
+    if (nanoui.Init == std.process.Init and @import("builtin").os.tag == .linux) {
+        var args = init.minimal.args.iterate();
+        _ = args.next();
+        if (args.next()) |arg| if (std.mem.eql(u8, arg, Picture.helper_flag)) return Picture.serve(gpa, init.io);
+    }
     const app = try nanoui.App.create(init, .{ .name = "Zatrix" });
     defer app.destroy();
     var state: State = .{ .io = app.io };
@@ -63,6 +68,7 @@ pub fn main(init: nanoui.Init) !void {
 }
 
 const matrix = @import("matrix");
+const Picture = @import("Picture.zig");
 const auth = matrix.auth;
 const gpa = std.heap.c_allocator;
 
@@ -2932,6 +2938,21 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     tester.settle(0.1);
     try std.testing.expectEqual(@as(?u64, 20), state.workspace.staged_attachment.?.width);
     try std.testing.expectEqual(@as(?u64, 60), state.workspace.staged_attachment.?.height);
+
+    // 8. The preview of a converted picture is smaller than the file, whose size goes with the message.
+    try tmp.dir.writeFile(io, .{ .sub_path = "sample.webp", .data = @embedFile("testdata/picture.webp") });
+    const webp_path = try std.fs.path.join(gpa, &.{ root, "sample.webp" });
+    defer gpa.free(webp_path);
+    try std.testing.expect(state.workspace.stageAttachment(io, webp_path));
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (state.workspace.staged_attachment.?.picture != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    const staged = state.workspace.staged_attachment.?;
+    try std.testing.expect(staged.width.? > 1024 and staged.width.? == staged.height.? * 2);
 }
 
 test "Z7 live pinned messages, members, typing indicator, deduplicated read markers, and Details invite/leave" {

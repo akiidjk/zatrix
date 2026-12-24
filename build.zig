@@ -149,6 +149,10 @@ pub fn build(b: *std.Build) void {
 /// The decoder of libwebp. Files for other processors compile to nothing.
 fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
     const source = b.dependency("libwebp", .{});
+    // Its licence asks to go with the binary.
+    for ([_][]const u8{ "COPYING", "PATENTS" }) |name| {
+        b.getInstallStep().dependOn(&b.addInstallFile(source.path(name), b.fmt("share/licenses/libwebp/{s}", .{name})).step);
+    }
     const module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     module.addIncludePath(source.path("."));
     module.addCSourceFiles(.{ .root = source.path("src"), .files = &.{

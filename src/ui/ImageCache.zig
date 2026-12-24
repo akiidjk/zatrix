@@ -34,14 +34,87 @@ pub const StagedAttachment = struct {
     height: ?u64 = null,
     /// The file, for a preview. Null if it is no picture that can be shown.
     picture: ?[]u8 = null,
+    /// Set while the picture is converted.
+    conversion: ?*Conversion = null,
+    /// The preview is not the file, so its size says nothing.
+    converted: bool = false,
     /// Tells pictures apart, also of the same path.
     id: u64 = 0,
 
     pub fn deinit(self: *StagedAttachment, gpa: std.mem.Allocator) void {
         if (self.picture) |bytes| session_mod.zeroing_gpa.free(bytes);
+        if (self.conversion) |job| job.leave();
         gpa.free(self.path);
         gpa.free(self.filename);
         self.* = undefined;
+    }
+
+    /// Reads the picture. One that NanoUI cannot draw comes later, through `poll`.
+    pub fn loadPicture(self: *StagedAttachment, io: std.Io) void {
+        const z = session_mod.zeroing_gpa;
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, self.path, z, .limited(max_entry_bytes)) catch return;
+        if (looksLikeSupportedImage(bytes, null)) {
+            self.picture = bytes;
+        } else {
+            self.conversion = Conversion.start(io, bytes);
+        }
+    }
+
+    /// True while the picture is on its way.
+    pub fn poll(self: *StagedAttachment) bool {
+        const job = self.conversion orelse return false;
+        if (!job.done.load(.acquire)) return true;
+        if (job.result) |result| {
+            self.picture = result.png;
+            self.width = result.width;
+            self.height = result.height;
+            self.converted = true;
+            job.result = null;
+        }
+        job.leave();
+        self.conversion = null;
+        return false;
+    }
+};
+
+/// Converts a picture on its own thread, which nobody has to wait for.
+const Conversion = struct {
+    io: std.Io,
+    bytes: []u8,
+    result: ?Picture.Converted = null,
+    done: std.atomic.Value(bool) = .init(false),
+    /// The thread and the attachment. The last to leave frees it.
+    users: std.atomic.Value(u8) = .init(2),
+
+    const z = session_mod.zeroing_gpa;
+
+    /// Takes the bytes.
+    fn start(io: std.Io, bytes: []u8) ?*Conversion {
+        const self = z.create(Conversion) catch {
+            z.free(bytes);
+            return null;
+        };
+        self.* = .{ .io = io, .bytes = bytes };
+        const thread = std.Thread.spawn(.{}, run, .{self}) catch {
+            z.free(bytes);
+            z.destroy(self);
+            return null;
+        };
+        thread.detach();
+        return self;
+    }
+
+    fn run(self: *Conversion) void {
+        self.result = Picture.toPng(z, self.io, self.bytes);
+        self.done.store(true, .release);
+        self.leave();
+    }
+
+    fn leave(self: *Conversion) void {
+        if (self.users.fetchSub(1, .acq_rel) != 1) return;
+        if (self.result) |result| z.free(result.png);
+        z.free(self.bytes);
+        z.destroy(self);
     }
 };
 
@@ -264,15 +337,6 @@ pub fn readFileSize(io: std.Io, path: Text) !u64 {
     const stat = try file.stat(io);
     if (stat.kind != .file) return error.NotRegularFile;
     return stat.size;
-}
-
-/// A picture file for a preview. Free with `session.zeroing_gpa`.
-pub fn readPicture(io: std.Io, path: Text) ?[]u8 {
-    const z = session_mod.zeroing_gpa;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, z, .limited(max_entry_bytes)) catch return null;
-    if (looksLikeSupportedImage(bytes, null)) return bytes;
-    defer z.free(bytes);
-    return Picture.toPng(z, bytes);
 }
 
 /// Converts a `file://` URL from a drop event into a local path, decoding `%XX`.

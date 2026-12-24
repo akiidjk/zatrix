@@ -330,9 +330,9 @@ pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
         .size = size,
         .msgtype = inferred.msgtype,
         .content_type = inferred.content_type,
-        .picture = if (inferred.msgtype == .image) ImageCache.readPicture(io, trimmed) else null,
         .id = self.staged_count,
     };
+    if (inferred.msgtype == .image) self.staged_attachment.?.loadPicture(io);
     self.staged_count += 1;
     self.setStagedNotice(null);
     self.attachment_notice = false;
@@ -2830,7 +2830,9 @@ pub fn view(
             ui.text(c, msg, .{ .size = 11, .color = tk.warning, .wrap = true });
         }
 
-        if (self.staged_attachment) |att| {
+        if (self.staged_attachment) |*staged| {
+            if (staged.poll()) c.animating = true;
+            const att = staged.*;
             var size_buf: [32]u8 = undefined;
             const size_str = MediaFiles.formatBytes(&size_buf, att.size);
             ui.key(c, "ws-staged-attachment");
@@ -2838,8 +2840,10 @@ pub fn view(
             const picture_key = c.print("staged:{d}", .{att.id});
             const picture_size = if (att.picture) |bytes| ui.imageSize(c, picture_key, bytes) else null;
             if (picture_size) |size| {
-                self.staged_attachment.?.width = @trunc(size.w);
-                self.staged_attachment.?.height = @trunc(size.h);
+                if (!att.converted) {
+                    staged.width = @trunc(size.w);
+                    staged.height = @trunc(size.h);
+                }
                 _ = ui.image(c, .{ .key = picture_key, .bytes = att.picture.?, .box = ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), 120, 72), .radius = design.radii.sm });
             } else design.icon(c, if (att.msgtype == .image or att.msgtype == .video) .image else .file_text, 14, tk.on_surface_variant);
             ui.text(c, att.filename, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
