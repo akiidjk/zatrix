@@ -252,7 +252,7 @@ test "pinning adds to the list on the server and keeps what it does not know" {
 }
 
 /// The window, signed in as alice with the member list of the room open.
-const App = struct {
+pub const App = struct {
     hub: TestHomeserver,
     tmp: std.testing.TmpDir,
     root: [:0]u8,
@@ -260,7 +260,7 @@ const App = struct {
     tester: ui.Tester,
 
     /// Without a `creator`, the room has no create or power level event.
-    fn start(self: *App, creator: ?Text, levels: Text) !void {
+    pub fn start(self: *App, creator: ?Text, levels: Text) !void {
         try startHub(&self.hub);
         if (creator) |user| try govern(&self.hub, user, levels);
         try self.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"from bob\"}");
@@ -286,7 +286,7 @@ const App = struct {
         try self.waitText("Robert");
     }
 
-    fn deinit(self: *App) void {
+    pub fn deinit(self: *App) void {
         self.tester.deinit();
         self.state.deinit();
         self.hub.deinit();
@@ -299,12 +299,12 @@ const App = struct {
         self.frame();
     }
 
-    fn frame(self: *App) void {
+    pub fn frame(self: *App) void {
         self.tester.ctx.changed = true;
         self.tester.settle(0.1);
     }
 
-    fn waitText(self: *App, text: Text) !void {
+    pub fn waitText(self: *App, text: Text) !void {
         // Generous: the machine that runs the tests may be busy.
         for (0..4000) |_| {
             self.tester.settle(0.05);
@@ -325,12 +325,12 @@ const App = struct {
         return error.TextTimeout;
     }
 
-    fn click(self: *App, label: Text) !void {
+    pub fn click(self: *App, label: Text) !void {
         try self.tester.clickText(label);
         self.frame();
     }
 
-    fn escape(self: *App) void {
+    pub fn escape(self: *App) void {
         _ = self.tester.shortcut(.{ .key = ui.Shortcut.escape });
         self.frame();
     }

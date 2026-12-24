@@ -10,6 +10,7 @@ const Action = @import("Action.zig");
 const Crypto = @import("Crypto.zig");
 const Media = @This();
 const Picture = @import("../Picture.zig");
+const ImageCache = @import("../ui/ImageCache.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
 const Session = matrix.auth.Session;
@@ -234,6 +235,7 @@ fn execute(self: *Media, slot: *Slot, job: Job) anyerror!?Outcome {
         .fetch_thumbnail => |r| try self.thumbnail(a, slot, job, r),
         .save_media => |r| try self.save(a, slot, job, r.source, r.path, r.overwrite),
         .send_media => |*r| try self.upload(a, slot, job, r),
+        .set_avatar => |r| try setAvatar(a, slot, job, r.path),
         else => unreachable,
     };
 }
@@ -366,6 +368,28 @@ fn thumbnail(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request:
         .progress = slot.callback(),
     };
     return self.fetchPlain(a, slot, job, key, null, options);
+}
+
+fn setAvatar(a: std.mem.Allocator, slot: *Slot, job: Job, path: Text) !Outcome {
+    const io = job.io;
+    if (job.offline) return refuse(.offline);
+    var bytes: Text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(ImageCache.max_entry_bytes)) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.StreamTooLong => refuse(.too_large),
+        else => fileFailure(err),
+    };
+    // Other clients read fewer formats.
+    if (try Picture.toPng(a, io, bytes)) |converted| bytes = converted.png;
+    const content_type = ImageCache.contentType(bytes) orelse return refuse(.file);
+    var reader: std.Io.Reader = .fixed(bytes);
+    const uri = switch (try matrix.media.upload(job.http, a, &slot.session, &reader, bytes.len, .{ .content_type = content_type, .progress = slot.callback() })) {
+        .uploaded => |uri| matrix.MxcUri.parse(uri) catch return refuse(.invalid_response),
+        .failed => |reason| return .{ .failed = .from(reason, io) },
+    };
+    return switch (try matrix.profile.set(job.http, a, &slot.session, .{ .avatar_url = uri }, .{})) {
+        .done => .done,
+        .failed => |reason| .{ .failed = .from(reason, io) },
+    };
 }
 
 /// Writes the media to `path`, which appears only once the file is complete and verified.

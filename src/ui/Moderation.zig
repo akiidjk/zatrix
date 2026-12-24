@@ -5,6 +5,7 @@ const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
+const Avatars = @import("Avatars.zig");
 const Moderation = @This();
 const Client = Inbox.Moderation;
 const Text = []const u8;
@@ -17,6 +18,7 @@ pub const Env = struct {
     /// Scopes text fields, so no undo history crosses sessions or rooms.
     generation: u64,
     seen_edit_ids: *std.AutoHashMapUnmanaged(u64, void),
+    avatars: *Avatars,
 };
 
 /// Where a request was started, which is where its failure shows.
@@ -250,7 +252,7 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
         const top = ui.div(c).row().wFull().gap(12).itemsCenter();
         defer top.end();
         const avatar = ui.div(c).size(48, 48).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
-        ui.text(c, @import("../Workspace.zig").initial(name orelse user_id), .{ .size = 18, .weight = .bold });
+        env.avatars.view(c, avatar, user_id, @import("../Workspace.zig").initial(name orelse user_id), 48, sys.radius, 18);
         avatar.end();
         const column = ui.div(c).column().grow().gap(2);
         defer column.end();
@@ -396,7 +398,7 @@ pub fn others(self: *Moderation, c: *ui.Context, sys: design.System) void {
         ui.key(c, c.print("invited:{s}", .{invited.user_id}));
         const box = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
         defer box.end();
-        if (person(c, sys, invited.user_id, invited.display_name)) self.open(c, invited.user_id);
+        if (person(c, sys, self.env.?.avatars, invited.user_id, invited.display_name)) self.open(c, invited.user_id);
     }
     if (found.banned_count == 0) return;
     ui.key(c, "banned");
@@ -420,14 +422,14 @@ pub fn others(self: *Moderation, c: *ui.Context, sys: design.System) void {
 }
 
 /// A row that selects a person. True when it was pressed.
-pub fn person(c: *ui.Context, sys: design.System, user_id: Text, display_name: ?Text) bool {
+pub fn person(c: *ui.Context, sys: design.System, avatars: *Avatars, user_id: Text, display_name: ?Text) bool {
     const tk = sys.tokens;
     const label = design.clip(display_name orelse user_id);
     const row = ui.div(c).row().wFull().gap(10).itemsCenter().control();
     const interaction = c.interact(row.index, .{ .focusable = true });
     c.addA11y(row.index, .button, label, "", false, true);
     const avatar = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
-    ui.text(c, @import("../Workspace.zig").initial(label), .{ .size = 10, .weight = .bold });
+    avatars.view(c, avatar, user_id, @import("../Workspace.zig").initial(label), 28, sys.radius, 10);
     avatar.end();
     const column = ui.div(c).column().grow().gap(1);
     ui.text(c, label, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
@@ -511,7 +513,7 @@ fn textSetting(self: *Moderation, c: *ui.Context, sys: design.System, control: C
 
 /// Full-pane Stitch Room Moderation & Access view backed by real room moderation state.
 /// Returns true when the user navigates back to the timeline.
-pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.Room, user_id: Text) bool {
+pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *Avatars, room: Inbox.Room, user_id: Text) bool {
     const tk = sys.tokens;
     const compact = c.size.w < design.space.compact_breakpoint;
     var back = false;
@@ -649,7 +651,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inb
             const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
             {
                 const self_row = ui.div(c).column().wFull().p(12).gap(6);
-                if (person(c, sys, user_id, "You (signed in)")) self.open(c, user_id);
+                if (person(c, sys, avatars, user_id, "You (signed in)")) self.open(c, user_id);
                 self_row.end();
             }
             for (room.members) |member| {
@@ -657,7 +659,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, room: Inb
                 design.hLine(c, tk.outline_variant);
                 ui.key(c, c.print("fmem:{s}", .{member.user_id}));
                 const mrow = ui.div(c).column().wFull().p(12).gap(6);
-                if (person(c, sys, member.user_id, member.display_name)) self.open(c, member.user_id);
+                if (person(c, sys, avatars, member.user_id, member.display_name)) self.open(c, member.user_id);
                 mrow.end();
             }
             table.end();

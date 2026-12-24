@@ -82,10 +82,18 @@ pub const Request = union(enum) {
     send_relation: SendRelation,
     redact_event: RedactEvent,
 
+    /// The profile of the account, as the server has it.
+    own_profile,
+    /// Empty for none.
+    set_display_name: Text,
+    /// Uploads a local picture and shows it to everyone.
+    set_avatar: struct { path: Text },
+    remove_avatar,
+
     /// Transfers run beside the sync loop, and everything else runs inside the work step.
     pub fn isTransfer(self: Request) bool {
         return switch (self) {
-            .fetch_media, .fetch_thumbnail, .save_media => true,
+            .fetch_media, .fetch_thumbnail, .save_media, .set_avatar => true,
             .send_media => |media| media.uploaded == null,
             else => false,
         };
@@ -187,6 +195,7 @@ pub const Outcome = union(enum) {
     search_page: Search.Page,
     history_page: Search.HistoryPage,
     activity: Moderation.Activity,
+    profile: struct { display_name: ?Text = null, avatar_url: ?Text = null },
     backfilled: struct {
         saved: usize,
         /// The room has another gap that can be fetched with the same request.

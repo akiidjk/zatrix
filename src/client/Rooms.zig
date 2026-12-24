@@ -34,6 +34,14 @@ pub fn run(
         .knock_room => |r| return try convert(io, try rooms.knock(http, a, session, r, .{})),
         .space_hierarchy => |r| return try hierarchy(io, a, http, session, .{ .room_id = r.room_id, .from = r.from, .limit = page_size }),
         .public_rooms => |r| return try publicRooms(io, a, http, session, r),
+        .own_profile => return switch (try matrix.profile.get(http, a, session, session.user_id, .{})) {
+            .profile => |found| .{ .profile = .{ .display_name = found.display_name, .avatar_url = if (found.avatar_url) |uri| uri.bytes else null } },
+            .not_found => .{ .profile = .{} },
+            .failed => |reason| .{ .failed = .from(reason, io) },
+        },
+        // Any server knows an empty name as none, and only newer ones can delete.
+        .set_display_name => |name| return try convert(io, try matrix.profile.set(http, a, session, .{ .display_name = name }, .{})),
+        .remove_avatar => return try convert(io, try matrix.profile.delete(http, a, session, "avatar_url", .{})),
         else => return null,
     }
 }

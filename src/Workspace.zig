@@ -14,6 +14,8 @@ const ThreadView = @import("ui/ThreadView.zig");
 const MediaFiles = @import("ui/MediaFiles.zig");
 const ImageCache = @import("ui/ImageCache.zig");
 const PictureViewer = @import("ui/PictureViewer.zig");
+const Avatars = @import("ui/Avatars.zig");
+const Profile = @import("ui/Profile.zig");
 const ConnectionStates = @import("ui/ConnectionStates.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Settings = @import("ui/Settings.zig");
@@ -222,6 +224,8 @@ staged_count: u64 = 0,
 staged_notice: ?[]u8 = null,
 image_cache: ImageCache = .{},
 picture_viewer: PictureViewer = .{},
+avatars: Avatars = .{},
+profile: Profile = .{},
 transfers: std.ArrayList(Transfer) = .empty,
 /// Pictures that were loaded without being asked for, by the hash of their cache key.
 /// True once loaded: if the cache forgets such a picture, it may load again after it left the view.
@@ -575,6 +579,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     if (self.active_thread_root) |t| gpa.free(t);
     self.image_cache.deinit();
     self.picture_viewer.deinit();
+    self.avatars.deinit();
+    self.profile.deinit();
     self.silent_action_ids.deinit(gpa);
     var rec_iter = self.last_receipts.iterator();
     while (rec_iter.next()) |entry| {
@@ -1185,7 +1191,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             if (sys.chat.avatars) {
                 const avatar = ui.div(c).size(34, 34).rounded(sys.radius).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center().control();
                 const hit = c.interact(avatar.index, .{});
-                ui.text(c, initial(m.sender), .{ .size = 12, .weight = .bold });
+                self.avatars.view(c, avatar, m.sender, initial(m.sender), 34, sys.radius, 12);
                 avatar.end();
                 if (hit.clicked) self.moderation.open(c, m.sender);
             }
@@ -1392,7 +1398,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         };
-        if (self.moderation.complete(&act)) {
+        if (self.moderation.complete(&act) or self.avatars.complete(&act) or self.profile.complete(&self.worker, &act)) {
             any = true;
             idx += 1;
             continue;
@@ -1793,7 +1799,7 @@ fn viewSpacesRail(
         self.main_view = if (self.main_view == .settings) .timeline else .settings;
     }
     const avatar_btn = ui.div(c).size(32, 32).roundedFull().bg(tk.surface_high).border(tk.outline_variant).borderW(1).center().tooltip(user_id, .{}).control();
-    ui.text(c, initial(user_id), .{ .size = 11, .weight = .bold });
+    self.avatars.view(c, avatar_btn, user_id, initial(user_id), 32, 16, 11);
     const status_dot = ui.div(c).absolute().offset(22, 22).size(9, 9).roundedFull().bg(if (self.worker.offline) tk.warning else tk.success).border(tk.surface_lowest).borderW(1.5);
     status_dot.end();
     avatar_btn.end();
@@ -1988,7 +1994,7 @@ fn viewSidePanel(
                 const own_hit = c.interact(row.index, .{ .focusable = true });
                 c.addA11y(row.index, .button, "You (signed in)", "", false, true);
                 const av = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
-                ui.text(c, initial(user_id), .{ .size = 10, .weight = .bold });
+                self.avatars.view(c, av, user_id, initial(user_id), 28, sys.radius, 10);
                 av.end();
                 const col = ui.div(c).column().grow().gap(1);
                 ui.text(c, user_id, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
@@ -2004,7 +2010,7 @@ fn viewSidePanel(
                     other_count += 1;
                     ui.key(c, c.print("mem:{s}", .{member.user_id}));
                     const mcard = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-                    if (Moderation.person(c, sys, member.user_id, member.display_name)) self.moderation.open(c, member.user_id);
+                    if (Moderation.person(c, sys, &self.avatars, member.user_id, member.display_name)) self.moderation.open(c, member.user_id);
                     if (crypto_ready) {
                         const act_row = ui.div(c).row().wFull().gap(6);
                         if (ui.button(c, "Verify", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
@@ -2372,9 +2378,16 @@ pub fn view(
     if (active) |room| {
         if (!std.mem.eql(u8, self.selected orelse "", room.id)) self.select(io, room.id);
     } else if (self.selected != null) self.select(io, null);
+    self.avatars.worker = if (session != null) &self.worker else null;
+    self.avatars.load = system.chat.auto_pictures;
+    self.avatars.room = null;
+    for (self.worker.rooms.items) |*room| if (std.mem.eql(u8, room.id, self.selected orelse "")) {
+        self.avatars.room = &room.avatars;
+    };
+    if (self.main_view != .settings) self.profile.asked = false;
     self.moderation.env = null;
     if (session != null) if (self.selected) |id| {
-        self.moderation.env = .{ .worker = &self.worker, .room = id, .generation = self.session_generation, .seen_edit_ids = &self.seen_edit_ids };
+        self.moderation.env = .{ .worker = &self.worker, .room = id, .generation = self.session_generation, .seen_edit_ids = &self.seen_edit_ids, .avatars = &self.avatars };
         self.moderation.focus(&self.worker, id);
     };
     if (session) |s| if (self.selected) |id| {
@@ -2460,6 +2473,8 @@ pub fn view(
             .verifications = self.worker.verifications.items,
             .setup = if (session != null) &self.setup else null,
             .worker = &self.worker,
+            .profile = if (session != null) &self.profile else null,
+            .avatars = &self.avatars,
             .notice = self.action_notice,
             .rooms = rooms,
         });
@@ -2816,7 +2831,7 @@ pub fn view(
         },
         .moderation => {
             if (active) |room| {
-                if (self.moderation.viewFull(c, system, room, user_id)) {
+                if (self.moderation.viewFull(c, system, &self.avatars, room, user_id)) {
                     self.main_view = .timeline;
                     c.changed = true;
                 }
@@ -2974,6 +2989,7 @@ pub fn view(
             .me = s.user_id,
             .can_send = !room.encrypted or ready,
             .members = room.members,
+            .avatars = &self.avatars,
             .messages = messages,
             .compact = compact,
             .can_redact_others = if (self.moderation.state()) |found| found.redact_others != .denied else false,

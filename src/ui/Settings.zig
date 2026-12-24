@@ -3,6 +3,8 @@ const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const EncryptionSetup = @import("EncryptionSetup.zig");
+const Profile = @import("Profile.zig");
+const Avatars = @import("Avatars.zig");
 const PushRules = @import("../client/PushRules.zig");
 const Settings = @This();
 
@@ -30,7 +32,7 @@ pub const Tab = enum(usize) {
     fn shortLabel(self: Tab) []const u8 {
         return switch (self) {
             .appearance => "Appearance",
-            .account => "Security",
+            .account => "Account",
             .notifications => "Notifications",
             .accessibility => "Accessibility",
             .shortcuts => "Shortcuts",
@@ -58,6 +60,9 @@ pub const E2EEState = struct {
     /// Set for a signed-in session.
     setup: ?*EncryptionSetup = null,
     worker: ?*Inbox.Worker = null,
+    /// Set for a signed-in session, like `avatars`.
+    profile: ?*Profile = null,
+    avatars: ?*Avatars = null,
     notice: ?[]const u8 = null,
     rooms: []const Inbox.Room = &.{},
 };
@@ -389,15 +394,19 @@ fn viewAccount(
     var action = existing;
 
     const card = design.sectionCard(c, sys);
-    const row = ui.div(c).row().wFull().itemsCenter().gap(14);
-    const av = ui.div(c).size(48, 48).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
-    design.icon(c, .users, 20, sys.theme.text);
-    av.end();
-    const info = ui.div(c).column().grow().gap(3);
-    ui.text(c, user_id, .{ .size = sys.scaleFont(15), .weight = .semibold, .truncate = .ellipsis });
-    ui.text(c, if (is_preview) "Offline UI preview account" else "Signed-in Matrix account", .{ .size = 12, .color = tk.on_surface_variant });
-    info.end();
-    row.end();
+    if (e2ee.profile) |profile| {
+        profile.view(c, sys, e2ee.worker.?, e2ee.avatars.?, user_id);
+    } else {
+        const row = ui.div(c).row().wFull().itemsCenter().gap(14);
+        const av = ui.div(c).size(48, 48).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
+        design.icon(c, .users, 20, sys.theme.text);
+        av.end();
+        const info = ui.div(c).column().grow().gap(3);
+        ui.text(c, user_id, .{ .size = sys.scaleFont(15), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, if (is_preview) "Offline UI preview account" else "Signed-in Matrix account", .{ .size = 12, .color = tk.on_surface_variant });
+        info.end();
+        row.end();
+    }
     card.end();
 
     // E2EE & device verification

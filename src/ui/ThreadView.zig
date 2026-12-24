@@ -3,6 +3,7 @@ const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const MessageActions = @import("MessageActions.zig");
+const Avatars = @import("Avatars.zig");
 const MessageText = @import("MessageText.zig");
 const ThreadView = @This();
 
@@ -90,7 +91,7 @@ pub fn view(
 
     {
         const root_box = ui.div(c).column().wFull().p(12).gap(6).bg(tk.surface);
-        _ = renderReplyRow(c, sys, sample_root);
+        _ = renderReplyRow(c, sys, sample_root, null);
         root_box.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -100,7 +101,7 @@ pub fn view(
         const stream = ui.div(c).column().wFull().grow().scrollY().p(12).gap(12);
         ui.text(c, c.print("{d} replies", .{sample_replies.len + self.local_replies.items.len}), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
         for (sample_replies) |rep| {
-            _ = renderReplyRow(c, sys, rep);
+            _ = renderReplyRow(c, sys, rep, null);
         }
         for (self.local_replies.items, 0..) |body, i| {
             ui.key(c, c.print("local-reply:{d}", .{i}));
@@ -109,7 +110,7 @@ pub fn view(
                 .initials = "YO",
                 .time = "Now",
                 .body = body,
-            });
+            }, null);
         }
         stream.end();
     }
@@ -318,7 +319,7 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actio
         .body = m.body,
         .edited = m.edited,
         .redacted = m.redacted,
-    });
+    }, if (actions) |a| (if (a.env) |env| env.avatars else null) else null);
     if (actions) |a| {
         if (user_hit) a.showUser(m.sender);
         _ = a.failedMessage(c, m);
@@ -338,14 +339,14 @@ fn senderInitial(sender: []const u8) []const u8 {
 }
 
 /// True when the avatar or name was pressed.
-fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply) bool {
+fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Avatars) bool {
     var hit = false;
     const tk = sys.tokens;
     const row = ui.div(c).row().wFull().gap(8);
     if (sys.chat.avatars) {
         const av = ui.div(c).size(26, 26).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center().control();
         hit = c.interact(av.index, .{}).clicked;
-        ui.text(c, rep.initials, .{ .size = 10, .weight = .bold });
+        if (avatars) |a| a.view(c, av, rep.sender, rep.initials, 26, sys.radius, 10) else ui.text(c, rep.initials, .{ .size = 10, .weight = .bold });
         av.end();
     }
     {

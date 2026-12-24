@@ -24,6 +24,7 @@ events: std.ArrayList(Event) = .empty,
 /// State set after the start, besides the joined members of `rooms`. The latest of a key wins.
 state: std.ArrayList(struct { room: Text, value: Value }) = .empty,
 account_data: std.StringArrayHashMapUnmanaged(Value) = .empty,
+profiles: std.StringArrayHashMapUnmanaged(ObjectMap) = .empty,
 backups: std.ArrayList(Backup) = .empty,
 media: std.ArrayList(struct { bytes: Text, content_type: Text }) = .empty,
 max_upload: usize = 1024 * 1024,
@@ -220,6 +221,18 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
             return empty;
         }
         return reply(a, self.account_data.get(path) orelse return not_found);
+    }
+    if (std.mem.startsWith(u8, path, "profile/")) {
+        // By user, then by field.
+        const end = std.mem.findScalarPos(u8, path, "profile/".len, '/') orelse path.len;
+        const entry = try self.profiles.getOrPut(a, path[0..end]);
+        if (!entry.found_existing) entry.value_ptr.* = .empty;
+        if (is_get) return reply(a, Value{ .object = entry.value_ptr.* });
+        const field = path[end + 1 ..];
+        if (std.mem.eql(u8, request.method, "DELETE")) {
+            _ = entry.value_ptr.orderedRemove(field);
+        } else try entry.value_ptr.put(a, field, body.object.get(field).?);
+        return empty;
     }
     if (std.mem.startsWith(u8, path, "rooms/")) return self.roomRequest(request.method, user, device, path["rooms/".len..], body);
     return error.UnexpectedTarget;

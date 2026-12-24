@@ -41,6 +41,7 @@ pub const Env = struct {
     can_pin: bool = false,
     pinned: []const Text = &.{},
     members: []const Inbox.RoomMember = &.{},
+    avatars: ?*@import("Avatars.zig") = null,
     messages: []const Inbox.Message,
     /// `messages` as the user sees them, after `project`.
     shown: []const Inbox.Message = &.{},

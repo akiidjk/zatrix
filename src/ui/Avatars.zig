@@ -1,0 +1,82 @@
+//! The pictures of users, as small as they are drawn. A user without one, or whose picture is not
+//! loaded, has an initial instead.
+const std = @import("std");
+const matrix = @import("matrix");
+const ui = @import("nanoui").ui;
+const Inbox = @import("../Inbox.zig");
+const ImageCache = @import("ImageCache.zig");
+const Avatars = @This();
+const Text = []const u8;
+const gpa = std.heap.c_allocator;
+
+/// Twice the largest one drawn, for dense screens.
+const pixels = 96;
+
+cache: ImageCache = .{ .cap_entries = 512 },
+/// Hashes of the pictures asked for. One that fails is not asked for again in this session.
+asked: std.AutoHashMapUnmanaged(u64, void) = .empty,
+/// The running requests.
+loading: std.AutoHashMapUnmanaged(u64, void) = .empty,
+/// Null in a preview. Set for the frame, like `room`.
+worker: ?*Inbox.Worker = null,
+/// The pictures in the shown room, by user.
+room: ?*const std.StringHashMapUnmanaged(Text) = null,
+/// Whether pictures load without being asked for.
+load: bool = true,
+
+pub fn deinit(self: *Avatars) void {
+    self.cache.deinit();
+    self.asked.deinit(gpa);
+    self.loading.deinit(gpa);
+    self.* = .{};
+}
+
+/// Fills the open `box`, a square of `side`, for a user of the shown room.
+pub fn view(self: *Avatars, c: *ui.Context, box: ui.Div, user_id: Text, fallback: Text, side: f32, radius: f32, size: f32) void {
+    const url = if (self.room) |urls| urls.get(user_id) else null;
+    if (!self.picture(c, box, url, side, radius)) ui.text(c, fallback, .{ .size = size, .weight = .bold });
+}
+
+/// False while there is no picture to draw.
+pub fn picture(self: *Avatars, c: *ui.Context, box: ui.Div, url: ?Text, side: f32, radius: f32) bool {
+    const uri = matrix.MxcUri.parse(url orelse return false) catch return false;
+    // As of the last frame. Lists draw every row, and only what is seen may load.
+    const rect = c.rects.get(c.node(box.index).id) orelse return false;
+    const seen = rect.y < c.size.h and rect.y + rect.h > 0;
+    // A message can show the same file in full.
+    const key = c.print("avatar:{s}", .{uri.bytes});
+    if (self.cache.peek(key)) |bytes| {
+        if (seen) _ = self.cache.get(key);
+        return bytes.len > 0 and ImageCache.thumbnail(c, key, bytes, side, radius);
+    }
+    if (seen and self.load) self.request(uri, key);
+    return false;
+}
+
+fn request(self: *Avatars, uri: matrix.MxcUri, key: Text) void {
+    const worker = self.worker orelse return;
+    if (worker.offline or !worker.ready) return;
+    const seen = self.asked.getOrPut(gpa, std.hash.Wyhash.hash(0, key)) catch return;
+    if (seen.found_existing) return;
+    const id = worker.submit(.{ .fetch_thumbnail = .{
+        .content = .{ .msgtype = .image, .body = "", .source = .{ .plain = uri } },
+        .width = pixels,
+        .height = pixels,
+        .method = .crop,
+    } }) orelse return;
+    self.loading.put(gpa, id, {}) catch {};
+}
+
+/// Takes the answer to a request of this. False for any other action, which the caller keeps.
+pub fn complete(self: *Avatars, action: *Inbox.Action) bool {
+    if (!self.loading.remove(action.id)) return false;
+    defer action.deinit();
+    const outcome = action.outcome.?;
+    if (outcome != .media) return true;
+    var buffer: [512]u8 = undefined;
+    const key = std.fmt.bufPrint(&buffer, "avatar:{s}", .{action.request.fetch_thumbnail.content.source.plain.bytes}) catch return true;
+    // Evicted later, it may load again.
+    _ = self.asked.remove(std.hash.Wyhash.hash(0, key));
+    if (!self.cache.put(key, outcome.media.bytes, outcome.media.content_type)) self.cache.putBroken(key);
+    return true;
+}

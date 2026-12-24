@@ -698,6 +698,7 @@ test {
     _ = @import("encryption_test.zig");
     _ = @import("notifications_test.zig");
     _ = @import("moderation_test.zig");
+    _ = @import("profile_test.zig");
     _ = @import("search_tests.zig");
 }
 
@@ -2647,7 +2648,7 @@ test "Stitch settings switches presets, customizes density and accent, and reset
     try std.testing.expect(tester.hasText("Custom"));
 
     // Check Security & Shortcuts tabs
-    try tester.clickText("Security");
+    try tester.clickText("Account");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("End-to-end encryption & verification"));
     try tester.clickText("Shortcuts");
@@ -2683,7 +2684,7 @@ test "Stitch compact window collapses rail and panels cleanly at 375px" {
     tester.ctx.changed = true;
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Appearance"));
-    try std.testing.expect(tester.hasText("Security"));
+    try std.testing.expect(tester.hasText("Account"));
     try tester.clickText("Done");
     tester.settle(0.2);
     try std.testing.expectEqual(@import("Workspace.zig").MainView.timeline, state.workspace.main_view);
