@@ -213,6 +213,8 @@ const Parser = struct {
     quoting: bool = false,
     /// No fence closes any more, so none is looked for again.
     endless_fence: bool = false,
+    /// What `inlineText` got, also while it is in a part of it.
+    line: Text = "",
 
     fn finish(p: *Parser) !void {
         if (p.open) try p.finishAs(if (p.quoting) .quote else .text);
@@ -233,6 +235,7 @@ const Parser = struct {
 
     /// Each level sets another part of `look`, so it nests at most three deep.
     fn inlineText(p: *Parser, s: Text, look: Look) error{OutOfMemory}!void {
+        if (look == Look{}) p.line = s;
         // A marker without an end has none for later ones either, so a long line is not searched
         // again and again.
         var endless: [6]bool = @splat(false);
@@ -265,7 +268,7 @@ const Parser = struct {
                     const label = s[i + 1 .. middle];
                     if (url.len > 0 and end < s.len and s[end] == ')' and honest(label)) {
                         try p.emit(s[plain..i], look, null);
-                        const apart = startsApart(p.out.items) and endsApart(s[end + 1 ..]);
+                        const apart = startsApart(p.out.items) and endsApart(p.line[@intFromPtr(s.ptr) - @intFromPtr(p.line.ptr) + end + 1 ..]);
                         try p.emit(label, look, url);
                         // A label can look like another address than it opens, also together with
                         // what is next to it.
@@ -423,6 +426,7 @@ fn onlyWords(label: Text) bool {
 
 /// Whether the label is an address at this host, without the scheme.
 fn names(label: Text, target: Text) bool {
+    if (std.mem.findAny(u8, label, " \t\r") != null) return false;
     const shown = label[0 .. std.mem.findAny(u8, label, "/?#") orelse label.len];
     return std.ascii.eqlIgnoreCase(withoutWww(shown), withoutWww(target));
 }
@@ -436,10 +440,14 @@ fn startsApart(before: Text) bool {
 }
 
 fn endsApart(after: Text) bool {
+    const blanks = " \t\r\n";
     const rest = after[std.mem.findNone(u8, after, "*_~") orelse after.len ..];
-    if (rest.len == 0) return true;
-    if (rest[0] == '.' or rest[0] == ':') return rest.len == 1 or std.mem.findScalar(u8, " \t\r\n", rest[1]) != null;
-    return std.mem.findScalar(u8, " \t\r\n)]},;!?\"'", rest[0]) != null;
+    // Text in parentheses could pose as the host that is shown there.
+    const next = std.mem.findNone(u8, rest, blanks ++ "*_~") orelse return true;
+    if (rest[next] == '(' or rest[next] == '[' and next + 1 < rest.len and rest[next + 1] == '(') return false;
+    if (next > 0 and std.mem.findScalar(u8, blanks, rest[0]) != null) return true;
+    if (std.mem.findScalar(u8, ".:,;", rest[0]) != null) return rest.len == 1 or std.mem.findScalar(u8, blanks, rest[1]) != null;
+    return std.mem.findScalar(u8, ")]}!?\"'", rest[0]) != null;
 }
 
 fn expectBlocks(body: Text, expected: Text) !void {
@@ -513,6 +521,11 @@ test "web addresses are links without the punctuation around them" {
     // Also in pieces.
     try expectBlocks("[good](http://b)[.example](http://b)", "text(<@http://b:good><@http://b: (><@http://b:b><@http://b:)><@http://b:.example><@http://b: (><@http://b:b><@http://b:)>)");
     try expectBlocks("**[good](http://b)**[.example](http://b)", "text(<b@http://b:good><@http://b:.example><@http://b: (><@http://b:b><@http://b:)>)");
+    // Also with what follows the emphasis, and with what poses as the host.
+    try expectBlocks("**[good](http://b)**.example", "text(<b@http://b:good><b@http://b: (><b@http://b:b><b@http://b:)>.example)");
+    try expectBlocks("[in](http://b) (good.example)", "text(<@http://b:in><@http://b: (><@http://b:b><@http://b:)> (good.example))");
+    try expectBlocks("[in](http://b),com", "text(<@http://b:in><@http://b: (><@http://b:b><@http://b:)>,com)");
+    try expectBlocks("[b/ good.example](http://b)", "text(<@http://b:b/ good.example><@http://b: (><@http://b:b><@http://b:)>)");
     try expectBlocks("([the docs: part 2.](http://b)), **[имя](http://b)**.", "text((<@http://b:the docs: part 2.>), <b@http://b:имя>.)");
     try expectBlocks("https://пример.рф/x https://。", "text(<@https://пример.рф/x:https://пример.рф/x> https://。)");
     try std.testing.expectEqualStrings("bad.example", host("https://good.example@bad.example/x"));
