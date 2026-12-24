@@ -1,0 +1,659 @@
+//! Basic Markdown in the text of a message. What it does not understand stays as written.
+const std = @import("std");
+const matrix = @import("matrix");
+const Text = []const u8;
+
+/// Zatrix shows a longer text as written.
+pub const max_shown = 16 * 1024;
+
+pub const Look = packed struct { bold: bool = false, italic: bool = false, strike: bool = false, code: bool = false };
+pub const Run = struct { start: usize, end: usize, look: Look, url: ?Text = null };
+pub const Block = struct {
+    kind: union(enum) { text, heading: usize, quote, code },
+    /// Without markers.
+    text: Text,
+    /// In order and apart from each other. Text between them has no style.
+    runs: []const Run = &.{},
+};
+
+pub const Document = struct {
+    blocks: []const Block,
+    /// The Matrix IDs in the text, each once, and whether it names `@room`. Those in quotes, code
+    /// and links do not count.
+    user_ids: []const Text,
+    room: bool,
+};
+
+/// The result borrows from `body`. Pass an arena.
+pub fn parse(a: std.mem.Allocator, body: Text) error{OutOfMemory}!Document {
+    var p: Parser = .{ .a = a };
+    var lines = std.mem.splitScalar(u8, body, '\n');
+    while (lines.next()) |line| {
+        if (!p.endless_fence and fence(line)) if (closingFence(lines.rest())) |code_len| {
+            try p.finish();
+            const code = lines.rest()[0..code_len];
+            try p.blocks.append(a, .{ .kind = .code, .text = std.mem.trimEnd(u8, code, "\r\n") });
+            lines.index = lines.index.? + code_len;
+            // The line of the closing fence.
+            _ = lines.next();
+            continue;
+        } else {
+            p.endless_fence = true;
+        };
+        if (headingLevel(line)) |level| {
+            try p.finish();
+            p.quoting = false;
+            try p.inlineText(std.mem.trim(u8, line[level..], " \r"), .{});
+            try p.finishAs(.{ .heading = level });
+            continue;
+        }
+        const quoted = std.mem.startsWith(u8, line, "> ") or std.mem.eql(u8, line, ">");
+        if (p.open and quoted != p.quoting) try p.finish();
+        if (p.open) try p.out.append(a, '\n');
+        p.open = true;
+        p.quoting = quoted;
+        var rest = if (quoted) line[@min(2, line.len)..] else line;
+        const indent = rest.len - std.mem.trimStart(u8, rest, " ").len;
+        for ([_]Text{ "- ", "* ", "+ " }) |bullet| if (std.mem.startsWith(u8, rest[indent..], bullet)) {
+            try p.out.appendSlice(a, rest[0..indent]);
+            try p.out.appendSlice(a, "• ");
+            rest = rest[indent + bullet.len ..];
+            break;
+        };
+        try p.inlineText(rest, .{});
+    }
+    try p.finish();
+    return .{ .blocks = p.blocks.items, .user_ids = p.user_ids.items, .room = p.room };
+}
+
+fn fence(line: Text) bool {
+    const rest = std.mem.trim(u8, line, " \r");
+    // The rest of the line can name a language, which does not show. More than a word would be lost.
+    return std.mem.startsWith(u8, rest, "```") and std.mem.findAny(u8, rest[3..], "` ") == null;
+}
+
+/// The length of the code before the closing fence.
+fn closingFence(rest: Text) ?usize {
+    var at: usize = 0;
+    var lines = std.mem.splitScalar(u8, rest, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.eql(u8, std.mem.trim(u8, line, " \r"), "```")) return at;
+        at += line.len + 1;
+    }
+    return null;
+}
+
+fn headingLevel(line: Text) ?usize {
+    const level = std.mem.findNone(u8, line, "#") orelse return null;
+    return if (level >= 1 and level <= 6 and line[level] == ' ' and std.mem.trim(u8, line[level..], " \r").len > 0) level else null;
+}
+
+const Parser = struct {
+    a: std.mem.Allocator,
+    blocks: std.ArrayList(Block) = .empty,
+    out: std.ArrayList(u8) = .empty,
+    runs: std.ArrayList(Run) = .empty,
+    user_ids: std.ArrayList(Text) = .empty,
+    room: bool = false,
+    open: bool = false,
+    quoting: bool = false,
+    /// No fence closes any more, so none is looked for again.
+    endless_fence: bool = false,
+    /// What `inlineText` got, also while it is in a part of it.
+    line: Text = "",
+
+    fn finish(p: *Parser) !void {
+        if (p.open) try p.finishAs(if (p.quoting) .quote else .text);
+    }
+
+    fn finishAs(p: *Parser, kind: @FieldType(Block, "kind")) !void {
+        try p.blocks.append(p.a, .{ .kind = kind, .text = try p.out.toOwnedSlice(p.a), .runs = try p.runs.toOwnedSlice(p.a) });
+        p.open = false;
+    }
+
+    fn emit(p: *Parser, text: Text, look: Look, url: ?Text) !void {
+        if (text.len == 0) return;
+        const start = p.out.items.len;
+        try p.out.appendSlice(p.a, text);
+        if (look == Look{} and url == null) return;
+        try p.runs.append(p.a, .{ .start = start, .end = p.out.items.len, .look = look, .url = url });
+    }
+
+    fn mention(p: *Parser, user: Text) !void {
+        // More do not fit into an event.
+        if (p.user_ids.items.len == 2048) return;
+        for (p.user_ids.items) |known| if (std.mem.eql(u8, known, user)) return;
+        try p.user_ids.append(p.a, user);
+    }
+
+    /// Each level sets another part of `look`, so it nests at most three deep.
+    fn inlineText(p: *Parser, s: Text, look: Look) error{OutOfMemory}!void {
+        if (look == Look{}) p.line = s;
+        // A marker without an end has none for later ones either, so a long line is not searched
+        // again and again.
+        var endless: [6]bool = @splat(false);
+        var plain: usize = 0;
+        var i: usize = 0;
+        while (i < s.len) {
+            const ch = s[i];
+            if (ch == '\\' and i + 1 < s.len and std.mem.findScalar(u8, "\\`*_~[", s[i + 1]) != null) {
+                try p.emit(s[plain..i], look, null);
+                plain = i + 1;
+                i += 2;
+                continue;
+            }
+            if (ch == '`' and !endless[0]) {
+                if (std.mem.findScalarPos(u8, s, i + 1, '`')) |end| if (end > i + 1) {
+                    try p.emit(s[plain..i], look, null);
+                    var code = look;
+                    code.code = true;
+                    try p.emit(s[i + 1 .. end], code, null);
+                    i = end + 1;
+                    plain = i;
+                    continue;
+                } else {} else endless[0] = true;
+            }
+            if (ch == '[') {
+                const middle = std.mem.findAnyPos(u8, s, i + 1, "[]") orelse s.len;
+                if (std.mem.startsWith(u8, s[middle..], "](")) {
+                    const url = s[middle + 2 ..][0..urlLength(s[middle + 2 ..])];
+                    const end = middle + 2 + url.len;
+                    const label = s[i + 1 .. middle];
+                    if (url.len > 0 and end < s.len and s[end] == ')' and honest(label)) {
+                        try p.emit(s[plain..i], look, null);
+                        const apart = startsApart(p.out.items) and endsApart(p.line[@intFromPtr(s.ptr) - @intFromPtr(p.line.ptr) + end + 1 ..]);
+                        try p.emit(label, look, url);
+                        // A label can look like another address than it opens, also together with
+                        // what is next to it.
+                        if (!apart or !(onlyWords(label) or names(label, host(url)))) {
+                            try p.emit(" (", look, url);
+                            try p.emit(host(url), look, url);
+                            try p.emit(")", look, url);
+                        }
+                        i = end + 1;
+                        plain = i;
+                        continue;
+                    }
+                }
+            }
+            if (ch == 'h' and (i == 0 or !std.ascii.isAlphanumeric(s[i - 1]))) {
+                const len = urlLength(s[i..]);
+                if (len > 0) {
+                    try p.emit(s[plain..i], look, null);
+                    try p.emit(s[i..][0..len], look, s[i..][0..len]);
+                    i += len;
+                    plain = i;
+                    continue;
+                }
+            }
+            if (ch == '@' and (i == 0 or !isWord(s[i - 1], '_'))) {
+                const len = userLength(s[i..]);
+                if (len > 0) {
+                    // Its underscores are no markers.
+                    if (!p.quoting) try p.mention(s[i..][0..len]);
+                    i += len;
+                    continue;
+                }
+                if (!p.quoting and namesRoom(s[i..])) p.room = true;
+            }
+            const doubled = i + 1 < s.len and s[i + 1] == ch;
+            const marker: ?struct { len: usize, slot: usize, look: Look } = switch (ch) {
+                '*', '_' => if (doubled)
+                    .{ .len = 2, .slot = if (ch == '*') 1 else 2, .look = .{ .bold = true } }
+                else
+                    .{ .len = 1, .slot = if (ch == '*') 3 else 4, .look = .{ .italic = true } },
+                '~' => if (doubled) .{ .len = 2, .slot = 5, .look = .{ .strike = true } } else null,
+                else => null,
+            };
+            if (marker) |m| {
+                const added: u4 = @bitCast(m.look);
+                const have: u4 = @bitCast(look);
+                if (have & added == 0 and !endless[m.slot] and opens(s, i, m.len)) {
+                    if (closes(s, i + m.len, s[i..][0..m.len])) |end| {
+                        try p.emit(s[plain..i], look, null);
+                        try p.inlineText(s[i + m.len .. end], @bitCast(have | added));
+                        i = end + m.len;
+                        plain = i;
+                        continue;
+                    }
+                    endless[m.slot] = true;
+                }
+                i += m.len;
+                continue;
+            }
+            i += 1;
+        }
+        try p.emit(s[plain..], look, null);
+    }
+};
+
+/// The length of the Matrix ID that `s` starts with, without the punctuation of the sentence.
+fn userLength(s: Text) usize {
+    // No Matrix ID is longer, and a long line of `@` would take a long search for each.
+    const local = std.mem.findScalar(u8, s[0..@min(s.len, 255)], ':') orelse return 0;
+    if (local == 1) return 0;
+    for (s[1..local]) |ch| if (!std.ascii.isAlphanumeric(ch) and std.mem.findScalar(u8, "._=-/+", ch) == null) return 0;
+    var end = local + 1;
+    while (end < s.len and end <= 255 and (std.ascii.isAlphanumeric(s[end]) or s[end] == '.' or s[end] == '-')) end += 1;
+    // The rest of the name would make it another server, and a web address is none.
+    if (continues(s[end..]) or std.mem.startsWith(u8, s[end..], "://")) return 0;
+    if (std.mem.findPos(u8, s[0..end], local, "..")) |dots| end = dots;
+    while (s[end - 1] == '.' or s[end - 1] == '-') end -= 1;
+    if (end < s.len and s[end] == ':') {
+        var port = end + 1;
+        while (port < s.len and port <= end + 5 and std.ascii.isDigit(s[port])) port += 1;
+        if (port > end + 1 and (port == s.len or !(std.ascii.isAlphanumeric(s[port]) or continues(s[port..])))) end = port;
+    }
+    _ = matrix.UserId.parseHistorical(s[0..end]) catch return 0;
+    return end;
+}
+
+/// Whether a letter beyond ASCII or `_` follows, not punctuation or a picture.
+fn continues(s: Text) bool {
+    if (s.len == 0) return false;
+    return switch (s[0]) {
+        '_' => true,
+        0x80...0xff => !(s[0] == 0xc2 or s[0] == 0xe2 or s[0] >= 0xf0 or std.mem.startsWith(u8, s, "\xe3\x80") or
+            (s.len > 2 and s[0] == 0xef and s[1] == 0xbc and s[2] < 0xa0)),
+        else => false,
+    };
+}
+
+/// Whether `s` starts with `@room` as a word of its own, and not with a part of `@room/x`.
+fn namesRoom(s: Text) bool {
+    if (!std.mem.startsWith(u8, s, "@room")) return false;
+    const rest = s[5..];
+    if (rest.len == 0) return true;
+    return switch (rest[0]) {
+        '-', '/' => false,
+        '.' => rest.len == 1 or !std.ascii.isAlphanumeric(rest[1]),
+        else => |ch| !std.ascii.isAlphanumeric(ch) and !continues(rest),
+    };
+}
+
+fn wordBefore(s: Text, at: usize, marker: u8) bool {
+    return at > 0 and isWord(s[at - 1], marker);
+}
+
+fn wordAfter(s: Text, at: usize, marker: u8) bool {
+    return at < s.len and isWord(s[at], marker);
+}
+
+/// Scripts without spaces between words use only `*`, so there other letters do not count.
+fn isWord(ch: u8, marker: u8) bool {
+    return std.ascii.isAlphanumeric(ch) or (marker == '_' and ch >= 0x80);
+}
+
+/// A word_with_underscores, 2 * 3 and 2*3*4 stay as they are.
+fn opens(s: Text, at: usize, len: usize) bool {
+    if (at + len >= s.len or s[at + len] == ' ') return false;
+    return !wordBefore(s, at, s[at]);
+}
+
+fn closes(s: Text, from: usize, marker: Text) ?usize {
+    var at = from + 1;
+    while (std.mem.findPos(u8, s, at, marker)) |end| {
+        const after = end + marker.len;
+        const run = after < s.len and s[after] == marker[0];
+        if (marker.len == 1 and run) {
+            // A pair belongs to bold inside.
+            at = after + 1;
+            continue;
+        }
+        if (s[end - 1] != ' ' and !wordAfter(s, after, marker[0])) return if (run and marker.len == 2) end + 1 else end;
+        at = after;
+    }
+    return null;
+}
+
+/// The length of the web address that `s` starts with, without the punctuation of the sentence.
+fn urlLength(s: Text) usize {
+    const scheme: usize = if (std.mem.startsWith(u8, s, "https://")) 8 else if (std.mem.startsWith(u8, s, "http://")) 7 else return 0;
+    if (scheme == s.len or !(std.ascii.isAlphanumeric(s[scheme]) or s[scheme] >= 0x80)) return 0;
+    var end = scheme;
+    var depth: usize = 0;
+    while (end < s.len) : (end += 1) switch (s[end]) {
+        0...' ', '<', '>', '"', '`', '[', ']', 0x7f => break,
+        '(' => depth += 1,
+        ')' => if (depth == 0) break else {
+            depth -= 1;
+        },
+        0xe2, 0xef => if (hidden(s[end..])) break,
+        else => {},
+    };
+    trim: while (end > scheme) {
+        if (std.mem.findScalar(u8, ".,;:!?'*_~", s[end - 1]) != null) {
+            end -= 1;
+            continue;
+        }
+        for ([_]Text{ "。", "，", "、", "！", "？", "）", "」", "»", "”", "’", "…" }) |mark| if (std.mem.endsWith(u8, s[scheme..end], mark)) {
+            end -= mark.len;
+            continue :trim;
+        };
+        break;
+    }
+    return if (end == scheme) 0 else end;
+}
+
+/// Whether a character starts here that shows nothing or turns the direction of the text, U+200B to
+/// U+200F, U+202A to U+202E, U+2060 to U+206F and U+FEFF.
+fn hidden(s: Text) bool {
+    if (s.len < 3) return false;
+    return switch (std.mem.readInt(u24, s[0..3], .big)) {
+        0xe2808b...0xe2808f, 0xe280aa...0xe280ae, 0xe281a0...0xe281af, 0xefbbbf => true,
+        else => false,
+    };
+}
+
+/// Whether a label can stand for a link: it shows something, hides nothing and is no address.
+fn honest(label: Text) bool {
+    if (std.mem.trim(u8, label, " \t\r").len == 0 or std.mem.find(u8, label, ":/") != null) return false;
+    for (0..label.len) |i| if (hidden(label[i..])) return false;
+    return true;
+}
+
+/// The host of a web address, without a user name, which could pose as one.
+fn host(url: Text) Text {
+    const rest = url[std.mem.find(u8, url, "//").? + 2 ..];
+    const authority = rest[0 .. std.mem.findAny(u8, rest, "/?#\\") orelse rest.len];
+    return authority[if (std.mem.findScalarLast(u8, authority, '@')) |at| at + 1 else 0..];
+}
+
+/// Whether a label is ordinary words, which no one takes for an address. Punctuation beyond ASCII can
+/// look like a dot or a slash, or like nothing.
+fn onlyWords(label: Text) bool {
+    for (label, 0..) |ch, i| switch (ch) {
+        '/', '\\', '@', '(', 0xc2, 0xe2, 0xef => return false,
+        0xe3 => if (std.mem.startsWith(u8, label[i + 1 ..], "\x80") or std.mem.startsWith(u8, label[i + 1 ..], "\x85\xa4")) return false,
+        '.', ':' => if (i + 1 < label.len and label[i + 1] != ' ') return false,
+        else => {},
+    };
+    return true;
+}
+
+/// Whether the label is an address at this host, without the scheme.
+fn names(label: Text, target: Text) bool {
+    if (std.mem.findAny(u8, label, " \t\r") != null) return false;
+    const shown = label[0 .. std.mem.findAny(u8, label, "/?#") orelse label.len];
+    return std.ascii.eqlIgnoreCase(withoutWww(shown), withoutWww(target));
+}
+
+fn withoutWww(name: Text) Text {
+    return if (std.ascii.startsWithIgnoreCase(name, "www.")) name[4..] else name;
+}
+
+fn startsApart(before: Text) bool {
+    return before.len == 0 or std.mem.findScalar(u8, " \t\r\n([{\"'", before[before.len - 1]) != null;
+}
+
+fn endsApart(after: Text) bool {
+    const blanks = " \t\r\n";
+    const rest = after[std.mem.findNone(u8, after, "*_~") orelse after.len ..];
+    // Text in parentheses could pose as the host that is shown there, also behind what shows nothing.
+    for (rest) |ch| switch (ch) {
+        '(' => return false,
+        'a'...'z', 'A'...'Z', '0'...'9', 0xc3...0xe1, 0xe4...0xee, 0xf0...0xff => break,
+        else => {},
+    };
+    if (rest.len == 0 or std.mem.findScalar(u8, blanks, rest[0]) != null) return true;
+    if (std.mem.findScalar(u8, ".:,;", rest[0]) != null) return rest.len == 1 or std.mem.findScalar(u8, blanks, rest[1]) != null;
+    return std.mem.findScalar(u8, ")]}!?\"'", rest[0]) != null;
+}
+
+/// The HTML of a message for other clients, or null if it would show nothing more than the text.
+pub fn html(a: std.mem.Allocator, document: Document, body: Text) error{OutOfMemory}!?Text {
+    if (body.len > max_shown or isPlain(document.blocks, body)) return null;
+    var out: std.Io.Writer.Allocating = .init(a);
+    writeHtml(&out.writer, document.blocks) catch return error.OutOfMemory;
+    // An event has at most 64 KiB, encryption adds a third, and an edit holds the body and the
+    // mentions twice.
+    var size = 2 * jsonSize(body) + jsonSize(out.written());
+    for (document.user_ids) |user| size += 2 * (user.len + 3);
+    return if (size > 44 * 1024) null else out.written();
+}
+
+fn jsonSize(text: Text) usize {
+    var size = text.len;
+    for (text) |ch| size += switch (ch) {
+        '"', '\\', '\n', '\r', '\t' => 1,
+        0...8, 0x0b, 0x0c, 0x0e...0x1f => 5,
+        else => 0,
+    };
+    return size;
+}
+
+fn isPlain(blocks: []const Block, body: Text) bool {
+    if (blocks.len != 1 or blocks[0].kind != .text or !std.mem.eql(u8, blocks[0].text, body)) return false;
+    // Other clients find web addresses themselves.
+    for (blocks[0].runs) |run| if (run.look != Look{}) return false;
+    return true;
+}
+
+fn writeHtml(w: *std.Io.Writer, blocks: []const Block) std.Io.Writer.Error!void {
+    for (blocks) |block| switch (block.kind) {
+        .text => {
+            try w.writeAll("<p>");
+            try writeRuns(w, block);
+            try w.writeAll("</p>");
+        },
+        .heading => |level| {
+            try w.print("<h{d}>", .{level});
+            try writeRuns(w, block);
+            try w.print("</h{d}>", .{level});
+        },
+        .quote => {
+            try w.writeAll("<blockquote>");
+            try writeRuns(w, block);
+            try w.writeAll("</blockquote>");
+        },
+        .code => {
+            try w.writeAll("<pre><code>");
+            try escape(w, block.text, false);
+            try w.writeAll("</code></pre>");
+        },
+    };
+}
+
+fn writeRuns(w: *std.Io.Writer, block: Block) std.Io.Writer.Error!void {
+    var at: usize = 0;
+    for (block.runs) |run| {
+        try escape(w, block.text[at..run.start], true);
+        if (run.url) |url| {
+            try w.writeAll("<a href=\"");
+            try escape(w, url, false);
+            try w.writeAll("\">");
+        }
+        if (run.look.bold) try w.writeAll("<strong>");
+        if (run.look.italic) try w.writeAll("<em>");
+        if (run.look.strike) try w.writeAll("<del>");
+        if (run.look.code) try w.writeAll("<code>");
+        try escape(w, block.text[run.start..run.end], !run.look.code);
+        if (run.look.code) try w.writeAll("</code>");
+        if (run.look.strike) try w.writeAll("</del>");
+        if (run.look.italic) try w.writeAll("</em>");
+        if (run.look.bold) try w.writeAll("</strong>");
+        if (run.url != null) try w.writeAll("</a>");
+        at = run.end;
+    }
+    try escape(w, block.text[at..], true);
+}
+
+/// `flowing` text would lose its line breaks and indentation.
+fn escape(w: *std.Io.Writer, text: Text, flowing: bool) std.Io.Writer.Error!void {
+    for (text, 0..) |ch, i| switch (ch) {
+        '&' => try w.writeAll("&amp;"),
+        '<' => try w.writeAll("&lt;"),
+        '>' => try w.writeAll("&gt;"),
+        '"' => try w.writeAll("&quot;"),
+        '\n' => try w.writeAll(if (flowing) "<br>" else "\n"),
+        ' ' => try w.writeAll(if (flowing and i > 0 and (text[i - 1] == ' ' or text[i - 1] == '\n')) "&nbsp;" else " "),
+        else => try w.writeByte(ch),
+    };
+}
+
+fn expectBlocks(body: Text, expected: Text) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.Io.Writer.Allocating = .init(a);
+    for ((try parse(a, body)).blocks) |block| {
+        try out.writer.print("{t}(", .{block.kind});
+        var at: usize = 0;
+        for (block.runs) |run| {
+            try std.testing.expect(run.start >= at and run.end > run.start);
+            try out.writer.writeAll(block.text[at..run.start]);
+            try out.writer.print("<{s}{s}{s}{s}{s}{s}:{s}>", .{
+                if (run.look.bold) "b" else "", if (run.look.italic) "i" else "", if (run.look.strike) "s" else "",
+                if (run.look.code) "c" else "", if (run.url != null) "@" else "", run.url orelse "",
+                block.text[run.start..run.end],
+            });
+            at = run.end;
+        }
+        try out.writer.print("{s})", .{block.text[at..]});
+    }
+    try std.testing.expectEqualStrings(expected, out.written());
+}
+
+test "emphasis nests, and what is no Markdown stays as written" {
+    try expectBlocks("a **b** *c* _d_ ~~e~~ `f*g*`", "text(a <b:b> <i:c> <i:d> <s:e> <c:f*g*>)");
+    try expectBlocks("**a *b* c** ***d***", "text(<b:a ><bi:b><b: c> <bi:d>)");
+    for ([_]Text{ "2 * 3 * 4", "snake_case_name __init", "2*3*4", "имя_файла_тут é_x_é", "f(*args, **kw) g(*args, **kw)", "``` two words\n```", "C:\\dir\\#x", "**open", "a ~ b ~~ c", "`", "``", "* ", "line\n\n  two ", "", "[a](b)", "****" }) |plain| {
+        var buf: [64]u8 = undefined;
+        const shown = if (std.mem.eql(u8, plain, "* ")) "• " else plain;
+        try expectBlocks(plain, try std.fmt.bufPrint(&buf, "text({s})", .{shown}));
+    }
+    try expectBlocks("\\*a\\* \\\\", "text(*a* \\)");
+}
+
+test "headings, quotes, bullets and code are blocks" {
+    try expectBlocks("# A *b*\ntext\n#tag\n> q\n> r\n- one\n  * two", "heading(A <i:b>)text(text\n#tag)quote(q\nr)text(• one\n  • two)");
+    try expectBlocks("x\n```zig\na *b*\n\n  c\n```\ny", "text(x)code(a *b*\n\n  c)text(y)");
+    try expectBlocks("```\nopen", "text(```\nopen)");
+    try expectBlocks("```\n```", "code()");
+}
+
+test "web addresses are links without the punctuation around them" {
+    try expectBlocks("See https://a.example/x_y_z?q=1, ok", "text(See <@https://a.example/x_y_z?q=1:https://a.example/x_y_z?q=1>, ok)");
+    try expectBlocks("(http://a.example/b_(c)).", "text((<@http://a.example/b_(c):http://a.example/b_(c)>).)");
+    try expectBlocks("**[site](https://a.example)**", "text(<b@https://a.example:site>)");
+    try expectBlocks("*see https://a.example/a*b c*", "text(<i:see ><i@https://a.example/a*b:https://a.example/a*b><i: c>)");
+    try expectBlocks("«https://a.example/x»。 https://a.example/\u{202e}gpj", "text(«<@https://a.example/x:https://a.example/x>»。 <@https://a.example/:https://a.example/>\u{202e}gpj)");
+    // A label that looks like another address shows the real one too.
+    try expectBlocks("[www.good.example](https://bad.example/x)", "text(<@https://bad.example/x:www.good.example><@https://bad.example/x: (><@https://bad.example/x:bad.example><@https://bad.example/x:)>)");
+    try expectBlocks("[a.example/x](https://www.a.example/y)", "text(<@https://www.a.example/y:a.example/x>)");
+    for ([_][2]Text{
+        .{ "[", "good.example/login" },
+        .{ "https:[", "//good.example/login" },
+        .{ "[", "/good.example" },
+        .{ "[", "https\u{2236}//good.example" },
+        .{ "[", "good\u{2024}example" },
+        .{ "[", "\u{2800}" },
+        .{ "[", "\u{3164}" },
+        .{ "good[", "\u{ff0e}example" },
+        .{ "good[", "example" },
+    }) |case| {
+        var buf: [2][256]u8 = undefined;
+        const url = "https://bad.example";
+        try expectBlocks(
+            try std.fmt.bufPrint(&buf[0], "{s}{s}]({s})", .{ case[0], case[1], url }),
+            try std.fmt.bufPrint(&buf[1], "text({s}<@{s}:{s}><@{s}: (><@{s}:bad.example><@{s}:)>)", .{ case[0][0 .. case[0].len - 1], url, case[1], url, url, url }),
+        );
+    }
+    // Also in pieces.
+    try expectBlocks("[good](http://b)[.example](http://b)", "text(<@http://b:good><@http://b: (><@http://b:b><@http://b:)><@http://b:.example><@http://b: (><@http://b:b><@http://b:)>)");
+    try expectBlocks("**[good](http://b)**[.example](http://b)", "text(<b@http://b:good><b@http://b: (><b@http://b:b><b@http://b:)><@http://b:.example><@http://b: (><@http://b:b><@http://b:)>)");
+    // Also with what follows the emphasis, and with what poses as the host.
+    try expectBlocks("**[good](http://b)**.example", "text(<b@http://b:good><b@http://b: (><b@http://b:b><b@http://b:)>.example)");
+    try expectBlocks("[in](http://b) (good.example)", "text(<@http://b:in><@http://b: (><@http://b:b><@http://b:)> (good.example))");
+    for ([_]Text{ " \u{200b}(good.example)", " \u{a0}(good.example)", " \x01(good.example)" }) |posing| {
+        var buf: [2][128]u8 = undefined;
+        try expectBlocks(
+            try std.fmt.bufPrint(&buf[0], "[in](http://b){s}", .{posing}),
+            try std.fmt.bufPrint(&buf[1], "text(<@http://b:in><@http://b: (><@http://b:b><@http://b:)>{s})", .{posing}),
+        );
+    }
+    try expectBlocks("[in](http://b) `(good)`", "text(<@http://b:in><@http://b: (><@http://b:b><@http://b:)> <c:(good)>)");
+    try expectBlocks("[in](http://b) [ (b)](http://b)", "text(<@http://b:in><@http://b: (><@http://b:b><@http://b:)> <@http://b: (b)><@http://b: (><@http://b:b><@http://b:)>)");
+    try expectBlocks("[in](http://b) or (x)", "text(<@http://b:in> or (x))");
+    try expectBlocks("[in](http://b),com", "text(<@http://b:in><@http://b: (><@http://b:b><@http://b:)>,com)");
+    try expectBlocks("[b/ good.example](http://b)", "text(<@http://b:b/ good.example><@http://b: (><@http://b:b><@http://b:)>)");
+    try expectBlocks("([the docs: part 2.](http://b)), **[имя](http://b)**.", "text((<@http://b:the docs: part 2.>), <b@http://b:имя>.)");
+    try expectBlocks("https://пример.рф/x https://。", "text(<@https://пример.рф/x:https://пример.рф/x> https://。)");
+    try std.testing.expectEqualStrings("bad.example", host("https://good.example@bad.example/x"));
+    for ([_]Text{ "[ ](https", "[https:/\u{200b}/good.example](https" }) |label| {
+        const text = try std.mem.concat(std.testing.allocator, u8, &.{ label, "://bad.example)" });
+        defer std.testing.allocator.free(text);
+        const expected = try std.fmt.allocPrint(std.testing.allocator, "text({s}<@https://bad.example:https://bad.example>))", .{label[0 .. label.len - 5]});
+        defer std.testing.allocator.free(expected);
+        try expectBlocks(text, expected);
+    }
+    // Only the web, and no label that hides where it goes.
+    for ([_]Text{ "[a](javascript:x)", "file:///etc/passwd", "https://", "xhttps://a.example" }) |plain| {
+        var buf: [64]u8 = undefined;
+        try expectBlocks(plain, try std.fmt.bufPrint(&buf, "text({s})", .{plain}));
+    }
+    try expectBlocks("[https://good.example](https://bad.example)", "text([<@https://good.example:https://good.example>](<@https://bad.example:https://bad.example>))");
+}
+
+test "a long hostile text is parsed in time" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_]Text{ "*a ", "_a ", "**a ", "[", "`a", "~~a ", "> ", "```\n", "```a\n", "http://(", "http://a(", "[a](", "\\", "[a](http://a", "@", "@a", "@a:b ", "@a:", "@a:b@" }) |part| {
+        var body: [max_shown]u8 = undefined;
+        for (&body, 0..) |*ch, index| ch.* = part[index % part.len];
+        const start = std.Io.Clock.awake.now(std.testing.io);
+        _ = try parse(arena.allocator(), &body);
+        // What grows with the square of the length takes seconds here.
+        try std.testing.expect(start.durationTo(std.Io.Clock.awake.now(std.testing.io)).toMilliseconds() < 500);
+    }
+}
+
+test "the HTML shows what Zatrix shows, and escapes the text" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][2]Text{
+        .{ "a **b *c*** ~~d~~ `<e>`", "<p>a <strong>b </strong><strong><em>c</em></strong> <del>d</del> <code>&lt;e&gt;</code></p>" },
+        .{ "# T\n<script>&\n> q\n```\n<b>\n  \"x\"\n```", "<h1>T</h1><p>&lt;script&gt;&amp;</p><blockquote>q</blockquote><pre><code>&lt;b&gt;\n  &quot;x&quot;</code></pre>" },
+        .{ "- a\n  - b", "<p>• a<br>&nbsp;&nbsp;• b</p>" },
+        .{ "[in](https://a.example/?a=1&b='2)", "<p><a href=\"https://a.example/?a=1&amp;b='2\">in</a></p>" },
+        .{ "\\*a\\*", "<p>*a*</p>" },
+        .{ "a  `b  c`", "<p>a &nbsp;<code>b  c</code></p>" },
+    }) |case| try std.testing.expectEqualStrings(case[1], (try html(a, try parse(a, case[0]), case[0])).?);
+    for ([_]Text{ "", "hi", "a < b & c\n\nd", "see https://a.example/x_y", "@a_b_c:x.test" }) |plain|
+        try std.testing.expectEqual(null, try html(a, try parse(a, plain), plain));
+    var body: [max_shown]u8 = undefined;
+    for ([_]Text{ "**a** ", "\\q**a** " }) |part| {
+        for (&body, 0..) |*ch, i| ch.* = part[i % part.len];
+        try std.testing.expectEqual(null, try html(a, try parse(a, &body), &body));
+    }
+}
+
+test "Matrix IDs in the text are mentions, except in code, quotes and links" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bob: []const Text = &.{"@bob:x.test"};
+    for ([_]struct { Text, []const Text, bool }{
+        .{ "@bob:x.test hi", bob, false },
+        .{ "hi (@bob:x.test), @bob:x.test: ok", bob, false },
+        .{ "**@bob:x.test**.", bob, false },
+        .{ "@_irc_bob:x.test:8448 is _here_", &.{"@_irc_bob:x.test:8448"}, false },
+        .{ "@bob:x.test and\n- @eve:y.test", &.{ "@bob:x.test", "@eve:y.test" }, false },
+        .{ "@room: hi", &.{}, true },
+        .{ "hi @room, @rooms", &.{}, true },
+        .{ "> q\n# @bob:x.test and @room", bob, true },
+        .{ "«@bob:x.test» @bob:x.test。 @bob:x.test:hello @bob:x.test...ok", bob, false },
+        .{ "hi @room:https://a.example/x", &.{}, true },
+        .{ "@bob:https://a.example @bob:bücher.example @bob:exampleé.com @bob:x.é @bob:x.test_foo", &.{}, false },
+        .{ "@room/pkg @room-mates @room.example @roomé @room_x", &.{}, false },
+        .{ "`@bob:x.test` `@room` https://matrix.to/#/@bob:x.test a@bob:x.test @bob: @:x @", &.{}, false },
+        .{ "> @bob:x.test @room\n```\n@bob:x.test @room\n```\n@rooms me@room", &.{}, false },
+    }) |case| {
+        const document = try parse(a, case[0]);
+        try std.testing.expectEqualDeep(case[1], document.user_ids);
+        try std.testing.expectEqual(case[2], document.room);
+    }
+    try expectBlocks("@bob:https://a.example/x", "text(@bob:<@https://a.example/x:https://a.example/x>)");
+    try expectBlocks("@_irc_bob:x.test is _here_", "text(@_irc_bob:x.test is <i:here>)");
+}

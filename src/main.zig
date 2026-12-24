@@ -29,6 +29,11 @@ fn hasLinuxSessionBus(vars: *const std.process.Environ.Map, io: std.Io) bool {
 }
 
 pub fn main(init: nanoui.Init) !void {
+    if (nanoui.Init == std.process.Init and @import("builtin").os.tag == .linux) {
+        var args = init.minimal.args.iterate();
+        _ = args.next();
+        if (args.next()) |arg| if (std.mem.eql(u8, arg, Picture.helper_flag)) return Picture.serve(gpa, init.io, args.next() orelse return error.MissingArgument);
+    }
     const app = try nanoui.App.create(init, .{ .name = "Zatrix" });
     defer app.destroy();
     var state: State = .{ .io = app.io };
@@ -44,14 +49,20 @@ pub fn main(init: nanoui.Init) !void {
     defer iter.deinit();
     while (iter.next()) |arg| {
         if (std.mem.eql(u8, arg, "--preview")) state.preview = true;
-        if (std.mem.eql(u8, arg, "--paper")) state.gallery.preset = 1;
+        if (std.mem.eql(u8, arg, "--paper")) state.forced_theme = 1;
         if (std.mem.eql(u8, arg, "--components")) state.components = true;
     }
     if (!state.preview and !state.components) {
+        const choices = state.preferences.load(app.io, state.data_root);
+        state.gallery.preset = choices.theme;
+        state.workspace.customization = choices.look;
+        state.workspace.settings.choose(choices.app);
         const has_session_bus = hasLinuxSessionBus(&vars, app.io);
         state.secret_store = SecretStore.platform(has_session_bus, &state.data_root);
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
     }
+    state.workspace.settings.save_failed = state.preferences.unreadable;
+    if (state.forced_theme) |theme| state.gallery.preset = theme;
     defer state.deinit();
     _ = try app.newWindow(.{
         .title = "Zatrix",
@@ -63,6 +74,8 @@ pub fn main(init: nanoui.Init) !void {
 }
 
 const matrix = @import("matrix");
+const Picture = @import("Picture.zig");
+const Preferences = @import("Preferences.zig");
 const auth = matrix.auth;
 const gpa = std.heap.c_allocator;
 
@@ -267,6 +280,9 @@ pub const State = struct {
     logout_offline_failed: bool = false,
     preview: bool = false,
     data_root: []const u8 = "",
+    preferences: Preferences = .{},
+    /// Of the command line, for this run only unless the user picks another one.
+    forced_theme: ?usize = null,
     gallery: Gallery = .{},
     components: bool = false,
     details: bool = false,
@@ -275,6 +291,7 @@ pub const State = struct {
     registering: bool = false,
     token: ui.TextBuffer = .{},
     password: ui.TextBuffer = .{},
+    show_password: bool = false,
     message: ?[]const u8 = null,
     session: ?auth.Session = null,
     pending: ?std.Io.Future(Result) = null,
@@ -292,13 +309,28 @@ pub const State = struct {
         return v;
     }
 
+    fn currentChoices(self: *const State) Preferences.Choices {
+        const theme = if (self.forced_theme == self.gallery.preset) self.preferences.stored.theme else self.gallery.preset;
+        return .{ .theme = theme, .look = self.workspace.customization, .app = self.workspace.settings.choices() };
+    }
+
     fn afterFrame(self: *State, c: *ui.Context) void {
+        if (self.forced_theme != self.gallery.preset) self.forced_theme = null;
+        switch (self.preferences.step(self.io, self.data_root, self.currentChoices())) {
+            .unchanged => {},
+            .waiting => c.frameIn(0.2),
+            .saved, .failed => |result| {
+                self.workspace.settings.save_failed = result == .failed;
+                if (result == .failed) c.changed = true;
+            },
+        }
         if (!self.components and (self.preview or self.session != null)) {
             self.workspace.afterFrame(c);
         }
     }
 
     fn clearSecrets(self: *State) void {
+        self.show_password = false;
         std.crypto.secureZero(u8, self.password.buf.allocatedSlice());
         self.password.set("");
         std.crypto.secureZero(u8, self.token.buf.allocatedSlice());
@@ -306,6 +338,10 @@ pub const State = struct {
     }
 
     pub fn deinit(self: *State) void {
+        // A choice made just before closing.
+        const choices = self.currentChoices();
+        while (self.preferences.step(self.io, self.data_root, choices) == .waiting) {}
+        self.preferences.retry(self.io, self.data_root);
         self.workspace.deinit(self.io);
         if (self.pending) |*job| self.finish(job.cancel(self.io));
         if (self.session) |*s| s.deinit(gpa);
@@ -503,6 +539,9 @@ pub const State = struct {
             const bar = ui.div(c).row().wFull().h(46).itemsCenter().justifyBetween().px(if (compact_bar) 12 else 20).bg(tk.surface_lowest);
             defer bar.end();
             design.brand(c);
+            const right = ui.div(c).row().itemsCenter().gap(8);
+            defer right.end();
+            _ = design.themeCycleButton(c, "auth-theme", &self.gallery.preset, system);
             if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
                 self.components = !self.components;
                 self.clearSecrets();
@@ -582,30 +621,50 @@ pub const State = struct {
             }
             const server_enter = system.field(c, &self.server, "Homeserver", "https://matrix.example.org", false);
             const user_enter = system.field(c, &self.user, if (self.registering) "Username" else "Username or Matrix ID", if (self.registering) "name" else "@name:example.org", false);
-            const submitted = system.field(c, &self.password, "Password", "Enter password", true);
+            const submitted = system.fieldSecret(c, &self.password, "Password", "Enter password", &self.show_password);
             const token_submitted = self.registering and system.field(c, &self.token, "Registration token (optional)", "Invitation token", true);
             // Move focus after building all fields so Enter reaches only one field.
             if (server_enter) self.user.focus();
             if (user_enter) self.password.focus();
             if (self.registering and submitted) self.token.focus();
             if (server_enter or user_enter or (self.registering and submitted)) c.changed = true;
-            const storage = ui.div(c).column().wFull().gap(4);
+            const storage = ui.div(c).column().wFull().gap(6);
             if (self.store_state == .available) {
                 _ = ui.checkbox(c, "Remember this device", &self.remember);
-            } else {
+            } else if (self.store_state == .read_failed) {
+                const lock_card = ui.div(c).column().wFull().p(10).gap(6).rounded(system.radius).bg(tk.surface).border(tk.warning).borderW(1);
+                {
+                    const hdr = ui.div(c).row().wFull().itemsCenter().gap(8);
+                    const ico = ui.div(c).size(28, 28).rounded(design.radii.sm).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
+                    design.icon(c, .lock, 15, tk.warning);
+                    ico.end();
+                    const col = ui.div(c).column().grow().gap(1);
+                    ui.text(c, "Keyring locked", .{ .size = 12, .weight = .semibold, .color = system.theme.text });
+                    ui.text(c, "Unlock to restore your active session.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                    col.end();
+                    hdr.end();
+                }
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(4);
-                ui.text(c, "System keyring unavailable. Sessions stay in memory only.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
-                if (self.store_state == .read_failed and design.link(c, "Retry keyring")) {
+                ui.text(c, "System keyring unavailable. Sessions stay in memory only.", .{ .size = 11, .color = c.theme.muted, .wrap = true });
+                if (design.link(c, "Retry keyring")) {
                     self.restore_checked = false;
                     self.message = null;
                     c.changed = true;
                 }
                 notice.end();
+                lock_card.end();
+            } else {
+                ui.text(c, "System keyring unavailable. Sessions stay in memory only.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
             }
             ui.text(c, "Messages are cached unencrypted on this device, even after sign-out.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
             storage.end();
             if (system.primary(c, if (self.registering) "Create account" else "Sign in") or (submitted and !self.registering) or token_submitted) self.submit();
-            if (self.message) |message| ui.text(c, message, .{ .size = 12, .color = tk.@"error", .wrap = true });
+            if (self.message) |message| {
+                const err_box = ui.div(c).row().wFull().px(8).py(5).gap(6).itemsCenter().rounded(system.radius).bg(tk.error_container).border(tk.@"error").borderW(1);
+                design.icon(c, .warning, 13, tk.on_error_container);
+                ui.text(c, message, .{ .size = 12, .color = tk.on_error_container, .wrap = true });
+                err_box.end();
+            }
         }
         if (self.pending != null) c.animating = true;
         {
@@ -632,6 +691,7 @@ test {
     _ = session_mod;
     _ = Inbox;
     _ = @import("Workspace.zig");
+    _ = @import("ui/MessageText.zig");
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
     _ = @import("encryption_test.zig");
@@ -790,6 +850,9 @@ test "registration uses a local username and never carries secrets across forms"
     try tester.clickText("Create account");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Enter a username without @ or a server name."));
+    // With the error the form can be taller than the window, depending on the system font.
+    tester.scroll(187, 320, -400);
+    tester.settle(0.2);
     try tester.clickText("Back to sign in");
     tester.settle(0.2);
     try std.testing.expect(state.password.text().len == 0);
@@ -1686,6 +1749,7 @@ test "UI send enqueues, sends, reconciles without duplicates, and handles failed
 
     var state: State = .{ .io = io, .data_root = root };
     defer state.deinit();
+    state.workspace.customization.chat.clock.zone = .utc;
     var tester: ui.Tester = undefined;
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
     defer tester.deinit();
@@ -1704,6 +1768,10 @@ test "UI send enqueues, sends, reconciles without duplicates, and handles failed
     try tester.clickText("Send");
     try waitText(&state, &tester, "Hello UI");
     try waitText(&state, &tester, "01:02 UTC");
+    state.workspace.customization.chat.clock.hours = .h12;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try std.testing.expect(tester.hasText("1:02 AM UTC"));
     try std.testing.expectEqual(@as(usize, 1), state.workspace.reader.messages.items.len);
     try std.testing.expectEqual(Inbox.Delivery.synced, state.workspace.reader.messages.items[0].delivery);
     try std.testing.expectEqualStrings("", state.workspace.draftFor("!u:matrix.test").?.text());
@@ -1849,6 +1917,7 @@ test "timeline groups adjacent messages within 5 minutes and shows UTC date divi
     const base_url = try server.baseUrl(&url_buf);
     var state: State = .{ .io = io, .data_root = root };
     defer state.deinit();
+    state.workspace.customization.chat.clock.zone = .utc;
     var tester: ui.Tester = undefined;
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
     defer tester.deinit();
@@ -1856,12 +1925,17 @@ test "timeline groups adjacent messages within 5 minutes and shows UTC date divi
     state.server.set(base_url);
     state.user.set("alice");
     state.password.set("synthetic");
+    // In the background, the open room stays unread.
+    tester.ctx.input.window_active = false;
     try tester.clickText("Sign in");
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Next day");
 
     // Non-highlight unread badge shows plain count `3`.
     try std.testing.expect(tester.hasText("3"));
+    tester.ctx.input.window_active = true;
+    tester.settle(0.05);
+    try std.testing.expect(!tester.hasText("3"));
     // Both UTC dates appear as dividers.
     try std.testing.expect(tester.hasText("2023-11-14 UTC"));
     try std.testing.expect(tester.hasText("2023-11-15 UTC"));
@@ -1923,12 +1997,17 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
     state.server.set(base_url);
     state.user.set("alice");
     state.password.set("synthetic");
+    // In the background, the open room stays unread.
+    tester.ctx.input.window_active = false;
     try tester.clickText("Sign in");
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Msg 68");
 
     // Highlight mention badge uses `@` text cue alongside count.
     try std.testing.expect(tester.hasText("@ 5"));
+    tester.ctx.input.window_active = true;
+    tester.settle(0.05);
+    try std.testing.expect(!tester.hasText("@ 5"));
 
     const rs = state.workspace.room_states.getPtr("!scroll:matrix.test") orelse return error.MissingRoomState;
     const scroll_id = rs.scroll_id;
@@ -2693,13 +2772,11 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
     defer gpa.free(root);
 
-    var px = [_]u8{
-        0,   0,   255, 255,
-        0,   255, 0,   255,
-        255, 0,   0,   255,
-        255, 255, 255, 255,
-    };
-    const png_bytes = try ui.png.encode(gpa, .{ .bytes = &px, .width = 2, .height = 2 });
+    // Wider than high, unlike what the event says below.
+    const png_width = 80;
+    const png_height = 40;
+    var px: [png_width * png_height * 4]u8 = @splat(255);
+    const png_bytes = try ui.png.encode(gpa, .{ .bytes = &px, .width = png_width, .height = png_height });
     defer gpa.free(png_bytes);
 
     const png_path = try std.fs.path.join(gpa, &.{ root, "sample.png" });
@@ -2714,9 +2791,10 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         upload_count: std.atomic.Value(usize) = .init(0),
         download_count: std.atomic.Value(usize) = .init(0),
         hold_download: std.atomic.Value(bool) = .init(false),
-        uploaded_buf: [4096]u8 = undefined,
+        uploaded_buf: [16384]u8 = undefined,
         uploaded_len: usize = 0,
         event_sent: std.atomic.Value(bool) = .init(false),
+        size_sent: std.atomic.Value(bool) = .init(false),
         mxc_url: []const u8 = "mxc://matrix.test/z7img",
         sync_buf: [1024]u8 = undefined,
     };
@@ -2753,6 +2831,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
                 return .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"not encrypted\"}" };
             }
             if (std.mem.find(u8, target, "/send/m.room.message/") != null) {
+                c.size_sent.store(std.mem.find(u8, body, "\"w\":80") != null and std.mem.find(u8, body, "\"h\":40") != null, .release);
                 c.event_sent.store(true, .release);
                 return .{ .status = "200 OK", .body = "{\"event_id\":\"$img_ev1\"}" };
             }
@@ -2787,6 +2866,8 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     const base_url = try server.baseUrl(&url_buf);
     var state: State = .{ .io = io, .data_root = root };
     defer state.deinit();
+    // The button is tried first.
+    state.workspace.customization.chat.auto_pictures = false;
     var tester: ui.Tester = undefined;
     try tester.init(std.testing.allocator, state.uiView(), .{ .width = 1040, .height = 720 });
     defer tester.deinit();
@@ -2814,6 +2895,9 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("sample.png"));
     try std.testing.expect(tester.hasText("image"));
+    // The size goes with the message, so others can keep room for the picture.
+    try std.testing.expectEqual(@as(?u64, png_width), state.workspace.staged_attachment.?.width);
+    try std.testing.expectEqual(@as(?u64, png_height), state.workspace.staged_attachment.?.height);
     try std.testing.expect(tester.hasText("Remove"));
 
     // Remove button clears staged attachment.
@@ -2839,6 +2923,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     try tester.clickText("Send");
     try waitText(&state, &tester, "Load preview");
     try std.testing.expectEqual(@as(usize, 1), cap.upload_count.load(.acquire));
+    try std.testing.expect(cap.size_sent.load(.acquire));
     try std.testing.expectEqualSlices(u8, png_bytes, cap.uploaded_buf[0..cap.uploaded_len]);
 
     // 4. Hold download, trigger Load preview, cancel, then Retry to complete inline PNG rendering.
@@ -2854,7 +2939,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     for (0..400) |_| {
         tester.settle(0.05);
         for (tester.ctx.nodes.items) |n| {
-            if (n.content == .image and n.rect.w > 24 and n.rect.h > 24) {
+            if (n.content == .image and n.rect.w == png_width and n.rect.h == png_height) {
                 saw_image = true;
             }
         }
@@ -2872,15 +2957,81 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         if (tmp.dir.access(io, "downloaded.png", .{})) |_| break else |_| {}
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
     }
-    const disk_bytes = try tmp.dir.readFileAlloc(io, "downloaded.png", gpa, .limited(4096));
+    const disk_bytes = try tmp.dir.readFileAlloc(io, "downloaded.png", gpa, .limited(16384));
     defer gpa.free(disk_bytes);
     try std.testing.expectEqualSlices(u8, png_bytes, disk_bytes);
+
+    // A picture in view loads by itself if the user wants that, and says nothing.
+    state.workspace.image_cache.clear();
+    state.workspace.customization.chat.auto_pictures = true;
+    for (0..400) |_| {
+        tester.ctx.changed = true;
+        tester.settle(0.05);
+        try std.testing.expect(!tester.hasText("Downloading media..."));
+        if (state.workspace.image_cache.contains("mxc://matrix.test/z7img")) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
+    state.workspace.settings.show_typing = false;
+
+    // If the cache forgets it while it is in view, it does not load over and over.
+    state.workspace.image_cache.clear();
+    for (0..30) |_| {
+        tester.ctx.changed = true;
+        tester.settle(0.05);
+        try std.testing.expectEqual(0, state.workspace.transfers.items.len);
+    }
+    try std.testing.expect(tester.hasText("Load preview"));
+    // It does once it left the view.
+    state.workspace.main_view = .settings;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    state.workspace.main_view = .timeline;
+    for (0..400) |_| {
+        tester.ctx.changed = true;
+        tester.settle(0.05);
+        if (state.workspace.image_cache.contains("mxc://matrix.test/z7img")) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
 
     // 6. Sign out wipes image cache and transfer list.
     try tester.clickText("Sign out");
     try settleRequest(&state, &tester);
     try std.testing.expectEqual(@as(usize, 0), state.workspace.image_cache.entries.count());
     try std.testing.expectEqual(@as(usize, 0), state.workspace.transfers.items.len);
+    // What the user chose is not part of the account.
+    try std.testing.expect(!state.workspace.settings.show_typing);
+    try std.testing.expect(state.workspace.customization.chat.auto_pictures);
+
+    // 7. A picture of the next session is not taken for one of the last, which NanoUI still has.
+    const other_png = try ui.png.encode(gpa, .{ .bytes = px[0 .. 20 * 60 * 4], .width = 20, .height = 60 });
+    defer gpa.free(other_png);
+    try tmp.dir.writeFile(io, .{ .sub_path = "sample.png", .data = other_png });
+    state.password.set("synthetic");
+    try tester.clickText("Sign in");
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Media Room");
+    try std.testing.expect(state.workspace.stageAttachment(io, png_path));
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try std.testing.expectEqual(@as(?u64, 20), state.workspace.staged_attachment.?.width);
+    try std.testing.expectEqual(@as(?u64, 60), state.workspace.staged_attachment.?.height);
+
+    // 8. The preview of a converted picture is smaller than the file, whose size goes with the message.
+    try tmp.dir.writeFile(io, .{ .sub_path = "sample.webp", .data = @embedFile("testdata/picture.webp") });
+    const webp_path = try std.fs.path.join(gpa, &.{ root, "sample.webp" });
+    defer gpa.free(webp_path);
+    try std.testing.expect(state.workspace.stageAttachment(io, webp_path));
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (state.workspace.staged_attachment.?.picture != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    const staged = state.workspace.staged_attachment.?;
+    try std.testing.expect(staged.width.? > 1024 and staged.width.? == staged.height.? * 2);
 }
 
 test "Z7 live pinned messages, members, typing indicator, deduplicated read markers, and Details invite/leave" {
@@ -3040,7 +3191,14 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     try std.testing.expectEqual(@as(usize, 1), stats.invites.load(.acquire));
 
     try tester.clickText("Leave room");
-    try waitText(&state, &tester, "Left room");
+    // The room is gone at once, before the server answers.
+    tester.settle(0.05);
+    try std.testing.expect(tester.hasText("Your conversations will appear here"));
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (stats.leaves.load(.acquire) > 0) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
     try std.testing.expectEqual(@as(usize, 1), stats.leaves.load(.acquire));
 }
 
@@ -3656,4 +3814,81 @@ test "a Space is created without encryption, and sign-out forgets the selected o
     try s.click("Sign out");
     try s.wait("Sign in");
     try std.testing.expectEqual(null, s.state.workspace.space_id);
+}
+
+test "sign-in screen theme toggle, password reveal scrub, and locked keyring card match Stitch AuthSession" {
+    var state: State = .{ .io = std.testing.io };
+    defer state.deinit();
+    state.user.set("@alex:zatrix.dev");
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    // Subtle theme cycler on sign-in switches Mono -> Paper -> Cobalt without losing input.
+    try std.testing.expect(tester.hasText("MONO"));
+    try tester.clickText("MONO");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("PAPER"));
+    try std.testing.expect(!tester.ctx.theme.dark);
+    try std.testing.expectEqualStrings("@alex:zatrix.dev", state.user.text());
+
+    // Password reveal toggles masking while still scrubbing NanoUI undo history.
+    try tester.clickText("Enter password");
+    tester.typeText("synthetic-secret");
+    tester.settle(0.1);
+    try std.testing.expect(!tester.hasText("synthetic-secret"));
+    try tester.clickText("Show");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("synthetic-secret"));
+    try std.testing.expect(tester.hasText("Hide"));
+    // Undo history must remain scrubbed even while revealed.
+    _ = tester.shortcut(.{ .key = 'z', .cmd = true });
+    try std.testing.expectEqualStrings("synthetic-secret", state.password.text());
+    // Switching to registration re-masks and clears the password.
+    try tester.clickText("Create account");
+    tester.settle(0.2);
+    try std.testing.expect(state.password.text().len == 0);
+    try std.testing.expect(tester.hasText("Show"));
+
+    // Locked keyring renders the Stitch session-recovery card with Retry keyring.
+    state.store_state = .read_failed;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Keyring locked"));
+    try std.testing.expect(tester.hasText("Retry keyring"));
+}
+
+test "workspace Stitch polish: Space identity banner, Settings preview, and Privacy link preview" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1080, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    // Sidebar footer exposes command palette hint and uppercase theme indicator.
+    try std.testing.expect(tester.hasText("Ctrl+Shift+P · Commands"));
+    try std.testing.expect(tester.hasText("MONO"));
+
+    // Selected Space view shows the Stitch identity banner with monogram and room count.
+    try tester.clickText("ZC");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Rooms in this Space"));
+    try std.testing.expect(tester.hasText("Rooms"));
+
+    // Settings Appearance live preview includes the unread divider and composer bar.
+    state.workspace.main_view = .settings;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("NEW"));
+    try std.testing.expect(tester.hasText("Message #general..."));
+
+    // Privacy tab displays the sample inline link preview when toggled on.
+    try tester.clickText("Privacy");
+    tester.settle(0.2);
+    try std.testing.expect(!tester.hasText("Example"));
+    try tester.clickText("Inline link previews");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Example"));
 }

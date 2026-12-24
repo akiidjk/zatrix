@@ -1,4 +1,5 @@
 const std = @import("std");
+const Clock = @import("Clock.zig");
 const ui = @import("nanoui").ui;
 const Color = ui.Color;
 
@@ -125,6 +126,44 @@ pub const accent_swatches = [_]AccentSwatch{
     .{ .name = "Slate", .color = .hex(0x767982), .ink = .white },
 };
 
+pub const ListKey = enum { up, down, choose };
+
+/// Takes an arrow key, or what chooses an entry, from the field that is drawn next. Keys come by
+/// themselves or as text operations.
+pub fn takeListKey(c: *ui.Context, choosing: bool) ?ListKey {
+    if (c.input.shift or c.input.alt or c.input.ctrl or c.input.cmd) return null;
+    const key: ListKey = found: {
+        if (c.input.key) |key| switch (key) {
+            .up => break :found .up,
+            .down => break :found .down,
+            .enter, .tab => break :found .choose,
+            else => {},
+        };
+        for (c.input.ops) |op| if (op == .command) switch (op.command) {
+            .move_up => break :found .up,
+            .move_down => break :found .down,
+            .insert_newline, .insert_tab => break :found .choose,
+            else => {},
+        };
+        return null;
+    };
+    if (key == .choose and !choosing) return null;
+    c.input.key = null;
+    c.input.ops = &.{};
+    c.input.chars = "";
+    c.changed = true;
+    return key;
+}
+
+/// A text field for messages. Its result says whether to send.
+pub fn composer(c: *ui.Context, sys: System, text: *ui.TextBuffer, placeholder: []const u8, size: f32) ui.TextFieldResult {
+    const shift = c.input.shift;
+    defer c.input.shift = shift;
+    // The field starts a new line with Shift+Enter.
+    if (!sys.chat.enter_sends and c.input.key == .enter and !c.input.ctrl and !c.input.cmd) c.input.shift = true;
+    return ui.textField(c, text, .{ .placeholder = placeholder, .width = .fill, .size = size, .multiline = true });
+}
+
 /// Semantic and surface tokens beyond NanoUI's base `ui.Theme`.
 pub const Tokens = struct {
     surface_lowest: Color,
@@ -160,6 +199,31 @@ pub const Tokens = struct {
 
 pub const Tone = enum { neutral, info, success, warning, danger };
 
+/// How conversations look and behave.
+pub const Chat = struct {
+    clock: Clock = .{},
+    /// Otherwise Ctrl+Enter does, and Enter starts a new line.
+    enter_sends: bool = true,
+    /// Bold, lists, code and more. Otherwise a text shows as it was typed.
+    markdown: bool = true,
+    /// Messages of the same author within a few minutes share one header.
+    grouped: bool = true,
+    avatars: bool = true,
+    /// The buttons over the message under the pointer.
+    hover_actions: bool = true,
+    /// Loads a picture once it is in view.
+    auto_pictures: bool = true,
+    picture_size: enum { small, medium, large } = .medium,
+
+    pub fn pictureBox(self: Chat) ui.Size {
+        return switch (self.picture_size) {
+            .small => .{ .w = 240, .h = 180 },
+            .medium => .{ .w = 400, .h = 300 },
+            .large => .{ .w = 640, .h = 480 },
+        };
+    }
+};
+
 pub const ThemeCustomization = struct {
     accent_swatch: usize = 0,
     density: Density = .default,
@@ -168,6 +232,7 @@ pub const ThemeCustomization = struct {
     high_contrast: bool = false,
     reduced_motion: bool = false,
     rtl: bool = false,
+    chat: Chat = .{},
 
     pub fn isCustom(self: ThemeCustomization) bool {
         return self.accent_swatch != 0 or
@@ -197,8 +262,11 @@ pub const System = struct {
     high_contrast: bool = false,
     reduced_motion: bool = false,
     rtl: bool = false,
+    chat: Chat = .{},
 
     pub fn apply(self: System, c: *ui.Context) void {
+        // The other one is what macOS asks for.
+        c.reduced_motion = self.reduced_motion or c.reduce_motion;
         c.theme = self.theme;
         c.theme_chosen = self.theme;
     }
@@ -211,6 +279,7 @@ pub const System = struct {
         next.high_contrast = cust.high_contrast;
         next.reduced_motion = cust.reduced_motion;
         next.rtl = cust.rtl;
+        next.chat = cust.chat;
         next.gap = switch (cust.density) {
             .compact => 12,
             .default => 16,
@@ -262,14 +331,45 @@ pub const System = struct {
             .password = secret,
             .width = .fill,
         });
-        // NanoUI 0.15 records undo snapshots even for masked fields.
-        if (secret) {
-            if (c.edits.getPtr(buf.last_id)) |edit| {
-                for (&edit.undo.snaps) |*snap| std.crypto.secureZero(u8, snap.bytes);
-                edit.undo.deinit(c.gpa);
+        if (secret) scrubUndo(c, buf.last_id);
+        return result.submitted;
+    }
+
+    /// Secret input with a visibility toggle. Always scrubs NanoUI undo history even while revealed.
+    pub fn fieldSecret(self: System, c: *ui.Context, buf: *ui.TextBuffer, label: []const u8, hint: []const u8, revealed: *bool) bool {
+        const group = ui.div(c).column().wFull().gap(6);
+        defer group.end();
+        {
+            const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
+            defer top.end();
+            ui.text(c, label, .{ .size = self.scaleFont(12), .weight = .medium, .color = c.theme.text });
+            ui.key(c, "secret-toggle");
+            const toggle = ui.div(c).px(5).py(1).rounded(radii.sm).hover(self.tokens.surface_high).control();
+            const hit = c.interact(toggle.index, .{ .focusable = true });
+            c.addA11y(toggle.index, .button, if (revealed.*) "Hide password" else "Show password", "", false, true);
+            ui.text(c, if (revealed.*) "Hide" else "Show", .{ .size = 11, .weight = .medium, .color = self.tokens.on_surface_variant });
+            toggle.end();
+            if (hit.clicked) {
+                revealed.* = !revealed.*;
+                c.changed = true;
             }
         }
+        const result = ui.textField(c, buf, .{
+            .size = @max(self.control, 13),
+            .placeholder = hint,
+            .password = !revealed.*,
+            .width = .fill,
+        });
+        scrubUndo(c, buf.last_id);
         return result.submitted;
+    }
+
+    fn scrubUndo(c: *ui.Context, id: u64) void {
+        // NanoUI 0.16 records undo snapshots even for masked fields.
+        if (c.edits.getPtr(id)) |edit| {
+            for (&edit.undo.snaps) |*snap| std.crypto.secureZero(u8, snap.bytes);
+            edit.undo.deinit(c.gpa);
+        }
     }
 };
 
@@ -554,6 +654,11 @@ pub const Icon = enum {
     shield,
     keyboard,
     eye_off,
+    smile,
+    reply,
+    forward,
+    edit,
+    more,
 
     fn svgBytes(self: Icon) []const u8 {
         return switch (self) {
@@ -652,6 +757,21 @@ pub const Icon = enum {
             ,
             .eye_off =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+            ,
+            .smile =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9" y2="10"/><line x1="15" y1="9" x2="15" y2="10"/></svg>
+            ,
+            .reply =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/></svg>
+            ,
+            .forward =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0-6 6v5"/></svg>
+            ,
+            .edit =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><line x1="13" y1="7" x2="17" y2="11"/></svg>
+            ,
+            .more =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
             ,
         };
     }
@@ -862,6 +982,40 @@ pub fn filterPill(c: *ui.Context, key_str: []const u8, label: []const u8, active
 
 pub fn sectionCard(c: *ui.Context, sys: System) ui.Div {
     return ui.div(c).column().wFull().p(space.lg).gap(space.sm).rounded(sys.radius).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1);
+}
+
+pub fn presetBadge(idx: usize) []const u8 {
+    return switch (idx) {
+        1 => "PAPER",
+        2 => "COBALT",
+        else => "MONO",
+    };
+}
+
+pub fn themeCycleButton(c: *ui.Context, key_str: []const u8, preset: *usize, sys: System) bool {
+    ui.key(c, key_str);
+    const box = ui.div(c).row().px(8).py(4).gap(5).itemsCenter().rounded(radii.sm).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).hover(sys.tokens.surface_high).tooltip("Cycle theme (Mono / Paper / Cobalt)", .{}).control();
+    icon(c, .contrast, 14, sys.tokens.on_surface_variant);
+    ui.text(c, presetBadge(preset.*), .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
+    box.end();
+    if (box.clicked()) {
+        preset.* = (preset.* + 1) % presets.len;
+        c.changed = true;
+        return true;
+    }
+    return false;
+}
+
+pub fn skeletonRoomRow(c: *ui.Context, key_str: []const u8, sys: System, alpha: f32) void {
+    ui.key(c, key_str);
+    const tk = sys.tokens;
+    const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface.alpha(alpha)).border(tk.outline_variant.alpha(alpha)).borderW(1);
+    defer card.end();
+    ui.div(c).size(30, 30).rounded(sys.radius).bg(tk.surface_high.alpha(alpha)).end();
+    const lines = ui.div(c).column().grow().gap(6);
+    defer lines.end();
+    ui.div(c).w(108).h(10).rounded(radii.sm).bg(tk.surface_high.alpha(alpha)).end();
+    ui.div(c).w(148).h(8).rounded(radii.sm).bg(tk.surface_highest.alpha(alpha)).end();
 }
 
 pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usize, highlight: usize) void {

@@ -3,6 +3,7 @@ const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const MessageActions = @import("MessageActions.zig");
+const MessageText = @import("MessageText.zig");
 const ThreadView = @This();
 
 pub const Reply = struct {
@@ -190,7 +191,7 @@ fn viewLive(
             }
             if (root_msg) |rm| {
                 ui.key(c, "thread-root");
-                renderLiveMessage(c, sys, rm, actions);
+                renderLiveMessage(c, sys, rm, actions, null);
             } else {
                 ui.text(c, root_id, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 ui.text(c, "Thread root is outside the loaded message window.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
@@ -217,7 +218,7 @@ fn viewLive(
                     const rid = m.thread_root_id orelse continue;
                     if (!std.mem.eql(u8, rid, root_id)) continue;
                     ui.key(c, c.print("tmsg:{d}", .{idx}));
-                    renderLiveMessage(c, sys, m, actions);
+                    renderLiveMessage(c, sys, m, actions, if (c.rects.get(c.node(stream.index).id)) |r| r.y else null);
                 }
             }
             stream.end();
@@ -280,7 +281,7 @@ fn viewLive(
         const card = design.sectionCard(c, sys);
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
         ui.text(c, m.sender, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-        ui.text(c, c.print("{s} UTC", .{m.time}), .{ .size = 11, .color = tk.on_surface_variant });
+        ui.text(c, sys.chat.clock.time(c, m), .{ .size = 11, .color = tk.on_surface_variant });
         top.end();
         ui.text(c, m.body, .{ .size = 12, .color = if (m.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
         const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
@@ -295,7 +296,7 @@ fn viewLive(
     return action;
 }
 
-fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actions: ?*MessageActions) void {
+fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actions: ?*MessageActions, top: ?f32) void {
     const tk = sys.tokens;
     const col = ui.div(c).column().wFull().gap(4);
     if (m.reply_to) |rep| {
@@ -307,15 +308,23 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actio
     renderReplyRow(c, sys, .{
         .sender = m.sender,
         .initials = senderInitial(m.sender),
-        .time = c.print("{s} UTC", .{m.time}),
+        .time = switch (m.delivery) {
+            .synced => sys.chat.clock.time(c, m),
+            .pending => "Sending…",
+            .queued_offline => "Queued offline",
+            .sent => "Sent",
+            .failed => "Failed to send",
+        },
         .body = m.body,
         .edited = m.edited,
         .redacted = m.redacted,
     });
     if (actions) |a| {
+        _ = a.failedMessage(c, m);
         a.pills(c, sys, m);
         a.trigger(c, m);
         a.bar(c, m);
+        a.hover(c, sys, col, m, top);
     }
     col.end();
 }
@@ -330,7 +339,7 @@ fn senderInitial(sender: []const u8) []const u8 {
 fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply) void {
     const tk = sys.tokens;
     const row = ui.div(c).row().wFull().gap(8);
-    {
+    if (sys.chat.avatars) {
         const av = ui.div(c).size(26, 26).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
         ui.text(c, rep.initials, .{ .size = 10, .weight = .bold });
         av.end();
@@ -344,7 +353,12 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply) void {
             ui.text(c, "(edited)", .{ .size = 10, .color = tk.on_surface_variant });
         }
         meta.end();
-        ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = if (rep.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
+        if (rep.redacted)
+            ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true })
+        else if (!sys.chat.markdown)
+            ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = sys.theme.text, .wrap = true })
+        else
+            MessageText.view(c, sys, rep.body, .{ .size = sys.scaleFont(12), .color = sys.theme.text });
         col.end();
     }
     row.end();

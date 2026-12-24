@@ -157,7 +157,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
                 const item = ui.div(c).row().wFull().p(10).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
                 const col = ui.div(c).column().grow().gap(2);
                 const room_lbl = st.room_title orelse "Active room";
-                ui.text(c, c.print("{s} · {s}", .{ room_lbl, if (m.time.len > 0) m.time else "Outbox" }), .{ .size = 11, .color = tk.on_surface_variant });
+                ui.text(c, c.print("{s} · {s}", .{ room_lbl, if (m.time.len > 0) sys.chat.clock.time(c, m) else "Outbox" }), .{ .size = 11, .color = tk.on_surface_variant });
                 ui.text(c, m.body, .{ .size = 12, .truncate = .ellipsis });
                 col.end();
                 const tone: design.Tone = switch (m.delivery) {

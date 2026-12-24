@@ -54,6 +54,9 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
           version: ${{ matrix.zig }}
+      - name: Install the picture loaders
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgdk-pixbuf-2.0-0
       - run: zig build ci
       - run: zig build ci -Doptimize=ReleaseSafe
       - name: Exercise the Windows secret store

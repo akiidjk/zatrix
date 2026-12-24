@@ -48,6 +48,7 @@ pub const Output = union(enum) {
 
 query: ui.TextBuffer = .{},
 all_rooms: bool = false,
+sender_filter: ?[]u8 = null,
 /// Holds the results and the requests for further pages. Wiped with them.
 arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa),
 hits: std.ArrayList(Search.Hit) = .empty,
@@ -67,15 +68,29 @@ pub fn open(self: *View, focus: u64) void {
 /// Forgets the query, the results and the jump.
 pub fn deinit(self: *View) void {
     self.endJump();
+    self.clearSenderFilter();
     self.query.deinit();
     self.arena.deinit();
     self.* = .{};
+}
+
+fn clearSenderFilter(self: *View) void {
+    if (self.sender_filter) |s| std.heap.c_allocator.free(s);
+    self.sender_filter = null;
+}
+
+fn setSenderFilter(self: *View, sender: ?Text) void {
+    self.clearSenderFilter();
+    if (sender) |s| {
+        self.sender_filter = std.heap.c_allocator.dupe(u8, s) catch null;
+    }
 }
 
 fn reset(self: *View, io: std.Io, worker: *Inbox.Worker) void {
     for ([_]?u64{ self.server.pending, self.history.pending }) |pending| {
         if (pending) |id| _ = worker.cancelAction(io, id);
     }
+    self.clearSenderFilter();
     _ = self.arena.reset(.free_all);
     self.hits = .empty;
     self.server = .{};
@@ -167,25 +182,95 @@ fn note(c: *ui.Context, color: ui.Color, text: Text) void {
     ui.text(c, text, .{ .size = 12, .color = color, .wrap = true });
 }
 
+fn senderInitial(sender: Text) Text {
+    if (sender.len == 0) return "?";
+    const start: usize = if (sender.len > 1 and sender[0] == '@') 1 else 0;
+    const len = std.unicode.utf8ByteSequenceLength(sender[start]) catch return "?";
+    return sender[start..@min(sender.len, start + len)];
+}
+
 pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
     const tk = sys.tokens;
+    const compact = c.size.w < design.space.compact_breakpoint;
+    const wide = c.size.w >= 1120;
     var out: Output = .none;
     ui.key(c, "ws-search");
-    const pane = ui.div(c).column().grow().hFull().p(16).gap(8);
-    defer pane.end();
-    {
-        const heading = ui.div(c).row().wFull().itemsCenter().gap(8);
-        ui.text(c, "Search messages", .{ .size = 14, .weight = .semibold });
-        ui.spacer(c);
-        if (design.link(c, "Close")) out = .close;
-        heading.end();
+    const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
+    defer root.end();
+
+    var visible_count: usize = 0;
+    for (self.hits.items) |hit| {
+        if (self.sender_filter) |sf| if (!std.mem.eql(u8, hit.sender, sf)) continue;
+        visible_count += 1;
     }
+
+    // 48px Stitch Search Header Bar
+    {
+        const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
+        design.icon(c, .search, 16, tk.on_surface_variant);
+        ui.text(c, "Search messages", .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+        if (!compact) design.kbdTag(c, sys, "Ctrl+F");
+        ui.spacer(c);
+        const pending = self.server.pending != null or self.history.pending != null;
+        if (self.searched and !pending) {
+            ui.text(c, c.print("{d} {s}", .{ visible_count, if (visible_count == 1) "result" else "results" }), .{ .size = 11, .color = tk.on_surface_variant });
+        }
+        if (design.link(c, "Close")) out = .close;
+        hdr.end();
+    }
+    design.hLine(c, tk.outline_variant);
+
     if (!env.signed_in) {
+        const pad = ui.div(c).column().wFull().p(20);
         note(c, tk.on_surface_variant, "Sign in to search messages.");
+        pad.end();
         return out;
     }
+
+    const body = ui.div(c).row().wFull().grow();
+    defer body.end();
+
+    // Optional Stitch Search Scope & Filters Sidebar on wide desktop windows
+    if (wide) {
+        const sb = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(12).gap(14);
+        {
+            const sec = ui.div(c).column().wFull().gap(6);
+            ui.text(c, "SCOPE", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            for ([_]bool{ false, true }) |all| {
+                const label: Text = if (all) "All rooms" else "This room";
+                const active = self.all_rooms == all;
+                ui.key(c, c.print("scope-sb:{s}", .{label}));
+                var btn = ui.div(c).column().wFull().px(10).py(8).gap(2).rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
+                if (active) btn = btn.border(tk.outline_variant).borderW(1);
+                ui.text(c, label, .{ .size = 12, .weight = if (active) .semibold else .medium, .color = if (active) sys.theme.text else tk.on_surface_variant });
+                if (!all) if (env.room) |r| {
+                    ui.text(c, design.clip(r.title), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                };
+                btn.end();
+                if (btn.clicked() and self.all_rooms != all) {
+                    // The term is sent only by a new Search, never by changing the scope.
+                    self.all_rooms = all;
+                    self.reset(env.io, env.worker);
+                    c.changed = true;
+                }
+            }
+            sec.end();
+        }
+        design.hLine(c, tk.outline_variant);
+        self.viewSenderFilters(c, sys, true);
+        ui.spacer(c);
+        design.hLine(c, tk.outline_variant);
+        ui.text(c, c.print("{d} joined {s}", .{ env.rooms.len, if (env.rooms.len == 1) "room" else "rooms" }), .{ .size = 11, .color = tk.on_surface_variant });
+        sb.end();
+        design.vLine(c, tk.outline_variant);
+    }
+
+    const pane = ui.div(c).column().grow().hFull().p(if (compact) 12 else 18).gap(10);
+    defer pane.end();
+
+    // Stitch Search Input Bar
     {
-        const bar = ui.div(c).row().wFull().itemsCenter().gap(8);
+        const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
         const field = ui.textField(c, &self.query, .{ .placeholder = "Search messages...", .width = .fill, .size = sys.control });
         const clicked = ui.button(c, "Search", .{ .variant = .primary, .size = sys.control, .focusable = true }).clicked;
         bar.end();
@@ -194,8 +279,10 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
             c.changed = true;
         }
     }
-    {
-        const scopes = ui.div(c).row().gap(4).itemsCenter();
+
+    // Inline scope pills when sidebar is collapsed
+    if (!wide) {
+        const scopes = ui.div(c).row().wFull().gap(6).itemsCenter().wrapRows(4);
         for ([_]bool{ false, true }) |all| {
             const label: Text = if (all) "All rooms" else "This room";
             if (design.filterPill(c, c.print("scope:{s}", .{label}), label, self.all_rooms == all, sys) and self.all_rooms != all) {
@@ -205,68 +292,128 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
                 c.changed = true;
             }
         }
+        if (!self.all_rooms) if (env.room) |r| {
+            ui.text(c, design.clip(r.title), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        };
         scopes.end();
+        self.viewSenderFilters(c, sys, false);
     }
 
-    var any_encrypted = false;
-    for (env.rooms) |room| any_encrypted = any_encrypted or room.encrypted;
-    if (!self.all_rooms and env.room == null) {
-        note(c, tk.on_surface_variant, "No room is open.");
-    } else if (!self.all_rooms and isEncryptedIn(env)) {
-        note(c, tk.on_surface_variant, if (Inbox.Crypto.enabled) "This room is encrypted. Only messages on this device are searched, and the term is not sent." else "This room is encrypted, and this build cannot search it.");
-    } else {
-        note(c, tk.on_surface_variant, "The search term is sent to your homeserver.");
-        if (self.all_rooms and any_encrypted) note(c, tk.warning, if (Inbox.Crypto.enabled) "Encrypted rooms: only messages on this device." else "Encrypted rooms were not searched: this build has no encryption.");
+    // Privacy & encryption disclosure strip
+    {
+        var any_encrypted = false;
+        for (env.rooms) |room| any_encrypted = any_encrypted or room.encrypted;
+        const info_box = ui.div(c).column().wFull().px(10).py(7).gap(3).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+        if (!self.all_rooms and env.room == null) {
+            note(c, tk.on_surface_variant, "No room is open.");
+        } else if (!self.all_rooms and isEncryptedIn(env)) {
+            note(c, tk.on_surface_variant, if (Inbox.Crypto.enabled) "This room is encrypted. Only messages on this device are searched, and the term is not sent." else "This room is encrypted, and this build cannot search it.");
+        } else {
+            note(c, tk.on_surface_variant, "The search term is sent to your homeserver.");
+            if (self.all_rooms and any_encrypted) note(c, tk.warning, if (Inbox.Crypto.enabled) "Encrypted rooms: only messages on this device." else "Encrypted rooms were not searched: this build has no encryption.");
+        }
+        if (self.undecryptable > 0) note(c, tk.warning, c.print("{d} messages could not be decrypted and were not searched.", .{self.undecryptable}));
+        info_box.end();
     }
-    if (self.undecryptable > 0) note(c, tk.warning, c.print("{d} messages could not be decrypted and were not searched.", .{self.undecryptable}));
 
     const pending = self.server.pending != null or self.history.pending != null;
     if (pending) note(c, tk.on_surface_variant, "Searching…");
     if (self.server.failure) |kind| {
-        const row = ui.div(c).row().wFull().itemsCenter().gap(8);
-        note(c, tk.@"error", c.print("Server search failed: {s}", .{@tagName(kind)}));
+        const row = ui.div(c).row().wFull().px(10).py(7).itemsCenter().gap(8).rounded(sys.radius).bg(tk.error_container).border(tk.@"error").borderW(1);
+        note(c, tk.on_error_container, c.print("Server search failed: {s}", .{@tagName(kind)}));
+        ui.spacer(c);
         if (design.link(c, "Retry")) self.run(env.worker, &self.server, .search_server);
         row.end();
     }
     if (self.history.failure) |kind| {
-        const row = ui.div(c).row().wFull().itemsCenter().gap(8);
-        note(c, tk.@"error", c.print("Search on this device failed: {s}", .{@tagName(kind)}));
+        const row = ui.div(c).row().wFull().px(10).py(7).itemsCenter().gap(8).rounded(sys.radius).bg(tk.error_container).border(tk.@"error").borderW(1);
+        note(c, tk.on_error_container, c.print("Search on this device failed: {s}", .{@tagName(kind)}));
+        ui.spacer(c);
         ui.key(c, "history-retry");
         if (design.link(c, "Retry")) self.run(env.worker, &self.history, .search_history);
         row.end();
     }
 
-    const list = ui.div(c).column().wFull().grow().scrollY().gap(4);
+    const list = ui.div(c).column().wFull().grow().scrollY().gap(8);
     defer list.end();
     for (self.hits.items) |hit| {
+        if (self.sender_filter) |sf| if (!std.mem.eql(u8, hit.sender, sf)) continue;
         ui.key(c, c.print("hit:{s}:{s}", .{ hit.room_id, hit.event_id }));
-        const row = ui.div(c).column().wFull().px(10).py(8).gap(4).rounded(sys.radius).bg(tk.surface_low).hover(tk.surface_high).control();
-        const meta = ui.div(c).row().wFull().itemsCenter().gap(8);
-        const room_name = for (env.rooms) |room| {
-            if (std.mem.eql(u8, room.id, hit.room_id)) break room.title;
-        } else hit.room_id;
-        ui.text(c, design.clip(room_name), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-        ui.text(c, design.clip(hit.sender), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        ui.spacer(c);
-        var date: [14]u8 = undefined;
-        ui.text(c, Inbox.formatUtcDate(Inbox.utcDay(hit.timestamp_ms), &date), .{ .size = 11, .color = tk.on_surface_variant });
-        meta.end();
-        ui.text(c, hit.snippet, .{ .size = 13, .truncate = .ellipsis });
-        row.end();
-        if (row.clicked()) out = .{ .open = hit };
+        const card = ui.div(c).row().wFull().p(12).gap(12).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
+        {
+            const av = ui.div(c).size(30, 30).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
+            ui.text(c, senderInitial(hit.sender), .{ .size = 11, .weight = .bold });
+            av.end();
+        }
+        {
+            const col = ui.div(c).column().grow().gap(4);
+            const meta = ui.div(c).row().wFull().itemsCenter().gap(6).wrapRows(2);
+            const room_name = for (env.rooms) |room| {
+                if (std.mem.eql(u8, room.id, hit.room_id)) break room.title;
+            } else hit.room_id;
+            ui.text(c, design.clip(hit.sender), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+            design.badge(c, design.clip(room_name), tk.surface, tk.on_surface_variant, tk.outline_variant);
+            ui.text(c, sys.chat.clock.date(c, sys.chat.clock.day(hit.timestamp_ms)), .{ .size = 11, .color = tk.on_surface_variant });
+            meta.end();
+            ui.text(c, hit.snippet, .{ .size = sys.scaleFont(13), .wrap = true });
+            col.end();
+        }
+        const jump_clicked = !compact and ui.button(c, "Jump to message", .{ .variant = .secondary, .size = 11, .focusable = true }).clicked;
+        card.end();
+        if (card.clicked() or jump_clicked) out = .{ .open = hit };
     }
     const more_server = self.server.next != null and self.server.pending == null and self.server.failure == null;
     const more_history = self.history.next != null and self.history.pending == null and self.history.failure == null;
-    if (self.hits.items.len == 0 and self.searched and !pending and self.server.failure == null and self.history.failure == null) {
-        note(c, tk.on_surface_variant, if (more_server or more_history) "No matches yet." else "No matching messages");
+    if (visible_count == 0 and self.searched and !pending and self.server.failure == null and self.history.failure == null) {
+        const empty = ui.div(c).column().wFull().p(24).itemsCenter().gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+        design.icon(c, .search, 22, tk.on_surface_variant);
+        note(c, tk.on_surface_variant, if (self.sender_filter != null) "No matches for this sender." else if (more_server or more_history) "No matches yet." else "No matching messages");
+        if (self.sender_filter != null and ui.button(c, "Show all senders", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+            self.clearSenderFilter();
+            c.changed = true;
+        }
+        empty.end();
     }
-    if (more_server) {
-        if (design.link(c, "More results from server")) self.run(env.worker, &self.server, .search_server);
-    }
-    if (more_history) {
-        if (design.link(c, "Search older messages")) self.run(env.worker, &self.history, .search_history);
+    if (more_server or more_history) {
+        const foot = ui.div(c).row().wFull().gap(12).pt(4);
+        if (more_server) {
+            if (design.link(c, "More results from server")) self.run(env.worker, &self.server, .search_server);
+        }
+        if (more_history) {
+            if (design.link(c, "Search older messages")) self.run(env.worker, &self.history, .search_history);
+        }
+        foot.end();
     }
     return out;
+}
+
+fn viewSenderFilters(self: *View, c: *ui.Context, sys: design.System, vertical: bool) void {
+    if (self.hits.items.len == 0) return;
+    const tk = sys.tokens;
+    var unique_buf: [8]Text = undefined;
+    var unique_len: usize = 0;
+    outer: for (self.hits.items) |hit| {
+        for (unique_buf[0..unique_len]) |seen| if (std.mem.eql(u8, seen, hit.sender)) continue :outer;
+        if (unique_len < unique_buf.len) {
+            unique_buf[unique_len] = hit.sender;
+            unique_len += 1;
+        }
+    }
+    if (unique_len <= 1 and self.sender_filter == null) return;
+    const wrap = if (vertical) ui.div(c).column().wFull().gap(6) else ui.div(c).row().wFull().gap(4).itemsCenter().wrapRows(4);
+    defer wrap.end();
+    ui.text(c, if (vertical) "SENDER" else "Sender:", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+    if (design.filterPill(c, "sf:any", "Anyone", self.sender_filter == null, sys)) {
+        self.clearSenderFilter();
+        c.changed = true;
+    }
+    for (unique_buf[0..unique_len]) |sender| {
+        const active = if (self.sender_filter) |sf| std.mem.eql(u8, sf, sender) else false;
+        if (design.filterPill(c, c.print("sf:{s}", .{sender}), design.clip(sender), active, sys)) {
+            self.setSenderFilter(if (active) null else sender);
+            c.changed = true;
+        }
+    }
 }
 
 /// Starts to look for a message. `timeline` calls then scroll to it.

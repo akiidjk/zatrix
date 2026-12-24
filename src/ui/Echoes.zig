@@ -1,0 +1,291 @@
+//! What the user did and the server has not confirmed yet, drawn as if it had: sent texts, left
+//! rooms, notification modes and read rooms. Each entry goes away once a sync shows the same, or
+//! when its request fails.
+const std = @import("std");
+const matrix = @import("matrix");
+const ui = @import("nanoui").ui;
+const Inbox = @import("../Inbox.zig");
+const Echoes = @This();
+const Text = []const u8;
+const gpa = std.heap.c_allocator;
+
+/// A text on its way through the outbox. Its transaction ID identifies it in the timeline.
+const Sent = struct {
+    request_id: u64,
+    transaction_id: [32]u8,
+    room: []u8,
+    body: []u8,
+    at_ms: u64,
+    /// The outbox holds it, so the reader finds it from this read on.
+    in_read: ?u64 = null,
+};
+const Mode = struct { action_id: u64, room: []u8, mode: Inbox.PushRules.Mode };
+const Leave = struct { action_id: u64, room: []u8 };
+const Read = struct {
+    room: []u8,
+    notifications: u64,
+    highlights: u64,
+    /// Syncs so far when the server took the read marker. The next one has its own counts.
+    stored_at: ?u64 = null,
+};
+
+sent: std.ArrayList(Sent) = .empty,
+modes: std.ArrayList(Mode) = .empty,
+leaves: std.ArrayList(Leave) = .empty,
+read: std.ArrayList(Read) = .empty,
+
+pub fn deinit(self: *Echoes) void {
+    for (self.sent.items) |s| freeSent(s);
+    self.sent.deinit(gpa);
+    inline for (.{ &self.modes, &self.leaves, &self.read }) |list| {
+        for (list.items) |item| gpa.free(item.room);
+        list.deinit(gpa);
+    }
+}
+
+fn freeSent(s: Sent) void {
+    gpa.free(s.room);
+    std.crypto.secureZero(u8, s.body);
+    gpa.free(s.body);
+}
+
+fn same(a: Text, b: Text) bool {
+    return std.mem.eql(u8, a, b);
+}
+
+/// Queues a text and shows it at once. False if it could not be queued.
+pub fn send(self: *Echoes, io: std.Io, worker: *Inbox.Worker, room: Text, body: Text) bool {
+    self.sent.ensureUnusedCapacity(gpa, 1) catch return false;
+    const room_copy = gpa.dupe(u8, room) catch return false;
+    const body_copy = gpa.dupe(u8, body) catch {
+        gpa.free(room_copy);
+        return false;
+    };
+    const transaction_id = matrix.send.newTransactionId(io);
+    const request_id = worker.enqueueTextAs(room, body, transaction_id) orelse {
+        gpa.free(room_copy);
+        gpa.free(body_copy);
+        return false;
+    };
+    self.sent.appendAssumeCapacity(.{
+        .request_id = request_id,
+        .transaction_id = transaction_id,
+        .room = room_copy,
+        .body = body_copy,
+        .at_ms = nowMs(io),
+    });
+    return true;
+}
+
+pub fn nowMs(io: std.Io) u64 {
+    return @intCast(@max(0, std.Io.Clock.real.now(io).toMilliseconds()));
+}
+
+/// The outbox took the text. `shown_room` is read again as read number `next_read`.
+pub fn stored(self: *Echoes, request_id: u64, shown_room: ?Text, next_read: u64) void {
+    for (self.sent.items, 0..) |*s, index| {
+        if (s.request_id != request_id) continue;
+        // Another room is read when it opens.
+        if (!same(s.room, shown_room orelse "")) freeSent(self.sent.orderedRemove(index)) else s.in_read = next_read;
+        return;
+    }
+}
+
+pub const Refused = struct { room: []u8, body: []u8 };
+
+/// Takes back the text of a failed request, or the newest if `request_id` is null. The caller frees it.
+pub fn refused(self: *Echoes, request_id: ?u64) ?Refused {
+    var index = self.sent.items.len;
+    while (index > 0) {
+        index -= 1;
+        const s = self.sent.items[index];
+        if (request_id) |id| if (s.request_id != id) continue;
+        if (s.in_read != null) continue;
+        _ = self.sent.orderedRemove(index);
+        return .{ .room = s.room, .body = s.body };
+    }
+    return null;
+}
+
+/// The reader starts over with another room, whose first read finds what the outbox holds.
+pub fn roomChanged(self: *Echoes) void {
+    var index: usize = 0;
+    while (index < self.sent.items.len) {
+        if (self.sent.items[index].in_read != null) freeSent(self.sent.orderedRemove(index)) else index += 1;
+    }
+}
+
+/// `messages` of `room` with the texts that they do not hold yet.
+pub fn messages(self: *Echoes, a: std.mem.Allocator, room: Text, me: Text, offline: bool, raw: []const Inbox.Message, reads: u64) []const Inbox.Message {
+    if (self.sent.items.len == 0) return raw;
+    var list: std.ArrayList(Inbox.Message) = .empty;
+    list.appendSlice(a, raw) catch return raw;
+    var index: usize = 0;
+    next: while (index < self.sent.items.len) {
+        const s = &self.sent.items[index];
+        if (!same(s.room, room)) {
+            index += 1;
+            continue;
+        }
+        for (list.items[0..raw.len]) |*m| {
+            if (!same(m.transaction_id orelse continue, &s.transaction_id)) continue;
+            if (m.delivery == .pending or m.delivery == .sent) {
+                // The outbox has no time, which would move the row until the sync.
+                m.timestamp_ms = s.at_ms;
+                m.time = clock(a, s.at_ms);
+                index += 1;
+            } else freeSent(self.sent.orderedRemove(index));
+            continue :next;
+        }
+        if (s.in_read != null and reads >= s.in_read.?) {
+            freeSent(self.sent.orderedRemove(index));
+            continue;
+        }
+        list.append(a, .{
+            .sender = me,
+            .body = a.dupe(u8, s.body) catch return raw,
+            .time = clock(a, s.at_ms),
+            .timestamp_ms = s.at_ms,
+            .delivery = if (offline) .queued_offline else .pending,
+            .transaction_id = a.dupe(u8, &s.transaction_id) catch return raw,
+        }) catch return raw;
+        index += 1;
+    }
+    return list.items;
+}
+
+pub fn clock(a: std.mem.Allocator, ms: u64) Text {
+    const minutes = ms / 60_000;
+    return std.fmt.allocPrint(a, "{d:0>2}:{d:0>2}", .{ minutes / 60 % 24, minutes % 60 }) catch "";
+}
+
+/// Hides a room whose leave request is on its way.
+pub fn leave(self: *Echoes, room: Text, action_id: u64) void {
+    const copy = gpa.dupe(u8, room) catch return;
+    self.leaves.append(gpa, .{ .action_id = action_id, .room = copy }) catch gpa.free(copy);
+}
+
+pub fn setMode(self: *Echoes, room: Text, mode: Inbox.PushRules.Mode, action_id: u64) void {
+    drop(Mode, &self.modes, room);
+    const copy = gpa.dupe(u8, room) catch return;
+    self.modes.append(gpa, .{ .action_id = action_id, .room = copy, .mode = mode }) catch gpa.free(copy);
+}
+
+/// The user has the end of the room in view, so its counts are read. True if that is new.
+pub fn markRead(self: *Echoes, room: Inbox.Room) bool {
+    if (room.notification_count == 0 and room.highlight_count == 0) return false;
+    for (self.read.items) |*r| if (same(r.room, room.id)) {
+        if (r.notifications == room.notification_count and r.highlights == room.highlight_count) return false;
+        r.* = .{ .room = r.room, .notifications = room.notification_count, .highlights = room.highlight_count };
+        return true;
+    };
+    const copy = gpa.dupe(u8, room.id) catch return false;
+    self.read.append(gpa, .{ .room = copy, .notifications = room.notification_count, .highlights = room.highlight_count }) catch {
+        gpa.free(copy);
+        return false;
+    };
+    return true;
+}
+
+/// The server took the read marker of a room after `syncs` syncs.
+pub fn readStored(self: *Echoes, room: Text, syncs: u64) void {
+    for (self.read.items) |*r| if (same(r.room, room)) {
+        r.stored_at = syncs;
+    };
+}
+
+fn drop(comptime T: type, list: *std.ArrayList(T), room: Text) void {
+    for (list.items, 0..) |item, index| if (same(item.room, room)) {
+        gpa.free(item.room);
+        _ = list.orderedRemove(index);
+        return;
+    };
+}
+
+/// A room request failed, so what it changed is shown as it was.
+pub fn failed(self: *Echoes, action_id: u64) void {
+    inline for (.{ &self.modes, &self.leaves }) |list| {
+        for (list.items, 0..) |item, index| if (item.action_id == action_id) {
+            gpa.free(item.room);
+            _ = list.orderedRemove(index);
+            break;
+        };
+    }
+}
+
+/// The synced `raw` rooms with what is on its way. Forgets what the sync already shows.
+pub fn rooms(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Room, syncs: u64) []const Inbox.Room {
+    if (self.modes.items.len + self.leaves.items.len + self.read.items.len == 0) return raw;
+    var index: usize = 0;
+    while (index < self.leaves.items.len) {
+        const joined = for (raw) |room| {
+            if (same(room.id, self.leaves.items[index].room)) break true;
+        } else false;
+        if (joined) index += 1 else drop(Leave, &self.leaves, self.leaves.items[index].room);
+    }
+    var list: std.ArrayList(Inbox.Room) = .empty;
+    next: for (raw) |room| {
+        for (self.leaves.items) |l| if (same(l.room, room.id)) continue :next;
+        var shown = room;
+        for (self.modes.items) |m| if (same(m.room, room.id)) {
+            if (room.notify_mode != null and room.notify_mode.? == m.mode) drop(Mode, &self.modes, room.id) else shown.notify_mode = m.mode;
+            break;
+        };
+        for (self.read.items) |r| if (same(r.room, room.id)) {
+            // The server counts from zero again once it knows that the room was read.
+            if (syncs > r.stored_at orelse syncs or room.notification_count < r.notifications or room.highlight_count < r.highlights) {
+                drop(Read, &self.read, room.id);
+            } else {
+                shown.notification_count -= r.notifications;
+                shown.highlight_count -= r.highlights;
+            }
+            break;
+        };
+        list.append(a, shown) catch return raw;
+    }
+    return list.items;
+}
+
+test "read counts stay hidden until the server starts over, and new ones show" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var self: Echoes = .{};
+    defer self.deinit();
+    var room: Inbox.Room = .{ .id = "!a", .title = "A", .notification_count = 5, .highlight_count = 1 };
+    try std.testing.expect(self.markRead(room));
+    try std.testing.expect(!self.markRead(room));
+    try std.testing.expectEqual(0, self.rooms(a, &.{room}, 0)[0].notification_count);
+    room.notification_count = 7;
+    try std.testing.expectEqual(2, self.rooms(a, &.{room}, 0)[0].notification_count);
+    room.notification_count = 1;
+    room.highlight_count = 0;
+    try std.testing.expectEqual(1, self.rooms(a, &.{room}, 0)[0].notification_count);
+    try std.testing.expectEqual(0, self.read.items.len);
+
+    // As many new messages as were read, in the sync after the server took the marker.
+    _ = self.markRead(room);
+    self.readStored("!a", 4);
+    try std.testing.expectEqual(0, self.rooms(a, &.{room}, 4)[0].notification_count);
+    try std.testing.expectEqual(1, self.rooms(a, &.{room}, 5)[0].notification_count);
+}
+
+test "a left room and a changed mode come back when their request fails" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var self: Echoes = .{};
+    defer self.deinit();
+    const raw = [_]Inbox.Room{.{ .id = "!a", .title = "A", .notify_mode = .all }};
+    self.setMode("!a", .mute, 1);
+    try std.testing.expectEqual(.mute, self.rooms(a, &raw, 0)[0].notify_mode.?);
+    self.leave("!a", 2);
+    try std.testing.expectEqual(0, self.rooms(a, &raw, 0).len);
+    self.failed(1);
+    self.failed(2);
+    try std.testing.expectEqual(.all, self.rooms(a, &raw, 0)[0].notify_mode.?);
+    // Once the room is gone from the sync, joining it again shows it.
+    self.leave("!a", 3);
+    _ = self.rooms(a, &.{}, 0);
+    try std.testing.expectEqual(1, self.rooms(a, &raw, 0).len);
+}

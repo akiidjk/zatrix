@@ -1252,6 +1252,20 @@ test "a plain room gets each relation and a redaction with exact content, once, 
     try std.testing.expectEqual(0, reader.messages.items[0].reactions.len);
 }
 
+test "a text message carries its formatting and mentions, and none that it lacks" {
+    var hub: TestHomeserver = undefined;
+    try hub.start(&rooms);
+    defer hub.deinit();
+    var a: Party = undefined;
+    try startAll(&hub, &.{.{ &a, alice, "A" }});
+    defer a.deinit();
+    try a.sync(1);
+    try a.send(plain_room, "**hi** @bob:matrix.test");
+    try expectEvent(&hub, 0, "m.room.message", "{\"msgtype\":\"m.text\",\"body\":\"**hi** @bob:matrix.test\",\"format\":\"org.matrix.custom.html\",\"formatted_body\":\"<p><strong>hi</strong> @bob:matrix.test</p>\",\"m.mentions\":{\"user_ids\":[\"@bob:matrix.test\"]}}");
+    try a.send(plain_room, "hi bob");
+    try expectEvent(&hub, 1, "m.room.message", "{\"msgtype\":\"m.text\",\"body\":\"hi bob\",\"m.mentions\":{}}");
+}
+
 test "relations never reach a room as plaintext when it is encrypted or its state is unknown" {
     var hub: TestHomeserver = undefined;
     try hub.start(&rooms);

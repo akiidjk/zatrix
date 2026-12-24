@@ -429,6 +429,11 @@ test "the message of another user is deleted after a confirmation that names the
     try app.click("Delete");
     try app.click("Delete message");
     try app.waitGone("from bob");
+    for (0..400) |_| {
+        app.tester.settle(0.05);
+        if (app.hub.count("/redact/") > 0) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
     try std.testing.expectEqual(1, app.hub.count("/redact/"));
 }
 
@@ -459,4 +464,67 @@ test "making someone Admin warns that it cannot be undone, and name and join rul
     try std.testing.expect(app.tester.hasText("Anyone will be able to join this room. Make it public?"));
     try app.click("Confirm public");
     try app.waitText("Join rule: Public");
+}
+
+test "Room Moderation & Access full screen switches tabs and edits real room state" {
+    var app: App = undefined;
+    try app.start(alice, admin_levels);
+    defer app.deinit();
+
+    app.state.workspace.side_panel_tab = .details;
+    app.frame();
+    try app.waitText("Room moderation & access");
+    try app.click("Room moderation & access");
+    try app.waitText("Room Identity");
+    try app.waitText("Who can join");
+    try app.waitText("Name, Topic & Access");
+
+    try app.click("Members & Roles");
+    try app.waitText("Robert");
+    try app.click("Banned Users");
+    try app.waitText("No banned users in this room.");
+
+    try app.click("Back to timeline");
+    try std.testing.expectEqual(.timeline, app.state.workspace.main_view);
+}
+
+test "Escape in the full view first withdraws the open question" {
+    var app: App = undefined;
+    try app.start(alice, admin_levels);
+    defer app.deinit();
+    app.state.workspace.side_panel_tab = .details;
+    app.frame();
+    try app.waitText("Room moderation & access");
+    try app.click("Room moderation & access");
+    try app.waitText("Make public");
+    try app.click("Make public");
+    try std.testing.expect(app.tester.hasText("Confirm public"));
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try std.testing.expect(!app.tester.hasText("Confirm public"));
+    try std.testing.expectEqual(.moderation, app.state.workspace.main_view);
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try std.testing.expectEqual(.timeline, app.state.workspace.main_view);
+}
+
+test "the full view names a restricted join rule and never calls an unloaded ban list empty" {
+    var app: App = undefined;
+    try app.start(alice, admin_levels);
+    defer app.deinit();
+    try app.hub.setState(room, "m.room.join_rules", "", alice, "{\"join_rule\":\"restricted\"}");
+    try app.hub.setState(room, "m.room.member", carol, alice, "{\"membership\":\"ban\"}");
+    try app.waitText("Banned users (1)");
+    app.state.workspace.side_panel_tab = .details;
+    app.frame();
+    try app.waitText("Join rule: Restricted");
+    app.state.workspace.side_panel_open = false;
+    app.state.workspace.main_view = .moderation;
+    app.frame();
+    try std.testing.expect(app.tester.hasText("Who can join"));
+    try std.testing.expect(app.tester.hasText("Join rule: Restricted"));
+    try std.testing.expect(!app.tester.hasText("Active"));
+    try app.click("Banned Users");
+    try std.testing.expect(!app.tester.hasText("No banned users in this room."));
+    try app.waitText("Unban");
 }
