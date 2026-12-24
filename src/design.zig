@@ -296,7 +296,7 @@ pub const System = struct {
     }
 
     fn scrubUndo(c: *ui.Context, id: u64) void {
-        // NanoUI 0.15 records undo snapshots even for masked fields.
+        // NanoUI 0.16 records undo snapshots even for masked fields.
         if (c.edits.getPtr(id)) |edit| {
             for (&edit.undo.snaps) |*snap| std.crypto.secureZero(u8, snap.bytes);
             edit.undo.deinit(c.gpa);

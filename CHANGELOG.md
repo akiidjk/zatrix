@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Update NanoUI to 0.16.2. On Linux, files can be dropped on a conversation to attach them.
 - Closer to the Stitch design: a full Room moderation & access view, results by sender in the message search, per-room notification modes in the settings, a password Show button, theme switching on the sign-in screen, and attachments in the narrow layout.
 - Desktop notifications on Linux that follow the account push rules, generic unless you choose more, with a per-room choice of all messages, mentions only or mute. The unused unread badge setting is gone.
 - Moderate a room: remove, ban and unban users, change a member's role, delete other people's messages, and edit the room name, topic and join rule.

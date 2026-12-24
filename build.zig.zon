@@ -3,8 +3,8 @@
     .version = "0.1.0-dev",
     .dependencies = .{
         .nanoui = .{
-            .url = "git+https://github.com/justrach/nanoui#0528aaa5a9fe2b2041b3ac8f6df0291acd1f5edc",
-            .hash = "nanoui-0.15.0-we0KMa4VeQC9jXmvwfN20_BAii-vOuMgwQj2u5ZLhXRb",
+            .url = "git+https://github.com/justrach/nanoui#c34e7dd8aac741fd4bcf2c6527f3ecd4069a76b1",
+            .hash = "nanoui-0.16.2-we0KMRa5jQCvqX-FIFiOKhZk_UoWtr0o5jXpsEYHsKCM",
         },
         .matrix_sdk = .{
             .url = "https://github.com/akiidjk/matrix-sdk-zig/archive/refs/tags/v1.1.1.tar.gz",
