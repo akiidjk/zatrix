@@ -117,6 +117,7 @@ jobs:
             windows) cp zig-out/bin/zatrix.exe zig-out/bin/*.dll "dist/stage/$NAME/" ;;
           esac
           cp LICENSE README.md CHANGELOG.md "dist/stage/$NAME/"
+          cp -r zig-out/share/licenses "dist/stage/$NAME/"
           if [ "$OS" = windows ]; then
             (cd dist/stage && 7z a -tzip "../$NAME.zip" "$NAME")
           else

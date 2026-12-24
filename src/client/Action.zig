@@ -68,7 +68,7 @@ pub const Request = union(enum) {
     export_room_keys: struct { path: Text, passphrase: Text, room_id: ?Text = null },
     import_room_keys: struct { path: Text, passphrase: Text },
 
-    fetch_media: struct { source: matrix.media_events.Source, content_type: ?Text = null },
+    fetch_media: struct { source: matrix.media_events.Source, content_type: ?Text = null, max_bytes: u64 = @import("Media.zig").max_fetch_bytes },
     fetch_thumbnail: Thumbnail,
     save_media: struct { source: matrix.media_events.Source, path: Text, overwrite: bool = false },
     send_media: SendMedia,

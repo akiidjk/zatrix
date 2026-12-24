@@ -5,6 +5,7 @@ const std = @import("std");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
 const session_mod = @import("../session.zig");
+const Picture = @import("../Picture.zig");
 const ImageCache = @This();
 const Text = []const u8;
 
@@ -31,11 +32,89 @@ pub const StagedAttachment = struct {
     content_type: Text,
     width: ?u64 = null,
     height: ?u64 = null,
+    /// The file, for a preview. Null if it is no picture that can be shown.
+    picture: ?[]u8 = null,
+    /// Set while the picture is converted.
+    conversion: ?*Conversion = null,
+    /// The preview is not the file, so its size says nothing.
+    converted: bool = false,
+    /// Tells pictures apart, also of the same path.
+    id: u64 = 0,
 
     pub fn deinit(self: *StagedAttachment, gpa: std.mem.Allocator) void {
+        if (self.picture) |bytes| session_mod.zeroing_gpa.free(bytes);
+        if (self.conversion) |job| job.leave();
         gpa.free(self.path);
         gpa.free(self.filename);
         self.* = undefined;
+    }
+
+    /// Reads the picture. One that NanoUI cannot draw comes later, through `poll`.
+    pub fn loadPicture(self: *StagedAttachment, io: std.Io) void {
+        const z = session_mod.zeroing_gpa;
+        const bytes = std.Io.Dir.cwd().readFileAlloc(io, self.path, z, .limited(max_entry_bytes)) catch return;
+        if (looksLikeSupportedImage(bytes, null)) {
+            self.picture = bytes;
+        } else {
+            self.conversion = Conversion.start(io, bytes);
+        }
+    }
+
+    /// True while the picture is on its way.
+    pub fn poll(self: *StagedAttachment) bool {
+        const job = self.conversion orelse return false;
+        if (!job.done.load(.acquire)) return true;
+        if (job.result) |result| {
+            self.picture = result.png;
+            self.width = result.width;
+            self.height = result.height;
+            self.converted = true;
+            job.result = null;
+        }
+        job.leave();
+        self.conversion = null;
+        return false;
+    }
+};
+
+/// Converts a picture on its own thread, which nobody has to wait for.
+const Conversion = struct {
+    io: std.Io,
+    bytes: []u8,
+    result: ?Picture.Converted = null,
+    done: std.atomic.Value(bool) = .init(false),
+    /// The thread and the attachment. The last to leave frees it.
+    users: std.atomic.Value(u8) = .init(2),
+
+    const z = session_mod.zeroing_gpa;
+
+    /// Takes the bytes.
+    fn start(io: std.Io, bytes: []u8) ?*Conversion {
+        const self = z.create(Conversion) catch {
+            z.free(bytes);
+            return null;
+        };
+        self.* = .{ .io = io, .bytes = bytes };
+        const thread = std.Thread.spawn(.{}, run, .{self}) catch {
+            z.free(bytes);
+            z.destroy(self);
+            return null;
+        };
+        thread.detach();
+        return self;
+    }
+
+    fn run(self: *Conversion) void {
+        self.result = Picture.toPng(z, self.io, self.bytes) catch null;
+        self.done.store(true, .release);
+        self.leave();
+    }
+
+    fn leave(self: *Conversion) void {
+        if (self.users.fetchSub(1, .acq_rel) != 1) return;
+        if (self.result) |result| z.free(result.png);
+        z.free(self.bytes);
+        z.destroy(self);
     }
 };
 
@@ -67,6 +146,11 @@ pub fn get(self: *ImageCache, key: Text) ?Text {
     self.clock +%= 1;
     entry.last_used = self.clock;
     return entry.bytes;
+}
+
+/// Without counting as a use.
+pub fn peek(self: *const ImageCache, key: Text) ?Text {
+    return if (self.entries.get(key)) |entry| entry.bytes else null;
 }
 
 pub fn contains(self: *const ImageCache, key: Text) bool {
@@ -114,6 +198,16 @@ pub fn put(self: *ImageCache, key: Text, bytes: Text, content_type: ?Text) bool 
     self.total_bytes += bytes_copy.len;
     self.evict(key_copy);
     return true;
+}
+
+/// Remembers that a picture cannot be shown, so nobody is asked to load it again.
+pub fn putBroken(self: *ImageCache, key: Text) void {
+    const z = session_mod.zeroing_gpa;
+    if (self.entries.contains(key)) return;
+    const copy = z.dupe(u8, key) catch return;
+    self.clock +%= 1;
+    self.entries.put(z, copy, .{ .bytes = &.{}, .content_type = null, .last_used = self.clock }) catch return z.free(copy);
+    self.evict(copy);
 }
 
 fn evict(self: *ImageCache, keep_key: Text) void {
@@ -165,7 +259,7 @@ pub fn isSupportedImageContent(content: matrix.media_events.MediaContent) bool {
             return std.ascii.eqlIgnoreCase(base, "image/png") or
                 std.ascii.eqlIgnoreCase(base, "image/jpeg") or
                 std.ascii.eqlIgnoreCase(base, "image/jpg") or
-                std.ascii.eqlIgnoreCase(base, "image/gif");
+                std.ascii.eqlIgnoreCase(base, "image/gif") or Picture.knows(base);
         };
         return true;
     }
@@ -184,18 +278,28 @@ fn isGif(bytes: Text) bool {
     return bytes.len >= 6 and (std.mem.startsWith(u8, bytes, "GIF87a") or std.mem.startsWith(u8, bytes, "GIF89a"));
 }
 
-/// Computes a bounded display box preserving aspect ratio when dimensions are known.
+/// The largest box with the proportions of the picture that fits `max_w` × `max_h`. A small picture
+/// is not enlarged. Without a size, a box to wait in.
 pub fn fittedBox(raw_w: ?u64, raw_h: ?u64, max_w: f32, max_h: f32) ui.Size {
-    const w_u = raw_w orelse return .{ .w = @min(max_w, 240), .h = @min(max_h, 140) };
-    const h_u = raw_h orelse return .{ .w = @min(max_w, 240), .h = @min(max_h, 140) };
-    if (w_u == 0 or h_u == 0) return .{ .w = @min(max_w, 240), .h = @min(max_h, 140) };
-    const w: f32 = @floatFromInt(@min(w_u, 16_384));
-    const h: f32 = @floatFromInt(@min(h_u, 16_384));
+    const w: f32 = @floatFromInt(raw_w orelse 0);
+    const h: f32 = @floatFromInt(raw_h orelse 0);
+    if (w == 0 or h == 0) return .{ .w = @min(max_w, 240), .h = @min(max_h, 140) };
     const scale = @min(1.0, @min(max_w / w, max_h / h));
-    return .{
-        .w = @max(40, @round(w * scale)),
-        .h = @max(40, @round(h * scale)),
-    };
+    // A line of pixels stays visible.
+    return .{ .w = @max(1, @round(w * scale)), .h = @max(1, @round(h * scale)) };
+}
+
+/// The middle square of a picture, as `ui.image` takes it.
+fn middle(size: ui.Size) [4]f32 {
+    const x = if (size.w > size.h) (1 - size.h / size.w) / 2 else 0;
+    const y = if (size.h > size.w) (1 - size.w / size.h) / 2 else 0;
+    return .{ x, y, 1 - x, 1 - y };
+}
+
+/// A square that the picture covers. False if it cannot be read.
+pub fn thumbnail(c: *ui.Context, key: Text, bytes: Text, side: f32, radius: f32) bool {
+    const size = ui.imageSize(c, key, bytes) orelse return false;
+    return ui.image(c, .{ .key = key, .bytes = bytes, .box = .{ .w = side, .h = side }, .radius = radius, .part = middle(size) });
 }
 
 pub fn inferAttachment(path: Text) AttachmentInfo {
@@ -327,6 +431,12 @@ test "inferAttachment, fittedBox, and pathFromDropUrl behave accurately" {
     const box = fittedBox(800, 400, 320, 220);
     try std.testing.expectEqual(@as(f32, 320), box.w);
     try std.testing.expectEqual(@as(f32, 160), box.h);
+    // Proportions hold for every shape, and nothing grows.
+    try std.testing.expectEqual(ui.Size{ .w = 22, .h = 220 }, fittedBox(100, 1000, 320, 220));
+    try std.testing.expectEqual(ui.Size{ .w = 16, .h = 8 }, fittedBox(16, 8, 320, 220));
+    try std.testing.expectEqual(ui.Size{ .w = 320, .h = 1 }, fittedBox(20_000, 3, 320, 220));
+    try std.testing.expectEqual([4]f32{ 0.25, 0, 0.75, 1 }, middle(.{ .w = 200, .h = 100 }));
+    try std.testing.expectEqual([4]f32{ 0, 0.25, 1, 0.75 }, middle(.{ .w = 100, .h = 200 }));
 
     const decoded = (try pathFromDropUrl(std.testing.allocator, "file:///tmp/my%20photo.png")).?;
     defer std.testing.allocator.free(decoded);

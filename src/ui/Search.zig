@@ -353,8 +353,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
             } else hit.room_id;
             ui.text(c, design.clip(hit.sender), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
             design.badge(c, design.clip(room_name), tk.surface, tk.on_surface_variant, tk.outline_variant);
-            var date: [14]u8 = undefined;
-            ui.text(c, Inbox.formatUtcDate(Inbox.utcDay(hit.timestamp_ms), &date), .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, sys.chat.clock.date(c, sys.chat.clock.day(hit.timestamp_ms)), .{ .size = 11, .color = tk.on_surface_variant });
             meta.end();
             ui.text(c, hit.snippet, .{ .size = sys.scaleFont(13), .wrap = true });
             col.end();

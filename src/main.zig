@@ -29,6 +29,11 @@ fn hasLinuxSessionBus(vars: *const std.process.Environ.Map, io: std.Io) bool {
 }
 
 pub fn main(init: nanoui.Init) !void {
+    if (nanoui.Init == std.process.Init and @import("builtin").os.tag == .linux) {
+        var args = init.minimal.args.iterate();
+        _ = args.next();
+        if (args.next()) |arg| if (std.mem.eql(u8, arg, Picture.helper_flag)) return Picture.serve(gpa, init.io, args.next() orelse return error.MissingArgument);
+    }
     const app = try nanoui.App.create(init, .{ .name = "Zatrix" });
     defer app.destroy();
     var state: State = .{ .io = app.io };
@@ -44,14 +49,20 @@ pub fn main(init: nanoui.Init) !void {
     defer iter.deinit();
     while (iter.next()) |arg| {
         if (std.mem.eql(u8, arg, "--preview")) state.preview = true;
-        if (std.mem.eql(u8, arg, "--paper")) state.gallery.preset = 1;
+        if (std.mem.eql(u8, arg, "--paper")) state.forced_theme = 1;
         if (std.mem.eql(u8, arg, "--components")) state.components = true;
     }
     if (!state.preview and !state.components) {
+        const choices = state.preferences.load(app.io, state.data_root);
+        state.gallery.preset = choices.theme;
+        state.workspace.customization = choices.look;
+        state.workspace.settings.choose(choices.app);
         const has_session_bus = hasLinuxSessionBus(&vars, app.io);
         state.secret_store = SecretStore.platform(has_session_bus, &state.data_root);
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
     }
+    state.workspace.settings.save_failed = state.preferences.unreadable;
+    if (state.forced_theme) |theme| state.gallery.preset = theme;
     defer state.deinit();
     _ = try app.newWindow(.{
         .title = "Zatrix",
@@ -63,6 +74,8 @@ pub fn main(init: nanoui.Init) !void {
 }
 
 const matrix = @import("matrix");
+const Picture = @import("Picture.zig");
+const Preferences = @import("Preferences.zig");
 const auth = matrix.auth;
 const gpa = std.heap.c_allocator;
 
@@ -267,6 +280,9 @@ pub const State = struct {
     logout_offline_failed: bool = false,
     preview: bool = false,
     data_root: []const u8 = "",
+    preferences: Preferences = .{},
+    /// Of the command line, for this run only unless the user picks another one.
+    forced_theme: ?usize = null,
     gallery: Gallery = .{},
     components: bool = false,
     details: bool = false,
@@ -293,7 +309,21 @@ pub const State = struct {
         return v;
     }
 
+    fn currentChoices(self: *const State) Preferences.Choices {
+        const theme = if (self.forced_theme == self.gallery.preset) self.preferences.stored.theme else self.gallery.preset;
+        return .{ .theme = theme, .look = self.workspace.customization, .app = self.workspace.settings.choices() };
+    }
+
     fn afterFrame(self: *State, c: *ui.Context) void {
+        if (self.forced_theme != self.gallery.preset) self.forced_theme = null;
+        switch (self.preferences.step(self.io, self.data_root, self.currentChoices())) {
+            .unchanged => {},
+            .waiting => c.frameIn(0.2),
+            .saved, .failed => |result| {
+                self.workspace.settings.save_failed = result == .failed;
+                if (result == .failed) c.changed = true;
+            },
+        }
         if (!self.components and (self.preview or self.session != null)) {
             self.workspace.afterFrame(c);
         }
@@ -308,6 +338,10 @@ pub const State = struct {
     }
 
     pub fn deinit(self: *State) void {
+        // A choice made just before closing.
+        const choices = self.currentChoices();
+        while (self.preferences.step(self.io, self.data_root, choices) == .waiting) {}
+        self.preferences.retry(self.io, self.data_root);
         self.workspace.deinit(self.io);
         if (self.pending) |*job| self.finish(job.cancel(self.io));
         if (self.session) |*s| s.deinit(gpa);
@@ -657,6 +691,7 @@ test {
     _ = session_mod;
     _ = Inbox;
     _ = @import("Workspace.zig");
+    _ = @import("ui/MessageText.zig");
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
     _ = @import("notifications_test.zig");
@@ -1709,6 +1744,7 @@ test "UI send enqueues, sends, reconciles without duplicates, and handles failed
 
     var state: State = .{ .io = io, .data_root = root };
     defer state.deinit();
+    state.workspace.customization.chat.clock.zone = .utc;
     var tester: ui.Tester = undefined;
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
     defer tester.deinit();
@@ -1727,6 +1763,10 @@ test "UI send enqueues, sends, reconciles without duplicates, and handles failed
     try tester.clickText("Send");
     try waitText(&state, &tester, "Hello UI");
     try waitText(&state, &tester, "01:02 UTC");
+    state.workspace.customization.chat.clock.hours = .h12;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try std.testing.expect(tester.hasText("1:02 AM UTC"));
     try std.testing.expectEqual(@as(usize, 1), state.workspace.reader.messages.items.len);
     try std.testing.expectEqual(Inbox.Delivery.synced, state.workspace.reader.messages.items[0].delivery);
     try std.testing.expectEqualStrings("", state.workspace.draftFor("!u:matrix.test").?.text());
@@ -1872,6 +1912,7 @@ test "timeline groups adjacent messages within 5 minutes and shows UTC date divi
     const base_url = try server.baseUrl(&url_buf);
     var state: State = .{ .io = io, .data_root = root };
     defer state.deinit();
+    state.workspace.customization.chat.clock.zone = .utc;
     var tester: ui.Tester = undefined;
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
     defer tester.deinit();
@@ -1879,12 +1920,17 @@ test "timeline groups adjacent messages within 5 minutes and shows UTC date divi
     state.server.set(base_url);
     state.user.set("alice");
     state.password.set("synthetic");
+    // In the background, the open room stays unread.
+    tester.ctx.input.window_active = false;
     try tester.clickText("Sign in");
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Next day");
 
     // Non-highlight unread badge shows plain count `3`.
     try std.testing.expect(tester.hasText("3"));
+    tester.ctx.input.window_active = true;
+    tester.settle(0.05);
+    try std.testing.expect(!tester.hasText("3"));
     // Both UTC dates appear as dividers.
     try std.testing.expect(tester.hasText("2023-11-14 UTC"));
     try std.testing.expect(tester.hasText("2023-11-15 UTC"));
@@ -1946,12 +1992,17 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
     state.server.set(base_url);
     state.user.set("alice");
     state.password.set("synthetic");
+    // In the background, the open room stays unread.
+    tester.ctx.input.window_active = false;
     try tester.clickText("Sign in");
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Msg 68");
 
     // Highlight mention badge uses `@` text cue alongside count.
     try std.testing.expect(tester.hasText("@ 5"));
+    tester.ctx.input.window_active = true;
+    tester.settle(0.05);
+    try std.testing.expect(!tester.hasText("@ 5"));
 
     const rs = state.workspace.room_states.getPtr("!scroll:matrix.test") orelse return error.MissingRoomState;
     const scroll_id = rs.scroll_id;
@@ -2716,13 +2767,11 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
     defer gpa.free(root);
 
-    var px = [_]u8{
-        0,   0,   255, 255,
-        0,   255, 0,   255,
-        255, 0,   0,   255,
-        255, 255, 255, 255,
-    };
-    const png_bytes = try ui.png.encode(gpa, .{ .bytes = &px, .width = 2, .height = 2 });
+    // Wider than high, unlike what the event says below.
+    const png_width = 80;
+    const png_height = 40;
+    var px: [png_width * png_height * 4]u8 = @splat(255);
+    const png_bytes = try ui.png.encode(gpa, .{ .bytes = &px, .width = png_width, .height = png_height });
     defer gpa.free(png_bytes);
 
     const png_path = try std.fs.path.join(gpa, &.{ root, "sample.png" });
@@ -2737,9 +2786,10 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         upload_count: std.atomic.Value(usize) = .init(0),
         download_count: std.atomic.Value(usize) = .init(0),
         hold_download: std.atomic.Value(bool) = .init(false),
-        uploaded_buf: [4096]u8 = undefined,
+        uploaded_buf: [16384]u8 = undefined,
         uploaded_len: usize = 0,
         event_sent: std.atomic.Value(bool) = .init(false),
+        size_sent: std.atomic.Value(bool) = .init(false),
         mxc_url: []const u8 = "mxc://matrix.test/z7img",
         sync_buf: [1024]u8 = undefined,
     };
@@ -2776,6 +2826,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
                 return .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"not encrypted\"}" };
             }
             if (std.mem.find(u8, target, "/send/m.room.message/") != null) {
+                c.size_sent.store(std.mem.find(u8, body, "\"w\":80") != null and std.mem.find(u8, body, "\"h\":40") != null, .release);
                 c.event_sent.store(true, .release);
                 return .{ .status = "200 OK", .body = "{\"event_id\":\"$img_ev1\"}" };
             }
@@ -2810,6 +2861,8 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     const base_url = try server.baseUrl(&url_buf);
     var state: State = .{ .io = io, .data_root = root };
     defer state.deinit();
+    // The button is tried first.
+    state.workspace.customization.chat.auto_pictures = false;
     var tester: ui.Tester = undefined;
     try tester.init(std.testing.allocator, state.uiView(), .{ .width = 1040, .height = 720 });
     defer tester.deinit();
@@ -2837,6 +2890,9 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("sample.png"));
     try std.testing.expect(tester.hasText("image"));
+    // The size goes with the message, so others can keep room for the picture.
+    try std.testing.expectEqual(@as(?u64, png_width), state.workspace.staged_attachment.?.width);
+    try std.testing.expectEqual(@as(?u64, png_height), state.workspace.staged_attachment.?.height);
     try std.testing.expect(tester.hasText("Remove"));
 
     // Remove button clears staged attachment.
@@ -2862,6 +2918,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     try tester.clickText("Send");
     try waitText(&state, &tester, "Load preview");
     try std.testing.expectEqual(@as(usize, 1), cap.upload_count.load(.acquire));
+    try std.testing.expect(cap.size_sent.load(.acquire));
     try std.testing.expectEqualSlices(u8, png_bytes, cap.uploaded_buf[0..cap.uploaded_len]);
 
     // 4. Hold download, trigger Load preview, cancel, then Retry to complete inline PNG rendering.
@@ -2877,7 +2934,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     for (0..400) |_| {
         tester.settle(0.05);
         for (tester.ctx.nodes.items) |n| {
-            if (n.content == .image and n.rect.w > 24 and n.rect.h > 24) {
+            if (n.content == .image and n.rect.w == png_width and n.rect.h == png_height) {
                 saw_image = true;
             }
         }
@@ -2895,15 +2952,81 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         if (tmp.dir.access(io, "downloaded.png", .{})) |_| break else |_| {}
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
     }
-    const disk_bytes = try tmp.dir.readFileAlloc(io, "downloaded.png", gpa, .limited(4096));
+    const disk_bytes = try tmp.dir.readFileAlloc(io, "downloaded.png", gpa, .limited(16384));
     defer gpa.free(disk_bytes);
     try std.testing.expectEqualSlices(u8, png_bytes, disk_bytes);
+
+    // A picture in view loads by itself if the user wants that, and says nothing.
+    state.workspace.image_cache.clear();
+    state.workspace.customization.chat.auto_pictures = true;
+    for (0..400) |_| {
+        tester.ctx.changed = true;
+        tester.settle(0.05);
+        try std.testing.expect(!tester.hasText("Downloading media..."));
+        if (state.workspace.image_cache.contains("mxc://matrix.test/z7img")) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
+    state.workspace.settings.show_typing = false;
+
+    // If the cache forgets it while it is in view, it does not load over and over.
+    state.workspace.image_cache.clear();
+    for (0..30) |_| {
+        tester.ctx.changed = true;
+        tester.settle(0.05);
+        try std.testing.expectEqual(0, state.workspace.transfers.items.len);
+    }
+    try std.testing.expect(tester.hasText("Load preview"));
+    // It does once it left the view.
+    state.workspace.main_view = .settings;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    state.workspace.main_view = .timeline;
+    for (0..400) |_| {
+        tester.ctx.changed = true;
+        tester.settle(0.05);
+        if (state.workspace.image_cache.contains("mxc://matrix.test/z7img")) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
 
     // 6. Sign out wipes image cache and transfer list.
     try tester.clickText("Sign out");
     try settleRequest(&state, &tester);
     try std.testing.expectEqual(@as(usize, 0), state.workspace.image_cache.entries.count());
     try std.testing.expectEqual(@as(usize, 0), state.workspace.transfers.items.len);
+    // What the user chose is not part of the account.
+    try std.testing.expect(!state.workspace.settings.show_typing);
+    try std.testing.expect(state.workspace.customization.chat.auto_pictures);
+
+    // 7. A picture of the next session is not taken for one of the last, which NanoUI still has.
+    const other_png = try ui.png.encode(gpa, .{ .bytes = px[0 .. 20 * 60 * 4], .width = 20, .height = 60 });
+    defer gpa.free(other_png);
+    try tmp.dir.writeFile(io, .{ .sub_path = "sample.png", .data = other_png });
+    state.password.set("synthetic");
+    try tester.clickText("Sign in");
+    try settleRequest(&state, &tester);
+    try waitText(&state, &tester, "Media Room");
+    try std.testing.expect(state.workspace.stageAttachment(io, png_path));
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try std.testing.expectEqual(@as(?u64, 20), state.workspace.staged_attachment.?.width);
+    try std.testing.expectEqual(@as(?u64, 60), state.workspace.staged_attachment.?.height);
+
+    // 8. The preview of a converted picture is smaller than the file, whose size goes with the message.
+    try tmp.dir.writeFile(io, .{ .sub_path = "sample.webp", .data = @embedFile("testdata/picture.webp") });
+    const webp_path = try std.fs.path.join(gpa, &.{ root, "sample.webp" });
+    defer gpa.free(webp_path);
+    try std.testing.expect(state.workspace.stageAttachment(io, webp_path));
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (state.workspace.staged_attachment.?.picture != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    const staged = state.workspace.staged_attachment.?;
+    try std.testing.expect(staged.width.? > 1024 and staged.width.? == staged.height.? * 2);
 }
 
 test "Z7 live pinned messages, members, typing indicator, deduplicated read markers, and Details invite/leave" {
@@ -3063,7 +3186,14 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     try std.testing.expectEqual(@as(usize, 1), stats.invites.load(.acquire));
 
     try tester.clickText("Leave room");
-    try waitText(&state, &tester, "Left room");
+    // The room is gone at once, before the server answers.
+    tester.settle(0.05);
+    try std.testing.expect(tester.hasText("Your conversations will appear here"));
+    for (0..400) |_| {
+        tester.settle(0.05);
+        if (stats.leaves.load(.acquire) > 0) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
     try std.testing.expectEqual(@as(usize, 1), stats.leaves.load(.acquire));
 }
 

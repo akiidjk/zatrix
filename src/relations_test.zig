@@ -5,6 +5,7 @@ const ui = @import("nanoui").ui;
 const desktop = @import("main.zig");
 const Inbox = @import("Inbox.zig");
 const MessageActions = @import("ui/MessageActions.zig");
+const MessageText = @import("ui/MessageText.zig");
 /// Comptime, so the labels can be concatenated.
 inline fn reactionLabel(comptime key: []const u8) []const u8 {
     return comptime MessageActions.reactionLabel(key);
@@ -18,6 +19,7 @@ const alice = "@alice:matrix.test";
 const bob = "@bob:matrix.test";
 const plain = "!plain:matrix.test";
 const secret = "!secret:matrix.test";
+const other = "!other:matrix.test";
 
 const App = struct {
     hub: TestHomeserver,
@@ -29,6 +31,7 @@ const App = struct {
     /// Signs in and opens a plain room that holds one message of bob.
     fn start(self: *App, width: f32) !void {
         try self.startLimited(width, null);
+        errdefer self.deinit();
         try self.waitText("from bob");
     }
 
@@ -37,6 +40,7 @@ const App = struct {
         try self.hub.start(&.{
             .{ .id = plain, .encrypted = false, .members = &.{ alice, bob } },
             .{ .id = secret, .encrypted = true, .members = &.{ alice, bob } },
+            .{ .id = other, .encrypted = false, .members = &.{ alice, bob } },
         });
         try self.hub.register(alice, "A");
         // bob runs the plain room, so alice may delete only her own messages there.
@@ -60,10 +64,8 @@ const App = struct {
         try desktop.settleRequest(&self.state, &self.tester);
         errdefer self.deinit();
         // A narrow window shows the room list first.
-        if (width < 780) {
-            try self.waitText(plain);
-            try self.click(plain);
-        } else try self.open(plain);
+        try self.waitText(plain);
+        if (width < 780) try self.click(plain) else try self.open(plain);
     }
 
     fn deinit(self: *App) void {
@@ -104,6 +106,25 @@ const App = struct {
         return error.TextTimeout;
     }
 
+    /// How often a text is on the screen.
+    fn shown(self: *App, text: Text) usize {
+        var n: usize = 0;
+        for (self.tester.ctx.nodes.items) |node| {
+            if (node.content == .text and std.mem.eql(u8, node.content.text.str, text)) n += 1;
+        }
+        return n;
+    }
+
+    /// Waits until the synced messages show all that was done.
+    fn settled(self: *App) !void {
+        for (0..400) |_| {
+            self.tester.settle(0.05);
+            if (self.state.workspace.message_actions.ops.items.len == 0) return;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        return error.NotSettled;
+    }
+
     fn click(self: *App, label: Text) !void {
         try self.tester.clickText(label);
         self.frame();
@@ -139,6 +160,22 @@ const App = struct {
         self.frame();
     }
 
+    /// The button with this name in the bar over the message under the pointer.
+    fn tool(self: *App, label: Text) ?ui.Rect {
+        for (self.tester.ctx.a11y_items.items) |item| {
+            if (std.mem.eql(u8, item.label, label)) return self.tester.ctx.rects.get(item.id);
+        }
+        return null;
+    }
+
+    fn useTool(self: *App, body: Text, label: Text) !void {
+        try self.tester.hoverText(body);
+        self.frame();
+        const rect = self.tool(label) orelse return error.MissingTool;
+        self.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        self.frame();
+    }
+
     fn act(self: *App, body: Text, label: Text) !void {
         try self.actions(body);
         try self.click(label);
@@ -168,6 +205,15 @@ const App = struct {
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
         }
         return error.NothingSent;
+    }
+
+    fn waitRequests(self: *App, path: Text, count: usize) !void {
+        for (0..400) |_| {
+            self.tester.settle(0.05);
+            if (self.hub.count(path) >= count) break;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        try std.testing.expectEqual(count, self.hub.count(path));
     }
 
     fn expectContains(content: Text, part: Text) !void {
@@ -255,13 +301,13 @@ test "a failed reply keeps its text, and Retry reuses the transaction" {
     try app.act("from bob", "Reply");
     app.enter("kept");
     try app.waitText("Could not send reply: server");
-    try std.testing.expectEqualStrings("kept", app.draft(plain).text());
-    try std.testing.expect(app.tester.hasText("Replying to " ++ bob));
+    // The timeline has the text, so the composer is free for another.
+    try std.testing.expect(app.tester.hasText("kept") and app.tester.hasText("Failed to send"));
+    try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
     try app.click("Retry");
-    try app.waitGone("Could not send reply: server");
-    try app.waitGone("Replying to " ++ bob);
+    try std.testing.expect(!app.tester.hasText("Could not send reply: server"));
+    try app.waitRequests("/send/m.room.message/", 2);
     _ = try app.sent(2);
-    try std.testing.expectEqual(2, app.hub.count("/send/m.room.message/"));
     try std.testing.expectEqualStrings("", app.draft(plain).text());
 }
 
@@ -286,6 +332,172 @@ test "react adds once from the fixed set, and its pill removes the own reaction"
     try app.waitText(reactionLabel("🎉") ++ " 2");
 }
 
+test "what the user does shows before the server knows, and follows every change of mind" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    // Two texts in a row, without waiting for the first.
+    app.draft(plain).focus();
+    app.frame();
+    for ([_]Text{ "one", "two" }) |text| {
+        app.enter(text);
+        try std.testing.expectEqual(1, app.shown(text));
+        try std.testing.expectEqualStrings("", app.draft(plain).text());
+    }
+    try App.expectContains(try app.sent(3), "\"body\":\"two\"");
+    try app.synced("two");
+    try std.testing.expectEqual(1, app.shown("one"));
+    try std.testing.expectEqual(1, app.shown("two"));
+
+    // A reaction taken back at once ends up removed on the server.
+    const pill = reactionLabel("👍") ++ " 1";
+    try app.act("from bob", "React");
+    try app.click(reactionLabel("👍"));
+    try std.testing.expect(app.tester.hasText(pill));
+    try app.click(pill);
+    try std.testing.expect(!app.tester.hasText(pill));
+    try app.waitRequests("/redact/", 1);
+    try app.waitGone(pill);
+}
+
+test "an edit shows at once, and the old text returns when it fails" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.draft(plain).set("mine");
+    app.frame();
+    try app.click("Send");
+    try app.synced("mine");
+    app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway", .after = false };
+    try app.act("mine", "Edit");
+    app.enter("!");
+    try std.testing.expect(app.tester.hasText("mine!"));
+    try std.testing.expect(!app.tester.hasText("Editing message"));
+    try app.waitText("Could not save edit: server");
+    try std.testing.expect(app.tester.hasText("mine") and !app.tester.hasText("mine!"));
+}
+
+test "a second edit starts from the first, and the older text does not come back" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.draft(plain).set("mine");
+    app.frame();
+    try app.click("Send");
+    try app.synced("mine");
+    for ([_]Text{ "!", "?" }) |more| {
+        app.draft(plain).focus();
+        app.frame();
+        app.tester.key(.up);
+        app.frame();
+        app.enter(more);
+    }
+    try std.testing.expectEqual(1, app.shown("mine!?"));
+    try app.settled();
+    try std.testing.expectEqual(1, app.shown("mine!?"));
+    try std.testing.expectEqual(0, app.shown("mine!"));
+}
+
+test "a failed edit stays when the same message gets a reply" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.draft(plain).set("mine");
+    app.frame();
+    try app.click("Send");
+    try app.synced("mine");
+    app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway" };
+    try app.act("mine", "Edit");
+    app.enter("!");
+    try app.waitText("Could not save edit: server");
+    try app.act("mine", "Reply");
+    app.enter("answer");
+    try std.testing.expect(app.tester.hasText("Could not save edit: server"));
+}
+
+test "a reply that arrives without its response shows once and as sent" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway", .after = true };
+    try app.act("from bob", "Reply");
+    app.enter("kept");
+    try app.settled();
+    try std.testing.expectEqual(1, app.shown("kept"));
+    try std.testing.expect(!app.tester.hasText("Failed to send"));
+}
+
+test "what the server did without a response counts as done" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.draft(plain).set("mine");
+    app.frame();
+    try app.click("Send");
+    try app.synced("mine");
+    app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway", .after = true };
+    try app.act("mine", "Edit");
+    app.enter("!");
+    try app.settled();
+    try std.testing.expectEqual(1, app.shown("mine!"));
+
+    app.hub.fault = .{ .match = "/send/m.reaction/", .status = "502 Bad Gateway", .after = true };
+    try app.act("from bob", "React");
+    {
+        // The server answers only after the change of mind.
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        try app.click(reactionLabel("👍"));
+        try app.click(reactionLabel("👍") ++ " 1");
+    }
+    try app.waitRequests("/redact/", 1);
+    try std.testing.expect(!app.tester.hasText(reactionLabel("👍") ++ " 1"));
+}
+
+test "a failed thread message offers Retry, also where its thread is not shown" {
+    for ([_]f32{ 1160, 600 }) |width| {
+        var app: App = undefined;
+        try app.start(width);
+        defer app.deinit();
+        app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway" };
+        try app.act("from bob", "Reply in thread");
+        if (width > 1000) try app.waitText("No thread replies in the loaded history.");
+        app.enter("lost");
+        try app.waitText("Could not send to thread: server");
+        try std.testing.expectEqual(1, app.shown("Could not send to thread: server"));
+        try app.click("Retry");
+        try App.expectContains(try app.sent(2), "\"body\":\"lost\"");
+    }
+}
+
+test "leaving the room loses neither a change of mind nor a sent reply" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.act("from bob", "React");
+    try app.click(reactionLabel("👍"));
+    try app.click(reactionLabel("👍") ++ " 1");
+    try app.act("from bob", "Reply");
+    app.enter("answer");
+    try app.open(secret);
+    try app.waitRequests("/redact/", 1);
+    try app.open(plain);
+    try std.testing.expect(app.tester.hasText("answer"));
+    try std.testing.expect(!app.tester.hasText(reactionLabel("👍") ++ " 1"));
+}
+
+test "a room that was open before shows its messages in the first frame" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.open(secret);
+    try app.waitGone("from bob");
+    app.state.workspace.pending_select = try gpa.dupe(u8, plain);
+    app.tester.ctx.changed = true;
+    app.tester.settle(0);
+    try std.testing.expect(app.tester.hasText("from bob"));
+}
+
 test "delete asks first, and a deleted message has no actions" {
     var app: App = undefined;
     try app.start(1160);
@@ -303,8 +515,8 @@ test "delete asks first, and a deleted message has no actions" {
 
     try app.act("mine", "Delete");
     try app.click("Delete message");
-    try app.waitText("Message deleted");
-    try std.testing.expectEqual(1, app.hub.count("/redact/%24event1/"));
+    try std.testing.expect(app.tester.hasText("Message deleted"));
+    try app.waitRequests("/redact/%24event1/", 1);
     try std.testing.expectError(error.MissingActions, app.trigger("Message deleted"));
 }
 
@@ -346,6 +558,7 @@ test "a thread starts from a message, and the panel composer writes into it" {
     app.enter("first");
     const first = try app.sent(2);
     try App.expectContains(first, "\"rel_type\":\"m.thread\",\"event_id\":\"$event0\",\"is_falling_back\":true,\"m.in_reply_to\":{\"event_id\":\"$event0\"}");
+    try app.synced("first");
     try app.waitText("1 reply");
     app.enter("second");
     // The first text was cleared, so nothing is left of it in the second.
@@ -362,6 +575,23 @@ test "a thread starts from a message, and the panel composer writes into it" {
     try std.testing.expectEqualStrings("room draft", app.draft(plain).text());
 }
 
+test "with the thread panel open, Escape closes only the suggestions of the room composer" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.act("from bob", "Reply in thread");
+    try app.waitText("No thread replies in the loaded history.");
+    const workspace = &app.state.workspace;
+    app.draft(plain).focus();
+    app.frame();
+    app.tester.typeText("@bo");
+    app.frame();
+    try std.testing.expect(workspace.message_actions.mentions.open);
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try std.testing.expect(!workspace.message_actions.mentions.open and workspace.side_panel_open);
+}
+
 test "a narrow window writes in threads from the room composer" {
     var app: App = undefined;
     try app.start(600);
@@ -370,6 +600,271 @@ test "a narrow window writes in threads from the room composer" {
     try std.testing.expect(app.tester.hasText("Replying in thread"));
     app.enter("narrow");
     try App.expectContains(try app.sent(2), "\"rel_type\":\"m.thread\",\"event_id\":\"$event0\"");
+}
+
+test "the pointer over a message shows its actions without moving anything" {
+    for ([_]f32{ 1160, 600 }) |width| {
+        var app: App = undefined;
+        try app.start(width);
+        defer app.deinit();
+        try std.testing.expect(app.tool("Reply to message") == null);
+        const before = app.tester.findText("from bob").?;
+        try app.useTool("from bob", "Reply to message");
+        try std.testing.expect(app.tester.hasText("Replying to " ++ bob));
+        // Another user's message.
+        try std.testing.expect(app.tool("Edit message") == null);
+        try std.testing.expectEqual(before.x, app.tester.findText("from bob").?.x);
+        try app.useTool("from bob", "Add reaction");
+        try app.click(reactionLabel("👍"));
+        try std.testing.expect(app.tester.hasText(reactionLabel("👍") ++ " 1"));
+        app.tester.moveTo(1, 1);
+        app.frame();
+        try std.testing.expect(app.tool("Reply to message") == null);
+        const rect = app.tester.findText("from bob").?;
+        app.tester.secondaryClick(rect.x + 2, rect.y + 2);
+        app.frame();
+        try std.testing.expect(app.tester.hasText("Reply in thread"));
+    }
+}
+
+var opened: ?[]u8 = null;
+
+test "a message shows its Markdown, and its links open in the browser" {
+    MessageText.open_url = struct {
+        fn open(url: Text) bool {
+            if (opened) |old| gpa.free(old);
+            opened = gpa.dupe(u8, url) catch null;
+            return true;
+        }
+    }.open;
+    defer if (opened) |url| gpa.free(url);
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"**Read** [the docs](https://docs.example/a) or https://b.example/c.\\n> quoted\"}");
+    try app.waitText("Read the docs or https://b.example/c.");
+    try std.testing.expect(app.tester.hasText("quoted"));
+    app.frame();
+    for ([_][2]Text{ .{ "the docs, https://docs.example/a", "https://docs.example/a" }, .{ "https://b.example/c", "https://b.example/c" } }) |link| {
+        const label, const url = link;
+        const rect = app.tool(label) orelse return error.MissingLink;
+        const text = app.tester.findText("Read the docs or https://b.example/c.").?;
+        try std.testing.expect(rect.x > text.x and rect.w > 20 and rect.x + rect.w <= text.x + text.w);
+        app.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        try std.testing.expectEqualStrings(url, opened.?);
+    }
+}
+
+test "forwarding asks for a room, sends the text there and Escape forgets it" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const secrets = app.shown(secret);
+    try app.useTool("from bob", "Forward message");
+    try std.testing.expect(app.tester.hasText("Forward to room..."));
+    // An encrypted room is offered only when it can be written to.
+    if (!Inbox.Crypto.enabled) try std.testing.expectEqual(secrets, app.shown(secret));
+    // No room was named, so Enter sends nothing.
+    app.tester.key(.enter);
+    app.frame();
+    try std.testing.expect(app.state.workspace.message_actions.forward != null);
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try std.testing.expect(app.state.workspace.message_actions.forward == null);
+
+    try app.act("from bob", "Forward");
+    app.enter("other");
+    try std.testing.expect(app.tester.hasText("Forwarded to " ++ other));
+    try std.testing.expectEqual(1, app.shown("from bob"));
+    try App.expectContains(try app.sent(2), "\"body\":\"from bob\"");
+    try std.testing.expectEqualStrings(other, app.hub.events.items[1].room);
+    try std.testing.expect(app.state.workspace.message_actions.forward == null);
+}
+
+test "a message is forwarded from the thread panel, by the bar and by the menu" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.act("from bob", "Reply in thread");
+    app.enter("in thread");
+    _ = try app.sent(2);
+    try app.synced("in thread");
+    try app.useTool("in thread", "Forward message");
+    app.enter("other");
+    try App.expectContains(try app.sent(3), "\"body\":\"in thread\"");
+    try app.act("in thread", "Forward");
+    app.enter("other");
+    try App.expectContains(try app.sent(4), "\"body\":\"in thread\"");
+    try std.testing.expectEqualStrings(other, app.hub.events.items[3].room);
+}
+
+test "the actions of a message whose top is scrolled out stay in view, and close its menu" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const lines: [80 * 6]u8 = comptime @bitCast(@as([80][6]u8, @splat("line\\n".*)));
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"" ++ lines ++ "end\"}");
+    try app.waitText(bob);
+    for (0..400) |_| {
+        app.frame();
+        if (app.state.workspace.reader.messages.items.len == 2) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    app.frame();
+    app.tester.moveTo(600, 400);
+    app.frame();
+    const more = app.tool("More actions") orelse return error.MissingTool;
+    try std.testing.expect(more.y > 48);
+    app.tester.click(more.x + 16, more.y + 16);
+    app.frame();
+    try std.testing.expect(app.state.workspace.message_actions.menu != null);
+    app.tester.moveTo(600, 400);
+    app.frame();
+    const reply = app.tool("Reply to message") orelse return error.MissingTool;
+    app.tester.click(reply.x + 16, reply.y + 16);
+    app.frame();
+    try std.testing.expect(app.tester.hasText("Replying to " ++ bob));
+    try std.testing.expect(app.state.workspace.message_actions.menu == null);
+}
+
+test "the actions do not stay behind for a message that is scrolled away" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    for (0..40) |i| {
+        var buf: [64]u8 = undefined;
+        try app.hub.receiveMessage(plain, bob, try std.fmt.bufPrint(&buf, "{{\"msgtype\":\"m.text\",\"body\":\"line {d}\"}}", .{i}));
+    }
+    try app.waitText("line 39");
+    for (0..5) |_| app.tester.scroll(600, 300, 40);
+    app.frame();
+    app.tester.moveTo(600, 80);
+    app.frame();
+    const more = app.tool("More actions") orelse return error.MissingTool;
+    const start = app.tester.findText("line 39").?.y;
+    // Like a touchpad, so the pointer never leaves the actions.
+    for (0..30) |_| app.tester.scroll(more.x + 16, more.y + 4, -6);
+    app.frame();
+    try std.testing.expect(app.tester.findText("line 39").?.y < start - 100);
+    // Off the gap between two rows.
+    app.tester.moveTo(more.x + 16, more.y + 10);
+    app.frame();
+    const reply = app.tool("Reply to message") orelse return error.MissingTool;
+    app.tester.click(reply.x + 16, reply.y + 16);
+    app.frame();
+    // In the timeline and as the quote of the composer.
+    const target = app.tester.findText(app.state.workspace.message_actions.mode.reply.preview).?;
+    try std.testing.expect(target.y + target.h > 48 and target.y < 500);
+}
+
+test "Enter can start a new line, and the chat settings change the messages" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const chat = &app.state.workspace.customization.chat;
+    app.state.workspace.main_view = .settings;
+    app.frame();
+    try app.click("Chat");
+    try app.click("Enter sends the message");
+    try std.testing.expect(!chat.enter_sends);
+    try app.click("Show avatars");
+    try app.click("Show actions under the pointer");
+    try app.click("Done");
+
+    app.draft(plain).focus();
+    app.frame();
+    app.enter("**one**");
+    app.enter("two");
+    try std.testing.expectEqualStrings("**one**\ntwo\n", app.draft(plain).text());
+    app.tester.ctx.input.ctrl = true;
+    app.tester.key(.enter);
+    app.tester.ctx.input.ctrl = false;
+    app.frame();
+    try App.expectContains(try app.sent(2), "\"body\":\"**one**\\ntwo");
+    try std.testing.expect(!app.tester.hasText("**one**\ntwo\n"));
+    chat.markdown = false;
+    app.frame();
+    try std.testing.expect(app.tester.hasText("**one**\ntwo\n") or app.tester.hasText("**one**\ntwo"));
+
+    // Neither avatars nor the buttons under the pointer.
+    try std.testing.expect(!app.tester.hasText("b"));
+    try app.tester.hoverText("from bob");
+    app.frame();
+    try std.testing.expect(app.tool("Reply to message") == null);
+}
+
+test "the keyboard mentions members, walks the rooms and writes without a click" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    // The first letter lands in the composer.
+    app.tester.ctx.focus = 0;
+    app.frame();
+    app.tester.typeText("h");
+    app.tester.typeText("i @bo");
+    app.frame();
+    const draft = &workspace.drafts.getPtr(plain).?.buffer;
+    try std.testing.expectEqualStrings("hi @bo", draft.text());
+    try std.testing.expect(workspace.message_actions.mentions.open and app.tester.hasText(bob));
+    // Escape closes the suggestions, another letter opens them again.
+    try std.testing.expect(app.tester.shortcut(.{ .key = ui.Shortcut.escape }));
+    app.frame();
+    try std.testing.expect(!workspace.message_actions.mentions.open);
+    app.tester.typeText("b");
+    app.frame();
+    try std.testing.expect(workspace.message_actions.mentions.open);
+    app.tester.key(.enter);
+    app.frame();
+    try std.testing.expectEqualStrings("hi " ++ bob ++ " ", draft.text());
+    // Without suggestions, Escape and Enter do what they always did.
+    try std.testing.expect(!workspace.message_actions.mentions.escape());
+    app.tester.typeText("ok");
+    app.frame();
+    try std.testing.expectEqualStrings("hi " ++ bob ++ " ok", draft.text());
+
+    // Also inside a word, by a click.
+    draft.set("@bobby!");
+    draft.want_caret = 3;
+    app.frame();
+    app.frame();
+    try std.testing.expect(workspace.message_actions.mentions.open);
+    const box = app.tester.ctx.rects.get(draft.last_id).?;
+    app.tester.click(box.x + 40, box.y - 8 - 20);
+    app.frame();
+    try std.testing.expectEqualStrings(bob ++ " !", draft.text());
+    const first = try gpa.dupe(u8, workspace.selected.?);
+    defer gpa.free(first);
+    try std.testing.expect(app.tester.shortcut(.{ .key = ui.Shortcut.down, .alt = true }));
+    app.frame();
+    try std.testing.expect(!std.mem.eql(u8, first, workspace.selected.?));
+    try std.testing.expect(app.tester.shortcut(.{ .key = ui.Shortcut.up, .alt = true }));
+    app.frame();
+    try std.testing.expectEqualStrings(first, workspace.selected.?);
+
+    // The arrows choose in the quick switcher.
+    const second = try gpa.dupe(u8, workspace.worker.rooms.items[1].id);
+    defer gpa.free(second);
+    try std.testing.expect(app.tester.shortcut(.{ .key = 'k', .cmd = true }));
+    app.frame();
+    app.tester.key(.down);
+    app.tester.key(.down);
+    app.tester.key(.up);
+    app.tester.key(.enter);
+    app.frame();
+    try std.testing.expect(!workspace.quick_switcher_open);
+    try std.testing.expectEqualStrings(second, workspace.selected.?);
+    // What the arrows chose is forgotten, so a message is not forwarded there unasked.
+    try app.open(plain);
+    try app.waitText("from bob");
+    _ = app.tester.shortcut(.{ .key = 'k', .cmd = true });
+    app.tester.key(.down);
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try app.useTool("from bob", "Forward message");
+    app.tester.key(.enter);
+    app.frame();
+    try std.testing.expect(workspace.message_actions.forward != null);
 }
 
 test "actions are reachable by keyboard focus" {

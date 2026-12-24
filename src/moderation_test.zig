@@ -429,6 +429,11 @@ test "the message of another user is deleted after a confirmation that names the
     try app.click("Delete");
     try app.click("Delete message");
     try app.waitGone("from bob");
+    for (0..400) |_| {
+        app.tester.settle(0.05);
+        if (app.hub.count("/redact/") > 0) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
     try std.testing.expectEqual(1, app.hub.count("/redact/"));
 }
 

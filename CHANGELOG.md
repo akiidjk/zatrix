@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `@` suggests the members of the room. Alt+Up and Alt+Down go through the rooms, with Shift only the unread ones, arrows choose in the quick switcher, and typing goes to the composer without a click.
+- Settings last: they are kept in `settings.json` for the next start, also after signing out. A new Chat tab chooses what Enter does, avatars, grouping, Markdown, the actions under the pointer, the size of pictures, a 12-hour clock and the time zone. Times are now local instead of UTC, and pictures load once they are in view.
+- Other clients get the Markdown of a message as formatted text, and a Matrix ID or `@room` in a message, reply, edit or thread notifies those users. Matrix IDs with underscores no longer turn italic. The local database is upgraded, and earlier versions refuse it.
+- Messages show basic Markdown: bold, italic, strikethrough, code, headings, quotes and lists. Web addresses are highlighted and open in the browser.
+- Show WebP pictures everywhere, and AVIF, HEIC, JPEG XL, TIFF and BMP where the system can read them (gdk-pixbuf loaders on Linux, built in on macOS). Of an animation, the first frame shows.
+- Pictures keep their proportions, up to 400 × 300, and thumbnails are cropped instead of squeezed. A picture to send has a preview, and its size goes with the message.
+- Point at a message for large buttons to react, reply, open a thread, edit or forward it, or right-click it for all actions. Forward a text to another room. Enter picks the first room in the quick switcher.
+- What you do shows at once: messages, replies, edits, reactions, deletions, notification modes, read rooms and leaving a room no longer wait for the server. A failed one is undone or offers Retry. Returning to a recent room shows its messages immediately.
 - Update NanoUI to 0.16.2. On Linux, files can be dropped on a conversation to attach them.
 - Closer to the Stitch design: a full Room moderation & access view, results by sender in the message search, per-room notification modes in the settings, a password Show button, theme switching on the sign-in screen, and attachments in the narrow layout.
 - Desktop notifications on Linux that follow the account push rules, generic unless you choose more, with a per-room choice of all messages, mentions only or mute. The unused unread badge setting is gone.

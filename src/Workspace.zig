@@ -4,6 +4,7 @@ const ui = nanoui.ui;
 const matrix = @import("matrix");
 const design = @import("design.zig");
 const Inbox = @import("Inbox.zig");
+const Echoes = @import("ui/Echoes.zig");
 const SecretStore = @import("SecretStore.zig");
 const session_mod = @import("session.zig");
 const SpaceOverview = @import("ui/SpaceOverview.zig");
@@ -17,6 +18,7 @@ const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Settings = @import("ui/Settings.zig");
 const Notifications = @import("ui/Notifications.zig");
 const MessageActions = @import("ui/MessageActions.zig");
+const MessageText = @import("ui/MessageText.zig");
 const Moderation = @import("ui/Moderation.zig");
 const Workspace = @This();
 const Text = []const u8;
@@ -30,6 +32,8 @@ pub const Transfer = struct {
     state: State = .active,
     failure: ?Inbox.Action.Failure.Kind = null,
     failed_action: ?Inbox.Action = null,
+    /// Nobody asked for it, so only the picture itself tells how it goes.
+    quiet: bool = false,
 
     pub const Kind = enum { upload, download, thumbnail, save };
     pub const State = enum { active, done, failed, canceled };
@@ -106,19 +110,13 @@ pub const Action = enum {
     sign_out,
 };
 
+const RoomPage = struct { room: []u8, page: Inbox.Reader.Page };
+const max_pages = 8;
+
 pub const Draft = struct {
     buffer: ui.TextBuffer = .{},
-    pending_request: ?u64 = null,
-    pending_text: ?[]u8 = null,
-
-    fn clearPending(self: *Draft) void {
-        if (self.pending_text) |txt| gpa.free(txt);
-        self.pending_text = null;
-        self.pending_request = null;
-    }
 
     fn deinit(self: *Draft) void {
-        self.clearPending();
         self.buffer.deinit();
     }
 };
@@ -155,6 +153,9 @@ pub const RoomState = struct {
 
 query: ui.TextBuffer = .{},
 overlay_query: ui.TextBuffer = .{},
+/// The room that the arrows chose in the quick switcher, by the hash of its ID, and the text it belongs to.
+overlay_room: ?u64 = null,
+overlay_hash: u64 = 0,
 command_query: ui.TextBuffer = .{},
 invite_input: ui.TextBuffer = .{},
 drafts: std.StringHashMapUnmanaged(Draft) = .empty,
@@ -185,6 +186,13 @@ search: Search = .{},
 invites: Invites = .{},
 threads: ThreadView = .{},
 message_actions: MessageActions = .{},
+echoes: Echoes = .{},
+/// Rooms that were open before, so that they show at once again. The newest is last.
+pages: std.ArrayList(RoomPage) = .empty,
+/// The user sent something, so the end of the timeline comes into view.
+follow_sent: bool = false,
+/// The messages of the current frame, with what is on its way. In the memory of the frame.
+shown_messages: []const Inbox.Message = &.{},
 moderation: Moderation = .{},
 media: MediaFiles = .{},
 settings: Settings = .{},
@@ -193,9 +201,13 @@ customization: design.ThemeCustomization = .{},
 
 // Z7 media staging, decoded image cache, and transfer tracking
 staged_attachment: ?ImageCache.StagedAttachment = null,
+staged_count: u64 = 0,
 staged_notice: ?[]u8 = null,
 image_cache: ImageCache = .{},
 transfers: std.ArrayList(Transfer) = .empty,
+/// Pictures that were loaded without being asked for, by the hash of their cache key.
+/// True once loaded: if the cache forgets such a picture, it may load again after it left the view.
+auto_fetched: std.AutoHashMapUnmanaged(u64, bool) = .empty,
 active_thread_root: ?[]u8 = null,
 
 // Live M6/M7/M8 action state
@@ -327,7 +339,10 @@ pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
         .size = size,
         .msgtype = inferred.msgtype,
         .content_type = inferred.content_type,
+        .id = self.staged_count,
     };
+    if (inferred.msgtype == .image) self.staged_attachment.?.loadPicture(io);
+    self.staged_count += 1;
     self.setStagedNotice(null);
     self.attachment_notice = false;
     return true;
@@ -384,6 +399,28 @@ pub fn requestFetchMedia(self: *Workspace, source: matrix.media_events.Source, c
     self.trackTransfer(id, .download, label, cache_key);
     self.setNotice("Downloading media...");
     return id;
+}
+
+/// Loads a picture that came into view, once. One that fails waits for the button.
+fn autoFetch(self: *Workspace, content: matrix.media_events.MediaContent, cache_key: Text, label: Text) void {
+    if (self.worker.offline or !self.worker.ready) return;
+    // What the cache would refuse is not worth it.
+    const limit = ImageCache.max_entry_bytes;
+    if (content.info) |info| if ((info.size orelse 0) > limit) return;
+    const seen = self.auto_fetched.getOrPut(gpa, std.hash.Wyhash.hash(0, cache_key)) catch return;
+    if (seen.found_existing) return;
+    seen.value_ptr.* = false;
+    const id = self.worker.submit(.{ .fetch_media = .{
+        .source = content.source,
+        .content_type = if (content.info) |info| info.mimetype else null,
+        .max_bytes = limit,
+    } }) orelse {
+        _ = self.auto_fetched.remove(seen.key_ptr.*);
+        return;
+    };
+    self.submitSilentAction(id);
+    self.trackTransfer(id, .thumbnail, label, cache_key);
+    if (self.findTransferIndex(id)) |index| self.transfers.items[index].quiet = true;
 }
 
 /// Starts saving media to `path` via `Action.Request.save_media`. Headless-testable seam.
@@ -469,6 +506,12 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
     return id;
 }
 
+fn setNotifyMode(self: *Workspace, room: Text, mode: Inbox.PushRules.Mode) void {
+    const id = self.worker.submit(.{ .set_room_notifications = .{ .room_id = room, .mode = mode } }) orelse
+        return self.setNotice("Could not change notifications.");
+    self.echoes.setMode(room, mode, id);
+}
+
 fn submitSilentAction(self: *Workspace, id: ?u64) void {
     if (id) |aid| self.silent_action_ids.put(gpa, aid, {}) catch {};
 }
@@ -509,6 +552,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.drafts.deinit(gpa);
     for (self.transfers.items) |*t| t.deinit();
     self.transfers.deinit(gpa);
+    self.auto_fetched.deinit(gpa);
     self.clearStagedAttachment();
     if (self.staged_notice) |n| gpa.free(n);
     if (self.active_thread_root) |t| gpa.free(t);
@@ -539,6 +583,12 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.invites.deinit();
     self.threads.deinit(gpa);
     self.message_actions.deinit();
+    self.echoes.deinit();
+    for (self.pages.items) |*p| {
+        gpa.free(p.room);
+        p.page.deinit();
+    }
+    self.pages.deinit(gpa);
     self.moderation.deinit();
     self.settings.deinit();
 }
@@ -548,6 +598,9 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
 pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     const next_gen = self.session_generation + 1;
     const saved_cust = self.customization;
+    const choices = self.settings.choices();
+    // NanoUI outlives the session too, and keeps pictures by key.
+    const staged = self.staged_count;
     self.clearBuffers(io, c);
     // Outlives the session, so that its notifications can still be closed.
     self.notifications.signOut(io);
@@ -555,8 +608,11 @@ pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.* = .{
         .session_generation = next_gen,
         .customization = saved_cust,
+        .staged_count = staged,
         .notifications = kept,
     };
+    // They belong to the user of this computer, not to the account.
+    self.settings.choose(choices);
 }
 
 pub fn deinit(self: *Workspace, io: std.Io) void {
@@ -565,12 +621,26 @@ pub fn deinit(self: *Workspace, io: std.Io) void {
     self.* = .{};
 }
 
+fn keepPage(self: *Workspace) void {
+    const room = self.selected orelse return;
+    self.pages.ensureUnusedCapacity(gpa, 1) catch return;
+    const copy = gpa.dupe(u8, room) catch return;
+    const page = self.reader.takePage() orelse return gpa.free(copy);
+    self.pages.appendAssumeCapacity(.{ .room = copy, .page = page });
+    if (self.pages.items.len <= max_pages) return;
+    var oldest = self.pages.orderedRemove(0);
+    gpa.free(oldest.room);
+    oldest.page.deinit();
+}
+
 fn select(self: *Workspace, io: std.Io, id: ?Text) void {
     const next = if (id) |key| gpa.dupe(u8, key) catch {
         self.reader.failed = true;
         return;
     } else null;
+    self.keepPage();
     self.reader.deinit(io);
+    self.echoes.roomChanged();
     self.media_reader.deinit(io);
     self.media_reader.filter = .media;
     if (self.selected) |old| gpa.free(old);
@@ -580,6 +650,12 @@ fn select(self: *Workspace, io: std.Io, id: ?Text) void {
             self.reader.setLimit(rs.loaded_limit);
             self.reader.setPinnedMinPos(rs.pinnedMinPos());
         }
+        for (self.pages.items, 0..) |p, index| if (std.mem.eql(u8, p.room, key)) {
+            self.reader.putPage(p.page);
+            gpa.free(p.room);
+            _ = self.pages.orderedRemove(index);
+            break;
+        };
     }
     self.reader.dirty = next != null;
     self.media_reader.dirty = next != null;
@@ -724,7 +800,9 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
     // saved scroll offset to 0 or wipes its unread watermark.
     // A room that is known to miss history stays, or each sync would take its link away.
     const is_reading = (self.reader.job != null or self.reader.dirty) and !self.reader.has_server_gap;
-    if (allow_load_older and messages.len == 0 and (is_reading or self.reader.failed)) {
+    // Before the first read, a text on its way does not count as the content of the room.
+    const nothing_read = messages.len == 0 or (self.reader.finished == 0 and self.reader.messages.items.len == 0);
+    if (allow_load_older and nothing_read and (is_reading or self.reader.failed)) {
         const loading = ui.div(c).column().wFull().grow().p(22);
         if (!self.reader.failed) {
             ui.text(c, "Loading messages…", .{ .color = c.theme.muted });
@@ -813,6 +891,14 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             rs.following = true;
             c.scroll_follow.put(c.gpa, scroll_id, true) catch {};
         }
+    }
+    if (self.follow_sent) {
+        self.follow_sent = false;
+        ui.scrollToEnd(c, scroll_id);
+        c.scroll_follow.put(c.gpa, scroll_id, true) catch {};
+        rs.following = true;
+        rs.anchor_body_id = 0;
+        rs.anchor_pos = null;
     }
     const at_end = rs.following;
 
@@ -955,14 +1041,13 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         const date_changed = blk: {
             const ts = m.timestamp_ms orelse break :blk false;
             const prev_i = prev_visible_idx orelse break :blk true;
-            const prev_ts = messages[prev_i].timestamp_ms orelse break :blk true;
-            break :blk Inbox.utcDay(ts) != Inbox.utcDay(prev_ts);
+            const prev_ts = messages[prev_i].timestamp_ms orelse break :blk m.delivery == .synced;
+            break :blk sys.chat.clock.day(ts) != sys.chat.clock.day(prev_ts);
         };
         if (date_changed) {
-            const day = Inbox.utcDay(m.timestamp_ms.?);
-            var date_buf: [14]u8 = undefined;
-            const label = Inbox.formatUtcDate(day, &date_buf);
-            // Key each date divider by the first message in its run so recurring UTC days
+            const day = sys.chat.clock.day(m.timestamp_ms.?);
+            const label = sys.chat.clock.date(c, day);
+            // Key each date divider by the first message in its run so recurring days
             // (out-of-order origin timestamps) never collide in NanoUI's ID map.
             renderSectionDivider(c, c.print("date:{d}:{s}", .{ day, row_key }), label, false, mention_color);
         }
@@ -973,10 +1058,11 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         }
 
         const grouped = blk: {
-            if (date_changed or is_unread_boundary) break :blk false;
+            if (date_changed or is_unread_boundary or !sys.chat.grouped) break :blk false;
             const prev_i = prev_visible_idx orelse break :blk false;
             const prev = messages[prev_i];
-            if (prev.delivery != .synced or m.delivery != .synced) break :blk false;
+            // A row that shows how its delivery went has its own header.
+            for ([_]Inbox.Delivery{ prev.delivery, m.delivery }) |d| if (d == .failed or d == .queued_offline) break :blk false;
             if (!std.mem.eql(u8, prev.sender, m.sender)) break :blk false;
             const prev_ts = prev.timestamp_ms orelse break :blk false;
             const curr_ts = m.timestamp_ms orelse break :blk false;
@@ -993,14 +1079,16 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         const row = ui.div(c).row().wFull().gap(12);
         var body_id: u64 = 0;
         if (!grouped) {
-            const avatar = ui.div(c).size(34, 34).rounded(sys.radius).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center();
-            ui.text(c, initial(m.sender), .{ .size = 12, .weight = .bold });
-            avatar.end();
+            if (sys.chat.avatars) {
+                const avatar = ui.div(c).size(34, 34).rounded(sys.radius).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center();
+                ui.text(c, initial(m.sender), .{ .size = 12, .weight = .bold });
+                avatar.end();
+            }
             const block = ui.div(c).column().grow().gap(4);
             const meta = ui.div(c).row().wFull().itemsCenter().gap(8);
             ui.text(c, m.sender, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
             const status_label = switch (m.delivery) {
-                .synced => c.print("{s} UTC", .{m.time}),
+                .synced => sys.chat.clock.time(c, m),
                 .pending => "Sending…",
                 .queued_offline => "Queued offline",
                 .sent => "Sent",
@@ -1024,7 +1112,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             if (m.delivery == .failed) {
                 if (m.transaction_id) |txn_id| {
                     ui.key(c, txn_id);
-                    if (design.link(c, "Dismiss")) {
+                    if (!self.message_actions.failedMessage(c, m) and design.link(c, "Dismiss")) {
                         if (self.worker.dismissOutbox(txn_id)) c.changed = true;
                     }
                 }
@@ -1037,7 +1125,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             body_wrap.end();
             block.end();
         } else {
-            ui.div(c).w(34).h(1).end();
+            if (sys.chat.avatars) ui.div(c).w(34).h(1).end();
             const block = ui.div(c).column().grow();
             ui.key(c, "body");
             const body_wrap = ui.div(c).column().wFull().gap(4);
@@ -1047,6 +1135,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             block.end();
         }
         self.message_actions.trigger(c, m);
+        self.message_actions.hover(c, sys, row, m, if (prev_box_rect) |r| r.y else null);
         row.end();
         item.end();
 
@@ -1145,44 +1234,42 @@ fn applyDraftAcknowledgements(self: *Workspace) bool {
     var any = false;
     var completed = self.worker.takeCompletedCommands();
     defer Inbox.Worker.freeCommandList(&completed);
-    for (completed.items) |cmd| {
-        if (cmd != .enqueue) continue;
-        const e = cmd.enqueue;
-        var iter = self.drafts.valueIterator();
-        while (iter.next()) |draft| {
-            if (draft.pending_request != e.request_id) continue;
-            if (e.status == .acked) {
-                if (draft.pending_text) |submitted| {
-                    if (std.mem.eql(u8, draft.buffer.text(), submitted)) {
-                        draft.buffer.set("");
-                    }
-                }
-                self.send_error = false;
-            } else {
-                // Keep draft.buffer intact so user text is never lost on SQLite failure.
-                self.send_error = true;
-            }
-            draft.clearPending();
-            any = true;
-            break;
-        }
+    // From the newest, as each text goes before the others in the draft.
+    var index = completed.items.len;
+    while (index > 0) {
+        index -= 1;
+        if (completed.items[index] != .enqueue) continue;
+        const e = completed.items[index].enqueue;
+        if (!any) self.send_error = false;
+        any = true;
+        if (e.status == .acked) {
+            self.echoes.stored(e.request_id, self.selected, self.reader.started + 1);
+        } else if (self.echoes.refused(e.request_id)) |text| self.restoreText(text);
     }
-    if (self.worker.storage_failed) {
-        // Unconditionally unlock any remaining pending drafts on storage failure, even if
-        // an allocation prevented copying their failure receipts, while keeping draft text intact.
-        var iter = self.drafts.valueIterator();
-        while (iter.next()) |draft| {
-            if (draft.pending_request != null) {
-                draft.clearPending();
-                self.send_error = true;
-                any = true;
-            }
-        }
-    }
+    // Also without a receipt, which an allocation can prevent.
+    if (self.worker.storage_failed) while (self.echoes.refused(null)) |text| {
+        self.restoreText(text);
+        any = true;
+    };
     return any;
 }
 
-fn applyCompletedActions(self: *Workspace) bool {
+/// A text that could not be stored goes back into the draft, before what was typed since.
+fn restoreText(self: *Workspace, text: Echoes.Refused) void {
+    defer {
+        gpa.free(text.room);
+        gpa.free(text.body);
+    }
+    self.send_error = true;
+    const draft = self.draftEntryAlloc(text.room) catch return;
+    const typed = draft.buffer.text();
+    if (typed.len == 0) return draft.buffer.set(text.body);
+    const both = std.mem.concat(gpa, u8, &.{ text.body, "\n", typed }) catch return;
+    defer gpa.free(both);
+    draft.buffer.set(both);
+}
+
+fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
     var any = false;
     var actions = self.worker.takeCompletedActions();
     var idx: usize = 0;
@@ -1199,16 +1286,14 @@ fn applyCompletedActions(self: *Workspace) bool {
             continue;
         }
         if (act.request == .send_relation or act.request == .redact_event) {
-            const done = self.message_actions.complete(act);
-            if (done.draft_key) |key| if (self.drafts.getPtr(key)) |draft| {
-                // Text typed while it was on its way stays.
-                if (std.mem.eql(u8, draft.buffer.text(), done.text)) draft.buffer.set("");
-            };
-            if (!done.kept) act.deinit();
+            if (!self.message_actions.complete(io, &self.worker, act)) act.deinit();
             self.reader.dirty = true;
             any = true;
             idx += 1;
             continue;
+        }
+        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_read_markers) {
+            self.echoes.readStored(act.request.set_read_markers.room_id, self.worker.syncs);
         }
         const is_silent = self.silent_action_ids.remove(act.id);
         if (self.backfill_action_id != null and self.backfill_action_id.? == act.id) {
@@ -1348,7 +1433,8 @@ fn applyCompletedActions(self: *Workspace) bool {
                     var removed = self.transfers.orderedRemove(ti);
                     defer removed.deinit();
                     if (removed.cache_key) |k| {
-                        _ = self.image_cache.put(k, m.bytes, m.content_type);
+                        if (self.auto_fetched.getPtr(std.hash.Wyhash.hash(0, k))) |loaded| loaded.* = true;
+                        if (!self.image_cache.put(k, m.bytes, m.content_type)) self.image_cache.putBroken(k);
                     }
                 } else {
                     var key_buf: [256]u8 = undefined;
@@ -1359,11 +1445,11 @@ fn applyCompletedActions(self: *Workspace) bool {
                     };
                     if (src) |s| {
                         if (ImageCache.sourceKey(&key_buf, s)) |k| {
-                            _ = self.image_cache.put(k, m.bytes, m.content_type);
+                            if (!self.image_cache.put(k, m.bytes, m.content_type)) self.image_cache.putBroken(k);
                         }
                     }
                 }
-                self.setNotice("Media downloaded to local cache");
+                if (!is_silent) self.setNotice("Media downloaded to local cache");
             },
             .sent => {
                 if (transfer_idx) |ti| {
@@ -1377,13 +1463,18 @@ fn applyCompletedActions(self: *Workspace) bool {
             .no_secret_storage => self.setNotice("No server key backup found"),
             .failed => |fail| {
                 if (transfer_idx) |ti| {
-                    const t = &self.transfers.items[ti];
-                    t.state = if (fail.kind == .canceled) .canceled else .failed;
-                    t.failure = fail.kind;
-                    if (t.failed_action) |*old| old.deinit();
-                    if (!act.hasSecrets()) {
-                        t.failed_action = act;
-                        moved_action = true;
+                    if (self.transfers.items[ti].quiet) {
+                        var removed = self.transfers.orderedRemove(ti);
+                        removed.deinit();
+                    } else {
+                        const t = &self.transfers.items[ti];
+                        t.state = if (fail.kind == .canceled) .canceled else .failed;
+                        t.failure = fail.kind;
+                        if (t.failed_action) |*old| old.deinit();
+                        if (!act.hasSecrets()) {
+                            t.failed_action = act;
+                            moved_action = true;
+                        }
                     }
                 }
                 if (!is_silent) {
@@ -1404,7 +1495,7 @@ fn applyCompletedActions(self: *Workspace) bool {
 pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("matrix").auth.Session, store: SecretStore, remembered: bool) ?Text {
     const worker_changed = self.worker.poll(io, root, session, store, remembered);
     const drafts_changed = self.applyDraftAcknowledgements();
-    const actions_changed = self.applyCompletedActions();
+    const actions_changed = self.applyCompletedActions(io);
     if (worker_changed or drafts_changed) {
         self.reader.dirty = true;
         self.media_reader.dirty = true;
@@ -1472,6 +1563,33 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
         } else if (self.side_panel_open) {
             self.side_panel_open = false;
         }
+    }
+}
+
+/// Alt+Up and Alt+Down go through the rooms of the list, with Shift only through those with something new.
+fn stepRoom(self: *Workspace, c: *ui.Context, rooms: []const Inbox.Room, space: ?Inbox.Space) void {
+    const Step = struct { key: u21, back: bool, unread: bool };
+    const step = for ([_]Step{
+        .{ .key = ui.Shortcut.up, .back = true, .unread = false },
+        .{ .key = ui.Shortcut.down, .back = false, .unread = false },
+        .{ .key = ui.Shortcut.up, .back = true, .unread = true },
+        .{ .key = ui.Shortcut.down, .back = false, .unread = true },
+    }) |step| {
+        if (c.shortcut(.{ .key = step.key, .alt = true, .shift = step.unread })) break step;
+    } else return;
+    const current = for (rooms, 0..) |room, i| {
+        if (std.mem.eql(u8, self.selected orelse "", room.id)) break i;
+    } else 0;
+    if (rooms.len == 0) return;
+    for (1..rooms.len) |n| {
+        const room = rooms[(current + if (step.back) rooms.len - n else n) % rooms.len];
+        if (space) |s| if (!s.contains(room.id)) continue;
+        if (!matchesFilter(room, self.room_filter, self.query.text())) continue;
+        if (step.unread and room.notification_count == 0 and room.highlight_count == 0) continue;
+        self.queueSelect(room.id);
+        self.show_room = true;
+        self.main_view = .timeline;
+        return;
     }
 }
 
@@ -1604,7 +1722,7 @@ fn viewSidePanel(
             user_id,
             read_only,
             is_preview,
-            self.reader.messages.items,
+            self.shown_messages,
             self.active_thread_root,
             live,
         );
@@ -1683,7 +1801,7 @@ fn viewSidePanel(
                 }).clicked and self.leave_action_id == null) {
                     if (self.worker.leaveRoom(room.id)) |aid| {
                         self.leave_action_id = aid;
-                        self.setNotice("Leaving room...");
+                        self.echoes.leave(room.id, aid);
                     } else {
                         self.setNotice("Could not leave room.");
                     }
@@ -1693,9 +1811,7 @@ fn viewSidePanel(
             }
 
             if (room.notify_mode) |mode| if (Notifications.roomModeView(c, sys, mode)) |picked| {
-                if (self.worker.submit(.{ .set_room_notifications = .{ .room_id = room.id, .mode = picked } }) == null) {
-                    self.setNotice("Could not change notifications.");
-                }
+                self.setNotifyMode(room.id, picked);
                 c.changed = true;
             };
 
@@ -1869,8 +1985,17 @@ fn viewSidePanel(
     }
 }
 
-fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room) void {
+/// Whether the quick switcher lists the room.
+fn switches(room: Inbox.Room, q: Text, forwarding: bool, ready: bool) bool {
+    if (q.len > 0 and std.ascii.findIgnoreCase(room.title, q) == null) return false;
+    return !forwarding or !room.encrypted or ready;
+}
+
+/// Picks a room to open, or the one that gets the message to forward.
+fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System, rooms: []const Inbox.Room) void {
     const tk = sys.tokens;
+    const forward = self.message_actions.forward;
+    const ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
     defer backdrop.end();
     const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
@@ -1878,22 +2003,51 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, sys: design.System, rooms
 
     const bar = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8);
     design.icon(c, .search, 16, tk.on_surface_variant);
-    _ = ui.textField(c, &self.overlay_query, .{ .placeholder = "Jump to room...", .width = .fill, .size = 13 });
+    // Copied, as the field can move its text.
+    const q = c.print("{s}", .{std.mem.trim(u8, self.overlay_query.text(), " ")});
+    // The arrows start again with another text.
+    const query_hash = std.hash.Wyhash.hash(0, q);
+    if (query_hash != self.overlay_hash) self.overlay_room = null;
+    self.overlay_hash = query_hash;
+    var moved = false;
+    var matches: usize = 0;
+    var index: ?usize = null;
+    for (rooms) |room| if (switches(room, q, forward != null, ready)) {
+        if (self.overlay_room == std.hash.Wyhash.hash(0, room.id)) index = matches;
+        matches += 1;
+    };
+    if (matches > 0) if (design.takeListKey(c, false)) |key| {
+        index = ((index orelse 0) + if (key == .up) matches - 1 else 1) % matches;
+        moved = true;
+    };
+    const field = ui.textField(c, &self.overlay_query, .{ .placeholder = if (forward == null) "Jump to room..." else "Forward to room...", .width = .fill, .size = 13 });
     self.trackEditId(self.overlay_query.last_id);
     if (design.iconButton(c, "qs-close", .close, false, sys, "Close (Escape)")) {
         self.quick_switcher_open = false;
     }
     bar.end();
+    if (forward) |f| if (f.encrypted) {
+        const note = ui.div(c).wFull().px(12).pb(8);
+        ui.text(c, "This message is encrypted. In a room without a lock, the server can read it.", .{ .size = 11, .color = tk.warning, .wrap = true });
+        note.end();
+    };
     design.hLine(c, tk.outline_variant);
 
     const list = ui.div(c).column().wFull().maxH(280).scrollY().p(6).gap(2);
-    const q = self.overlay_query.text();
+    const list_id = list.c.node(list.index).id;
     var count: usize = 0;
     for (rooms) |room| {
-        if (q.len > 0 and std.ascii.findIgnoreCase(room.title, q) == null) continue;
+        if (!switches(room, q, forward != null, ready)) continue;
+        const current = count == index orelse 0;
+        if (moved and current) self.overlay_room = std.hash.Wyhash.hash(0, room.id);
         count += 1;
         ui.key(c, c.print("qs:{s}", .{room.id}));
-        const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).hover(tk.surface_high).control();
+        const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).bg(if (current) tk.primary_tint else tk.surface_low).hover(tk.surface_high).control();
+        if (moved and current) if (c.rects.get(c.node(row.index).id)) |r| if (c.rects.get(list_id)) |box| {
+            const scroll = c.scroll.get(list_id) orelse 0;
+            if (r.y < box.y) ui.setScrollOffset(c, list_id, .y, @max(0, scroll - (box.y - r.y) - 6));
+            if (r.y + r.h > box.y + box.h) ui.setScrollOffset(c, list_id, .y, scroll + (r.y + r.h - box.y - box.h) + 6);
+        };
         design.icon(c, if (room.encrypted) .lock else .tag, 14, if (room.encrypted) tk.success else tk.on_surface_variant);
         ui.text(c, room.title, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
         ui.spacer(c);
@@ -1903,10 +2057,18 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, sys: design.System, rooms
             design.badge(c, c.print("{d}", .{room.notification_count}), tk.surface_high, sys.theme.text, tk.outline_variant);
         }
         row.end();
-        if (row.clicked()) {
-            self.queueSelect(room.id);
-            self.show_room = true;
-            self.main_view = .timeline;
+        // Enter never sends a message to a room nobody named.
+        if (row.clicked() or (field.submitted and current and (forward == null or q.len > 0 or index != null))) {
+            if (forward) |f| {
+                if (self.echoes.send(io, &self.worker, room.id, f.body))
+                    self.setStagedNotice(c.print("Forwarded to {s}", .{room.title}))
+                else
+                    self.setStagedNotice("Could not forward the message.");
+            } else {
+                self.queueSelect(room.id);
+                self.show_room = true;
+                self.main_view = .timeline;
+            }
             self.quick_switcher_open = false;
             c.changed = true;
         }
@@ -1997,7 +2159,15 @@ pub fn view(
 ) Action {
     // Borrows the frame's room and messages, so it never outlives the frame.
     self.message_actions.env = null;
+    self.shown_messages = &.{};
     self.handleShortcuts(c);
+    // Closed in any way, the room picker forgets the message.
+    if (!self.quick_switcher_open) {
+        self.message_actions.endForward();
+        self.overlay_room = null;
+    }
+    // Whichever composer shows suggestions says so again.
+    self.message_actions.mentions.open = false;
     const tk = system.tokens;
     var action: Action = .none;
 
@@ -2009,7 +2179,7 @@ pub fn view(
         self.select(io, next_id);
     }
     const compact = c.size.w < design.space.compact_breakpoint;
-    const rooms = if (session == null) &sample_rooms else self.worker.rooms.items;
+    const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
     const user_id: Text = if (session) |s| s.user_id else "@alex:example.org";
     const spaces: []const Inbox.Space = if (session == null) &sample_spaces else self.worker.rooms.spaces;
     // The Space was left, or its sync is not there anymore.
@@ -2021,6 +2191,7 @@ pub fn view(
         self.show_room = true;
         self.main_view = .timeline;
     }
+    if (!self.quick_switcher_open and !self.command_palette_open and self.main_view != .settings and self.main_view != .search) self.stepRoom(c, rooms, space);
     const active: ?Inbox.Room = for (rooms) |room| {
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break room;
     } else if (rooms.len > 0) rooms[0] else null;
@@ -2065,15 +2236,17 @@ pub fn view(
         c.frameIn(if (self.reader.job != null or self.media_reader.job != null or !self.worker.ready) 0.05 else 0.25);
     }
 
-    var total_mentions: u64 = 0;
-    for (rooms) |r| total_mentions += r.highlight_count;
-
     const visible: ?Text = if (self.main_view == .timeline and c.input.window_active and (!compact or self.show_room)) blk: {
         const id = self.selected orelse break :blk null;
         const rs = self.room_states.getPtr(id) orelse break :blk null;
         break :blk if (rs.following) id else null;
     } else null;
     self.notifications.receive(&self.worker.notices, &self.settings, visible);
+    if (visible) |id| for (self.worker.rooms.items) |room| if (std.mem.eql(u8, room.id, id)) {
+        if (self.echoes.markRead(room)) c.frameIn(0);
+    };
+    var total_mentions: u64 = 0;
+    for (rooms) |r| total_mentions += r.highlight_count;
 
     // Persistent status alert banners
     if (self.worker.storage_failed or self.worker.offline) {
@@ -2144,14 +2317,12 @@ pub fn view(
                 c.changed = true;
             },
             .set_room_notifications => |rn| {
-                if (self.worker.submit(.{ .set_room_notifications = .{ .room_id = rn.room_id, .mode = rn.mode } }) == null) {
-                    self.setNotice("Could not change notifications.");
-                }
+                self.setNotifyMode(rn.room_id, rn.mode);
                 c.changed = true;
             },
             .none => {},
         }
-        if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+        if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
         if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
         return action;
     }
@@ -2328,7 +2499,7 @@ pub fn view(
             footer.end();
         }
         if (compact) {
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         }
@@ -2353,7 +2524,7 @@ pub fn view(
                 .return_to_room => self.main_view = .timeline,
                 .none => {},
             }
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
@@ -2393,7 +2564,7 @@ pub fn view(
                 },
                 .none => {},
             }
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
@@ -2419,7 +2590,7 @@ pub fn view(
                 },
                 .none => {},
             }
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
@@ -2447,7 +2618,7 @@ pub fn view(
                 .back_to_timeline => self.main_view = .timeline,
                 .none => {},
             }
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
@@ -2476,7 +2647,7 @@ pub fn view(
                     c.changed = true;
                 },
             }
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
@@ -2489,7 +2660,7 @@ pub fn view(
             } else {
                 self.main_view = .timeline;
             }
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
@@ -2520,7 +2691,14 @@ pub fn view(
         if (!compact and self.side_panel_open and active != null) {
             self.viewSidePanel(c, io, system, active.?, user_id, session == null);
         }
-        if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+        // After the timeline and the thread panel, which both can ask for it.
+        if (self.message_actions.forward != null and !self.quick_switcher_open) {
+            self.quick_switcher_open = true;
+            self.overlay_query.set("");
+            self.overlay_query.focus();
+            c.changed = true;
+        }
+        if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
         if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
     }
 
@@ -2622,15 +2800,17 @@ pub fn view(
         }
     }
 
-    const messages: []const Inbox.Message = if (session != null) self.reader.messages.items else if (std.mem.eql(u8, room.id, "design")) &sample_messages else &.{.{ .sender = "@morgan:example.org", .time = "10:24", .body = "Encrypted message" }};
+    var messages: []const Inbox.Message = if (session != null) self.reader.messages.items else if (std.mem.eql(u8, room.id, "design")) &sample_messages else &.{.{ .sender = "@morgan:example.org", .time = "10:24", .body = "Encrypted message" }};
     if (session != null) self.maybeSendReadReceipt(c, io, room.id, messages);
     if (session) |s| {
         const ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
         self.message_actions.env = .{
+            .io = io,
             .worker = &self.worker,
             .room = room.id,
             .me = s.user_id,
             .can_send = !room.encrypted or ready,
+            .members = room.members,
             .messages = messages,
             .compact = compact,
             .can_redact_others = if (self.moderation.state()) |found| found.redact_others != .denied else false,
@@ -2638,11 +2818,14 @@ pub fn view(
             .seen_edit_ids = &self.seen_edit_ids,
         };
         self.message_actions.update();
+        messages = self.message_actions.project(c.alloc());
+        messages = self.echoes.messages(c.alloc(), room.id, s.user_id, self.worker.offline, messages, self.reader.finished);
+        self.shown_messages = messages;
+        self.message_actions.env.?.shown = messages;
+        if (!compact and self.side_panel_open and self.side_panel_tab == .threads) self.message_actions.env.?.open_root = self.active_thread_root;
         // A mode of the thread panel ends with the panel.
         if (self.message_actions.panel_root) |thread| {
-            const shown = !compact and self.side_panel_open and self.side_panel_tab == .threads and
-                std.mem.eql(u8, self.active_thread_root orelse "", thread);
-            if (!shown) self.message_actions.cancel();
+            if (!std.mem.eql(u8, self.message_actions.env.?.open_root orelse "", thread)) self.message_actions.cancel();
         }
     }
     if (session != null) switch (self.search.step(.{
@@ -2753,12 +2936,22 @@ pub fn view(
             ui.text(c, msg, .{ .size = 11, .color = tk.warning, .wrap = true });
         }
 
-        if (self.staged_attachment) |att| {
+        if (self.staged_attachment) |*staged| {
+            if (staged.poll()) c.animating = true;
+            const att = staged.*;
             var size_buf: [32]u8 = undefined;
             const size_str = MediaFiles.formatBytes(&size_buf, att.size);
             ui.key(c, "ws-staged-attachment");
             const att_bar = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(8).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-            design.icon(c, if (att.msgtype == .image or att.msgtype == .video) .image else .file_text, 14, tk.on_surface_variant);
+            const picture_key = c.print("staged:{d}", .{att.id});
+            const picture_size = if (att.picture) |bytes| ui.imageSize(c, picture_key, bytes) else null;
+            if (picture_size) |size| {
+                if (!att.converted) {
+                    staged.width = @trunc(size.w);
+                    staged.height = @trunc(size.h);
+                }
+                _ = ui.image(c, .{ .key = picture_key, .bytes = att.picture.?, .box = ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), 120, 72), .radius = design.radii.sm });
+            } else design.icon(c, if (att.msgtype == .image or att.msgtype == .video) .image else .file_text, 14, tk.on_surface_variant);
             ui.text(c, att.filename, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
             design.statusChip(c, system, @tagName(att.msgtype), .neutral);
             ui.text(c, c.print("{s} · {s}", .{ att.content_type, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
@@ -2776,6 +2969,14 @@ pub fn view(
         const field_text = self.message_actions.buffer(&draft.buffer);
         const editing = field_text != &draft.buffer;
         self.message_actions.takeFocus(field_text);
+        // Typing with nothing else in use writes to the room, from the first letter on. Space presses
+        // a focused button.
+        if (field_text.last_id != 0 and !c.focus_is_text and self.message_actions.menu == null and self.moderation.confirm == .none and !self.quick_switcher_open and !self.command_palette_open and
+            c.input.chars.len > 0 and c.input.chars[0] > ' ' and !c.input.ctrl and !c.input.cmd and !c.input.alt)
+        {
+            c.focus = field_text.last_id;
+        }
+        self.message_actions.mentions.view(c, system, room.members, session.?.user_id, field_text);
         var field: ui.TextFieldResult = undefined;
         var clicked = false;
         if (compact) {
@@ -2786,13 +2987,8 @@ pub fn view(
                 c.changed = true;
             }
             ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
-            field = ui.textField(c, field_text, .{
-                .placeholder = if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message",
-                .width = .fill,
-                .size = system.control,
-                .multiline = true,
-            });
-            clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true, .disabled = moded and self.message_actions.isSending(room.id) }).clicked;
+            field = design.composer(c, system, field_text, if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message", system.control);
+            clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
             bar.end();
         } else {
             ui.key(c, "ws-composer-bar");
@@ -2800,12 +2996,7 @@ pub fn view(
             {
                 const top = ui.div(c).wFull().p(8);
                 ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
-                field = ui.textField(c, field_text, .{
-                    .placeholder = if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message",
-                    .width = .fill,
-                    .size = system.control,
-                    .multiline = true,
-                });
+                field = design.composer(c, system, field_text, if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message", system.control);
                 top.end();
             }
             design.hLine(c, tk.outline_variant);
@@ -2836,7 +3027,7 @@ pub fn view(
                 if (!editing and std.mem.trim(u8, draft.buffer.text(), " \t\r\n").len > 0) {
                     ui.text(c, "Draft", .{ .size = 11, .color = tk.on_surface_variant });
                 }
-                clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true, .disabled = moded and self.message_actions.isSending(room.id) }).clicked;
+                clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
                 right_tools.end();
                 tools.end();
             }
@@ -2851,7 +3042,8 @@ pub fn view(
                 if (self.staged_attachment != null) {
                     self.setStagedNotice("Remove the attachment to send a reply or an edit.");
                 } else {
-                    self.message_actions.submit(room.id, text);
+                    self.message_actions.submit(&draft.buffer);
+                    self.follow_sent = !editing;
                     self.clearLocalTyping(room.id);
                 }
                 c.changed = true;
@@ -2862,21 +3054,13 @@ pub fn view(
                     self.send_error = false;
                 }
                 c.changed = true;
-            } else if (std.mem.trim(u8, text, " \t\r\n").len > 0 and draft.pending_request == null and !self.message_actions.isSending(room.id)) {
-                if (self.worker.storage_failed) {
-                    self.send_error = true;
-                } else if (gpa.dupe(u8, text)) |copy| {
-                    if (self.worker.enqueueText(room.id, text)) |req_id| {
-                        draft.pending_request = req_id;
-                        draft.pending_text = copy;
-                        self.clearLocalTyping(room.id);
-                        self.send_error = false;
-                    } else {
-                        gpa.free(copy);
-                        self.send_error = true;
-                    }
-                } else |_| {
-                    self.send_error = true;
+            } else if (std.mem.trim(u8, text, " \t\r\n").len > 0) {
+                self.send_error = !self.echoes.send(io, &self.worker, room.id, text);
+                if (!self.send_error) {
+                    draft.buffer.set("");
+                    self.clearLocalTyping(room.id);
+                    self.follow_sent = true;
+                    self.setStagedNotice(null);
                 }
                 c.changed = true;
             }
@@ -3003,7 +3187,7 @@ fn renderTransferBar(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     var i: usize = 0;
     while (i < self.transfers.items.len) {
         const t = &self.transfers.items[i];
-        if (t.state == .done) {
+        if (t.state == .done or t.quiet) {
             i += 1;
             continue;
         }
@@ -3090,7 +3274,11 @@ fn renderMessageContent(
     if (m.redacted) {
         ui.text(c, m.body, .{ .size = body_size, .color = tk.on_surface_variant, .wrap = true });
     } else {
-        ui.text(c, m.body, .{ .size = body_size, .wrap = true });
+        // Muted until the server has it.
+        if (!sys.chat.markdown)
+            ui.text(c, m.body, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null, .wrap = true })
+        else
+            MessageText.view(c, sys, m.body, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null });
         if (grouped and m.edited) {
             ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });
         }
@@ -3133,25 +3321,35 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
     var key_buf: [256]u8 = undefined;
     const is_image = ImageCache.isSupportedImageContent(content);
     const cache_key = if (is_image) ImageCache.sourceKey(&key_buf, content.source) else null;
-    const cached_bytes = if (cache_key) |k| self.image_cache.get(k) else null;
+    const cached_bytes = if (cache_key) |k| self.image_cache.peek(k) else null;
     const active_id = if (cache_key) |k| self.hasActiveTransferForKey(k) else null;
 
     if (is_image) {
-        const box = ImageCache.fittedBox(
-            if (content.info) |info| info.w else null,
-            if (content.info) |info| info.h else null,
-            320,
-            220,
-        );
+        // The picture knows its size better than its sender.
+        const real = if (cached_bytes) |bytes| ui.imageSize(c, cache_key.?, bytes) else null;
+        const largest = sys.chat.pictureBox();
+        const box = if (real) |size|
+            ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), largest.w, largest.h)
+        else
+            ImageCache.fittedBox(if (content.info) |info| info.w else null, if (content.info) |info| info.h else null, largest.w, largest.h);
         const wrap = ui.div(c).column().gap(4).maxW(@max(box.w, 220));
+        // As of the last frame.
+        const in_view = if (c.rects.get(c.node(wrap.index).id)) |r| r.y < c.size.h and r.y + r.h > 0 else false;
+        // All messages are drawn, so only those in view count as used.
+        if (in_view) _ = self.image_cache.get(cache_key.?);
         if (cached_bytes) |bytes| {
             if (!ui.image(c, .{ .key = cache_key.?, .bytes = bytes, .box = box, .radius = design.radii.sm })) {
-                const fallback = ui.div(c).size(box.w, box.h).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
-                ui.text(c, "Could not decode image", .{ .size = 11, .color = tk.on_surface_variant });
+                const fallback = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).p(6).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
+                ui.text(c, "Cannot show this picture. Save it to open it elsewhere.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
                 fallback.end();
             }
         } else {
-            const placeholder = ui.div(c).size(box.w, box.h).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center().gap(6).column();
+            // Room for the button in the place of a small picture.
+            const placeholder = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center().gap(6).column();
+            if (!in_view) {
+                const hash = std.hash.Wyhash.hash(0, cache_key.?);
+                if (self.auto_fetched.get(hash) orelse false) _ = self.auto_fetched.remove(hash);
+            } else if (sys.chat.auto_pictures and active_id == null) self.autoFetch(content, cache_key.?, label);
             design.icon(c, if (content.source == .encrypted) .lock else .image, 20, if (content.source == .encrypted) tk.success else tk.on_surface_variant);
             if (active_id) |tid| {
                 if (self.worker.media.progress(tid)) |prog| {

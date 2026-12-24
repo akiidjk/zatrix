@@ -12,6 +12,7 @@ pub const Tab = enum(usize) {
     accessibility = 3,
     shortcuts = 4,
     privacy = 5,
+    chat = 6,
 
     fn label(self: Tab) []const u8 {
         return switch (self) {
@@ -21,6 +22,7 @@ pub const Tab = enum(usize) {
             .accessibility => "Accessibility & layout",
             .shortcuts => "Keyboard shortcuts",
             .privacy => "Privacy",
+            .chat => "Chat",
         };
     }
 
@@ -32,6 +34,7 @@ pub const Tab = enum(usize) {
             .accessibility => "Accessibility",
             .shortcuts => "Shortcuts",
             .privacy => "Privacy",
+            .chat => "Chat",
         };
     }
 
@@ -43,6 +46,7 @@ pub const Tab = enum(usize) {
             .accessibility => .contrast,
             .shortcuts => .keyboard,
             .privacy => .eye_off,
+            .chat => .forum,
         };
     }
 };
@@ -88,9 +92,31 @@ send_read_receipts: bool = true,
 show_typing: bool = true,
 link_previews: bool = false,
 saved_notice: bool = false,
+/// The choices could not be written to disk.
+save_failed: bool = false,
 recovery_key: ui.TextBuffer = .{},
 
-const all_tabs = [_]Tab{ .appearance, .account, .notifications, .accessibility, .shortcuts, .privacy };
+const all_tabs = [_]Tab{ .appearance, .chat, .account, .notifications, .accessibility, .shortcuts, .privacy };
+
+/// What outlives the session and the program.
+pub const Choices = struct {
+    desktop_notifications: bool = true,
+    notification_sounds: bool = true,
+    notification_mode: usize = 0,
+    send_read_receipts: bool = true,
+    show_typing: bool = true,
+    link_previews: bool = false,
+};
+
+pub fn choices(self: *const Settings) Choices {
+    var now: Choices = .{};
+    inline for (comptime std.meta.fieldNames(Choices)) |name| @field(now, name) = @field(self, name);
+    return now;
+}
+
+pub fn choose(self: *Settings, next: Choices) void {
+    inline for (comptime std.meta.fieldNames(Choices)) |name| @field(self, name) = @field(next, name);
+}
 
 pub fn deinit(self: *Settings) void {
     std.crypto.secureZero(u8, @constCast(self.recovery_key.text()));
@@ -122,12 +148,16 @@ pub fn view(
         }
         ui.text(c, c.print("Settings / {s}", .{self.tab.label()}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
         ui.spacer(c);
-        if (self.saved_notice) {
+        if (self.save_failed) {
+            design.statusChip(c, sys, "Not saved on this device", .warning);
+        } else if (self.saved_notice) {
             design.statusChip(c, sys, "Saved", .success);
         }
         if (!compact and ui.button(c, "Reset defaults", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
             preset.* = 0;
             custom.reset();
+            // Not what others may see of the user, which nobody expects to change here.
+            self.choose(.{ .send_read_receipts = self.send_read_receipts, .show_typing = self.show_typing });
             self.saved_notice = false;
             c.changed = true;
         }
@@ -196,6 +226,7 @@ pub fn view(
         .accessibility => self.viewAccessibility(c, sys, custom),
         .shortcuts => self.viewShortcuts(c, sys),
         .privacy => self.viewPrivacy(c, sys),
+        .chat => viewChat(c, sys, &custom.chat, compact),
     }
 
     return action;
@@ -567,7 +598,6 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
             ui.text(c, "Live preview", .{ .size = 11, .color = muted });
             preview.end();
         }
-        ui.text(c, "These choices last until you close Zatrix.", .{ .size = 11, .color = muted, .wrap = true });
     }
 
     // Stitch Per-Room Modes list backed by synced push rule modes
@@ -619,12 +649,69 @@ fn viewAccessibility(_: *Settings, c: *ui.Context, sys: design.System, custom: *
     if (ui.toggle(c, "Right-to-left (RTL) layout", &custom.rtl)) c.changed = true;
 }
 
+fn viewChat(c: *ui.Context, sys: design.System, chat: *design.Chat, compact: bool) void {
+    const before = chat.*;
+    defer if (!std.meta.eql(before, chat.*)) {
+        c.changed = true;
+    };
+    {
+        const card = design.sectionCard(c, sys);
+        defer card.end();
+        ui.text(c, "Writing", .{ .size = sys.scaleFont(16), .weight = .semibold });
+        _ = ui.toggle(c, "Enter sends the message", &chat.enter_sends);
+        hint(c, sys, if (chat.enter_sends) "Shift+Enter starts a new line." else "Ctrl+Enter sends. Enter starts a new line.");
+    }
+    {
+        const card = design.sectionCard(c, sys);
+        defer card.end();
+        ui.text(c, "Messages", .{ .size = sys.scaleFont(16), .weight = .semibold });
+        _ = ui.toggle(c, "Show avatars", &chat.avatars);
+        _ = ui.toggle(c, "Group messages of the same author", &chat.grouped);
+        _ = ui.toggle(c, "Format Markdown", &chat.markdown);
+        hint(c, sys, "Bold, lists, code, quotes and links. Otherwise texts show as they were typed.");
+        _ = ui.toggle(c, "Show actions under the pointer", &chat.hover_actions);
+        hint(c, sys, "They are always in the menu of a message: right-click it.");
+    }
+    {
+        const card = design.sectionCard(c, sys);
+        defer card.end();
+        ui.text(c, "Pictures", .{ .size = sys.scaleFont(16), .weight = .semibold });
+        _ = ui.toggle(c, "Load pictures automatically", &chat.auto_pictures);
+        hint(c, sys, "Up to 8 MB each, once they are in view.");
+        choice(c, sys, "Largest size", &.{ "Small", "Medium", "Large" }, &chat.picture_size, compact);
+    }
+    {
+        const card = design.sectionCard(c, sys);
+        defer card.end();
+        ui.text(c, "Time", .{ .size = sys.scaleFont(16), .weight = .semibold });
+        choice(c, sys, "Clock", &.{ "24 hours", "12 hours" }, &chat.clock.hours, compact);
+        choice(c, sys, "Time zone", &.{ "This computer", "UTC" }, &chat.clock.zone, compact);
+    }
+}
+
+fn hint(c: *ui.Context, sys: design.System, text: []const u8) void {
+    ui.text(c, text, .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+}
+
+/// One of the values of an enum, whose names are in its order.
+fn choice(c: *ui.Context, sys: design.System, label: []const u8, names: []const []const u8, value: anytype, compact: bool) void {
+    const row = if (compact) ui.div(c).column().wFull().gap(6) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
+    defer row.end();
+    ui.text(c, label, .{ .size = 13, .color = sys.theme.text });
+    ui.key(c, label);
+    var index: usize = @backingInt(value.*);
+    if (ui.segmented(c, names, &index)) value.* = @fromBackingInt(@intCast(index));
+}
+
 fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
     ui.text(c, "Keyboard shortcuts", .{ .size = sys.scaleFont(16), .weight = .semibold });
     const shortcuts = [_][2][]const u8{
         .{ "Quick switcher", "Ctrl+K" },
+        .{ "Previous / next room", "Alt+Up / Alt+Down" },
+        .{ "Previous / next unread room", "Alt+Shift+Up / Down" },
+        .{ "Mention a member", "@" },
         .{ "Command palette", "Ctrl+Shift+P" },
         .{ "Search messages", "Ctrl+F" },
         .{ "Focus room filter", "Ctrl+Shift+F" },
