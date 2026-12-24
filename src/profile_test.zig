@@ -83,7 +83,59 @@ test "pictures of users load only where pictures may load by themselves" {
     try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"afterwards\"}");
     try app.waitText("afterwards");
     app.frame();
-    try std.testing.expectEqual(0, app.hub.count(thumbnails));
+    app.frame();
+    try std.testing.expectEqual(0, app.state.workspace.avatars.asked.count());
+    // The same room would ask for it otherwise.
+    app.state.workspace.customization.chat.auto_pictures = true;
+    try waitDrawn(&app, bytes, 2);
+}
+
+test "only pictures in view load, few at a time, and those lost with the connection load later" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const avatars = &app.state.workspace.avatars;
+    const bytes = try png(200);
+    defer gpa.free(bytes);
+    const url = try app.hub.addMedia(bytes);
+    for (0..80) |index| {
+        // Each address is another picture, and leads to the same one.
+        var user: [64]u8 = undefined;
+        var address: [128]u8 = undefined;
+        try setPicture(&app, try std.fmt.bufPrint(&user, "@user{d:0>2}:matrix.test", .{index}), if (index == 0) url else try std.fmt.bufPrint(&address, "mxc://matrix.test/gone{d}", .{index}));
+    }
+    app.hub.fault = .{ .match = "/gone", .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\"}", .count = 1000 };
+    try app.waitText("@user79:matrix.test");
+    var idle: usize = 0;
+    while (idle < 20) {
+        app.frame();
+        try std.testing.expect(avatars.loading.count() <= 2);
+        idle = if (avatars.loading.count() == 0) idle + 1 else 0;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    const asked = app.hub.count(thumbnails);
+    try std.testing.expect(asked > 5 and asked < 60);
+
+    app.state.workspace.worker.offline = true;
+    app.frame();
+    try std.testing.expectEqual(0, avatars.asked.count());
+}
+
+test "a picture that is much too large for its place is not kept" {
+    var avatars: @import("ui/Avatars.zig") = .{};
+    defer avatars.deinit();
+    const uri = try @import("matrix").MxcUri.parse("mxc://matrix.test/large");
+    var action = try @import("Inbox.zig").Action.init(7, .{ .fetch_thumbnail = .{ .content = .{ .msgtype = .image, .body = "", .source = .{ .plain = uri } }, .width = 96, .height = 96 } });
+    const small = try png(1);
+    defer gpa.free(small);
+    const large = try action.arena.allocator().alloc(u8, 1024 * 1024);
+    @memset(large, 0);
+    @memcpy(large[0..small.len], small);
+    action.outcome = .{ .media = .{ .bytes = large, .content_type = "image/png" } };
+    try avatars.loading.put(gpa, 7, {});
+    try std.testing.expect(avatars.complete(&action));
+    // Known as broken, so it is not asked for again.
+    try std.testing.expectEqual(0, avatars.cache.peek("avatar:mxc://matrix.test/large").?.len);
 }
 
 test "the own name and picture change in the settings and can be removed" {
@@ -132,11 +184,19 @@ test "the own name and picture change in the settings and can be removed" {
     // The name of the file is nobody's business.
     try std.testing.expectEqual(0, app.hub.count("me.png"));
 
+    // Undo brings nothing back for the next account.
+    const field = workspace.profile.name.last_id;
+    app.tester.ctx.focus = field;
+    app.tester.typeText("x");
+    try std.testing.expect(app.tester.ctx.edits.contains(field));
+
     try waitIdle(&app);
     try app.click("Remove picture");
     try waitDrawn(&app, bytes, 0);
     try std.testing.expectEqual(1, app.hub.count("DELETE "));
     try std.testing.expect(!app.tester.hasText("Remove picture"));
+    workspace.resetSession(io, &app.tester.ctx);
+    try std.testing.expect(!app.tester.ctx.edits.contains(field));
 }
 
 fn waitIdle(app: *App) !void {

@@ -11,6 +11,9 @@ const gpa = std.heap.c_allocator;
 
 /// Twice the largest one drawn, for dense screens.
 const pixels = 96;
+const max_loading = 2;
+/// Servers may answer with the whole picture. A few large ones would push each other out of the cache.
+const max_bytes = 512 * 1024;
 
 cache: ImageCache = .{ .cap_entries = 512 },
 /// Hashes of the pictures asked for. One that fails is not asked for again in this session.
@@ -55,7 +58,11 @@ pub fn picture(self: *Avatars, c: *ui.Context, box: ui.Div, url: ?Text, side: f3
 
 fn request(self: *Avatars, uri: matrix.MxcUri, key: Text) void {
     const worker = self.worker orelse return;
+    // What failed with the connection may load once it is back.
+    if (worker.offline) self.asked.clearRetainingCapacity();
     if (worker.offline or !worker.ready) return;
+    // Other transfers wait in the same queue, and what is scrolled away need not load.
+    if (self.loading.count() >= max_loading) return;
     const seen = self.asked.getOrPut(gpa, std.hash.Wyhash.hash(0, key)) catch return;
     if (seen.found_existing) return;
     const id = worker.submit(.{ .fetch_thumbnail = .{
@@ -77,6 +84,6 @@ pub fn complete(self: *Avatars, action: *Inbox.Action) bool {
     const key = std.fmt.bufPrint(&buffer, "avatar:{s}", .{action.request.fetch_thumbnail.content.source.plain.bytes}) catch return true;
     // Evicted later, it may load again.
     _ = self.asked.remove(std.hash.Wyhash.hash(0, key));
-    if (!self.cache.put(key, outcome.media.bytes, outcome.media.content_type)) self.cache.putBroken(key);
+    if (outcome.media.bytes.len > max_bytes or !self.cache.put(key, outcome.media.bytes, outcome.media.content_type)) self.cache.putBroken(key);
     return true;
 }

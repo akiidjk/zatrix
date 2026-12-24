@@ -548,6 +548,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         purgeEditId(ctx, self.overlay_query.last_id);
         purgeEditId(ctx, self.command_query.last_id);
         purgeEditId(ctx, self.invite_input.last_id);
+        purgeEditId(ctx, self.profile.name.last_id);
         for (self.spaces.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         purgeEditId(ctx, self.threads.draft.last_id);
         for (self.setup.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
@@ -1398,7 +1399,12 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         };
-        if (self.moderation.complete(&act) or self.avatars.complete(&act) or self.profile.complete(&self.worker, &act)) {
+        // Nothing that the timeline would have to be read again for.
+        if (self.avatars.complete(&act)) {
+            idx += 1;
+            continue;
+        }
+        if (self.moderation.complete(&act) or self.profile.complete(&self.worker, &act)) {
             any = true;
             idx += 1;
             continue;
