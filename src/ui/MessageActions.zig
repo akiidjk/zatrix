@@ -119,6 +119,14 @@ const Op = struct {
     }
 };
 
+const MenuPage = enum { actions, react, delete };
+
+pub const Forward = struct {
+    body: []u8,
+    /// The message came encrypted.
+    encrypted: bool,
+};
+
 env: ?Env = null,
 /// Owns the strings of `mode` and `panel_root`.
 arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa),
@@ -129,8 +137,10 @@ edit_buffer: ui.TextBuffer = .{},
 /// Message whose actions are shown.
 menu: ?[]u8 = null,
 menu_in_panel: bool = false,
-menu_page: enum { actions, react, delete } = .actions,
+menu_page: MenuPage = .actions,
 ops: std.ArrayList(Op) = .empty,
+/// Text of a message to forward, for the owner to ask for the room.
+forward: ?Forward = null,
 /// Set for the owner to show this thread.
 open_thread: ?[]u8 = null,
 focus_composer: bool = false,
@@ -139,6 +149,7 @@ notice: ?Text = null,
 pub fn deinit(self: *MessageActions) void {
     self.cancel();
     self.closeMenu();
+    self.endForward();
     for (self.ops.items) |*op| op.deinit();
     self.ops.deinit(gpa);
     if (self.open_thread) |root| gpa.free(root);
@@ -372,6 +383,23 @@ fn remove(self: *MessageActions, index: usize) void {
     op.deinit();
 }
 
+pub fn endForward(self: *MessageActions) void {
+    const f = self.forward orelse return;
+    std.crypto.secureZero(u8, f.body);
+    gpa.free(f.body);
+    self.forward = null;
+}
+
+fn startForward(self: *MessageActions, m: Inbox.Message) void {
+    self.endForward();
+    self.forward = .{ .body = gpa.dupe(u8, m.body) catch return, .encrypted = m.encrypted };
+}
+
+/// Only texts: other messages would need their file sent again.
+fn forwardable(m: Inbox.Message) bool {
+    return actionable(m) and m.media == null and isText(m) and (!m.encrypted or m.decrypted);
+}
+
 fn closeMenu(self: *MessageActions) void {
     if (self.menu) |id| gpa.free(id);
     self.menu = null;
@@ -398,6 +426,10 @@ fn actionable(m: Inbox.Message) bool {
 
 fn editable(env: Env, m: Inbox.Message) bool {
     if (!env.can_send or !actionable(m) or !std.mem.eql(u8, m.sender, env.me)) return false;
+    return isText(m);
+}
+
+fn isText(m: Inbox.Message) bool {
     const msgtype = m.msgtype orelse return false;
     return for ([_]Text{ "m.text", "m.emote", "m.notice" }) |text| {
         if (std.mem.eql(u8, msgtype, text)) break true;
@@ -619,15 +651,67 @@ pub fn trigger(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
     c.addA11y(box.index, .button, "Message actions", "", false, true);
     ui.text(c, "···", .{ .size = 10, .color = c.theme.muted });
     box.end();
-    if (interaction.clicked) {
-        const open = self.menuShows(m.event_id.?);
-        self.closeMenu();
-        if (!open) {
-            self.menu = gpa.dupe(u8, m.event_id.?) catch null;
-            self.menu_in_panel = self.env.?.panel_root != null;
-        }
-        c.changed = true;
+    if (interaction.clicked) self.toggleMenu(c, m, .actions);
+}
+
+fn toggleMenu(self: *MessageActions, c: *ui.Context, m: Inbox.Message, page: MenuPage) void {
+    const open = self.menuShows(m.event_id.?) and self.menu_page == page;
+    self.closeMenu();
+    if (!open) {
+        self.menu = gpa.dupe(u8, m.event_id.?) catch null;
+        self.menu_in_panel = self.env.?.panel_root != null;
+        self.menu_page = page;
     }
+    c.changed = true;
+}
+
+/// Highlights the row under the pointer and floats its actions over the top right corner. A
+/// right-click opens the menu. The keyboard has the button of `trigger`. Call last in `row`.
+/// `top` is where the scroll box starts, above which nothing shows.
+pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.Div, m: Inbox.Message, top: ?f32) void {
+    // A message is no button, so it keeps the arrow.
+    const hand = c.hand_cursor;
+    c.hand_cursor = false;
+    const it = row.interaction();
+    c.hand_cursor = hand;
+    if (!it.hovered) return;
+    const tk = sys.tokens;
+    _ = row.bg(tk.surface_low);
+    const env = self.env orelse return;
+    if (!actionable(m)) return;
+    if (it.secondary_clicked) self.toggleMenu(c, m, .actions);
+
+    const lift = std.math.clamp(if (it.rect) |r| r.y - (top orelse r.y) else 0, 0, 20);
+    ui.key(c, "hover-actions");
+    const line = ui.div(c).absolute().offset(0, -lift).row().wFull().justifyEnd();
+    defer line.end();
+    const box = ui.div(c).row().p(1).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1).shadowMd();
+    defer box.end();
+    // Between the buttons, a click is not one on the message behind.
+    c.hand_cursor = false;
+    _ = box.interaction();
+    c.hand_cursor = hand;
+    if (env.can_send) {
+        if (tool(c, sys, .smile, "Add reaction")) self.toggleMenu(c, m, .react);
+        if (tool(c, sys, .reply, "Reply to message")) self.startReply(m);
+        if (canStartThread(env, m) and tool(c, sys, .forum, "Open thread")) self.startThread(m.thread_root_id orelse m.event_id.?);
+    }
+    if (editable(env, m) and tool(c, sys, .edit, "Edit message")) self.startEdit(m);
+    if (forwardable(m) and tool(c, sys, .forward, "Forward message")) self.startForward(m);
+    if (tool(c, sys, .more, "More actions")) self.toggleMenu(c, m, .actions);
+}
+
+fn tool(c: *ui.Context, sys: design.System, kind: design.Icon, label: Text) bool {
+    ui.key(c, label);
+    const box = ui.div(c).size(32, 32).rounded(sys.radius).bg(sys.tokens.surface).center().hover(sys.tokens.surface_highest).control().tooltip(label, .{});
+    ui.access.describe(c, box.index, .{ .role = .button, .label = label });
+    design.icon(c, kind, 18, sys.theme.text);
+    box.end();
+    return box.clicked();
+}
+
+fn canStartThread(env: Env, m: Inbox.Message) bool {
+    return env.panel_root == null and (m.thread_root_id != null or !m.has_rel_type);
 }
 
 /// The actions of the message whose button was pressed.
@@ -647,13 +731,17 @@ pub fn bar(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
                     done = true;
                 }
                 if (small(c, "React")) self.menu_page = .react;
-                if (env.panel_root == null and (m.thread_root_id != null or !m.has_rel_type) and small(c, "Reply in thread")) {
+                if (canStartThread(env, m) and small(c, "Reply in thread")) {
                     self.startThread(m.thread_root_id orelse eid);
                     done = true;
                 }
             }
             if (editable(env, m) and small(c, "Edit")) {
                 self.startEdit(m);
+                done = true;
+            }
+            if (forwardable(m) and small(c, "Forward")) {
+                self.startForward(m);
                 done = true;
             }
             if ((env.can_redact_others or std.mem.eql(u8, m.sender, env.me)) and small(c, "Delete")) self.menu_page = .delete;

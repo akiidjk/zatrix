@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Point at a message for large buttons to react, reply, open a thread, edit or forward it, or right-click it for all actions. Forward a text to another room. Enter picks the first room in the quick switcher.
 - What you do shows at once: messages, replies, edits, reactions, deletions, notification modes, read rooms and leaving a room no longer wait for the server. A failed one is undone or offers Retry. Returning to a recent room shows its messages immediately.
 - Update NanoUI to 0.16.2. On Linux, files can be dropped on a conversation to attach them.
 - Closer to the Stitch design: a full Room moderation & access view, results by sender in the message search, per-room notification modes in the settings, a password Show button, theme switching on the sign-in screen, and attachments in the narrow layout.

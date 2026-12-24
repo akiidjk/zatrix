@@ -1092,6 +1092,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             block.end();
         }
         self.message_actions.trigger(c, m);
+        self.message_actions.hover(c, sys, row, m, if (prev_box_rect) |r| r.y else null);
         row.end();
         item.end();
 
@@ -1907,8 +1908,11 @@ fn viewSidePanel(
     }
 }
 
-fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room) void {
+/// Picks a room to open, or the one that gets the message to forward.
+fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System, rooms: []const Inbox.Room) void {
     const tk = sys.tokens;
+    const forward = self.message_actions.forward;
+    const ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
     defer backdrop.end();
     const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
@@ -1916,12 +1920,17 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, sys: design.System, rooms
 
     const bar = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8);
     design.icon(c, .search, 16, tk.on_surface_variant);
-    _ = ui.textField(c, &self.overlay_query, .{ .placeholder = "Jump to room...", .width = .fill, .size = 13 });
+    const field = ui.textField(c, &self.overlay_query, .{ .placeholder = if (forward == null) "Jump to room..." else "Forward to room...", .width = .fill, .size = 13 });
     self.trackEditId(self.overlay_query.last_id);
     if (design.iconButton(c, "qs-close", .close, false, sys, "Close (Escape)")) {
         self.quick_switcher_open = false;
     }
     bar.end();
+    if (forward) |f| if (f.encrypted) {
+        const note = ui.div(c).wFull().px(12).pb(8);
+        ui.text(c, "This message is encrypted. In a room without a lock, the server can read it.", .{ .size = 11, .color = tk.warning, .wrap = true });
+        note.end();
+    };
     design.hLine(c, tk.outline_variant);
 
     const list = ui.div(c).column().wFull().maxH(280).scrollY().p(6).gap(2);
@@ -1929,6 +1938,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, sys: design.System, rooms
     var count: usize = 0;
     for (rooms) |room| {
         if (q.len > 0 and std.ascii.findIgnoreCase(room.title, q) == null) continue;
+        if (forward != null and room.encrypted and !ready) continue;
         count += 1;
         ui.key(c, c.print("qs:{s}", .{room.id}));
         const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).hover(tk.surface_high).control();
@@ -1941,10 +1951,18 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, sys: design.System, rooms
             design.badge(c, c.print("{d}", .{room.notification_count}), tk.surface_high, sys.theme.text, tk.outline_variant);
         }
         row.end();
-        if (row.clicked()) {
-            self.queueSelect(room.id);
-            self.show_room = true;
-            self.main_view = .timeline;
+        // Enter takes the first match.
+        if (row.clicked() or (field.submitted and count == 1)) {
+            if (forward) |f| {
+                if (self.echoes.send(io, &self.worker, room.id, f.body))
+                    self.setStagedNotice(c.print("Forwarded to {s}", .{room.title}))
+                else
+                    self.setStagedNotice("Could not forward the message.");
+            } else {
+                self.queueSelect(room.id);
+                self.show_room = true;
+                self.main_view = .timeline;
+            }
             self.quick_switcher_open = false;
             c.changed = true;
         }
@@ -2037,6 +2055,8 @@ pub fn view(
     self.message_actions.env = null;
     self.shown_messages = &.{};
     self.handleShortcuts(c);
+    // Closed in any way, the room picker forgets the message.
+    if (!self.quick_switcher_open) self.message_actions.endForward();
     const tk = system.tokens;
     var action: Action = .none;
 
@@ -2190,7 +2210,7 @@ pub fn view(
             },
             .none => {},
         }
-        if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+        if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
         if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
         return action;
     }
@@ -2367,7 +2387,7 @@ pub fn view(
             footer.end();
         }
         if (compact) {
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         }
@@ -2392,7 +2412,7 @@ pub fn view(
                 .return_to_room => self.main_view = .timeline,
                 .none => {},
             }
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
@@ -2432,7 +2452,7 @@ pub fn view(
                 },
                 .none => {},
             }
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
@@ -2458,7 +2478,7 @@ pub fn view(
                 },
                 .none => {},
             }
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
@@ -2486,7 +2506,7 @@ pub fn view(
                 .back_to_timeline => self.main_view = .timeline,
                 .none => {},
             }
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
@@ -2515,7 +2535,7 @@ pub fn view(
                     c.changed = true;
                 },
             }
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
@@ -2528,7 +2548,7 @@ pub fn view(
             } else {
                 self.main_view = .timeline;
             }
-            if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
@@ -2559,7 +2579,7 @@ pub fn view(
         if (!compact and self.side_panel_open and active != null) {
             self.viewSidePanel(c, io, system, active.?, user_id, session == null);
         }
-        if (self.quick_switcher_open) self.viewQuickSwitcher(c, system, rooms);
+        if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
         if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
     }
 
@@ -2704,6 +2724,12 @@ pub fn view(
     };
     self.viewTimeline(c, io, room, messages, session != null, if (session) |s| s.user_id else null);
 
+    if (self.message_actions.forward != null and !self.quick_switcher_open) {
+        self.quick_switcher_open = true;
+        self.overlay_query.set("");
+        self.overlay_query.focus();
+        c.changed = true;
+    }
     if (self.message_actions.open_thread) |thread| {
         self.message_actions.open_thread = null;
         defer gpa.free(thread);
@@ -2912,6 +2938,7 @@ pub fn view(
                     draft.buffer.set("");
                     self.clearLocalTyping(room.id);
                     self.follow_sent = true;
+                    self.setStagedNotice(null);
                 }
                 c.changed = true;
             }

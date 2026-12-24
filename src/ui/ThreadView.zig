@@ -323,6 +323,8 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actio
         a.pills(c, sys, m);
         a.trigger(c, m);
         a.bar(c, m);
+        // The panel is clipped above its first message.
+        a.hover(c, sys, col, m, null);
     }
     col.end();
 }

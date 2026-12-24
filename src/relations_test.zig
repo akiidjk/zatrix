@@ -159,6 +159,22 @@ const App = struct {
         self.frame();
     }
 
+    /// The button with this name in the bar over the message under the pointer.
+    fn tool(self: *App, label: Text) ?ui.Rect {
+        for (self.tester.ctx.a11y_items.items) |item| {
+            if (std.mem.eql(u8, item.label, label)) return self.tester.ctx.rects.get(item.id);
+        }
+        return null;
+    }
+
+    fn useTool(self: *App, body: Text, label: Text) !void {
+        try self.tester.hoverText(body);
+        self.frame();
+        const rect = self.tool(label) orelse return error.MissingTool;
+        self.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        self.frame();
+    }
+
     fn act(self: *App, body: Text, label: Text) !void {
         try self.actions(body);
         try self.click(label);
@@ -566,6 +582,49 @@ test "a narrow window writes in threads from the room composer" {
     try std.testing.expect(app.tester.hasText("Replying in thread"));
     app.enter("narrow");
     try App.expectContains(try app.sent(2), "\"rel_type\":\"m.thread\",\"event_id\":\"$event0\"");
+}
+
+test "the pointer over a message shows its actions without moving anything" {
+    for ([_]f32{ 1160, 600 }) |width| {
+        var app: App = undefined;
+        try app.start(width);
+        defer app.deinit();
+        try std.testing.expect(app.tool("Reply to message") == null);
+        const before = app.tester.findText("from bob").?;
+        try app.useTool("from bob", "Reply to message");
+        try std.testing.expect(app.tester.hasText("Replying to " ++ bob));
+        // Another user's message.
+        try std.testing.expect(app.tool("Edit message") == null);
+        try std.testing.expectEqual(before.x, app.tester.findText("from bob").?.x);
+        try app.useTool("from bob", "Add reaction");
+        try app.click(reactionLabel("👍"));
+        try std.testing.expect(app.tester.hasText(reactionLabel("👍") ++ " 1"));
+        app.tester.moveTo(1, 1);
+        app.frame();
+        try std.testing.expect(app.tool("Reply to message") == null);
+        const rect = app.tester.findText("from bob").?;
+        app.tester.secondaryClick(rect.x + 2, rect.y + 2);
+        app.frame();
+        try std.testing.expect(app.tester.hasText("Reply in thread"));
+    }
+}
+
+test "forwarding asks for a room, sends the text there and Escape forgets it" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.useTool("from bob", "Forward message");
+    try std.testing.expect(app.tester.hasText("Forward to room..."));
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try std.testing.expect(app.state.workspace.message_actions.forward == null);
+
+    try app.act("from bob", "Forward");
+    app.enter("plain");
+    try std.testing.expect(app.tester.hasText("Forwarded to " ++ plain));
+    try std.testing.expectEqual(2, app.shown("from bob"));
+    try App.expectContains(try app.sent(2), "\"body\":\"from bob\"");
+    try std.testing.expect(app.state.workspace.message_actions.forward == null);
 }
 
 test "actions are reachable by keyboard focus" {
