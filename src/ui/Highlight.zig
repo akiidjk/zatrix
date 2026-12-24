@@ -20,6 +20,8 @@ const Language = struct {
     quotes: Text = "\"'",
     /// Quotes that can go over lines.
     long: Text = "",
+    /// Quotes in which a backslash escapes nothing.
+    verbatim: Text = "",
     /// `"""` and, if it is a quote, `'''` go over lines.
     triple: bool = false,
     /// `'` is around one character. Otherwise it is something else, such as a lifetime.
@@ -41,6 +43,8 @@ fn words(comptime text: Text) Words {
 const c_words = "auto break case char const continue default do double else enum extern float for goto if inline int long register restrict return short signed sizeof static struct switch typedef union unsigned void volatile while bool true false NULL nullptr #include #define #undef #ifdef #ifndef #if #elif #else #endif #pragma #error ";
 const java_words = "abstract break case catch class continue default do else enum extends final finally for if implements import instanceof interface new null package private protected public return static super switch this throw throws true false try var void while boolean byte char double float int long short ";
 const js_words = "async await break case catch class const continue debugger default delete do else export extends false finally for from function get if import in instanceof let new null of return set static super switch this throw true try typeof undefined var void while with yield ";
+const sh_words = "alias break case cd continue do done echo elif else esac eval exec exit export fi for function if in local read readonly return select set shift source sudo then trap unset until while FROM RUN CMD COPY ADD ENV ARG WORKDIR ENTRYPOINT EXPOSE VOLUME USER LABEL AS";
+const css_words = "@media @import @font @keyframes @supports @include @mixin @use @extend @layer @container important from to and not only screen print auto none inherit initial unset";
 
 const languages = [_]Language{
     .{ .names = &.{ "c", "h", "cpp", "c++", "cc", "cxx", "hpp", "objc", "arduino", "glsl" }, .chars = true, .keywords = words(c_words ++ "class concept constexpr const_cast consteval decltype delete dynamic_cast explicit export final friend mutable namespace new noexcept operator override private protected public reinterpret_cast static_assert static_cast template this throw try catch typeid typename using virtual co_await co_return co_yield") },
@@ -51,15 +55,18 @@ const languages = [_]Language{
     .{ .names = &.{ "ts", "typescript", "tsx" }, .long = "`", .keywords = words(js_words ++ "abstract any as asserts bigint boolean declare enum implements infer interface is keyof namespace never number object private protected public readonly satisfies string symbol type unique unknown") },
     .{ .names = &.{ "json", "jsonc", "json5" }, .keywords = words("true false null") },
     .{ .names = &.{ "python", "py", "python3" }, .line = &.{"#"}, .block = null, .triple = true, .keywords = words("and as assert async await break case class continue def del elif else except False finally for from global if import in is lambda match None nonlocal not or pass raise return self True try while with yield") },
-    .{ .names = &.{ "go", "golang" }, .chars = true, .long = "`", .keywords = words("any bool break byte case chan complex64 complex128 const continue default defer else error fallthrough false float32 float64 for func go goto if import int int8 int16 int32 int64 interface iota map nil package range return rune select string struct switch true type uint uint8 uint16 uint32 uint64 uintptr var") },
+    .{ .names = &.{ "go", "golang" }, .chars = true, .long = "`", .verbatim = "`", .keywords = words("any bool break byte case chan complex64 complex128 const continue default defer else error fallthrough false float32 float64 for func go goto if import int int8 int16 int32 int64 interface iota map nil package range return rune select string struct switch true type uint uint8 uint16 uint32 uint64 uintptr var") },
     .{ .names = &.{ "rust", "rs" }, .chars = true, .long = "\"", .keywords = words("as async await bool break char const continue crate dyn else enum extern f32 f64 false fn for i8 i16 i32 i64 i128 if impl in isize let loop match mod move mut pub ref return Self self static str struct super trait true type u8 u16 u32 u64 u128 union unsafe use usize where while") },
-    .{ .names = &.{ "zig", "zon" }, .chars = true, .block = null, .raw = "\\\\", .keywords = words("align allowzero and anyerror anyframe anyopaque anytype asm bool break callconv catch comptime comptime_float comptime_int const continue defer else enum errdefer error export extern f16 f32 f64 f80 f128 false fn for if i8 i16 i32 i64 i128 inline isize linksection noalias noinline noreturn null opaque or orelse packed pub resume return struct suspend switch test threadlocal true try type u8 u16 u32 u64 u128 undefined union unreachable usize var void volatile while") },
-    .{ .names = &.{ "sh", "bash", "shell", "zsh", "console", "fish", "dockerfile", "docker", "make", "makefile" }, .line = &.{"#"}, .block = null, .long = "\"'", .keywords = words("alias break case cd continue do done echo elif else esac eval exec exit export fi for function if in local read readonly return select set shift source sudo then trap unset until while FROM RUN CMD COPY ADD ENV ARG WORKDIR ENTRYPOINT EXPOSE VOLUME USER LABEL AS") },
-    .{ .names = &.{ "sql", "postgres", "postgresql", "mysql", "sqlite" }, .line = &.{"--"}, .long = "'", .quotes = "\"", .any_case = true, .keywords = words("add all alter and as asc begin between by case check column commit constraint create cross database default delete desc distinct drop else end exists foreign from full group having if in index inner insert into is join key left like limit not null offset on or order outer primary references returning right rollback select set table then transaction trigger union unique update using values view when where with integer int bigint text varchar boolean timestamp real blob true false") },
+    .{ .names = &.{ "zig", "zon" }, .chars = true, .block = null, .raw = "\\\\", .keywords = words("addrspace align allowzero and anyerror anyframe anyopaque anytype asm bool break callconv catch comptime comptime_float comptime_int const continue defer else enum errdefer error export extern f16 f32 f64 f80 f128 false fn for if i8 i16 i32 i64 i128 inline isize linksection noalias noinline noreturn nosuspend null opaque or orelse packed pub resume return struct suspend switch test threadlocal true try type u8 u16 u32 u64 u128 undefined union unreachable usize var void volatile while") },
+    .{ .names = &.{ "sh", "bash", "shell", "zsh", "fish", "dockerfile", "docker", "make", "makefile" }, .line = &.{"#"}, .block = null, .long = "\"'", .verbatim = "'", .keywords = words(sh_words) },
+    // Mostly what programs print, where an apostrophe opens nothing.
+    .{ .names = &.{"console"}, .line = &.{"#"}, .block = null, .keywords = words(sh_words) },
+    .{ .names = &.{ "sql", "postgres", "postgresql", "mysql", "sqlite" }, .line = &.{"--"}, .long = "'", .verbatim = "'", .quotes = "\"", .any_case = true, .keywords = words("add all alter and as asc begin between by case check column commit constraint create cross database default delete desc distinct drop else end exists foreign from full group having if in index inner insert into is join key left like limit not null offset on or order outer primary references returning right rollback select set table then transaction trigger union unique update using values view when where with integer int bigint text varchar boolean timestamp real blob true false") },
     .{ .names = &.{ "yaml", "yml", "toml", "ini", "conf", "cfg", "properties", "env" }, .line = &.{ "#", ";" }, .block = null, .triple = true, .keywords = words("true false null yes no on off") },
-    .{ .names = &.{ "css", "scss", "sass", "less" }, .keywords = words("@media @import @font-face @keyframes @supports @include @mixin @use @extend @layer @container important from to and not only screen print auto none inherit initial unset") },
+    .{ .names = &.{"css"}, .line = &.{}, .keywords = words(css_words) },
+    .{ .names = &.{ "scss", "sass", "less" }, .keywords = words(css_words) },
     .{ .names = &.{"lua"}, .line = &.{"--"}, .block = .{ "--[[", "]]" }, .keywords = words("and break do else elseif end false for function goto if in local nil not or repeat return then true until while") },
-    .{ .names = &.{ "ruby", "rb" }, .line = &.{"#"}, .block = null, .long = "\"'", .keywords = words("alias and begin break case class def defined? do else elsif end ensure false for if in module next nil not or redo require rescue retry return self super then true undef unless until when while yield") },
+    .{ .names = &.{ "ruby", "rb" }, .line = &.{"#"}, .block = null, .long = "\"'", .keywords = words("alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo require rescue retry return self super then true undef unless until when while yield") },
     .{ .names = &.{"php"}, .line = &.{ "//", "#" }, .long = "\"'", .keywords = words("abstract and array as break case catch class clone const continue declare default do echo else elseif empty enum extends false final finally fn for foreach function global if implements include include_once instanceof interface isset match namespace new null or print private protected public readonly require require_once return static switch throw trait true try unset use var while yield") },
     .{ .names = &.{"swift"}, .quotes = "\"", .triple = true, .keywords = words("actor any as associatedtype async await break case catch class continue default defer deinit do else enum extension fallthrough false fileprivate final for func guard if import in init inout internal is lazy let mutating nil open operator override private protocol public repeat rethrows return self Self some static struct subscript super switch throw throws true try typealias unowned var weak where while") },
 };
@@ -117,6 +124,11 @@ const Lexer = struct {
         return l.at == 0 or std.ascii.isWhitespace(l.code[l.at - 1]);
     }
 
+    /// After a dot, but not after a range such as `0..`.
+    fn isMember(l: *Lexer) bool {
+        return l.at > 0 and l.code[l.at - 1] == '.' and (l.at == 1 or l.code[l.at - 2] != '.');
+    }
+
     fn source(l: *Lexer, language: *const Language) !void {
         while (l.at < l.code.len and l.out.items.len < max_tokens) {
             const ch = l.code[l.at];
@@ -126,7 +138,7 @@ const Lexer = struct {
             };
             if (for (language.line) |mark| {
                 // `$#` and `a#b` are no comments, and `http://` is none in a text without quotes.
-                if (l.starts(mark) and (mark.len > 1 or l.afterSpace())) break true;
+                if (l.starts(mark) and (if (mark.len > 1) l.at == 0 or l.code[l.at - 1] != ':' else l.afterSpace())) break true;
             } else false) {
                 try l.take(l.lineEnd(), .comment);
                 continue;
@@ -135,6 +147,11 @@ const Lexer = struct {
                 try l.take(l.lineEnd(), .string);
                 continue;
             };
+            // An escaped quote opens nothing. Other characters can have several bytes.
+            if (ch == '\\' and l.at + 1 < l.code.len and std.ascii.isAscii(l.code[l.at + 1])) {
+                l.at += 2;
+                continue;
+            }
             if (l.stringEnd(language, ch)) |end| {
                 try l.take(end, .string);
                 continue;
@@ -148,7 +165,7 @@ const Lexer = struct {
             if (isWord(ch) or ((ch == '@' or ch == '#') and l.at + 1 < l.code.len and isWord(l.code[l.at + 1]))) {
                 var end = l.at + 1;
                 while (end < l.code.len and isWord(l.code[end])) end += 1;
-                if (isKeyword(language, l.code[l.at..end])) {
+                if (!l.isMember() and isKeyword(language, l.code[l.at..end])) {
                     try l.take(end, .keyword);
                 } else if (end < l.code.len and l.code[end] == '(') {
                     try l.take(end, .function);
@@ -165,10 +182,11 @@ const Lexer = struct {
         const three = [_]u8{ quote, quote, quote };
         if (language.triple and quote != '`' and l.starts(&three)) return l.past(3, &three);
         if (language.chars and quote == '\'') return l.charEnd();
+        const escapes = std.mem.findScalar(u8, language.verbatim, quote) == null;
         if (l.at < l.unclosed[quote]) return null;
         var end = l.at + 1;
         while (end < l.code.len and (long or l.code[end] != '\n')) : (end += 1) {
-            if (l.code[end] == '\\') end += 1 else if (l.code[end] == quote) return end + 1;
+            if (escapes and l.code[end] == '\\') end += 1 else if (l.code[end] == quote) return end + 1;
         }
         l.unclosed[quote] = @min(end, l.code.len);
         return null;
@@ -254,6 +272,15 @@ test "code gets its colours by language" {
     try expectTokens("json", "{\"a\": [1, true]}", "s(\"a\")n(1)k(true)");
     try expectTokens("html", "<a href=\"b\">it's</a><!-- c --><br/>", "k(<a)s(\"b\")k(>)k(</a)k(>)c(<!-- c -->)k(<br/)k(>)");
     try expectTokens("diff", "@@ 1\n+a\n-b\n c", "c(@@ 1)s(+a)r(-b)");
+    // A backslash escapes a quote in the code, but not inside some strings.
+    try expectTokens("sh", "echo it\\'s; if x\necho 'a\\' 'b'", "k(echo)k(if)k(echo)s('a\\')s('b')");
+    try expectTokens("sql", "like '%\\' and 'x' -- 'q'", "k(like)s('%\\')k(and)s('x')c(-- 'q')");
+    try expectTokens("go", "`C:\\` + `b`", "s(`C:\\`)s(`b`)");
+    try expectTokens("console", "$ echo a\ncan't open\nif it's 1", "k(echo)k(if)n(1)");
+    try expectTokens("css", "a { b: url(https://x.com); color: inherit } @font-face", "f(url)k(inherit)k(@font)");
+    try expectTokens("scss", "a: url(http://x.com) // c", "f(url)c(// c)");
+    // The name of a member is no keyword.
+    try expectTokens("js", "app.get(x); m.type; [...new y]", "f(get)k(new)");
     // Neither a quote without an end nor a language nobody knows does harm.
     try expectTokens("yaml", "a: don't\nb: 'c'", "s('c')");
     for ([_]Text{ "", "text", "a language with a long name" }) |unknown| try expectTokens(unknown, "if 1", "");
