@@ -126,6 +126,35 @@ pub const accent_swatches = [_]AccentSwatch{
     .{ .name = "Slate", .color = .hex(0x767982), .ink = .white },
 };
 
+pub const ListKey = enum { up, down, choose };
+
+/// Takes an arrow key, or what chooses an entry, from the field that is drawn next. Keys come by
+/// themselves or as text operations.
+pub fn takeListKey(c: *ui.Context, choosing: bool) ?ListKey {
+    if (c.input.shift or c.input.alt or c.input.ctrl or c.input.cmd) return null;
+    const key: ListKey = found: {
+        if (c.input.key) |key| switch (key) {
+            .up => break :found .up,
+            .down => break :found .down,
+            .enter, .tab => break :found .choose,
+            else => {},
+        };
+        for (c.input.ops) |op| if (op == .command) switch (op.command) {
+            .move_up => break :found .up,
+            .move_down => break :found .down,
+            .insert_newline, .insert_tab => break :found .choose,
+            else => {},
+        };
+        return null;
+    };
+    if (key == .choose and !choosing) return null;
+    c.input.key = null;
+    c.input.ops = &.{};
+    c.input.chars = "";
+    c.changed = true;
+    return key;
+}
+
 /// A text field for messages. Its result says whether to send.
 pub fn composer(c: *ui.Context, sys: System, text: *ui.TextBuffer, placeholder: []const u8, size: f32) ui.TextFieldResult {
     const shift = c.input.shift;

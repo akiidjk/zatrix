@@ -153,6 +153,9 @@ pub const RoomState = struct {
 
 query: ui.TextBuffer = .{},
 overlay_query: ui.TextBuffer = .{},
+/// The entry of the quick switcher that Enter takes, and the text it belongs to.
+overlay_index: usize = 0,
+overlay_hash: u64 = 0,
 command_query: ui.TextBuffer = .{},
 invite_input: ui.TextBuffer = .{},
 drafts: std.StringHashMapUnmanaged(Draft) = .empty,
@@ -1563,6 +1566,32 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     }
 }
 
+/// Alt+Up and Alt+Down go through the rooms of the list, with Shift only through those with something new.
+fn stepRoom(self: *Workspace, c: *ui.Context, rooms: []const Inbox.Room, space: ?Inbox.Space) void {
+    const Step = struct { key: u21, back: bool, unread: bool };
+    const step = for ([_]Step{
+        .{ .key = ui.Shortcut.up, .back = true, .unread = false },
+        .{ .key = ui.Shortcut.down, .back = false, .unread = false },
+        .{ .key = ui.Shortcut.up, .back = true, .unread = true },
+        .{ .key = ui.Shortcut.down, .back = false, .unread = true },
+    }) |step| {
+        if (c.shortcut(.{ .key = step.key, .alt = true, .shift = step.unread })) break step;
+    } else return;
+    const current = for (rooms, 0..) |room, i| {
+        if (std.mem.eql(u8, self.selected orelse "", room.id)) break i;
+    } else 0;
+    for (1..rooms.len) |n| {
+        const room = rooms[(current + if (step.back) rooms.len - n else n) % rooms.len];
+        if (space) |s| if (!s.contains(room.id)) continue;
+        if (!matchesFilter(room, self.room_filter, self.query.text())) continue;
+        if (step.unread and room.notification_count == 0 and room.highlight_count == 0) continue;
+        self.queueSelect(room.id);
+        self.show_room = true;
+        self.main_view = .timeline;
+        return;
+    }
+}
+
 fn viewSpacesRail(
     self: *Workspace,
     c: *ui.Context,
@@ -1954,6 +1983,12 @@ fn viewSidePanel(
     }
 }
 
+/// Whether the quick switcher lists the room.
+fn switches(room: Inbox.Room, q: Text, forwarding: bool, ready: bool) bool {
+    if (q.len > 0 and std.ascii.findIgnoreCase(room.title, q) == null) return false;
+    return !forwarding or !room.encrypted or ready;
+}
+
 /// Picks a room to open, or the one that gets the message to forward.
 fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System, rooms: []const Inbox.Room) void {
     const tk = sys.tokens;
@@ -1966,6 +2001,21 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
 
     const bar = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8);
     design.icon(c, .search, 16, tk.on_surface_variant);
+    var matches: usize = 0;
+    const q = std.mem.trim(u8, self.overlay_query.text(), " ");
+    for (rooms) |room| if (switches(room, q, forward != null, ready)) {
+        matches += 1;
+    };
+    // The arrows start again with another text.
+    const query_hash = std.hash.Wyhash.hash(0, q);
+    if (query_hash != self.overlay_hash) self.overlay_index = 0;
+    self.overlay_hash = query_hash;
+    var moved = false;
+    if (matches > 0) if (design.takeListKey(c, false)) |key| {
+        self.overlay_index = (self.overlay_index + if (key == .up) matches - 1 else 1) % matches;
+        moved = true;
+    };
+    self.overlay_index = @min(self.overlay_index, matches -| 1);
     const field = ui.textField(c, &self.overlay_query, .{ .placeholder = if (forward == null) "Jump to room..." else "Forward to room...", .width = .fill, .size = 13 });
     self.trackEditId(self.overlay_query.last_id);
     if (design.iconButton(c, "qs-close", .close, false, sys, "Close (Escape)")) {
@@ -1980,14 +2030,19 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     design.hLine(c, tk.outline_variant);
 
     const list = ui.div(c).column().wFull().maxH(280).scrollY().p(6).gap(2);
-    const q = std.mem.trim(u8, self.overlay_query.text(), " ");
+    const list_id = list.c.node(list.index).id;
     var count: usize = 0;
     for (rooms) |room| {
-        if (q.len > 0 and std.ascii.findIgnoreCase(room.title, q) == null) continue;
-        if (forward != null and room.encrypted and !ready) continue;
+        if (!switches(room, q, forward != null, ready)) continue;
+        const current = count == self.overlay_index;
         count += 1;
         ui.key(c, c.print("qs:{s}", .{room.id}));
-        const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).hover(tk.surface_high).control();
+        const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).bg(if (current) tk.primary_tint else tk.surface_low).hover(tk.surface_high).control();
+        if (moved and current) if (c.rects.get(c.node(row.index).id)) |r| if (c.rects.get(list_id)) |box| {
+            const scroll = c.scroll.get(list_id) orelse 0;
+            if (r.y < box.y) ui.setScrollOffset(c, list_id, .y, @max(0, scroll - (box.y - r.y) - 6));
+            if (r.y + r.h > box.y + box.h) ui.setScrollOffset(c, list_id, .y, scroll + (r.y + r.h - box.y - box.h) + 6);
+        };
         design.icon(c, if (room.encrypted) .lock else .tag, 14, if (room.encrypted) tk.success else tk.on_surface_variant);
         ui.text(c, room.title, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
         ui.spacer(c);
@@ -1997,8 +2052,8 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
             design.badge(c, c.print("{d}", .{room.notification_count}), tk.surface_high, sys.theme.text, tk.outline_variant);
         }
         row.end();
-        // Enter takes the first match, but never sends a message to a room nobody named.
-        if (row.clicked() or (field.submitted and count == 1 and (forward == null or q.len > 0))) {
+        // Enter never sends a message to a room nobody named.
+        if (row.clicked() or (field.submitted and current and (forward == null or q.len > 0 or self.overlay_index > 0))) {
             if (forward) |f| {
                 if (self.echoes.send(io, &self.worker, room.id, f.body))
                     self.setStagedNotice(c.print("Forwarded to {s}", .{room.title}))
@@ -2126,6 +2181,7 @@ pub fn view(
         self.show_room = true;
         self.main_view = .timeline;
     }
+    if (!self.quick_switcher_open and !self.command_palette_open) self.stepRoom(c, rooms, space);
     const active: ?Inbox.Room = for (rooms) |room| {
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break room;
     } else if (rooms.len > 0) rooms[0] else null;
@@ -2744,6 +2800,7 @@ pub fn view(
             .room = room.id,
             .me = s.user_id,
             .can_send = !room.encrypted or ready,
+            .members = room.members,
             .messages = messages,
             .compact = compact,
             .can_redact_others = if (self.moderation.state()) |found| found.redact_others != .denied else false,
@@ -2902,6 +2959,14 @@ pub fn view(
         const field_text = self.message_actions.buffer(&draft.buffer);
         const editing = field_text != &draft.buffer;
         self.message_actions.takeFocus(field_text);
+        // Typing with nothing else in use writes to the room, from the first letter on. Space presses
+        // a focused button.
+        if (field_text.last_id != 0 and c.focused_text == null and !self.quick_switcher_open and !self.command_palette_open and
+            c.input.chars.len > 0 and c.input.chars[0] > ' ' and !c.input.ctrl and !c.input.cmd and !c.input.alt)
+        {
+            c.focus = field_text.last_id;
+        }
+        self.message_actions.mentions.view(c, system, room.members, session.?.user_id, field_text);
         var field: ui.TextFieldResult = undefined;
         var clicked = false;
         if (compact) {

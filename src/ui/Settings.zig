@@ -709,6 +709,9 @@ fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
     ui.text(c, "Keyboard shortcuts", .{ .size = sys.scaleFont(16), .weight = .semibold });
     const shortcuts = [_][2][]const u8{
         .{ "Quick switcher", "Ctrl+K" },
+        .{ "Previous / next room", "Alt+Up / Alt+Down" },
+        .{ "Previous / next unread room", "Alt+Shift+Up / Down" },
+        .{ "Mention a member", "@" },
         .{ "Command palette", "Ctrl+Shift+P" },
         .{ "Search messages", "Ctrl+F" },
         .{ "Focus room filter", "Ctrl+Shift+F" },

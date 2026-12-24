@@ -6,6 +6,7 @@ const nanoui = @import("nanoui");
 const matrix = @import("matrix");
 const ui = nanoui.ui;
 const design = @import("../design.zig");
+const Mentions = @import("Mentions.zig");
 const Inbox = @import("../Inbox.zig");
 const Echoes = @import("Echoes.zig");
 const session_mod = @import("../session.zig");
@@ -36,6 +37,7 @@ pub const Env = struct {
     can_send: bool,
     /// Whether the room may let the account delete messages of others.
     can_redact_others: bool = false,
+    members: []const Inbox.RoomMember = &.{},
     messages: []const Inbox.Message,
     /// `messages` as the user sees them, after `project`.
     shown: []const Inbox.Message = &.{},
@@ -135,6 +137,7 @@ mode: Mode = .none,
 panel_root: ?Text = null,
 edit_buffer: ui.TextBuffer = .{},
 /// Message whose actions are shown.
+mentions: Mentions = .{},
 menu: ?[]u8 = null,
 menu_in_panel: bool = false,
 menu_page: MenuPage = .actions,
@@ -174,6 +177,7 @@ pub fn roomChanged(self: *MessageActions) void {
 
 /// Closes the innermost layer. False if there was none.
 pub fn escape(self: *MessageActions) bool {
+    if (self.mentions.escape()) return true;
     if (self.menu != null) self.closeMenu() else if (self.mode != .none) self.cancel() else return false;
     return true;
 }
@@ -934,6 +938,7 @@ pub fn threadComposer(self: *MessageActions, c: *ui.Context, sys: design.System,
     defer box.end();
     const text = self.buffer(draft);
     self.takeFocus(text);
+    self.mentions.view(c, sys, env.members, env.me, text);
     const editing = text == &self.edit_buffer;
     ui.key(c, c.print("thread-composer:{d}:{s}:{s}", .{ env.generation, draft_key, if (editing) self.mode.edit.edit.event_id else "" }));
     const field = design.composer(c, sys, text, "Reply in thread...", sys.scaleFont(12));

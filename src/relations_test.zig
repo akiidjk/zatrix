@@ -776,6 +776,57 @@ test "Enter can start a new line, and the chat settings change the messages" {
     try std.testing.expect(app.tool("Reply to message") == null);
 }
 
+test "the keyboard mentions members, walks the rooms and writes without a click" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    // The first letter lands in the composer.
+    app.tester.ctx.focus = 0;
+    app.frame();
+    app.tester.typeText("h");
+    app.tester.typeText("i @bo");
+    app.frame();
+    const draft = &workspace.drafts.getPtr(plain).?.buffer;
+    try std.testing.expectEqualStrings("hi @bo", draft.text());
+    try std.testing.expect(workspace.message_actions.mentions.open and app.tester.hasText(bob));
+    // Escape closes the suggestions, another letter opens them again.
+    try std.testing.expect(app.tester.shortcut(.{ .key = ui.Shortcut.escape }));
+    app.frame();
+    try std.testing.expect(!workspace.message_actions.mentions.open);
+    app.tester.typeText("b");
+    app.frame();
+    try std.testing.expect(workspace.message_actions.mentions.open);
+    app.tester.key(.enter);
+    app.frame();
+    try std.testing.expectEqualStrings("hi " ++ bob ++ " ", draft.text());
+    app.tester.typeText("ok");
+    app.frame();
+    try std.testing.expectEqualStrings("hi " ++ bob ++ " ok", draft.text());
+
+    const first = try gpa.dupe(u8, workspace.selected.?);
+    defer gpa.free(first);
+    try std.testing.expect(app.tester.shortcut(.{ .key = ui.Shortcut.down, .alt = true }));
+    app.frame();
+    try std.testing.expect(!std.mem.eql(u8, first, workspace.selected.?));
+    try std.testing.expect(app.tester.shortcut(.{ .key = ui.Shortcut.up, .alt = true }));
+    app.frame();
+    try std.testing.expectEqualStrings(first, workspace.selected.?);
+
+    // The arrows choose in the quick switcher.
+    const second = try gpa.dupe(u8, workspace.worker.rooms.items[1].id);
+    defer gpa.free(second);
+    try std.testing.expect(app.tester.shortcut(.{ .key = 'k', .cmd = true }));
+    app.frame();
+    app.tester.key(.down);
+    app.tester.key(.down);
+    app.tester.key(.up);
+    app.tester.key(.enter);
+    app.frame();
+    try std.testing.expect(!workspace.quick_switcher_open);
+    try std.testing.expectEqualStrings(second, workspace.selected.?);
+}
+
 test "actions are reachable by keyboard focus" {
     var app: App = undefined;
     try app.start(1160);
