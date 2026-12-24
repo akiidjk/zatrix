@@ -2190,7 +2190,7 @@ pub fn view(
         self.show_room = true;
         self.main_view = .timeline;
     }
-    if (!self.quick_switcher_open and !self.command_palette_open) self.stepRoom(c, rooms, space);
+    if (!self.quick_switcher_open and !self.command_palette_open and self.main_view != .settings and self.main_view != .search) self.stepRoom(c, rooms, space);
     const active: ?Inbox.Room = for (rooms) |room| {
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break room;
     } else if (rooms.len > 0) rooms[0] else null;
@@ -2970,7 +2970,7 @@ pub fn view(
         self.message_actions.takeFocus(field_text);
         // Typing with nothing else in use writes to the room, from the first letter on. Space presses
         // a focused button.
-        if (field_text.last_id != 0 and !c.focus_is_text and !self.quick_switcher_open and !self.command_palette_open and
+        if (field_text.last_id != 0 and !c.focus_is_text and self.message_actions.menu == null and self.moderation.confirm == .none and !self.quick_switcher_open and !self.command_palette_open and
             c.input.chars.len > 0 and c.input.chars[0] > ' ' and !c.input.ctrl and !c.input.cmd and !c.input.alt)
         {
             c.focus = field_text.last_id;

@@ -77,9 +77,7 @@ pub fn view(self: *Mentions, c: *ui.Context, sys: design.System, members: []cons
         const id = found[i].user_id;
         const inserted = c.print("{s} ", .{id});
         // With the rest of the word, if the caret is inside it.
-        var end = caret;
-        while (end < text.len and (std.ascii.isAlphanumeric(text[end]) or text[end] == '_' or text[end] >= 0x80)) end += 1;
-        if (field.replace(at, end, inserted) == inserted.len) field.want_caret = at + inserted.len;
+        if (field.replace(at, wordEnd(text, caret), inserted) == inserted.len) field.want_caret = at + inserted.len;
         field.focus();
         self.open = false;
         c.changed = true;
@@ -92,6 +90,21 @@ fn start(text: Text) ?usize {
     if (at > 0 and std.mem.findScalar(u8, " \t\n(", text[at - 1]) == null) return null;
     // A whole Matrix ID needs no more help.
     return if (std.mem.findAny(u8, text[at..], " \t\n:") == null) at else null;
+}
+
+/// Where the name or the Matrix ID around the caret ends, without the punctuation of the sentence.
+fn wordEnd(text: Text, caret: usize) usize {
+    var end = caret;
+    while (end < text.len) : (end += 1) {
+        if (inWord(text[end])) continue;
+        const joins = std.mem.findScalar(u8, ".-=/+:", text[end]) != null;
+        if (!joins or end + 1 == text.len or !inWord(text[end + 1])) break;
+    }
+    return end;
+}
+
+fn inWord(ch: u8) bool {
+    return std.ascii.isAlphanumeric(ch) or ch == '_' or ch >= 0x80;
 }
 
 /// Names that start with the query come first.
@@ -115,6 +128,9 @@ test "an @ asks for members only at the start of a word, and good matches come f
     try std.testing.expectEqual(0, start("@").?);
     try std.testing.expectEqual(3, start("hi @bo").?);
     for ([_]Text{ "", "bob", "mail@bo", "@bob hi", "@bob:matrix.test" }) |none| try std.testing.expect(start(none) == null);
+    try std.testing.expectEqual(16, wordEnd("@bob:matrix.test hi", 3));
+    try std.testing.expectEqual(4, wordEnd("@bob: hi", 3));
+    try std.testing.expectEqual(4, wordEnd("@bob.", 4));
     const members = [_]Inbox.RoomMember{
         .{ .user_id = "@jacob:a.test" },
         .{ .user_id = "@x:a.test", .display_name = "Bob" },
