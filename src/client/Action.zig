@@ -43,6 +43,8 @@ pub const Request = union(enum) {
     set_role: struct { room_id: Text, user_id: Text, role: Moderation.Role },
     set_room_name: struct { room_id: Text, name: Text },
     set_room_topic: struct { room_id: Text, topic: Text },
+    /// Adds the event to the pinned messages of the room, or takes it away.
+    pin_message: struct { room_id: Text, event_id: Text, pinned: bool },
     /// Public, or invite only.
     set_join_rule: struct { room_id: Text, public: bool },
     /// One page of the server search.

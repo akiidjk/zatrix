@@ -231,6 +231,26 @@ test "name, topic and join rule: one write each, and the topic keeps unknown fie
     try std.testing.expectEqual(4, party.hub.count("PUT "));
 }
 
+test "pinning adds to the list on the server and keeps what it does not know" {
+    var party: Party = undefined;
+    try party.start();
+    defer party.deinit();
+    try govern(&party.hub, alice, admin_levels);
+    try party.synced(alice);
+    const path = "PUT " ++ rooms_path ++ "state/m.room.pinned_events";
+    // Not synced yet, as a pin of someone else a moment ago.
+    try party.hub.setState(room, "m.room.pinned_events", "", bob, "{\"pinned\":[\"$a\"],\"org.example.note\":1}");
+
+    try party.expect(.{ .pin_message = .{ .room_id = room, .event_id = "$b", .pinned = true } }, null);
+    try std.testing.expectEqualStrings("{\"pinned\":[\"$a\",\"$b\"],\"org.example.note\":1}", try lastBody(&party.hub, path));
+    try party.expect(.{ .pin_message = .{ .room_id = room, .event_id = "$b", .pinned = true } }, null);
+    try std.testing.expectEqual(1, party.hub.count(path));
+    try party.expect(.{ .pin_message = .{ .room_id = room, .event_id = "$a", .pinned = false } }, null);
+    try std.testing.expectEqualStrings("{\"pinned\":[\"$b\"],\"org.example.note\":1}", try lastBody(&party.hub, path));
+    try party.expect(.{ .pin_message = .{ .room_id = other, .event_id = "$c", .pinned = true } }, null);
+    try std.testing.expectEqualStrings("{\"pinned\":[\"$c\"]}", try lastBody(&party.hub, "PUT "));
+}
+
 /// The window, signed in as alice with the member list of the room open.
 const App = struct {
     hub: TestHomeserver,
@@ -339,6 +359,7 @@ test "denied actions are hidden" {
     try app.messageActions();
     try std.testing.expect(app.tester.hasText("Reply"));
     try std.testing.expect(!app.tester.hasText("Delete"));
+    try std.testing.expect(!app.tester.hasText("Pin"));
     app.state.workspace.side_panel_tab = .details;
     app.frame();
     try app.waitText("Join rule: Invite only");
@@ -437,6 +458,22 @@ test "the message of another user is deleted after a confirmation that names the
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
     }
     try std.testing.expectEqual(1, app.hub.count("/redact/"));
+}
+
+test "a message is pinned from its menu, shown from the panel and unpinned" {
+    var app: App = undefined;
+    try app.start(alice, admin_levels);
+    defer app.deinit();
+    try app.messageActions();
+    try app.waitText("Pin");
+    try app.click("Pin");
+    app.state.workspace.side_panel_tab = .pinned;
+    try app.waitText("Unpin");
+    try app.click("Show message");
+    try std.testing.expect(app.state.workspace.search.isTarget("$event0"));
+    try app.click("Unpin");
+    try app.waitText("No pinned messages in this room.");
+    try std.testing.expectEqual(2, app.hub.count("PUT "));
 }
 
 test "making someone Admin warns that it cannot be undone, and name and join rule change through sync" {

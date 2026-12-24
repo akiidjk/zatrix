@@ -37,6 +37,9 @@ pub const Env = struct {
     can_send: bool,
     /// Whether the room may let the account delete messages of others.
     can_redact_others: bool = false,
+    /// Whether the room may let the account pin messages.
+    can_pin: bool = false,
+    pinned: []const Text = &.{},
     members: []const Inbox.RoomMember = &.{},
     messages: []const Inbox.Message,
     /// `messages` as the user sees them, after `project`.
@@ -767,6 +770,16 @@ pub fn bar(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
             if (forwardable(m) and small(c, "Forward")) {
                 self.startForward(m);
                 done = true;
+            }
+            // The state event of the room names the message by its ID, also in an encrypted room.
+            if (env.can_pin) {
+                const pinned = for (env.pinned) |id| {
+                    if (std.mem.eql(u8, id, eid)) break true;
+                } else false;
+                if (small(c, if (pinned) "Unpin" else "Pin")) {
+                    _ = env.worker.submit(.{ .pin_message = .{ .room_id = env.room, .event_id = eid, .pinned = !pinned } });
+                    done = true;
+                }
             }
             if ((env.can_redact_others or std.mem.eql(u8, m.sender, env.me)) and small(c, "Delete")) self.menu_page = .delete;
         },

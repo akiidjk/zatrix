@@ -1378,6 +1378,8 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                     self.setNotice("Invitation sent");
                 } else if (is_leave) {
                     self.setNotice("Left room");
+                } else if (act.request == .pin_message) {
+                    self.setNotice(if (act.request.pin_message.pinned) "Message pinned" else "Message unpinned");
                 }
             },
             .backfilled => |b| {
@@ -2007,8 +2009,21 @@ fn viewSidePanel(
                         ui.text(c, msg.body, .{ .size = 12, .color = sys.theme.text, .wrap = true });
                     } else {
                         ui.text(c, eid, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-                        ui.text(c, "Load older messages to preview this pinned event.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                        ui.text(c, "This message is older than the loaded ones.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
                     }
+                    const act_row = ui.div(c).row().wFull().gap(6);
+                    if (ui.button(c, "Show message", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                        self.search.startJump(room.id, eid);
+                        self.main_view = .timeline;
+                        c.changed = true;
+                    }
+                    if (self.moderation.state()) |found_state| if (found_state.pin != .denied) {
+                        if (ui.button(c, "Unpin", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                            _ = self.worker.submit(.{ .pin_message = .{ .room_id = room.id, .event_id = eid, .pinned = false } });
+                            c.changed = true;
+                        }
+                    };
+                    act_row.end();
                     card.end();
                 }
             }
@@ -2855,6 +2870,8 @@ pub fn view(
             .messages = messages,
             .compact = compact,
             .can_redact_others = if (self.moderation.state()) |found| found.redact_others != .denied else false,
+            .can_pin = if (self.moderation.state()) |found| found.pin != .denied else false,
+            .pinned = room.pinned_event_ids,
             .generation = self.session_generation,
             .seen_edit_ids = &self.seen_edit_ids,
         };
