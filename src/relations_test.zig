@@ -409,6 +409,29 @@ test "a reply that arrives without its response shows once and as sent" {
     try std.testing.expect(!app.tester.hasText("Failed to send"));
 }
 
+test "what the server did without a response counts as done" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.draft(plain).set("mine");
+    app.frame();
+    try app.click("Send");
+    try app.synced("mine");
+    app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway", .after = true };
+    try app.act("mine", "Edit");
+    app.enter("!");
+    try app.settled();
+    try std.testing.expectEqual(1, app.shown("mine!"));
+
+    app.hub.fault = .{ .match = "/send/m.reaction/", .status = "502 Bad Gateway", .after = true };
+    try app.act("from bob", "React");
+    try app.click(reactionLabel("👍"));
+    try app.waitText(reactionLabel("👍") ++ " 1");
+    try app.click(reactionLabel("👍") ++ " 1");
+    try app.waitRequests("/redact/", 1);
+    try std.testing.expect(!app.tester.hasText(reactionLabel("👍") ++ " 1"));
+}
+
 test "a failed thread message offers Retry, also where its thread is not shown" {
     for ([_]f32{ 1160, 600 }) |width| {
         var app: App = undefined;

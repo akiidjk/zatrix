@@ -78,6 +78,7 @@ const Op = struct {
     sent_at_ms: u64 = 0,
     /// The user changed their mind about a reaction while it was on its way.
     undo: bool = false,
+    asked_again: bool = false,
     /// It takes back a change that the sync may not have shown yet, so a sync proves nothing.
     flipped: bool = false,
     state: enum { sending, sent, failed } = .sending,
@@ -182,7 +183,7 @@ pub fn update(self: *MessageActions) void {
     const now = Echoes.nowMs(env.io);
     // The sync shows only the last of several edits.
     for (self.ops.items, 0..) |op, index| {
-        if (op.kind != .edit or op.state != .sent or !std.mem.eql(u8, op.room, env.room) or !visible(env.messages, op)) continue;
+        if (op.kind != .edit or op.state == .sending or !std.mem.eql(u8, op.room, env.room) or !visible(env.messages, op)) continue;
         for (self.ops.items[0..index]) |*older| {
             if (older.kind == .edit and std.mem.eql(u8, older.target, op.target) and std.mem.eql(u8, older.room, op.room)) older.sent_at_ms = 0;
         }
@@ -191,9 +192,10 @@ pub fn update(self: *MessageActions) void {
     while (index < self.ops.items.len) {
         const op = self.ops.items[index];
         const here = std.mem.eql(u8, op.room, env.room);
-        const shown = here and op.state == .sent and !op.flipped and visible(env.messages, op);
+        const shown = here and op.state == .sent and op.isMessage() and visible(env.messages, op);
         // The server can have it although its response was lost.
-        const arrived = here and op.state != .sending and op.isMessage() and delivered(env.messages, op);
+        const arrived = here and op.state != .sending and !op.flipped and
+            (if (op.isMessage()) delivered(env.messages, op) else visible(env.messages, op));
         // A later change can hide the result, for example another edit from elsewhere.
         const stale = op.state == .sent and now -| op.sent_at_ms > stale_ms;
         if (shown or arrived or stale) self.remove(index) else index += 1;
@@ -318,6 +320,11 @@ pub fn complete(self: *MessageActions, io: std.Io, worker: *Inbox.Worker, action
     const outcome = action.outcome.?;
     if (outcome == .failed) {
         if (op.undo) {
+            // The server can have it although its response was lost. Asking again tells, once.
+            if (!op.asked_again and worker.retryAction(action)) {
+                op.asked_again = true;
+                return true;
+            }
             self.remove(index);
             return false;
         }
@@ -356,6 +363,7 @@ fn flip(self: *MessageActions, io: std.Io, worker: *Inbox.Worker, index: usize) 
     op.transaction_id = transaction_id;
     op.state = .sending;
     op.undo = false;
+    op.asked_again = false;
     op.flipped = true;
 }
 
