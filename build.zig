@@ -53,7 +53,7 @@ pub fn build(b: *std.Build) void {
     const fmt = b.addFmt(.{ .paths = &.{ b.path("src"), b.path("build.zig"), b.path("build.zig.zon") }, .check = true });
     check.dependOn(&fmt.step);
     check.dependOn(&exe.step);
-    const tests = b.addTest(.{ .root_module = module });
+    const tests = b.addTest(.{ .root_module = module, .filters = b.option([]const []const u8, "test-filter", "Run only these tests") orelse &.{} });
     const test_step = b.step("test", "Run headless interaction tests");
     if (crypto_lib) |lib| {
         const test_files = b.addWriteFiles();
