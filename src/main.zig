@@ -1879,12 +1879,17 @@ test "timeline groups adjacent messages within 5 minutes and shows UTC date divi
     state.server.set(base_url);
     state.user.set("alice");
     state.password.set("synthetic");
+    // In the background, the open room stays unread.
+    tester.ctx.input.window_active = false;
     try tester.clickText("Sign in");
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Next day");
 
     // Non-highlight unread badge shows plain count `3`.
     try std.testing.expect(tester.hasText("3"));
+    tester.ctx.input.window_active = true;
+    tester.settle(0.05);
+    try std.testing.expect(!tester.hasText("3"));
     // Both UTC dates appear as dividers.
     try std.testing.expect(tester.hasText("2023-11-14 UTC"));
     try std.testing.expect(tester.hasText("2023-11-15 UTC"));
@@ -1946,12 +1951,17 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
     state.server.set(base_url);
     state.user.set("alice");
     state.password.set("synthetic");
+    // In the background, the open room stays unread.
+    tester.ctx.input.window_active = false;
     try tester.clickText("Sign in");
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Msg 68");
 
     // Highlight mention badge uses `@` text cue alongside count.
     try std.testing.expect(tester.hasText("@ 5"));
+    tester.ctx.input.window_active = true;
+    tester.settle(0.05);
+    try std.testing.expect(!tester.hasText("@ 5"));
 
     const rs = state.workspace.room_states.getPtr("!scroll:matrix.test") orelse return error.MissingRoomState;
     const scroll_id = rs.scroll_id;

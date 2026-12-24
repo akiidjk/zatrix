@@ -104,6 +104,25 @@ const App = struct {
         return error.TextTimeout;
     }
 
+    /// How often a text is on the screen.
+    fn shown(self: *App, text: Text) usize {
+        var n: usize = 0;
+        for (self.tester.ctx.nodes.items) |node| {
+            if (node.content == .text and std.mem.eql(u8, node.content.text.str, text)) n += 1;
+        }
+        return n;
+    }
+
+    /// Waits until the synced messages show all that was done.
+    fn settled(self: *App) !void {
+        for (0..400) |_| {
+            self.tester.settle(0.05);
+            if (self.state.workspace.message_actions.ops.items.len == 0) return;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        return error.NotSettled;
+    }
+
     fn click(self: *App, label: Text) !void {
         try self.tester.clickText(label);
         self.frame();
@@ -299,27 +318,18 @@ test "what the user does shows before the server knows, and follows every change
     var app: App = undefined;
     try app.start(1160);
     defer app.deinit();
-    const shown = struct {
-        fn count(a: *App, text: Text) usize {
-            var n: usize = 0;
-            for (a.tester.ctx.nodes.items) |node| {
-                if (node.content == .text and std.mem.eql(u8, node.content.text.str, text)) n += 1;
-            }
-            return n;
-        }
-    }.count;
     // Two texts in a row, without waiting for the first.
     app.draft(plain).focus();
     app.frame();
     for ([_]Text{ "one", "two" }) |text| {
         app.enter(text);
-        try std.testing.expectEqual(1, shown(&app, text));
+        try std.testing.expectEqual(1, app.shown(text));
         try std.testing.expectEqualStrings("", app.draft(plain).text());
     }
     try App.expectContains(try app.sent(3), "\"body\":\"two\"");
     try app.synced("two");
-    try std.testing.expectEqual(1, shown(&app, "one"));
-    try std.testing.expectEqual(1, shown(&app, "two"));
+    try std.testing.expectEqual(1, app.shown("one"));
+    try std.testing.expectEqual(1, app.shown("two"));
 
     // A reaction taken back at once ends up removed on the server.
     const pill = reactionLabel("👍") ++ " 1";
@@ -347,6 +357,88 @@ test "an edit shows at once, and the old text returns when it fails" {
     try std.testing.expect(!app.tester.hasText("Editing message"));
     try app.waitText("Could not save edit: server");
     try std.testing.expect(app.tester.hasText("mine") and !app.tester.hasText("mine!"));
+}
+
+test "a second edit starts from the first, and the older text does not come back" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.draft(plain).set("mine");
+    app.frame();
+    try app.click("Send");
+    try app.synced("mine");
+    for ([_]Text{ "!", "?" }) |more| {
+        app.draft(plain).focus();
+        app.frame();
+        app.tester.key(.up);
+        app.frame();
+        app.enter(more);
+    }
+    try std.testing.expectEqual(1, app.shown("mine!?"));
+    try app.settled();
+    try std.testing.expectEqual(1, app.shown("mine!?"));
+    try std.testing.expectEqual(0, app.shown("mine!"));
+}
+
+test "a failed edit stays when the same message gets a reply" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.draft(plain).set("mine");
+    app.frame();
+    try app.click("Send");
+    try app.synced("mine");
+    app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway" };
+    try app.act("mine", "Edit");
+    app.enter("!");
+    try app.waitText("Could not save edit: server");
+    try app.act("mine", "Reply");
+    app.enter("answer");
+    try std.testing.expect(app.tester.hasText("Could not save edit: server"));
+}
+
+test "a reply that arrives without its response shows once and as sent" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway", .after = true };
+    try app.act("from bob", "Reply");
+    app.enter("kept");
+    try app.settled();
+    try std.testing.expectEqual(1, app.shown("kept"));
+    try std.testing.expect(!app.tester.hasText("Failed to send"));
+}
+
+test "a failed thread message offers Retry, also where its thread is not shown" {
+    for ([_]f32{ 1160, 600 }) |width| {
+        var app: App = undefined;
+        try app.start(width);
+        defer app.deinit();
+        app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway" };
+        try app.act("from bob", "Reply in thread");
+        if (width > 1000) try app.waitText("No thread replies in the loaded history.");
+        app.enter("lost");
+        try app.waitText("Could not send to thread: server");
+        try std.testing.expectEqual(1, app.shown("Could not send to thread: server"));
+        try app.click("Retry");
+        try App.expectContains(try app.sent(2), "\"body\":\"lost\"");
+    }
+}
+
+test "leaving the room loses neither a change of mind nor a sent reply" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.act("from bob", "React");
+    try app.click(reactionLabel("👍"));
+    try app.click(reactionLabel("👍") ++ " 1");
+    try app.act("from bob", "Reply");
+    app.enter("answer");
+    try app.open(secret);
+    try app.waitRequests("/redact/", 1);
+    try app.open(plain);
+    try std.testing.expect(app.tester.hasText("answer"));
+    try std.testing.expect(!app.tester.hasText(reactionLabel("👍") ++ " 1"));
 }
 
 test "a room that was open before shows its messages in the first frame" {

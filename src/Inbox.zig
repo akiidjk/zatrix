@@ -498,6 +498,8 @@ pub const Worker = struct {
     outbox_dirty: bool = true,
     retry_requested: bool = false,
     rooms: Rooms = .{},
+    /// Syncs applied to `rooms`.
+    syncs: u64 = 0,
     typing_rooms: std.StringHashMapUnmanaged([][]u8) = .empty,
     /// What to notify since the UI last took it. Free with `Notices.free`.
     notices: Notices.List = .empty,
@@ -1596,6 +1598,7 @@ pub const Worker = struct {
             .rooms => |r| {
                 self.rooms.deinit();
                 self.rooms = r.snapshot;
+                if (r.synced) self.syncs += 1;
                 self.loaded = true;
                 self.verified = r.verified;
                 if (r.synced) self.ready = true;

@@ -21,7 +21,13 @@ const Sent = struct {
 };
 const Mode = struct { action_id: u64, room: []u8, mode: Inbox.PushRules.Mode };
 const Leave = struct { action_id: u64, room: []u8 };
-const Read = struct { room: []u8, notifications: u64, highlights: u64 };
+const Read = struct {
+    room: []u8,
+    notifications: u64,
+    highlights: u64,
+    /// Syncs so far when the server took the read marker. The next one has its own counts.
+    stored_at: ?u64 = null,
+};
 
 sent: std.ArrayList(Sent) = .empty,
 modes: std.ArrayList(Mode) = .empty,
@@ -87,9 +93,12 @@ pub fn stored(self: *Echoes, request_id: u64, shown_room: ?Text, next_read: u64)
 
 pub const Refused = struct { room: []u8, body: []u8 };
 
-/// Takes back the text of a failed request, or of any if `request_id` is null. The caller frees it.
+/// Takes back the text of a failed request, or the newest if `request_id` is null. The caller frees it.
 pub fn refused(self: *Echoes, request_id: ?u64) ?Refused {
-    for (self.sent.items, 0..) |s, index| {
+    var index = self.sent.items.len;
+    while (index > 0) {
+        index -= 1;
+        const s = self.sent.items[index];
         if (request_id) |id| if (s.request_id != id) continue;
         if (s.in_read != null) continue;
         _ = self.sent.orderedRemove(index);
@@ -162,16 +171,27 @@ pub fn setMode(self: *Echoes, room: Text, mode: Inbox.PushRules.Mode, action_id:
     self.modes.append(gpa, .{ .action_id = action_id, .room = copy, .mode = mode }) catch gpa.free(copy);
 }
 
-/// The user has the end of the room in view, so its counts are read.
-pub fn markRead(self: *Echoes, room: Inbox.Room) void {
-    if (room.notification_count == 0 and room.highlight_count == 0) return;
+/// The user has the end of the room in view, so its counts are read. True if that is new.
+pub fn markRead(self: *Echoes, room: Inbox.Room) bool {
+    if (room.notification_count == 0 and room.highlight_count == 0) return false;
     for (self.read.items) |*r| if (same(r.room, room.id)) {
-        r.notifications = room.notification_count;
-        r.highlights = room.highlight_count;
-        return;
+        if (r.notifications == room.notification_count and r.highlights == room.highlight_count) return false;
+        r.* = .{ .room = r.room, .notifications = room.notification_count, .highlights = room.highlight_count };
+        return true;
     };
-    const copy = gpa.dupe(u8, room.id) catch return;
-    self.read.append(gpa, .{ .room = copy, .notifications = room.notification_count, .highlights = room.highlight_count }) catch gpa.free(copy);
+    const copy = gpa.dupe(u8, room.id) catch return false;
+    self.read.append(gpa, .{ .room = copy, .notifications = room.notification_count, .highlights = room.highlight_count }) catch {
+        gpa.free(copy);
+        return false;
+    };
+    return true;
+}
+
+/// The server took the read marker of a room after `syncs` syncs.
+pub fn readStored(self: *Echoes, room: Text, syncs: u64) void {
+    for (self.read.items) |*r| if (same(r.room, room)) {
+        r.stored_at = syncs;
+    };
 }
 
 fn drop(comptime T: type, list: *std.ArrayList(T), room: Text) void {
@@ -194,7 +214,7 @@ pub fn failed(self: *Echoes, action_id: u64) void {
 }
 
 /// The synced `raw` rooms with what is on its way. Forgets what the sync already shows.
-pub fn rooms(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Room) []const Inbox.Room {
+pub fn rooms(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Room, syncs: u64) []const Inbox.Room {
     if (self.modes.items.len + self.leaves.items.len + self.read.items.len == 0) return raw;
     var index: usize = 0;
     while (index < self.leaves.items.len) {
@@ -213,7 +233,7 @@ pub fn rooms(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Room) []con
         };
         for (self.read.items) |r| if (same(r.room, room.id)) {
             // The server counts from zero again once it knows that the room was read.
-            if (room.notification_count < r.notifications or room.highlight_count < r.highlights) {
+            if (syncs > r.stored_at orelse syncs or room.notification_count < r.notifications or room.highlight_count < r.highlights) {
                 drop(Read, &self.read, room.id);
             } else {
                 shown.notification_count -= r.notifications;
@@ -233,14 +253,21 @@ test "read counts stay hidden until the server starts over, and new ones show" {
     var self: Echoes = .{};
     defer self.deinit();
     var room: Inbox.Room = .{ .id = "!a", .title = "A", .notification_count = 5, .highlight_count = 1 };
-    self.markRead(room);
-    try std.testing.expectEqual(0, self.rooms(a, &.{room})[0].notification_count);
+    try std.testing.expect(self.markRead(room));
+    try std.testing.expect(!self.markRead(room));
+    try std.testing.expectEqual(0, self.rooms(a, &.{room}, 0)[0].notification_count);
     room.notification_count = 7;
-    try std.testing.expectEqual(2, self.rooms(a, &.{room})[0].notification_count);
+    try std.testing.expectEqual(2, self.rooms(a, &.{room}, 0)[0].notification_count);
     room.notification_count = 1;
     room.highlight_count = 0;
-    try std.testing.expectEqual(1, self.rooms(a, &.{room})[0].notification_count);
+    try std.testing.expectEqual(1, self.rooms(a, &.{room}, 0)[0].notification_count);
     try std.testing.expectEqual(0, self.read.items.len);
+
+    // As many new messages as were read, in the sync after the server took the marker.
+    _ = self.markRead(room);
+    self.readStored("!a", 4);
+    try std.testing.expectEqual(0, self.rooms(a, &.{room}, 4)[0].notification_count);
+    try std.testing.expectEqual(1, self.rooms(a, &.{room}, 5)[0].notification_count);
 }
 
 test "a left room and a changed mode come back when their request fails" {
@@ -251,14 +278,14 @@ test "a left room and a changed mode come back when their request fails" {
     defer self.deinit();
     const raw = [_]Inbox.Room{.{ .id = "!a", .title = "A", .notify_mode = .all }};
     self.setMode("!a", .mute, 1);
-    try std.testing.expectEqual(.mute, self.rooms(a, &raw)[0].notify_mode.?);
+    try std.testing.expectEqual(.mute, self.rooms(a, &raw, 0)[0].notify_mode.?);
     self.leave("!a", 2);
-    try std.testing.expectEqual(0, self.rooms(a, &raw).len);
+    try std.testing.expectEqual(0, self.rooms(a, &raw, 0).len);
     self.failed(1);
     self.failed(2);
-    try std.testing.expectEqual(.all, self.rooms(a, &raw)[0].notify_mode.?);
+    try std.testing.expectEqual(.all, self.rooms(a, &raw, 0)[0].notify_mode.?);
     // Once the room is gone from the sync, joining it again shows it.
     self.leave("!a", 3);
-    _ = self.rooms(a, &.{});
-    try std.testing.expectEqual(1, self.rooms(a, &raw).len);
+    _ = self.rooms(a, &.{}, 0);
+    try std.testing.expectEqual(1, self.rooms(a, &raw, 0).len);
 }

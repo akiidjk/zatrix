@@ -758,7 +758,9 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
     // saved scroll offset to 0 or wipes its unread watermark.
     // A room that is known to miss history stays, or each sync would take its link away.
     const is_reading = (self.reader.job != null or self.reader.dirty) and !self.reader.has_server_gap;
-    if (allow_load_older and messages.len == 0 and (is_reading or self.reader.failed)) {
+    // Before the first read, a text on its way does not count as the content of the room.
+    const nothing_read = messages.len == 0 or (self.reader.finished == 0 and self.reader.messages.items.len == 0);
+    if (allow_load_older and nothing_read and (is_reading or self.reader.failed)) {
         const loading = ui.div(c).column().wFull().grow().p(22);
         if (!self.reader.failed) {
             ui.text(c, "Loading messages…", .{ .color = c.theme.muted });
@@ -1188,13 +1190,16 @@ fn applyDraftAcknowledgements(self: *Workspace) bool {
     var any = false;
     var completed = self.worker.takeCompletedCommands();
     defer Inbox.Worker.freeCommandList(&completed);
-    for (completed.items) |cmd| {
-        if (cmd != .enqueue) continue;
-        const e = cmd.enqueue;
+    // From the newest, as each text goes before the others in the draft.
+    var index = completed.items.len;
+    while (index > 0) {
+        index -= 1;
+        if (completed.items[index] != .enqueue) continue;
+        const e = completed.items[index].enqueue;
+        if (!any) self.send_error = false;
         any = true;
         if (e.status == .acked) {
             self.echoes.stored(e.request_id, self.selected, self.reader.started + 1);
-            self.send_error = false;
         } else if (self.echoes.refused(e.request_id)) |text| self.restoreText(text);
     }
     // Also without a receipt, which an allocation can prevent.
@@ -1220,7 +1225,7 @@ fn restoreText(self: *Workspace, text: Echoes.Refused) void {
     draft.buffer.set(both);
 }
 
-fn applyCompletedActions(self: *Workspace) bool {
+fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
     var any = false;
     var actions = self.worker.takeCompletedActions();
     var idx: usize = 0;
@@ -1237,13 +1242,15 @@ fn applyCompletedActions(self: *Workspace) bool {
             continue;
         }
         if (act.request == .send_relation or act.request == .redact_event) {
-            if (!self.message_actions.complete(act)) act.deinit();
+            if (!self.message_actions.complete(io, &self.worker, act)) act.deinit();
             self.reader.dirty = true;
             any = true;
             idx += 1;
             continue;
         }
-        if (outcome == .failed) self.echoes.failed(act.id);
+        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_read_markers) {
+            self.echoes.readStored(act.request.set_read_markers.room_id, self.worker.syncs);
+        }
         const is_silent = self.silent_action_ids.remove(act.id);
         if (self.backfill_action_id != null and self.backfill_action_id.? == act.id) {
             self.backfill_action_id = null;
@@ -1438,7 +1445,7 @@ fn applyCompletedActions(self: *Workspace) bool {
 pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("matrix").auth.Session, store: SecretStore, remembered: bool) ?Text {
     const worker_changed = self.worker.poll(io, root, session, store, remembered);
     const drafts_changed = self.applyDraftAcknowledgements();
-    const actions_changed = self.applyCompletedActions();
+    const actions_changed = self.applyCompletedActions(io);
     if (worker_changed or drafts_changed) {
         self.reader.dirty = true;
         self.media_reader.dirty = true;
@@ -2041,7 +2048,7 @@ pub fn view(
         self.select(io, next_id);
     }
     const compact = c.size.w < design.space.compact_breakpoint;
-    const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items);
+    const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
     const user_id: Text = if (session) |s| s.user_id else "@alex:example.org";
     const spaces: []const Inbox.Space = if (session == null) &sample_spaces else self.worker.rooms.spaces;
     // The Space was left, or its sync is not there anymore.
@@ -2104,7 +2111,7 @@ pub fn view(
     } else null;
     self.notifications.receive(&self.worker.notices, &self.settings, visible);
     if (visible) |id| for (self.worker.rooms.items) |room| if (std.mem.eql(u8, room.id, id)) {
-        self.echoes.markRead(room);
+        if (self.echoes.markRead(room)) c.frameIn(0);
     };
     var total_mentions: u64 = 0;
     for (rooms) |r| total_mentions += r.highlight_count;
@@ -2674,11 +2681,11 @@ pub fn view(
         messages = self.message_actions.project(c.alloc());
         messages = self.echoes.messages(c.alloc(), room.id, s.user_id, self.worker.offline, messages, self.reader.finished);
         self.shown_messages = messages;
+        self.message_actions.env.?.shown = messages;
+        if (!compact and self.side_panel_open and self.side_panel_tab == .threads) self.message_actions.env.?.open_root = self.active_thread_root;
         // A mode of the thread panel ends with the panel.
         if (self.message_actions.panel_root) |thread| {
-            const shown = !compact and self.side_panel_open and self.side_panel_tab == .threads and
-                std.mem.eql(u8, self.active_thread_root orelse "", thread);
-            if (!shown) self.message_actions.cancel();
+            if (!std.mem.eql(u8, self.message_actions.env.?.open_root orelse "", thread)) self.message_actions.cancel();
         }
     }
     if (session != null) switch (self.search.step(.{

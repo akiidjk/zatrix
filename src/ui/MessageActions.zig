@@ -37,6 +37,10 @@ pub const Env = struct {
     /// Whether the room may let the account delete messages of others.
     can_redact_others: bool = false,
     messages: []const Inbox.Message,
+    /// `messages` as the user sees them, after `project`.
+    shown: []const Inbox.Message = &.{},
+    /// The thread that the panel shows, which has its failed messages.
+    open_root: ?Text = null,
     /// Root of the thread panel that is being drawn. Null for the room timeline.
     panel_root: ?Text = null,
     /// Without room for the thread panel, the room composer writes in threads.
@@ -70,8 +74,12 @@ const Op = struct {
     at_ms: u64,
     /// Set once the server has it.
     event_id: ?[]u8 = null,
-    /// The user changed their mind about a reaction before it was there.
+    /// When the server had it, to forget it if the sync never shows it.
+    sent_at_ms: u64 = 0,
+    /// The user changed their mind about a reaction while it was on its way.
     undo: bool = false,
+    /// It takes back a change that the sync may not have shown yet, so a sync proves nothing.
+    flipped: bool = false,
     state: enum { sending, sent, failed } = .sending,
     failure: Inbox.Action.Failure.Kind = .internal,
     action: ?Inbox.Action = null,
@@ -81,6 +89,10 @@ const Op = struct {
     /// It adds a row to the timeline, which shows its failure.
     fn isMessage(self: Op) bool {
         return self.kind == .reply or self.kind == .thread;
+    }
+
+    fn isReaction(self: Op) bool {
+        return self.kind == .reaction or self.kind == .unreact;
     }
 
     fn label(self: Op) Text {
@@ -146,10 +158,6 @@ pub fn roomChanged(self: *MessageActions) void {
     self.cancel();
     self.closeMenu();
     self.notice = null;
-    var index: usize = 0;
-    while (index < self.ops.items.len) {
-        if (self.ops.items[index].state == .sent) self.remove(index) else index += 1;
-    }
 }
 
 /// Closes the innermost layer. False if there was none.
@@ -172,26 +180,33 @@ pub fn update(self: *MessageActions) void {
         self.notice = "The message was deleted.";
     };
     const now = Echoes.nowMs(env.io);
+    // The sync shows only the last of several edits.
+    for (self.ops.items, 0..) |op, index| {
+        if (op.kind != .edit or op.state != .sent or !std.mem.eql(u8, op.room, env.room) or !visible(env.messages, op)) continue;
+        for (self.ops.items[0..index]) |*older| {
+            if (older.kind == .edit and std.mem.eql(u8, older.target, op.target) and std.mem.eql(u8, older.room, op.room)) older.sent_at_ms = 0;
+        }
+    }
     var index: usize = 0;
     while (index < self.ops.items.len) {
         const op = self.ops.items[index];
-        const shown = op.state == .sent and std.mem.eql(u8, op.room, env.room) and visible(env.messages, op);
+        const here = std.mem.eql(u8, op.room, env.room);
+        const shown = here and op.state == .sent and !op.flipped and visible(env.messages, op);
+        // The server can have it although its response was lost.
+        const arrived = here and op.state != .sending and op.isMessage() and delivered(env.messages, op);
         // A later change can hide the result, for example another edit from elsewhere.
-        const stale = op.state == .sent and now -| op.at_ms > stale_ms;
-        if (!shown and !stale) {
-            index += 1;
-            continue;
-        }
-        const again: ?Inbox.Message = if (shown and op.undo) find(env.messages, op.target) else null;
-        if (again) |m| {
-            const key = self.arena.allocator().dupe(u8, op.key) catch "";
-            self.remove(index);
-            if (key.len > 0) self.toggle(m, key);
-        } else self.remove(index);
+        const stale = op.state == .sent and now -| op.sent_at_ms > stale_ms;
+        if (shown or arrived or stale) self.remove(index) else index += 1;
     }
 }
 
 const stale_ms = 60_000;
+
+fn delivered(messages: []const Inbox.Message, op: Op) bool {
+    return for (messages) |m| {
+        if (std.mem.eql(u8, m.transaction_id orelse continue, &op.transaction_id)) break true;
+    } else false;
+}
 
 /// Whether the synced messages show the result of `op`.
 fn visible(messages: []const Inbox.Message, op: Op) bool {
@@ -249,7 +264,7 @@ pub fn project(self: *const MessageActions, a: std.mem.Allocator) []const Inbox.
 
 fn addMessage(self: *const MessageActions, a: std.mem.Allocator, list: *std.ArrayList(Inbox.Message), op: Op) !void {
     const env = self.env.?;
-    if (op.event_id != null and visible(env.messages, op)) return;
+    if (delivered(env.messages, op) or (op.event_id != null and visible(env.messages, op))) return;
     if (op.root) |root| for (list.items) |*m| {
         if (std.mem.eql(u8, m.event_id orelse continue, root)) m.thread_reply_count += 1;
     };
@@ -295,7 +310,7 @@ fn withReaction(a: std.mem.Allocator, old: []const Inbox.Reaction, key: Text, ad
 
 /// Takes a completed relation or redaction. True if the action is kept for Retry and must not be
 /// freed.
-pub fn complete(self: *MessageActions, action: Inbox.Action) bool {
+pub fn complete(self: *MessageActions, io: std.Io, worker: *Inbox.Worker, action: Inbox.Action) bool {
     const index = for (self.ops.items, 0..) |op, index| {
         if (op.id == action.id) break index;
     } else return false;
@@ -312,8 +327,36 @@ pub fn complete(self: *MessageActions, action: Inbox.Action) bool {
         return true;
     }
     op.state = .sent;
-    if (outcome == .sent) op.event_id = gpa.dupe(u8, outcome.sent.event_id) catch null;
+    op.sent_at_ms = Echoes.nowMs(io);
+    if (outcome == .sent) {
+        if (op.event_id) |old| gpa.free(old);
+        op.event_id = gpa.dupe(u8, outcome.sent.event_id) catch null;
+    }
+    if (op.undo) self.flip(io, worker, index);
     return false;
+}
+
+/// Asks for the opposite of a reaction change that the server has. It needs no open room.
+fn flip(self: *MessageActions, io: std.Io, worker: *Inbox.Worker, index: usize) void {
+    const op = &self.ops.items[index];
+    const transaction_id = matrix.send.newTransactionId(io);
+    const request: ?Inbox.Action.Request = if (op.kind == .unreact)
+        .{ .send_relation = .{ .room_id = op.room, .kind = .{ .reaction = .{ .event_id = op.target, .key = op.key } }, .body = "", .transaction_id = transaction_id } }
+    else if (op.event_id) |event_id|
+        .{ .redact_event = .{ .room_id = op.room, .event_id = event_id, .transaction_id = transaction_id } }
+    else
+        null;
+    const id = if (request) |r| worker.submit(r) else null;
+    op.id = id orelse {
+        self.remove(index);
+        self.notice = "Could not queue the request.";
+        return;
+    };
+    op.kind = if (op.kind == .unreact) .reaction else .unreact;
+    op.transaction_id = transaction_id;
+    op.state = .sending;
+    op.undo = false;
+    op.flipped = true;
 }
 
 fn remove(self: *MessageActions, index: usize) void {
@@ -356,10 +399,10 @@ fn editable(env: Env, m: Inbox.Message) bool {
 /// Starts an edit of the last own text message of the pane that is being drawn.
 pub fn editLast(self: *MessageActions) void {
     const env = self.env.?;
-    var index = env.messages.len;
+    var index = env.shown.len;
     while (index > 0) {
         index -= 1;
-        const m = env.messages[index];
+        const m = env.shown[index];
         if (!editable(env, m)) continue;
         if (env.panel_root) |root| {
             if (!std.mem.eql(u8, m.thread_root_id orelse m.event_id.?, root)) continue;
@@ -459,7 +502,8 @@ fn send(self: *MessageActions, kind: Op.Kind, target: Text, key: Text, relation:
     var index: usize = 0;
     while (index < self.ops.items.len) {
         const op = self.ops.items[index];
-        const replaced = op.state == .failed and !op.isMessage() and std.mem.eql(u8, op.room, env.room) and
+        const same_kind = op.kind == kind or (op.isReaction() and (kind == .reaction or kind == .unreact));
+        const replaced = op.state == .failed and same_kind and !op.isMessage() and std.mem.eql(u8, op.room, env.room) and
             std.mem.eql(u8, op.target, target) and std.mem.eql(u8, op.key, key);
         if (!replaced) {
             index += 1;
@@ -534,11 +578,11 @@ fn retry(self: *MessageActions, index: usize) void {
 /// Adds the own reaction, or removes it if it is there.
 fn toggle(self: *MessageActions, m: Inbox.Message, key: Text) void {
     const target = m.event_id.?;
-    // The event of a reaction on its way is unknown, so it is taken back once it is there.
-    for (self.ops.items) |*op| {
-        if (op.state == .failed or (op.kind != .reaction and op.kind != .unreact)) continue;
+    for (self.ops.items, 0..) |*op, index| {
+        if (op.state == .failed or !op.isReaction()) continue;
         if (!std.mem.eql(u8, op.target, target) or !std.mem.eql(u8, op.key, key)) continue;
-        op.undo = !op.undo;
+        // The event of a reaction on its way is unknown, so it is taken back once it is there.
+        if (op.state == .sending) op.undo = !op.undo else self.flip(self.env.?.io, self.env.?.worker, index);
         return;
     }
     if (reacted(m, key)) {
@@ -687,6 +731,13 @@ pub fn banner(self: *MessageActions, c: *ui.Context, sys: design.System) void {
     }
 }
 
+/// The room timeline leaves out a thread message whose root it has.
+fn hiddenInThread(env: Env, op: Op) bool {
+    const root = op.root orelse return false;
+    if (find(env.messages, root) == null) return false;
+    return !std.mem.eql(u8, root, env.open_root orelse return true);
+}
+
 /// Failed requests of the room, each with Retry under its original transaction ID.
 pub fn failures(self: *MessageActions, c: *ui.Context, sys: design.System) void {
     const env = self.env orelse return;
@@ -694,7 +745,7 @@ pub fn failures(self: *MessageActions, c: *ui.Context, sys: design.System) void 
     var index: usize = 0;
     while (index < self.ops.items.len) {
         const op = self.ops.items[index];
-        if (op.state != .failed or op.isMessage() or !std.mem.eql(u8, op.room, env.room)) {
+        if (op.state != .failed or !std.mem.eql(u8, op.room, env.room) or (op.isMessage() and !hiddenInThread(env, op))) {
             index += 1;
             continue;
         }

@@ -307,12 +307,19 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actio
     renderReplyRow(c, sys, .{
         .sender = m.sender,
         .initials = senderInitial(m.sender),
-        .time = c.print("{s} UTC", .{m.time}),
+        .time = switch (m.delivery) {
+            .synced => c.print("{s} UTC", .{m.time}),
+            .pending => "Sending…",
+            .queued_offline => "Queued offline",
+            .sent => "Sent",
+            .failed => "Failed to send",
+        },
         .body = m.body,
         .edited = m.edited,
         .redacted = m.redacted,
     });
     if (actions) |a| {
+        _ = a.failedMessage(c, m);
         a.pills(c, sys, m);
         a.trigger(c, m);
         a.bar(c, m);
