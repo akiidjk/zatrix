@@ -3,6 +3,7 @@ const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const MessageActions = @import("MessageActions.zig");
+const MessageText = @import("MessageText.zig");
 const ThreadView = @This();
 
 pub const Reply = struct {
@@ -352,7 +353,10 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply) void {
             ui.text(c, "(edited)", .{ .size = 10, .color = tk.on_surface_variant });
         }
         meta.end();
-        ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = if (rep.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
+        if (rep.redacted)
+            ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true })
+        else
+            MessageText.view(c, sys, rep.body, .{ .size = sys.scaleFont(12), .color = sys.theme.text });
         col.end();
     }
     row.end();

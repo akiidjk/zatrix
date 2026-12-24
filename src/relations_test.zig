@@ -5,6 +5,7 @@ const ui = @import("nanoui").ui;
 const desktop = @import("main.zig");
 const Inbox = @import("Inbox.zig");
 const MessageActions = @import("ui/MessageActions.zig");
+const MessageText = @import("ui/MessageText.zig");
 /// Comptime, so the labels can be concatenated.
 inline fn reactionLabel(comptime key: []const u8) []const u8 {
     return comptime MessageActions.reactionLabel(key);
@@ -606,6 +607,33 @@ test "the pointer over a message shows its actions without moving anything" {
         app.tester.secondaryClick(rect.x + 2, rect.y + 2);
         app.frame();
         try std.testing.expect(app.tester.hasText("Reply in thread"));
+    }
+}
+
+var opened: ?[]u8 = null;
+
+test "a message shows its Markdown, and its links open in the browser" {
+    MessageText.open_url = struct {
+        fn open(url: Text) bool {
+            if (opened) |old| gpa.free(old);
+            opened = gpa.dupe(u8, url) catch null;
+            return true;
+        }
+    }.open;
+    defer if (opened) |url| gpa.free(url);
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"**Read** [the docs](https://docs.example/a) or https://b.example/c.\\n> quoted\"}");
+    try app.waitText("Read the docs or https://b.example/c.");
+    try std.testing.expect(app.tester.hasText("quoted"));
+    app.frame();
+    for ([_]Text{ "https://docs.example/a", "https://b.example/c" }) |url| {
+        const rect = app.tool(url) orelse return error.MissingLink;
+        const text = app.tester.findText("Read the docs or https://b.example/c.").?;
+        try std.testing.expect(rect.x > text.x and rect.w > 20 and rect.x + rect.w <= text.x + text.w);
+        app.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        try std.testing.expectEqualStrings(url, opened.?);
     }
 }
 

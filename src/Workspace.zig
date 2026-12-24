@@ -18,6 +18,7 @@ const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Settings = @import("ui/Settings.zig");
 const Notifications = @import("ui/Notifications.zig");
 const MessageActions = @import("ui/MessageActions.zig");
+const MessageText = @import("ui/MessageText.zig");
 const Moderation = @import("ui/Moderation.zig");
 const Workspace = @This();
 const Text = []const u8;
@@ -3171,7 +3172,7 @@ fn renderMessageContent(
         ui.text(c, m.body, .{ .size = body_size, .color = tk.on_surface_variant, .wrap = true });
     } else {
         // Muted until the server has it.
-        ui.text(c, m.body, .{ .size = body_size, .wrap = true, .color = if (m.delivery == .pending) tk.on_surface_variant else null });
+        MessageText.view(c, sys, m.body, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null });
         if (grouped and m.edited) {
             ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });
         }
