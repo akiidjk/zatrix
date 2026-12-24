@@ -10,6 +10,8 @@ pub const Style = struct { size: f32, color: ?ui.Color = null };
 
 /// Longer texts are shown as written, as they are parsed in every frame.
 const max_parsed = 16 * 1024;
+/// The same for one with more pieces than any person writes.
+const max_pieces = 400;
 
 /// Tests put another function here.
 pub var open_url: *const fn (Text) bool = &nanoui.shell.openUrl;
@@ -18,6 +20,9 @@ pub fn view(c: *ui.Context, sys: design.System, body: Text, style: Style) void {
     const plain: ui.TextStyle = .{ .size = style.size, .color = style.color, .wrap = true };
     if (body.len > max_parsed) return ui.text(c, body, plain);
     const blocks = parse(c.alloc(), body) catch return ui.text(c, body, plain);
+    var pieces = blocks.len;
+    for (blocks) |block| pieces += block.runs.len;
+    if (pieces > max_pieces) return ui.text(c, body, plain);
     for (blocks, 0..) |block, index| {
         ui.key(c, c.print("block:{d}", .{index}));
         switch (block.kind) {
@@ -55,6 +60,8 @@ fn rich(c: *ui.Context, sys: design.System, block: Block, style: ui.TextStyle) v
     if (block.runs.len == 0) return ui.text(c, block.text, style);
     const spans = c.alloc().alloc(ui.Span, block.runs.len) catch return ui.text(c, block.text, style);
     var has_link = false;
+    // Dark enough on the light theme.
+    const link_color = if (sys.theme.dark) sys.tokens.info else sys.tokens.info.mix(sys.theme.text, 0.2);
     for (block.runs, spans) |run, *span| {
         span.* = .{
             .start = @intCast(run.start),
@@ -65,7 +72,7 @@ fn rich(c: *ui.Context, sys: design.System, block: Block, style: ui.TextStyle) v
             .mono = run.look.code,
             .background = if (run.look.code) sys.tokens.surface_highest else null,
             .underline = run.url != null,
-            .color = if (run.url != null) sys.tokens.info else null,
+            .color = if (run.url != null) link_color else null,
         };
         if (run.url != null) has_link = true;
     }
@@ -75,6 +82,9 @@ fn rich(c: *ui.Context, sys: design.System, block: Block, style: ui.TextStyle) v
     defer wrap.end();
     ui.richText(c, block.text, spans, style);
     // Where the links are follows from the width, which is known from the frame before.
+    const window = c.state(struct { w: f32 = 0 }, "window");
+    if (window.w != c.size.w) c.frameIn(0);
+    window.w = c.size.w;
     const width = (c.rects.get(wrap.id()) orelse return c.frameIn(0)).w;
     const height = c.text.lineHeight(style);
     for (c.text.wrapAttributed(block.text, style, spans, width), 0..) |line, row| {
@@ -88,7 +98,7 @@ fn rich(c: *ui.Context, sys: design.System, block: Block, style: ui.TextStyle) v
             ui.key(c, c.print("link:{d}:{d}", .{ index, row }));
             const link = ui.div(c).absolute().offset(x, height * @as(f32, @floatFromInt(row))).size(w, height).tooltip(url, .{});
             const it = c.interact(link.index, .{ .focusable = true });
-            ui.access.describe(c, link.index, .{ .role = .link, .label = url });
+            ui.access.describe(c, link.index, .{ .role = .link, .label = if (std.mem.eql(u8, url, block.text[run.start..run.end])) url else c.print("{s}, {s}", .{ block.text[run.start..run.end], url }) });
             link.end();
             if (it.clicked) _ = open_url(url);
         }
@@ -109,7 +119,12 @@ fn offset(c: *ui.Context, block: Block, spans: []const ui.Span, style: ui.TextSt
         var own = style;
         if (span.weight) |weight| own.weight = weight;
         if (span.italic) own.italic = true;
-        if (span.mono) own.mono = true;
+        if (span.mono) {
+            // As NanoUI draws code within a text.
+            own.mono = true;
+            own.family = null;
+            own.size *= style.mono_scale;
+        }
         const end = @min(span.end, to);
         x += c.text.width(block.text[at..end], own);
         at = end;
@@ -131,7 +146,7 @@ fn parse(a: std.mem.Allocator, body: Text) ![]const Block {
     var p: Parser = .{ .a = a };
     var lines = std.mem.splitScalar(u8, body, '\n');
     while (lines.next()) |line| {
-        if (fence(line)) if (closingFence(lines.rest())) |code_len| {
+        if (!p.endless_fence and fence(line)) if (closingFence(lines.rest())) |code_len| {
             try p.finish();
             const code = lines.rest()[0..code_len];
             try p.blocks.append(a, .{ .kind = .code, .text = std.mem.trimEnd(u8, code, "\r\n") });
@@ -139,6 +154,8 @@ fn parse(a: std.mem.Allocator, body: Text) ![]const Block {
             // The line of the closing fence.
             _ = lines.next();
             continue;
+        } else {
+            p.endless_fence = true;
         };
         if (headingLevel(line)) |level| {
             try p.finish();
@@ -167,8 +184,8 @@ fn parse(a: std.mem.Allocator, body: Text) ![]const Block {
 
 fn fence(line: Text) bool {
     const rest = std.mem.trim(u8, line, " \r");
-    // The rest of the line can name a language.
-    return std.mem.startsWith(u8, rest, "```") and std.mem.findScalar(u8, rest[3..], '`') == null;
+    // The rest of the line can name a language, which does not show. More than a word would be lost.
+    return std.mem.startsWith(u8, rest, "```") and std.mem.findAny(u8, rest[3..], "` ") == null;
 }
 
 /// The length of the code before the closing fence.
@@ -194,6 +211,8 @@ const Parser = struct {
     runs: std.ArrayList(Run) = .empty,
     open: bool = false,
     quoting: bool = false,
+    /// No fence closes any more, so none is looked for again.
+    endless_fence: bool = false,
 
     fn finish(p: *Parser) !void {
         if (p.open) try p.finishAs(if (p.quoting) .quote else .text);
@@ -221,7 +240,7 @@ const Parser = struct {
         var i: usize = 0;
         while (i < s.len) {
             const ch = s[i];
-            if (ch == '\\' and i + 1 < s.len and std.mem.findScalar(u8, "\\`*_~[]()#>-", s[i + 1]) != null) {
+            if (ch == '\\' and i + 1 < s.len and std.mem.findScalar(u8, "\\`*_~[", s[i + 1]) != null) {
                 try p.emit(s[plain..i], look, null);
                 plain = i + 1;
                 i += 2;
@@ -244,12 +263,15 @@ const Parser = struct {
                     const url = s[middle + 2 ..][0..urlLength(s[middle + 2 ..])];
                     const end = middle + 2 + url.len;
                     const label = s[i + 1 .. middle];
-                    // A label that is itself an address could name another one than it opens.
-                    if (url.len > 0 and end < s.len and s[end] == ')' and label.len > 0 and
-                        std.mem.find(u8, label, "://") == null)
-                    {
+                    if (url.len > 0 and end < s.len and s[end] == ')' and honest(label)) {
                         try p.emit(s[plain..i], look, null);
                         try p.emit(label, look, url);
+                        // A label can look like another address than it opens.
+                        if (namesOther(label, host(url))) {
+                            try p.emit(" (", look, url);
+                            try p.emit(host(url), look, url);
+                            try p.emit(")", look, url);
+                        }
                         i = end + 1;
                         plain = i;
                         continue;
@@ -297,10 +319,23 @@ const Parser = struct {
     }
 };
 
-/// A word_with_underscores and 2 * 3 stay as they are.
+fn wordBefore(s: Text, at: usize, marker: u8) bool {
+    return at > 0 and isWord(s[at - 1], marker);
+}
+
+fn wordAfter(s: Text, at: usize, marker: u8) bool {
+    return at < s.len and isWord(s[at], marker);
+}
+
+/// Scripts without spaces between words use only `*`, so there other letters do not count.
+fn isWord(ch: u8, marker: u8) bool {
+    return std.ascii.isAlphanumeric(ch) or (marker == '_' and ch >= 0x80);
+}
+
+/// A word_with_underscores, 2 * 3 and 2*3*4 stay as they are.
 fn opens(s: Text, at: usize, len: usize) bool {
     if (at + len >= s.len or s[at + len] == ' ') return false;
-    return s[at] != '_' or at == 0 or !std.ascii.isAlphanumeric(s[at - 1]);
+    return !wordBefore(s, at, s[at]);
 }
 
 fn closes(s: Text, from: usize, marker: Text) ?usize {
@@ -313,8 +348,7 @@ fn closes(s: Text, from: usize, marker: Text) ?usize {
             at = after + 1;
             continue;
         }
-        const word = marker[0] == '_' and after < s.len and std.ascii.isAlphanumeric(s[after]);
-        if (s[end - 1] != ' ' and !word) return if (run and marker.len == 2) end + 1 else end;
+        if (s[end - 1] != ' ' and !wordAfter(s, after, marker[0])) return if (run and marker.len == 2) end + 1 else end;
         at = after;
     }
     return null;
@@ -323,6 +357,7 @@ fn closes(s: Text, from: usize, marker: Text) ?usize {
 /// The length of the web address that `s` starts with, without the punctuation of the sentence.
 fn urlLength(s: Text) usize {
     const scheme: usize = if (std.mem.startsWith(u8, s, "https://")) 8 else if (std.mem.startsWith(u8, s, "http://")) 7 else return 0;
+    if (scheme == s.len or !std.ascii.isAlphanumeric(s[scheme])) return 0;
     var end = scheme;
     var depth: usize = 0;
     while (end < s.len) : (end += 1) switch (s[end]) {
@@ -331,10 +366,59 @@ fn urlLength(s: Text) usize {
         ')' => if (depth == 0) break else {
             depth -= 1;
         },
+        0xe2, 0xef => if (hidden(s[end..])) break,
         else => {},
     };
-    while (end > scheme and std.mem.findScalar(u8, ".,;:!?'*_~", s[end - 1]) != null) end -= 1;
-    return if (end > scheme and std.ascii.isAlphanumeric(s[scheme])) end else 0;
+    trim: while (end > scheme) {
+        if (std.mem.findScalar(u8, ".,;:!?'*_~", s[end - 1]) != null) {
+            end -= 1;
+            continue;
+        }
+        for ([_]Text{ "。", "，", "、", "！", "？", "）", "」", "»", "”", "’", "…" }) |mark| if (std.mem.endsWith(u8, s[scheme..end], mark)) {
+            end -= mark.len;
+            continue :trim;
+        };
+        break;
+    }
+    return end;
+}
+
+/// Whether a character starts here that shows nothing or turns the direction of the text, U+200B to
+/// U+200F, U+202A to U+202E, U+2060 to U+206F and U+FEFF.
+fn hidden(s: Text) bool {
+    if (s.len < 3) return false;
+    return switch (std.mem.readInt(u24, s[0..3], .big)) {
+        0xe2808b...0xe2808f, 0xe280aa...0xe280ae, 0xe281a0...0xe281af, 0xefbbbf => true,
+        else => false,
+    };
+}
+
+/// Whether a label can stand for a link: it shows something, hides nothing and is no address.
+fn honest(label: Text) bool {
+    if (std.mem.trim(u8, label, " \t\r").len == 0 or std.mem.find(u8, label, ":/") != null) return false;
+    for (0..label.len) |i| if (hidden(label[i..])) return false;
+    return true;
+}
+
+/// The host of a web address, without a user name, which could pose as one.
+fn host(url: Text) Text {
+    const rest = url[std.mem.find(u8, url, "//").? + 2 ..];
+    const authority = rest[0 .. std.mem.findAny(u8, rest, "/?#\\") orelse rest.len];
+    return authority[if (std.mem.findScalarLast(u8, authority, '@')) |at| at + 1 else 0..];
+}
+
+/// Whether a word of the label looks like a host other than this one.
+fn namesOther(label: Text, target: Text) bool {
+    var words = std.mem.tokenizeAny(u8, label, " \t\r,;()");
+    while (words.next()) |word| {
+        const name = word[0 .. std.mem.findAny(u8, word, "/?#") orelse word.len];
+        const dot = std.mem.findScalar(u8, name, '.') orelse continue;
+        if (dot == 0 or dot + 1 == name.len) continue;
+        const real = if (std.ascii.startsWithIgnoreCase(target, "www.")) target[4..] else target;
+        const shown = if (std.ascii.startsWithIgnoreCase(name, "www.")) name[4..] else name;
+        if (!std.ascii.eqlIgnoreCase(shown, real)) return true;
+    }
+    return false;
 }
 
 fn expectBlocks(body: Text, expected: Text) !void {
@@ -363,7 +447,7 @@ fn expectBlocks(body: Text, expected: Text) !void {
 test "emphasis nests, and what is no Markdown stays as written" {
     try expectBlocks("a **b** *c* _d_ ~~e~~ `f*g*`", "text(a <b:b> <i:c> <i:d> <s:e> <c:f*g*>)");
     try expectBlocks("**a *b* c** ***d***", "text(<b:a ><bi:b><b: c> <bi:d>)");
-    for ([_]Text{ "2 * 3 * 4", "snake_case_name __init", "**open", "a ~ b ~~ c", "`", "``", "* ", "line\n\n  two ", "", "[a](b)", "****" }) |plain| {
+    for ([_]Text{ "2 * 3 * 4", "snake_case_name __init", "2*3*4", "имя_файла_тут é_x_é", "f(*args, **kw) g(*args, **kw)", "``` two words\n```", "C:\\dir\\#x", "**open", "a ~ b ~~ c", "`", "``", "* ", "line\n\n  two ", "", "[a](b)", "****" }) |plain| {
         var buf: [64]u8 = undefined;
         const shown = if (std.mem.eql(u8, plain, "* ")) "• " else plain;
         try expectBlocks(plain, try std.fmt.bufPrint(&buf, "text({s})", .{shown}));
@@ -382,6 +466,19 @@ test "web addresses are links without the punctuation around them" {
     try expectBlocks("See https://a.example/x_y_z?q=1, ok", "text(See <@https://a.example/x_y_z?q=1:https://a.example/x_y_z?q=1>, ok)");
     try expectBlocks("(http://a.example/b_(c)).", "text((<@http://a.example/b_(c):http://a.example/b_(c)>).)");
     try expectBlocks("**[site](https://a.example)**", "text(<b@https://a.example:site>)");
+    try expectBlocks("*see https://a.example/a*b c*", "text(<i:see ><i@https://a.example/a*b:https://a.example/a*b><i: c>)");
+    try expectBlocks("«https://a.example/x»。 https://a.example/\u{202e}gpj", "text(«<@https://a.example/x:https://a.example/x>»。 <@https://a.example/:https://a.example/>\u{202e}gpj)");
+    // A label that looks like another address shows the real one too.
+    try expectBlocks("[www.good.example](https://bad.example/x)", "text(<@https://bad.example/x:www.good.example><@https://bad.example/x: (><@https://bad.example/x:bad.example><@https://bad.example/x:)>)");
+    try expectBlocks("[a.example/x](https://www.a.example/y)", "text(<@https://www.a.example/y:a.example/x>)");
+    try std.testing.expectEqualStrings("bad.example", host("https://good.example@bad.example/x"));
+    for ([_]Text{ "[ ](https", "[https:/\u{200b}/good.example](https" }) |label| {
+        const text = try std.mem.concat(std.testing.allocator, u8, &.{ label, "://bad.example)" });
+        defer std.testing.allocator.free(text);
+        const expected = try std.fmt.allocPrint(std.testing.allocator, "text({s}<@https://bad.example:https://bad.example>))", .{label[0 .. label.len - 5]});
+        defer std.testing.allocator.free(expected);
+        try expectBlocks(text, expected);
+    }
     // Only the web, and no label that hides where it goes.
     for ([_]Text{ "[a](javascript:x)", "file:///etc/passwd", "https://", "xhttps://a.example" }) |plain| {
         var buf: [64]u8 = undefined;
@@ -393,9 +490,12 @@ test "web addresses are links without the punctuation around them" {
 test "a long hostile text is parsed in time" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    for ([_]Text{ "*a ", "_a ", "**a ", "[", "`a", "~~a ", "> ", "```\n" }) |part| {
+    for ([_]Text{ "*a ", "_a ", "**a ", "[", "`a", "~~a ", "> ", "```\n", "```a\n", "http://(", "http://a(", "[a](", "\\", "[a](http://a" }) |part| {
         var body: [max_parsed]u8 = undefined;
         for (&body, 0..) |*ch, index| ch.* = part[index % part.len];
+        const start = std.Io.Clock.awake.now(std.testing.io);
         _ = try parse(arena.allocator(), &body);
+        // What grows with the square of the length takes seconds here.
+        try std.testing.expect(start.durationTo(std.Io.Clock.awake.now(std.testing.io)).toMilliseconds() < 500);
     }
 }

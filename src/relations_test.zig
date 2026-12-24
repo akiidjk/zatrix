@@ -628,8 +628,9 @@ test "a message shows its Markdown, and its links open in the browser" {
     try app.waitText("Read the docs or https://b.example/c.");
     try std.testing.expect(app.tester.hasText("quoted"));
     app.frame();
-    for ([_]Text{ "https://docs.example/a", "https://b.example/c" }) |url| {
-        const rect = app.tool(url) orelse return error.MissingLink;
+    for ([_][2]Text{ .{ "the docs, https://docs.example/a", "https://docs.example/a" }, .{ "https://b.example/c", "https://b.example/c" } }) |link| {
+        const label, const url = link;
+        const rect = app.tool(label) orelse return error.MissingLink;
         const text = app.tester.findText("Read the docs or https://b.example/c.").?;
         try std.testing.expect(rect.x > text.x and rect.w > 20 and rect.x + rect.w <= text.x + text.w);
         app.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
