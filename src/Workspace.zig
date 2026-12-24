@@ -2526,7 +2526,7 @@ pub fn view(
                     if (design.iconButton(c, "sb-diag-m", diag_icon, false, system, "Diagnostics")) self.main_view = .diagnostics;
                 }
                 if (design.link(c, if (session == null) "Exit preview" else "Sign out")) {
-                    action = .sign_out;
+                    if (self.setup.blocksSignOut()) self.setStagedNotice("Wait until the key backup is set up.") else action = .sign_out;
                 }
                 top_row.end();
             }

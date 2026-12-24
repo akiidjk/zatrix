@@ -37,6 +37,9 @@ has_identity: ?bool = null,
 holds_identity: ?bool = null,
 backup: ?Backup = null,
 done_flows: usize = 0,
+/// After a verification, the other device sends the identity with a later sync: ask again after this
+/// one, for as many syncs.
+expected: struct { sync: u64 = 0, tries: u8 = 0 } = .{},
 
 /// The request of the user that runs. Buttons are disabled meanwhile.
 running: ?struct { id: u64, op: Op } = null,
@@ -114,6 +117,11 @@ pub fn holdsKey(self: *const EncryptionSetup) bool {
     return self.new_key != null;
 }
 
+/// Signing out now would lose a recovery key that is shown or on its way.
+pub fn blocksSignOut(self: *const EncryptionSetup) bool {
+    return self.holdsKey() or if (self.running) |running| running.op == .enable_backup else false;
+}
+
 pub fn step(self: *const EncryptionSetup) Step {
     if (!(self.has_identity orelse return .checking)) return .set_up;
     if (!(self.holds_identity orelse return .checking)) return .not_held;
@@ -128,6 +136,12 @@ pub fn poll(self: *EncryptionSetup, worker: *Inbox.Worker, user_id: Text) void {
     for (worker.verifications.items) |flow| done += @intFromBool(flow.phase == .done);
     if (done != self.done_flows) {
         self.done_flows = done;
+        self.stale = true;
+        self.expected = .{ .sync = worker.syncs, .tries = 20 };
+    }
+    if (self.holds_identity orelse false) self.expected.tries = 0;
+    if (self.expected.tries > 0 and self.expected.sync != worker.syncs) {
+        self.expected = .{ .sync = worker.syncs, .tries = self.expected.tries - 1 };
         self.stale = true;
     }
     if (!self.stale or worker.offline or !worker.ready or worker.crypto.getStatus() != .ready) return;
@@ -178,6 +192,8 @@ pub fn complete(self: *EncryptionSetup, action: *const Action) Effect {
 }
 
 fn checkFailed(self: *EncryptionSetup, outcome: Action.Outcome) void {
+    // What the user asked for stays reported.
+    if (self.failure) |failure| if (failure.op != .check) return;
     if (outcome == .failed) self.failure = .{ .op = .check, .kind = outcome.failed.kind };
 }
 
@@ -473,12 +489,12 @@ fn viewFailure(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worke
     };
     warn(c, sys, what);
     warn(c, sys, describe(failure.op, failure.kind));
-    // Resetting the identity takes a new confirmation, because the account can change meanwhile.
-    if (failure.op == .bootstrap and self.reset) return;
+    // Replacing something takes a new confirmation, because the account can change meanwhile.
+    if ((failure.op == .bootstrap and self.reset) or (failure.op == .enable_backup and self.replace)) return;
     // A request with a secret is repeated from its field, which was wiped.
     const retry: ?Action.Request = switch (failure.op) {
         .bootstrap => .{ .bootstrap_cross_signing = .{ .reset = self.reset } },
-        .enable_backup => if (self.found == .none) .{ .enable_backup = .{ .replace = self.replace } } else null,
+        .enable_backup => if (self.found == .none) .{ .enable_backup = .{} } else null,
         .back_up => .back_up_room_keys,
         .turn_off => .disable_backup,
         else => null,
