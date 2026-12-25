@@ -124,12 +124,7 @@ pub fn view(
             ui.text(c, "Thread replies are disabled in read-only or encrypted rooms.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
         } else {
             const box = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
-            const submitted = ui.textField(c, &self.draft, .{
-                .placeholder = "Reply in thread...",
-                .width = .fill,
-                .size = sys.scaleFont(12),
-                .multiline = true,
-            }).submitted;
+            const submitted = design.composer(c, sys, &self.draft, "Reply in thread...", sys.scaleFont(12)).submitted;
             const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween();
             ui.text(c, "In thread (preview)", .{ .size = 11, .color = tk.on_surface_variant });
             const clicked = ui.button(c, "Reply", .{ .variant = .primary, .size = 12, .focusable = true }).clicked;

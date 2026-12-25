@@ -1130,3 +1130,117 @@ test "a selection ends with its room and with the session" {
         try std.testing.expectEqual(0, s.text.items.len);
     }
 }
+
+test "the composer grows with its lines up to a limit, and each setting has its key for a new line" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const t = &app.tester;
+    const draft = app.draft(plain);
+    draft.focus();
+    app.frame();
+    const line = t.ctx.rects.get(draft.last_id).?.h;
+    // The space around the only line belongs to the field too.
+    const box = t.ctx.rects.get(draft.last_id).?;
+    t.ctx.focus = 0;
+    t.click(box.x + 50, box.y - 3);
+    app.frame();
+    try std.testing.expectEqual(draft.last_id, t.ctx.focus);
+    t.typeText("one");
+    t.setMods(.{ .shift = true });
+    t.key(.enter);
+    t.setMods(.{});
+    t.typeText("two");
+    app.frame();
+    try std.testing.expectEqualStrings("one\ntwo", draft.text());
+    try std.testing.expectApproxEqAbs(line * 2, t.ctx.rects.get(draft.last_id).?.h, 1);
+    t.key(.enter);
+    app.frame();
+    try std.testing.expectEqualStrings("", draft.text());
+    try App.expectContains(try app.sent(2), "\"body\":\"one\\ntwo\"");
+    try std.testing.expectApproxEqAbs(line, t.ctx.rects.get(draft.last_id).?.h, 1);
+
+    app.state.workspace.customization.chat.enter_sends = false;
+    for (0..20) |_| t.key(.enter);
+    app.frame();
+    try std.testing.expectEqual(20, draft.text().len);
+    try std.testing.expectApproxEqAbs(line * 8, t.ctx.rects.get(draft.last_id).?.h, 1);
+    draft.set("");
+    app.frame();
+    app.enter("three");
+    try std.testing.expectEqualStrings("three\n", draft.text());
+    // Systems offer it as a shortcut before it is a key.
+    try std.testing.expect(t.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true }));
+    app.frame();
+    try std.testing.expectEqualStrings("", draft.text());
+    try App.expectContains(try app.sent(3), "\"body\":\"three");
+    // Only the composer that has the focus sends.
+    draft.set("four");
+    t.ctx.focus = 0;
+    app.frame();
+    try std.testing.expect(!t.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true }));
+    try std.testing.expectEqualStrings("four", draft.text());
+}
+
+test "text of several lines completes a mention, survives an edit and leaves no history at sign-out" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const t = &app.tester;
+    const chat = &app.state.workspace.customization.chat;
+    const mentions = &app.state.workspace.message_actions.mentions;
+    const draft = app.draft(plain);
+    draft.focus();
+    app.frame();
+    for ([_]bool{ true, false }, [_]std.meta.Child(@FieldType(@FieldType(ui.Context, "input"), "key")){ .enter, .tab }) |enter_sends, choose| {
+        chat.enter_sends = enter_sends;
+        draft.set("above\n\nbelow");
+        draft.want_caret = "above\n".len;
+        app.frame();
+        t.typeText("@bo");
+        app.frame();
+        try std.testing.expect(mentions.open);
+        // The arrows choose in the list and leave the caret where it is.
+        t.key(.down);
+        t.key(.up);
+        t.key(choose);
+        app.frame();
+        try std.testing.expectEqualStrings("above\n" ++ bob ++ " \nbelow", draft.text());
+        t.typeText("!");
+        app.frame();
+        try std.testing.expectEqualStrings("above\n" ++ bob ++ " !\nbelow", draft.text());
+    }
+    chat.enter_sends = true;
+    draft.set("mine");
+    app.frame();
+    try app.click("Send");
+    try app.synced("mine");
+    draft.set("kept\ndraft");
+    app.frame();
+    try app.act("mine", "Edit");
+    t.setMods(.{ .shift = true });
+    t.key(.enter);
+    t.setMods(.{});
+    app.enter("too");
+    try App.expectContains(try app.sent(3), "\"body\":\"* mine\\ntoo\"");
+    try std.testing.expectEqualStrings("kept\ndraft", draft.text());
+    try app.open(other);
+    try app.open(plain);
+    try std.testing.expectEqualStrings("kept\ndraft", app.draft(plain).text());
+
+    app.draft(plain).focus();
+    app.frame();
+    t.typeText("?");
+    app.frame();
+    const id = app.draft(plain).last_id;
+    var snaps: usize = 0;
+    for (t.ctx.edits.getPtr(id).?.undo.snaps) |snap| snaps += snap.bytes.len;
+    try std.testing.expect(snaps > 0);
+    try app.click("Sign out");
+    try desktop.settleRequest(&app.state, t);
+    try std.testing.expect(t.ctx.edits.get(id) == null);
+    var edits = t.ctx.edits.valueIterator();
+    while (edits.next()) |edit| for (edit.undo.snaps) |snap| {
+        try std.testing.expect(std.mem.find(u8, snap.bytes, "mine") == null and std.mem.find(u8, snap.bytes, "draft") == null);
+    };
+}

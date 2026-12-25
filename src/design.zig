@@ -155,13 +155,27 @@ pub fn takeListKey(c: *ui.Context, choosing: bool) ?ListKey {
     return key;
 }
 
-/// A text field for messages. Its result says whether to send.
+/// The text area for messages, for a box that frames it. Its result says whether to send.
 pub fn composer(c: *ui.Context, sys: System, text: *ui.TextBuffer, placeholder: []const u8, size: f32) ui.TextFieldResult {
-    const shift = c.input.shift;
-    defer c.input.shift = shift;
-    // The field starts a new line with Shift+Enter.
-    if (!sys.chat.enter_sends and c.input.key == .enter and !c.input.ctrl and !c.input.cmd) c.input.shift = true;
-    return ui.textField(c, text, .{ .placeholder = placeholder, .width = .fill, .size = size, .multiline = true });
+    // One line is a small target, so the space around it takes clicks too.
+    const box = ui.div(c).column().wFull().px(4).py(7);
+    defer box.end();
+    if (box.clicked()) text.focus();
+    if (c.hot == box.id()) {
+        c.cursor_hand = false;
+        c.cursor_text = true;
+    }
+    // Offered first on every system. As a key, macOS gives the field another command or none.
+    const enter = ui.Shortcut.enter;
+    const sends = c.focus_is_text and c.focus == text.last_id and
+        (c.shortcut(.{ .key = enter, .cmd = true }) or c.shortcut(.{ .key = enter, .ctrl = true }));
+    var result = ui.textArea(c, text, .{
+        .placeholder = placeholder,
+        .size = size,
+        .submit_on_return = sys.chat.enter_sends or c.input.ctrl or c.input.cmd,
+    });
+    result.submitted = result.submitted or sends;
+    return result;
 }
 
 /// Semantic and surface tokens beyond NanoUI's base `ui.Theme`.
