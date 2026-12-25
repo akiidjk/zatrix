@@ -997,6 +997,23 @@ test "encrypted media reaches the server and the disk only as ciphertext" {
     try std.testing.expect(try b.diskContains(bytes));
 }
 
+test "a picture without a file is uploaded encrypted from memory, and stays off the disk" {
+    if (!Crypto.enabled) return error.SkipZigTest;
+    var hub: TestHomeserver = undefined;
+    try hub.start(&rooms);
+    defer hub.deinit();
+    var a: Party = undefined;
+    try startAll(&hub, &.{.{ &a, alice, "A" }});
+    defer a.deinit();
+    try a.sync(1);
+    const bytes = "synthetic pasted picture";
+    try a.expectOutcome(.{ .send_media = .{ .room_id = secret_room, .path = "image.png", .bytes = bytes, .msgtype = .image, .content_type = "image/png" } }, .sent);
+    try std.testing.expectEqual(1, hub.media.items.len);
+    try std.testing.expectEqual(bytes.len, hub.media.items[0].bytes.len);
+    try hub.expectNeverReceived(bytes);
+    try std.testing.expect(!try a.diskContains(bytes));
+}
+
 test "a room that became encrypted takes no plaintext media, even before the next sync" {
     var hub: TestHomeserver = undefined;
     try hub.start(&rooms);

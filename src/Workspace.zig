@@ -11,6 +11,7 @@ const SpaceOverview = @import("ui/SpaceOverview.zig");
 const Search = @import("ui/Search.zig");
 const Invites = @import("ui/Invites.zig");
 const ThreadView = @import("ui/ThreadView.zig");
+const Media = @import("client/Media.zig");
 const MediaFiles = @import("ui/MediaFiles.zig");
 const ImageCache = @import("ui/ImageCache.zig");
 const PictureViewer = @import("ui/PictureViewer.zig");
@@ -366,10 +367,57 @@ pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
         .id = self.staged_count,
     };
     if (inferred.msgtype == .image) self.staged_attachment.?.loadPicture(io);
+    self.countStaged();
+    return true;
+}
+
+fn countStaged(self: *Workspace) void {
     self.staged_count += 1;
     self.setStagedNotice(null);
     self.attachment_notice = false;
-    return true;
+}
+
+/// Stages a pasted PNG, which stays in memory. Takes the bytes, of `zeroing_gpa`.
+fn stagePicture(self: *Workspace, png: []u8) void {
+    const refusal: ?Text = if (png.len > Media.max_fetch_bytes)
+        "The pasted picture is too large."
+    else if (png.len < 24 or !std.mem.eql(u8, ImageCache.contentType(png) orelse "", "image/png"))
+        "The pasted picture could not be read."
+    else
+        null;
+    if (refusal) |text| {
+        session_mod.zeroing_gpa.free(png);
+        return self.setStagedNotice(text);
+    }
+    const name = "image.png";
+    const path = gpa.dupe(u8, name) catch return session_mod.zeroing_gpa.free(png);
+    const filename = gpa.dupe(u8, name) catch {
+        gpa.free(path);
+        return session_mod.zeroing_gpa.free(png);
+    };
+    self.clearStagedAttachment();
+    self.staged_attachment = .{
+        .path = path,
+        .filename = filename,
+        .bytes = png,
+        .size = png.len,
+        .msgtype = .image,
+        .content_type = "image/png",
+        // From the header, as a large picture gets no preview.
+        .width = std.mem.readInt(u32, png[16..20], .big),
+        .height = std.mem.readInt(u32, png[20..24], .big),
+        .id = self.staged_count,
+    };
+    self.countStaged();
+}
+
+/// Attaches what a paste without text brings: a file, or a picture.
+fn takePaste(self: *Workspace, c: *ui.Context, io: std.Io) void {
+    const failed = "Could not paste.";
+    if (c.pasteFiles(gpa) catch return self.setStagedNotice(failed)) |paths| {
+        defer nanoui.dialog.freePaths(gpa, paths);
+        if (self.stageAttachment(io, paths[0]) and paths.len > 1) self.setStagedNotice("Only one file can be attached at a time. This is the first.");
+    } else if (c.pasteImage(session_mod.zeroing_gpa) catch return self.setStagedNotice(failed)) |png| self.stagePicture(png);
 }
 
 fn trackTransfer(self: *Workspace, id: u64, kind: Transfer.Kind, label: Text, cache_key: ?Text) void {
@@ -515,6 +563,7 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
     const id = self.worker.submit(.{ .send_media = .{
         .room_id = room.id,
         .path = att.path,
+        .bytes = att.bytes,
         .msgtype = att.msgtype,
         .content_type = att.content_type,
         .caption = clean_caption,
@@ -667,6 +716,11 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
         return;
     } else null;
     MessageText.clearSelection(c);
+    // It was meant for the room it was attached in.
+    if (!std.mem.eql(u8, self.selected orelse "", id orelse "")) {
+        self.clearStagedAttachment();
+        self.setStagedNotice(null);
+    }
     self.keepPage();
     self.reader.deinit(io);
     self.echoes.roomChanged();
@@ -2863,6 +2917,7 @@ pub fn view(
     if (session != null and active != null) {
         const covered = self.picture_viewer.shown != null or self.moderation.member != null;
         if (!covered) c.acceptDrop(chat.index);
+        if (!covered and !self.quick_switcher_open and !self.command_palette_open) self.takePaste(c, io);
         if (if (covered) null else c.dropAt(chat.index)) |drop| {
             if (drop.urls.len > 0) {
                 if (ImageCache.pathFromDropUrl(gpa, drop.urls[0]) catch null) |local_path| {
@@ -3142,13 +3197,13 @@ pub fn view(
             ui.key(c, "ws-staged-attachment");
             const att_bar = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(8).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
             const picture_key = c.print("staged:{d}", .{att.id});
-            const picture_size = if (att.picture) |bytes| ui.imageSize(c, picture_key, bytes) else null;
+            const picture_size = if (att.preview()) |bytes| ui.imageSize(c, picture_key, bytes) else null;
             if (picture_size) |size| {
                 if (!att.converted) {
                     staged.width = @trunc(size.w);
                     staged.height = @trunc(size.h);
                 }
-                _ = ui.image(c, .{ .key = picture_key, .bytes = att.picture.?, .box = ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), 120, 72), .radius = design.radii.sm });
+                _ = ui.image(c, .{ .key = picture_key, .bytes = att.preview().?, .box = ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), 120, 72), .radius = design.radii.sm });
             } else design.icon(c, if (att.msgtype == .image or att.msgtype == .video) .image else .file_text, 14, tk.on_surface_variant);
             ui.text(c, att.filename, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
             design.statusChip(c, system, @tagName(att.msgtype), .neutral);

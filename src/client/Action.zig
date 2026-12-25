@@ -155,8 +155,10 @@ pub const Thumbnail = struct {
 
 pub const SendMedia = struct {
     room_id: Text,
-    /// Local file to upload.
+    /// Local file to upload. Only the name where `bytes` has the content.
     path: Text,
+    /// Content that is in no file and must not get into one, as a pasted picture.
+    bytes: ?Text = null,
     msgtype: matrix.media_events.MediaMsgType = .file,
     content_type: Text = "application/octet-stream",
     caption: ?Text = null,

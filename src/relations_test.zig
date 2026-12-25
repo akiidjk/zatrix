@@ -48,7 +48,7 @@ const App = struct {
         }
         for (0..history.unseen) |_| try self.hub.receive(plain, bob, "org.example.unseen", "{}");
         try self.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"from bob\"}");
-        self.tmp = std.testing.tmpDir(.{});
+        self.tmp = std.testing.tmpDir(.{ .iterate = true });
         self.root = try self.tmp.dir.realPathFileAlloc(io, ".", gpa);
         self.state = .{ .io = io, .data_root = self.root };
         try self.tester.init(std.testing.allocator, self.state.uiView(), .{ .width = width, .height = 720 });
@@ -1291,4 +1291,134 @@ test "text of several lines completes a mention, survives an edit and leaves no 
     while (edits.next()) |edit| for (edit.undo.snaps) |snap| {
         try std.testing.expect(std.mem.find(u8, snap.bytes, "mine") == null and std.mem.find(u8, snap.bytes, "draft") == null);
     };
+}
+
+/// Not a file of the app, whose name a paste brings.
+fn sampleFile(app: *App, name: Text, bytes: Text) ![]u8 {
+    try app.tmp.dir.writeFile(io, .{ .sub_path = name, .data = bytes });
+    return std.fs.path.join(gpa, &.{ app.root, name });
+}
+
+fn samplePng(width: usize, height: usize) ![]u8 {
+    const pixels = try gpa.alloc(u8, width * height * 4);
+    defer gpa.free(pixels);
+    for (pixels, 0..) |*byte, i| byte.* = if (i % 4 == 3) 255 else @truncate(i *% 7919 >> 3);
+    return ui.png.encode(gpa, .{ .bytes = pixels, .width = @intCast(width), .height = @intCast(height) });
+}
+
+test "a pasted picture is attached from memory, sent with its size and never in a file" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.state.workspace.customization.chat.auto_pictures = false;
+    const t = &app.tester;
+    const png = try samplePng(30, 20);
+    defer gpa.free(png);
+    app.draft(plain).focus();
+    app.frame();
+    t.clipboard_image = png;
+    t.paste();
+    app.frame();
+    const staged = &(app.state.workspace.staged_attachment orelse return error.NotAttached);
+    try std.testing.expectEqualStrings(png, staged.bytes.?);
+    try std.testing.expect(staged.width == 30 and staged.height == 20);
+    try std.testing.expect(t.hasText("image.png"));
+    try std.testing.expect(t.clipboard.items.len == 0 and app.draft(plain).text().len == 0);
+    try std.testing.expect(!try @import("client/tests.zig").dirContains(app.tmp.dir, png[png.len - 40 ..]));
+
+    try app.click("Send");
+    try App.expectContains(try app.sent(2), "\"w\":30");
+    try App.expectContains(try app.sent(2), "\"body\":\"image.png\"");
+    try std.testing.expectEqualStrings(png, app.hub.media.items[0].bytes);
+    try std.testing.expect(app.state.workspace.staged_attachment == null);
+    try std.testing.expect(!try @import("client/tests.zig").dirContains(app.tmp.dir, png[png.len - 40 ..]));
+}
+
+test "a paste attaches the first file, a picture that is none is refused, and text stays text" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    const t = &app.tester;
+    const png = try samplePng(12, 34);
+    defer gpa.free(png);
+    const path = try sampleFile(&app, "pasted.png", png);
+    defer gpa.free(path);
+    app.draft(plain).focus();
+    app.frame();
+
+    t.clipboard_image = "no picture at all, whatever it says";
+    t.paste();
+    app.frame();
+    try std.testing.expect(workspace.staged_attachment == null);
+    try std.testing.expect(t.hasText("The pasted picture could not be read."));
+
+    // Files come before the picture of them.
+    t.clipboard_files = &.{ path, "/nowhere" };
+    t.paste();
+    app.frame();
+    try std.testing.expect(t.hasText("pasted.png"));
+    try std.testing.expect(t.hasText("Only one file can be attached at a time. This is the first."));
+    try std.testing.expect(workspace.staged_attachment.?.bytes == null);
+    for (0..4000) |_| {
+        app.frame();
+        if (workspace.staged_attachment.?.width != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try std.testing.expect(workspace.staged_attachment.?.width == 12 and workspace.staged_attachment.?.height == 34);
+
+    try t.clipboard.appendSlice(std.testing.allocator, "only words");
+    t.paste();
+    app.frame();
+    try std.testing.expectEqualStrings("only words", app.draft(plain).text());
+    try std.testing.expectEqualStrings("pasted.png", workspace.staged_attachment.?.filename);
+}
+
+test "the file of an attachment is not read by the view, and a folder is no file" {
+    var workspace: @import("Workspace.zig") = .{};
+    defer workspace.deinit(io);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const png = try samplePng(8, 8);
+    defer gpa.free(png);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.png", .data = png });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    const path = try std.fs.path.join(gpa, &.{ root, "a.png" });
+    defer gpa.free(path);
+    try std.testing.expect(workspace.stageAttachment(io, path));
+    // It is taken over in a later frame.
+    try std.testing.expect(workspace.staged_attachment.?.loading != null and workspace.staged_attachment.?.picture == null);
+    try std.testing.expect(!workspace.stageAttachment(io, root));
+}
+
+test "an attachment goes with its Remove button, its room and the session" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    const png = try samplePng(8, 8);
+    defer gpa.free(png);
+    app.tester.clipboard_image = png;
+    for (0..3) |way| {
+        app.tester.paste();
+        app.frame();
+        try std.testing.expect(workspace.staged_attachment != null);
+        switch (way) {
+            0 => try app.click("Remove"),
+            1 => {
+                // The room that is open already keeps it.
+                try app.open(plain);
+                try std.testing.expect(workspace.staged_attachment != null);
+                try app.open(other);
+            },
+            else => {
+                try app.click("Sign out");
+                try desktop.settleRequest(&app.state, &app.tester);
+            },
+        }
+        try std.testing.expect(workspace.staged_attachment == null);
+        app.frame();
+        try std.testing.expect(!app.tester.hasText("image.png"));
+    }
 }

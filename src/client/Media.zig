@@ -459,10 +459,13 @@ fn upload(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request: *A
         else => return refuse(.crypto_unavailable),
     };
 
-    const file = std.Io.Dir.cwd().openFile(io, request.path, .{}) catch |err| return try fileFailure(err);
-    defer file.close(io);
-    const info = file.stat(io) catch |err| return try fileFailure(err);
-    if (info.kind != .file) return refuse(.file);
+    const file = if (request.bytes == null) std.Io.Dir.cwd().openFile(io, request.path, .{}) catch |err| return try fileFailure(err) else null;
+    defer if (file) |f| f.close(io);
+    const size = if (file) |f| size: {
+        const info = f.stat(io) catch |err| return try fileFailure(err);
+        if (info.kind != .file) return refuse(.file);
+        break :size info.size;
+    } else request.bytes.?.len;
     const limit = switch (try matrix.media.getConfig(job.http, a, &slot.session, .{})) {
         .config => |config| config.max_upload_size,
         .failed => |reason| return .{ .failed = .from(reason, io) },
@@ -471,15 +474,17 @@ fn upload(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request: *A
 
     var buffer: [64 * 1024]u8 = undefined;
     defer std.crypto.secureZero(u8, &buffer);
-    var reader = file.reader(io, &buffer);
+    var file_reader = if (file) |f| f.reader(io, &buffer) else undefined;
+    var memory: std.Io.Reader = .fixed(request.bytes orelse "");
+    const reader = if (file != null) &file_reader.interface else &memory;
     // The name of an encrypted file is sent only inside the encrypted event.
-    const source: events.Source = if (encrypted) switch (try matrix.media.uploadEncrypted(job.http, a, &slot.session, &reader.interface, info.size, .{
+    const source: events.Source = if (encrypted) switch (try matrix.media.uploadEncrypted(job.http, a, &slot.session, reader, size, .{
         .max_upload_size = limit,
         .progress = slot.callback(),
     })) {
         .uploaded => |uploaded| .{ .encrypted = uploaded },
         .failed => |reason| return .{ .failed = .from(reason, io) },
-    } else switch (try matrix.media.upload(job.http, a, &slot.session, &reader.interface, info.size, .{
+    } else switch (try matrix.media.upload(job.http, a, &slot.session, reader, size, .{
         .content_type = request.content_type,
         .filename = std.fs.path.basename(request.path),
         .max_upload_size = limit,
@@ -489,7 +494,7 @@ fn upload(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request: *A
         .failed => |reason| return .{ .failed = .from(reason, io) },
     };
     request.transaction_id = matrix.send.newTransactionId(io);
-    request.uploaded = describe(request.*, source, info.size);
+    request.uploaded = describe(request.*, source, size);
     return null;
 }
 
