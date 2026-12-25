@@ -27,8 +27,8 @@ pub fn selectable(c: *ui.Context, sys: design.System, body: Text, style: Style, 
 
 /// The selected text is part of a message, so it is wiped and not only forgotten.
 pub fn clearSelection(c: *ui.Context) void {
-    std.crypto.secureZero(u8, c.selection.text.allocatedSlice());
     c.selection.clear();
+    std.crypto.secureZero(u8, c.selection.text.allocatedSlice());
 }
 
 /// Ctrl+C where no text field takes it.

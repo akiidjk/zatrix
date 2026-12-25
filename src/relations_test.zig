@@ -1122,8 +1122,8 @@ test "a selection ends with its room and with the session" {
             try desktop.settleRequest(&app.state, &app.tester);
         } else try app.open(other);
         try std.testing.expect(s.anchor == null and s.focus == null and s.text.items.len == 0);
-        // Not only marked as unused.
-        try std.testing.expect(std.mem.find(u8, memory, "from") == null);
+        // Zeros come from the wipe only: a list that is cleared in Debug gets another pattern.
+        try std.testing.expect(memory.len > 0 and std.mem.allEqual(u8, memory, 0));
         if (sign_out) break;
         try app.open(plain);
         try app.waitText("from bob");
