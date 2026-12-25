@@ -43,6 +43,8 @@ bodies: std.ArrayList(Text) = .empty,
 fault: ?struct { match: Text, status: Text, body: Text = "{}", count: usize = 1, after: bool = false } = null,
 /// Events per room in a first sync. The rest needs `/messages`, which answers with pages of two.
 first_sync_limit: ?usize = null,
+/// Changes of the state are events in the timeline too, as on a real server.
+state_in_timeline: bool = false,
 /// Delays media downloads.
 hold_media: std.atomic.Value(bool) = .init(false),
 
@@ -238,6 +240,18 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     return error.UnexpectedTarget;
 }
 
+fn stateContent(self: *TestHomeserver, room: Text, kind: Text, state_key: Text) ?Value {
+    var index = self.state.items.len;
+    while (index > 0) {
+        index -= 1;
+        const event = self.state.items[index];
+        const found = event.value.object;
+        if (!std.mem.eql(u8, event.room, room) or !std.mem.eql(u8, found.get("type").?.string, kind)) continue;
+        if (std.mem.eql(u8, found.get("state_key").?.string, state_key)) return found.get("content");
+    }
+    return null;
+}
+
 fn roomRequest(self: *TestHomeserver, method: Text, user: Text, device: Text, path: Text, body: Value) !TestServer.Reply {
     const a = self.arena.allocator();
     const slash = std.mem.findScalar(u8, path, '/') orelse return error.UnexpectedTarget;
@@ -253,15 +267,18 @@ fn roomRequest(self: *TestHomeserver, method: Text, user: Text, device: Text, pa
         var parts = std.mem.splitScalar(u8, action["state/".len..], '/');
         const kind = std.Uri.percentDecodeInPlace(try a.dupe(u8, parts.next().?));
         const state_key = std.Uri.percentDecodeInPlace(try a.dupe(u8, parts.rest()));
-        if (std.mem.eql(u8, method, "PUT")) return reply(a, .{ .event_id = try self.addState(room.id, kind, state_key, user, body) });
-        var index = self.state.items.len;
-        while (index > 0) {
-            index -= 1;
-            const event = self.state.items[index];
-            const found = event.value.object;
-            if (!std.mem.eql(u8, event.room, room.id) or !std.mem.eql(u8, found.get("type").?.string, kind)) continue;
-            if (std.mem.eql(u8, found.get("state_key").?.string, state_key)) return reply(a, found.get("content").?);
+        if (std.mem.eql(u8, method, "PUT")) {
+            const before = self.stateContent(room.id, kind, state_key);
+            const event_id = try self.addState(room.id, kind, state_key, user, body);
+            if (self.state_in_timeline) {
+                var event = self.state.items[self.state.items.len - 1].value;
+                event.object = try event.object.clone(a);
+                if (before) |content| try event.object.put(a, "unsigned", try toValue(a, .{ .prev_content = content }));
+                try self.events.append(a, .{ .room = room.id, .transaction_id = event_id, .value = event });
+            }
+            return reply(a, .{ .event_id = event_id });
         }
+        if (self.stateContent(room.id, kind, state_key)) |content| return reply(a, content);
         return not_found;
     }
     for ([_]struct { Text, Text }{ .{ "kick", "leave" }, .{ "ban", "ban" }, .{ "unban", "leave" } }) |moderation| {

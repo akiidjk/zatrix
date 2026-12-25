@@ -444,7 +444,7 @@ fn reacted(m: Inbox.Message, key: Text) bool {
 }
 
 fn actionable(m: Inbox.Message) bool {
-    return m.delivery == .synced and m.event_id != null and !m.redacted;
+    return m.delivery == .synced and m.event_id != null and !m.redacted and m.pin == null;
 }
 
 fn editable(env: Env, m: Inbox.Message) bool {
@@ -829,6 +829,11 @@ pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void 
 /// Choosing a reaction that is already there keeps it.
 fn react(self: *MessageActions, m: Inbox.Message, key: Text) void {
     if (!reacted(m, key)) self.toggle(m, key);
+}
+
+/// Whether the message is among the pinned ones of the room.
+pub fn pinned(self: *const MessageActions, m: Inbox.Message) bool {
+    return isPinned(self.env orelse return false, m.event_id orelse return false);
 }
 
 fn isPinned(env: Env, event_id: Text) bool {

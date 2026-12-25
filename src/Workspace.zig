@@ -1054,6 +1054,11 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
         const top_pad: f32 = if (first or planned.day != null or planned.unread) 0 else if (planned.grouped) grp_gap else msg_gap;
         var item = ui.div(c).column().wFull().pt(top_pad);
         if (self.search.isTarget(m.event_id)) item = item.bg(c.theme.surface_hover);
+        if (m.pin) |pin| {
+            self.viewPin(c, sys, room.id, messages, m, pin);
+            item.end();
+            continue;
+        }
         const row = ui.div(c).row().wFull().gap(12);
         if (!planned.grouped) {
             if (sys.chat.avatars) {
@@ -1151,6 +1156,41 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             "Jump to latest";
         if (ui.button(c, jump_label, .{ .size = 12, .focusable = true }).clicked) rs.list.scrollToEnd(c);
         jump_bar.end();
+    }
+}
+
+/// The line in the timeline that says who pinned which message.
+fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, messages: []const Inbox.Message, m: Inbox.Message, pin: Inbox.Message.Pin) void {
+    const tk = sys.tokens;
+    ui.key(c, "pin-row");
+    const row = ui.div(c).row().wFull().gap(12);
+    defer row.end();
+    const mark = ui.div(c).row().w(if (sys.chat.avatars) 34 else 16).pt(2).justifyCenter();
+    design.icon(c, .pin, 16, tk.on_surface_variant);
+    mark.end();
+    const block = ui.div(c).row().w(0).grow().gap(8).itemsCenter().wrapRows(4);
+    defer block.end();
+    ui.text(c, design.clip(m.sender), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+    ui.text(c, if (pin.event_id == null) "changed the pinned messages." else "pinned a message.", .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant });
+    ui.text(c, sys.chat.clock.time(c, m), .{ .size = 11, .color = tk.on_surface_variant });
+    if (pin.event_id) |event_id| {
+        const target: ?Inbox.Message = for (messages) |known| {
+            if (std.mem.eql(u8, known.event_id orelse continue, event_id)) break known;
+        } else null;
+        if (target) |known| if (!known.redacted) {
+            const quote = ui.div(c).maxW(320);
+            ui.text(c, design.clip(known.body), .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant, .truncate = .ellipsis });
+            quote.end();
+        };
+        if (design.textLink(c, "Show message", 12)) {
+            self.search.startJump(room_id, event_id);
+            c.changed = true;
+        }
+    }
+    if (c.size.w >= design.space.compact_breakpoint and design.textLink(c, "All pinned messages", 12)) {
+        self.side_panel_open = true;
+        self.side_panel_tab = .pinned;
+        c.changed = true;
     }
 }
 
@@ -1424,6 +1464,9 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                             moved_action = true;
                         }
                     }
+                }
+                if (act.request == .pin_message) {
+                    self.message_actions.notice = if (act.request.pin_message.pinned) "Could not pin the message." else "Could not unpin the message.";
                 }
                 if (!is_silent) {
                     var msg_buf: [96]u8 = undefined;
@@ -3300,6 +3343,13 @@ fn renderMessageContent(
     grouped: bool,
 ) void {
     const tk = sys.tokens;
+    if (self.message_actions.pinned(m)) {
+        ui.key(c, "pinned");
+        const mark = ui.div(c).row().itemsCenter().gap(4);
+        design.icon(c, .pin, 12, tk.on_surface_variant);
+        ui.text(c, "Pinned", .{ .size = 11, .weight = .medium, .color = tk.on_surface_variant });
+        mark.end();
+    }
     if (m.reply_to) |rep| {
         const q = ui.div(c).row().wFull().maxW(520).px(8).py(4).gap(6).itemsCenter().rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
         ui.text(c, rep.sender orelse "Reply", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });

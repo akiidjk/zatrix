@@ -336,7 +336,7 @@ pub const App = struct {
     }
 
     /// Opens the actions of the message, the only one of the room.
-    fn messageActions(self: *App) !void {
+    pub fn messageActions(self: *App) !void {
         for (0..4000) |_| {
             self.tester.settle(0.05);
             for (self.tester.ctx.a11y_items.items) |item| {
@@ -521,6 +521,42 @@ test "a message is pinned from its menu, shown from the panel and unpinned" {
     try app.click("Unpin");
     try app.waitText("No pinned messages in this room.");
     try std.testing.expectEqual(2, app.hub.count("PUT "));
+}
+
+test "the timeline says who pinned which message, marks it, and leads to it" {
+    var app: App = undefined;
+    try app.start(alice, admin_levels);
+    defer app.deinit();
+    app.hub.state_in_timeline = true;
+    try app.messageActions();
+    try app.click("Pin");
+    try app.waitText("pinned a message.");
+    try app.waitText("Pinned");
+    try std.testing.expect(app.state.workspace.reader.messages.items.len == 2);
+    // It is no message: nothing to answer, and no new one to read.
+    try std.testing.expectEqual(0, app.state.workspace.room_states.getPtr(room).?.unread_below_count);
+    try app.click("Show message");
+    try std.testing.expect(app.state.workspace.search.isTarget("$event0"));
+    app.state.workspace.side_panel_tab = .details;
+    try app.click("All pinned messages");
+    try app.waitText("Unpin");
+    // Taking the pin back adds no line.
+    try app.click("Unpin");
+    try app.waitText("No pinned messages in this room.");
+    for (0..20) |_| {
+        app.tester.settle(0.05);
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    var lines: usize = 0;
+    for (app.tester.ctx.nodes.items) |node| {
+        if (node.content == .text and std.mem.eql(u8, node.content.text.str, "pinned a message.")) lines += 1;
+    }
+    try std.testing.expectEqual(1, lines);
+
+    app.hub.fault = .{ .match = "PUT ", .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"synthetic\"}" };
+    try app.messageActions();
+    try app.click("Pin");
+    try app.waitText("Could not pin the message.");
 }
 
 test "making someone Admin warns that it cannot be undone, and name and join rule change through sync" {

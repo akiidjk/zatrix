@@ -855,6 +855,17 @@ pub fn link(c: *ui.Context, label: []const u8) bool {
     return ui.button(c, label, .{ .variant = .ghost, .size = 13, .focusable = true }).clicked;
 }
 
+/// A link in a line of text, without space of its own.
+pub fn textLink(c: *ui.Context, label: []const u8, size: f32) bool {
+    ui.key(c, label);
+    const box = ui.div(c).rounded(radii.sm).control();
+    defer box.end();
+    ui.access.describe(c, box.index, .{ .role = .link, .label = label });
+    const it = c.interact(box.index, .{ .focusable = true });
+    ui.text(c, label, .{ .size = size, .weight = .medium, .color = if (it.hovered) c.theme.muted else c.theme.text });
+    return it.clicked;
+}
+
 pub fn brand(c: *ui.Context) void {
     const row = ui.div(c).row().itemsCenter().gap(9);
     defer row.end();
