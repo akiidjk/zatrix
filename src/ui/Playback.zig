@@ -65,17 +65,25 @@ pub fn afterFrame(self: *Playback, c: *ui.Context) void {
 /// more plays on. `files` are the newest ones of the room.
 pub fn check(self: *Playback, messages: []const Inbox.Message, files: []const Inbox.Message, files_have_older: bool) void {
     const clip = if (self.player) |*player| player.clip orelse return else return;
-    for ([_][]const Inbox.Message{ messages, files }, 0..) |list, i| for (list) |m| if (idOf(m) == clip) {
-        if (i == 1) self.listed_at = m.position;
-        if (!self.canPlay(m) or hashOf(m.media.?.source) != self.source) self.stop();
+    const listed = find(files, clip);
+    if (find(messages, clip) orelse listed) |m| if (!self.canPlay(m) or hashOf(m.media.?.source) != self.source) return self.stop();
+    if (listed) |m| {
+        self.listed_at = m.position;
         return;
-    };
-    // A deleted message leaves the list of files. So does the oldest one when newer ones arrive.
+    }
+    // A deleted message leaves the list of files, maybe before the conversation is read again. So does
+    // the oldest one when newer ones arrive.
     const at = self.listed_at orelse return;
     if (files_have_older) for (files) |m| {
         if ((m.position orelse continue) < at) break;
     } else return;
     self.stop();
+}
+
+fn find(messages: []const Inbox.Message, clip: u64) ?Inbox.Message {
+    return for (messages) |m| {
+        if (idOf(m) == clip) break m;
+    } else null;
 }
 
 /// Forgets the clip, as when the room changes.

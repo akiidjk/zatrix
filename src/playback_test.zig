@@ -500,6 +500,13 @@ test "a clip stays with its message while that is sent and edited, but not with 
         if (to_the_start) playback.check(&.{}, &.{newer}, false) else playback.check(&.{}, &.{ older, newer }, true);
         try expectEqual(null, player.clip);
     }
+    // The conversation is read apart, and can still have what the files no longer do.
+    player.request(clip);
+    playback.source = std.hash.Wyhash.hash(0, "mxc://test/b");
+    playback.check(&.{m.*}, &.{ m.*, newer }, false);
+    try expectEqual(clip, player.clip);
+    playback.check(&.{m.*}, &.{newer}, false);
+    try expectEqual(null, player.clip);
     // Nor does a list that was never read say anything.
     player.request(clip);
     playback.check(&.{}, &.{}, false);
