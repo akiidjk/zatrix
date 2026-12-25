@@ -4,9 +4,13 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const crypto_enabled = b.option(bool, "crypto", "Enable E2EE via matrix_crypto") orelse false;
+    const fuzz_rounds = b.option(usize, "fuzz-rounds", "Damaged sound files to try in the tests") orelse 300;
+    const require_decoders = b.option(bool, "require-decoders", "Fail tests that need the GStreamer of the system instead of skipping them") orelse false;
+    const test_filters = b.option([]const []const u8, "test-filter", "Run only these tests") orelse &.{};
     const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize });
     const sdk = b.dependency("matrix_sdk", .{ .sqlite = true, .crypto = crypto_enabled, .target = target, .optimize = optimize });
-    // Zig 0.17.0 panics in Dependency.module before retrying missing lazy SDK dependencies.
+    // Zig 0.17.0 panics in Dependency.module before retrying missing lazy SDK dependencies. All options
+    // come before, as Zig refuses any that it has not seen when this returns.
     if (b.graph.needed_lazy_dependencies.count() != 0) return;
     const build_options = b.addOptions();
     build_options.addOption(bool, "crypto_enabled", crypto_enabled);
@@ -14,8 +18,8 @@ pub fn build(b: *std.Build) void {
     // The tests start the program, so they are a module of their own.
     const test_options = b.addOptions();
     test_options.addOption(bool, "crypto_enabled", crypto_enabled);
-    test_options.addOption(usize, "fuzz_rounds", b.option(usize, "fuzz-rounds", "Damaged sound files to try in the tests") orelse 300);
-    test_options.addOption(bool, "require_decoders", b.option(bool, "require-decoders", "Fail tests that need the GStreamer of the system instead of skipping them") orelse false);
+    test_options.addOption(usize, "fuzz_rounds", fuzz_rounds);
+    test_options.addOption(bool, "require_decoders", require_decoders);
     // The names and keywords of the emojis are part of the binary.
     b.getInstallStep().dependOn(&b.addInstallFile(b.path("src/ui/emoji-LICENSE.txt"), "share/licenses/unicode/LICENSE.txt").step);
     const webp = buildWebp(b, target, optimize);
@@ -68,7 +72,7 @@ pub fn build(b: *std.Build) void {
     const fmt = b.addFmt(.{ .paths = &.{ b.path("src"), b.path("build.zig"), b.path("build.zig.zon") }, .check = true });
     check.dependOn(&fmt.step);
     check.dependOn(&exe.step);
-    const tests = b.addTest(.{ .root_module = modules[1], .filters = b.option([]const []const u8, "test-filter", "Run only these tests") orelse &.{} });
+    const tests = b.addTest(.{ .root_module = modules[1], .filters = test_filters });
     const test_step = b.step("test", "Run headless interaction tests");
     if (crypto_lib) |lib| {
         const test_files = b.addWriteFiles();
