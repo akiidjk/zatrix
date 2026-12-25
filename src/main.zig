@@ -701,6 +701,7 @@ test {
     _ = @import("profile_test.zig");
     _ = @import("search_tests.zig");
     _ = @import("media_player_test.zig");
+    _ = @import("OggOpus.zig");
 }
 
 test "build details open and close without a session" {
