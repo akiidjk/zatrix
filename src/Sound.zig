@@ -511,7 +511,25 @@ fn testOpen(sound: *Sound, bytes: Text) anyerror!*Clip {
 /// No helper runs any more, nor waits to be reaped.
 pub fn expectNoHelper() !void {
     if (builtin.os.tag == .windows) return;
-    try expectEqual(-1, std.c.waitpid(-1, null, std.c.W.NOHANG));
+    if (builtin.os.tag != .linux) return expectEqual(-1, std.c.waitpid(-1, null, std.c.W.NOHANG));
+    var proc = try Io.Dir.openDirAbsolute(testing.io, "/proc", .{ .iterate = true });
+    defer proc.close(testing.io);
+    var all = proc.iterate();
+    while (try all.next(testing.io)) |entry| {
+        if (!std.ascii.isDigit(entry.name[0])) continue;
+        var path: [64]u8 = undefined;
+        var buffer: [1024]u8 = undefined;
+        // It may have ended since, which no child of ours does before it is reaped.
+        const stat = proc.readFile(testing.io, try std.fmt.bufPrint(&path, "{s}/stat", .{entry.name}), &buffer) catch continue;
+        const name = stat[std.mem.findScalar(u8, stat, '(').? + 1 .. std.mem.findScalarLast(u8, stat, ')').?];
+        var fields = std.mem.tokenizeScalar(u8, stat[std.mem.findScalarLast(u8, stat, ')').? + 1 ..], ' ');
+        _ = fields.next();
+        if (try std.fmt.parseInt(std.c.pid_t, fields.next().?, 10) != std.c.getpid()) continue;
+        // GDK-PixBuf keeps the sandbox of its last picture for half a minute.
+        if (std.mem.eql(u8, name, "bwrap") or std.mem.startsWith(u8, name, "glycin")) continue;
+        std.debug.print("left: {s}\n", .{stat});
+        return error.HelperLeft;
+    }
 }
 
 test "the helper decodes what this process would" {
