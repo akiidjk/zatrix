@@ -12,6 +12,7 @@ pub const Notices = @import("client/Notices.zig");
 pub const PushRules = @import("client/PushRules.zig");
 pub const Moderation = @import("client/Moderation.zig");
 const Search = @import("client/Search.zig");
+const Direct = @import("client/Direct.zig");
 const player_view = @import("ui/MediaPlayer.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
@@ -33,6 +34,10 @@ pub const Room = struct {
     notification_count: u64 = 0,
     highlight_count: u64 = 0,
     joined_member_count: u64 = 0,
+    /// The other user, if the account lists the room as a direct chat.
+    direct_user: ?Text = null,
+    /// That user left, or was removed.
+    direct_left: bool = false,
     /// Null until the push rules of the account are synced.
     notify_mode: ?PushRules.Mode = null,
     members: []const RoomMember = &.{},
@@ -182,6 +187,26 @@ pub fn string(value: std.json.Value, key: Text) ?Text {
 }
 
 pub fn title(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text) !Text {
+    if (try givenTitle(a, room)) |given| return given;
+    return if (room.heroes.len > 0) a.dupe(u8, room.heroes[0]) else id;
+}
+
+const Peer = struct { name: ?Text = null, left: bool = false };
+
+/// The other user of a direct chat, who names it as long as nobody else did.
+fn directPeer(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, user_id: Text) !Peer {
+    const doc = try stateDoc(room, "m.room.member", user_id) orelse return .{ .name = try a.dupe(u8, user_id) };
+    defer doc.deinit();
+    const content = field(doc.value, "content") orelse return .{ .name = try a.dupe(u8, user_id) };
+    const membership = string(content, "membership") orelse "";
+    return .{
+        .name = try a.dupe(u8, string(content, "displayname") orelse user_id),
+        .left = std.mem.eql(u8, membership, "leave") or std.mem.eql(u8, membership, "ban"),
+    };
+}
+
+/// The name or main address of the room.
+fn givenTitle(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) !?Text {
     for ([_]Text{ "m.room.name", "m.room.canonical_alias" }, [_]Text{ "name", "alias" }) |kind, key| {
         const raw = room.stateEvent(kind, "") orelse continue;
         var doc = matrix.parseJson(gpa, raw.bytes) catch |err| switch (err) {
@@ -190,9 +215,9 @@ pub fn title(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text)
         };
         defer doc.deinit();
         const content = field(doc.value, "content") orelse continue;
-        if (string(content, key)) |name| return a.dupe(u8, name);
+        if (string(content, key)) |name| return try a.dupe(u8, name);
     }
-    return if (room.heroes.len > 0) a.dupe(u8, room.heroes[0]) else id;
+    return null;
 }
 
 fn invite(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text, user_id: Text) !Invite {
@@ -887,6 +912,7 @@ pub const Worker = struct {
         var rules_arena: std.heap.ArenaAllocator = .init(gpa);
         defer rules_arena.deinit();
         const rules = try PushRules.ruleset(rules_arena.allocator(), &sync_client.store);
+        const direct = try Direct.rooms(rules_arena.allocator(), &sync_client.store);
         var iter = sync_client.store.rooms.iterator();
         while (iter.next()) |entry| {
             if (entry.value_ptr.membership == .invite) {
@@ -910,9 +936,13 @@ pub const Worker = struct {
             var avatars: std.StringHashMapUnmanaged(Text) = .empty;
             const members = try extractMembers(a, entry.value_ptr, &avatars);
             const member_count = @max(entry.value_ptr.joined_member_count, @as(u64, members.len));
+            const other = direct.get(id);
+            const peer: Peer = if (other) |user| try directPeer(a, entry.value_ptr, user) else .{};
             try list.append(a, .{
                 .id = id,
-                .title = try title(a, entry.value_ptr, id),
+                .title = try givenTitle(a, entry.value_ptr) orelse peer.name orelse try title(a, entry.value_ptr, id),
+                .direct_user = if (other) |user| try a.dupe(u8, user) else null,
+                .direct_left = peer.left,
                 .encrypted = encrypted,
                 .notification_count = entry.value_ptr.notification_count,
                 .highlight_count = entry.value_ptr.highlight_count,
@@ -1217,6 +1247,7 @@ pub const Worker = struct {
             else => {},
         }
         if (try Moderation.run(io, a, http, ctx.session, &self.client.?.store, action.request)) |outcome| return outcome;
+        if (try Direct.run(io, a, http, ctx.session, action.request)) |outcome| return outcome;
         if (try RoomActions.run(io, a, http, ctx.session, db, action.request)) |outcome| return outcome;
         return self.crypto.run(.{ .io = io, .a = a, .http = http, .session = ctx.session, .rooms = &self.client.?.store }, action.request);
     }

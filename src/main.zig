@@ -719,6 +719,8 @@ test {
     _ = @import("ui/MessageText.zig");
     _ = @import("client/LinkPreview.zig");
     _ = @import("link_preview_test.zig");
+    _ = @import("client/Direct.zig");
+    _ = @import("direct_test.zig");
     _ = @import("ui/TimelineRows.zig");
     _ = @import("ui/Tray.zig");
     _ = @import("registration.zig");
@@ -2593,7 +2595,7 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
     try std.testing.expect(tester.hasText("Jump to latest (110 new)"));
 }
 
-test "Stitch filter pills filter rooms and Clear filters restores list" {
+test "the filter pills filter rooms and Clear filters restores list" {
     var state: State = .{ .io = std.testing.io, .preview = true };
     defer state.deinit();
     var tester: ui.Tester = undefined;
@@ -2620,7 +2622,7 @@ test "Stitch filter pills filter rooms and Clear filters restores list" {
     try std.testing.expect(tester.hasText("Engineering"));
 }
 
-test "Stitch spaces rail, space overview, media files, and diagnostics views" {
+test "the spaces rail, space overview, media files, and diagnostics views" {
     var state: State = .{ .io = std.testing.io, .preview = true };
     defer state.deinit();
     var tester: ui.Tester = undefined;
@@ -2631,7 +2633,7 @@ test "Stitch spaces rail, space overview, media files, and diagnostics views" {
     // Space Overview via rail monogram
     try tester.clickText("ZC");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Zatrix Core / Space"));
+    try std.testing.expect(tester.hasText("Zatrix Core"));
     try std.testing.expect(tester.hasText("Rooms in this Space"));
     try std.testing.expect(tester.hasText("Community"));
     try std.testing.expect(tester.hasText("Request to join"));
@@ -2652,7 +2654,7 @@ test "Stitch spaces rail, space overview, media files, and diagnostics views" {
     try std.testing.expect(tester.hasText("Shared files"));
     try tester.clickText("Show all");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Media & files / Zatrix design"));
+    try std.testing.expect(tester.hasText("Media and files in Zatrix design"));
 
     // Diagnostics screen
     state.workspace.main_view = .diagnostics;
@@ -2660,7 +2662,7 @@ test "Stitch spaces rail, space overview, media files, and diagnostics views" {
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Connection"));
     try std.testing.expect(tester.hasText("Updating conversations"));
-    try std.testing.expect(tester.hasText("Queued outgoing messages (0)"));
+    try std.testing.expect(tester.hasText("Messages waiting to be sent (0)"));
 
     // Home welcome view
     state.workspace.main_view = .home;
@@ -2670,7 +2672,7 @@ test "Stitch spaces rail, space overview, media files, and diagnostics views" {
     try std.testing.expect(tester.hasText("Keyboard shortcuts"));
 }
 
-test "Stitch settings switches presets, customizes density and accent, and resets cleanly" {
+test "the settings switches presets, customizes density and accent, and resets cleanly" {
     var state: State = .{ .io = std.testing.io, .preview = true };
     defer state.deinit();
     var tester: ui.Tester = undefined;
@@ -2686,7 +2688,7 @@ test "Stitch settings switches presets, customizes density and accent, and reset
     _ = tester.shortcut(.{ .key = ',', .cmd = true });
     tester.settle(0.2);
     try std.testing.expectEqual(@import("Workspace.zig").MainView.settings, state.workspace.main_view);
-    try std.testing.expect(tester.hasText("Settings / Appearance & theme"));
+    try std.testing.expect(tester.hasText("Settings / Appearance"));
 
     // Switch to Paper preset
     try tester.clickText("Paper");
@@ -2723,7 +2725,7 @@ test "Stitch settings switches presets, customizes density and accent, and reset
     try std.testing.expectEqual(@import("Workspace.zig").MainView.timeline, state.workspace.main_view);
 }
 
-test "Stitch compact window collapses rail and panels cleanly at 375px" {
+test "the compact window collapses rail and panels cleanly at 375px" {
     var state: State = .{ .io = std.testing.io, .preview = true };
     defer state.deinit();
     state.workspace.side_panel_open = true;
@@ -3085,7 +3087,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         const enc_room: Inbox.Room = .{ .id = "!enc:matrix.test", .title = "Secret Room", .encrypted = true };
         try std.testing.expect(state.workspace.sendStagedAttachment(enc_room, null) == null);
         try std.testing.expect(state.workspace.staged_notice != null);
-        try std.testing.expect(std.mem.find(u8, state.workspace.staged_notice.?, "without -Dcrypto=true") != null);
+        try std.testing.expect(std.mem.find(u8, state.workspace.staged_notice.?, "has no encryption") != null);
         try std.testing.expect(state.workspace.staged_attachment != null);
     }
 
@@ -3303,7 +3305,7 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
 
     // Header shows live member count; typing line shows Bob (excluding self).
     try std.testing.expect(tester.hasText("2 members"));
-    try std.testing.expect(tester.hasText("@bob:matrix.test is typing..."));
+    try std.testing.expect(tester.hasText("@bob:matrix.test is typing…"));
 
     // Read markers sent once per (room_id, event_id), not spammed every frame.
     for (0..4000) |_| {
@@ -3317,7 +3319,7 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     state.workspace.settings.show_typing = false;
     tester.ctx.changed = true;
     tester.settle(0.1);
-    try std.testing.expect(!tester.hasText("@bob:matrix.test is typing..."));
+    try std.testing.expect(!tester.hasText("@bob:matrix.test is typing…"));
     const draft = state.workspace.draftFor("!room:matrix.test") orelse return error.MissingDraft;
     draft.set("quiet");
     tester.ctx.changed = true;
@@ -3615,7 +3617,7 @@ test "a failed Decline shows a notice and can be repeated until the invite is go
 
     hub.reject.store(true, .release);
     try tester.clickText("Decline");
-    try waitText(&state, &tester, "Action failed: forbidden");
+    try waitText(&state, &tester, "Action failed: not allowed");
     try std.testing.expect(tester.hasText("Secret plans"));
 
     hub.reject.store(false, .release);
@@ -3683,7 +3685,7 @@ test "a cached invite shows after an offline restart, where Accept fails like ot
     try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
     try waitText(&state, &tester, "Secret plans");
     try tester.clickText("Accept");
-    try waitText(&state, &tester, "Action failed: offline");
+    try waitText(&state, &tester, "Action failed: you are offline");
     try std.testing.expectEqual(@as(usize, 0), hub.joins.load(.acquire));
 }
 
@@ -3985,7 +3987,7 @@ test "a failed Space listing can be retried, and a late one is ignored" {
     defer s.deinit();
     s.hub.fail.store(true, .release);
     try s.click("A");
-    try s.wait("Could not load rooms: server");
+    try s.wait("Could not load rooms: server error");
     s.hub.fail.store(false, .release);
     try s.click("Retry");
     try s.wait("Open lab");
@@ -4044,7 +4046,7 @@ test "a Space is created without encryption, and sign-out forgets the selected o
     try std.testing.expectEqual(null, s.state.workspace.space_id);
 }
 
-test "sign-in screen theme toggle, password reveal scrub, and locked keyring card match Stitch AuthSession" {
+test "sign-in screen theme toggle, password reveal scrub, and the card of a locked keyring" {
     var state: State = .{ .io = std.testing.io };
     defer state.deinit();
     state.user.set("@alex:zatrix.dev");
@@ -4079,7 +4081,7 @@ test "sign-in screen theme toggle, password reveal scrub, and locked keyring car
     try std.testing.expect(state.password.text().len == 0);
     try std.testing.expect(tester.hasText("Show"));
 
-    // Locked keyring renders the Stitch session-recovery card with Retry keyring.
+    // Locked keyring renders the session-recovery card with Retry keyring.
     state.store_state = .read_failed;
     tester.ctx.changed = true;
     tester.settle(0.2);
@@ -4119,11 +4121,11 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
     defer tester.deinit();
     tester.settle(0.2);
 
-    // Sidebar footer exposes command palette hint and uppercase theme indicator.
+    // Sidebar footer exposes command palette hint and the theme.
     try std.testing.expect(tester.hasText("Ctrl+Shift+P · Commands"));
     try std.testing.expect(tester.hasText("Mono"));
 
-    // Selected Space view shows the Stitch identity banner with monogram and room count.
+    // Selected Space view shows the identity banner with monogram and room count.
     try tester.clickText("ZC");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Rooms in this Space"));

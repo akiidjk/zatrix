@@ -41,6 +41,8 @@ pub const FullTab = enum { general, members, banned };
 env: ?Env = null,
 /// The user whose card is open.
 member: ?[]u8 = null,
+/// The card of `member` was asked for a direct chat.
+wants_message: bool = false,
 /// What the user wrote here. Counted when the card opens.
 activity: Client.Activity = .{},
 /// The request that counts, or null if it failed.
@@ -57,6 +59,16 @@ op: ?Op = null,
 /// Hash of the focus the worker was told last.
 focused: u64 = 0,
 notice: ?Text = null,
+
+/// Takes the user whose card asked for a direct chat, and closes it. The caller frees the ID.
+pub fn takeMessage(self: *Moderation) ?[]u8 {
+    if (!self.wants_message) return null;
+    self.wants_message = false;
+    const user_id = self.member orelse return null;
+    self.member = null;
+    self.select(null);
+    return user_id;
+}
 
 pub fn deinit(self: *Moderation) void {
     self.roomChanged();
@@ -200,7 +212,7 @@ fn status(self: *Moderation, c: *ui.Context, sys: design.System, control: Contro
     const message = if (failure == .unusable_power_levels)
         "The room's power levels are missing or unreadable, so no role was changed."
     else
-        c.print("Could not {s}: {t}", .{ op.label, failure });
+        c.print("Could not {s}: {s}", .{ op.label, failure.text() });
     ui.text(c, message, .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
     const row = ui.div(c).row().gap(6);
     defer row.end();
@@ -267,6 +279,7 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
     id_text.end();
     if (ui.button(c, "Copy ID", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) c.clipboard.write(c.clipboard.ctx, user_id);
     id_row.end();
+    if (!std.mem.eql(u8, user_id, me) and ui.button(c, "Message", .{ .variant = .primary, .size = 12, .width = .fill, .focusable = true }).clicked) self.wants_message = true;
     design.hLine(c, tk.outline_variant);
 
     const activity = self.activity;
@@ -306,14 +319,10 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
     else if (member.level) |level| switch (level) {
         100 => "Admin",
         50 => "Moderator",
+        0 => "User",
         else => c.print("{d}", .{level}),
     } else "Unknown";
-    {
-        const role_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
-        note(c, sys, c.print("Role: {s}", .{role}));
-        design.statusChip(c, sys, role, if (member.creator or (member.level != null and member.level.? >= 50)) .info else .neutral);
-        role_row.end();
-    }
+    note(c, sys, c.print("Role: {s}", .{role}));
 
     const remove: Text = if (member.membership == .invite) "Remove invite" else "Remove from room";
     const request: @import("matrix").rooms.ModerationRequest = .{
@@ -513,7 +522,7 @@ fn textSetting(self: *Moderation, c: *ui.Context, sys: design.System, control: C
     self.status(c, sys, control, "");
 }
 
-/// Full-pane Stitch Room Moderation & Access view backed by real room moderation state.
+/// The screen about the name, access, members and bans of the room.
 /// Returns true when the user navigates back to the timeline.
 pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *Avatars, room: Inbox.Room, user_id: Text) bool {
     const tk = sys.tokens;
@@ -523,7 +532,6 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
     const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
     defer root.end();
 
-    // 48px Stitch Moderation Header
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
         if (compact and design.iconButton(c, "mod-back", .chevron_left, false, sys, "Back")) back = true;
@@ -550,7 +558,6 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
     const body = ui.div(c).row().wFull().grow();
     defer body.end();
 
-    // Left Room Management Sidebar on desktop
     if (!compact) {
         const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
         const tab_items = [_]struct { tab: FullTab, label: Text, icon: design.Icon }{

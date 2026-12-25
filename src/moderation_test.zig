@@ -452,7 +452,7 @@ test "a failed ban shows beside the member, Retry sends it, and the ban can be u
     try app.click("Ban");
     try std.testing.expect(app.tester.hasText("Ban " ++ bob ++ "?"));
     try app.click("Confirm ban");
-    try app.waitText("Could not ban: server");
+    try app.waitText("Could not ban: server error");
     try app.click("Retry");
     try app.waitText("Banned users (1)");
     try std.testing.expectEqual(2, app.hub.count("/ban"));
@@ -482,7 +482,7 @@ test "an answer for a room that was left is ignored" {
     try app.waitText("Robert");
     try app.click("Robert");
     try app.waitText("Ban");
-    try std.testing.expect(!app.tester.hasText("Could not ban: server"));
+    try std.testing.expect(!app.tester.hasText("Could not ban: server error"));
 }
 
 test "the message of another user is deleted after a confirmation that names the sender" {

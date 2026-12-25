@@ -9,6 +9,7 @@ const PushRules = @import("PushRules.zig");
 const Moderation = @import("Moderation.zig");
 const Search = @import("Search.zig");
 const LinkPreview = @import("LinkPreview.zig");
+const Direct = @import("Direct.zig");
 const Action = @This();
 const Text = []const u8;
 
@@ -24,6 +25,12 @@ pub const Request = union(enum) {
     join_room: matrix.rooms.JoinRequest,
     leave_room: struct { room_id: Text, reason: ?Text = null },
     invite_user: matrix.rooms.InviteRequest,
+    /// Creates a direct chat and invites the user. Repeating it creates another one.
+    start_direct: Direct.Start,
+    /// Accepts an invite to a direct chat.
+    join_direct: struct { room_id: Text, user_id: Text },
+    /// Looks for a name or ID in the directory of the homeserver.
+    search_people: Text,
     set_typing: matrix.rooms.Typing,
     send_receipt: matrix.rooms.Receipt,
     set_read_markers: matrix.rooms.ReadMarkers,
@@ -205,6 +212,7 @@ pub const Outcome = union(enum) {
     room_id: Text,
     filter_id: Text,
     directory: Directory,
+    people: []const Direct.Person,
     search_page: Search.Page,
     history_page: Search.HistoryPage,
     activity: Moderation.Activity,
@@ -291,6 +299,37 @@ pub const Failure = struct {
         file_exists,
         no_thumbnail,
         internal,
+
+        /// The rest of a sentence like "Could not rename the room: ".
+        pub fn text(self: Kind) Text {
+            return switch (self) {
+                .invalid_request => "the server did not understand it",
+                .offline => "you are offline",
+                .canceled => "canceled",
+                .network => "no connection",
+                .unauthorized => "you are not signed in",
+                .forbidden => "not allowed",
+                .not_found => "not found",
+                .rate_limited => "too many requests",
+                .server => "server error",
+                .invalid_response => "the server sent an unusable answer",
+                .too_large => "too large",
+                .storage => "storage error",
+                .crypto_disabled => "this build has no encryption",
+                .crypto_unavailable => "the encryption keys are not open",
+                .crypto => "encryption error",
+                .encrypted_room => "the room is encrypted",
+                .encryption_unknown => "the server did not say if the room is encrypted",
+                .invalid_state => "not possible right now",
+                .unusable_power_levels => "the permissions of the room cannot be read",
+                .wrong_recovery_key => "wrong recovery key",
+                .hash_mismatch => "the file is damaged",
+                .file => "the file cannot be read or written",
+                .file_exists => "the file is there already",
+                .no_thumbnail => "no preview",
+                .internal => "internal error",
+            };
+        }
     };
 
     /// Converts a failure union of `matrix` or `matrix_crypto`.

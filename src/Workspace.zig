@@ -18,6 +18,7 @@ const PictureViewer = @import("ui/PictureViewer.zig");
 const Playback = @import("ui/Playback.zig");
 const Avatars = @import("ui/Avatars.zig");
 const LinkPreviews = @import("ui/LinkPreviews.zig");
+const NewMessage = @import("ui/NewMessage.zig");
 const Profile = @import("ui/Profile.zig");
 const ConnectionStates = @import("ui/ConnectionStates.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
@@ -186,7 +187,6 @@ show_room: bool = false,
 send_error: bool = false,
 session_generation: u64 = 1,
 
-// Stitch UI shell state
 main_view: MainView = .timeline,
 room_filter: RoomFilter = .all,
 /// The Space that filters the room list. Null is Home.
@@ -229,6 +229,7 @@ picture_viewer: PictureViewer = .{},
 playback: Playback = .{},
 avatars: Avatars = .{},
 link_previews: LinkPreviews = .{},
+new_message: NewMessage = .{},
 profile: Profile = .{},
 transfers: std.ArrayList(Transfer) = .empty,
 /// Pictures that were loaded without being asked for, by the hash of their cache key.
@@ -236,7 +237,6 @@ transfers: std.ArrayList(Transfer) = .empty,
 auto_fetched: std.AutoHashMapUnmanaged(u64, bool) = .empty,
 active_thread_root: ?[]u8 = null,
 
-// Live M6/M7/M8 action state
 backfill_action_id: ?u64 = null,
 /// Older messages could not be fetched. They are asked for again by hand, or if another try can work,
 /// after the sync with this number and this time.
@@ -684,6 +684,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         purgeEditId(ctx, self.command_query.last_id);
         purgeEditId(ctx, self.invite_input.last_id);
         purgeEditId(ctx, self.profile.name.last_id);
+        purgeEditId(ctx, self.new_message.query.last_id);
         for (self.spaces.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         purgeEditId(ctx, self.threads.draft.last_id);
         for (self.setup.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
@@ -719,6 +720,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.picture_viewer.deinit();
     self.avatars.deinit();
     self.link_previews.deinit();
+    self.new_message.deinit();
     self.profile.deinit();
     // What NanoUI drew can come from encrypted rooms. It is wiped once its sources are gone, as
     // NanoUI decodes again what is still shown, and in a new frame, which wipes the GPU's copy.
@@ -1205,7 +1207,8 @@ pub fn initial(name: Text) Text {
 }
 
 fn isDirectRoom(room: Inbox.Room) bool {
-    return room.title.len > 0 and (room.title[0] == '@' or std.mem.eql(u8, room.id, "m"));
+    // Without a name and listed by no client, it can only be named after its other user.
+    return room.direct_user != null or (room.title.len > 0 and room.title[0] == '@');
 }
 
 fn matchesFilter(room: Inbox.Room, filter: RoomFilter, search: Text) bool {
@@ -1274,7 +1277,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
-        if (self.moderation.complete(&act) or self.profile.complete(&self.worker, &act)) {
+        if (self.new_message.complete(&act) or self.moderation.complete(&act) or self.profile.complete(&self.worker, &act)) {
             any = true;
             idx += 1;
             continue;
@@ -1473,7 +1476,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 }
                 if (!is_silent) {
                     var msg_buf: [96]u8 = undefined;
-                    const txt = std.fmt.bufPrint(&msg_buf, "Action failed: {s}", .{@tagName(fail.kind)}) catch "Action failed";
+                    const txt = std.fmt.bufPrint(&msg_buf, "Action failed: {s}", .{fail.kind.text()}) catch "Action failed";
                     self.setNotice(txt);
                 }
             },
@@ -1529,6 +1532,10 @@ fn closeSearch(self: *Workspace, c: *ui.Context) void {
 
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (self.picture_viewer.keys(c)) return;
+    if (self.new_message.is_open) {
+        if (c.shortcut(.{ .key = ui.Shortcut.escape })) self.new_message.close(c);
+        return;
+    }
     MessageText.copyShortcut(c);
     if (c.shortcut(.{ .key = 'k', .cmd = true })) {
         self.quick_switcher_open = !self.quick_switcher_open;
@@ -1719,7 +1726,7 @@ fn viewSidePanel(
     const panel = ui.div(c).column().w(panel_w).hFull().bg(tk.surface_low);
     defer panel.end();
 
-    // Tab strip (flush with the 48px unified Stitch navbar)
+    // Tabs, as high as the room header
     {
         const hdr = ui.div(c).row().wFull().h(48).px(8).itemsCenter().gap(4).bg(tk.surface_low);
         if (design.tabButton(c, "sp-details", "Details", self.side_panel_tab == .details, sys)) self.side_panel_tab = .details;
@@ -2148,6 +2155,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
         .{ .label = "Open threads", .hint = "Threads", .id = 6 },
         .{ .label = "Clear room filters", .hint = "Filter", .id = 7 },
         .{ .label = "Search messages", .hint = "Ctrl+F", .id = 8 },
+        .{ .label = "New message", .hint = "Direct", .id = 9 },
     };
 
     const list = ui.div(c).column().wFull().maxH(300).scrollY().p(6).gap(2);
@@ -2181,6 +2189,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
                     self.query.set("");
                 },
                 8 => self.openSearch(c),
+                9 => if (self.worker.ready) self.new_message.open(c, ""),
                 else => {},
             }
             c.changed = true;
@@ -2193,6 +2202,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
 fn holdRecoveryKey(self: *Workspace, c: *ui.Context) void {
     if (!self.setup.holdsKey()) return;
     self.picture_viewer.close(c);
+    if (self.new_message.is_open) self.new_message.close(c);
     if (self.main_view == .settings and self.settings.tab == .account and !self.quick_switcher_open and !self.command_palette_open) return;
     self.main_view = .settings;
     self.settings.tab = .account;
@@ -2206,6 +2216,57 @@ fn viewPicture(self: *Workspace, c: *ui.Context, sys: design.System) void {
     if (!self.picture_viewer.view(c, sys, &self.image_cache, self.selected)) return;
     const shown = self.picture_viewer.shown orelse return;
     self.openSaveDialogAndSave(shown.source, shown.label);
+    c.changed = true;
+}
+
+fn showRoom(self: *Workspace, c: *ui.Context, io: std.Io, id: Text) void {
+    self.select(c, io, id);
+    self.show_room = true;
+    self.main_view = .timeline;
+    c.changed = true;
+}
+
+fn acceptInvite(self: *Workspace, room_id: Text) ?u64 {
+    for (self.worker.rooms.invites) |invite| if (invite.is_direct and std.mem.eql(u8, invite.room_id, room_id)) {
+        if (invite.inviter) |user_id| return self.worker.submit(.{ .join_direct = .{ .room_id = room_id, .user_id = user_id } });
+    };
+    return self.worker.joinRoom(.{ .room = room_id });
+}
+
+/// Goes to the chat with the user, or accepts their invite to one. False if there is neither.
+fn openDirect(self: *Workspace, c: *ui.Context, user_id: Text) bool {
+    if (NewMessage.existing(self.worker.rooms.items, user_id)) |room| {
+        self.queueSelect(room.id);
+        self.show_room = true;
+        self.main_view = .timeline;
+        c.changed = true;
+        return true;
+    }
+    for (self.worker.rooms.invites) |invite| {
+        if (!invite.is_direct or !std.mem.eql(u8, invite.inviter orelse "", user_id)) continue;
+        self.invites.answered(.{ .room_id = invite.room_id, .accept = true }, self.acceptInvite(invite.room_id));
+        return true;
+    }
+    return false;
+}
+
+fn viewNewMessage(self: *Workspace, c: *ui.Context, sys: design.System, io: std.Io, me: Text) void {
+    const can_encrypt = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
+    if (self.moderation.takeMessage()) |user_id| {
+        defer gpa.free(user_id);
+        // The dialog says that a chat would not be encrypted.
+        if (!self.openDirect(c, user_id)) if (can_encrypt) self.new_message.start(&self.worker, user_id, true) else self.new_message.open(c, user_id);
+    }
+    if (!self.new_message.is_open) return;
+    const user_id = self.new_message.view(c, sys, .{
+        .io = io,
+        .worker = &self.worker,
+        .avatars = &self.avatars,
+        .me = me,
+        .rooms = self.worker.rooms.items,
+        .can_encrypt = can_encrypt,
+    }) orelse return;
+    if (self.openDirect(c, user_id)) self.new_message.close(c) else self.new_message.start(&self.worker, user_id, can_encrypt);
     c.changed = true;
 }
 
@@ -2232,6 +2293,7 @@ pub fn view(
     defer self.settleSetup(c);
     // Over everything else, so after it.
     defer self.viewPicture(c, system);
+    defer if (session) |s| self.viewNewMessage(c, system, io, s.user_id);
     defer if (session) |s| if ((self.main_view == .timeline or self.main_view == .moderation) and !self.quick_switcher_open and !self.command_palette_open) self.moderation.card(c, system, self.worker.rooms.items, s.user_id);
     if (session) |signed_in| self.setup.poll(&self.worker, signed_in.user_id);
     // Closed in any way, the room picker forgets the message.
@@ -2260,11 +2322,14 @@ pub fn view(
     const space = findSpace(spaces, self.space_id);
     if (self.invites.settle(self.worker.rooms.invites, self.worker.rooms.items)) |id| {
         defer gpa.free(id);
-        self.select(c, io, id);
-        self.show_room = true;
-        self.main_view = .timeline;
+        self.showRoom(c, io, id);
     }
-    if (!self.quick_switcher_open and !self.command_palette_open and self.main_view != .settings and self.main_view != .search) self.stepRoom(c, rooms, space);
+    if (self.new_message.arrived(self.worker.rooms.items)) |id| {
+        defer gpa.free(id);
+        self.new_message.close(c);
+        self.showRoom(c, io, id);
+    }
+    if (!self.new_message.is_open and !self.quick_switcher_open and !self.command_palette_open and self.main_view != .settings and self.main_view != .search) self.stepRoom(c, rooms, space);
     const active: ?Inbox.Room = for (rooms) |room| {
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break room;
     } else if (rooms.len > 0) rooms[0] else null;
@@ -2366,7 +2431,7 @@ pub fn view(
         design.vLine(c, tk.outline_variant);
     }
 
-    // Full Settings screen replaces the sidebar with its own category sidebar
+    // The settings have a sidebar of their own
     if (self.main_view == .settings) {
         self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
         const s_act = self.settings.view(c, system, preset, &self.customization, user_id, session == null, .{
@@ -2416,7 +2481,6 @@ pub fn view(
         const side = ui.div(c).column().w(side_w).hFull().bg(tk.surface_low);
         defer side.end();
 
-        // Sidebar 48px Stitch navbar header (Space title + version pill + ⌘K trigger)
         {
             const heading = ui.div(c).row().wFull().h(48).px(12).itemsCenter().gap(8).bg(tk.surface_low);
             ui.text(c, if (session == null) "Zatrix Core" else "Zatrix", .{ .size = 14, .weight = .semibold, .truncate = .ellipsis });
@@ -2444,7 +2508,6 @@ pub fn view(
             if (all) self.leaveSpace(c);
         }
 
-        // Search input & filter pills
         {
             const controls = ui.div(c).column().wFull().p(10).gap(8);
             _ = ui.textField(c, &self.query, .{ .placeholder = "Filter rooms…", .width = .fill, .size = system.control });
@@ -2460,11 +2523,19 @@ pub fn view(
         }
         design.hLine(c, tk.outline_variant);
 
-        // Conversation list section header
         {
             const sec = ui.div(c).row().wFull().px(12).pt(8).pb(4).itemsCenter().justifyBetween();
-            ui.text(c, "Conversations", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
-            ui.text(c, c.print("{d}", .{rooms.len}), .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, if (self.room_filter == .direct) "Direct messages" else "Conversations", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            const right = ui.div(c).row().itemsCenter().gap(6);
+            var listed: usize = 0;
+            for (rooms) |room| {
+                if (space) |selected_space| if (!selected_space.contains(room.id)) continue;
+                if (matchesFilter(room, self.room_filter, self.query.text())) listed += 1;
+            }
+            ui.text(c, c.print("{d}", .{listed}), .{ .size = 11, .color = tk.on_surface_variant });
+            // The preview has no server.
+            if (session != null and design.iconButton(c, "sb-new-message", .message_plus, false, system, "New message")) self.new_message.open(c, "");
+            right.end();
             sec.end();
         }
 
@@ -2474,7 +2545,7 @@ pub fn view(
         self.trackScrollId(list.c.node(list.index).id);
         if (self.invites.view(c, system, self.worker.rooms.invites)) |choice| {
             self.invites.answered(choice, if (choice.accept)
-                self.worker.joinRoom(.{ .room = choice.room_id })
+                self.acceptInvite(choice.room_id)
             else
                 self.worker.leaveRoom(choice.room_id));
             c.changed = true;
@@ -2518,7 +2589,12 @@ pub fn view(
             }
         }
         if (count == 0) {
-            if (rooms.len > 0) {
+            if (session != null and self.room_filter == .direct and self.query.text().len == 0) {
+                const empty = ui.div(c).column().wFull().p(16).itemsCenter().gap(10);
+                ui.text(c, "No direct messages yet", .{ .size = 12, .weight = .semibold });
+                if (ui.button(c, "Start one", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) self.new_message.open(c, "");
+                empty.end();
+            } else if (rooms.len > 0) {
                 if (OnboardingEmpty.emptyFilter(c, system, "No matching rooms", "Nothing matches the search and the filters.", "Clear filters")) {
                     self.query.set("");
                     self.room_filter = .all;
@@ -2543,7 +2619,6 @@ pub fn view(
         list.end();
 
         design.hLine(c, tk.outline_variant);
-        // Sidebar footer with sync status, user ID, and sign-out / exit-preview
         {
             const footer = ui.div(c).column().wFull().px(12).py(8).gap(4).bg(tk.surface_lowest);
             {
@@ -2580,7 +2655,7 @@ pub fn view(
     }
     if (!compact) design.vLine(c, tk.outline_variant);
 
-    // Secondary full-pane Stitch screens
+    // Screens that take the place of the timeline
     switch (self.main_view) {
         .home => {
             const h_act = OnboardingEmpty.welcome(
@@ -2748,7 +2823,7 @@ pub fn view(
     ui.key(c, "ws-chat");
     const chat = ui.div(c).column().grow().hFull().clip();
     if (session != null and active != null) {
-        const covered = self.picture_viewer.shown != null or self.moderation.member != null;
+        const covered = self.picture_viewer.shown != null or self.new_message.is_open or self.moderation.member != null;
         if (!covered) c.acceptDrop(chat.index);
         if (!covered and !self.quick_switcher_open and !self.command_palette_open) self.takePaste(c, io);
         if (if (covered) null else c.dropAt(chat.index)) |drop| {
@@ -2788,7 +2863,7 @@ pub fn view(
         return action;
     };
 
-    // Room Header (48px unified Stitch navbar)
+    // Room header
     {
         const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact) 8 else 12).px(if (compact) 12 else 16).bg(tk.surface_lowest);
         if (compact and design.link(c, "Rooms")) self.show_room = false;
@@ -2807,7 +2882,6 @@ pub fn view(
             ui.text(c, room_status, .{ .size = 12, .color = if (session != null and room.encrypted) tk.success else tk.on_surface_variant, .truncate = .ellipsis });
             topic_wrap.end();
 
-            // Presence / status pill + action icons matching Stitch Main Workspace
             {
                 const right = ui.div(c).row().itemsCenter().gap(4);
                 {
@@ -2944,7 +3018,6 @@ pub fn view(
     }
     design.hLine(c, tk.outline_variant);
 
-    // Drag-over affordance bar when dragging files onto the live chat pane
     if (session != null) {
         if (c.input.drag_over) |drag_pt| {
             if (c.rects.get(chat.c.node(chat.index).id)) |r| {
@@ -2958,14 +3031,13 @@ pub fn view(
         }
     }
 
-    // Composer Bar
+    // Composer
     ui.key(c, "ws-composer");
     const composer = ui.div(c).column().wFull().px(if (compact) 12 else 18).py(10).gap(6).bg(tk.surface_low);
     defer composer.end();
     const crypto_status = self.worker.crypto.getStatus();
     const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
 
-    // Live typing indicator line above composer
     if (session != null and self.settings.show_typing) {
         const typers = self.worker.roomTyping(room.id);
         if (typers.len == 1) {
@@ -2975,7 +3047,6 @@ pub fn view(
         }
     }
 
-    // Active / failed media transfer progress bar
     if (session != null) {
         self.renderTransferBar(c, io, system, false);
     }
@@ -3058,7 +3129,7 @@ pub fn view(
         self.message_actions.takeFocus(c, field_text);
         // Typing with nothing else in use writes to the room, from the first letter on. Space presses
         // a focused button.
-        if (field_text.last_id != 0 and !c.focus_is_text and !self.message_actions.isFloating() and self.moderation.member == null and self.moderation.confirm == .none and !self.quick_switcher_open and !self.command_palette_open and
+        if (field_text.last_id != 0 and !c.focus_is_text and !self.message_actions.isFloating() and !self.new_message.is_open and self.moderation.member == null and self.moderation.confirm == .none and !self.quick_switcher_open and !self.command_palette_open and
             c.input.chars.len > 0 and c.input.chars[0] > ' ' and !c.input.ctrl and !c.input.cmd and !c.input.alt)
         {
             c.focus = field_text.last_id;
@@ -3311,7 +3382,7 @@ fn renderTransferBar(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
             box.end();
             i += 1;
         } else {
-            const fail_name = if (t.failure) |f| @tagName(f) else if (t.state == .canceled) "canceled" else "failed";
+            const fail_name = if (t.failure) |f| f.text() else if (t.state == .canceled) "canceled" else "failed";
             ui.text(c, c.print("{s}: {s}", .{ t.label, fail_name }), .{ .size = 11, .color = if (t.state == .canceled) tk.on_surface_variant else tk.@"error", .truncate = .ellipsis });
             ui.spacer(c);
             if (!compact_panel or t.failed_action != null) {
@@ -3533,7 +3604,7 @@ fn sampleTimestamp(id: Text) ?Text {
 const sample_rooms = [_]Inbox.Room{
     .{ .id = "design", .title = "Zatrix design", .notification_count = 3, .highlight_count = 1 },
     .{ .id = "dev", .title = "Engineering", .encrypted = true },
-    .{ .id = "m", .title = "Morgan", .notification_count = 2 },
+    .{ .id = "m", .title = "Morgan", .direct_user = "@morgan:example.org", .notification_count = 2 },
     .{ .id = "general", .title = "General" },
     .{ .id = "docs", .title = "Documentation" },
 };
