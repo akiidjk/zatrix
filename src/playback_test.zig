@@ -319,6 +319,52 @@ test "what cannot play here keeps its card" {
     try expect(has(&app.tester, "Play"));
 }
 
+/// A sound device that takes nothing, and then fails.
+const DeadDevice = struct {
+    var fails: std.atomic.Value(bool) = .init(false);
+
+    fn step(_: ?*anyopaque, _: *anyopaque, _: bool) MediaPlayer.MediaBackend.Error!MediaPlayer.MediaBackend.Step {
+        return if (fails.load(.acquire)) error.Failed else .idle;
+    }
+};
+
+test "a sound device that does not open leaves the player in order, and its failure can be tried again" {
+    var app: App = undefined;
+    var fake: MediaPlayer.Fake = undefined;
+    try start(&app, &fake, 1040);
+    defer app.deinit();
+    const t = &app.tester;
+    const player = &playbackOf(&app).player.?;
+    var dead = player.backend.vtable.?.*;
+    dead.step = DeadDevice.step;
+    player.backend.vtable = &dead;
+    DeadDevice.fails.store(false, .release);
+    _ = try sendSound(&app, flows.plain, "tune.ogg", "audio/ogg", "");
+    try app.hub.receiveMessage(flows.plain, flows.bob, "{\"msgtype\":\"m.text\",\"body\":\"below\"}");
+    try app.waitText("below");
+    const height = t.findText("below").?.y - t.findText("tune.ogg").?.y;
+    try press(t, "Play");
+    try until(&app, .playing);
+    // It opens for seconds, and the controls work.
+    for (0..20) |_| try until(&app, .playing);
+    try expect(t.hasText("00:00 / 00:10") and has(t, "Pause"));
+    try expectEqual(height, t.findText("below").?.y - t.findText("tune.ogg").?.y);
+    try press(t, "Pause");
+    try until(&app, .paused);
+    try press(t, "Play");
+    try until(&app, .playing);
+    DeadDevice.fails.store(true, .release);
+    try until(&app, .failed);
+    try expect(t.hasText("Could not play this file.") and has(t, "Try again") and t.hasText("Save as..."));
+    try expectEqual(height, t.findText("below").?.y - t.findText("tune.ogg").?.y);
+    try expectEqual(null, player.next_frame_s);
+
+    DeadDevice.fails.store(false, .release);
+    try press(t, "Try again");
+    try until(&app, .playing);
+    try expect(!t.hasText("Could not play this file."));
+}
+
 const Stage = struct {
     playback: *Playback,
     worker: *Inbox.Worker,
@@ -460,7 +506,7 @@ test "a voice message plays through the real helper, with its waveform" {
     const messages = app.state.workspace.reader.messages.items;
     const bars = messages[messages.len - 1].waveform orelse return error.NoWaveform;
     try expect(bars[0] == 0 and bars[24] == 127 and bars[47] == 255);
-    try expect(playbackOf(&app).sound.?.silent);
+    try expectEqual(.silent, playbackOf(&app).sound.?.output);
     try press(&app.tester, "Play");
     try until(&app, .playing);
     // Of the clip itself, not what the sender claims.

@@ -47,7 +47,7 @@ pub fn begin(self: *Playback, c: *ui.Context, io: std.Io, worker: *Inbox.Worker)
     self.drawn.clearRetainingCapacity();
     if (self.player == null) {
         // No test may open a sound device, and only the real program is a helper.
-        self.sound = .{ .io = io, .silent = builtin.is_test, .exe = if (builtin.is_test) @import("build_options").helper_exe else null };
+        self.sound = .{ .io = io, .output = if (builtin.is_test) .silent else .system, .exe = if (builtin.is_test) @import("build_options").helper_exe else null };
         self.player = .{ .io = io, .backend = self.sound.?.backend() };
     }
     const player = &self.player.?;

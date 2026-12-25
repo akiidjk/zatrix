@@ -18,7 +18,7 @@ The SDK targets Matrix v1.19. The desktop uses the [Matrix v1.20 legacy login fl
 
 ## Sound
 
-No test opens a sound device: `Sound.silent` selects the null device of miniaudio, which only keeps the time. The tests start the real program as the helper, and shell scripts as bad ones that crash, hang or talk nonsense. On Windows the scripts are left out.
+No test opens a sound device: `Sound.output` selects the null device of miniaudio, which only keeps the time. One test on Linux points libpulse at a socket that never answers, and is skipped without that library. To try a real server, start PipeWire with a null sink in a container without `/dev/snd` and with its own `XDG_RUNTIME_DIR`, never the one of your session. The tests start the real program as the helper, and shell scripts as bad ones that crash, hang or talk nonsense. On Windows the scripts are left out.
 
 `zig build test -Dtest-filter=damaged -Dfuzz-rounds=100000` tries more damaged Opus files than the usual 300. The checksums of their pages are repaired first, or the reader would drop every damaged page.
 
