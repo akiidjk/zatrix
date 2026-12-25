@@ -733,6 +733,9 @@ test {
     _ = @import("sandbox.zig");
     _ = SoundHelper;
     _ = @import("Sound.zig");
+    _ = @import("SystemVideo.zig");
+    _ = @import("Video.zig");
+    _ = @import("yuv.zig");
 }
 
 test "build details open and close without a session" {

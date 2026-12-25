@@ -337,7 +337,7 @@ test "what cannot play here keeps its card" {
 const DeadDevice = struct {
     var fails: std.atomic.Value(bool) = .init(false);
 
-    fn step(_: ?*anyopaque, _: *anyopaque, _: bool) MediaPlayer.MediaBackend.Error!MediaPlayer.MediaBackend.Step {
+    fn step(_: ?*anyopaque, _: *anyopaque, _: ?MediaPlayer.MediaBackend.Wanted) MediaPlayer.MediaBackend.Error!MediaPlayer.MediaBackend.Step {
         return if (fails.load(.acquire)) error.Failed else .idle;
     }
 };
