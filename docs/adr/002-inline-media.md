@@ -116,7 +116,7 @@ The approval covers these, and nothing else. Any other library needs its own, al
 
 ## Not verified
 
-- The sandboxes on macOS and Windows, which nobody has run on a real system. Sound does not play there if they fail.
+- The sandboxes on macOS and Windows, which nobody has run on a real system. Sound does not play there if they fail. Wine has no restricted tokens, so the helper refuses to run in it. With that check left out, Wine started the helper and decoded a clip, which says nothing about the sandbox. The code for macOS compiles and links.
 - Sound from a real device. The tests use one that only keeps the time.
 - libopus and miniaudio compile with Zig 0.17.1 for Linux and Windows on x86_64 and aarch64, and libopus for macOS too, without SIMD. miniaudio for macOS needs the headers of the Apple SDK, so it was not compiled. Nothing was run outside x86_64 Linux. The size they add and SIMD builds are open, and dav1d was not compiled.
 - Whether the differences in the Opus output of zig-audio can be heard. Nobody listened to it.
