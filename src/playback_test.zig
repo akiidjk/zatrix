@@ -407,8 +407,26 @@ test "a player keeps its height in every state and holds all of it" {
     try t.init(std.testing.allocator, stage.uiView(), .{ .width = 900, .height = 400 });
     defer t.deinit();
     const player = &playback.player.?;
-    var width: f32 = 240;
-    while (width <= 460) : (width += 10) {
+    // The font of the system, and others, as each computer has its own.
+    const family = "player-metrics";
+    defer ui.unregisterFontFamilies(family);
+    for ([_]?ui.test_font.Options{
+        null,
+        .{ .advance = 350, .ascent = 700, .descent = 150 },
+        .{ .advance = 550, .ascent = 950, .descent = 250 },
+        .{ .advance = 800, .ascent = 1200, .descent = 500 },
+    }, 0..) |metrics, font| for (0..23) |step| {
+        if (step == 0) if (metrics) |options| {
+            var made = options;
+            made.ranges = &.{ .{ 0x20, 0x7e }, .{ 0xb7, 0xb7 }, .{ 0x2026, 0x2026 } };
+            const bytes = try ui.test_font.build(std.testing.allocator, made);
+            defer std.testing.allocator.free(bytes);
+            ui.unregisterFontFamilies(family);
+            try ui.registerFontFace(std.testing.allocator, .{ .family = family, .bytes = bytes, .weight = .{ 1, 1000 } });
+            t.theme.font = family;
+            stage.message.waveform = @splat(255);
+        };
+        const width: f32 = @floatFromInt(240 + 10 * step);
         stage.width = width;
         player.stop();
         t.ctx.changed = true;
@@ -433,15 +451,21 @@ test "a player keeps its height in every state and holds all of it" {
             t.settle(0.2);
             try expectEqual(idle, t.findText("below").?.y);
             var bottom: f32 = 0;
-            for (t.ctx.nodes.items) |node| if (node.content == .text and !std.mem.eql(u8, node.content.text.str, "below")) {
-                bottom = @max(bottom, node.rect.y + node.rect.h);
-            };
+            for (t.ctx.nodes.items[2..]) |node| {
+                if (node.content == .text and std.mem.eql(u8, node.content.text.str, "below")) continue;
+                if (node.content == .text) bottom = @max(bottom, node.rect.y + node.rect.h);
+                // The boxes too, but for the two around the player. Edges are rounded to half a point.
+                if (node.rect.y + node.rect.h > idle or node.rect.x + node.rect.w > width + 0.5) {
+                    std.debug.print("font {d}, {d} wide, {t}: {any} sticks out\n", .{ font, width, state, node.rect });
+                    return error.WrongSize;
+                }
+            }
             if (bottom > idle or bottom < idle - 48) {
-                std.debug.print("{d} wide, {t}: ends at {d} of {d}\n", .{ width, state, bottom, idle });
+                std.debug.print("font {d}, {d} wide, {t}: ends at {d} of {d}\n", .{ font, width, state, bottom, idle });
                 return error.WrongHeight;
             }
         }
-    }
+    };
 }
 
 test "a clip stays with its message while that is sent and edited, but not with another file" {

@@ -37,6 +37,8 @@ pub const Sound = struct {
     /// What the sender claims.
     duration_ms: ?u64 = null,
     waveform: ?Waveform = null,
+    /// The controls take two lines.
+    is_narrow: bool = false,
 };
 
 pub const Video = struct {
@@ -88,8 +90,8 @@ pub fn sound(c: *ui.Context, sys: design.System, clip: Player.Snapshot, info: So
     const card = ui.div(c).column().wFull().maxW(420).p(10).gap(6).rounded(sys.radius).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1);
     defer card.end();
     var result: Result = .{ .visible = isVisible(c, card.id()) };
-    ui.text(c, info.label, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
-    controls(c, sys, clip, info.duration_ms, info.waveform, false, &result.action);
+    ui.text(c, info.label, .{ .size = 12, .line_height = 16, .weight = .medium, .truncate = .ellipsis });
+    controls(c, sys, clip, info.duration_ms, info.waveform, if (info.is_narrow) .narrow else .wide, &result.action);
     if (clip.next_frame_s) |seconds| c.frameIn(seconds);
     return result;
 }
@@ -109,7 +111,7 @@ pub fn video(c: *ui.Context, sys: design.System, clip: Player.Snapshot, info: Vi
         _ = ui.image(c, .{ .key = poster.key, .bytes = poster.bytes, .box = within(picture.w, picture.h, box), .radius = 0 });
     };
     stage.end();
-    controls(c, sys, clip, info.duration_ms, null, true, &result.action);
+    controls(c, sys, clip, info.duration_ms, null, .video, &result.action);
     if (clip.next_frame_s) |seconds| c.frameIn(seconds);
     return result;
 }
@@ -130,11 +132,19 @@ fn isVisible(c: *ui.Context, id: u64) bool {
     return seen.w > 0 and seen.h > 0;
 }
 
-fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_ms: ?u64, waveform: ?Waveform, is_video: bool, action: *Action) void {
+/// Their height follows from `kind` and from whether the clip can play, not from the font.
+fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_ms: ?u64, waveform: ?Waveform, kind: enum { wide, narrow, video }, action: *Action) void {
     const muted_text = sys.tokens.on_surface_variant;
     const broken = clip.state == .unsupported or clip.state == .failed;
-    if (broken) ui.text(c, if (clip.state == .unsupported) "This format cannot be played here. Save it to open it in another app." else "Could not play this file.", .{ .size = 12, .color = muted_text, .wrap = true });
-    const row = ui.div(c).row().wrapRows(4).wFull().itemsCenter().gap(8);
+    const reason = if (clip.state == .unsupported) "This format cannot be played here. Save it to open it in another app." else "Could not play this file.";
+    const reason_style: ui.TextStyle = .{ .size = 12, .line_height = 16, .color = muted_text, .wrap = true, .max_lines = 3 };
+    if (broken and kind != .wide) {
+        const box = line(c, 3 * 16);
+        ui.text(c, reason, reason_style);
+        box.end();
+    }
+    // With a reason it fills the height that `Playback` keeps.
+    var row = line(c, if (broken and kind == .wide) 50 else 28);
     defer row.end();
     if (clip.state != .unsupported) {
         const pressed: Action = switch (clip.state) {
@@ -155,7 +165,9 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
             else => .play,
         }, label)) action.* = pressed;
     }
-    if (!broken) {
+    if (broken) {
+        if (kind == .wide) ui.text(c, reason, reason_style);
+    } else {
         const plausible = if (claimed_ms) |ms| if (ms == 0 or ms > Player.max_duration_ms) null else ms else null;
         const total = clip.duration_ms orelse plausible;
         const at = if (total) |ms| @min(clip.position_ms, ms) else clip.position_ms;
@@ -174,7 +186,12 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
             .enabled = movable,
             .waveform = waveform,
         })) |part| action.* = .{ .seek = @intFromFloat(part * length) };
-        ui.text(c, if (clip.state == .loading) "Loading..." else time, .{ .size = 11, .color = muted_text });
+        ui.text(c, if (clip.state == .loading) "Loading..." else time, .{ .size = 11, .line_height = 14, .color = muted_text, .truncate = .ellipsis });
+        if (kind == .video and button(c, sys, "expand", .expand, "Expand video")) action.* = .expand;
+        if (kind != .wide) {
+            row.end();
+            row = line(c, 28);
+        }
         if (button(c, sys, "mute", if (clip.muted) .muted else .volume, if (clip.muted) "Unmute" else "Mute")) action.* = .{ .mute = !clip.muted };
         if (slider(c, sys, .{
             .key = "volume",
@@ -184,9 +201,12 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
             .step = 0.1,
             .width = 48,
         })) |volume| action.* = .{ .volume = volume };
-        if (is_video and button(c, sys, "expand", .expand, "Expand video")) action.* = .expand;
     }
     if (ui.button(c, "Save as...", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) action.* = .save;
+}
+
+fn line(c: *ui.Context, h: f32) ui.Div {
+    return ui.div(c).row().wFull().h(h).itemsCenter().gap(8);
 }
 
 fn formatTime(c: *ui.Context, ms: u64) Text {

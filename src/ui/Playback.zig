@@ -179,6 +179,7 @@ pub fn view(self: *Playback, c: *ui.Context, sys: design.System, m: Inbox.Messag
         .label = content.filename orelse content.body,
         .duration_ms = if (info) |i| i.duration else null,
         .waveform = m.waveform,
+        .is_narrow = is_narrow,
     }).action;
     if (now.state != .failed and now.state != .unsupported) {
         var size: [32]u8 = undefined;
@@ -186,7 +187,7 @@ pub fn view(self: *Playback, c: *ui.Context, sys: design.System, m: Inbox.Messag
             if (info) |i| i.mimetype orelse "audio" else "audio",
             MediaFiles.formatBytes(&size, if (info) |i| i.size else null),
             if (content.source == .encrypted) " · E2EE" else "",
-        }), .{ .size = 11, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+        }), .{ .size = 11, .line_height = 14, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
     }
     switch (act) {
         .none, .expand => return false,
