@@ -23,7 +23,7 @@ Linux archives are built on Ubuntu 22.04 and support glibc 2.35 or later. Each L
 
 `.m4a` files play with GStreamer 1.x, which is loaded at runtime from the plugin folder beside `libgstreamer-1.0.so.0`. Without it, or without one of the plugins `isomp4`, `audioconvert`, `audioresample` and a decoder for AAC (`libav`, `fdkaac` or `faad`), these files offer only **Save as...**.
 
-The decoders of video are there but not in use by the interface yet. They need, as far as installed, `matroska` for WebM, `opus` for its sound, `libav` for H.264 and HEVC, or `openh264` with `videoparsersbad` for H.264 alone, `vpx` for VP8 and VP9, and `dav1d` or `aom` for AV1. The packages below have all but AV1, which is in `gstreamer1.0-plugins-bad` or `gst-plugins-bad`. On Fedora, H.264 needs `gstreamer1-plugin-openh264`.
+Videos need the same way, as far as installed, `matroska` for WebM, `opus` for its sound, `libav` for H.264 and HEVC, or `openh264` with `videoparsersbad` for H.264 alone, `vpx` for VP8 and VP9, and `dav1d` or `aom` for AV1. The packages below have all but AV1, which is in `gstreamer1.0-plugins-bad` or `gst-plugins-bad`. On Fedora, H.264 needs `gstreamer1-plugin-openh264`.
 
 A package can recommend, but need not require:
 

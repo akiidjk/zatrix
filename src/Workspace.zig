@@ -519,17 +519,17 @@ pub fn requestFetchMedia(self: *Workspace, source: matrix.media_events.Source, c
 }
 
 /// Loads a picture that came into view, once. One that fails waits for the button.
-fn autoFetch(self: *Workspace, content: matrix.media_events.MediaContent, cache_key: Text, label: Text) void {
+fn autoFetch(self: *Workspace, source: matrix.media_events.Source, content_type: ?Text, size: ?u64, cache_key: Text, label: Text) void {
     if (self.worker.offline or !self.worker.ready) return;
     // What the cache would refuse is not worth it.
     const limit = ImageCache.max_entry_bytes;
-    if (content.info) |info| if ((info.size orelse 0) > limit) return;
+    if ((size orelse 0) > limit) return;
     const seen = self.auto_fetched.getOrPut(gpa, std.hash.Wyhash.hash(0, cache_key)) catch return;
     if (seen.found_existing) return;
     seen.value_ptr.* = false;
     const id = self.worker.submit(.{ .fetch_media = .{
-        .source = content.source,
-        .content_type = if (content.info) |info| info.mimetype else null,
+        .source = source,
+        .content_type = content_type,
         .max_bytes = limit,
     } }) orelse {
         _ = self.auto_fetched.remove(seen.key_ptr.*);
@@ -1531,7 +1531,7 @@ fn closeSearch(self: *Workspace, c: *ui.Context) void {
 }
 
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
-    if (self.picture_viewer.keys(c)) return;
+    if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
     if (self.new_message.is_open) {
         if (c.shortcut(.{ .key = ui.Shortcut.escape })) self.new_message.close(c);
         return;
@@ -2203,6 +2203,7 @@ fn holdRecoveryKey(self: *Workspace, c: *ui.Context) void {
     if (!self.setup.holdsKey()) return;
     self.picture_viewer.close(c);
     if (self.new_message.is_open) self.new_message.close(c);
+    self.playback.shrink(c);
     if (self.main_view == .settings and self.settings.tab == .account and !self.quick_switcher_open and !self.command_palette_open) return;
     self.main_view = .settings;
     self.settings.tab = .account;
@@ -2213,6 +2214,11 @@ fn holdRecoveryKey(self: *Workspace, c: *ui.Context) void {
 }
 
 fn viewPicture(self: *Workspace, c: *ui.Context, sys: design.System) void {
+    self.fetchPosters(sys);
+    if (self.playback.viewExpanded(c, sys)) {
+        const playing = self.playback.playing.?;
+        self.openSaveDialogAndSave(playing.source, playing.label);
+    }
     if (!self.picture_viewer.view(c, sys, &self.image_cache, self.selected)) return;
     const shown = self.picture_viewer.shown orelse return;
     self.openSaveDialogAndSave(shown.source, shown.label);
@@ -2268,6 +2274,25 @@ fn viewNewMessage(self: *Workspace, c: *ui.Context, sys: design.System, io: std.
     }) orelse return;
     if (self.openDirect(c, user_id)) self.new_message.close(c) else self.new_message.start(&self.worker, user_id, can_encrypt);
     c.changed = true;
+}
+
+/// The same rules as for pictures.
+fn fetchPosters(self: *Workspace, sys: design.System) void {
+    for (self.playback.missing.items) |video| {
+        const source = Playback.thumbnailOf(video.content).?;
+        var buffer: [256]u8 = undefined;
+        const key = ImageCache.sourceKey(&buffer, source) orelse continue;
+        const thumbnail = video.content.info.?.thumbnail_info;
+        if (!video.in_view) self.forgetFetched(key) else if (sys.chat.auto_pictures and self.hasActiveTransferForKey(key) == null) {
+            self.autoFetch(source, if (thumbnail) |info| info.mimetype else null, if (thumbnail) |info| info.size else null, key, video.content.filename orelse video.content.body);
+        }
+    }
+}
+
+/// A picture that was here once may be fetched again when it is back in view.
+fn forgetFetched(self: *Workspace, cache_key: Text) void {
+    const hash = std.hash.Wyhash.hash(0, cache_key);
+    if (self.auto_fetched.get(hash) orelse false) _ = self.auto_fetched.remove(hash);
 }
 
 /// Runs after the frame was built, so that it sees where its clicks led.
@@ -2337,6 +2362,7 @@ pub fn view(
         if (!std.mem.eql(u8, self.selected orelse "", room.id)) self.select(c, io, room.id);
     } else if (self.selected != null) self.select(c, io, null);
     if (session != null) if (active) |room| self.settleAttachment(c, room);
+    self.playback.posters = &self.image_cache;
     if (session != null) self.playback.begin(c, io, &self.worker);
     self.avatars.worker = if (session != null) &self.worker else null;
     self.avatars.load = system.chat.auto_pictures;
@@ -2823,7 +2849,7 @@ pub fn view(
     ui.key(c, "ws-chat");
     const chat = ui.div(c).column().grow().hFull().clip();
     if (session != null and active != null) {
-        const covered = self.picture_viewer.shown != null or self.new_message.is_open or self.moderation.member != null;
+        const covered = self.picture_viewer.shown != null or self.playback.expanded or self.new_message.is_open or self.moderation.member != null;
         if (!covered) c.acceptDrop(chat.index);
         if (!covered and !self.quick_switcher_open and !self.command_palette_open) self.takePaste(c, io);
         if (if (covered) null else c.dropAt(chat.index)) |drop| {
@@ -3516,10 +3542,9 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         } else {
             // Room for the button in the place of a small picture.
             const placeholder = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center().gap(6).column();
-            if (!in_view) {
-                const hash = std.hash.Wyhash.hash(0, cache_key.?);
-                if (self.auto_fetched.get(hash) orelse false) _ = self.auto_fetched.remove(hash);
-            } else if (sys.chat.auto_pictures and active_id == null) self.autoFetch(content, cache_key.?, label);
+            if (!in_view) self.forgetFetched(cache_key.?) else if (sys.chat.auto_pictures and active_id == null) {
+                self.autoFetch(content.source, if (content.info) |info| info.mimetype else null, if (content.info) |info| info.size else null, cache_key.?, label);
+            }
             design.icon(c, if (content.source == .encrypted) .lock else .image, 20, if (content.source == .encrypted) tk.success else tk.on_surface_variant);
             if (active_id) |tid| {
                 if (self.worker.media.progress(tid)) |prog| {

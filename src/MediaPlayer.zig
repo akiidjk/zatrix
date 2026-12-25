@@ -103,6 +103,7 @@ const Job = struct {
     generation: u64,
     arena: std.heap.ArenaAllocator,
     bytes: Text,
+    backend: MediaBackend = .unsupported,
 
     fn wipe(self: Job) void {
         std.crypto.secureZero(u8, @constCast(self.bytes));
@@ -119,6 +120,13 @@ const Want = struct {
     frame: MediaBackend.Wanted = .{},
     seek_serial: u64 = 0,
     seek_ms: u64 = 0,
+
+    /// Out of sight a clip is still heard. One without sound halts.
+    fn heard(self: Want, info: MediaBackend.Info) MediaBackend.Output {
+        var output_now = self.output;
+        output_now.playing = output_now.playing and (self.decode or info.has_audio);
+        return output_now;
+    }
 };
 
 const Status = struct {
@@ -140,6 +148,7 @@ const Slot = struct {
 };
 
 io: std.Io,
+/// What `load` plays with.
 backend: MediaBackend = .unsupported,
 /// For decoded frames. Used by both threads.
 gpa: std.mem.Allocator = session_mod.zeroing_gpa,
@@ -195,18 +204,22 @@ pub fn request(self: *MediaPlayer, clip: u64) void {
 /// of an `Action` is, because its last part is freed on the worker. Bytes of a clip that is no longer wanted are
 /// wiped. The player must not move from now on until `shutdown`.
 pub fn load(self: *MediaPlayer, clip: u64, arena: std.heap.ArenaAllocator, bytes: Text) void {
-    var job: Job = .{ .generation = 0, .arena = arena, .bytes = bytes };
+    self.loadWith(self.backend, clip, arena, bytes);
+}
+
+pub fn loadWith(self: *MediaPlayer, backend: MediaBackend, clip: u64, arena: std.heap.ArenaAllocator, bytes: Text) void {
+    var job: Job = .{ .generation = 0, .arena = arena, .bytes = bytes, .backend = backend };
     if (!self.isWaitingFor(clip)) return job.wipe();
     self.waiting = false;
     if (bytes.len == 0 or bytes.len > max_bytes) return self.refuse(job, .failed);
-    if (self.backend.isAlwaysUnsupported()) return self.refuse(job, .unsupported);
+    if (backend.isAlwaysUnsupported()) return self.refuse(job, .unsupported);
     if (self.thread == null) self.thread = std.Thread.spawn(.{}, run, .{self}) catch return self.refuse(job, .failed);
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
     job.generation = self.generation;
     self.status = .{};
     self.shared_status = .{};
-    self.want = .{ .output = self.output(), .decode = !self.suspended };
+    self.want = .{ .output = self.output(), .decode = !self.suspended, .frame = .{ .width = self.want.frame.width, .height = self.want.frame.height } };
     self.pending = job;
     self.wake.signal(self.io);
 }
@@ -323,7 +336,7 @@ pub fn setMuted(self: *MediaPlayer, muted: bool) void {
 }
 
 fn output(self: *const MediaPlayer) MediaBackend.Output {
-    return .{ .playing = self.playing and !self.suspended, .volume = self.volume, .muted = self.muted };
+    return .{ .playing = self.playing, .volume = self.volume, .muted = self.muted };
 }
 
 fn send(self: *MediaPlayer) void {
@@ -340,9 +353,20 @@ fn sendLocked(self: *MediaPlayer) void {
     self.wake.signal(self.io);
 }
 
+/// The most pixels that the view has for a frame. A paused clip makes its frame again if it can be sharper.
+pub fn setFrameSize(self: *MediaPlayer, width: u16, height: u16) void {
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    const wanted = &self.want.frame;
+    const grows = width > wanted.width or height > wanted.height;
+    wanted.width = @max(1, width);
+    wanted.height = @max(1, height);
+    if (grows and !self.playing and !self.ended and self.status.info.has_video) self.seekLocked(self.position_ns / std.time.ns_per_ms);
+}
+
 /// Moves the clock and picks the frame to show. Call it once at the start of every window frame, with
-/// a clock that never goes back. A clip that is out of sight or in an inactive window halts until it
-/// is back.
+/// a clock that never goes back. A clip that is out of sight or in an inactive window makes no frames.
+/// It is still heard, and halts if it has no sound.
 pub fn update(self: *MediaPlayer, now_ns: u64, visible: bool, window_active: bool) void {
     self.releaseRetired();
     const tick = if (self.ticking) @min(now_ns -| self.last_ns, max_tick_ns) else 0;
@@ -364,7 +388,7 @@ pub fn update(self: *MediaPlayer, now_ns: u64, visible: bool, window_active: boo
     const info = self.status.info;
     const audible = info.has_audio and !self.muted;
     const end_ms = self.status.end_ms;
-    self.ticking = self.playing and !self.suspended;
+    self.ticking = self.playing and (!self.suspended or info.has_audio);
     if (self.ticking) {
         self.started = true;
         if (audible) self.position_ns = @max(self.position_ns, self.status.audio_ms * std.time.ns_per_ms);
@@ -383,7 +407,7 @@ pub fn update(self: *MediaPlayer, now_ns: u64, visible: bool, window_active: boo
         self.sendLocked();
     };
     self.next_frame_s = if (self.ticking)
-        if (next orelse end_ms) |due| std.math.clamp(@as(f32, @floatFromInt(due -| position)) / 1000, 0.001, 0.1) else if (info.has_video) 0.01 else 0.1
+        if (self.suspended) 0.1 else if (next orelse end_ms) |due| std.math.clamp(@as(f32, @floatFromInt(due -| position)) / 1000, 0.001, 0.1) else if (info.has_video) 0.01 else 0.1
     else if (info.has_video and self.fresh and end_ms == null and !self.suspended) 0.05 else null;
 }
 
@@ -474,8 +498,8 @@ fn fail(self: *MediaPlayer, generation: u64, err: MediaBackend.Error) void {
 
 /// Returns when the clip is no longer wanted.
 fn play(self: *MediaPlayer, job: Job) MediaBackend.Error!void {
-    const backend = self.backend.vtable.?;
-    const ctx = self.backend.ctx;
+    const backend = job.backend.vtable.?;
+    const ctx = job.backend.ctx;
     const clip = try backend.open(ctx, job.bytes, &self.cancel);
     defer backend.close(ctx, clip.handle);
     var info = clip.info;
@@ -493,7 +517,7 @@ fn play(self: *MediaPlayer, job: Job) MediaBackend.Error!void {
     while (true) {
         self.wipeStale();
         var room = false;
-        const want = wait: {
+        const want, const heard = wait: {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             while (true) {
@@ -505,13 +529,13 @@ fn play(self: *MediaPlayer, job: Job) MediaBackend.Error!void {
                 room = false;
                 var stale = false;
                 for (&self.slots) |*slot| switch (slot.state) {
-                    .free => room = info.has_video,
+                    .free => room = info.has_video and self.want.decode,
                     .stale => stale = true,
                     else => {},
                 };
-                const decode = end_ms == null and self.want.decode and
-                    if (self.want.output.playing) room or info.has_audio else room and !primed;
-                if (decode or stale or self.want.seek_serial != serial.? or !std.meta.eql(self.want.output, set)) break :wait self.want;
+                const now = self.want.heard(info);
+                const decode = end_ms == null and if (now.playing) room or info.has_audio else room and !primed;
+                if (decode or stale or self.want.seek_serial != serial.? or !std.meta.eql(now, set)) break :wait .{ self.want, now };
                 self.wake.waitUncancelable(self.io, &self.mutex);
             }
         };
@@ -532,11 +556,11 @@ fn play(self: *MediaPlayer, job: Job) MediaBackend.Error!void {
             self.shared_status.end_ms = null;
             continue;
         }
-        if (!std.meta.eql(want.output, set)) {
-            backend.output(ctx, clip.handle, want.output);
-            set = want.output;
+        if (!std.meta.eql(heard, set)) {
+            backend.output(ctx, clip.handle, heard);
+            set = heard;
         }
-        if (end_ms != null or !want.decode or !(want.output.playing or (room and !primed))) continue;
+        if (end_ms != null or !(heard.playing or (room and !primed))) continue;
         const step = try backend.step(ctx, clip.handle, if (room) want.frame else null);
         switch (step) {
             .frame => |frame| {
@@ -550,6 +574,10 @@ fn play(self: *MediaPlayer, job: Job) MediaBackend.Error!void {
             .more, .idle => {},
             .end => |ms| end_ms = @min(ms, max_duration_ms),
         }
+        // Only frames that nobody asks for are left.
+        if (step == .idle and info.has_video and !want.decode) if (info.duration_ms) |ms| if (want.frame.clock_ms >= ms) {
+            end_ms = ms;
+        };
         const audio_ms = if (info.has_audio) @min(backend.position(ctx, clip.handle), max_duration_ms) else 0;
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
@@ -646,6 +674,8 @@ pub const Fake = struct {
     sought_ms: std.atomic.Value(u64) = .init(0),
     /// The clock that came with the last request for a frame.
     clock_ms: std.atomic.Value(u64) = .init(0),
+    /// Its width and height, 16 bits each.
+    box: std.atomic.Value(u32) = .init(0),
     volume: std.atomic.Value(f32) = .init(0),
     sounds: std.atomic.Value(bool) = .init(false),
 
@@ -693,7 +723,10 @@ pub const Fake = struct {
         _ = self.steps.fetchAdd(1, .acq_rel);
         try self.hang(.step);
         const next = if (self.info.has_video) self.nextTime() else null;
-        if (want) |wanted| self.clock_ms.store(wanted.clock_ms, .release);
+        if (want) |wanted| {
+            self.clock_ms.store(wanted.clock_ms, .release);
+            self.box.store(@as(u32, wanted.width) << 16 | wanted.height, .release);
+        }
         if (want != null) if (next) |pts_ms| {
             const pixels = self.picture[0..@min(self.picture.len, @as(u64, self.width) * self.height *| 4)];
             @memset(pixels, self.pixel);
