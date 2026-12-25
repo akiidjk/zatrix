@@ -436,6 +436,14 @@ test "a clip stays with its message while that is sent and edited, but not with 
     m.media.?.source = .{ .plain = try .parse("mxc://test/b") };
     playback.check(&.{m.*}, &.{});
     try expectEqual(null, player.clip);
+
+    // One that only the list of files has is gone from it once it is deleted.
+    player.request(clip);
+    playback.source = std.hash.Wyhash.hash(0, "mxc://test/b");
+    playback.check(&.{}, &.{m.*});
+    try expectEqual(clip, player.clip);
+    playback.check(&.{}, &.{});
+    try expectEqual(null, player.clip);
 }
 
 test "a voice message plays through the real helper, with its waveform" {
