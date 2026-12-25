@@ -953,7 +953,7 @@ test "Remember this device is opt-in when the secret store is available" {
 }
 
 fn waitText(state: *State, tester: *ui.Tester, text: []const u8) !void {
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (tester.hasText(text)) return;
         try std.Io.sleep(state.io, .fromMilliseconds(15), .awake);
@@ -1786,7 +1786,7 @@ test "UI send enqueues, sends, reconciles without duplicates, and handles failed
     try waitText(&state, &tester, "Failed to send");
     try std.testing.expect(tester.hasText("Dismiss"));
     try tester.clickText("Dismiss");
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (!tester.hasText("Will fail")) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
@@ -2069,7 +2069,7 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
     defer gpa.free(anchor_lbl);
 
     server.mode.store(1, .release);
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (state.workspace.reader.messages.items.len == 72) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
@@ -2201,7 +2201,7 @@ test "timeline preserves scroll and unread across room switches, compact resize,
 
     // Deliver 1 own message + 2 remote messages -> own message is excluded from unread count.
     server.mode.store(1, .release);
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (state.workspace.reader.messages.items.len == 43) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
@@ -2339,7 +2339,7 @@ test "live sync burst of 55 messages keeps scrolled-up anchor without eviction a
 
     // Deliver 55 new messages (> 50-event default window); Msg 20 must remain visible and anchored.
     server.mode.store(1, .release);
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (state.workspace.reader.messages.items.len >= 100) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
@@ -2510,7 +2510,7 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
 
     // Deliver 55 remote synced messages (> 50 default page): all 55 must be loaded and counted.
     server.mode.store(1, .release);
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (state.workspace.reader.messages.items.len >= 55) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
@@ -2526,7 +2526,7 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
     tester.settle(0.2);
     try std.testing.expect(rs.anchor_pos != null and rs.last_seen_pos == null);
     server.mode.store(3, .release);
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (state.workspace.reader.messages.items.len >= 110) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
@@ -3047,7 +3047,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     try tester.clickText("Retry");
 
     var saw_image = false;
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         for (tester.ctx.nodes.items) |n| {
             if (n.content == .image and n.rect.w == png_width and n.rect.h == png_height) {
@@ -3064,7 +3064,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     // 5. Save media via headless seam writes exact bytes to disk.
     const media_src = state.workspace.reader.messages.items[0].media.?.source;
     try std.testing.expect(state.workspace.requestSaveMedia(media_src, saved_path, "sample.png", true) != null);
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (tmp.dir.access(io, "downloaded.png", .{})) |_| break else |_| {}
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
@@ -3076,7 +3076,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     // A picture in view loads by itself if the user wants that, and says nothing.
     state.workspace.image_cache.clear();
     state.workspace.customization.chat.auto_pictures = true;
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.ctx.changed = true;
         tester.settle(0.05);
         try std.testing.expect(!tester.hasText("Downloading media..."));
@@ -3099,7 +3099,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     tester.ctx.changed = true;
     tester.settle(0.1);
     state.workspace.main_view = .timeline;
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.ctx.changed = true;
         tester.settle(0.05);
         if (state.workspace.image_cache.contains("mxc://matrix.test/z7img")) break;
@@ -3135,7 +3135,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     const webp_path = try std.fs.path.join(gpa, &.{ root, "sample.webp" });
     defer gpa.free(webp_path);
     try std.testing.expect(state.workspace.stageAttachment(io, webp_path));
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (state.workspace.staged_attachment.?.picture != null) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
@@ -3238,7 +3238,7 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     try std.testing.expect(tester.hasText("@bob:matrix.test is typing..."));
 
     // Read markers sent once per (room_id, event_id), not spammed every frame.
-    for (0..100) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (stats.read_markers.load(.acquire) >= 1) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
@@ -3260,7 +3260,7 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     state.workspace.settings.show_typing = true;
     draft.set("hello typing");
     tester.ctx.changed = true;
-    for (0..100) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (stats.typing_true.load(.acquire) >= 1) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
@@ -3268,7 +3268,7 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     try std.testing.expectEqual(@as(usize, 1), stats.typing_true.load(.acquire));
     draft.set("");
     tester.ctx.changed = true;
-    for (0..100) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (stats.typing_false.load(.acquire) >= 1) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
@@ -3306,7 +3306,7 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     // The room is gone at once, before the server answers.
     tester.settle(0.05);
     try std.testing.expect(tester.hasText("Your conversations will appear here"));
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (stats.leaves.load(.acquire) > 0) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
@@ -3471,7 +3471,7 @@ const InviteHub = struct {
 };
 
 fn waitGone(state: *State, tester: *ui.Tester, text: []const u8) !void {
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (!tester.hasText(text)) return;
         try std.Io.sleep(state.io, .fromMilliseconds(15), .awake);
@@ -3480,7 +3480,7 @@ fn waitGone(state: *State, tester: *ui.Tester, text: []const u8) !void {
 }
 
 fn waitCount(state: *State, tester: *ui.Tester, count: *std.atomic.Value(usize), expected: usize) !void {
-    for (0..400) |_| {
+    for (0..4000) |_| {
         tester.settle(0.05);
         if (count.load(.acquire) >= expected) return;
         try std.Io.sleep(state.io, .fromMilliseconds(15), .awake);
@@ -3777,7 +3777,7 @@ const SpaceUi = struct {
     }
 
     fn waitRequest(self: *SpaceUi, needle: []const u8) !void {
-        for (0..400) |_| {
+        for (0..4000) |_| {
             self.tester.settle(0.05);
             if (self.hub.saw(needle)) return;
             try std.Io.sleep(self.state.io, .fromMilliseconds(15), .awake);

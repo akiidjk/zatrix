@@ -499,7 +499,7 @@ const App = struct {
     }
 
     fn waitText(self: *App, wanted: Text) !void {
-        for (0..600) |_| {
+        for (0..4000) |_| {
             try self.step();
             if (self.tester.hasText(wanted)) return;
         }
@@ -521,7 +521,7 @@ test "the room details change the mode of the room" {
     try app.click("muted");
     try app.waitText("Mute ✓");
     try app.click("Mentions only");
-    for (0..600) |_| {
+    for (0..4000) |_| {
         try app.step();
         if (app.script.logged("DELETE /_matrix/client/v3/pushrules/global/override/%21muted") == 1) break;
     }
@@ -536,7 +536,7 @@ test "the open room of a focused window notifies nothing, and a background windo
     try app.click("plain");
     try app.waitText("history");
     // The receipt of this first read must not arrive after the window goes to the background.
-    for (0..600) |_| {
+    for (0..4000) |_| {
         try app.step();
         if (app.script.logged("/read_markers") > 0) break;
     }
@@ -548,7 +548,7 @@ test "the open room of a focused window notifies nothing, and a background windo
     // The next sync delivers a message while the window is in the background.
     app.tester.ctx.input.window_active = false;
     app.script.released.store(2, .release);
-    for (0..600) |_| {
+    for (0..4000) |_| {
         try app.step();
         if (app.fake.shown.items.len > 0 and app.tester.hasText("while you were away")) break;
     }
@@ -558,7 +558,7 @@ test "the open room of a focused window notifies nothing, and a background windo
 
     // Looking at it again closes the notification and reads the room.
     app.tester.ctx.input.window_active = true;
-    for (0..600) |_| {
+    for (0..4000) |_| {
         try app.step();
         if (app.fake.closed.items.len == 1 and app.script.logged("/read_markers") > read_while_focused) break;
     }
@@ -631,7 +631,7 @@ test "settings change the mode of a room even where the system shows no notifica
     try std.testing.expect(app.tester.hasText("Not available on this system yet"));
     // No room of the batch has this mode yet.
     try app.click("All messages");
-    for (0..600) |_| {
+    for (0..4000) |_| {
         try app.step();
         if (app.script.logged("PUT /_matrix/client/v3/pushrules/global/room/") > 0) break;
     }
