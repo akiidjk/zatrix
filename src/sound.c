@@ -121,6 +121,8 @@ ma_decoder *zatrix_decoder_open(const void *bytes, size_t len, int format) {
     if (!self) return NULL;
     ma_decoder_config config = ma_decoder_config_init(ma_format_f32, channels, rate);
     config.encodingFormat = formats[format];
+    // Without these, a jump in an MP3 decodes everything before it.
+    config.seekPointCount = 64;
     config.allocationCallbacks.onMalloc = take;
     config.allocationCallbacks.onRealloc = change;
     config.allocationCallbacks.onFree = give;

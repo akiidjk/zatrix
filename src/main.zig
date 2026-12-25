@@ -703,6 +703,7 @@ test {
     _ = @import("media_player_test.zig");
     _ = @import("OggOpus.zig");
     _ = @import("sandbox.zig");
+    _ = @import("SoundHelper.zig");
 }
 
 test "build details open and close without a session" {

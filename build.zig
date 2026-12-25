@@ -10,6 +10,7 @@ pub fn build(b: *std.Build) void {
     if (b.graph.needed_lazy_dependencies.count() != 0) return;
     const build_options = b.addOptions();
     build_options.addOption(bool, "crypto_enabled", crypto_enabled);
+    build_options.addOption(usize, "fuzz_rounds", b.option(usize, "fuzz-rounds", "Damaged sound files to try in the tests") orelse 300);
     const build_options_mod = build_options.createModule();
     const module = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
