@@ -9,6 +9,7 @@ const Inbox = @import("../Inbox.zig");
 const Action = @import("Action.zig");
 const Crypto = @import("Crypto.zig");
 const Media = @This();
+const ui = @import("nanoui").ui;
 const Picture = @import("../Picture.zig");
 const ImageCache = @import("../ui/ImageCache.zig");
 const gpa = std.heap.c_allocator;
@@ -21,6 +22,7 @@ const events = matrix.media_events;
 pub const max_transfers = 3;
 /// Largest file that `fetch_media` returns in memory. `save_media` streams larger ones.
 pub const max_fetch_bytes: u64 = 50 * 1024 * 1024;
+const max_still_bytes = 512 * 1024;
 pub const max_save_bytes: u64 = 4 * 1024 * 1024 * 1024;
 pub const cache_config: matrix.MediaCache.Config = .{
     .max_bytes = 256 * 1024 * 1024,
@@ -232,7 +234,18 @@ fn execute(self: *Media, slot: *Slot, job: Job) anyerror!?Outcome {
             };
             break :blk outcome;
         },
-        .fetch_thumbnail => |r| try self.thumbnail(a, slot, job, r),
+        .fetch_thumbnail => |r| blk: {
+            const outcome = try self.thumbnail(a, slot, job, r);
+            const side = r.still orelse break :blk outcome;
+            if (outcome != .media) break :blk outcome;
+            // A server may answer with the whole picture, whose size once decoded nobody knows.
+            if (outcome.media.bytes.len > max_still_bytes) break :blk refuse(.no_thumbnail);
+            const picture = ui.decodeImage(a, outcome.media.bytes, side) catch |err| {
+                if (@as(anyerror, err) == error.OutOfMemory) return error.OutOfMemory;
+                break :blk refuse(.no_thumbnail);
+            };
+            break :blk .{ .still = .{ .bgra = picture.bgra, .width = picture.w, .height = picture.h } };
+        },
         .save_media => |r| try self.save(a, slot, job, r.source, r.path, r.overwrite),
         .send_media => |*r| try self.upload(a, slot, job, r),
         .set_avatar => |r| try setAvatar(a, slot, job, r.path),

@@ -221,3 +221,48 @@ test "leaving the session frees the timeline and forgets where it was" {
     try std.testing.expect(!t.ctx.scroll.contains(id) and t.ctx.retain.lists.items.len == 0);
     try std.testing.expectEqual(0, s.ws.room_states.count());
 }
+
+test "a GIF moves only while it is seen, and nothing of it is left after the session" {
+    var s: Scene = undefined;
+    try s.init(300);
+    defer s.deinit();
+    s.all[299].body = "m299. moving";
+    s.all[299].media = .{ .msgtype = .image, .body = "moving.gif", .source = .{ .plain = try matrix.MxcUri.parse(picture_uri) } };
+    try std.testing.expect(s.ws.image_cache.put(picture_uri, @embedFile("testdata/moving.gif"), "image/gif"));
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&s, Scene.view), .{ .width = 700, .height = 600 });
+    defer t.deinit();
+    // The test sets the clock.
+    t.dt = 0;
+    t.time = 1;
+    t.settle(0.1);
+    const images = &t.text.images;
+    const steps = images.anims.steps;
+    try std.testing.expect(steps > 0 and t.ctx.gif_due != null);
+    t.time += 0.11;
+    t.frame();
+    try std.testing.expect(images.anims.steps > steps);
+    // A hidden window does not wake for it.
+    try std.testing.expect(t.ctx.frame_in != null and t.ctx.frame_in_hidden == null);
+
+    // Out of view it stands still, first while its row is still built and then without it.
+    for ([_]f32{ 700, 5_000 }) |by| {
+        t.scroll(300, 300, by);
+        t.frame();
+        try std.testing.expect(t.ctx.gif_due == null);
+        const stopped = images.anims.steps;
+        t.time += 1;
+        t.frame();
+        try std.testing.expectEqual(stopped, images.anims.steps);
+    }
+    try t.clickText("Jump to latest");
+    t.frame();
+    t.frame();
+    try std.testing.expect(t.ctx.gif_due != null);
+
+    s.ws.resetSession(io, &t.ctx);
+    try std.testing.expectEqual(0, s.ws.image_cache.entries.count());
+    try std.testing.expectEqual(0, images.anims.players.count());
+    try std.testing.expectEqual(0, images.decoded.count());
+    try std.testing.expect(std.mem.allEqual(u8, images.pixels, 0));
+}

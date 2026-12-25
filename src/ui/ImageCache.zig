@@ -16,6 +16,9 @@ pub const max_entry_bytes: usize = 8 * 1024 * 1024;
 pub const Entry = struct {
     bytes: []u8,
     content_type: ?[]u8,
+    /// Set for `bytes` that are decoded pixels.
+    width: u32 = 0,
+    height: u32 = 0,
     last_used: u64,
 };
 
@@ -182,7 +185,15 @@ pub fn contains(self: *const ImageCache, key: Text) bool {
 pub fn put(self: *ImageCache, key: Text, bytes: Text, content_type: ?Text) bool {
     if (key.len == 0 or bytes.len == 0 or bytes.len > max_entry_bytes or bytes.len > self.cap_bytes) return false;
     if (!looksLikeSupportedImage(bytes, content_type)) return false;
+    return self.insert(key, bytes, content_type, 0, 0);
+}
 
+/// Keeps a copy of a decoded picture, in premultiplied BGRA.
+pub fn putPixels(self: *ImageCache, key: Text, bgra: Text, width: u32, height: u32) bool {
+    return self.insert(key, bgra, null, width, height);
+}
+
+fn insert(self: *ImageCache, key: Text, bytes: Text, content_type: ?Text, width: u32, height: u32) bool {
     const z = session_mod.zeroing_gpa;
     if (self.entries.getPtr(key)) |existing| {
         const next_total = self.total_bytes - existing.bytes.len + bytes.len;
@@ -195,6 +206,8 @@ pub fn put(self: *ImageCache, key: Text, bytes: Text, content_type: ?Text) bool 
         if (existing.content_type) |old_ct| z.free(old_ct);
         existing.bytes = copy;
         existing.content_type = ct_copy;
+        existing.width = width;
+        existing.height = height;
         self.total_bytes = next_total;
         self.clock +%= 1;
         existing.last_used = self.clock;
@@ -213,6 +226,8 @@ pub fn put(self: *ImageCache, key: Text, bytes: Text, content_type: ?Text) bool 
     self.entries.put(z, key_copy, .{
         .bytes = bytes_copy,
         .content_type = ct_copy,
+        .width = width,
+        .height = height,
         .last_used = self.clock,
     }) catch return false;
     self.total_bytes += bytes_copy.len;
@@ -315,10 +330,24 @@ pub fn fittedBox(raw_w: ?u64, raw_h: ?u64, max_w: f32, max_h: f32) ui.Size {
 }
 
 /// The middle square of a picture, as `ui.image` takes it.
-fn middle(size: ui.Size) [4]f32 {
+pub fn middle(size: ui.Size) [4]f32 {
     const x = if (size.w > size.h) (1 - size.h / size.w) / 2 else 0;
     const y = if (size.h > size.w) (1 - size.w / size.h) / 2 else 0;
     return .{ x, y, 1 - x, 1 - y };
+}
+
+/// NanoUI keeps what it drew after the pictures are gone here: decoded, in its atlas, and as the
+/// frames of a GIF. Those can come from encrypted rooms, so a sign-out wipes them.
+pub fn forgetDrawn(c: *ui.Context) void {
+    const images = &c.text.images;
+    var players = images.anims.players.valueIterator();
+    while (players.next()) |playing| for ([_][]u8{ playing.player.canvas, playing.player.saved }) |frame| std.crypto.secureZero(u8, frame);
+    images.anims.deinit(images.gpa);
+    images.anims = .{};
+    for (images.decoded.values()) |decoded| if (decoded) |picture| std.crypto.secureZero(u8, picture.bgra);
+    images.trimDecoded();
+    std.crypto.secureZero(u8, images.pixels);
+    images.invalidateAtlas();
 }
 
 /// A square that the picture covers. False if it cannot be read.

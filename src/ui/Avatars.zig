@@ -12,9 +12,8 @@ const gpa = std.heap.c_allocator;
 /// Twice the largest one drawn, for dense screens.
 const pixels = 96;
 const max_loading = 2;
-/// Servers may answer with the whole picture. A few large ones would push each other out of the cache.
-const max_bytes = 512 * 1024;
 
+/// Decoded pictures, so that a GIF stands still.
 cache: ImageCache = .{ .cap_entries = 512 },
 /// Hashes of the pictures asked for. One that fails is not asked for again in this session.
 asked: std.AutoHashMapUnmanaged(u64, void) = .empty,
@@ -48,9 +47,15 @@ pub fn picture(self: *Avatars, c: *ui.Context, box: ui.Div, url: ?Text, side: f3
     const seen = rect.y < c.size.h and rect.y + rect.h > 0;
     // A message can show the same file in full.
     const key = c.print("avatar:{s}", .{uri.bytes});
-    if (self.cache.peek(key)) |bytes| {
+    if (self.cache.entries.get(key)) |entry| {
         if (seen) _ = self.cache.get(key);
-        return bytes.len > 0 and ImageCache.thumbnail(c, key, bytes, side, radius);
+        return entry.bytes.len > 0 and ui.image(c, .{
+            .key = key,
+            .source = .{ .pixels = .{ .bgra = entry.bytes, .width = entry.width, .height = entry.height } },
+            .box = .{ .w = side, .h = side },
+            .radius = radius,
+            .part = ImageCache.middle(.{ .w = @floatFromInt(entry.width), .h = @floatFromInt(entry.height) }),
+        });
     }
     if (seen and self.load) self.request(uri, key);
     return false;
@@ -70,6 +75,7 @@ fn request(self: *Avatars, uri: matrix.MxcUri, key: Text) void {
         .width = pixels,
         .height = pixels,
         .method = .crop,
+        .still = pixels,
     } }) orelse return;
     self.loading.put(gpa, id, {}) catch {};
 }
@@ -79,11 +85,12 @@ pub fn complete(self: *Avatars, action: *Inbox.Action) bool {
     if (!self.loading.remove(action.id)) return false;
     defer action.deinit();
     const outcome = action.outcome.?;
-    if (outcome != .media) return true;
+    const broken = outcome == .failed and outcome.failed.kind == .no_thumbnail;
+    if (outcome != .still and !broken) return true;
     var buffer: [512]u8 = undefined;
     const key = std.fmt.bufPrint(&buffer, "avatar:{s}", .{action.request.fetch_thumbnail.content.source.plain.bytes}) catch return true;
     // Evicted later, it may load again.
     _ = self.asked.remove(std.hash.Wyhash.hash(0, key));
-    if (outcome.media.bytes.len > max_bytes or !self.cache.put(key, outcome.media.bytes, outcome.media.content_type)) self.cache.putBroken(key);
+    if (broken or !self.cache.putPixels(key, outcome.still.bgra, outcome.still.width, outcome.still.height)) self.cache.putBroken(key);
     return true;
 }

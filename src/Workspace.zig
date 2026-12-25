@@ -583,7 +583,10 @@ fn submitSilentAction(self: *Workspace, id: ?u64) void {
 
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.search.deinit();
-    if (c) |ctx| MessageText.clearSelection(ctx);
+    if (c) |ctx| {
+        MessageText.clearSelection(ctx);
+        ImageCache.forgetDrawn(ctx);
+    }
     // Deinitialize readers before worker so neither reader can dereference `worker.crypto` after deinit.
     self.reader.deinit(io);
     self.media_reader.deinit(io);

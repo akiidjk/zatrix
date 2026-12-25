@@ -151,6 +151,8 @@ pub const Thumbnail = struct {
     width: u32,
     height: u32,
     method: matrix.media.ThumbnailMethod = .scale,
+    /// Asks for `Outcome.still`, with neither side longer than this.
+    still: ?u32 = null,
 };
 
 pub const SendMedia = struct {
@@ -227,6 +229,8 @@ pub const Outcome = union(enum) {
     recovered: Crypto.Recovered,
     imported: Crypto.ImportResult,
     media: struct { bytes: Text, content_type: ?Text },
+    /// Premultiplied BGRA of the first frame.
+    still: struct { bgra: Text, width: u32, height: u32 },
     sent: struct { event_id: Text },
     failed: Failure,
 };
