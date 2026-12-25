@@ -6,7 +6,7 @@ const std = @import("std");
 const MediaPlayer = @import("MediaPlayer.zig");
 const sandbox = @import("sandbox.zig");
 const helper = @import("SoundHelper.zig");
-const SystemSound = @import("SystemSound.zig");
+const SystemClip = @import("SystemClip.zig");
 const Sound = @This();
 const Text = []const u8;
 const MediaBackend = MediaPlayer.MediaBackend;
@@ -73,10 +73,7 @@ const Clip = struct {
     fn greet(self: *Clip, bytes: Text) !helper.Reply {
         self.watchdog.arm(self.sound.open_ms);
         defer self.watchdog.disarm();
-        var size: [8]u8 = undefined;
-        std.mem.writeInt(u64, &size, bytes.len, .little);
-        try sandbox.writeAll(self.process.input(), &size);
-        try sandbox.writeAll(self.process.input(), bytes);
+        try helper.writeClip(self.process.input(), bytes);
         return helper.Reply.read(self.process.output());
     }
 
@@ -113,7 +110,7 @@ fn open(ctx: ?*anyopaque, bytes: Text, cancel: *const MediaBackend.Cancel) Error
     };
 }
 
-fn step(_: ?*anyopaque, handle: *anyopaque, _: bool) Error!MediaBackend.Step {
+fn step(_: ?*anyopaque, handle: *anyopaque, _: ?MediaBackend.Wanted) Error!MediaBackend.Step {
     const clip: *Clip = @ptrCast(@alignCast(handle));
     var result: MediaBackend.Step = .idle;
     if (!clip.ended and clip.speaker.room() >= clip.chunk.len) {
@@ -162,7 +159,7 @@ fn setOutput(_: ?*anyopaque, handle: *anyopaque, value: MediaBackend.Output) voi
 
 fn position(_: ?*anyopaque, handle: *anyopaque) u64 {
     const clip: *Clip = @ptrCast(@alignCast(handle));
-    return (clip.base + clip.speaker.heard()) / per_ms;
+    return (clip.base + clip.speaker.played()) / per_ms;
 }
 
 fn close(_: ?*anyopaque, handle: *anyopaque) void {
@@ -177,7 +174,7 @@ fn close(_: ?*anyopaque, handle: *anyopaque) void {
 }
 
 /// Kills a helper that does not answer in time, which ends the read or write that waits for it.
-const Watchdog = struct {
+pub const Watchdog = struct {
     io: Io,
     process: *sandbox.Process,
     cancel: *const MediaBackend.Cancel,
@@ -189,10 +186,10 @@ const Watchdog = struct {
     quit: bool = false,
 
     /// For a helper that is no longer needed.
-    const grace_ms = 250;
+    pub const grace_ms = 250;
     const tick_ms = 10;
 
-    fn start(self: *Watchdog) !void {
+    pub fn start(self: *Watchdog) !void {
         self.thread = try .spawn(.{}, run, .{self});
     }
 
@@ -204,15 +201,15 @@ const Watchdog = struct {
         self.changed.signal(self.io);
     }
 
-    fn arm(self: *Watchdog, ms: u32) void {
+    pub fn arm(self: *Watchdog, ms: u32) void {
         self.set(ms, false);
     }
 
-    fn disarm(self: *Watchdog) void {
+    pub fn disarm(self: *Watchdog) void {
         self.set(null, false);
     }
 
-    fn stop(self: *Watchdog) void {
+    pub fn stop(self: *Watchdog) void {
         self.set(null, true);
         self.thread.join();
     }
@@ -483,6 +480,11 @@ const Speaker = struct {
         return @min(taken, taken + self.after.load(.acquire) -| self.latency.load(.acquire));
     }
 
+    /// The same, and goes on in the silence after the last frame.
+    fn played(self: *const Speaker) u64 {
+        return self.taken.load(.acquire) + self.after.load(.acquire) -| self.latency.load(.acquire);
+    }
+
     fn isHeard(self: *const Speaker) bool {
         return self.running.load(.acquire) and self.taken.load(.acquire) == self.pushed.raw and self.after.load(.acquire) >= self.latency.load(.acquire);
     }
@@ -495,7 +497,7 @@ const expectEqual = testing.expectEqual;
 const tone = @embedFile("testdata/mono.ogg");
 
 /// The real program as the helper, and no sound device.
-fn testSound() Sound {
+pub fn testSound() Sound {
     return .{ .io = testing.io, .output = .silent, .exe = @import("build_options").helper_exe };
 }
 
@@ -507,9 +509,27 @@ fn testOpen(sound: *Sound, bytes: Text) anyerror!*Clip {
 }
 
 /// No helper runs any more, nor waits to be reaped.
-fn expectNoHelper() !void {
+pub fn expectNoHelper() !void {
     if (builtin.os.tag == .windows) return;
-    try expectEqual(-1, std.c.waitpid(-1, null, std.c.W.NOHANG));
+    if (builtin.os.tag != .linux) return expectEqual(-1, std.c.waitpid(-1, null, std.c.W.NOHANG));
+    var proc = try Io.Dir.openDirAbsolute(testing.io, "/proc", .{ .iterate = true });
+    defer proc.close(testing.io);
+    var all = proc.iterate();
+    while (try all.next(testing.io)) |entry| {
+        if (!std.ascii.isDigit(entry.name[0])) continue;
+        var path: [64]u8 = undefined;
+        var buffer: [1024]u8 = undefined;
+        // It may have ended since, which no child of ours does before it is reaped.
+        const stat = proc.readFile(testing.io, try std.fmt.bufPrint(&path, "{s}/stat", .{entry.name}), &buffer) catch continue;
+        const name = stat[std.mem.findScalar(u8, stat, '(').? + 1 .. std.mem.findScalarLast(u8, stat, ')').?];
+        var fields = std.mem.tokenizeScalar(u8, stat[std.mem.findScalarLast(u8, stat, ')').? + 1 ..], ' ');
+        _ = fields.next();
+        if (try std.fmt.parseInt(std.c.pid_t, fields.next().?, 10) != std.c.getpid()) continue;
+        // GDK-PixBuf keeps the sandbox of its last picture for half a minute.
+        if (std.mem.eql(u8, name, "bwrap") or std.mem.startsWith(u8, name, "glycin")) continue;
+        std.debug.print("left: {s}\n", .{stat});
+        return error.HelperLeft;
+    }
 }
 
 test "the helper decodes what this process would" {
@@ -540,7 +560,7 @@ test "the helper decodes what this process would" {
 }
 
 /// Opens a clip that needs the decoder of the system. Only CI promises one.
-fn openAac(sound: *Sound, bytes: Text) anyerror!*Clip {
+pub fn openAac(sound: *Sound, bytes: Text) anyerror!*Clip {
     return testOpen(sound, bytes) catch |err| {
         const may_lack = builtin.os.tag != .linux or !@import("build_options").require_decoders;
         return if (err == error.Unsupported and may_lack) error.SkipZigTest else err;
@@ -628,7 +648,7 @@ test "without the library, a decoder or a sound to decode, an MP4 file is unsupp
 
     try tmp.dir.deleteFile(testing.io, "libgstreamer-1.0.so.0");
     var folder: [Io.Dir.max_path_bytes]u8 = undefined;
-    if (SystemSound.pluginFolder(&folder)) |plugins| {
+    if (SystemClip.pluginFolder(&folder)) |plugins| {
         // All there is but a decoder.
         try tmp.dir.createDir(testing.io, "gstreamer-1.0", .default_dir);
         const lib = std.fs.path.dirname(plugins).?;
@@ -647,21 +667,26 @@ test "without the library, a decoder or a sound to decode, an MP4 file is unsupp
     try expectNoHelper();
 }
 
+/// The entry of the first track that says "in this file" gets a location instead.
+pub fn pointElsewhere(source: Text, location: Text) ![]u8 {
+    const end = std.mem.find(u8, source, "url ").? + 8;
+    const file = try std.mem.concat(testing.allocator, u8, &.{ source[0..end], location, "\x00", source[end..] });
+    file[end - 1] = 0;
+    for ([_]Text{ "moov", "trak", "mdia", "minf", "dinf", "dref", "url " }) |name| {
+        const size = file[std.mem.find(u8, file, name).? - 4 ..][0..4];
+        std.mem.writeInt(u32, size, std.mem.readInt(u32, size, .big) + @as(u32, @intCast(location.len + 1)), .big);
+    }
+    return file;
+}
+
 test "an MP4 file that points to another file or an address brings nothing of it" {
     const source = @embedFile("testdata/tone.m4a");
     var sound = testSound();
     close(null, try openAac(&sound, source));
     for ([_]Text{ "file:///etc/passwd", "http://127.0.0.1:9/a.m4a" }) |location| {
         errdefer std.debug.print("{s}\n", .{location});
-        // The entry that says "in this file" gets a location instead.
-        const end = std.mem.find(u8, source, "url ").? + 8;
-        const file = try std.mem.concat(testing.allocator, u8, &.{ source[0..end], location, "\x00", source[end..] });
+        const file = try pointElsewhere(source, location);
         defer testing.allocator.free(file);
-        file[end - 1] = 0;
-        for ([_]Text{ "moov", "trak", "mdia", "minf", "dinf", "dref", "url " }) |name| {
-            const size = file[std.mem.find(u8, file, name).? - 4 ..][0..4];
-            std.mem.writeInt(u32, size, std.mem.readInt(u32, size, .big) + @as(u32, @intCast(location.len + 1)), .big);
-        }
         const clip = testOpen(&sound, file) catch |err| {
             try expectEqual(error.Unsupported, err);
             continue;
@@ -728,13 +753,16 @@ fn expectLocked(openClip: *const fn (*Sound, Text) anyerror!*Clip, bytes: Text) 
     _ = std.c.close(pipe[1]);
     var byte: [1]u8 = undefined;
     try expectEqual(0, std.c.read(pipe[0], &byte, 1));
+    try expectSandbox(&clip.process);
+}
 
+pub fn expectSandbox(process: *const sandbox.Process) !void {
     var path: [64]u8 = undefined;
     var buffer: [8192]u8 = undefined;
-    const status = try Io.Dir.cwd().readFile(testing.io, try std.fmt.bufPrint(&path, "/proc/{d}/status", .{clip.process.child.id.?}), &buffer);
+    const status = try Io.Dir.cwd().readFile(testing.io, try std.fmt.bufPrint(&path, "/proc/{d}/status", .{process.child.id.?}), &buffer);
     try expect(std.mem.find(u8, status, "NoNewPrivs:\t1\n") != null);
     try expect(std.mem.find(u8, status, "Seccomp:\t2\n") != null);
-    const limits = try Io.Dir.cwd().readFile(testing.io, try std.fmt.bufPrint(&path, "/proc/{d}/limits", .{clip.process.child.id.?}), &buffer);
+    const limits = try Io.Dir.cwd().readFile(testing.io, try std.fmt.bufPrint(&path, "/proc/{d}/limits", .{process.child.id.?}), &buffer);
     const cpu = limits[std.mem.find(u8, limits, "Max cpu time").? + 12 ..];
     var values = std.mem.tokenizeScalar(u8, cpu, ' ');
     for (0..2) |_| try testing.expectEqualStrings("7200", values.next().?);
@@ -778,7 +806,7 @@ test "a bad helper costs the clip and little time" {
         if (case.opens) {
             const clip = try testOpen(&sound, "clip");
             defer close(null, clip);
-            try testing.expectError(error.Failed, step(null, clip, false));
+            try testing.expectError(error.Failed, step(null, clip, null));
         } else try testing.expectError(error.Failed, testOpen(&sound, "clip"));
         try expect(begin.untilNow(testing.io, .awake).toMilliseconds() < 3000);
         try expectNoHelper();

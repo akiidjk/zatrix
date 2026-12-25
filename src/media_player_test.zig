@@ -632,3 +632,23 @@ test "a call that hangs is canceled by another clip and by shutting down" {
         try expectEqual(.idle, rig.state());
     }
 }
+
+test "the backend knows the clock when it makes a frame, so that it can leave out late ones" {
+    var rig: Rig = .{};
+    rig.start();
+    defer rig.deinit();
+    try rig.untilState(.playing);
+    try rig.until(@as(u64, 0), struct {
+        fn done(r: *Rig, _: u64) bool {
+            r.tick(5);
+            const clock = r.fake.clock_ms.load(.acquire);
+            return clock > 300 and clock <= r.position();
+        }
+    }.done);
+    rig.player.seek(100);
+    try rig.until(@as(u64, 100), struct {
+        fn done(r: *Rig, ms: u64) bool {
+            return r.fake.clock_ms.load(.acquire) == ms;
+        }
+    }.done);
+}

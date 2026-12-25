@@ -38,6 +38,21 @@ The clips in `src/testdata` are generated tones of 500 Hz. With ffmpeg and `-map
 | `tone.m4a` | `sine=f=500:r=44100:d=1` | `-c:a aac -b:a 24k -metadata title=Tone` |
 | `fragments.m4a` | `sine=f=500:r=48000:d=4` | `-c:a aac -b:a 48k -movflags +frag_keyframe+empty_moov+default_base_moof -frag_duration 500000` |
 
+The videos show the number of each picture as eight bits, black or white, in the upper half, and red and blue in the lower half. So a test sees which picture it got, whether it is turned and whether its colours are right. All have 25 pictures a second. The filter is `color=c=black:s=SIZE:r=25:d=SECONDS,format=yuv420p,geq=lum='if(lt(Y,H/2),if(mod(floor(N/pow(2,floor(X*8/W))),2),235,16),if(lt(X,W/2),Y1,Y2))':cb='if(lt(Y,H/2),128,if(lt(X,W/2),U1,U2))':cr='if(lt(Y,H/2),128,if(lt(X,W/2),V1,V2))'`, with 81 41, 90 240 and 240 110 for the last six values, which are BT.601. Add `-map_metadata -1 -fflags +bitexact -flags:v +bitexact -flags:a +bitexact`:
+
+| File | Differs in | Options |
+| --- | --- | --- |
+| `count.mp4` | 64x48, 3 s, with `sine=f=500:r=48000:d=2` | `-c:v libx264 -preset slow -bf 3 -g 30 -crf 12 -color_range tv -colorspace smpte170m -c:a aac -b:a 24k` |
+| `odd.webm` | 63x47, 1 s, with the same sound | `-c:v libvpx-vp9 -g 10 -crf 10 -b:v 0 -color_range tv -colorspace smpte170m -c:a libopus -b:a 16k` |
+| `fragments.mp4` | 64x48, 3 s, then `select='not(eq(mod(n,5),2))'` | `-fps_mode vfr -c:v libx264 -bf 2 -g 15 -crf 12 -color_range tv -colorspace smpte170m -movflags +frag_keyframe+empty_moov+default_base_moof` |
+| `wide709.mp4` | 0.2 s, colours 63 32, 102 240, 240 118, then `setsar=2/1,setparams=range=tv:colorspace=bt709` | `-c:v libx264 -crf 8 -color_range tv -colorspace bt709` |
+| `full601.mp4` | 0.2 s, colours 76 29, 85 255, 255 107, then `setparams=range=pc` | `-c:v libx264 -crf 4 -color_range pc -colorspace smpte170m` |
+| `ten.mp4` | 0.2 s, 10 bits | `-vf format=yuv420p10le -c:v libx264 -crf 12` |
+| `pq.mp4` | 0.2 s, then `setparams=color_trc=smpte2084:color_primaries=bt2020:colorspace=bt2020nc:range=tv` | `-c:v libx264 -crf 12` |
+| `hevc.mp4` | 0.4 s | `-c:v libx265 -x265-params log-level=error:info=0 -tag:v hvc1 -crf 12 -color_range tv -colorspace smpte170m` |
+| `av1.webm` | 0.4 s | `-c:v libsvtav1 -crf 12 -color_range tv -colorspace smpte170m` |
+| `resized.webm` | 0.4 s of 64x48, then 0.4 s of 32x64, joined with `-f concat -c copy` | `-c:v libvpx -crf 4 -b:v 1M` |
+
 Tests that decode them need the packages in [release](release.md#optional-packages-on-linux) and are skipped without. `-Drequire-decoders=true` makes them fail instead, and CI sets it on Linux after a first run without the packages. The tests for a missing library and a missing decoder always run: they start the helper with a library folder of their own.
 
 ## Appearance
