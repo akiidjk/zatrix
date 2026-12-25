@@ -23,6 +23,8 @@ pub const max_transfers = 3;
 /// Largest file that `fetch_media` returns in memory. `save_media` streams larger ones.
 pub const max_fetch_bytes: u64 = 50 * 1024 * 1024;
 const max_still_bytes = 512 * 1024;
+/// For decoding such a picture. A small file can claim a huge one.
+const max_still_memory = 32 * 1024 * 1024;
 pub const max_save_bytes: u64 = 4 * 1024 * 1024 * 1024;
 pub const cache_config: matrix.MediaCache.Config = .{
     .max_bytes = 256 * 1024 * 1024,
@@ -235,16 +237,19 @@ fn execute(self: *Media, slot: *Slot, job: Job) anyerror!?Outcome {
             break :blk outcome;
         },
         .fetch_thumbnail => |r| blk: {
-            const outcome = try self.thumbnail(a, slot, job, r);
-            const side = r.still orelse break :blk outcome;
+            const side = r.still orelse break :blk try self.thumbnail(a, slot, job, r);
+            // The view frees the action, so only the small result goes there.
+            var scratch: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa);
+            defer scratch.deinit();
+            const outcome = try self.thumbnail(scratch.allocator(), slot, job, r);
             if (outcome != .media) break :blk outcome;
-            // A server may answer with the whole picture, whose size once decoded nobody knows.
+            // A server may answer with the whole picture.
             if (outcome.media.bytes.len > max_still_bytes) break :blk refuse(.no_thumbnail);
-            const picture = ui.decodeImage(a, outcome.media.bytes, side) catch |err| {
-                if (@as(anyerror, err) == error.OutOfMemory) return error.OutOfMemory;
-                break :blk refuse(.no_thumbnail);
-            };
-            break :blk .{ .still = .{ .bgra = picture.bgra, .width = picture.w, .height = picture.h } };
+            var bounded: Bounded = .{ .left = max_still_memory };
+            const memory = bounded.allocator();
+            const picture = ui.decodeImage(memory, outcome.media.bytes, side) catch break :blk refuse(.no_thumbnail);
+            defer memory.free(picture.bgra);
+            break :blk .{ .still = .{ .bgra = try a.dupe(u8, picture.bgra), .width = picture.w, .height = picture.h } };
         },
         .save_media => |r| try self.save(a, slot, job, r.source, r.path, r.overwrite),
         .send_media => |*r| try self.upload(a, slot, job, r),
@@ -252,6 +257,31 @@ fn execute(self: *Media, slot: *Slot, job: Job) anyerror!?Outcome {
         else => unreachable,
     };
 }
+
+/// Gives no more than `left` bytes at a time, and wipes what comes back.
+const Bounded = struct {
+    left: usize,
+
+    const child = session_mod.zeroing_gpa;
+
+    fn allocator(self: *Bounded) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = std.mem.Allocator.noResize, .remap = std.mem.Allocator.noRemap, .free = free } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self: *Bounded = @ptrCast(@alignCast(ctx));
+        if (len > self.left) return null;
+        const bytes = child.rawAlloc(len, alignment, ret_addr) orelse return null;
+        self.left -= len;
+        return bytes;
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *Bounded = @ptrCast(@alignCast(ctx));
+        child.rawFree(memory, alignment, ret_addr);
+        self.left += memory.len;
+    }
+};
 
 fn refuse(kind: Failure.Kind) Outcome {
     return .{ .failed = .{ .kind = kind, .retryable = kind == .offline } };

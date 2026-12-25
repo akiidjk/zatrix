@@ -1014,6 +1014,32 @@ test "a picture without a file is uploaded encrypted from memory, and stays off 
     try std.testing.expect(!try a.diskContains(bytes));
 }
 
+test "a picture that claims a huge size costs little memory, on either thread" {
+    var hub: TestHomeserver = undefined;
+    try hub.start(&rooms);
+    defer hub.deinit();
+    var a: Party = undefined;
+    try startAll(&hub, &.{.{ &a, alice, "A" }});
+    defer a.deinit();
+    try a.sync(1);
+    // 35 bytes that claim 8000 x 8000 points, which are 256 MB.
+    const hostile = "GIF89a\x40\x1f\x40\x1f\x80\x00\x00\x00\x00\x00\xff\xff\xff\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+    try std.testing.expectEqual(35, hostile.len);
+    const pixels = try gpa.alloc(u8, 340 * 340 * 4);
+    defer gpa.free(pixels);
+    @memset(pixels, 0x7f);
+    const large = try @import("nanoui").ui.png.encode(gpa, .{ .bytes = pixels, .width = 340, .height = 340 });
+    defer gpa.free(large);
+    for ([_]Text{ hostile, large }, [_]bool{ false, true }) |bytes, shows| {
+        const uri = try hub.addMedia(bytes);
+        var done = try a.act(.{ .fetch_thumbnail = .{ .content = .{ .msgtype = .image, .body = "", .source = .{ .plain = try .parse(uri) } }, .width = 96, .height = 96, .still = 96 } });
+        defer done.deinit();
+        if (shows) try std.testing.expectEqual(96, done.outcome.?.still.width) else try std.testing.expectEqual(.no_thumbnail, done.outcome.?.failed.kind);
+        // The view frees what comes with the action.
+        try std.testing.expect(done.arena.queryCapacity() < 256 * 1024);
+    }
+}
+
 test "a room that became encrypted takes no plaintext media, even before the next sync" {
     var hub: TestHomeserver = undefined;
     try hub.start(&rooms);
