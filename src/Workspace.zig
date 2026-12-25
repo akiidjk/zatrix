@@ -25,6 +25,7 @@ const Notifications = @import("ui/Notifications.zig");
 const MessageActions = @import("ui/MessageActions.zig");
 const Tray = @import("ui/Tray.zig");
 const MessageText = @import("ui/MessageText.zig");
+const TimelineRows = @import("ui/TimelineRows.zig");
 const Moderation = @import("ui/Moderation.zig");
 const Workspace = @This();
 const Text = []const u8;
@@ -132,43 +133,34 @@ pub const Draft = struct {
 
 pub const RoomState = struct {
     scroll_id: u64 = 0,
+    list: ui.VirtualList = .{},
+    rows: TimelineRows = .{},
     loaded_limit: usize = Inbox.Reader.default_page_size,
+    /// The end was in view when the timeline was last built.
     following: bool = true,
-    anchor_body_id: u64 = 0,
-    anchor_content_y: f32 = 0,
-    anchor_viewport_y: f32 = 0,
-    anchor_pos: ?i64 = null,
-    was_overscrolling: bool = false,
-    loading_older_anchor: bool = false,
-    older_load_settled: bool = false,
     has_seen_messages: bool = false,
     last_seen_pos: ?i64 = null,
     unread_below_count: usize = 0,
-    last_content_hash: u64 = 0,
-    last_box_w: f32 = 0,
-    last_window_w: f32 = 0,
-    last_show_load_older: bool = false,
     /// Scrolling near the top loads more.
     more_history: bool = false,
     /// How many messages the last load found, and how many loads in a row added none.
     loaded_messages: usize = 0,
     empty_loads: u8 = 0,
-    /// The oldest message in the scrolled content, as a hash of its key.
-    first_row: u64 = 0,
-    /// Older messages that are laid out above the content, to know their height before they go in.
-    staged_rows: usize = 0,
-    /// The text of the oldest message in the content, there and among the staged rows, and what each of
-    /// the two is below.
-    staged_ids: struct { body: u64 = 0, top: u64 = 0, old_body: u64 = 0, old_top: u64 = 0 } = .{},
 
-    fn pinnedMinPos(self: *const RoomState) ?i64 {
-        if (self.following) return null;
-        const unread_pin: ?i64 = self.last_seen_pos orelse if (self.has_seen_messages) @as(i64, 0) else null;
-        if (self.anchor_pos) |a| {
-            if (unread_pin) |s| return @min(a, s);
-            return a;
-        }
-        return unread_pin;
+    fn deinit(self: *RoomState, c: ?*ui.Context) void {
+        self.list.reset(c);
+        self.rows.deinit();
+    }
+
+    /// The oldest message that has to stay loaded: the one being read, or the first unread one.
+    pub fn pinnedMinPos(self: *const RoomState) ?i64 {
+        if (self.list.following()) return null;
+        const unread: ?i64 = self.last_seen_pos orelse if (self.has_seen_messages) 0 else null;
+        const rows = self.rows.rows.items;
+        const reading = for (rows[@min(self.list.top() orelse rows.len, rows.len)..]) |row| {
+            if (row.position) |at| break at;
+        } else return unread;
+        return @min(reading, unread orelse reading);
     }
 };
 
@@ -615,6 +607,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     var rs_iter = self.room_states.iterator();
     while (rs_iter.next()) |entry| {
         if (c) |ctx| purgeScrollId(ctx, entry.value_ptr.scroll_id);
+        entry.value_ptr.deinit(c);
         gpa.free(entry.key_ptr.*);
     }
     self.room_states.deinit(gpa);
@@ -802,37 +795,7 @@ fn monogram(c: *ui.Context, title: Text) Text {
     return c.print("{s}{s}", .{ first, if (words.next()) |word| initial(word) else "" });
 }
 
-fn messageKey(buf: *[64]u8, m: Inbox.Message, idx: usize) Text {
-    if (m.transaction_id) |txn_id| return txn_id;
-    if (m.event_id) |eid| return eid;
-    return std.fmt.bufPrint(buf, "msg:{d}", .{idx}) catch "msg";
-}
-
-/// How far below the box `top` the box `id` is in the last frame.
-fn distance(c: *const ui.Context, top: u64, id: u64) f32 {
-    return (c.rects.get(id) orelse return 0).y - (c.rects.get(top) orelse return 0).y;
-}
-
-fn rowHash(m: Inbox.Message, idx: usize) u64 {
-    var buf: [64]u8 = undefined;
-    return std.hash.Wyhash.hash(0, messageKey(&buf, m, idx));
-}
-
-fn hashMessages(messages: []const Inbox.Message) u64 {
-    var hasher = std.hash.Wyhash.init(messages.len);
-    for (messages) |m| {
-        if (m.event_id) |eid| hasher.update(eid);
-        if (m.transaction_id) |txn| hasher.update(txn);
-        hasher.update(m.sender);
-        hasher.update(&.{0});
-        hasher.update(m.body);
-        hasher.update(&.{@backingInt(m.delivery)});
-    }
-    return hasher.final();
-}
-
-fn renderSectionDivider(c: *ui.Context, key_str: Text, label: Text, emphasized: bool, mention_color: ui.Color) void {
-    ui.key(c, key_str);
+fn renderSectionDivider(c: *ui.Context, label: Text, emphasized: bool, mention_color: ui.Color) void {
     const bar = ui.div(c).row().wFull().itemsCenter().gap(10).py(12);
     defer bar.end();
     ui.div(c).grow().h(1).bg(if (emphasized) mention_color else c.theme.border).end();
@@ -850,40 +813,12 @@ fn queueSelect(self: *Workspace, id: Text) void {
     self.pending_select = copy;
 }
 
-/// Returns the vertical scroll offset that produced the current `c.rects` entries,
-/// accounting for NanoUI's retained wheel fast path (`c.retain.scroll_offsets`) and overscroll.
-fn rectScrollOffset(c: *const ui.Context, id: u64) f32 {
-    var retained_y: ?f32 = null;
-    for (c.retain.scroll_offsets.items) |saved| {
-        if (saved.id == id) {
-            retained_y = saved.y;
-            break;
-        }
-    }
-    const base = retained_y orelse c.scroll_seen.get(id) orelse ui.scrollOffset(c, id, .y);
-    return base + (c.overscroll.get(id) orelse 0);
-}
-
-/// Ensures retained wheel scroll frames cannot leave the "Jump to latest" bar stale when
-/// crossing the end-of-timeline boundary in an otherwise idle room.
+/// Layout can take the timeline to its end or away from it, after "Jump to latest" was drawn or not.
 pub fn afterFrame(self: *Workspace, c: *ui.Context) void {
     if (self.main_view != .timeline) return;
-    const id = self.selected orelse return;
-    const rs = self.room_states.getPtr(id) orelse return;
-    if (rs.scroll_id == 0) return;
-    const max_s = ui.scrollMax(c, rs.scroll_id);
-    if (max_s <= 0) return;
-    const at_end_now = ui.scrollAtEnd(c, rs.scroll_id);
-    if (c.stats.retained) {
-        if (at_end_now != rs.following or (rs.more_history and ui.scrollOffset(c, rs.scroll_id, .y) < history_lead)) {
-            c.retain.scroll_scene_ok = false;
-            c.frameIn(0);
-        }
-    } else if (rs.following or ui.scrollOffset(c, rs.scroll_id, .y) >= max_s - 120) {
-        // Near or at the end, the next wheel notch can cross the Jump-to-latest threshold;
-        // build directly on that scroll event instead of serving a stale retained scene.
-        c.retain.scroll_scene_ok = false;
-    }
+    const rs = self.room_states.getPtr(self.selected orelse return) orelse return;
+    if (rs.list.following() != rs.following) c.frameIn(0);
+    self.reader.setPinnedMinPos(rs.pinnedMinPos());
 }
 
 /// How far from the top, in points, older messages start to load.
@@ -896,7 +831,7 @@ const max_empty_loads = 5;
 const history_retry_ms = 30_000;
 
 /// Loads the messages before the shown ones, from the cache first and then from the server.
-fn loadHistory(self: *Workspace, c: *ui.Context, rs: *RoomState, room_id: Text) void {
+fn loadHistory(self: *Workspace, c: *ui.Context, room_id: Text) void {
     if (!self.reader.loadOlder()) {
         if (!self.reader.has_server_gap or self.backfill_action_id != null) return;
         self.history_failed = null;
@@ -904,15 +839,10 @@ fn loadHistory(self: *Workspace, c: *ui.Context, rs: *RoomState, room_id: Text) 
         // The top of the timeline tells how it goes.
         self.submitSilentAction(self.backfill_action_id);
     }
-    // At the end, the newest message stays in view instead.
-    if (!rs.following) {
-        rs.loading_older_anchor = true;
-        rs.older_load_settled = false;
-    }
     c.changed = true;
 }
 
-fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, messages: []const Inbox.Message, allow_load_older: bool, current_user: ?Text) void {
+pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, messages: []const Inbox.Message, allow_load_older: bool, current_user: ?Text) void {
     const sys = design.presets[0].withCustomization(self.customization);
     const mention_color = if (c.theme.dark) ui.Color.hex(0xe05252) else ui.Color.hex(0xd14343);
     // While switching rooms, doing an initial load, or recovering from a failed initial read,
@@ -931,323 +861,96 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
         return;
     }
 
-    var fallback_state: RoomState = .{};
-    const rs: *RoomState = self.roomStateEntryAlloc(room.id) catch &fallback_state;
+    const rs: *RoomState = self.roomStateEntryAlloc(room.id) catch return;
+    if (!self.reader.loading_older and !self.reader.failed and allow_load_older) rs.loaded_limit = self.reader.limit;
 
-    const scroll_key = c.print("timeline:{d}:{s}", .{ self.session_generation, room.id });
-    const scroll_id = ui.scrollBox(c, .{
-        .width = .fill,
-        .grow = 1,
-        .follow_end = true,
-        .padding = .all(if (c.size.w < design.space.compact_breakpoint) 14 else 20),
-        .gap = 0,
-    }, scroll_key);
-    rs.scroll_id = scroll_id;
-    self.trackScrollId(scroll_id);
-
-    const prev_box_rect = c.rects.get(scroll_id);
-    const prev_scroll = ui.scrollOffset(c, scroll_id, .y);
-    const prev_max = ui.scrollMax(c, scroll_id);
-    const at_end_geom = ui.scrollAtEnd(c, scroll_id);
-    const rect_scroll = rectScrollOffset(c, scroll_id);
-    const dragging_thumb = if (c.scrollbar_drag) |d| d.id == scroll_id else false;
-    const overscrolling = @abs(c.overscroll.get(scroll_id) orelse 0) > 0.05;
-    const box_w: f32 = if (prev_box_rect) |r| r.w else 0;
-    const win_w: f32 = c.size.w;
-    const width_changed = (box_w > 0 and rs.last_box_w > 0 and @abs(box_w - rs.last_box_w) > 0.5) or
-        (win_w > 0 and rs.last_window_w > 0 and @abs(win_w - rs.last_window_w) > 0.5);
-
-    if (!self.reader.loading_older and !self.reader.failed and rs.loaded_limit != self.reader.limit and allow_load_older) {
-        rs.loaded_limit = self.reader.limit;
-    }
-    if (self.reader.failed and !self.reader.loading_older) {
-        rs.loading_older_anchor = false;
-        rs.older_load_settled = false;
-    }
-
-    // While actively scrubbing the scrollbar or rubber-banding, discard the old anchor so we
-    // recapture cleanly from the user's final position without applying a stale pre-gesture delta.
-    const settling_overscroll = !overscrolling and rs.was_overscrolling;
-    if (dragging_thumb or overscrolling) {
-        rs.anchor_body_id = 0;
-    }
-    rs.was_overscrolling = overscrolling;
-    if (settling_overscroll) {
-        rs.anchor_body_id = 0;
-        c.frameIn(0);
-    }
-
-    // Run anchor compensation BEFORE considering `rs.following = true`, so a layout clamp
-    // (e.g. widening the window and shortening wrapped messages above the viewport) pulls the
-    // offset back to the anchored message instead of erasing the anchor and unread boundary.
-    // Preserve any user wheel delta (`prev_scroll - scroll_seen`) that arrived after the last
-    // full layout so anchor compensation never undoes concurrent wheel input.
-    var adjusted = false;
-    if (rs.anchor_body_id != 0 and prev_box_rect != null and (!rs.following or rs.loading_older_anchor) and !dragging_thumb and !overscrolling and !settling_overscroll) {
-        if (c.rects.get(rs.anchor_body_id)) |anchor_rect| {
-            const new_content_y = (anchor_rect.y - prev_box_rect.?.y) + rect_scroll;
-            const delta = new_content_y - rs.anchor_content_y;
-            if (@abs(delta) > 0.5) {
-                const layout_scroll = c.scroll_seen.get(scroll_id) orelse prev_scroll;
-                const user_wheel_delta = prev_scroll - layout_scroll;
-                const desired_scroll = @max(0, new_content_y - rs.anchor_viewport_y + user_wheel_delta);
-                if (@abs(desired_scroll - prev_scroll) > 0.5) {
-                    ui.setScrollOffset(c, scroll_id, .y, desired_scroll);
-                    c.scroll_follow.put(c.gpa, scroll_id, false) catch {};
-                    adjusted = true;
-                    c.frameIn(0);
-                }
-                rs.anchor_content_y = new_content_y;
-                rs.anchor_viewport_y = new_content_y - desired_scroll;
-            }
-        }
-    }
-
-    // Keep explicit follow intent synchronized with NanoUI's `scroll_follow`.
-    if (adjusted or (prev_max > 0 and !at_end_geom)) {
-        rs.following = false;
-    } else if (at_end_geom and !rs.loading_older_anchor) {
-        if (rs.following or !width_changed) {
-            rs.following = true;
-            c.scroll_follow.put(c.gpa, scroll_id, true) catch {};
-        }
-    }
     if (self.follow_sent) {
         self.follow_sent = false;
-        ui.scrollToEnd(c, scroll_id);
-        c.scroll_follow.put(c.gpa, scroll_id, true) catch {};
-        rs.following = true;
-        rs.anchor_body_id = 0;
-        rs.anchor_pos = null;
+        rs.list.scrollToEnd(c);
     }
-    const at_end = rs.following;
-
-    // Always complete `loading_older_anchor` after one post-load layout pass (even on 0-delta or missing anchor).
-    if (rs.loading_older_anchor and !self.reader.loading_older) {
-        if (rs.older_load_settled or adjusted) {
-            rs.loading_older_anchor = false;
-            rs.older_load_settled = false;
-        } else {
-            rs.older_load_settled = true;
-            c.frameIn(0);
-        }
-    }
-
-    const content_hash = hashMessages(messages);
-    // Older messages, and a copy of the message below them, are first laid out where nobody sees them, as
-    // their height is not known yet. One frame later they are in the content, whose scroll position moves
-    // with them.
-    const fresh: usize = if (at_end or dragging_thumb or prev_box_rect == null or rs.first_row == 0) 0 else for (messages, 0..) |m, index| {
-        if (rowHash(m, index) == rs.first_row) break index;
-    } else 0;
-    var staging = false;
-    if (fresh > 0) {
-        if (rs.staged_rows == fresh) {
-            // Without a text to compare, the anchor below does it, one frame late.
-            const known = rs.staged_ids.body != 0 and rs.staged_ids.old_body != 0;
-            const ids: @TypeOf(rs.staged_ids) = if (known) rs.staged_ids else .{};
-            // Under other messages, the oldest one can lose its header and the date above it.
-            const by = distance(c, ids.top, ids.body) - distance(c, ids.old_top, ids.old_body);
-            const moved = @max(0, ui.scrollOffset(c, scroll_id, .y) + by);
-            ui.setScrollOffset(c, scroll_id, .y, moved);
-            // Not a move of the user, which could end up following the newest message.
-            c.scroll_seen.put(c.gpa, scroll_id, moved) catch {};
-            c.scroll_follow.put(c.gpa, scroll_id, false) catch {};
-        } else staging = true;
-        c.frameIn(0);
-    }
-    rs.staged_rows = if (staging) fresh else 0;
-    if (!staging) rs.first_row = if (messages.len > 0) rowHash(messages[0], 0) else 0;
+    rs.following = rs.list.following();
 
     const show_load_older = allow_load_older and (self.reader.has_older or self.reader.loading_older);
     const has_server_gap = allow_load_older and self.reader.has_server_gap;
-    const show_history_start = allow_load_older and !show_load_older and
-        (has_server_gap or (rs.loaded_limit > Inbox.Reader.default_page_size and messages.len > 0));
-    const can_ask = !self.worker.offline and if (self.history_failed) |failed|
-        failed.sync < self.worker.syncs and failed.until.nanoseconds <= std.Io.Timestamp.now(io, .awake).nanoseconds
-    else
-        true;
-    rs.more_history = allow_load_older and !self.reader.failed and rs.empty_loads < max_empty_loads and
-        (self.reader.has_older or (has_server_gap and can_ask));
-    const idle = self.reader.job == null and !self.reader.dirty and self.backfill_action_id == null and !self.search.isJumping();
-    if (rs.more_history and idle and prev_box_rect != null and prev_scroll < history_lead and !dragging_thumb and !overscrolling and !settling_overscroll) {
-        // The message to keep in place is known one frame after scrolling away from the end, and what the
-        // last load brought has to be in its place before the distance to the top counts.
-        if (content_hash != rs.last_content_hash or adjusted or fresh > 0 or rs.loading_older_anchor or !(at_end or rs.anchor_body_id != 0)) {
-            c.frameIn(0);
-        } else {
-            rs.empty_loads = if (messages.len > rs.loaded_messages) 0 else rs.empty_loads + 1;
-            rs.loaded_messages = messages.len;
-            self.loadHistory(c, rs, room.id);
-        }
-    }
-    if (rs.anchor_body_id != 0 and (!at_end or rs.loading_older_anchor) and !dragging_thumb) {
-        if (content_hash != rs.last_content_hash or width_changed or show_load_older != rs.last_show_load_older) {
-            c.frameIn(0);
-        }
-    }
-    rs.last_content_hash = content_hash;
-    rs.last_box_w = box_w;
-    rs.last_window_w = win_w;
-    rs.last_show_load_older = show_load_older;
+    const bar = show_load_older or (allow_load_older and
+        (has_server_gap or (rs.loaded_limit > Inbox.Reader.default_page_size and messages.len > 0)));
 
-    // Unread tracking by monotonic synced SQLite `position` (zero allocations, survives reconciliation
-    // and window eviction, and never counts local outbox echoes or the user's own sends as unread).
-    var unread_boundary_idx: ?usize = null;
-    var latest_synced_pos: ?i64 = null;
-    for (messages) |m| {
-        if (m.delivery == .synced) {
-            if (m.position) |pos| {
-                if (latest_synced_pos == null or pos > latest_synced_pos.?) latest_synced_pos = pos;
-            }
-        }
+    // Unread tracking by monotonic synced SQLite `position` (survives reconciliation and window
+    // eviction, and never counts local outbox echoes or the user's own sends as unread).
+    if (messages.len == 0 and (!allow_load_older or (!self.reader.dirty and self.reader.job == null and !self.reader.failed))) {
+        rs.has_seen_messages = false;
+        rs.last_seen_pos = null;
     }
-    if (messages.len == 0) {
-        if (!allow_load_older or (!self.reader.dirty and self.reader.job == null and !self.reader.failed)) {
-            rs.has_seen_messages = false;
-            rs.unread_below_count = 0;
-            rs.last_seen_pos = null;
-        }
-    } else if (!rs.has_seen_messages or (at_end and !rs.loading_older_anchor)) {
+    const all_seen = messages.len > 0 and (!rs.has_seen_messages or rs.following);
+    rs.rows.update(.{
+        .messages = messages,
+        .bar = bar,
+        .note = messages.len == 0 and !self.reader.failed,
+        .clock = sys.chat.clock,
+        .grouped = sys.chat.grouped,
+        // Where only messages on their way were seen, every synced one is new.
+        .seen = if (all_seen) null else rs.last_seen_pos orelse std.math.minInt(i64),
+        .me = current_user,
+    });
+    if (all_seen) {
         rs.has_seen_messages = true;
-        rs.unread_below_count = 0;
-        if (latest_synced_pos) |pos| rs.last_seen_pos = pos;
-    } else {
-        // When a room previously held only local outbox echoes (`last_seen_pos == null`), treat
-        // every subsequent synced remote message as new until the user returns to the end.
-        const seen_pos: i64 = rs.last_seen_pos orelse std.math.minInt(i64);
-        var new_synced: usize = 0;
-        var first_new: ?usize = null;
-        for (messages, 0..) |m, idx| {
-            if (m.delivery != .synced) continue;
-            const pos = m.position orelse continue;
-            if (pos <= seen_pos) continue;
-            if (current_user) |me| {
-                if (std.mem.eql(u8, m.sender, me)) continue;
-            }
-            if (first_new == null) first_new = idx;
-            new_synced += 1;
-        }
-        unread_boundary_idx = first_new;
-        rs.unread_below_count = new_synced;
+        rs.last_seen_pos = rs.rows.newest orelse rs.last_seen_pos;
     }
+    rs.unread_below_count = rs.rows.new;
 
-    if (show_load_older) {
-        ui.key(c, "load-older");
-        const top_bar = ui.div(c).row().wFull().h(36).itemsCenter().justifyCenter().pb(6);
-        if (self.reader.loading_older) {
-            ui.text(c, "Loading older messages…", .{ .size = 13, .color = c.theme.muted });
-        } else if (design.link(c, "Load older messages")) {
-            rs.empty_loads = 0;
-            self.loadHistory(c, rs, room.id);
-        }
-        top_bar.end();
-    } else if (show_history_start) {
-        // Reserve the same 36pt slot at the top once pagination reaches the beginning of cached history
-        // so non-renderable final pages never shift message bodies upward even at scroll offset 0.
-        ui.key(c, "load-older");
-        const top_bar = ui.div(c).row().wFull().h(36).itemsCenter().justifyCenter().pb(6);
-        if (has_server_gap) {
-            if (self.backfill_action_id != null) {
-                ui.text(c, "Loading earlier messages…", .{ .size = 13, .color = c.theme.muted });
-            } else if (design.link(c, "Load earlier messages")) {
-                rs.empty_loads = 0;
-                self.loadHistory(c, rs, room.id);
-            }
-        } else {
-            ui.text(c, "Beginning of cached history", .{ .size = 12, .color = c.theme.muted });
-        }
-        top_bar.end();
-    }
+    // A search result that is loaded by now.
+    if (self.search.jump) |*jump| if (!jump.done) if (rs.rows.find(messages, jump.event_id)) |index| {
+        rs.list.scrollToKey(c, rs.rows.keys.items[index], 60);
+        jump.done = true;
+    };
 
-    if (messages.len == 0 and !self.reader.failed) {
-        OnboardingEmpty.noMessages(c, sys, room.title, room.encrypted, has_server_gap);
-    }
+    ui.key(c, c.print("timeline:{d}:{s}", .{ self.session_generation, room.id }));
+    var rows = ui.virtualList(c, &rs.list, .{
+        .keys = rs.rows.keys.items,
+        .estimate = 60,
+        .padding = .all(if (c.size.w < design.space.compact_breakpoint) 14 else 20),
+        .follow_end = true,
+        .lead = @intFromBool(bar),
+    });
+    rs.scroll_id = rows.id;
+    const last_box = c.rects.get(rows.id);
 
-    var next_anchor_id: u64 = 0;
-    var next_anchor_content_y: f32 = 0;
-    var next_anchor_viewport_y: f32 = 0;
-    var next_anchor_pos: ?i64 = null;
     const msg_gap = self.customization.density.messageGap();
     const grp_gap = self.customization.density.groupGap();
     const body_size = sys.scaleFont(14);
-    var prev_visible_idx: ?usize = null;
-    const staged_box = if (staging) blk: {
-        ui.key(c, "older-rows");
-        const box = ui.div(c).absolute().offset(0, -1_000_000).column().wFull();
-        rs.staged_ids = .{ .top = c.node(box.index).id };
-        break :blk box;
-    } else null;
-    for (0..messages.len + @intFromBool(staging)) |step| {
-        const in_stage = staging and step <= fresh;
-        const idx = if (staging and !in_stage) step - 1 else step;
-        const m = messages[idx];
-        if (staging and step == fresh + 1) {
-            staged_box.?.end();
-            ui.key(c, "content-rows");
-            const top = ui.div(c).wFull().h(0);
-            rs.staged_ids.old_top = c.node(top.index).id;
-            top.end();
-            prev_visible_idx = null;
-        }
-        // Hide thread replies from the main timeline when their root is in the loaded window;
-        // clicking the root's thread pill opens them in the contextual Threads panel.
-        if (m.thread_root_id) |root_id| {
-            var has_root = false;
-            for (messages) |cand| {
-                if (cand.event_id) |ceid| {
-                    if (std.mem.eql(u8, ceid, root_id)) {
-                        has_root = true;
-                        break;
-                    }
+    while (rows.next()) |row_index| {
+        const planned = rs.rows.rows.items[row_index];
+        const m = messages[
+            planned.message orelse {
+                if (!bar or row_index > 0) {
+                    OnboardingEmpty.noMessages(c, sys, room.title, room.encrypted, has_server_gap);
+                    continue;
                 }
+                const top_bar = ui.div(c).row().wFull().h(36).itemsCenter().justifyCenter().pb(6);
+                defer top_bar.end();
+                // It stays once the beginning is reached, so that nothing below it moves.
+                if (self.reader.loading_older) {
+                    ui.text(c, "Loading older messages…", .{ .size = 13, .color = c.theme.muted });
+                } else if (!show_load_older and !has_server_gap) {
+                    ui.text(c, "Beginning of cached history", .{ .size = 12, .color = c.theme.muted });
+                } else if (!show_load_older and self.backfill_action_id != null) {
+                    ui.text(c, "Loading earlier messages…", .{ .size = 13, .color = c.theme.muted });
+                } else if (design.link(c, if (show_load_older) "Load older messages" else "Load earlier messages")) {
+                    rs.empty_loads = 0;
+                    self.loadHistory(c, room.id);
+                }
+                continue;
             }
-            if (has_root) continue;
-        }
+        ];
+        if (planned.day) |day| renderSectionDivider(c, sys.chat.clock.date(c, day), false, mention_color);
+        if (planned.unread) renderSectionDivider(c, "New messages", true, mention_color);
 
-        var key_buf: [64]u8 = undefined;
-        const row_key = messageKey(&key_buf, m, idx);
-        const date_changed = blk: {
-            const ts = m.timestamp_ms orelse break :blk false;
-            const prev_i = prev_visible_idx orelse break :blk true;
-            const prev_ts = messages[prev_i].timestamp_ms orelse break :blk m.delivery == .synced;
-            break :blk sys.chat.clock.day(ts) != sys.chat.clock.day(prev_ts);
-        };
-        if (date_changed) {
-            const day = sys.chat.clock.day(m.timestamp_ms.?);
-            const label = sys.chat.clock.date(c, day);
-            // Key each date divider by the first message in its run so recurring days
-            // (out-of-order origin timestamps) never collide in NanoUI's ID map.
-            renderSectionDivider(c, c.print("date:{d}:{s}", .{ day, row_key }), label, false, mention_color);
-        }
-
-        const is_unread_boundary = unread_boundary_idx != null and unread_boundary_idx.? == idx;
-        if (is_unread_boundary) {
-            renderSectionDivider(c, "unread-boundary", "New messages", true, mention_color);
-        }
-
-        const grouped = blk: {
-            if (date_changed or is_unread_boundary or !sys.chat.grouped) break :blk false;
-            const prev_i = prev_visible_idx orelse break :blk false;
-            const prev = messages[prev_i];
-            // A row that shows how its delivery went has its own header.
-            for ([_]Inbox.Delivery{ prev.delivery, m.delivery }) |d| if (d == .failed or d == .queued_offline) break :blk false;
-            if (!std.mem.eql(u8, prev.sender, m.sender)) break :blk false;
-            const prev_ts = prev.timestamp_ms orelse break :blk false;
-            const curr_ts = m.timestamp_ms orelse break :blk false;
-            break :blk curr_ts >= prev_ts and (curr_ts - prev_ts) <= Inbox.group_window_ms;
-        };
-
-        const is_first_visible = prev_visible_idx == null;
-        prev_visible_idx = idx;
-
-        ui.key(c, row_key);
-        const top_pad: f32 = if (is_first_visible or date_changed or is_unread_boundary) 0 else if (grouped) grp_gap else msg_gap;
+        const first = row_index == @intFromBool(bar);
+        const top_pad: f32 = if (first or planned.day != null or planned.unread) 0 else if (planned.grouped) grp_gap else msg_gap;
         var item = ui.div(c).column().wFull().pt(top_pad);
         if (self.search.isTarget(m.event_id)) item = item.bg(c.theme.surface_hover);
         const row = ui.div(c).row().wFull().gap(12);
-        var body_id: u64 = 0;
-        if (!grouped) {
+        if (!planned.grouped) {
             if (sys.chat.avatars) {
                 const avatar = ui.div(c).size(34, 34).rounded(sys.radius).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center().control();
                 const hit = c.interact(avatar.index, .{});
@@ -1297,7 +1000,7 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             meta.end();
             ui.key(c, "body");
             const body_wrap = ui.div(c).column().wFull().gap(4);
-            body_id = body_wrap.c.node(body_wrap.index).id;
+            rows.hold(body_wrap.index);
             self.renderMessageContent(c, sys, io, room.id, m, body_size, false);
             body_wrap.end();
             block.end();
@@ -1306,83 +1009,43 @@ fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, 
             const block = ui.div(c).column().grow();
             ui.key(c, "body");
             const body_wrap = ui.div(c).column().wFull().gap(4);
-            body_id = body_wrap.c.node(body_wrap.index).id;
+            rows.hold(body_wrap.index);
             self.renderMessageContent(c, sys, io, room.id, m, body_size, true);
             body_wrap.end();
             block.end();
         }
-        if (staging and idx == fresh) (if (in_stage) &rs.staged_ids.body else &rs.staged_ids.old_body).* = body_id;
         self.message_actions.trigger(c, m);
-        self.message_actions.hover(c, sys, row, m, if (prev_box_rect) |r| r.y else null);
+        self.message_actions.hover(c, sys, row, m, if (last_box) |r| r.y else null);
         row.end();
         item.end();
-
-        // Rows have a position one frame after they first appear.
-        if (self.search.wantsScroll(m.event_id)) {
-            if (prev_box_rect != null and c.rects.get(body_id) != null) {
-                const content_y = (c.rects.get(body_id).?.y - prev_box_rect.?.y) + rect_scroll;
-                ui.setScrollOffset(c, scroll_id, .y, @max(0, content_y - 60));
-                c.scroll_follow.put(c.gpa, scroll_id, false) catch {};
-                rs.following = false;
-                rs.anchor_body_id = 0;
-                rs.anchor_pos = m.position;
-                adjusted = true;
-                self.search.jump.?.done = true;
-            }
-            c.frameIn(0);
-        }
-
-        if (!adjusted and next_anchor_id == 0 and prev_box_rect != null and (!at_end or rs.loading_older_anchor)) {
-            if (c.rects.get(body_id)) |br| {
-                if (br.y + br.h > prev_box_rect.?.y) {
-                    next_anchor_id = body_id;
-                    next_anchor_content_y = (br.y - prev_box_rect.?.y) + rect_scroll;
-                    // Pair viewport Y with `prev_scroll` (not `rect_scroll`) so a wheel scroll
-                    // arriving on the same frame as a height change is preserved by compensation.
-                    next_anchor_viewport_y = next_anchor_content_y - prev_scroll;
-                    next_anchor_pos = m.position;
-                }
-            }
-        }
     }
-    ui.end(c);
+    rows.end();
+    // Scrolled to the end or away from it just now.
+    if (rs.list.following() != rs.following) c.frameIn(0);
 
-    if (at_end and !rs.loading_older_anchor) {
-        rs.anchor_body_id = 0;
-        rs.anchor_pos = null;
-    } else if (!adjusted and !dragging_thumb and !overscrolling and !settling_overscroll and next_anchor_id != 0) {
-        rs.anchor_body_id = next_anchor_id;
-        rs.anchor_content_y = next_anchor_content_y;
-        rs.anchor_viewport_y = next_anchor_viewport_y;
-        if (next_anchor_pos) |pos| rs.anchor_pos = pos;
-    } else if (rs.anchor_body_id == 0 and prev_max > 0 and !at_end) {
-        // Schedule one immediate frame so a fresh scroll-up transition captures its reading anchor.
-        c.frameIn(0);
+    const can_ask = !self.worker.offline and if (self.history_failed) |failed|
+        failed.sync < self.worker.syncs and failed.until.nanoseconds <= std.Io.Timestamp.now(io, .awake).nanoseconds
+    else
+        true;
+    rs.more_history = allow_load_older and !self.reader.failed and rs.empty_loads < max_empty_loads and
+        (self.reader.has_older or (has_server_gap and can_ask));
+    const idle = self.reader.job == null and !self.reader.dirty and self.backfill_action_id == null and !self.search.isJumping();
+    // Not while the hand on the scroll bar would pull the older messages into view as they come.
+    const held = if (c.scrollbar_drag) |drag| drag.id == rows.id else @abs(c.overscroll.get(rows.id) orelse 0) > 0.05;
+    if (rs.more_history and idle and last_box != null and !held and ui.scrollOffset(c, rows.id, .y) < history_lead) {
+        rs.empty_loads = if (messages.len > rs.loaded_messages) 0 else rs.empty_loads + 1;
+        rs.loaded_messages = messages.len;
+        self.loadHistory(c, room.id);
     }
 
-    if (!at_end and prev_max > 0) {
+    if (!rs.list.following() and ui.scrollMax(c, rows.id) > 0) {
         const jump_bar = ui.div(c).row().wFull().center().px(18).py(6).bg(c.theme.surface);
         const jump_label = if (rs.unread_below_count > 0)
             c.print("Jump to latest ({d} new)", .{rs.unread_below_count})
         else
             "Jump to latest";
-        if (ui.button(c, jump_label, .{ .size = 12, .focusable = true }).clicked) {
-            ui.scrollToEnd(c, scroll_id);
-            c.scroll_follow.put(c.gpa, scroll_id, true) catch {};
-            rs.following = true;
-            rs.anchor_body_id = 0;
-            rs.anchor_pos = null;
-            rs.loading_older_anchor = false;
-            rs.older_load_settled = false;
-            rs.unread_below_count = 0;
-            if (latest_synced_pos) |pos| rs.last_seen_pos = pos;
-            c.changed = true;
-        }
+        if (ui.button(c, jump_label, .{ .size = 12, .focusable = true }).clicked) rs.list.scrollToEnd(c);
         jump_bar.end();
-    }
-
-    if (allow_load_older) {
-        self.reader.setPinnedMinPos(rs.pinnedMinPos());
     }
 }
 
@@ -3583,9 +3246,11 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         else
             ImageCache.fittedBox(if (content.info) |info| info.w else null, if (content.info) |info| info.h else null, largest.w, largest.h);
         const wrap = ui.div(c).column().gap(4).maxW(@max(box.w, 220));
-        // As of the last frame.
-        const in_view = if (c.rects.get(c.node(wrap.index).id)) |r| r.y < c.size.h and r.y + r.h > 0 else false;
-        // All messages are drawn, so only those in view count as used.
+        // As of the last frame. A row that was not in it asks for another one.
+        const last_rect = c.rects.get(c.node(wrap.index).id);
+        if (last_rect == null) c.frameIn(0);
+        const in_view = if (last_rect) |r| r.y < c.size.h and r.y + r.h > 0 else false;
+        // Messages around the view are drawn too, and do not count as used.
         if (in_view) _ = self.image_cache.get(cache_key.?);
         if (cached_bytes) |bytes| {
             if (real != null) {
@@ -3717,9 +3382,9 @@ test "timeline keeps anchored message steady when an above-viewport message expa
 
         fn view(self: *@This(), c: *ui.Context) void {
             if (self.expanded) {
-                self.messages[2].body = "Expanded multiline media preview placeholder.\nLine 2 with extra details about the attachment.\nLine 3 describing dimensions and layout metrics.\nLine 4 confirming anchor preservation.\nLine 5 keeping the reading position steady.\nLine 6 preventing any viewport jump.\nLine 7 testing variable height growth.\nLine 8 ending the expanded block.";
+                self.messages[9].body = "Expanded multiline media preview placeholder.\nLine 2 with extra details about the attachment.\nLine 3 describing dimensions and layout metrics.\nLine 4 confirming anchor preservation.\nLine 5 keeping the reading position steady.\nLine 6 preventing any viewport jump.\nLine 7 testing variable height growth.\nLine 8 ending the expanded block.";
             } else {
-                self.messages[2].body = "Short placeholder";
+                self.messages[9].body = "Short placeholder";
             }
             const root = ui.div(c).column().sizeFull().bg(c.theme.background);
             defer root.end();
@@ -3736,7 +3401,7 @@ test "timeline keeps anchored message steady when an above-viewport message expa
             .sender = if (i % 2 == 0) "@alice:test" else "@bob:test",
             .time = "10:00",
             .timestamp_ms = 1_700_000_000_000 + @as(u64, i) * 120_000,
-            .body = if (i == 2) "Short placeholder" else if (i == 12) "Anchor message body" else "Row content for scrolling",
+            .body = if (i == 9) "Short placeholder" else if (i == 12) "Anchor message body" else "Row content for scrolling",
             .event_id = eid,
         };
     }
@@ -3750,10 +3415,7 @@ test "timeline keeps anchored message steady when an above-viewport message expa
     const scroll_id = rs.scroll_id;
     const box_rect = tester.ctx.rects.get(scroll_id) orelse return error.MissingScrollRect;
 
-    const anchor_at_end = tester.findText("Anchor message body") orelse return error.TextNotFound;
-    const cur_scroll = ui.scrollOffset(&tester.ctx, scroll_id, .y);
-    const desired_scroll = @max(0, cur_scroll + (anchor_at_end.y - (box_rect.y + 80)));
-    ui.setScrollOffset(&tester.ctx, scroll_id, .y, desired_scroll);
+    rs.list.scrollToIndex(&tester.ctx, 12, 80);
     tester.settle(0.2);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
 
@@ -3811,7 +3473,7 @@ test "timeline keeps wheel scroll position across retained frame and next full b
     tester.scroll(cx, cy, 120);
     tester.settle(0.2);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
-    try std.testing.expect(rs.anchor_body_id != 0);
+    try std.testing.expect(rs.list.top() != null);
 
     const before_wheel = ui.scrollOffset(&tester.ctx, scroll_id, .y);
     tester.scroll(cx, cy, 60);
@@ -3915,30 +3577,36 @@ test "timeline widening clamp preserves anchor and unread boundary instead of ju
 
     const rs = scene.ws.room_states.getPtr("!clamp:test") orelse return error.MissingRoomState;
     const scroll_id = rs.scroll_id;
-    const box_rect = tester.ctx.rects.get(scroll_id) orelse return error.MissingScrollRect;
-    const target_at_end = tester.findText("Clamp anchor target") orelse return error.TextNotFound;
-    const cur_scroll = ui.scrollOffset(&tester.ctx, scroll_id, .y);
-    ui.setScrollOffset(&tester.ctx, scroll_id, .y, @max(0, cur_scroll + (target_at_end.y - (box_rect.y + 40))));
+    // Once over the long texts, or their heights would be guesses.
+    for ([_]usize{ 0, 4, 8, 16 }) |index| {
+        rs.list.scrollToIndex(&tester.ctx, index, 40);
+        tester.settle(0.2);
+    }
     tester.settle(0.2);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
 
     scene.count = 28;
     tester.ctx.changed = true;
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("New messages"));
+    try std.testing.expect(rs.rows.unreadRow() != null);
     try std.testing.expect(tester.hasText("Jump to latest (2 new)"));
     const anchor_before = tester.findText("Clamp anchor target") orelse return error.TextNotFound;
     const scroll_before_widen = ui.scrollOffset(&tester.ctx, scroll_id, .y);
 
     tester.resize(980, 360);
     tester.settle(0.2);
-    try std.testing.expect(ui.scrollMax(&tester.ctx, scroll_id) < scroll_before_widen);
     try std.testing.expect(!rs.following);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
-    try std.testing.expect(tester.hasText("New messages"));
+    try std.testing.expect(rs.rows.unreadRow() != null);
     try std.testing.expect(tester.hasText("Jump to latest (2 new)"));
     const anchor_after = tester.findText("Clamp anchor target") orelse return error.TextNotFound;
     try std.testing.expect(@abs(anchor_after.y - anchor_before.y) <= 2.0);
+    // The texts above did get so much shorter that the old offset is past the end.
+    for ([_]usize{ 0, 4, 8 }) |index| {
+        rs.list.scrollToIndex(&tester.ctx, index, 40);
+        tester.settle(0.2);
+    }
+    try std.testing.expect(ui.scrollMax(&tester.ctx, scroll_id) < scroll_before_widen);
 }
 
 test "timeline detects incoming synced messages after scrolling up on an outbox-only timeline" {
@@ -3993,8 +3661,12 @@ test "timeline detects incoming synced messages after scrolling up on an outbox-
     scene.count = 21;
     tester.ctx.changed = true;
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("New messages"));
+    try std.testing.expect(rs.rows.unreadRow() != null);
     try std.testing.expect(tester.hasText("Jump to latest (1 new)"));
+    // The line shows once the end is near.
+    rs.list.scrollToIndex(&tester.ctx, 19, 0);
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("New messages"));
 }
 
 test "anchor compensation preserves concurrent user wheel input during above-viewport height change" {
@@ -4004,7 +3676,7 @@ test "anchor compensation preserves concurrent user wheel input during above-vie
         expanded: bool = false,
 
         fn view(self: *@This(), c: *ui.Context) void {
-            self.messages[2].body = if (self.expanded)
+            self.messages[7].body = if (self.expanded)
                 "Expanded multiline block.\nLine 2.\nLine 3.\nLine 4.\nLine 5.\nLine 6.\nLine 7.\nLine 8."
             else
                 "Short";
@@ -4023,7 +3695,7 @@ test "anchor compensation preserves concurrent user wheel input during above-vie
             .sender = if (i % 2 == 0) "@alice:test" else "@bob:test",
             .time = "10:00",
             .timestamp_ms = 1_700_000_000_000 + @as(u64, i) * 120_000,
-            .body = if (i == 2) "Short" else if (i == 12) "Wheel grow anchor" else "Row content",
+            .body = if (i == 7) "Short" else if (i == 12) "Wheel grow anchor" else "Row content",
             .event_id = eid,
         };
     }
@@ -4036,8 +3708,7 @@ test "anchor compensation preserves concurrent user wheel input during above-vie
     const rs = scene.ws.room_states.getPtr("!wheel-grow:test") orelse return error.MissingRoomState;
     const scroll_id = rs.scroll_id;
     const box_rect = tester.ctx.rects.get(scroll_id) orelse return error.MissingScrollRect;
-    const anchor_init = tester.findText("Wheel grow anchor") orelse return error.TextNotFound;
-    ui.setScrollOffset(&tester.ctx, scroll_id, .y, @max(0, ui.scrollOffset(&tester.ctx, scroll_id, .y) + (anchor_init.y - (box_rect.y + 80))));
+    rs.list.scrollToIndex(&tester.ctx, 12, 80);
     tester.settle(0.2);
     const anchor_before = tester.findText("Wheel grow anchor") orelse return error.TextNotFound;
 

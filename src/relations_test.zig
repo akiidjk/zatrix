@@ -805,11 +805,12 @@ test "the actions do not stay behind for a message that is scrolled away" {
     app.tester.moveTo(600, 80);
     app.frame();
     const more = app.tool("More actions") orelse return error.MissingTool;
-    const start = app.tester.findText("line 39").?.y;
+    const id = app.state.workspace.room_states.getPtr(plain).?.scroll_id;
+    const start = ui.scrollOffset(&app.tester.ctx, id, .y);
     // Like a touchpad, so the pointer never leaves the actions.
     for (0..30) |_| app.tester.scroll(more.x + 16, more.y + 4, -6);
     app.frame();
-    try std.testing.expect(app.tester.findText("line 39").?.y < start - 100);
+    try std.testing.expect(ui.scrollOffset(&app.tester.ctx, id, .y) > start + 100);
     // Off the gap between two rows.
     app.tester.moveTo(more.x + 16, more.y + 10);
     app.frame();
