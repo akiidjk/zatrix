@@ -4,12 +4,7 @@ const std = @import("std");
 const ui = @import("nanoui").ui;
 const desktop = @import("main.zig");
 const Inbox = @import("Inbox.zig");
-const MessageActions = @import("ui/MessageActions.zig");
 const MessageText = @import("ui/MessageText.zig");
-/// Comptime, so the labels can be concatenated.
-inline fn reactionLabel(comptime key: []const u8) []const u8 {
-    return comptime MessageActions.reactionLabel(key);
-}
 const TestHomeserver = @import("client/TestHomeserver.zig");
 const gpa = std.heap.c_allocator;
 const io = std.testing.io;
@@ -319,20 +314,20 @@ test "react adds once from the fixed set, and its pill removes the own reaction"
     try app.start(1160);
     defer app.deinit();
     try app.act("from bob", "React");
-    try app.click(reactionLabel("👍"));
+    try app.click("👍");
     try App.expectContains(try app.sent(2), "\"rel_type\":\"m.annotation\",\"event_id\":\"$event0\",\"key\":\"👍\"");
-    try app.waitText(reactionLabel("👍") ++ " 1");
-    try app.click(reactionLabel("👍") ++ " 1");
-    try app.waitGone(reactionLabel("👍") ++ " 1");
+    try app.waitText("👍 1");
+    try app.click("👍 1");
+    try app.waitGone("👍 1");
     try App.expectContains(try app.sent(3), "\"redacts\":\"$event1\"");
 
     // Someone else's reaction is joined by pressing its pill.
     try app.hub.events.append(app.hub.arena.allocator(), .{ .room = plain, .transaction_id = "B/1", .value = try std.json.parseFromSliceLeaky(std.json.Value, app.hub.arena.allocator(),
         \\{"type":"m.reaction","sender":"@bob:matrix.test","event_id":"$bobs","origin_server_ts":2,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$event0","key":"🎉"}}}
     , .{}) });
-    try app.waitText(reactionLabel("🎉") ++ " 1");
-    try app.click(reactionLabel("🎉") ++ " 1");
-    try app.waitText(reactionLabel("🎉") ++ " 2");
+    try app.waitText("🎉 1");
+    try app.click("🎉 1");
+    try app.waitText("🎉 2");
 }
 
 test "what the user does shows before the server knows, and follows every change of mind" {
@@ -353,9 +348,9 @@ test "what the user does shows before the server knows, and follows every change
     try std.testing.expectEqual(1, app.shown("two"));
 
     // A reaction taken back at once ends up removed on the server.
-    const pill = reactionLabel("👍") ++ " 1";
+    const pill = "👍 1";
     try app.act("from bob", "React");
-    try app.click(reactionLabel("👍"));
+    try app.click("👍");
     try std.testing.expect(app.tester.hasText(pill));
     try app.click(pill);
     try std.testing.expect(!app.tester.hasText(pill));
@@ -450,11 +445,11 @@ test "what the server did without a response counts as done" {
         // The server answers only after the change of mind.
         app.hub.mutex.lockUncancelable(io);
         defer app.hub.mutex.unlock(io);
-        try app.click(reactionLabel("👍"));
-        try app.click(reactionLabel("👍") ++ " 1");
+        try app.click("👍");
+        try app.click("👍 1");
     }
     try app.waitRequests("/redact/", 1);
-    try std.testing.expect(!app.tester.hasText(reactionLabel("👍") ++ " 1"));
+    try std.testing.expect(!app.tester.hasText("👍 1"));
 }
 
 test "a failed thread message offers Retry, also where its thread is not shown" {
@@ -478,15 +473,15 @@ test "leaving the room loses neither a change of mind nor a sent reply" {
     try app.start(1160);
     defer app.deinit();
     try app.act("from bob", "React");
-    try app.click(reactionLabel("👍"));
-    try app.click(reactionLabel("👍") ++ " 1");
+    try app.click("👍");
+    try app.click("👍 1");
     try app.act("from bob", "Reply");
     app.enter("answer");
     try app.open(secret);
     try app.waitRequests("/redact/", 1);
     try app.open(plain);
     try std.testing.expect(app.tester.hasText("answer"));
-    try std.testing.expect(!app.tester.hasText(reactionLabel("👍") ++ " 1"));
+    try std.testing.expect(!app.tester.hasText("👍 1"));
 }
 
 test "a room that was open before shows its messages in the first frame" {
@@ -618,8 +613,8 @@ test "the pointer over a message shows its actions without moving anything" {
         try std.testing.expect(app.tool("Edit message") == null);
         try std.testing.expectEqual(before.x, app.tester.findText("from bob").?.x);
         try app.useTool("from bob", "Add reaction");
-        try app.click(reactionLabel("👍"));
-        try std.testing.expect(app.tester.hasText(reactionLabel("👍") ++ " 1"));
+        try app.click("👍");
+        try std.testing.expect(app.tester.hasText("👍 1"));
         app.tester.moveTo(1, 1);
         app.frame();
         try std.testing.expect(app.tool("Reply to message") == null);

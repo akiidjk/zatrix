@@ -3,8 +3,8 @@
     .version = "0.1.0-dev",
     .dependencies = .{
         .nanoui = .{
-            .url = "git+https://github.com/justrach/nanoui#c34e7dd8aac741fd4bcf2c6527f3ecd4069a76b1",
-            .hash = "nanoui-0.16.2-we0KMRa5jQCvqX-FIFiOKhZk_UoWtr0o5jXpsEYHsKCM",
+            .url = "git+https://github.com/akiidjk/nanoui?ref=linux-color-emoji#ecd3ff32d6c9661e55b31148a0ccadf672a4fa30",
+            .hash = "nanoui-0.16.2-we0KMY3pjQAmODyLhgLtJyfDa0EItu2Q0-nUI2s1IEoS",
         },
         .matrix_sdk = .{
             .url = "https://github.com/akiidjk/matrix-sdk-zig/archive/refs/tags/v1.3.0.tar.gz",
