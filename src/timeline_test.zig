@@ -187,6 +187,12 @@ test "a selection comes back with its message, and is not copied while that is o
     t.scroll(300, 300, -6_000);
     t.settle(0.1);
     try std.testing.expectEqualStrings("parrot", t.ctx.selection.text.items);
+
+    // A session can end without a click, which would clear the selection too.
+    const selected = t.ctx.selection.text.items;
+    s.ws.resetSession(io, &t.ctx);
+    try std.testing.expect(t.ctx.selection.anchor == null and t.ctx.selection.text.items.len == 0);
+    try std.testing.expect(std.mem.allEqual(u8, selected, 0));
 }
 
 test "a drag over several messages selects them, also those that scroll out of view but are still built" {
