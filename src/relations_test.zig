@@ -1338,6 +1338,35 @@ test "a pasted picture is attached from memory, sent with its size and never in 
     try std.testing.expect(!try @import("client/tests.zig").dirContains(app.tmp.dir, png[png.len - 40 ..]));
 }
 
+test "a pasted picture over the limit is refused before it is converted" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    const t = &app.tester;
+    const limit = @import("client/Media.zig").max_fetch_bytes;
+    const png = try samplePng(30, 20);
+    defer gpa.free(png);
+    const large = try gpa.alloc(u8, limit + 1);
+    defer gpa.free(large);
+    @memset(large, 0);
+    @memcpy(large[0..png.len], png);
+    app.draft(plain).focus();
+    app.frame();
+
+    // NanoUI gives nothing at all, as for an empty clipboard, so there is nothing to say.
+    t.clipboard_image = large;
+    t.paste();
+    app.frame();
+    try std.testing.expect(workspace.staged_attachment == null and workspace.staged_notice == null);
+    try std.testing.expect(try t.ctx.clipboard.readImage(gpa) == null);
+
+    t.clipboard_image = large[0..limit];
+    t.paste();
+    app.frame();
+    try std.testing.expectEqual(limit, workspace.staged_attachment.?.bytes.?.len);
+}
+
 test "a paste attaches the first file, a picture that is none is refused, and text stays text" {
     var app: App = undefined;
     try app.start(1160);

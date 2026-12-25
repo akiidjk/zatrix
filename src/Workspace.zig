@@ -373,15 +373,9 @@ fn countStaged(self: *Workspace) void {
 
 /// Stages a pasted PNG, which stays in memory. Takes the bytes, of `zeroing_gpa`.
 fn stagePicture(self: *Workspace, png: []u8) void {
-    const refusal: ?Text = if (png.len > Media.max_fetch_bytes)
-        "The pasted picture is too large."
-    else if (png.len < 24 or !std.mem.eql(u8, ImageCache.contentType(png) orelse "", "image/png"))
-        "The pasted picture could not be read."
-    else
-        null;
-    if (refusal) |text| {
+    if (png.len < 24 or !std.mem.eql(u8, ImageCache.contentType(png) orelse "", "image/png")) {
         session_mod.zeroing_gpa.free(png);
-        return self.setStagedNotice(text);
+        return self.setStagedNotice("The pasted picture could not be read.");
     }
     const name = "image.png";
     const path = gpa.dupe(u8, name) catch return session_mod.zeroing_gpa.free(png);
@@ -408,6 +402,8 @@ fn stagePicture(self: *Workspace, png: []u8) void {
 /// Attaches what a paste without text brings: a file, or a picture.
 fn takePaste(self: *Workspace, c: *ui.Context, io: std.Io) void {
     const failed = "Could not paste.";
+    // NanoUI refuses a larger one before it converts it, and returns null as for an empty clipboard.
+    c.clipboard.image_limit = Media.max_fetch_bytes;
     if (c.pasteFiles(gpa) catch return self.setStagedNotice(failed)) |paths| {
         defer nanoui.dialog.freePaths(gpa, paths);
         if (self.stageAttachment(io, paths[0]) and paths.len > 1) self.setStagedNotice("Only one file can be attached at a time. This is the first.");
