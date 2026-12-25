@@ -28,6 +28,10 @@ pub const Counts = struct {
     }
 };
 
+fn awake(io: std.Io) i64 {
+    return std.Io.Clock.awake.now(io).toMilliseconds();
+}
+
 /// `App` and `Icon` are those of NanoUI. Tests have their own, which reach no system tray.
 /// It must not move once `start` ran.
 pub fn Tray(comptime App: type, comptime Icon: type) type {
@@ -35,10 +39,16 @@ pub fn Tray(comptime App: type, comptime Icon: type) type {
         const Self = @This();
 
         app: *App,
+        io: std.Io,
         setup: *const EncryptionSetup,
+        /// In milliseconds. Tests put another one here.
+        now: *const fn (std.Io) i64 = awake,
         icon: ?*Icon = null,
         counts: Counts = .{},
         ticking: bool = false,
+        active: bool = true,
+        /// When the window stopped being the active one.
+        left: ?i64 = null,
 
         /// Without a tray, the app goes on as if there were none.
         pub fn start(self: *Self) void {
@@ -68,7 +78,10 @@ pub fn Tray(comptime App: type, comptime Icon: type) type {
             icon.destroy();
         }
 
-        pub fn update(self: *Self, counts: Counts) void {
+        /// Call after each frame.
+        pub fn update(self: *Self, counts: Counts, active: bool) void {
+            if (self.active and !active) self.left = self.now(self.io);
+            self.active = active;
             const icon = self.icon orelse return;
             if (std.meta.eql(counts, self.counts)) return;
             self.counts = counts;
@@ -79,6 +92,11 @@ pub fn Tray(comptime App: type, comptime Icon: type) type {
         /// Null once the window was closed, where the app can outlive it.
         fn window(self: *Self) ?@TypeOf(self.app.windows.items[0]) {
             return if (self.app.windows.items.len > 0) self.app.windows.items[0] else null;
+        }
+
+        pub fn isHidden(self: *Self) bool {
+            const w = self.window() orelse return true;
+            return !w.isVisible();
         }
 
         fn show(self: *Self) void {
@@ -113,7 +131,9 @@ pub fn Tray(comptime App: type, comptime Icon: type) type {
         fn clicked(ctx: *anyopaque, _: *Icon) void {
             const self: *Self = @ptrCast(@alignCast(ctx));
             const w = self.window() orelse return;
-            if (w.isVisible() and w.isFocused()) self.hide() else self.show();
+            // The click can take the focus before it arrives here, as on Windows.
+            const just_left = if (self.left) |left| self.now(self.io) - left < 500 else false;
+            if (w.isVisible() and (w.isFocused() or just_left)) self.hide() else self.show();
         }
 
         /// The open menu can have the focus, so this only asks whether the window is there.
@@ -208,6 +228,11 @@ const Fake = struct {
     };
     const Timer = struct { ctx: ?*anyopaque, func: *const fn (?*anyopaque) callconv(.c) void };
     var timer: ?Timer = null;
+    var time: i64 = 0;
+
+    fn clock(_: std.Io) i64 {
+        return time;
+    }
 
     host: bool = true,
     icon: Icon = .{},
@@ -251,7 +276,7 @@ test "the tray shows and hides the window, counts, and goes before the app" {
     defer app.deinit();
     try app.windows.append(t.allocator, &window);
     var setup: EncryptionSetup = .{};
-    var tray: Tray(Fake, Fake.Icon) = .{ .app = &app, .setup = &setup };
+    var tray: Tray(Fake, Fake.Icon) = .{ .app = &app, .io = std.testing.io, .setup = &setup, .now = Fake.clock };
     tray.start();
     const T = @TypeOf(tray);
 
@@ -263,6 +288,19 @@ test "the tray shows and hides the window, counts, and goes before the app" {
     window.focused = false;
     T.clicked(&tray, &app.icon);
     try t.expect(window.visible and window.focused);
+
+    // A click that takes the focus first hides the window too, unless it was left before.
+    for ([_]i64{ 100, 5000 }) |passed| {
+        tray.update(.{}, true);
+        window.focused = false;
+        tray.update(.{}, false);
+        Fake.time += passed;
+        T.clicked(&tray, &app.icon);
+        try t.expectEqual(passed == 5000, window.visible);
+        try t.expectEqual(!window.visible, tray.isHidden());
+        if (!window.visible) T.clicked(&tray, &app.icon);
+        try t.expect(window.visible and window.focused);
+    }
 
     // The menu has the focus itself, and hides a visible window all the same.
     window.focused = false;
@@ -278,10 +316,10 @@ test "the tray shows and hides the window, counts, and goes before the app" {
     try t.expect(Fake.timer == null);
     try t.expectEqual(2, window.redraws);
 
-    for (0..2) |_| tray.update(.{ .unread = 3 });
+    for (0..2) |_| tray.update(.{ .unread = 3 }, true);
     try t.expectEqual(1, app.icon.changes);
     try t.expectEqualStrings("Zatrix — 3 unread", app.icon.tooltip[0..app.icon.tooltip_len]);
-    tray.update(.{});
+    tray.update(.{}, true);
     try t.expectEqualStrings("Zatrix", app.icon.tooltip[0..app.icon.tooltip_len]);
 
     window.hide();
@@ -300,7 +338,7 @@ test "the tray shows and hides the window, counts, and goes before the app" {
     for (0..2) |_| tray.stop();
     try t.expectEqual(1, app.icon.destroyed);
     try t.expectEqual(0, app.trays.items.len);
-    tray.update(.{ .unread = 1 });
+    tray.update(.{ .unread = 1 }, true);
     try t.expectEqualStrings("Zatrix", app.icon.tooltip[0..app.icon.tooltip_len]);
 }
 
@@ -308,9 +346,9 @@ test "without a tray the app goes on" {
     var app: Fake = .{ .host = false };
     defer app.deinit();
     var setup: EncryptionSetup = .{};
-    var tray: Tray(Fake, Fake.Icon) = .{ .app = &app, .setup = &setup };
+    var tray: Tray(Fake, Fake.Icon) = .{ .app = &app, .io = std.testing.io, .setup = &setup, .now = Fake.clock };
     tray.start();
-    tray.update(.{ .unread = 1 });
+    tray.update(.{ .unread = 1 }, true);
     tray.stop();
     try std.testing.expect(tray.icon == null and app.icon.changes == 0 and app.icon.destroyed == 0);
 }

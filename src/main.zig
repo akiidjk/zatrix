@@ -73,7 +73,7 @@ pub fn main(init: nanoui.Init) !void {
         .height = 720,
         .content = .{ .view = state.uiView() },
     });
-    var tray: Tray = .{ .app = app, .setup = &state.workspace.setup };
+    var tray: Tray = .{ .app = app, .io = app.io, .setup = &state.workspace.setup };
     if (with_tray) tray.start();
     defer tray.stop();
     state.tray = &tray;
@@ -336,7 +336,7 @@ pub const State = struct {
         if (!self.components and (self.preview or self.session != null)) {
             self.workspace.afterFrame(c);
         }
-        if (self.tray) |tray| tray.update(self.workspace.counts);
+        if (self.tray) |tray| tray.update(self.workspace.counts, c.input.window_active);
     }
 
     fn clearSecrets(self: *State) void {
@@ -505,6 +505,12 @@ pub const State = struct {
     }
 
     pub fn view(self: *State, c: *ui.Context) void {
+        // Nobody reads in a hidden window, and not every system says at once that it is not active.
+        const window_active = c.input.window_active;
+        defer c.input.window_active = window_active;
+        if (self.tray) |tray| if (tray.isHidden()) {
+            c.input.window_active = false;
+        };
         if (self.pending) |*job| if (self.done.load(.acquire)) {
             self.finish(job.await(self.io));
         };
@@ -1960,6 +1966,15 @@ test "timeline groups adjacent messages within 5 minutes and shows UTC date divi
     // Non-highlight unread badge shows plain count `3`.
     try std.testing.expect(tester.hasText("3"));
     tester.ctx.input.window_active = true;
+    // Nor is it read while the tray hides the window, whatever the system says.
+    var app: nanoui.App = undefined;
+    app.windows = .empty;
+    var tray: Tray = .{ .app = &app, .io = io, .setup = &state.workspace.setup };
+    state.tray = &tray;
+    tester.settle(0.05);
+    try std.testing.expect(tester.hasText("3"));
+    try std.testing.expect(tester.ctx.input.window_active);
+    state.tray = null;
     tester.settle(0.05);
     try std.testing.expect(!tester.hasText("3"));
     // Both UTC dates appear as dividers.
