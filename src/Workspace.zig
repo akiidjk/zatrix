@@ -879,6 +879,13 @@ fn selectSpace(self: *Workspace, id: ?Text) void {
     self.spaces.leave();
 }
 
+/// Leaves the Space and its overview for the conversation. The room list shows all rooms again.
+fn leaveSpace(self: *Workspace, c: *ui.Context) void {
+    if (self.space_id != null) self.selectSpace(null);
+    if (self.main_view == .space_overview) self.main_view = .timeline;
+    c.changed = true;
+}
+
 fn findSpace(spaces: []const Inbox.Space, id: ?Text) ?Inbox.Space {
     const key = id orelse return null;
     for (spaces) |space| if (std.mem.eql(u8, space.id, key)) return space;
@@ -1516,6 +1523,10 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             return;
         } else if (self.main_view == .search) {
             self.closeSearch(c);
+        } else if (self.main_view == .space_overview) {
+            self.leaveSpace(c);
+            // Its button would show a focus ring now that a key was pressed, and look selected.
+            c.focus = 0;
         } else if (self.main_view != .timeline) {
             self.main_view = .timeline;
         } else if (self.side_panel_open) {
@@ -1565,7 +1576,7 @@ fn viewSpacesRail(
     const rail = ui.div(c).column().w(design.space.rail).hFull().bg(tk.surface_lowest).py(12).itemsCenter().gap(8);
     defer rail.end();
 
-    if (design.railButton(c, "rail-home", .home, null, self.space_id == null and self.main_view == .home, 0, false, sys, "Home")) {
+    if (design.railButton(c, "rail-home", .home, null, self.main_view == .home or (self.main_view == .timeline and self.space_id == null and self.room_filter != .direct and self.room_filter != .mentions), 0, false, sys, "Home")) {
         if (self.space_id != null) {
             self.selectSpace(null);
             self.main_view = .timeline;
@@ -1584,10 +1595,15 @@ fn viewSpacesRail(
             if (!space.top_level) continue;
             const current = std.mem.eql(u8, self.space_id orelse "", space.id);
             const key = c.print("rail-space:{s}", .{space.id});
-            if (design.railButton(c, key, null, monogram(c, space.title), current, 0, false, sys, c.print("{s}", .{design.clip(space.title)}))) {
-                // A second click goes back to the conversation.
+            // One item of the rail is lit: a screen that has its own is not the Space.
+            const lit = current and switch (self.main_view) {
+                .timeline, .space_overview, .search, .moderation => true,
+                .home, .media_files, .diagnostics, .settings => false,
+            };
+            if (design.railButton(c, key, null, monogram(c, space.title), lit, 0, false, sys, c.print("{s}", .{design.clip(space.title)}))) {
+                // A second click leaves it.
                 if (current and self.main_view == .space_overview) {
-                    self.main_view = .timeline;
+                    self.leaveSpace(c);
                 } else {
                     if (!current) self.selectSpace(space.id);
                     self.main_view = .space_overview;
@@ -1596,12 +1612,17 @@ fn viewSpacesRail(
         }
     }
     ui.div(c).w(24).h(1).bg(tk.surface_highest).end();
-    if (design.railButton(c, "rail-dms", .forum, null, self.main_view == .timeline and self.room_filter == .direct, 0, false, sys, "Direct messages")) {
-        self.room_filter = if (self.room_filter == .direct) .all else .direct;
+    if (design.railButton(c, "rail-dms", .forum, null, self.main_view == .timeline and self.space_id == null and self.room_filter == .direct, 0, false, sys, "Direct messages")) {
+        // From another screen or a Space, the first click never turns the filter off.
+        const on = self.main_view == .timeline and self.space_id == null and self.room_filter == .direct;
+        self.leaveSpace(c);
+        self.room_filter = if (on) .all else .direct;
         self.main_view = .timeline;
     }
-    if (design.railButton(c, "rail-mentions", .bell, null, self.main_view == .timeline and self.room_filter == .mentions, total_mentions, false, sys, "Mentions")) {
-        self.room_filter = if (self.room_filter == .mentions) .all else .mentions;
+    if (design.railButton(c, "rail-mentions", .bell, null, self.main_view == .timeline and self.space_id == null and self.room_filter == .mentions, total_mentions, false, sys, "Mentions")) {
+        const on = self.main_view == .timeline and self.space_id == null and self.room_filter == .mentions;
+        self.leaveSpace(c);
+        self.room_filter = if (on) .all else .mentions;
         self.main_view = .timeline;
     }
     if (design.railButton(c, "rail-media", .folder, null, self.main_view == .media_files, 0, false, sys, "Media & Files")) {
@@ -2370,11 +2391,7 @@ pub fn view(
             ui.spacer(c);
             const all = design.link(c, "Show all");
             row.end();
-            if (all) {
-                self.selectSpace(null);
-                if (self.main_view == .space_overview) self.main_view = .timeline;
-                c.changed = true;
-            }
+            if (all) self.leaveSpace(c);
         }
 
         // Search input & filter pills
@@ -2544,7 +2561,7 @@ pub fn view(
                 .status_notice = self.action_notice,
             });
             switch (s_act) {
-                .back_to_timeline => self.main_view = .timeline,
+                .back_to_timeline => self.leaveSpace(c),
                 .open_room => |id| {
                     for (rooms) |r| {
                         if (std.mem.eql(u8, r.id, id)) {

@@ -166,6 +166,15 @@ pub const App = struct {
         return null;
     }
 
+    /// The look of the button with this name.
+    pub fn styleOf(self: *App, label: Text) !@TypeOf(self.tester.ctx.nodes.items[0].style) {
+        for (self.tester.ctx.a11y_items.items) |item| {
+            if (!std.mem.eql(u8, item.label, label)) continue;
+            for (self.tester.ctx.nodes.items) |node| if (node.id == item.id) return node.style;
+        }
+        return error.MissingButton;
+    }
+
     pub fn useTool(self: *App, body: Text, label: Text) !void {
         try self.tester.hoverText(body);
         self.frame();
@@ -328,6 +337,22 @@ test "react adds once from the fixed set, and its pill removes the own reaction"
     try app.waitText("🎉 1");
     try app.click("🎉 1");
     try app.waitText("🎉 2");
+}
+
+test "reactions have no fill of their own, and the own one a stronger border" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.act("from bob", "React");
+    try app.click("👍");
+    try app.hub.receive(plain, bob, "m.reaction", "{\"m.relates_to\":{\"rel_type\":\"m.annotation\",\"event_id\":\"$event0\",\"key\":\"🎉\"}}");
+    try app.waitText("🎉 1");
+    app.tester.moveTo(1, 1);
+    app.tester.settle(1);
+    const own = try app.styleOf("👍 1");
+    const others = try app.styleOf("🎉 1");
+    for ([_]@TypeOf(own){ own, others }) |style| try std.testing.expect(style.background == null or style.background.?.a < 0.01);
+    try std.testing.expect(!std.meta.eql(own.border, others.border));
 }
 
 test "what the user does shows before the server knows, and follows every change of mind" {

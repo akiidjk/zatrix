@@ -827,16 +827,9 @@ pub fn pills(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbox
     const row = ui.div(c).row().wFull().gap(4).wrapRows(4);
     defer row.end();
     for (m.reactions) |r| {
-        const env = self.env orelse {
-            design.badge(c, c.print("{s} {d}", .{ r.key, r.count }), sys.tokens.surface_low, sys.theme.text, sys.tokens.outline_variant);
-            continue;
-        };
-        const disabled = !actionable(m) or (!env.can_send and !r.reacted_by_me);
+        const enabled = if (self.env) |env| actionable(m) and (env.can_send or r.reacted_by_me) else false;
         ui.key(c, r.key);
-        if (ui.button(c, c.print("{s} {d}", .{ r.key, r.count }), .{ .variant = if (r.reacted_by_me) .primary else .secondary, .size = 11, .focusable = true, .disabled = disabled }).clicked) {
-            self.toggle(m, r.key);
-            c.changed = true;
-        }
+        if (design.reactionPill(c, sys, c.print("{s} {d}", .{ design.clip(r.key), r.count }), r.reacted_by_me, enabled)) self.toggle(m, r.key);
     }
 }
 

@@ -944,7 +944,6 @@ pub fn railButton(
         ui.access.describe(c, box.index, .{ .role = .button, .label = tip, .selected = active });
     }
     const it = c.interact(box.index, .{ .focusable = true });
-    if (c.focus == box.id()) box = box.border(sys.theme.text).borderW(2);
     if (monogram) |txt| {
         ui.text(c, txt, .{ .size = 11, .weight = .bold, .color = if (active) sys.theme.accent_text else sys.theme.text });
     } else if (kind) |k| {
@@ -984,6 +983,19 @@ pub fn filterPill(c: *ui.Context, key_str: []const u8, label: []const u8, active
     ui.text(c, label, .{ .size = 11, .weight = .medium, .color = fg });
     box.end();
     return box.clicked();
+}
+
+/// A reaction and its count, over whatever is behind it. The own reaction has the stronger border.
+pub fn reactionPill(c: *ui.Context, sys: System, label: []const u8, own: bool, enabled: bool) bool {
+    const box = ui.div(c).row().px(8).py(3).center().roundedFull().border(if (own) sys.theme.text else sys.tokens.outline_variant).borderW(1).opacity(if (enabled) 1 else 0.6);
+    defer box.end();
+    ui.access.describe(c, box.index, .{ .role = .button, .label = label, .enabled = enabled, .selected = own });
+    ui.text(c, label, .{ .size = 12, .weight = if (own) .semibold else .medium, .color = if (own) sys.theme.text else sys.tokens.on_surface_variant });
+    if (!enabled) return false;
+    _ = box.hover(sys.tokens.surface_high).control();
+    const clicked = c.interact(box.index, .{ .focusable = true }).clicked;
+    if (clicked) c.changed = true;
+    return clicked;
 }
 
 pub fn sectionCard(c: *ui.Context, sys: System) ui.Div {

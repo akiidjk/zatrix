@@ -3851,6 +3851,21 @@ const SpaceUi = struct {
         return error.RequestTimeout;
     }
 
+    fn railRect(self: *SpaceUi, label: []const u8) ?ui.Rect {
+        for (self.tester.ctx.a11y_items.items) |item| {
+            if (std.mem.eql(u8, item.label, label)) return self.tester.ctx.rects.get(item.id);
+        }
+        return null;
+    }
+
+    fn railStyle(self: *SpaceUi, label: []const u8) !@TypeOf(self.tester.ctx.nodes.items[0].style) {
+        for (self.tester.ctx.a11y_items.items) |item| {
+            if (!std.mem.eql(u8, item.label, label)) continue;
+            for (self.tester.ctx.nodes.items) |node| if (node.id == item.id) return node.style;
+        }
+        return error.MissingButton;
+    }
+
     fn home(self: *SpaceUi) void {
         // The first item of the rail has an icon and no text.
         self.tester.click(28, 30);
@@ -3900,6 +3915,39 @@ test "a Space is not a room, its rail item filters nested rooms, and leaving it 
     s.hub.left.store(true, .release);
     try s.wait("Loose");
     try std.testing.expectEqual(null, s.state.workspace.space_id);
+}
+
+test "no Space looks selected once it was left, in whichever way" {
+    var s: SpaceUi = .{};
+    try s.start();
+    defer s.deinit();
+    const accent = s.tester.ctx.theme.accent;
+    const Way = enum { home, again, back, escape, direct };
+    for (std.enums.values(Way)) |way| {
+        try s.click("A");
+        try s.wait("Show all");
+        s.tester.moveTo(600, 5);
+        s.tester.settle(0.3);
+        try std.testing.expectApproxEqAbs(accent.r, (try s.railStyle("Acme")).background.?.r, 0.01);
+        switch (way) {
+            .home => s.home(),
+            .again => try s.click("A"),
+            .back => try s.click("Back to timeline"),
+            .escape => _ = s.tester.shortcut(.{ .key = ui.Shortcut.escape }),
+            .direct => {
+                const rect = s.railRect("Direct messages").?;
+                s.tester.click(rect.x + 18, rect.y + 18);
+            },
+        }
+        s.tester.moveTo(600, 5);
+        s.tester.settle(0.3);
+        const style = try s.railStyle("Acme");
+        try std.testing.expect(@abs(style.background.?.r - accent.r) > 0.1);
+        // Neither the ring that only the keyboard needs.
+        try std.testing.expectEqual(1, style.border_width);
+        try std.testing.expect(!s.has("Show all"));
+        s.state.workspace.room_filter = .all;
+    }
 }
 
 test "a Space lists unjoined rooms, joins through their via servers, knocks, and loads more" {
