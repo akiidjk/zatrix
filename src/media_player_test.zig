@@ -7,6 +7,10 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const io = std.testing.io;
 
+test {
+    _ = @import("ui/MediaPlayer.zig");
+}
+
 const marker = "a decrypted voice message";
 
 /// Counts bytes that were freed without having been wiped.
