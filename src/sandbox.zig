@@ -37,6 +37,11 @@ const PosixProcess = struct {
         return self.child.stdout.?.handle;
     }
 
+    pub fn closeInput(self: *PosixProcess, io: std.Io) void {
+        self.child.stdin.?.close(io);
+        self.child.stdin = null;
+    }
+
     /// From any thread, until `close`. Reads and writes to it end.
     pub fn kill(self: *PosixProcess) void {
         std.posix.kill(self.child.id.?, .KILL) catch {};
@@ -300,7 +305,7 @@ const windows = struct {
         process: HANDLE,
         /// Closing it, also by the end of the app, kills the helper.
         job: HANDLE,
-        in: HANDLE,
+        in: ?HANDLE,
         out: HANDLE,
 
         pub fn start(_: std.Io, exe: Text, flag: Text) !windows.Process {
@@ -383,11 +388,16 @@ const windows = struct {
         }
 
         pub fn input(self: *const windows.Process) Handle {
-            return self.in;
+            return self.in.?;
         }
 
         pub fn output(self: *const windows.Process) Handle {
             return self.out;
+        }
+
+        pub fn closeInput(self: *windows.Process, _: std.Io) void {
+            w.CloseHandle(self.in.?);
+            self.in = null;
         }
 
         pub fn kill(self: *windows.Process) void {
@@ -397,7 +407,8 @@ const windows = struct {
         pub fn close(self: *windows.Process, _: std.Io) void {
             self.kill();
             _ = WaitForSingleObject(self.process, std.math.maxInt(u32));
-            for ([_]HANDLE{ self.in, self.out, self.process, self.job }) |handle| w.CloseHandle(handle);
+            if (self.in) |in| w.CloseHandle(in);
+            for ([_]HANDLE{ self.out, self.process, self.job }) |handle| w.CloseHandle(handle);
         }
     };
 
@@ -518,4 +529,32 @@ test "inside the sandbox there is memory and nothing else" {
         try std.testing.expectEqual(true, try runIn(.open, case));
         try std.testing.expect(try runIn(.sandbox, case) != true);
     }
+}
+
+test "a busy helper ends soon after the app" {
+    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return;
+    var pipe: [2]c_int = undefined;
+    try std.testing.expectEqual(0, std.c.pipe(&pipe));
+    defer _ = std.c.close(pipe[0]);
+    const app = std.c.fork();
+    if (app < 0) return error.SkipZigTest;
+    if (app == 0) {
+        if (std.c.fork() == 0) {
+            _ = std.c.dup2(pipe[1], 1);
+            enter() catch std.c._exit(3);
+            writeAll(1, "!") catch {};
+            while (true) std.atomic.spinLoopHint();
+        }
+        // It keeps no end of the pipe, which would hide the end of the helper.
+        _ = std.c.close(pipe[1]);
+        while (true) _ = std.posix.poll(&.{}, -1) catch 0;
+    }
+    _ = std.c.close(pipe[1]);
+    var byte: [1]u8 = undefined;
+    const ready = readAll(pipe[0], &byte);
+    try std.posix.kill(app, .KILL);
+    while (std.c.waitpid(app, null, 0) < 0) {}
+    try ready;
+    // The helper held the last other end. If it lives on, this waits.
+    try std.testing.expectError(error.Closed, readAll(pipe[0], &byte));
 }

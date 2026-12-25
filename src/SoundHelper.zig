@@ -61,7 +61,13 @@ fn readMessage(Message: type, from: sandbox.Handle) error{ Closed, Invalid }!Mes
 }
 
 /// All of the helper. It ends when the app closes its side.
-pub fn serve() !void {
+pub fn run() noreturn {
+    serve() catch {};
+    // The usual exit runs code of libraries, which the sandbox kills.
+    if (@import("builtin").os.tag == .windows) std.process.exit(0) else std.c._exit(0);
+}
+
+fn serve() !void {
     try sandbox.enter();
     const gpa = std.heap.c_allocator;
     const in = sandbox.stdin();
@@ -144,8 +150,11 @@ pub const Decoder = union(enum) {
     pub fn seek(self: Decoder, frame: u64) error{Failed}!void {
         switch (self) {
             .opus => |opus| opus.seek(frame),
-            // The MP3 decoder cannot go to the end.
-            .file => |file| if (zatrix_decoder_seek(file, @min(frame, zatrix_decoder_length(file) -| 1)) == 0) return error.Failed,
+            .file => |file| {
+                const end = zatrix_decoder_length(file);
+                // The MP3 decoder cannot go to the end.
+                if (zatrix_decoder_seek(file, if (end > 0) @min(frame, end - 1) else frame) == 0) return error.Failed;
+            },
         }
     }
 };

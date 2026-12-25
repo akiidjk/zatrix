@@ -29,10 +29,18 @@ fn hasLinuxSessionBus(vars: *const std.process.Environ.Map, io: std.Io) bool {
 }
 
 pub fn main(init: nanoui.Init) !void {
+    const args = if (nanoui.Init == std.process.Init) init.minimal.args else init.args;
+    {
+        // Before anything else: the helper has a sandbox to enter.
+        var iter = try args.iterateAllocator(gpa);
+        defer iter.deinit();
+        _ = iter.next();
+        if (iter.next()) |arg| if (std.mem.eql(u8, arg, SoundHelper.flag)) SoundHelper.run();
+    }
     if (nanoui.Init == std.process.Init and @import("builtin").os.tag == .linux) {
-        var args = init.minimal.args.iterate();
-        _ = args.next();
-        if (args.next()) |arg| if (std.mem.eql(u8, arg, Picture.helper_flag)) return Picture.serve(gpa, init.io, args.next() orelse return error.MissingArgument);
+        var iter = args.iterate();
+        _ = iter.next();
+        if (iter.next()) |arg| if (std.mem.eql(u8, arg, Picture.helper_flag)) return Picture.serve(gpa, init.io, iter.next() orelse return error.MissingArgument);
     }
     const app = try nanoui.App.create(init, .{ .name = "Zatrix" });
     defer app.destroy();
@@ -44,7 +52,6 @@ pub fn main(init: nanoui.Init) !void {
     const fallback = if (state.data_root.len == 0) try std.fs.path.join(gpa, &.{ vars.get("HOME") orelse "", ".local", "share" }) else null;
     defer if (fallback) |path| gpa.free(path);
     if (fallback) |path| state.data_root = path;
-    const args = if (nanoui.Init == std.process.Init) init.minimal.args else init.args;
     var iter = try args.iterateAllocator(gpa);
     defer iter.deinit();
     while (iter.next()) |arg| {
@@ -76,6 +83,7 @@ pub fn main(init: nanoui.Init) !void {
 const matrix = @import("matrix");
 const Picture = @import("Picture.zig");
 const Preferences = @import("Preferences.zig");
+const SoundHelper = @import("SoundHelper.zig");
 const auth = matrix.auth;
 const gpa = std.heap.c_allocator;
 
@@ -703,7 +711,8 @@ test {
     _ = @import("media_player_test.zig");
     _ = @import("OggOpus.zig");
     _ = @import("sandbox.zig");
-    _ = @import("SoundHelper.zig");
+    _ = SoundHelper;
+    _ = @import("Sound.zig");
 }
 
 test "build details open and close without a session" {
