@@ -1,6 +1,6 @@
 # 2. Play sound and video in the timeline
 
-Proposed. Nothing here is approved: `src/MediaPlayer.zig` has the player, but its backend answers "unsupported", and no dependency was added. Facts were checked on 2026-12-25 against the sources linked below. What could not be checked is listed at the end.
+Accepted on 2026-12-25, up to step 1 of the recommendation. Facts were checked on 2026-12-25 against the sources linked below. What could not be checked is listed at the end.
 
 ## What has to play
 
@@ -97,6 +97,8 @@ Until a step is there, and wherever a decoder is missing, the card says so and o
 
 ## Questions for approval
 
+The answers: 1, 4 and 6 yes, 5 no. Question 2: the helper runs on all three systems from the first release. Question 3: yes, but GStreamer is for step 2, which is a separate change. Question 7: OpenH264 stays out.
+
 1. May we add exactly the two dependencies below, compiled from upstream source as libwebp is, and write the Ogg reader ourselves?
 2. Must decoding run in a helper process on all three systems from the first release, or may macOS and Windows start without a sandbox, or without sound, until theirs is designed?
 3. May Zatrix load the GStreamer of the system at runtime for video on Linux, knowing its record of advisories, if it runs only in the sandboxed helper with a list of allowed elements?
@@ -105,7 +107,7 @@ Until a step is there, and wherever a decoder is missing, the card says so and o
 6. May AAC wait for step 2, so that step 1 plays voice messages, MP3, FLAC and WAV but not `.m4a`? We propose yes. The alternative is to approve an AAC decoder and an MP4 demuxer now.
 7. Do you agree to leave out OpenH264 because of the patents, although it could decode most H.264 videos?
 
-Question 1 covers these, and nothing else. Any other library needs its own approval.
+The approval covers these, and nothing else. Any other library needs its own, also one that these would load, such as the model that libopus can use to hide losses.
 
 | Dependency | Revision | Hash for `build.zig.zon` | License |
 | --- | --- | --- | --- |
