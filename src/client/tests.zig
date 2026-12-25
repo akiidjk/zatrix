@@ -408,10 +408,9 @@ test "without crypto an encrypted room refuses text and media before anything is
     try std.testing.expectEqual(0, hub.count("/send/"));
     try std.testing.expectEqual(0, hub.count("/v3/upload"));
 
-    try hub.events.append(hub.arena.allocator(), .{ .room = secret_room, .transaction_id = "B/1", .value = try std.json.parseFromSliceLeaky(std.json.Value, hub.arena.allocator(),
-        \\{"type":"m.room.encrypted","sender":"@bob:matrix.test","event_id":"$x","origin_server_ts":1,"content":{}}
-    , .{}) });
-    try a.sync(1);
+    try hub.receive(secret_room, "@bob:matrix.test", "m.room.encrypted", "{}");
+    // The first of them can have been answered before the event came.
+    try a.sync(2);
     var reader = try a.read(secret_room, .all);
     defer reader.deinit(io);
     try std.testing.expectEqual(2, reader.messages.items.len);
