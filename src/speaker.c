@@ -70,6 +70,8 @@ int zatrix_device_stop(Device *self) { return ma_device_stop(&self->device) == M
 int zatrix_device_running(const Device *self) { return ma_device_get_state(&self->device) == ma_device_state_started; }
 
 void zatrix_device_close(Device *self) {
+    // Or closing waits forever for a server that is gone.
+    ma_device_stop(&self->device);
     ma_device_uninit(&self->device);
     free(self);
 }
