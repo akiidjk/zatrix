@@ -10,11 +10,11 @@ const Inbox = @import("../Inbox.zig");
 const Echoes = @import("Echoes.zig");
 const session_mod = @import("../session.zig");
 const Relations = Inbox.Action.Relations;
+const Emoji = @import("Emoji.zig");
+const EmojiPicker = @import("EmojiPicker.zig");
 const MessageActions = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
-
-pub const reaction_keys = [_]Text{ "👍", "👎", "❤️", "😄", "🎉", "👀" };
 
 /// What the current frame shows. Set before any other function of a frame is called.
 pub const Env = struct {
@@ -116,6 +116,8 @@ const Op = struct {
 
 const MenuPage = enum { actions, react, delete };
 
+const Pane = enum { room, thread };
+
 pub const Forward = struct {
     body: []u8,
     /// The message came encrypted.
@@ -129,11 +131,20 @@ mode: Mode = .none,
 /// Thread panel whose composer has the mode. Null for the room composer.
 panel_root: ?Text = null,
 edit_buffer: ui.TextBuffer = .{},
-/// Message whose actions are shown.
 mentions: Mentions = .{},
+/// Message whose menu is open.
 menu: ?[]u8 = null,
 menu_in_panel: bool = false,
 menu_page: MenuPage = .actions,
+/// What the menu or the picker opened from.
+menu_at: ui.Rect = .{},
+/// What had the focus before, for Escape to give it back.
+menu_focus: u64 = 0,
+picker: EmojiPicker = .{},
+/// The composer that the picker writes in, if it is open for one.
+picker_for: ?Pane = null,
+/// The emoji on its way there.
+insert: ?struct { pane: Pane, text: []u8 } = null,
 ops: std.ArrayList(Op) = .empty,
 /// Text of a message to forward, for the owner to ask for the room.
 forward: ?Forward = null,
@@ -154,6 +165,8 @@ pub fn deinit(self: *MessageActions) void {
     if (self.open_user) |user| gpa.free(user);
     self.arena.deinit();
     self.edit_buffer.deinit();
+    self.picker.deinit();
+    if (self.insert) |insert| gpa.free(insert.text);
 }
 
 /// Leaves the composer mode. Room drafts are untouched, so the one of the room is back.
@@ -172,9 +185,13 @@ pub fn roomChanged(self: *MessageActions) void {
 }
 
 /// Closes the innermost layer. False if there was none.
-pub fn escape(self: *MessageActions) bool {
+pub fn escape(self: *MessageActions, c: *ui.Context) bool {
     if (self.mentions.escape()) return true;
-    if (self.menu != null) self.closeMenu() else if (self.mode != .none) self.cancel() else return false;
+    if (self.isFloating()) {
+        self.closeMenu();
+        c.focus = self.menu_focus;
+        c.changed = true;
+    } else if (self.mode != .none) self.cancel() else return false;
     return true;
 }
 
@@ -404,6 +421,12 @@ fn closeMenu(self: *MessageActions) void {
     if (self.menu) |id| gpa.free(id);
     self.menu = null;
     self.menu_page = .actions;
+    self.picker_for = null;
+}
+
+/// Whether the menu or the picker is over the window.
+pub fn isFloating(self: *const MessageActions) bool {
+    return self.menu != null or self.picker_for != null;
 }
 
 fn find(messages: []const Inbox.Message, event_id: Text) ?Inbox.Message {
@@ -641,7 +664,7 @@ fn menuShows(self: *const MessageActions, event_id: Text) bool {
     return self.menu_in_panel == (self.env.?.panel_root != null) and std.mem.eql(u8, id, event_id);
 }
 
-/// The button that shows the actions of a message, for the keyboard: it only appears with the focus.
+/// The button that opens the menu of a message, for the keyboard: it only appears with the focus.
 /// The pointer has the buttons of `hover`.
 pub fn trigger(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
     if (self.env == null or !actionable(m)) return;
@@ -656,18 +679,34 @@ pub fn trigger(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
         _ = box.px(6).bg(c.theme.surface);
         ui.text(c, "···", .{ .size = 10, .color = c.theme.muted });
     } else _ = box.size(1, 1);
-    if (interaction.clicked) self.toggleMenu(c, m, .actions);
+    if (interaction.clicked) self.openMenu(c, m, .actions, interaction.rect);
 }
 
-fn toggleMenu(self: *MessageActions, c: *ui.Context, m: Inbox.Message, page: MenuPage) void {
-    const open = self.menuShows(m.event_id.?) and self.menu_page == page;
+fn openMenu(self: *MessageActions, c: *ui.Context, m: Inbox.Message, page: MenuPage, at: ?ui.Rect) void {
     self.closeMenu();
-    if (!open) {
-        self.menu = gpa.dupe(u8, m.event_id.?) catch null;
-        self.menu_in_panel = self.env.?.panel_root != null;
-        self.menu_page = page;
-    }
+    self.menu = gpa.dupe(u8, m.event_id.?) catch return;
+    self.menu_in_panel = self.env.?.panel_root != null;
+    self.menu_page = page;
+    self.float(c, at);
+    if (page == .react) self.picker.open(c);
+}
+
+fn float(self: *MessageActions, c: *ui.Context, at: ?ui.Rect) void {
+    self.menu_at = at orelse .{ .x = c.input.mouse.x, .y = c.input.mouse.y, .w = 0, .h = 0 };
+    self.menu_focus = c.focus;
+    // Its keys are not for the composer.
+    c.focus = 0;
     c.changed = true;
+}
+
+/// The button of a composer that inserts an emoji. `env.panel_root` tells which composer.
+pub fn emojiButton(self: *MessageActions, c: *ui.Context, sys: design.System) void {
+    ui.key(c, "insert-emoji");
+    const at = toolIn(c, sys, .smile, "Insert emoji", true) orelse return;
+    self.closeMenu();
+    self.picker_for = if (self.env.?.panel_root == null) .room else .thread;
+    self.float(c, at);
+    self.picker.open(c);
 }
 
 /// Highlights the row under the pointer and floats its actions over the top right corner. A
@@ -679,12 +718,14 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
     c.hand_cursor = false;
     const it = row.interaction();
     c.hand_cursor = hand;
-    if (!it.hovered) return;
     const tk = sys.tokens;
-    _ = row.bg(tk.surface_low);
+    // The menu shows which message it is for.
+    const chosen = self.env != null and m.event_id != null and self.menuShows(m.event_id.?);
+    if (it.hovered or chosen) _ = row.bg(tk.surface_low);
+    if (!it.hovered) return;
     const env = self.env orelse return;
     if (!actionable(m)) return;
-    if (it.secondary_clicked) self.toggleMenu(c, m, .actions);
+    if (it.secondary_clicked) self.openMenu(c, m, .actions, null);
     if (!sys.chat.hover_actions) return;
 
     // The pointer on the actions keeps its message hovered, also once that is scrolled away.
@@ -700,107 +741,274 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
     _ = box.interaction();
     c.hand_cursor = hand;
     if (env.can_send) {
-        if (tool(c, sys, .smile, "Add reaction")) self.toggleMenu(c, m, .react);
-        if (tool(c, sys, .reply, "Reply to message")) {
-            self.closeMenu();
+        if (tool(c, sys, .smile, "Add reaction")) |at| self.openMenu(c, m, .react, at);
+        if (tool(c, sys, .reply, "Reply to message") != null) {
             self.startReply(m);
         }
-        if (canStartThread(env, m) and tool(c, sys, .forum, "Open thread")) {
-            self.closeMenu();
+        if (canStartThread(env, m) and tool(c, sys, .forum, "Open thread") != null) {
             self.startThread(m.thread_root_id orelse m.event_id.?);
         }
     }
-    if (editable(env, m) and tool(c, sys, .edit, "Edit message")) {
-        self.closeMenu();
+    if (editable(env, m) and tool(c, sys, .edit, "Edit message") != null) {
         self.startEdit(m);
     }
-    if (forwardable(m) and tool(c, sys, .forward, "Forward message")) {
-        self.closeMenu();
+    if (forwardable(m) and tool(c, sys, .forward, "Forward message") != null) {
         self.startForward(m);
     }
-    if (tool(c, sys, .more, "More actions")) self.toggleMenu(c, m, .actions);
+    if (tool(c, sys, .more, "More actions")) |at| self.openMenu(c, m, .actions, at);
 }
 
-fn tool(c: *ui.Context, sys: design.System, kind: design.Icon, label: Text) bool {
+fn tool(c: *ui.Context, sys: design.System, kind: design.Icon, label: Text) ?ui.Rect {
+    return toolIn(c, sys, kind, label, false);
+}
+
+fn toolIn(c: *ui.Context, sys: design.System, kind: design.Icon, label: Text, faint: bool) ?ui.Rect {
     ui.key(c, label);
     const box = ui.div(c).size(32, 32).rounded(sys.radius).bg(sys.tokens.surface).center().hover(sys.tokens.surface_highest).control().tooltip(label, .{});
     ui.access.describe(c, box.index, .{ .role = .button, .label = label });
-    design.icon(c, kind, 18, sys.theme.text);
+    design.icon(c, kind, 18, if (faint) sys.tokens.on_surface_variant else sys.theme.text);
     box.end();
-    return box.clicked();
+    const it = box.interaction();
+    return if (it.clicked) it.rect else null;
 }
 
 fn canStartThread(env: Env, m: Inbox.Message) bool {
     return env.panel_root == null and (m.thread_root_id != null or !m.has_rel_type);
 }
 
-/// The actions of the message whose button was pressed.
-pub fn bar(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
-    const env = self.env orelse return;
-    if (!actionable(m) or !self.menuShows(m.event_id.?)) return;
-    const eid = m.event_id.?;
-    ui.key(c, "message-actions");
-    const row = ui.div(c).row().wFull().itemsCenter().gap(4).wrapRows(4);
-    defer row.end();
-    var done = false;
-    switch (self.menu_page) {
-        .actions => {
-            if (env.can_send) {
-                if (small(c, "Reply")) {
-                    self.startReply(m);
-                    done = true;
-                }
-                if (small(c, "React")) self.menu_page = .react;
-                if (canStartThread(env, m) and small(c, "Reply in thread")) {
-                    self.startThread(m.thread_root_id orelse eid);
-                    done = true;
-                }
-            }
-            if (editable(env, m) and small(c, "Edit")) {
-                self.startEdit(m);
-                done = true;
-            }
-            if (forwardable(m) and small(c, "Forward")) {
-                self.startForward(m);
-                done = true;
-            }
-            // The state event of the room names the message by its ID, also in an encrypted room.
-            if (env.can_pin) {
-                const pinned = for (env.pinned) |id| {
-                    if (std.mem.eql(u8, id, eid)) break true;
-                } else false;
-                if (small(c, if (pinned) "Unpin" else "Pin")) {
-                    _ = env.worker.submit(.{ .pin_message = .{ .room_id = env.room, .event_id = eid, .pinned = !pinned } });
-                    done = true;
-                }
-            }
-            if ((env.can_redact_others or std.mem.eql(u8, m.sender, env.me)) and small(c, "Delete")) self.menu_page = .delete;
-        },
-        .react => for (reaction_keys) |key| {
-            ui.key(c, key);
-            if (ui.button(c, key, .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) {
-                // Choosing a reaction that is already there keeps it.
-                if (!reacted(m, key)) self.toggle(m, key);
-                done = true;
-            }
-        },
-        .delete => {
-            // Display names can be faked, so another sender is named by ID.
-            if (std.mem.eql(u8, m.sender, env.me))
-                ui.text(c, "Delete this message?", .{ .size = 11 })
-            else
-                ui.text(c, c.print("Delete the message of {s}?", .{design.clip(m.sender)}), .{ .size = 11, .wrap = true });
-            if (ui.button(c, "Delete message", .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
-                _ = self.send(.redact, eid, "", null, "");
-                done = true;
-            }
-            if (small(c, "Keep")) done = true;
-        },
+const Choice = enum { react, edit, reply, forward, thread, copy_text, pin, copy_link, delete, copy_id };
+const Entry = struct { choice: Choice, label: Text, icon: design.Icon };
+
+const menu_w = 236;
+const entry_h = 34;
+
+/// The menu of a message or the emoji picker, over everything. Call last in the window.
+pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void {
+    if (!self.isFloating()) return;
+    if (self.env == null) return self.closeMenu();
+    const env = &self.env.?;
+    if (self.picker_for) |pane| {
+        // A thread panel can close by itself.
+        if (pane == .thread and env.open_root == null) return self.closeMenu();
+        env.seen_edit_ids.put(gpa, self.picker.query.last_id, {}) catch {};
+        switch (self.picker.view(c, sys, self.menu_at)) {
+            .none => {},
+            .close => self.closeMenu(),
+            .chosen => |text| {
+                if (self.insert) |old| gpa.free(old.text);
+                self.insert = null;
+                if (gpa.dupe(u8, text)) |copy| self.insert = .{ .pane = pane, .text = copy } else |_| {}
+                self.closeMenu();
+            },
+        }
+        return;
     }
+    const m = find(env.shown, self.menu.?) orelse return self.closeMenu();
+    if (!actionable(m)) return self.closeMenu();
+    if (self.menu_in_panel) env.panel_root = env.open_root orelse return self.closeMenu();
+    defer env.panel_root = null;
+    const done = switch (self.menu_page) {
+        .actions => self.actionsPage(c, sys, m),
+        .react => react: {
+            env.seen_edit_ids.put(gpa, self.picker.query.last_id, {}) catch {};
+            switch (self.picker.view(c, sys, self.menu_at)) {
+                .none => break :react false,
+                .close => {},
+                .chosen => |key| self.react(m, key),
+            }
+            break :react true;
+        },
+        .delete => self.deletePage(c, sys, m),
+    };
     if (done) {
         self.closeMenu();
         c.changed = true;
     }
+}
+
+/// Choosing a reaction that is already there keeps it.
+fn react(self: *MessageActions, m: Inbox.Message, key: Text) void {
+    if (!reacted(m, key)) self.toggle(m, key);
+}
+
+fn isPinned(env: Env, event_id: Text) bool {
+    return for (env.pinned) |id| {
+        if (std.mem.eql(u8, id, event_id)) break true;
+    } else false;
+}
+
+fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbox.Message) bool {
+    const env = self.env.?;
+    const tk = sys.tokens;
+    const eid = m.event_id.?;
+    // Each group has a line over it.
+    var groups: [4][5]Entry = undefined;
+    var lens: [4]usize = @splat(0);
+    const Groups = struct {
+        fn add(g: *[4][5]Entry, l: *[4]usize, group: usize, choice: Choice, label: Text, icon: design.Icon) void {
+            g[group][l[group]] = .{ .choice = choice, .label = label, .icon = icon };
+            l[group] += 1;
+        }
+    };
+    if (editable(env, m)) Groups.add(&groups, &lens, 0, .edit, "Edit", .edit);
+    if (env.can_send) Groups.add(&groups, &lens, 0, .reply, "Reply", .reply);
+    if (forwardable(m)) Groups.add(&groups, &lens, 0, .forward, "Forward", .forward);
+    if (env.can_send and canStartThread(env, m)) Groups.add(&groups, &lens, 0, .thread, "Reply in thread", .forum);
+    if (isText(m) and (!m.encrypted or m.decrypted)) Groups.add(&groups, &lens, 1, .copy_text, "Copy text", .copy);
+    // The state event of the room names the message by its ID, also in an encrypted room.
+    if (env.can_pin) Groups.add(&groups, &lens, 1, .pin, if (isPinned(env, eid)) "Unpin" else "Pin", .pin);
+    Groups.add(&groups, &lens, 1, .copy_link, "Copy message link", .link);
+    if (env.can_redact_others or std.mem.eql(u8, m.sender, env.me)) Groups.add(&groups, &lens, 2, .delete, "Delete", .trash);
+    Groups.add(&groups, &lens, 3, .copy_id, "Copy message ID", .id);
+
+    var h: f32 = 12;
+    for (lens) |len| if (len > 0) {
+        h += @as(f32, @floatFromInt(len)) * entry_h + 9;
+    };
+    h += if (env.can_send) 44 + entry_h else -9;
+    // What is behind cannot be reached with Tab.
+    c.focusable_ids.clearRetainingCapacity();
+    const pop = design.popover(c, sys, "message-menu", self.menu_at, menu_w, h);
+    defer pop.end();
+    _ = pop.panel.p(6);
+    ui.access.describe(c, pop.panel.index, .{ .role = .popover, .label = "Message actions" });
+
+    var ids: [16]u64 = undefined;
+    var count: usize = 0;
+    var chosen: ?Choice = null;
+    if (env.can_send) {
+        const row = ui.div(c).row().wFull().h(44).itemsCenter().justifyBetween();
+        var quick: [6]u16 = undefined;
+        for (self.picker.frequent(&quick)) |id| {
+            const key = Emoji.all()[id].text;
+            ui.key(c, key);
+            const box = ui.div(c).size(34, 34).center().rounded(sys.radius).bg(if (reacted(m, key)) tk.surface_highest else tk.surface).hover(tk.surface_highest).control();
+            ui.access.describe(c, box.index, .{ .role = .button, .label = Emoji.all()[id].name, .selected = reacted(m, key) });
+            ui.text(c, key, .{ .size = 18 });
+            box.end();
+            if (c.interact(box.index, .{ .focusable = true }).clicked) {
+                self.picker.use(key);
+                self.react(m, key);
+                row.end();
+                return true;
+            }
+        }
+        row.end();
+        const it = entryRow(c, sys, .{ .choice = .react, .label = "Add reaction", .icon = .smile }, false, true);
+        ids[count] = it.id;
+        count += 1;
+        if (it.clicked) chosen = .react;
+    }
+    for (0..groups.len) |g| {
+        if (lens[g] == 0) continue;
+        if (count > 0) {
+            const line = ui.div(c).wFull().px(4).py(4);
+            design.hLine(c, tk.outline_variant);
+            line.end();
+        }
+        for (groups[g][0..lens[g]]) |entry| {
+            const it = entryRow(c, sys, entry, entry.choice == .delete, false);
+            ids[count] = it.id;
+            count += 1;
+            if (it.clicked) chosen = entry.choice;
+        }
+    }
+    if (design.takeListKey(c, false)) |key| {
+        const at = std.mem.findScalar(u64, ids[0..count], c.focus);
+        c.focus = ids[if (at) |i| (i + if (key == .up) count - 1 else 1) % count else if (key == .up) count - 1 else 0];
+    }
+    switch (chosen orelse return pop.beside) {
+        .react => {
+            self.menu_page = .react;
+            self.picker.open(c);
+            return false;
+        },
+        .delete => {
+            self.menu_page = .delete;
+            c.focus = 0;
+            c.changed = true;
+            return false;
+        },
+        .edit => self.startEdit(m),
+        .reply => self.startReply(m),
+        .forward => self.startForward(m),
+        .thread => self.startThread(m.thread_root_id orelse eid),
+        .copy_text => c.clipboard.write(c.clipboard.ctx, m.body),
+        .pin => _ = env.worker.submit(.{ .pin_message = .{ .room_id = env.room, .event_id = eid, .pinned = !isPinned(env, eid) } }),
+        .copy_link => c.clipboard.write(c.clipboard.ctx, permalink(c, env, eid)),
+        .copy_id => c.clipboard.write(c.clipboard.ctx, eid),
+    }
+    return true;
+}
+
+fn entryRow(c: *ui.Context, sys: design.System, entry: Entry, danger: bool, more: bool) ui.Interaction {
+    const tk = sys.tokens;
+    ui.key(c, @tagName(entry.choice));
+    const color = if (danger) tk.@"error" else sys.theme.text;
+    const row = ui.div(c).row().wFull().h(entry_h).px(8).gap(10).itemsCenter().rounded(design.radii.sm).bg(tk.surface_low).hover(if (danger) tk.error_container else tk.surface_highest).control();
+    defer row.end();
+    ui.access.describe(c, row.index, .{ .role = .button, .label = entry.label });
+    ui.text(c, entry.label, .{ .size = 13, .weight = .medium, .color = color });
+    ui.spacer(c);
+    design.icon(c, if (more) .chevron_right else entry.icon, 16, if (danger) color else tk.on_surface_variant);
+    return c.interact(row.index, .{ .focusable = true });
+}
+
+fn deletePage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbox.Message) bool {
+    const mine = std.mem.eql(u8, m.sender, self.env.?.me);
+    c.focusable_ids.clearRetainingCapacity();
+    const pop = design.popover(c, sys, "message-delete", self.menu_at, 280, if (mine) 92 else 124);
+    defer pop.end();
+    _ = pop.panel.p(12).gap(12);
+    // Display names can be faked, so another sender is named by ID.
+    ui.text(c, if (mine) "Delete this message?" else c.print("Delete the message of {s}?", .{design.clip(m.sender)}), .{ .size = 13, .weight = .medium, .wrap = true });
+    const row = ui.div(c).row().wFull().justifyEnd().gap(8);
+    defer row.end();
+    const keep = ui.button(c, "Keep", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
+    const delete = ui.button(c, "Delete message", .{ .variant = .danger, .size = 12, .focusable = true }).clicked;
+    if (delete) _ = self.send(.redact, m.event_id.?, "", null, "");
+    return keep or delete or pop.beside;
+}
+
+/// A matrix.to link. Without a server that knows the room, others could not follow it.
+fn permalink(c: *ui.Context, env: Env, event_id: Text) Text {
+    var out: std.Io.Writer.Allocating = .init(c.alloc());
+    writeLink(&out.writer, env, event_id) catch return event_id;
+    return out.written();
+}
+
+fn writeLink(w: *std.Io.Writer, env: Env, event_id: Text) !void {
+    try w.writeAll("https://matrix.to/#/");
+    try std.Uri.Component.percentEncode(w, env.room, isUnreserved);
+    try w.writeByte('/');
+    try std.Uri.Component.percentEncode(w, event_id, isUnreserved);
+    var servers: [3]Text = undefined;
+    var count: usize = 0;
+    servers[0] = serverOf(env.me) orelse return;
+    count = 1;
+    for (env.members) |member| {
+        if (count == servers.len) break;
+        const server = serverOf(member.user_id) orelse continue;
+        for (servers[0..count]) |known| {
+            if (std.mem.eql(u8, known, server)) break;
+        } else {
+            servers[count] = server;
+            count += 1;
+        }
+    }
+    for (servers[0..count], 0..) |server, i| {
+        try w.writeAll(if (i == 0) "?via=" else "&via=");
+        try std.Uri.Component.percentEncode(w, server, isUnreserved);
+    }
+}
+
+fn serverOf(user_id: Text) ?Text {
+    const at = std.mem.findScalar(u8, user_id, ':') orelse return null;
+    return user_id[at + 1 ..];
+}
+
+fn isUnreserved(ch: u8) bool {
+    return std.ascii.isAlphanumeric(ch) or std.mem.findScalar(u8, "-._~", ch) != null;
 }
 
 pub fn showUser(self: *MessageActions, user_id: Text) void {
@@ -925,8 +1133,27 @@ pub fn afterField(self: *MessageActions, c: *ui.Context, field: ui.TextFieldResu
     }
 }
 
-/// Focuses the field of a mode that was just entered. Call before drawing it.
-pub fn takeFocus(self: *MessageActions, text: *ui.TextBuffer) void {
+/// Writes the chosen emoji at the caret, and focuses the field of a mode that was just entered.
+/// Call before drawing the field.
+pub fn takeFocus(self: *MessageActions, c: *ui.Context, text: *ui.TextBuffer) void {
+    const pane: Pane = if (self.env.?.panel_root == null) .room else .thread;
+    if (self.insert) |insert| if (insert.pane == pane) {
+        defer gpa.free(insert.text);
+        self.insert = null;
+        const len = text.text().len;
+        var from = len;
+        var to = len;
+        if (text.want_caret) |caret| {
+            from = @min(caret, len);
+            to = from;
+        } else if (c.edits.get(text.last_id)) |edit| {
+            from = @min(edit.caret, edit.anchor, len);
+            to = @min(@max(edit.caret, edit.anchor), len);
+        }
+        if (text.replace(from, to, insert.text) == insert.text.len) text.want_caret = from + insert.text.len;
+        text.focus();
+        c.changed = true;
+    };
     if (!self.focus_composer or !self.active()) return;
     self.focus_composer = false;
     text.focus();
@@ -946,15 +1173,17 @@ pub fn threadComposer(self: *MessageActions, c: *ui.Context, sys: design.System,
     const box = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
     defer box.end();
     const text = self.buffer(draft);
-    self.takeFocus(text);
+    self.takeFocus(c, text);
     self.mentions.view(c, sys, env.members, env.me, text);
     const editing = text == &self.edit_buffer;
     ui.key(c, c.print("thread-composer:{d}:{s}:{s}", .{ env.generation, draft_key, if (editing) self.mode.edit.edit.event_id else "" }));
     const field = design.composer(c, sys, text, "Reply in thread...", sys.scaleFont(12));
     self.afterField(c, field, text);
     design.hLine(c, tk.outline_variant);
-    const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween();
+    const foot = ui.div(c).row().wFull().itemsCenter().gap(8);
     ui.text(c, if (editing) "Editing reply" else "In thread", .{ .size = 11, .color = tk.on_surface_variant });
+    ui.spacer(c);
+    self.emojiButton(c, sys);
     const clicked = ui.button(c, if (editing) "Save" else "Reply", .{ .variant = .primary, .size = 12, .focusable = true }).clicked;
     foot.end();
     if (field.submitted or clicked) {

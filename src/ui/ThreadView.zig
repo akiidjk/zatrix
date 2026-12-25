@@ -334,7 +334,6 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
         _ = a.failedMessage(c, m);
         a.pills(c, sys, m);
         a.trigger(c, m);
-        a.bar(c, m);
         a.hover(c, sys, col, m, top);
     }
     col.end();

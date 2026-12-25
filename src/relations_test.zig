@@ -185,7 +185,14 @@ pub const App = struct {
 
     pub fn act(self: *App, body: Text, label: Text) !void {
         try self.actions(body);
-        try self.click(label);
+        // The menu is over everything, so it comes last. The thread composer has a "Reply" too.
+        var found: ?ui.Rect = null;
+        for (self.tester.ctx.nodes.items) |node| {
+            if (node.content == .text and std.mem.eql(u8, node.content.text.str, label)) found = node.rect;
+        }
+        const rect = found orelse return error.MissingEntry;
+        self.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        self.frame();
     }
 
     pub fn enter(self: *App, text: Text) void {
@@ -322,7 +329,7 @@ test "react adds once from the fixed set, and its pill removes the own reaction"
     var app: App = undefined;
     try app.start(1160);
     defer app.deinit();
-    try app.act("from bob", "React");
+    try app.act("from bob", "Add reaction");
     try app.click("👍");
     try App.expectContains(try app.sent(2), "\"rel_type\":\"m.annotation\",\"event_id\":\"$event0\",\"key\":\"👍\"");
     try app.waitText("👍 1");
@@ -339,11 +346,128 @@ test "react adds once from the fixed set, and its pill removes the own reaction"
     try app.waitText("🎉 2");
 }
 
+test "the menu of a message floats at the pointer, copies its text, link and ID, and walks with the arrows" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const t = &app.tester;
+    const before = t.findText("from bob").?;
+    t.secondaryClick(before.x + 5, before.y + 5);
+    app.frame();
+    const entry = t.findText("Copy text") orelse return error.MissingMenu;
+    try std.testing.expect(entry.x > before.x and entry.x < before.x + 60);
+    try std.testing.expectEqual(before.y, t.findText("from bob").?.y);
+    try app.click("Copy text");
+    try std.testing.expectEqualStrings("from bob", t.clipboard.items);
+    try std.testing.expect(!app.state.workspace.message_actions.isFloating());
+    try app.act("from bob", "Copy message link");
+    try std.testing.expectEqualStrings("https://matrix.to/#/%21plain%3Amatrix.test/%24event0?via=matrix.test", t.clipboard.items);
+    try app.act("from bob", "Copy message ID");
+    try std.testing.expectEqualStrings("$event0", t.clipboard.items);
+
+    // Near the lower right corner it stays in the window.
+    try app.actions("from bob");
+    app.state.workspace.message_actions.menu_at = .{ .x = 1155, .y = 715, .w = 0, .h = 0 };
+    app.frame();
+    const last = t.findText("Copy message ID").?;
+    try std.testing.expect(last.x + last.w < 1160 and last.y + last.h < 720);
+
+    // Down, down: "Add reaction", then "Reply".
+    t.key(.down);
+    t.key(.down);
+    t.key(.enter);
+    app.frame();
+    try std.testing.expect(t.hasText("Replying to " ++ bob));
+    // Escape closes the menu only.
+    try app.actions("from bob");
+    _ = t.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try std.testing.expect(!t.hasText("Copy text") and t.hasText("Replying to " ++ bob));
+}
+
+test "every emoji is a reaction away, by name, with a skin tone, and the last one used comes first" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const t = &app.tester;
+    try app.useTool("from bob", "Add reaction");
+    // Most of the emojis are not built, as they are out of view.
+    try std.testing.expect(t.ctx.nodes.items.len < 1500);
+    try std.testing.expect(t.hasText("Smileys & Emotion") and !t.hasText("🇮🇹"));
+    t.typeText("flag italy");
+    app.frame();
+    t.key(.enter);
+    app.frame();
+    try App.expectContains(try app.sent(2), "\"key\":\"🇮🇹\"");
+    try app.waitText("🇮🇹 1");
+
+    // Now it is offered in the menu.
+    try app.actions("from bob");
+    try app.waitText("🇮🇹");
+    try app.click("Add reaction");
+    const tone = app.tool("Skin tone") orelse return error.MissingTone;
+    t.click(tone.x + 5, tone.y + 5);
+    app.frame();
+    const dark = app.tool("Dark skin tone") orelse return error.MissingTone;
+    t.click(dark.x + 5, dark.y + 5);
+    app.frame();
+    try app.click("👍🏿");
+    try app.waitText("👍🏿 1");
+
+    // A category scrolls to its emojis.
+    try app.useTool("from bob", "Add reaction");
+    try app.click("🏁");
+    app.frame();
+    try std.testing.expect(t.hasText("🏳️‍🌈"));
+    _ = t.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try std.testing.expect(!t.hasText("🏳️‍🌈"));
+}
+
+test "the composer inserts an emoji at the caret, in the room and in a thread" {
+    for ([_]f32{ 1160, 600 }) |width| {
+        var app: App = undefined;
+        try app.start(width);
+        defer app.deinit();
+        const t = &app.tester;
+        app.draft(plain).focus();
+        app.frame();
+        t.typeText("ab");
+        t.key(.left);
+        app.frame();
+        for ([_]Text{ "🎉", "😄" }) |emoji| {
+            const button = app.tool("Insert emoji") orelse return error.MissingButton;
+            t.click(button.x + 5, button.y + 5);
+            app.frame();
+            try app.click(emoji);
+        }
+        try std.testing.expectEqualStrings("a🎉😄b", app.draft(plain).text());
+        t.typeText("c");
+        app.frame();
+        try std.testing.expectEqualStrings("a🎉😄cb", app.draft(plain).text());
+        if (width < 780) continue;
+        try app.act("from bob", "Reply in thread");
+        // The composer of the panel comes after the one of the room.
+        var button: ?ui.Rect = null;
+        for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, "Insert emoji")) {
+            const rect = t.ctx.rects.get(item.id) orelse continue;
+            if (button == null or rect.x > button.?.x) button = rect;
+        };
+        t.click(button.?.x + 5, button.?.y + 5);
+        app.frame();
+        try app.click("👀");
+        try std.testing.expectEqualStrings("a🎉😄cb", app.draft(plain).text());
+        t.key(.enter);
+        app.frame();
+        try App.expectContains(try app.sent(2), "\"body\":\"👀\"");
+    }
+}
+
 test "reactions have no fill of their own, and the own one a stronger border" {
     var app: App = undefined;
     try app.start(1160);
     defer app.deinit();
-    try app.act("from bob", "React");
+    try app.act("from bob", "Add reaction");
     try app.click("👍");
     try app.hub.receive(plain, bob, "m.reaction", "{\"m.relates_to\":{\"rel_type\":\"m.annotation\",\"event_id\":\"$event0\",\"key\":\"🎉\"}}");
     try app.waitText("🎉 1");
@@ -374,7 +498,7 @@ test "what the user does shows before the server knows, and follows every change
 
     // A reaction taken back at once ends up removed on the server.
     const pill = "👍 1";
-    try app.act("from bob", "React");
+    try app.act("from bob", "Add reaction");
     try app.click("👍");
     try std.testing.expect(app.tester.hasText(pill));
     try app.click(pill);
@@ -465,7 +589,7 @@ test "what the server did without a response counts as done" {
     try std.testing.expectEqual(1, app.shown("mine!"));
 
     app.hub.fault = .{ .match = "/send/m.reaction/", .status = "502 Bad Gateway", .after = true };
-    try app.act("from bob", "React");
+    try app.act("from bob", "Add reaction");
     {
         // The server answers only after the change of mind.
         app.hub.mutex.lockUncancelable(io);
@@ -497,7 +621,7 @@ test "leaving the room loses neither a change of mind nor a sent reply" {
     var app: App = undefined;
     try app.start(1160);
     defer app.deinit();
-    try app.act("from bob", "React");
+    try app.act("from bob", "Add reaction");
     try app.click("👍");
     try app.click("👍 1");
     try app.act("from bob", "Reply");
@@ -809,11 +933,16 @@ test "the actions of a message whose top is scrolled out stay in view, and close
     try std.testing.expect(app.state.workspace.message_actions.menu != null);
     app.tester.moveTo(600, 400);
     app.frame();
+    // The menu covers what is behind it: a click there only closes it.
+    app.tester.click(600, 400);
+    app.frame();
+    try std.testing.expect(app.state.workspace.message_actions.menu == null);
+    app.tester.moveTo(600, 400);
+    app.frame();
     const reply = app.tool("Reply to message") orelse return error.MissingTool;
     app.tester.click(reply.x + 16, reply.y + 16);
     app.frame();
     try std.testing.expect(app.tester.hasText("Replying to " ++ bob));
-    try std.testing.expect(app.state.workspace.message_actions.menu == null);
 }
 
 test "the actions do not stay behind for a message that is scrolled away" {
@@ -988,7 +1117,7 @@ test "an encrypted room without encryption offers no reply, but can delete" {
     try app.open(secret);
     try app.waitText("Encrypted message");
     try app.actions("Encrypted message");
-    try std.testing.expect(!app.tester.hasText("Reply") and !app.tester.hasText("React"));
+    try std.testing.expect(!app.tester.hasText("Reply") and !app.tester.hasText("Add reaction"));
     try app.click("Delete");
     try app.click("Delete message");
     try app.waitText("Message deleted");
@@ -1171,7 +1300,7 @@ test "controls over and beside a message neither select nor lose their clicks" {
     app.frame();
     try std.testing.expect(t.hasText("Reply in thread"));
     try std.testing.expectEqualStrings("see", t.ctx.selection.text.items);
-    try app.click("React");
+    try app.click("Add reaction");
     try app.click("👍");
     try app.waitText("👍 1");
     const pill = t.findText("👍 1").?;

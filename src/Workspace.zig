@@ -1519,7 +1519,7 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.command_palette_open = false;
         } else if ((self.main_view == .timeline or self.main_view == .moderation) and self.moderation.escape()) {
             c.changed = true;
-        } else if (self.main_view == .timeline and self.message_actions.escape()) {
+        } else if (self.main_view == .timeline and self.message_actions.escape(c)) {
             return;
         } else if (self.main_view == .search) {
             self.closeSearch(c);
@@ -2719,7 +2719,8 @@ pub fn view(
         if (!compact and self.side_panel_open and active != null) {
             self.viewSidePanel(c, io, system, active.?, user_id, session == null);
         }
-        // After the timeline and the thread panel, which both can ask for it.
+        if (!self.quick_switcher_open and !self.command_palette_open) self.message_actions.floating(c, system);
+        // After the timeline, the thread panel and the menu, which all can ask for it.
         if (self.message_actions.forward != null and !self.quick_switcher_open) {
             self.quick_switcher_open = true;
             self.overlay_query.set("");
@@ -3004,10 +3005,10 @@ pub fn view(
         const moded = self.message_actions.active();
         const field_text = self.message_actions.buffer(&draft.buffer);
         const editing = field_text != &draft.buffer;
-        self.message_actions.takeFocus(field_text);
+        self.message_actions.takeFocus(c, field_text);
         // Typing with nothing else in use writes to the room, from the first letter on. Space presses
         // a focused button.
-        if (field_text.last_id != 0 and !c.focus_is_text and self.message_actions.menu == null and self.moderation.member == null and self.moderation.confirm == .none and !self.quick_switcher_open and !self.command_palette_open and
+        if (field_text.last_id != 0 and !c.focus_is_text and !self.message_actions.isFloating() and self.moderation.member == null and self.moderation.confirm == .none and !self.quick_switcher_open and !self.command_palette_open and
             c.input.chars.len > 0 and c.input.chars[0] > ' ' and !c.input.ctrl and !c.input.cmd and !c.input.alt)
         {
             c.focus = field_text.last_id;
@@ -3022,6 +3023,7 @@ pub fn view(
                 self.openAttachDialog(io);
                 c.changed = true;
             }
+            self.message_actions.emojiButton(c, system);
             ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
             field = design.composer(c, system, field_text, if (captioned) "Add a caption (optional)" else "Write a message", system.control);
             clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
@@ -3043,6 +3045,7 @@ pub fn view(
                     self.openAttachDialog(io);
                     c.changed = true;
                 }
+                self.message_actions.emojiButton(c, system);
                 if (design.iconButton(c, "cmp-code", .code, false, system, "Insert code block")) {
                     const existing = field_text.text();
                     const fenced = if (existing.len == 0)
@@ -3316,7 +3319,6 @@ fn renderMessageContent(
         if (self.playback.view(c, sys, m)) self.openSaveDialogAndSave(m.media.?.source, m.media.?.filename orelse m.media.?.body);
     } else if (m.media) |media_content| self.renderMediaAttachment(c, sys, io, room_id, media_content);
     self.message_actions.pills(c, sys, m);
-    self.message_actions.bar(c, m);
     if (m.thread_reply_count > 0) {
         if (m.event_id) |eid| {
             const trow = ui.div(c).row().itemsCenter().gap(6);
