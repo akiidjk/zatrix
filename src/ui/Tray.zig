@@ -9,6 +9,12 @@ pub const Counts = struct {
     unread: u64 = 0,
     mentions: u64 = 0,
 
+    /// The server chooses the numbers, so they can be too large to add.
+    pub fn add(self: *Counts, unread: u64, mentions: u64) void {
+        self.unread +|= unread;
+        self.mentions +|= mentions;
+    }
+
     pub fn tooltip(self: Counts, buf: *[96]u8) []const u8 {
         var w: std.Io.Writer = .fixed(buf);
         self.write(&w) catch unreachable; // The longest numbers fit.
@@ -146,8 +152,10 @@ test "the tooltip has numbers only" {
         .{ .{ .mentions = 1 }, "Zatrix — 1 mention" },
         .{ .{ .unread = 12, .mentions = 2 }, "Zatrix — 12 unread, 2 mentions" },
     }) |case| try std.testing.expectEqualStrings(case[1], case[0].tooltip(&buf));
-    const most = std.math.maxInt(u64);
-    _ = (Counts{ .unread = most, .mentions = most }).tooltip(&buf);
+    var counts: Counts = .{};
+    for (0..2) |_| counts.add(1 << 63, 1 << 63);
+    try std.testing.expectEqual(Counts{ .unread = std.math.maxInt(u64), .mentions = std.math.maxInt(u64) }, counts);
+    _ = counts.tooltip(&buf);
 }
 
 const Fake = struct {

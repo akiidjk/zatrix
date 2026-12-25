@@ -2443,10 +2443,7 @@ pub fn view(
         if (self.echoes.markRead(room)) c.frameIn(0);
     };
     self.counts = .{};
-    for (rooms) |r| {
-        self.counts.unread += r.notification_count;
-        self.counts.mentions += r.highlight_count;
-    }
+    for (rooms) |r| self.counts.add(r.notification_count, r.highlight_count);
     const total_mentions = self.counts.mentions;
 
     // Persistent status alert banners
