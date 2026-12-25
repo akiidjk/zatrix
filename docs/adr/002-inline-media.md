@@ -95,7 +95,11 @@ In three steps, each with its own approval and dependency PR:
    - No pipeline: it needs threads, which the sandbox denies. The helper pushes the clip through single elements within one call.
    - No plugin registry. The helper loads each plugin by its path, before the sandbox closes.
    - For AAC the first of `avdec_aac`, `fdkaacdec` and `faad` that is installed.
+   - Video decoding on Linux is done too, but the interface does not offer it yet. H.264, HEVC, VP8, VP9 and AV1, each if the system has its decoder, with AAC or Opus. Only 8 bits with 4:2:0 chroma in BT.601 or BT.709. HDR, 10 bits and other formats are refused, as nothing here maps their colours.
+   - Larger videos are scaled down, never refused for being too large up to 4096x2304. Colours, size and orientation are done by Zatrix, as the converter of GStreamer wants threads.
+   - Frames go through the pipe and not through shared memory, in the size that is of use.
    - Limits for pictures at 1080p with 30 frames a second: 20 ms a frame on average, 500 ms to the first frame, 200 MiB for the helper and three decoded frames in the app.
+   - Measured on one laptop with ReleaseSafe at full 1080p: H.264 19 ms a picture on average, HEVC 20.2 ms, which is just over the limit, and VP9 16 ms. H.264 in 720p takes 9 ms. The first picture came after 160 to 270 ms.
 3. **Not B for now.** The reasons are the patents and the parsers we would have to maintain, not the coverage of OpenH264. If the same behavior on every system matters more, B with OpenH264 is the alternative to step 2, after legal advice and a choice of demuxer and AAC decoder. Reconsider dav1d if AV1 becomes common and systems lack it.
 
 Until a step is there, and wherever a decoder is missing, the card says so and offers **Save as...**.
@@ -125,11 +129,14 @@ The approval covers these, and nothing else. Any other library needs its own, al
 - What the sandbox on Windows denies. In CI, on x86_64 with Windows Server 2025, the helper started in it and decoded clips, but no test tries to get out. arm64 was not run. Sound does not play where a sandbox fails to start. Wine has no restricted tokens, so the helper refuses to run in it. With that check left out, Wine started the helper and decoded a clip, which says nothing about the sandbox.
 - Sound from a real device. The tests use one that only keeps the time. By hand, clips played through a private PipeWire 1.6.12 with a null sink: pausing until the sink was suspended, and killing the server and starting it again three times. PipeWire does not tell clients that a sink is suspended. PulseAudio does, and was not tried.
 - `.m4a` files on aarch64 Linux, with HE-AAC, recorded by a real phone, or through a real sound device. All clips so far are AAC-LC made with ffmpeg.
+- OpenH264 on Fedora decodes the clips of the tests, also after jumps, but no larger or real video was tried with it. No test in CI uses it.
+- GStreamer 1.20 and 1.22 (Ubuntu 22.04, Debian 12) can leave out the last pictures of an MP4 file without sound, as their demuxer compares times of B-frames with the length in the wrong way. A clip of five pictures shows one. Later versions show all. Zatrix does not work around it.
+- Videos from real phones and on aarch64 Linux. All clips so far were made with ffmpeg. A 4K video cannot be decoded in time on one thread and leaves pictures out.
 - libopus and miniaudio compile with Zig 0.17.1 for Linux and Windows on x86_64 and aarch64, without SIMD, and in CI for macOS on arm64. CI also runs the decoders on macOS on arm64 and Windows on x86_64. On aarch64 Linux and Windows nothing was run. The size they add and SIMD builds are open, and dav1d was not compiled.
 - Whether the differences in the Opus output of zig-audio can be heard. Nobody listened to it.
 - How the decoders behave in longer fuzzing with coverage. 40 seconds of mutation only finds shallow errors, and checksums in FLAC stop most changes.
 - Which formats people really send, and which H.264 profiles.
-- How well OpenH264 decodes real videos in the Main and High profiles. We read its notes and source, but did not run it.
+- How well OpenH264 decodes real videos in the Main and High profiles.
 - Whether AVFoundation or Media Foundation read Ogg, and which codecs Media Foundation has beyond H.264 and AAC without an extension from the Store.
 - Whether GStreamer writes temporary files or can be limited to a list of elements in every distribution, and how Flatpak or musl systems behave.
 - Patent fees for H.264 and AAC. This is not legal advice.

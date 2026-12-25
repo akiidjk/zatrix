@@ -61,7 +61,7 @@ jobs:
       - run: zig build ci
       - name: Install the decoders
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+        run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
       - run: zig build ci -Doptimize=ReleaseSafe -Drequire-decoders=${{ runner.os == 'Linux' }}
       - name: Exercise the Windows secret store
         if: runner.os == 'Windows'
@@ -103,7 +103,7 @@ jobs:
           rustup toolchain install --no-self-update
       - name: Install the decoders
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+        run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
       - run: zig build ci -Dcrypto=true -Drequire-decoders=${{ runner.os == 'Linux' }}
       - run: zig build ci -Dcrypto=true -Doptimize=ReleaseSafe -Drequire-decoders=${{ runner.os == 'Linux' }}
 

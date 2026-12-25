@@ -28,6 +28,16 @@ pub const MediaBackend = struct {
     pub const Info = struct { duration_ms: ?u64 = null, has_audio: bool = false, has_video: bool = false };
     pub const Clip = struct { handle: *anyopaque, info: Info };
     pub const Output = struct { playing: bool = false, volume: f32 = 1, muted: bool = false };
+    /// What the next frame is for.
+    pub const Wanted = struct {
+        /// Where the clip is. A frame may be left out if a later one is due by then.
+        clock_ms: u64 = 0,
+        /// The most that is of use. A frame keeps its proportions.
+        width: u16 = max_side,
+        height: u16 = max_side,
+
+        const max_side = 1920;
+    };
     pub const Frame = struct {
         pts_ms: u64,
         width: u32,
@@ -48,10 +58,10 @@ pub const MediaBackend = struct {
     pub const VTable = struct {
         /// `bytes` and `cancel` stay valid until `close`. Every call returns soon once `cancel` is set.
         open: *const fn (ctx: ?*anyopaque, bytes: Text, cancel: *const Cancel) Error!Clip,
-        /// Decodes a little and feeds the sound device. Returns a frame only if `want_frame`. Frames
+        /// Decodes a little and feeds the sound device. Returns a frame only if `want` says for what. Frames
         /// come in the order they are shown, not the one they are stored in. One that is earlier than
         /// the last is left out.
-        step: *const fn (ctx: ?*anyopaque, handle: *anyopaque, want_frame: bool) Error!Step,
+        step: *const fn (ctx: ?*anyopaque, handle: *anyopaque, want: ?Wanted) Error!Step,
         seek: *const fn (ctx: ?*anyopaque, handle: *anyopaque, ms: u64) Error!void,
         output: *const fn (ctx: ?*anyopaque, handle: *anyopaque, output: Output) void,
         /// What the sound device has played, on the time line of the clip. Runs on in silence where the
@@ -105,6 +115,8 @@ const Want = struct {
     output: MediaBackend.Output = .{},
     /// False while nobody can see the clip.
     decode: bool = true,
+    /// Changes all the time, and wakes nobody.
+    frame: MediaBackend.Wanted = .{},
     seek_serial: u64 = 0,
     seek_ms: u64 = 0,
 };
@@ -287,6 +299,7 @@ fn seekLocked(self: *MediaPlayer, ms: u64) void {
     self.fresh = true;
     self.want.seek_serial += 1;
     self.want.seek_ms = target;
+    self.want.frame.clock_ms = target;
     self.wake.signal(self.io);
 }
 
@@ -360,6 +373,7 @@ pub fn update(self: *MediaPlayer, now_ns: u64, visible: bool, window_active: boo
         self.position_ns = @min(self.position_ns, max_duration_ms * std.time.ns_per_ms);
     }
     const position = self.position_ns / std.time.ns_per_ms;
+    self.want.frame.clock_ms = position;
     const next = self.pickFrame(position);
     if (self.ticking and next == null) if (end_ms) |end| if (position >= end or audible and !info.has_video) {
         self.ended = true;
@@ -523,7 +537,7 @@ fn play(self: *MediaPlayer, job: Job) MediaBackend.Error!void {
             set = want.output;
         }
         if (end_ms != null or !want.decode or !(want.output.playing or (room and !primed))) continue;
-        const step = try backend.step(ctx, clip.handle, room);
+        const step = try backend.step(ctx, clip.handle, if (room) want.frame else null);
         switch (step) {
             .frame => |frame| {
                 if (!room or frame.pts_ms > max_duration_ms) return error.Failed;
@@ -630,6 +644,8 @@ pub const Fake = struct {
     steps: std.atomic.Value(u32) = .init(0),
     seeks: std.atomic.Value(u32) = .init(0),
     sought_ms: std.atomic.Value(u64) = .init(0),
+    /// The clock that came with the last request for a frame.
+    clock_ms: std.atomic.Value(u64) = .init(0),
     volume: std.atomic.Value(f32) = .init(0),
     sounds: std.atomic.Value(bool) = .init(false),
 
@@ -672,12 +688,13 @@ pub const Fake = struct {
         return .{ .handle = self, .info = self.info };
     }
 
-    fn step(ctx: ?*anyopaque, _: *anyopaque, want_frame: bool) MediaBackend.Error!MediaBackend.Step {
+    fn step(ctx: ?*anyopaque, _: *anyopaque, want: ?MediaBackend.Wanted) MediaBackend.Error!MediaBackend.Step {
         const self = of(ctx);
         _ = self.steps.fetchAdd(1, .acq_rel);
         try self.hang(.step);
         const next = if (self.info.has_video) self.nextTime() else null;
-        if (want_frame) if (next) |pts_ms| {
+        if (want) |wanted| self.clock_ms.store(wanted.clock_ms, .release);
+        if (want != null) if (next) |pts_ms| {
             const pixels = self.picture[0..@min(self.picture.len, @as(u64, self.width) * self.height *| 4)];
             @memset(pixels, self.pixel);
             self.next_ms += self.interval_ms;

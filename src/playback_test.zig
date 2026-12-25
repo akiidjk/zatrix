@@ -119,7 +119,12 @@ test "a sound is fetched by a click, and its controls reach the player" {
     try until(&app, .playing);
     fake.audio_ms.store(10_000, .release);
     try until(&app, .ended);
-    try expect(has(&app.tester, "Play again") and !fake.sounds.load(.acquire));
+    try expect(has(&app.tester, "Play again"));
+    // The worker halts it, a moment later.
+    for (0..4000) |_| {
+        if (!fake.sounds.load(.acquire)) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
     try expectEqual(1, app.hub.count("/media/download/"));
 }
 
@@ -337,7 +342,7 @@ test "what cannot play here keeps its card" {
 const DeadDevice = struct {
     var fails: std.atomic.Value(bool) = .init(false);
 
-    fn step(_: ?*anyopaque, _: *anyopaque, _: bool) MediaPlayer.MediaBackend.Error!MediaPlayer.MediaBackend.Step {
+    fn step(_: ?*anyopaque, _: *anyopaque, _: ?MediaPlayer.MediaBackend.Wanted) MediaPlayer.MediaBackend.Error!MediaPlayer.MediaBackend.Step {
         return if (fails.load(.acquire)) error.Failed else .idle;
     }
 };

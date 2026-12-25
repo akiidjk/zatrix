@@ -6,21 +6,26 @@ const std = @import("std");
 const builtin = @import("builtin");
 const OggOpus = @import("OggOpus.zig");
 const sandbox = @import("sandbox.zig");
+const SystemClip = @import("SystemClip.zig");
 const SystemSound = @import("SystemSound.zig");
+const VideoHelper = @import("VideoHelper.zig");
 const max_bytes = @import("MediaPlayer.zig").max_bytes;
 const Text = []const u8;
 
 /// What the helper decodes with. Each has its own sandbox.
 pub const Kind = enum {
     own,
-    /// The libraries of the system, for MP4 files.
+    /// The libraries of the system, for MP4 and WebM files.
     system,
+    /// The same, for the pictures of a video.
+    video,
 
     /// The argument that makes the program this helper.
     pub fn flag(self: Kind) Text {
         return switch (self) {
             .own => "--decode-sound",
             .system => "--decode-system-sound",
+            .video => "--decode-system-video",
         };
     }
 
@@ -30,9 +35,9 @@ pub const Kind = enum {
         } else null;
     }
 
-    /// Looks at the beginning only, and not at what the file calls itself.
+    /// For the sound of a clip.
     pub fn ofClip(bytes: Text) Kind {
-        return if (bytes.len >= 8 and std.mem.eql(u8, bytes[4..8], "ftyp")) .system else .own;
+        return if (SystemClip.Container.of(bytes) != null) .system else .own;
     }
 };
 /// Left and right, at 48 kHz.
@@ -70,14 +75,14 @@ pub const Reply = struct {
     }
 };
 
-fn writeMessage(to: sandbox.Handle, kind: u8, value: u64) !void {
+pub fn writeMessage(to: sandbox.Handle, kind: u8, value: u64) !void {
     var message: [9]u8 = undefined;
     message[0] = kind;
     std.mem.writeInt(u64, message[1..], value, .little);
     try sandbox.writeAll(to, &message);
 }
 
-fn readMessage(Message: type, from: sandbox.Handle) error{ Closed, Invalid }!Message {
+pub fn readMessage(Message: type, from: sandbox.Handle) error{ Closed, Invalid }!Message {
     var message: [9]u8 = undefined;
     try sandbox.readAll(from, &message);
     return .{
@@ -88,7 +93,7 @@ fn readMessage(Message: type, from: sandbox.Handle) error{ Closed, Invalid }!Mes
 
 /// All of the helper. It ends when the app closes its side.
 pub fn run(kind: Kind) noreturn {
-    serve(kind) catch {};
+    (if (kind == .video) VideoHelper.serve() else serve(kind)) catch {};
     // The usual exit runs code of libraries, which the sandbox kills.
     if (builtin.os.tag == .windows) std.process.exit(0) else std.c._exit(0);
 }
@@ -100,13 +105,8 @@ fn serve(kind: Kind) !void {
     const gpa = std.heap.c_allocator;
     const in = sandbox.stdin();
     const out = sandbox.stdout();
-    var size: [8]u8 = undefined;
-    try sandbox.readAll(in, &size);
-    const len = std.mem.readInt(u64, &size, .little);
-    if (len > max_bytes) return error.TooLarge;
-    const bytes = try gpa.alloc(u8, @intCast(len));
+    const bytes = try readClip(gpa);
     defer std.crypto.secureZero(u8, bytes);
-    try sandbox.readAll(in, bytes);
 
     const decoder = (if (kind == .system) Decoder.openWith(system, bytes) else Decoder.open(gpa, bytes)) catch return writeReply(out, .{ .kind = .unsupported });
     defer decoder.close(gpa);
@@ -127,6 +127,26 @@ fn serve(kind: Kind) !void {
             },
         }
     }
+}
+
+/// Of the app. The first thing that a helper gets.
+pub fn writeClip(to: sandbox.Handle, bytes: Text) !void {
+    var size: [8]u8 = undefined;
+    std.mem.writeInt(u64, &size, bytes.len, .little);
+    try sandbox.writeAll(to, &size);
+    try sandbox.writeAll(to, bytes);
+}
+
+/// It stays as long as the helper.
+pub fn readClip(gpa: std.mem.Allocator) ![]u8 {
+    var size: [8]u8 = undefined;
+    try sandbox.readAll(sandbox.stdin(), &size);
+    const len = std.mem.readInt(u64, &size, .little);
+    if (len > max_bytes) return error.TooLarge;
+    const bytes = try gpa.alloc(u8, @intCast(len));
+    errdefer std.crypto.secureZero(u8, bytes);
+    try sandbox.readAll(sandbox.stdin(), bytes);
+    return bytes;
 }
 
 fn writeReply(to: sandbox.Handle, reply: Reply) !void {
