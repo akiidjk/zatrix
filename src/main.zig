@@ -3984,7 +3984,7 @@ test "sign-in screen theme toggle, password reveal scrub, and locked keyring car
     try std.testing.expect(!tester.ctx.theme.dark);
     try std.testing.expectEqualStrings("@alex:zatrix.dev", state.user.text());
 
-    // Password reveal toggles masking while still scrubbing NanoUI undo history.
+    // Password reveal toggles masking while NanoUI keeps no undo history.
     try tester.clickText("Enter password");
     tester.typeText("synthetic-secret");
     tester.settle(0.1);
@@ -3993,7 +3993,7 @@ test "sign-in screen theme toggle, password reveal scrub, and locked keyring car
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("synthetic-secret"));
     try std.testing.expect(tester.hasText("Hide"));
-    // Undo history must remain scrubbed even while revealed.
+    // There is nothing to undo, also while revealed.
     _ = tester.shortcut(.{ .key = 'z', .cmd = true });
     try std.testing.expectEqualStrings("synthetic-secret", state.password.text());
     // Switching to registration re-masks and clears the password.
@@ -4008,6 +4008,30 @@ test "sign-in screen theme toggle, password reveal scrub, and locked keyring car
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Keyring locked"));
     try std.testing.expect(tester.hasText("Retry keyring"));
+}
+
+test "a password has no undo history, masked or revealed" {
+    var state: State = .{ .io = std.testing.io };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    try tester.clickText("Enter password");
+    for ([_]bool{ false, true }) |revealed| {
+        if (revealed) {
+            try tester.clickText("Show");
+            state.password.focus();
+            tester.settle(0.2);
+        }
+        tester.typeText("synthetic");
+        tester.settle(0.1);
+        const edit = tester.ctx.edits.getPtr(state.password.last_id) orelse return error.MissingField;
+        for (edit.undo.snaps) |snap| try std.testing.expectEqual(0, snap.bytes.len);
+        const before = state.password.text().len;
+        _ = tester.shortcut(.{ .key = 'z', .cmd = true });
+        try std.testing.expectEqual(before, state.password.text().len);
+    }
 }
 
 test "workspace Stitch polish: Space identity banner, Settings preview, and Privacy link preview" {

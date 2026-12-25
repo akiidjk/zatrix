@@ -346,11 +346,11 @@ pub const System = struct {
             .password = secret,
             .width = .fill,
         });
-        if (secret) scrubUndo(c, buf.last_id);
         return result.submitted;
     }
 
-    /// Secret input with a visibility toggle. Always scrubs NanoUI undo history even while revealed.
+    /// Secret input with a visibility toggle. The buffer stays a secret to NanoUI while it is
+    /// revealed, so it never has an undo history.
     pub fn fieldSecret(self: System, c: *ui.Context, buf: *ui.TextBuffer, label: []const u8, hint: []const u8, revealed: *bool) bool {
         const group = ui.div(c).column().wFull().gap(6);
         defer group.end();
@@ -375,16 +375,7 @@ pub const System = struct {
             .password = !revealed.*,
             .width = .fill,
         });
-        scrubUndo(c, buf.last_id);
         return result.submitted;
-    }
-
-    fn scrubUndo(c: *ui.Context, id: u64) void {
-        // NanoUI 0.16 records undo snapshots even for masked fields.
-        if (c.edits.getPtr(id)) |edit| {
-            for (&edit.undo.snaps) |*snap| std.crypto.secureZero(u8, snap.bytes);
-            edit.undo.deinit(c.gpa);
-        }
     }
 };
 
