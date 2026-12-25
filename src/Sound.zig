@@ -381,7 +381,8 @@ const Speaker = struct {
         if (self.waited_ms >= stall_ms) return error.Failed;
     }
 
-    /// By the sound server, which will go on. A device that stopped for another reason will not.
+    /// By the sound server, which will go on. A device that stopped for another reason will not, nor one
+    /// whose server is gone, although that never says so.
     fn isPaused(self: *const Speaker) bool {
         return self.suspended.load(.acquire) and zatrix_device_running(self.device.?) != 0;
     }
@@ -444,6 +445,9 @@ const Speaker = struct {
 
     /// Runs on the thread of the device.
     fn fill(self: *Speaker, out: [*]Frame, count: u32) callconv(.c) void {
+        defer _ = self.fills.fetchAdd(1, .acq_rel);
+        // The order may still wait behind a call that hangs.
+        if (self.wanted.load(.acquire) != .play) return @memset(out[0..count], .{ 0, 0 });
         // Before `pushed`, so that no frame can come between.
         const last = self.last.load(.acquire);
         const taken = self.taken.raw;
@@ -456,7 +460,6 @@ const Speaker = struct {
         @memset(out[n..count], .{ 0, 0 });
         self.taken.store(taken + n, .release);
         if (last) _ = self.after.fetchAdd(count - n, .acq_rel);
-        _ = self.fills.fetchAdd(1, .acq_rel);
     }
 
     /// Runs on some thread of the device. A device that only stops says so too.
@@ -634,8 +637,26 @@ test "what the speaker held is wiped" {
     for (speaker.ring[0..2]) |frame| try expectEqual(Frame{ 0, 0 }, frame);
 }
 
+test "a device that wakes up after the clip was stopped plays nothing of it" {
+    var speaker: Speaker = .{ .output = .silent, .wanted = .init(.play) };
+    speaker.push(&.{ .{ 1, 1 }, .{ 0.5, 0.5 }, .{ 0.25, 0.25 } });
+    var out: [1]Frame = undefined;
+    speaker.fill(&out, 1);
+    try expectEqual(Frame{ 1, 1 }, out[0]);
+    for ([_]Speaker.Order{ .halt, .close }) |order| {
+        // The thread hangs in a call, so only the order is there.
+        speaker.wanted.raw = order;
+        speaker.fill(&out, 1);
+        try expectEqual(Frame{ 0, 0 }, out[0]);
+        try expectEqual(1, speaker.taken.raw);
+    }
+    speaker.wanted.raw = .play;
+    speaker.fill(&out, 1);
+    try expectEqual(Frame{ 0.5, 0.5 }, out[0]);
+}
+
 test "the speaker plays the ring in order and then silence" {
-    var speaker: Speaker = .{ .output = .silent, .latency = .init(4) };
+    var speaker: Speaker = .{ .output = .silent, .latency = .init(4), .wanted = .init(.play) };
     speaker.reset();
     var next: f32 = 0;
     var heard_next: f32 = 0;

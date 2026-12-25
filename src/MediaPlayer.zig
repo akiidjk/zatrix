@@ -245,8 +245,9 @@ pub fn stop(self: *MediaPlayer) void {
     self.status = .{};
 }
 
-/// Stops the worker and waits for it. Afterwards nothing of any clip is left in memory. Call it before
-/// the session or the window goes away. The player can be used again.
+/// Stops the worker and waits for it. Afterwards nothing of any clip is left in memory, unless the sound
+/// server hangs: a thread of `Sound` then keeps up to 680 ms of sound until the server answers or goes
+/// away. Call it before the session or the window goes away. The player can be used again.
 pub fn shutdown(self: *MediaPlayer) void {
     self.stop();
     const thread = self.thread orelse return;

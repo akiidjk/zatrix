@@ -67,11 +67,22 @@ int zatrix_device_start(Device *self) { return ma_device_start(&self->device) ==
 // Returns when `fill` runs no more.
 int zatrix_device_stop(Device *self) { return ma_device_stop(&self->device) == MA_SUCCESS; }
 
-int zatrix_device_running(const Device *self) { return ma_device_get_state(&self->device) == ma_device_state_started; }
+static int uses_pulse(const Device *self) { return self->device.pContext->backend == ma_backend_pulseaudio; }
+
+int zatrix_device_running(const Device *self) {
+    if (ma_device_get_state(&self->device) != ma_device_state_started) return 0;
+#ifdef MA_HAS_PULSEAUDIO
+    // miniaudio does not notice a server that is gone, and waits for it. This only reads a field.
+    const ma_context *context = self->device.pContext;
+    if (uses_pulse(self)) return ((ma_pa_context_get_state_proc)context->pulse.pa_context_get_state)((ma_pa_context *)self->device.pulse.pPulseContext) == MA_PA_CONTEXT_READY;
+#endif
+    return 1;
+}
 
 void zatrix_device_close(Device *self) {
-    // Or closing waits forever for a server that is gone.
-    ma_device_stop(&self->device);
+    // Or closing waits forever for a server that is gone. `ma_device_uninit` says why others must not be
+    // stopped here: after the computer slept, that can wait forever too.
+    if (uses_pulse(self)) ma_device_stop(&self->device);
     ma_device_uninit(&self->device);
     free(self);
 }
