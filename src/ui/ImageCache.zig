@@ -338,20 +338,6 @@ pub fn middle(size: ui.Size) [4]f32 {
     return .{ x, y, 1 - x, 1 - y };
 }
 
-/// NanoUI keeps what it drew after the pictures are gone here: decoded, in its atlas, and as the
-/// frames of a GIF. Those can come from encrypted rooms, so a sign-out wipes them.
-pub fn forgetDrawn(c: *ui.Context) void {
-    const images = &c.text.images;
-    var players = images.anims.players.valueIterator();
-    while (players.next()) |playing| for ([_][]u8{ playing.player.canvas, playing.player.saved }) |frame| std.crypto.secureZero(u8, frame);
-    images.anims.deinit(images.gpa);
-    images.anims = .{};
-    for (images.decoded.values()) |decoded| if (decoded) |picture| std.crypto.secureZero(u8, picture.bgra);
-    images.trimDecoded();
-    std.crypto.secureZero(u8, images.pixels);
-    images.invalidateAtlas();
-}
-
 /// A square that the picture covers. False if it cannot be read.
 pub fn thumbnail(c: *ui.Context, key: Text, bytes: Text, side: f32, radius: f32) bool {
     const size = ui.imageSize(c, key, bytes) orelse return false;

@@ -620,10 +620,7 @@ fn submitSilentAction(self: *Workspace, id: ?u64) void {
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.playback.deinit();
     self.search.deinit();
-    if (c) |ctx| {
-        MessageText.clearSelection(ctx);
-        ImageCache.forgetDrawn(ctx);
-    }
+    if (c) |ctx| ctx.selection.clear();
     // Deinitialize readers before worker so neither reader can dereference `worker.crypto` after deinit.
     self.reader.deinit(io);
     self.media_reader.deinit(io);
@@ -668,6 +665,12 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.picture_viewer.deinit();
     self.avatars.deinit();
     self.profile.deinit();
+    // What NanoUI drew can come from encrypted rooms. It is wiped once its sources are gone, as
+    // NanoUI decodes again what is still shown, and in a new frame, which wipes the GPU's copy.
+    if (c) |ctx| {
+        ui.forgetPictures(ctx);
+        ctx.frameIn(0);
+    }
     self.silent_action_ids.deinit(gpa);
     var rec_iter = self.last_receipts.iterator();
     while (rec_iter.next()) |entry| {
@@ -748,7 +751,7 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
         self.reader.failed = true;
         return;
     } else null;
-    MessageText.clearSelection(c);
+    c.selection.clear();
     // It was meant for the room it was attached in.
     if (!std.mem.eql(u8, self.selected orelse "", id orelse "")) {
         self.clearStagedAttachment();

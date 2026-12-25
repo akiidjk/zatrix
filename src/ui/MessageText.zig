@@ -25,12 +25,6 @@ pub fn selectable(c: *ui.Context, sys: design.System, body: Text, style: Style, 
     if (sys.chat.markdown) view(c, sys, body, style) else ui.text(c, body, .{ .size = style.size, .color = style.color, .wrap = true });
 }
 
-/// The selected text is part of a message, so it is wiped and not only forgotten.
-pub fn clearSelection(c: *ui.Context) void {
-    c.selection.clear();
-    std.crypto.secureZero(u8, c.selection.text.allocatedSlice());
-}
-
 /// Ctrl+C where no text field takes it.
 pub fn copyShortcut(c: *ui.Context) void {
     const text = c.selection.text.items;

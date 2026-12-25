@@ -1166,13 +1166,16 @@ test "a selection ends with its room and with the session" {
         app.tester.doubleClick(at.x + 6, at.y);
         try std.testing.expectEqualStrings("from", s.text.items);
         const memory = s.text.allocatedSlice();
+        const used = s.text.items.len;
         if (sign_out) {
             try app.click("Sign out");
             try desktop.settleRequest(&app.state, &app.tester);
         } else try app.open(other);
         try std.testing.expect(s.anchor == null and s.focus == null and s.text.items.len == 0);
         // Zeros come from the wipe only: a list that is cleared in Debug gets another pattern.
-        try std.testing.expect(memory.len > 0 and std.mem.allEqual(u8, memory, 0));
+        try std.testing.expect(std.mem.allEqual(u8, memory[0..used], 0));
+        // The rest was never written: it has the pattern of new memory, or was wiped too.
+        for (memory[used..]) |byte| try std.testing.expect(byte == 0 or byte == 0xaa);
         if (sign_out) break;
         try app.open(plain);
         try app.waitText("from bob");

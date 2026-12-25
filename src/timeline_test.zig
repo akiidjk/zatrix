@@ -260,7 +260,10 @@ test "a GIF moves only while it is seen, and nothing of it is left after the ses
     t.frame();
     try std.testing.expect(t.ctx.gif_due != null);
 
+    t.ctx.frame_in = null;
     s.ws.resetSession(io, &t.ctx);
+    // The next frame wipes the copy that the GPU has.
+    try std.testing.expectEqual(0, t.ctx.frame_in);
     try std.testing.expectEqual(0, s.ws.image_cache.entries.count());
     try std.testing.expectEqual(0, images.anims.players.count());
     try std.testing.expectEqual(0, images.decoded.count());
