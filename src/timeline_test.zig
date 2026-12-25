@@ -118,7 +118,7 @@ test "thousands of messages build a screenful, and the one being read stays thro
         t.frame();
         try reading.expectStill(&t);
         // One over the view is edited, and one is deleted.
-        const above = reading.message - 3;
+        const above = s.state().list.top().? - 1;
         s.all[above].body = words;
         t.frame();
         try reading.expectStill(&t);
