@@ -1,5 +1,5 @@
-//! Plays the sounds of the open room, one at a time. Owns the player and the sound device, fetches the
-//! clips and shows a player for each. A clip and what comes of it stay in wiped memory.
+//! Plays the sounds and videos of the open room, one at a time. Owns the player and the sound device,
+//! fetches the clips and shows a player for each. A clip and what comes of it stay in wiped memory.
 //!
 //! Must not move from the first `begin` until `deinit`.
 const std = @import("std");
@@ -10,13 +10,16 @@ const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const MediaPlayer = @import("../MediaPlayer.zig");
 const Sound = @import("../Sound.zig");
+const Video = @import("../Video.zig");
+const ImageCache = @import("ImageCache.zig");
+const zeroing_gpa = @import("../session.zig").zeroing_gpa;
 const player_view = @import("MediaPlayer.zig");
 const MediaFiles = @import("MediaFiles.zig");
 const Playback = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
 
-/// Other systems have no decoder for it yet.
+/// MP4 and WebM files. Other systems have no decoder for them yet.
 const plays_mp4 = builtin.os.tag == .linux;
 /// Below this width the controls take two lines.
 const narrow = 380;
@@ -24,6 +27,9 @@ const narrow = 380;
 // Null before the first `begin`.
 sound: ?Sound = null,
 player: ?MediaPlayer = null,
+video: ?Video = null,
+/// What videos play with. Sounds have the one of the player.
+videos: MediaPlayer.MediaBackend = .unsupported,
 worker: ?*Inbox.Worker = null,
 /// The download of the clip that loads.
 fetching: ?u64 = null,
@@ -31,36 +37,73 @@ fetching: ?u64 = null,
 source: u64 = 0,
 /// Where the clip was in the list of files, once that had it.
 listed_at: ?i64 = null,
+/// Holds `playing`. An encrypted source has the key of its file.
+arena: std.heap.ArenaAllocator = .init(zeroing_gpa),
+/// What the file is, as its message may not be loaded any more.
+playing: ?Playing = null,
+/// The video fills the window.
+expanded: bool = false,
+/// Whether the video was in the window in this frame, and in the last one.
+seen: bool = false,
+was_seen: bool = false,
+/// The largest room that this frame has for its picture. A clip can be shown twice.
+room: ui.Size = .{ .w = 0, .h = 0 },
 /// Of the last player drawn, for one that comes into view.
 width: f32 = narrow,
-/// The players of this frame, and whether each has the height of a narrow one.
-drawn: std.ArrayList(struct { id: u64, is_narrow: bool }) = .empty,
+/// The same for videos. Null before the first.
+video_width: ?f32 = null,
+/// The players of this frame, and what the height of each follows from.
+drawn: std.ArrayList(struct { id: u64, is_narrow: bool = false, video_width: ?f32 = null }) = .empty,
+/// Has the pictures to show before a video plays. Not owned.
+posters: ?*ImageCache = null,
+/// The videos of this frame without theirs, for the owner to fetch. Borrowed for the frame.
+missing: std.ArrayList(Missing) = .empty,
+
+pub const Missing = struct { content: matrix.media_events.MediaContent, in_view: bool };
+const Playing = struct { source: matrix.media_events.Source, label: Text, is_video: bool };
 
 /// Stops the sound, waits for its helper and leaves nothing in memory. Before the worker goes away.
 pub fn deinit(self: *Playback) void {
     if (self.player) |*player| player.deinit();
     self.drawn.deinit(gpa);
+    self.missing.deinit(gpa);
+    self.arena.deinit();
     self.* = .{};
 }
 
-/// Once at the start of every frame of a session. Sound goes on out of view and in a hidden window.
+/// Once at the start of every frame of a session. Sound goes on out of view and in a hidden window,
+/// also that of a video. A hidden window has no frames, so it takes none of the video either.
 pub fn begin(self: *Playback, c: *ui.Context, io: std.Io, worker: *Inbox.Worker) void {
     self.worker = worker;
     self.drawn.clearRetainingCapacity();
+    self.missing.clearRetainingCapacity();
     if (self.player == null) {
         // No test may open a sound device, and only the real program is a helper.
         self.sound = .{ .io = io, .output = if (builtin.is_test) .silent else .system, .exe = if (builtin.is_test) @import("build_options").helper_exe else null };
         self.player = .{ .io = io, .backend = self.sound.?.backend() };
+        self.video = .{ .sound = &self.sound.?, .exe = self.sound.?.exe };
+        self.videos = self.video.?.backend();
     }
     const player = &self.player.?;
-    player.update(@intCast(@max(0, std.Io.Timestamp.now(io, .awake).nanoseconds)), true, true);
+    if (self.room.w > 0) player.setFrameSize(pixels(c, self.room.w), pixels(c, self.room.h));
+    self.room = .{ .w = 0, .h = 0 };
+    const is_video = if (self.playing) |playing| playing.is_video else false;
+    player.update(@intCast(@max(0, std.Io.Timestamp.now(io, .awake).nanoseconds)), !is_video or self.seen, true);
+    self.was_seen = self.seen;
+    self.seen = false;
     // Its row may not be there to ask for it.
     if (player.next_frame_s) |seconds| c.frameIn(seconds);
 }
 
+fn pixels(c: *const ui.Context, points: f32) u16 {
+    return @intFromFloat(std.math.clamp(@ceil(points * c.scale), 1, (MediaPlayer.MediaBackend.Wanted{}).width));
+}
+
 /// Only the layout tells how wide a player is.
 pub fn afterFrame(self: *Playback, c: *ui.Context) void {
-    for (self.drawn.items) |box| if (c.rects.get(box.id)) |rect| if ((rect.w < narrow) != box.is_narrow) return c.frameIn(0);
+    for (self.drawn.items) |box| if (c.rects.get(box.id)) |rect| {
+        if (if (box.video_width) |w| rect.w != w else (rect.w < narrow) != box.is_narrow) return c.frameIn(0);
+    };
 }
 
 /// Stops a clip whose message was deleted or no longer has that file. One that is only not loaded any
@@ -93,6 +136,9 @@ pub fn stop(self: *Playback) void {
     const player = if (self.player) |*p| p else return;
     player.stop();
     self.listed_at = null;
+    self.expanded = false;
+    self.playing = null;
+    _ = self.arena.reset(.free_all);
     const id = self.fetching orelse return;
     self.fetching = null;
     _ = self.worker.?.cancelAction(player.io, id);
@@ -100,10 +146,21 @@ pub fn stop(self: *Playback) void {
 
 fn start(self: *Playback, clip: u64, content: matrix.media_events.MediaContent) void {
     self.stop();
+    const a = self.arena.allocator();
+    self.playing = .{
+        .source = Inbox.Action.clone(a, content.source) catch return,
+        .label = a.dupe(u8, content.filename orelse content.body) catch return,
+        .is_video = content.msgtype == .video,
+    };
+    self.source = hashOf(content.source);
+    self.seen = true;
+    self.fetch(clip);
+}
+
+fn fetch(self: *Playback, clip: u64) void {
     const player = &self.player.?;
     player.request(clip);
-    self.source = hashOf(content.source);
-    self.fetching = self.worker.?.submit(.{ .fetch_media = .{ .source = content.source, .for_player = true } }) orelse return player.loadFailed(clip);
+    self.fetching = self.worker.?.submit(.{ .fetch_media = .{ .source = self.playing.?.source, .for_player = true } }) orelse return player.loadFailed(clip);
 }
 
 /// Takes the download of a clip, also one that nobody waits for any more. False for any other action,
@@ -118,7 +175,8 @@ pub fn complete(self: *Playback, action: *Inbox.Action) bool {
     const player = &self.player.?;
     const clip = player.clip.?;
     if (action.outcome.? == .media) {
-        player.load(clip, action.arena, action.outcome.?.media.bytes);
+        const is_video = if (self.playing) |playing| playing.is_video else false;
+        player.loadWith(if (is_video) self.videos else player.backend, clip, action.arena, action.outcome.?.media.bytes);
     } else {
         player.loadFailed(clip);
         action.deinit();
@@ -138,14 +196,19 @@ fn hashOf(source: matrix.media_events.Source) u64 {
     });
 }
 
-/// Whether the message has a sound that may play here. Any other file has a card to save it.
+/// Whether the message has a sound or a video that may play here. Any other file has a card to save it.
 pub fn canPlay(self: *const Playback, m: Inbox.Message) bool {
     const content = m.media orelse return false;
-    if (self.player == null or m.redacted or content.msgtype != .audio or idOf(m) == null) return false;
+    if (self.player == null or m.redacted or idOf(m) == null) return false;
+    const is_video = content.msgtype == .video;
+    if (!is_video and content.msgtype != .audio or is_video and !plays_mp4) return false;
     const info = content.info orelse return hasKnownName(content);
     if ((info.size orelse 0) > MediaPlayer.max_bytes) return false;
     const mime = std.mem.trim(u8, std.mem.sliceTo(info.mimetype orelse return hasKnownName(content), ';'), " ");
     if (std.ascii.eqlIgnoreCase(mime, "application/octet-stream")) return hasKnownName(content);
+    if (is_video) return for ([_]Text{ "video/mp4", "video/quicktime", "video/webm", "video/x-m4v" }) |known| {
+        if (std.ascii.eqlIgnoreCase(mime, known)) break true;
+    } else false;
     if (plays_mp4) for ([_]Text{ "audio/mp4", "audio/x-m4a", "audio/m4a" }) |known| {
         if (std.ascii.eqlIgnoreCase(mime, known)) return true;
     };
@@ -159,6 +222,9 @@ pub fn canPlay(self: *const Playback, m: Inbox.Message) bool {
 
 fn hasKnownName(content: matrix.media_events.MediaContent) bool {
     const extension = std.fs.path.extension(content.filename orelse content.body);
+    if (content.msgtype == .video) return for ([_]Text{ ".mp4", ".mov", ".webm", ".m4v" }) |known| {
+        if (std.ascii.eqlIgnoreCase(extension, known)) break true;
+    } else false;
     if (plays_mp4 and std.ascii.eqlIgnoreCase(extension, ".m4a")) return true;
     return for ([_]Text{ ".ogg", ".oga", ".opus", ".mp3", ".wav", ".flac" }) |known| {
         if (std.ascii.eqlIgnoreCase(extension, known)) break true;
@@ -170,41 +236,142 @@ pub fn view(self: *Playback, c: *ui.Context, sys: design.System, m: Inbox.Messag
     const content = m.media.?;
     const clip = idOf(m).?;
     const player = &self.player.?;
-    const now = player.snapshot(clip);
-    ui.key(c, c.print("clip:{x}", .{clip}));
-    var box = ui.div(c).column().wFull().maxW(420).gap(4);
-    defer box.end();
-    if (c.rects.get(box.id())) |rect| self.width = rect.w;
-    // The same in every state, so that nothing below it moves. An error takes the place of the last line.
-    const is_narrow = self.width < narrow;
-    _ = box.h(if (is_narrow) 124 else 92);
-    self.drawn.append(gpa, .{ .id = box.id(), .is_narrow = is_narrow }) catch {};
+    var now = player.snapshot(clip);
     const info = content.info;
-    const act = player_view.sound(c, sys, now, .{
-        .key = "player",
-        .label = content.filename orelse content.body,
-        .duration_ms = if (info) |i| i.duration else null,
-        .waveform = m.waveform,
-        .is_narrow = is_narrow,
-    }).action;
+    const is_video = content.msgtype == .video;
+    const largest = sys.chat.pictureBox();
+    ui.key(c, c.print("clip:{x}", .{clip}));
+    var box = ui.div(c).column().wFull().maxW(if (is_video) largest.w else 420).gap(4);
+    defer box.end();
+    // Its height is the same in every state, so that nothing below it moves. An error takes the place
+    // of the last line.
+    const act = if (is_video) act: {
+        if (c.rects.get(box.id())) |rect| self.video_width = rect.w;
+        const width = @min(self.video_width orelse largest.w, largest.w);
+        self.drawn.append(gpa, .{ .id = box.id(), .video_width = width }) catch {};
+        const max: ui.Size = .{ .w = width, .h = largest.h };
+        const claimed: [2]?u64 = if (info) |i| .{ i.w, i.h } else .{ null, null };
+        const stage = player_view.reservedBox(claimed[0], claimed[1], max);
+        _ = box.h(stage.h + player_view.under_video + 18);
+        const is_active = player.clip == clip;
+        // The picture is over the window, and no reason to upload it twice.
+        if (self.expanded and is_active) now.frame = null;
+        var key: [256]u8 = undefined;
+        const result = player_view.video(c, sys, now, .{
+            .key = "player",
+            .label = content.filename orelse content.body,
+            .duration_ms = if (info) |i| i.duration else null,
+            .width = claimed[0],
+            .height = claimed[1],
+            .max = max,
+            .poster = self.posterOf(&key, content),
+        });
+        if (self.posterSource(content)) |source| {
+            const cached = if (ImageCache.sourceKey(&key, source)) |k| if (result.visible) self.posters.?.get(k) else self.posters.?.peek(k) else "";
+            if (cached == null) self.missing.append(gpa, .{ .content = content, .in_view = result.visible }) catch {};
+        }
+        if (is_active and result.visible) {
+            self.see(c);
+            if (!self.expanded) self.room = .{ .w = @max(self.room.w, stage.w), .h = @max(self.room.h, stage.h) };
+        }
+        break :act result.action;
+    } else act: {
+        if (c.rects.get(box.id())) |rect| self.width = rect.w;
+        const is_narrow = self.width < narrow;
+        _ = box.h(if (is_narrow) 124 else 92);
+        self.drawn.append(gpa, .{ .id = box.id(), .is_narrow = is_narrow }) catch {};
+        break :act player_view.sound(c, sys, now, .{
+            .key = "player",
+            .label = content.filename orelse content.body,
+            .duration_ms = if (info) |i| i.duration else null,
+            .waveform = m.waveform,
+            .is_narrow = is_narrow,
+        }).action;
+    };
     if (now.state != .failed and now.state != .unsupported) {
         var size: [32]u8 = undefined;
         ui.text(c, c.print("{s} · {s}{s}", .{
-            if (info) |i| i.mimetype orelse "audio" else "audio",
+            if (info) |i| i.mimetype orelse @tagName(content.msgtype) else @tagName(content.msgtype),
             MediaFiles.formatBytes(&size, if (info) |i| i.size else null),
             if (content.source == .encrypted) " · E2EE" else "",
         }), .{ .size = 11, .line_height = 14, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
     }
+    if (act == .none) return false;
+    c.changed = true;
+    if (act == .start or act == .expand and player.clip != clip) self.start(clip, content);
+    if (act == .expand) {
+        // The field that had it must not get what is typed now.
+        c.focus = 0;
+        self.expanded = player.clip == clip;
+    }
+    return self.apply(clip, act);
+}
+
+/// True if the user wants to save the file.
+fn apply(self: *Playback, clip: u64, act: player_view.Action) bool {
+    const player = &self.player.?;
     switch (act) {
-        .none, .expand => return false,
-        .start => self.start(clip, content),
+        .none, .start, .expand, .save => {},
         .stop => self.stop(),
         .toggle => player.toggle(),
         .seek => |ms| if (player.clip == clip) player.seek(ms),
         .volume => |volume| player.setVolume(volume),
         .mute => |muted| player.setMuted(muted),
-        .save => {},
     }
-    c.changed = true;
     return act == .save;
+}
+
+/// Its frames are of use, if they were not in the last frame.
+fn see(self: *Playback, c: *ui.Context) void {
+    self.seen = true;
+    if (!self.was_seen) c.frameIn(0);
+}
+
+fn posterSource(self: *const Playback, content: matrix.media_events.MediaContent) ?matrix.media_events.Source {
+    return if (self.posters == null) null else thumbnailOf(content);
+}
+
+/// The thumbnail that comes with a video.
+pub fn thumbnailOf(content: matrix.media_events.MediaContent) ?matrix.media_events.Source {
+    const info = content.info orelse return null;
+    return switch (info.thumbnail_source orelse return null) {
+        .plain => |uri| .{ .plain = uri },
+        .encrypted => |file| .{ .encrypted = file },
+    };
+}
+
+fn posterOf(self: *const Playback, buffer: []u8, content: matrix.media_events.MediaContent) ?player_view.Video.Poster {
+    const key = ImageCache.sourceKey(buffer, self.posterSource(content) orelse return null) orelse return null;
+    const bytes = self.posters.?.peek(key) orelse return null;
+    return if (bytes.len == 0) null else .{ .key = key, .bytes = bytes };
+}
+
+/// Takes the keyboard while a video fills the window. False if none does.
+pub fn keys(self: *Playback, c: *ui.Context) bool {
+    if (!self.expanded) return false;
+    if (c.shortcut(.{ .key = ui.Shortcut.escape })) self.shrink(c);
+    // Space presses a focused button.
+    if (c.input.chars.len > 0 and c.input.chars[0] > ' ') c.input.chars = "";
+    return true;
+}
+
+/// Plays on in the timeline.
+pub fn shrink(self: *Playback, c: *ui.Context) void {
+    if (!self.expanded) return;
+    self.expanded = false;
+    c.changed = true;
+}
+
+/// Draws the video over the window, if it is expanded. True if the user wants to save `playing`.
+pub fn viewExpanded(self: *Playback, c: *ui.Context, sys: design.System) bool {
+    if (!self.expanded) return false;
+    const player = &self.player.?;
+    const clip = player.clip.?;
+    const act = player_view.fullWindow(c, sys, player.snapshot(clip), self.playing.?.label, &self.room);
+    self.see(c);
+    if (act == .none) return false;
+    c.changed = true;
+    if (act == .start) self.fetch(clip);
+    if (act == .expand) self.shrink(c);
+    return self.apply(clip, act);
 }

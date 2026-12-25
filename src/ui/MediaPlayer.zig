@@ -102,18 +102,51 @@ pub fn video(c: *ui.Context, sys: design.System, clip: Player.Snapshot, info: Vi
     const card = ui.div(c).column().w(@max(box.w, @min(360, info.max.w))).gap(6);
     defer card.end();
     var result: Result = .{ .visible = isVisible(c, card.id()) };
-    const stage = ui.div(c).size(box.w, box.h).rounded(sys.radius).bg(.{ .r = 0, .g = 0, .b = 0 }).center().clip();
+    const has_picture = clip.frame != null or info.poster != null;
+    const stage = ui.div(c).size(box.w, box.h).rounded(sys.radius).bg(if (has_picture) .{ .r = 0, .g = 0, .b = 0 } else sys.tokens.surface_high).center().clip();
     ui.access.describe(c, stage.index, .{ .role = .group, .label = c.print("Video {s}", .{info.label}) });
-    if (clip.frame) |frame| {
-        const size = within(@floatFromInt(frame.width), @floatFromInt(frame.height), box);
-        ui.texture(c, .{ .width = .{ .px = size.w }, .height = .{ .px = size.h } }, .{ .width = frame.width, .height = frame.height, .bgra = frame.bgra }, .{ 0, 0, 1, 1 }, 1);
-    } else if (info.poster) |poster| if (ui.imageSize(c, poster.key, poster.bytes)) |picture| {
+    if (clip.frame) |frame| texture(c, frame, box) else if (info.poster) |poster| if (ui.imageSize(c, poster.key, poster.bytes)) |picture| {
         _ = ui.image(c, .{ .key = poster.key, .bytes = poster.bytes, .box = within(picture.w, picture.h, box), .radius = 0 });
     };
     stage.end();
     controls(c, sys, clip, info.duration_ms, null, .video, &result.action);
     if (clip.next_frame_s) |seconds| c.frameIn(seconds);
     return result;
+}
+
+/// How much higher than its picture a video is, in every state.
+pub const under_video = 70;
+
+/// The same clip over the whole window. `expand` ends that. Sets `room` to what its picture has.
+pub fn fullWindow(c: *ui.Context, sys: design.System, clip: Player.Snapshot, label: Text, room: *ui.Size) Action {
+    const bar_height = 48;
+    const controls_height = 62;
+    var action: Action = .none;
+    // What is behind cannot be reached with Tab.
+    c.focusable_ids.clearRetainingCapacity();
+    ui.key(c, "video-viewer");
+    const backdrop = ui.div(c).fixed().sizeFull().column().bg(sys.tokens.surface_lowest).layer(20).occlude();
+    defer backdrop.end();
+    const bar = ui.div(c).row().wFull().h(bar_height).px(12).itemsCenter().gap(8);
+    ui.text(c, label, .{ .size = 13, .weight = .semibold, .truncate = .ellipsis });
+    ui.spacer(c);
+    if (button(c, sys, "close", .close, "Close (Escape)")) action = .expand;
+    bar.end();
+    room.* = .{ .w = @max(1, c.size.w), .h = @max(1, c.size.h - bar_height - controls_height) };
+    const stage = ui.div(c).size(room.w, room.h).center().clip();
+    ui.access.describe(c, stage.index, .{ .role = .group, .label = c.print("Video {s}", .{label}) });
+    if (clip.frame) |frame| texture(c, frame, room.*);
+    stage.end();
+    const below = ui.div(c).column().wFull().h(controls_height).px(12).justifyCenter();
+    controls(c, sys, clip, null, null, .wide, &action);
+    below.end();
+    if (clip.next_frame_s) |seconds| c.frameIn(seconds);
+    return action;
+}
+
+fn texture(c: *ui.Context, frame: Player.Shown, box: ui.Size) void {
+    const size = within(@floatFromInt(frame.width), @floatFromInt(frame.height), box);
+    ui.texture(c, .{ .width = .{ .px = size.w }, .height = .{ .px = size.h } }, .{ .width = frame.width, .height = frame.height, .bgra = frame.bgra }, .{ 0, 0, 1, 1 }, 1);
 }
 
 /// The largest box of these proportions in `box`.
@@ -220,6 +253,7 @@ const Glyph = enum {
     volume,
     muted,
     expand,
+    close,
 
     fn svg(self: Glyph) Text {
         return switch (self) {
@@ -229,6 +263,7 @@ const Glyph = enum {
                 .stop => "<rect x=\"6\" y=\"6\" width=\"12\" height=\"12\" rx=\"1\"/>",
                 .volume => "<polygon points=\"4 9 8 9 13 5 13 19 8 15 4 15\"/><path d=\"M17 9a4 4 0 0 1 0 6\"/>",
                 .muted => "<polygon points=\"4 9 8 9 13 5 13 19 8 15 4 15\"/><line x1=\"17\" y1=\"9\" x2=\"22\" y2=\"15\"/><line x1=\"22\" y1=\"9\" x2=\"17\" y2=\"15\"/>",
+                .close => "<line x1=\"6\" y1=\"6\" x2=\"18\" y2=\"18\"/><line x1=\"18\" y1=\"6\" x2=\"6\" y2=\"18\"/>",
                 .expand => "<polyline points=\"14 4 20 4 20 10\"/><polyline points=\"10 20 4 20 4 14\"/><line x1=\"20\" y1=\"4\" x2=\"14\" y2=\"10\"/><line x1=\"4\" y1=\"20\" x2=\"10\" y2=\"14\"/>",
             } ++ "</svg>",
         };

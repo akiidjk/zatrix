@@ -28,6 +28,9 @@ pub fn backend(self: *Video) MediaBackend {
     return .{ .ctx = self, .vtable = &.{ .open = open, .step = step, .seek = seek, .output = setOutput, .position = position, .close = close } };
 }
 
+/// Nobody wanted pictures for so long that the way to the one of the clock is not worth it.
+const away_ms = 1000;
+
 const Clip = struct {
     video: *Video,
     process: sandbox.Process,
@@ -37,6 +40,8 @@ const Clip = struct {
     pixels: std.ArrayList(u8) = .empty,
     /// Where the last picture ends, once all are here.
     end_ms: ?u64 = null,
+    /// The clock of the last request for a picture.
+    clock_ms: u64 = 0,
     /// Since when the helper only says that it is at work.
     busy_ms: ?i64 = null,
 
@@ -86,6 +91,13 @@ const Clip = struct {
             else => return error.Invalid,
         }
         return null;
+    }
+
+    fn seekPicture(self: *Clip, ms: u64) !void {
+        self.end_ms = null;
+        self.busy_ms = null;
+        self.clock_ms = ms;
+        if ((try self.ask(.{ .kind = .seek, .value = ms })).kind != .sought) return error.Invalid;
     }
 
     /// The helper wipes its memory when it can read no more.
@@ -155,6 +167,8 @@ fn step(_: ?*anyopaque, handle: *anyopaque, want: ?MediaBackend.Wanted) Error!Me
     // It comes first, as a gap in it is worse than a late picture.
     const heard: MediaBackend.Step = if (clip.sound) |sound| try sounds.vtable.?.step(sounds.ctx, sound, null) else .{ .end = 0 };
     if (want) |wanted| if (clip.end_ms == null) {
+        if (wanted.clock_ms > clip.clock_ms + away_ms) clip.seekPicture(wanted.clock_ms) catch return error.Failed;
+        clip.clock_ms = wanted.clock_ms;
         const frame = clip.next(wanted) catch return error.Failed;
         return if (frame) |now| .{ .frame = now } else .more;
     };
@@ -168,10 +182,7 @@ fn seek(_: ?*anyopaque, handle: *anyopaque, ms: u64) Error!void {
     const clip: *Clip = @ptrCast(@alignCast(handle));
     const sounds = clip.video.sound.backend();
     if (clip.sound) |sound| try sounds.vtable.?.seek(sounds.ctx, sound, ms);
-    clip.end_ms = null;
-    clip.busy_ms = null;
-    const reply = clip.ask(.{ .kind = .seek, .value = ms }) catch return error.Failed;
-    if (reply.kind != .sought) return error.Failed;
+    clip.seekPicture(ms) catch return error.Failed;
 }
 
 fn setOutput(_: ?*anyopaque, handle: *anyopaque, value: MediaBackend.Output) void {
@@ -352,6 +363,23 @@ test "a jump shows the picture of its time and goes on from there" {
         const got = try t.read() orelse return error.TooFew;
         try expectEqual((240 - begin) / 40, got.number);
     }
+}
+
+test "after a while in which nobody asked, the picture of the clock comes and not the next key frame" {
+    var t: TestClip = undefined;
+    try t.init(@embedFile("testdata/count.mp4"));
+    defer t.deinit();
+    t.sound.answer_ms = 5000;
+    const first = while (true) switch (try step(null, t.opened.handle, .{})) {
+        .frame => |frame| break frame,
+        else => {},
+    };
+    try expectEqual(0, numberOf(first));
+    const later = while (true) switch (try step(null, t.opened.handle, .{ .clock_ms = 1720 })) {
+        .frame => |frame| break frame,
+        else => {},
+    };
+    try expectEqual(43, numberOf(later));
 }
 
 test "a video from a phone held upright stands upright" {

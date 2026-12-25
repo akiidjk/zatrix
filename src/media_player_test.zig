@@ -652,3 +652,61 @@ test "the backend knows the clock when it makes a frame, so that it can leave ou
         }
     }.done);
 }
+
+test "out of sight a video with sound is heard to its end without making a frame" {
+    var rig: Rig = .{ .fake = .{ .info = .{ .duration_ms = 1000, .has_audio = true, .has_video = true }, .sound_ms = 600 } };
+    defer rig.deinit();
+    rig.start();
+    try rig.untilFull();
+    rig.visible = false;
+    rig.tick(1);
+    // One may have been on its way.
+    try rig.untilFull();
+    const frames = rig.fake.frames.load(.acquire);
+    const Heard = struct {
+        fn done(r: *Rig, ms: u64) bool {
+            r.fake.audio_ms.store(ms, .release);
+            r.tick(5);
+            return r.position() == ms;
+        }
+    };
+    try rig.until(@as(u64, 500), Heard.done);
+    try expect(rig.fake.sounds.load(.acquire));
+    try expectEqual(frames, rig.fake.frames.load(.acquire));
+    rig.visible = true;
+    try rig.untilCount(&rig.fake.frames, frames + 1);
+    try rig.untilFull();
+    rig.visible = false;
+    rig.tick(1);
+    // The sound device runs on in silence.
+    try rig.until(@as(u64, 1000), Heard.done);
+    try rig.playUntil(.ended);
+    try rig.until({}, struct {
+        fn done(r: *Rig, _: void) bool {
+            return !r.fake.sounds.load(.acquire);
+        }
+    }.done);
+}
+
+test "a frame has the size that the view asks for, and a paused one is made again when that grows" {
+    var rig: Rig = .{ .fake = .{ .info = .{ .duration_ms = 1000, .has_audio = true, .has_video = true } } };
+    defer rig.deinit();
+    rig.tick(0);
+    rig.player.setFrameSize(400, 300);
+    rig.start();
+    try rig.untilFull();
+    try expectEqual(400 << 16 | 300, rig.fake.box.load(.acquire));
+    rig.player.setPlaying(false);
+    try rig.untilState(.paused);
+    // Smaller is sharp enough.
+    rig.player.setFrameSize(200, 150);
+    try rig.untilResting();
+    try expectEqual(0, rig.fake.seeks.load(.acquire));
+    rig.player.setFrameSize(1600, 900);
+    try rig.untilCount(&rig.fake.seeks, 1);
+    try rig.untilCount(&rig.fake.frames, 4);
+    try rig.untilResting();
+    try expectEqual(1600 << 16 | 900, rig.fake.box.load(.acquire));
+    try expectEqual(1, rig.fake.opens.load(.acquire));
+    try expectEqual(.paused, rig.state());
+}
