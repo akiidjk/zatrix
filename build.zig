@@ -23,6 +23,8 @@ pub fn build(b: *std.Build) void {
     linkSecretStore(module, target.result.os.tag);
     const webp = buildWebp(b, target, optimize);
     module.linkLibrary(webp);
+    const sound = buildSound(b, target, optimize);
+    module.linkLibrary(sound);
     module.addImport("matrix", sdk.module("matrix"));
     module.addImport("matrix_sqlite", sdk.module("matrix_sqlite"));
     const crypto_lib_name: []const u8 = switch (target.result.os.tag) {
@@ -80,6 +82,7 @@ pub fn build(b: *std.Build) void {
     });
     linkSecretStore(probe_mod, target.result.os.tag);
     probe_mod.linkLibrary(webp);
+    probe_mod.linkLibrary(sound);
     if (crypto_enabled) probe_mod.addImport("matrix_crypto", sdk.module("matrix_crypto"));
     const probe = b.addExecutable(.{
         .name = "zatrix-synapse",
@@ -106,6 +109,7 @@ pub fn build(b: *std.Build) void {
             },
         }) });
         crypto_probe.root_module.linkLibrary(webp);
+        crypto_probe.root_module.linkLibrary(sound);
         synapse.addFileArg(probe_files.addCopyFile(crypto_probe.getEmittedBin(), "zatrix-synapse-crypto"));
     } else synapse.addArtifactArg(probe);
     synapse.has_side_effects = true;
@@ -150,10 +154,7 @@ pub fn build(b: *std.Build) void {
 /// The decoder of libwebp. Files for other processors compile to nothing.
 fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
     const source = b.dependency("libwebp", .{});
-    // Its licence asks to go with the binary.
-    for ([_][]const u8{ "COPYING", "PATENTS" }) |name| {
-        b.getInstallStep().dependOn(&b.addInstallFile(source.path(name), b.fmt("share/licenses/libwebp/{s}", .{name})).step);
-    }
+    installNotices(b, source, "libwebp", &.{ "COPYING", "PATENTS" });
     const module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     module.addIncludePath(source.path("."));
     module.addCSourceFiles(.{ .root = source.path("src"), .files = &.{
@@ -176,6 +177,59 @@ fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         "utils/utils.c",
     } });
     return b.addLibrary(.{ .name = "webpdecoder", .root_module = module });
+}
+
+/// The decoder of libopus, and miniaudio. Undefined behavior stops the helper in every mode, as what
+/// it decodes comes from others.
+fn buildSound(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
+    const opus = b.dependency("libopus", .{});
+    const miniaudio = b.dependency("miniaudio", .{});
+    installNotices(b, opus, "libopus", &.{ "COPYING", "LICENSE_PLEASE_READ.txt" });
+    installNotices(b, miniaudio, "miniaudio", &.{"LICENSE"});
+    const module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .sanitize_c = .trap });
+    module.addIncludePath(miniaudio.path("."));
+    for ([_][]const u8{ ".", "include", "celt", "silk", "silk/float" }) |path| module.addIncludePath(opus.path(path));
+    module.addCSourceFile(.{ .file = b.path("src/sound.c") });
+    if (target.result.os.tag == .macos and !target.query.isNative()) {
+        if (std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result)) |sdk| {
+            module.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
+        }
+    }
+    module.addCSourceFiles(.{ .root = opus.path("."), .flags = &.{
+        "-DOPUS_BUILD",  "-DENABLE_HARDENING",    "-DHAVE_LRINT",
+        "-DHAVE_LRINTF", "-DDISABLE_DEBUG_FLOAT", if (target.result.os.tag == .windows) "-DUSE_ALLOCA" else "-DVAR_ARRAYS",
+    }, .files = &.{
+        "celt/bands.c",                     "celt/celt.c",                     "celt/celt_decoder.c",
+        "celt/celt_lpc.c",                  "celt/cwrs.c",                     "celt/entcode.c",
+        "celt/entdec.c",                    "celt/entenc.c",                   "celt/kiss_fft.c",
+        "celt/laplace.c",                   "celt/mathops.c",                  "celt/mdct.c",
+        "celt/modes.c",                     "celt/pitch.c",                    "celt/quant_bands.c",
+        "celt/rate.c",                      "celt/vq.c",                       "silk/bwexpander.c",
+        "silk/bwexpander_32.c",             "silk/CNG.c",                      "silk/code_signs.c",
+        "silk/dec_API.c",                   "silk/decode_core.c",              "silk/decode_frame.c",
+        "silk/decode_indices.c",            "silk/decode_parameters.c",        "silk/decode_pitch.c",
+        "silk/decode_pulses.c",             "silk/decoder_set_fs.c",           "silk/gain_quant.c",
+        "silk/init_decoder.c",              "silk/lin2log.c",                  "silk/log2lin.c",
+        "silk/LPC_analysis_filter.c",       "silk/LPC_fit.c",                  "silk/LPC_inv_pred_gain.c",
+        "silk/NLSF2A.c",                    "silk/NLSF_decode.c",              "silk/NLSF_stabilize.c",
+        "silk/NLSF_unpack.c",               "silk/pitch_est_tables.c",         "silk/PLC.c",
+        "silk/resampler.c",                 "silk/resampler_private_AR2.c",    "silk/resampler_private_down_FIR.c",
+        "silk/resampler_private_IIR_FIR.c", "silk/resampler_private_up2_HQ.c", "silk/resampler_rom.c",
+        "silk/shell_coder.c",               "silk/sort.c",                     "silk/stereo_decode_pred.c",
+        "silk/stereo_MS_to_LR.c",           "silk/sum_sqr_shift.c",            "silk/table_LSF_cos.c",
+        "silk/tables_gain.c",               "silk/tables_LTP.c",               "silk/tables_NLSF_CB_NB_MB.c",
+        "silk/tables_NLSF_CB_WB.c",         "silk/tables_other.c",             "silk/tables_pitch_lag.c",
+        "silk/tables_pulses_per_block.c",   "src/extensions.c",                "src/opus.c",
+        "src/opus_decoder.c",
+    } });
+    return b.addLibrary(.{ .name = "sound", .root_module = module });
+}
+
+/// Licences ask to go with the binary.
+fn installNotices(b: *std.Build, source: *std.Build.Dependency, name: []const u8, files: []const []const u8) void {
+    for (files) |file| {
+        b.getInstallStep().dependOn(&b.addInstallFile(source.path(file), b.fmt("share/licenses/{s}/{s}", .{ name, file })).step);
+    }
 }
 
 fn linkSecretStore(module: *std.Build.Module, os: std.Target.Os.Tag) void {

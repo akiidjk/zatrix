@@ -15,6 +15,16 @@
             .url = "git+https://github.com/webmproject/libwebp#4fa21912338357f89e4fd51cf2368325b59e9bd9",
             .hash = "N-V-__8AAEIyewDs-Qt2FWog6ZRUCvQm_27MKKOfSk54_teC",
         },
+        // v1.6.1, BSD-3-Clause. Only the decoder is compiled.
+        .libopus = .{
+            .url = "git+https://github.com/xiph/opus#22244de5a79bd1d6d623c32e72bf1954b56235be",
+            .hash = "N-V-__8AACFzKgFqLpjLjErvlhtptZ-SwhDnQETUyUCS8SEQ",
+        },
+        // 0.11.26, public domain or MIT-0. `src/sound.c` says what is compiled.
+        .miniaudio = .{
+            .url = "git+https://github.com/mackron/miniaudio#877ea4a7c2601c7b0f2a44e83dfac42e6470fea6",
+            .hash = "N-V-__8AAOYywgAhjsrAElPOjbuG-0yZyujq-XyG4tf353h2",
+        },
     },
     .minimum_zig_version = "0.17.0",
     .paths = .{ "build.zig", "build.zig.zon", "src", "LICENSE", "README.md" },
