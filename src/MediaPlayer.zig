@@ -48,12 +48,14 @@ pub const MediaBackend = struct {
     pub const VTable = struct {
         /// `bytes` and `cancel` stay valid until `close`. Every call returns soon once `cancel` is set.
         open: *const fn (ctx: ?*anyopaque, bytes: Text, cancel: *const Cancel) Error!Clip,
-        /// Decodes a little and feeds the sound device. Returns a frame only if `want_frame`.
+        /// Decodes a little and feeds the sound device. Returns a frame only if `want_frame`. Frames
+        /// come in the order they are shown, not the one they are stored in. One that is earlier than
+        /// the last is left out.
         step: *const fn (ctx: ?*anyopaque, handle: *anyopaque, want_frame: bool) Error!Step,
         seek: *const fn (ctx: ?*anyopaque, handle: *anyopaque, ms: u64) Error!void,
         output: *const fn (ctx: ?*anyopaque, handle: *anyopaque, output: Output) void,
         /// What the sound device has played, on the time line of the clip. Runs on in silence where the
-        /// sound is shorter than the picture, which follows it.
+        /// sound is shorter than the picture, which follows it. After `end` it may stand still.
         position: *const fn (ctx: ?*anyopaque, handle: *anyopaque) u64,
         /// Wipes and frees what it decoded.
         close: *const fn (ctx: ?*anyopaque, handle: *anyopaque) void,
@@ -143,7 +145,9 @@ suspended: bool = false,
 volume: f32 = 1,
 muted: bool = false,
 position_ns: u64 = 0,
-last_ns: ?u64 = null,
+last_ns: u64 = 0,
+/// The clip ran at the last `update`, so the time since then counts.
+ticking: bool = false,
 shown: ?usize = null,
 /// Shows the next frame whatever its time, after opening and seeking.
 fresh: bool = true,
@@ -214,6 +218,7 @@ fn refuse(self: *MediaPlayer, job: Job, phase: @FieldType(Status, "phase")) void
 /// as the backend lets go of it.
 pub fn stop(self: *MediaPlayer) void {
     if (self.clip == null) return;
+    if (self.shown) |index| std.crypto.secureZero(u8, self.slots[index].pixels);
     var dropped: ?Job = null;
     {
         self.mutex.lockUncancelable(self.io);
@@ -222,11 +227,8 @@ pub fn stop(self: *MediaPlayer) void {
         self.cancel.store(true, .release);
         dropped = self.pending;
         self.pending = null;
-        if (self.shown) |index| {
-            // The frame being built may still point here, so the memory stays until `update`.
-            std.crypto.secureZero(u8, self.slots[index].pixels);
-            self.slots[index].state = .retired;
-        }
+        // The frame being built may still point here, so the memory stays until `update`.
+        if (self.shown) |index| self.slots[index].state = .retired;
         self.wake.signal(self.io);
     }
     if (dropped) |job| job.wipe();
@@ -238,7 +240,7 @@ pub fn stop(self: *MediaPlayer) void {
     self.ended = false;
     self.fresh = true;
     self.position_ns = 0;
-    self.last_ns = null;
+    self.ticking = false;
     self.next_frame_s = null;
     self.status = .{};
 }
@@ -271,13 +273,17 @@ pub fn setPlaying(self: *MediaPlayer, playing: bool) void {
 
 /// A clip that had ended waits there, paused.
 pub fn seek(self: *MediaPlayer, ms: u64) void {
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    self.seekLocked(ms);
+}
+
+fn seekLocked(self: *MediaPlayer, ms: u64) void {
     if (self.waiting or self.clip == null or self.status.phase != .open) return;
     const target: u64 = @min(ms, self.status.info.duration_ms orelse max_duration_ms);
     self.position_ns = target * std.time.ns_per_ms;
     self.ended = false;
     self.fresh = true;
-    self.mutex.lockUncancelable(self.io);
-    defer self.mutex.unlock(self.io);
     self.want.seek_serial += 1;
     self.want.seek_ms = target;
     self.wake.signal(self.io);
@@ -291,9 +297,15 @@ pub fn setVolume(self: *MediaPlayer, volume: f32) void {
 pub fn setMuted(self: *MediaPlayer, muted: bool) void {
     if (self.muted == muted) return;
     self.muted = muted;
-    // Muted, the clip did not follow the sound, which has to come back to where it is.
-    if (!muted and self.status.info.has_audio and !self.ended) self.seek(self.position_ns / std.time.ns_per_ms);
-    self.send();
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    if (!muted and self.clip != null and !self.waiting) {
+        // The worker may have opened the clip, and begun it muted, since the last `update`.
+        if (self.status.phase == .opening) self.status = self.shared_status;
+        // Muted, the clip did not follow the sound, which has to come back to where it is.
+        if (self.status.info.has_audio and !self.ended) self.seekLocked(self.position_ns / std.time.ns_per_ms);
+    }
+    self.sendLocked();
 }
 
 fn output(self: *const MediaPlayer) MediaBackend.Output {
@@ -319,8 +331,9 @@ fn sendLocked(self: *MediaPlayer) void {
 /// is back.
 pub fn update(self: *MediaPlayer, now_ns: u64, visible: bool, window_active: bool) void {
     self.releaseRetired();
-    const tick = @min(now_ns -| (self.last_ns orelse now_ns), max_tick_ns);
+    const tick = if (self.ticking) @min(now_ns -| self.last_ns, max_tick_ns) else 0;
     self.last_ns = now_ns;
+    self.ticking = false;
     self.suspended = !visible or !window_active;
     if (self.clip == null) return;
     self.next_frame_s = null;
@@ -336,25 +349,27 @@ pub fn update(self: *MediaPlayer, now_ns: u64, visible: bool, window_active: boo
     if (self.status.seek_serial != self.want.seek_serial) return;
     const info = self.status.info;
     const audible = info.has_audio and !self.muted;
-    const running = self.playing and !self.suspended;
-    if (running) {
+    const end_ms = self.status.end_ms;
+    self.ticking = self.playing and !self.suspended;
+    if (self.ticking) {
         self.started = true;
-        if (audible) {
-            self.position_ns = @max(self.position_ns, self.status.audio_ms * std.time.ns_per_ms);
-        } else if (!info.has_video or !self.fresh) self.position_ns += tick;
+        if (audible) self.position_ns = @max(self.position_ns, self.status.audio_ms * std.time.ns_per_ms);
+        // The sound leads until its end, and a silent video waits for its first frame.
+        if (end_ms != null or !audible and !(info.has_video and self.fresh)) self.position_ns += tick;
         self.position_ns = @min(self.position_ns, max_duration_ms * std.time.ns_per_ms);
     }
     const position = self.position_ns / std.time.ns_per_ms;
     const next = self.pickFrame(position);
-    if (running and next == null) if (self.status.end_ms) |end| if (audible or position >= end) {
+    if (self.ticking and next == null) if (end_ms) |end| if (position >= end or audible and !info.has_video) {
         self.ended = true;
         self.playing = false;
-        self.position_ns = @as(u64, @min(end, max_duration_ms)) * std.time.ns_per_ms;
+        self.ticking = false;
+        self.position_ns = end * std.time.ns_per_ms;
         self.sendLocked();
     };
-    self.next_frame_s = if (self.playing and !self.suspended)
-        if (next) |pts| std.math.clamp(@as(f32, @floatFromInt(pts -| position)) / 1000, 0.001, 0.1) else if (info.has_video) 0.01 else 0.1
-    else if (info.has_video and self.fresh and !self.suspended) 0.05 else null;
+    self.next_frame_s = if (self.ticking)
+        if (next orelse end_ms) |due| std.math.clamp(@as(f32, @floatFromInt(due -| position)) / 1000, 0.001, 0.1) else if (info.has_video) 0.01 else 0.1
+    else if (info.has_video and self.fresh and end_ms == null and !self.suspended) 0.05 else null;
 }
 
 /// Shows the latest frame that is due and drops those it overtakes. Returns the time of the next one.
@@ -399,13 +414,17 @@ fn freePixels(self: *MediaPlayer, pixels: []u8) void {
 }
 
 fn releaseRetired(self: *MediaPlayer) void {
-    self.mutex.lockUncancelable(self.io);
-    defer self.mutex.unlock(self.io);
-    for (&self.slots) |*slot| if (slot.state == .retired) {
-        self.freePixels(slot.pixels);
-        slot.* = .{};
-        self.wake.signal(self.io);
-    };
+    var retired: [frame_slots][]u8 = @splat(&.{});
+    {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (&self.slots, &retired) |*slot, *pixels| if (slot.state == .retired) {
+            pixels.* = slot.pixels;
+            slot.* = .{};
+            self.wake.signal(self.io);
+        };
+    }
+    for (retired) |pixels| self.freePixels(pixels);
 }
 
 // The rest runs on the worker.
@@ -413,7 +432,7 @@ fn releaseRetired(self: *MediaPlayer) void {
 fn run(self: *MediaPlayer) void {
     while (self.take()) |job| {
         self.play(job) catch |err| self.fail(job.generation, err);
-        self.wipeSlots(.all);
+        self.freeSlots();
         job.wipe();
     }
 }
@@ -457,7 +476,7 @@ fn play(self: *MediaPlayer, job: Job) MediaBackend.Error!void {
     var end_ms: ?u64 = null;
     var last_pts: u64 = 0;
     while (true) {
-        self.wipeSlots(.stale);
+        self.wipeStale();
         var room = false;
         const want = wait: {
             self.mutex.lockUncancelable(self.io);
@@ -506,13 +525,15 @@ fn play(self: *MediaPlayer, job: Job) MediaBackend.Error!void {
         const step = try backend.step(ctx, clip.handle, room);
         switch (step) {
             .frame => |frame| {
-                if (!room or frame.pts_ms < last_pts or frame.pts_ms > max_duration_ms) return error.Failed;
-                last_pts = frame.pts_ms;
-                primed = true;
-                try self.keep(job.generation, frame);
+                if (!room or frame.pts_ms > max_duration_ms) return error.Failed;
+                if (frame.pts_ms >= last_pts) {
+                    last_pts = frame.pts_ms;
+                    primed = true;
+                    try self.keep(frame);
+                }
             },
             .more, .idle => {},
-            .end => |ms| end_ms = ms,
+            .end => |ms| end_ms = @min(ms, max_duration_ms),
         }
         const audio_ms = if (info.has_audio) @min(backend.position(ctx, clip.handle), max_duration_ms) else 0;
         self.mutex.lockUncancelable(self.io);
@@ -525,16 +546,12 @@ fn play(self: *MediaPlayer, job: Job) MediaBackend.Error!void {
 }
 
 /// Copies a frame into a free slot.
-fn keep(self: *MediaPlayer, generation: u64, frame: MediaBackend.Frame) MediaBackend.Error!void {
+fn keep(self: *MediaPlayer, frame: MediaBackend.Frame) MediaBackend.Error!void {
     const pixels = @as(u64, frame.width) * frame.height;
     if (pixels == 0 or pixels > max_frame_pixels or frame.bgra.len != pixels * 4) return error.Failed;
-    const slot = self.claim(.free) orelse return error.Failed;
+    const slot = self.claim(&.{.free}) orelse return error.Failed;
     var state: @FieldType(Slot, "state") = .free;
-    defer {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        slot.state = if (state == .ready and self.generation != generation) .stale else state;
-    }
+    defer self.release(slot, state);
     if (slot.pixels.len != frame.bgra.len) {
         self.freePixels(slot.pixels);
         slot.pixels = &.{};
@@ -547,31 +564,42 @@ fn keep(self: *MediaPlayer, generation: u64, frame: MediaBackend.Frame) MediaBac
     state = .ready;
 }
 
-fn claim(self: *MediaPlayer, state: @FieldType(Slot, "state")) ?*Slot {
+/// Takes a slot from the others, so that its pixels can change without the lock.
+fn claim(self: *MediaPlayer, states: []const @FieldType(Slot, "state")) ?*Slot {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
-    for (&self.slots) |*slot| if (slot.state == state) {
+    for (&self.slots) |*slot| if (std.mem.findScalar(@FieldType(Slot, "state"), states, slot.state) != null) {
         slot.state = .busy;
         return slot;
     };
     return null;
 }
 
-/// Wipes the frames that nobody shows any more. All of them also give their memory back.
-fn wipeSlots(self: *MediaPlayer, which: enum { stale, all }) void {
-    while (self.claim(.stale) orelse if (which == .all) self.claim(.ready) else null) |slot| {
-        std.crypto.secureZero(u8, slot.pixels);
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        slot.state = .free;
-    }
-    if (which == .stale) return;
+fn release(self: *MediaPlayer, slot: *Slot, state: @FieldType(Slot, "state")) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
-    for (&self.slots) |*slot| if (slot.state == .free) {
+    slot.state = state;
+}
+
+/// Wipes the frames that nobody shows any more.
+fn wipeStale(self: *MediaPlayer) void {
+    while (self.claim(&.{.stale})) |slot| {
+        std.crypto.secureZero(u8, slot.pixels);
+        self.release(slot, .free);
+    }
+}
+
+/// Wipes all frames but the one on the screen, and gives their memory back.
+fn freeSlots(self: *MediaPlayer) void {
+    var taken: [frame_slots]*Slot = undefined;
+    var count: usize = 0;
+    while (self.claim(&.{ .free, .ready, .stale })) |slot| : (count += 1) {
+        std.crypto.secureZero(u8, slot.pixels);
         self.freePixels(slot.pixels);
-        slot.* = .{};
-    };
+        slot.pixels = &.{};
+        taken[count] = slot;
+    }
+    for (taken[0..count]) |slot| self.release(slot, .free);
 }
 
 /// Plays clips that a test describes, without a decoder or a sound device.
@@ -580,6 +608,10 @@ pub const Fake = struct {
     /// Where the clip ends, whatever `info` claims.
     length_ms: u64 = 1000,
     interval_ms: u64 = 40,
+    /// The times of the frames, in the order they come. Null has one every `interval_ms`.
+    times: ?[]const u64 = null,
+    /// Where the sound ends, if before the clip.
+    sound_ms: ?u64 = null,
     width: u32 = 4,
     height: u32 = 2,
     refuse: ?MediaBackend.Error = null,
@@ -601,6 +633,7 @@ pub const Fake = struct {
     sounds: std.atomic.Value(bool) = .init(false),
 
     next_ms: u64 = 0,
+    next_index: usize = 0,
     muted: bool = false,
     canceled: *const MediaBackend.Cancel = undefined,
     picture: [64]u8 = undefined,
@@ -629,6 +662,7 @@ pub const Fake = struct {
         _ = self.opens.fetchAdd(1, .acq_rel);
         self.canceled = canceled;
         self.next_ms = 0;
+        self.next_index = 0;
         self.muted = false;
         self.audio_ms.store(0, .release);
         errdefer _ = self.closes.fetchAdd(1, .acq_rel);
@@ -641,21 +675,31 @@ pub const Fake = struct {
         const self = of(ctx);
         _ = self.steps.fetchAdd(1, .acq_rel);
         try self.hang(.step);
-        const more = self.info.has_video and self.next_ms < self.length_ms;
-        if (more and want_frame) {
+        const next = if (self.info.has_video) self.nextTime() else null;
+        if (want_frame) if (next) |pts_ms| {
             const pixels = self.picture[0..@min(self.picture.len, @as(u64, self.width) * self.height *| 4)];
             @memset(pixels, self.pixel);
-            defer self.next_ms += self.interval_ms;
+            self.next_ms += self.interval_ms;
+            self.next_index += 1;
             _ = self.frames.fetchAdd(1, .acq_rel);
-            return .{ .frame = .{ .pts_ms = self.next_ms, .width = self.width, .height = self.height, .bgra = pixels } };
-        }
-        const heard = !self.info.has_audio or self.muted or self.audio_ms.load(.acquire) >= self.length_ms;
-        return if (more or !heard) .idle else .{ .end = self.length_ms };
+            return .{ .frame = .{ .pts_ms = pts_ms, .width = self.width, .height = self.height, .bgra = pixels } };
+        };
+        const heard = !self.info.has_audio or self.muted or self.audio_ms.load(.acquire) >= self.sound_ms orelse self.length_ms;
+        return if (next != null or !heard) .idle else .{ .end = self.length_ms };
+    }
+
+    fn nextTime(self: *const Fake) ?u64 {
+        if (self.times) |times| return if (self.next_index < times.len) times[self.next_index] else null;
+        return if (self.next_ms < self.length_ms) self.next_ms else null;
     }
 
     fn seekTo(ctx: ?*anyopaque, _: *anyopaque, ms: u64) MediaBackend.Error!void {
         const self = of(ctx);
         self.next_ms = ms;
+        self.next_index = 0;
+        if (self.times) |times| while (self.next_index < times.len and times[self.next_index] < ms) {
+            self.next_index += 1;
+        };
         self.audio_ms.store(ms, .release);
         self.sought_ms.store(ms, .release);
         _ = self.seeks.fetchAdd(1, .acq_rel);

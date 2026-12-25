@@ -18,6 +18,11 @@ const WipeCheck = struct {
     freed: std.atomic.Value(usize) = .init(0),
     dirty: std.atomic.Value(usize) = .init(0),
     live: std.atomic.Value(usize) = .init(0),
+    /// Makes the worker wait where it frees.
+    hold: std.atomic.Value(bool) = .init(false),
+    held: std.atomic.Value(bool) = .init(false),
+    gave_up: std.atomic.Value(bool) = .init(false),
+    ui_thread: std.Thread.Id = 0,
 
     fn allocator(self: *WipeCheck) std.mem.Allocator {
         return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = std.mem.Allocator.noResize, .remap = std.mem.Allocator.noRemap, .free = free } };
@@ -29,6 +34,11 @@ const WipeCheck = struct {
     }
     fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret: usize) void {
         const self: *WipeCheck = @ptrCast(@alignCast(ctx));
+        if (std.Thread.getCurrentId() != self.ui_thread) for (0..3000) |_| {
+            if (!self.hold.load(.acquire)) break;
+            self.held.store(true, .release);
+            std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+        } else self.gave_up.store(true, .release);
         for (memory) |byte| if (byte != 0) {
             _ = self.dirty.fetchAdd(1, .acq_rel);
         };
@@ -49,6 +59,7 @@ const Rig = struct {
     fn start(self: *Rig) void {
         self.player.backend = self.fake.backend();
         self.player.gpa = self.wipes.allocator();
+        self.wipes.ui_thread = std.Thread.getCurrentId();
         self.open(1);
     }
 
@@ -95,6 +106,28 @@ const Rig = struct {
         try self.until(wanted, struct {
             fn done(rig: *Rig, value: State) bool {
                 return rig.state() == value;
+            }
+        }.done);
+    }
+
+    /// Lets the time pass too.
+    fn playUntil(self: *Rig, wanted: State) !void {
+        for (0..2000) |_| {
+            self.tick(20);
+            if (self.state() == wanted) return;
+            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+        }
+        return error.Timeout;
+    }
+
+    /// The worker sleeps and nobody woke it, so nothing happens until something changes.
+    fn untilResting(self: *Rig) !void {
+        try self.until({}, struct {
+            fn done(rig: *Rig, _: void) bool {
+                rig.player.mutex.lockUncancelable(io);
+                defer rig.player.mutex.unlock(io);
+                const waiting = rig.player.wake.state.load(.acquire);
+                return waiting.waiters == 1 and waiting.signals == 0;
             }
         }.done);
     }
@@ -162,7 +195,11 @@ test "a clip loads, plays, pauses, ends and plays again" {
     rig.tick(100);
     try expectEqual(.paused, rig.state());
     try expectEqual(100, rig.position());
+    // A paused window draws nothing for a while.
+    rig.now_ns += 200 * std.time.ns_per_ms;
     rig.player.toggle();
+    rig.tick(0);
+    try expectEqual(100, rig.position());
     for (0..200) |_| {
         if (rig.state() == .ended) break;
         rig.tick(20);
@@ -229,6 +266,17 @@ test "video follows the sound, and the clock while muted" {
         }
     }.done);
     try expectEqual(80, rig.player.slots[rig.player.shown.?].pts_ms);
+    // A sound device that steps back does not take the clip with it.
+    rig.fake.audio_ms.store(40, .release);
+    try rig.until({}, struct {
+        fn done(r: *Rig, _: void) bool {
+            r.player.mutex.lockUncancelable(io);
+            defer r.player.mutex.unlock(io);
+            return r.player.shared_status.audio_ms == 40;
+        }
+    }.done);
+    rig.tick(0);
+    try expectEqual(80, rig.position());
     rig.player.setMuted(true);
     rig.tick(50);
     try expectEqual(130, rig.position());
@@ -361,19 +409,18 @@ test "out of sight or in an inactive window nothing is decoded and the clock hal
         shown.* = false;
         rig.tick(1);
         const at = rig.position();
-        // A step that had begun may still end.
-        try std.Io.sleep(io, .fromMilliseconds(20), .awake);
+        try rig.untilResting();
         const steps = rig.fake.steps.load(.acquire);
-        for (0..20) |_| {
-            rig.tick(100);
-            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
-        }
+        for (0..20) |_| rig.tick(100);
+        try rig.untilResting();
         try expectEqual(steps, rig.fake.steps.load(.acquire));
         try expectEqual(at, rig.position());
         try expect(rig.player.snapshot(1).next_frame_s == null);
         try expect(!rig.fake.sounds.load(.acquire));
         shown.* = true;
-        rig.tick(0);
+        // The time away does not count.
+        rig.tick(100);
+        try expectEqual(at, rig.position());
         rig.tick(40);
         try expectEqual(at + 40, rig.position());
         try rig.untilFull();
@@ -384,9 +431,10 @@ test "a clip in an inactive window stays silent when it opens" {
     var rig: Rig = .{ .active = false };
     defer rig.deinit();
     rig.tick(0);
+    rig.player.setVolume(0.5);
     rig.start();
     try rig.untilState(.playing);
-    try std.Io.sleep(io, .fromMilliseconds(20), .awake);
+    try rig.untilResting();
     try expectEqual(0, rig.fake.steps.load(.acquire));
 }
 
@@ -455,6 +503,89 @@ test "a length that is wrong neither traps the clip nor shows" {
         }
         try expectEqual(.ended, rig.state());
     }
+}
+
+test "a video whose sound is shorter shows its last frames and ends" {
+    var rig: Rig = .{ .fake = .{ .info = .{ .duration_ms = 1000, .has_audio = true, .has_video = true }, .times = &.{ 0, 250, 500, 750 }, .sound_ms = 500 } };
+    defer rig.deinit();
+    rig.start();
+    try rig.untilFrame();
+    rig.fake.audio_ms.store(500, .release);
+    try rig.playUntil(.ended);
+    try expectEqual(1000, rig.position());
+    try expectEqual(750, rig.player.slots[rig.player.shown.?].pts_ms);
+}
+
+test "a video without a frame, at all or after seeking, still ends" {
+    var empty: Rig = .{ .fake = .{ .times = &.{} } };
+    defer empty.deinit();
+    empty.start();
+    try empty.playUntil(.ended);
+    try expect(empty.player.snapshot(1).next_frame_s == null);
+
+    var rig: Rig = .{ .fake = .{ .times = &.{ 0, 480, 960 } } };
+    defer rig.deinit();
+    rig.start();
+    try rig.untilFrame();
+    rig.player.seek(990);
+    try rig.playUntil(.ended);
+    try expectEqual(1000, rig.position());
+}
+
+test "a clip goes on where it was after the window drew nothing" {
+    var rig: Rig = .{};
+    defer rig.deinit();
+    rig.start();
+    try rig.untilFull();
+    rig.tick(10_000);
+    try expectEqual(250, rig.position());
+}
+
+test "a sound that is unmuted before the first update is heard from its start" {
+    var rig: Rig = .{ .fake = .{ .info = .{ .duration_ms = 1000, .has_audio = true } } };
+    defer rig.deinit();
+    rig.player.setMuted(true);
+    rig.start();
+    for (0..5000) |_| {
+        rig.player.mutex.lockUncancelable(io);
+        defer rig.player.mutex.unlock(io);
+        if (rig.player.shared_status.end_ms != null) break;
+        rig.player.mutex.unlock(io);
+        defer rig.player.mutex.lockUncancelable(io);
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    } else return error.Timeout;
+    rig.player.setMuted(false);
+    rig.tick(0);
+    try expect(rig.state() != .ended);
+    try rig.untilCount(&rig.fake.seeks, 1);
+    try expectEqual(0, rig.fake.sought_ms.load(.acquire));
+    try rig.untilState(.playing);
+}
+
+test "the window does not wait while the worker frees frames" {
+    var rig: Rig = .{};
+    defer rig.deinit();
+    rig.start();
+    try rig.untilFull();
+    rig.wipes.hold.store(true, .release);
+    rig.player.stop();
+    for (0..5000) |_| {
+        if (rig.wipes.held.load(.acquire)) break;
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    } else return error.Timeout;
+    rig.tick(0);
+    rig.wipes.hold.store(false, .release);
+    try expect(!rig.wipes.gave_up.load(.acquire));
+}
+
+test "a frame that comes too late is left out" {
+    var rig: Rig = .{ .fake = .{ .times = &.{ 0, 80, 40, 120 } } };
+    defer rig.deinit();
+    rig.start();
+    try rig.untilFull();
+    rig.tick(125);
+    try expectEqual(.playing, rig.state());
+    try expectEqual(120, rig.player.slots[rig.player.shown.?].pts_ms);
 }
 
 test "commands and frames do not pile up while the backend hangs" {
