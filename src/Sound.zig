@@ -6,6 +6,7 @@ const std = @import("std");
 const MediaPlayer = @import("MediaPlayer.zig");
 const sandbox = @import("sandbox.zig");
 const helper = @import("SoundHelper.zig");
+const SystemSound = @import("SystemSound.zig");
 const Sound = @This();
 const Text = []const u8;
 const MediaBackend = MediaPlayer.MediaBackend;
@@ -97,7 +98,7 @@ fn open(ctx: ?*anyopaque, bytes: Text, cancel: *const MediaBackend.Cancel) Error
     errdefer speaker.release();
     var path: [Io.Dir.max_path_bytes]u8 = undefined;
     const exe = self.exe orelse sandbox.ownPath(self.io, &path) catch return error.Failed;
-    clip.* = .{ .sound = self, .process = sandbox.Process.start(self.io, exe, helper.flag) catch return error.Failed, .watchdog = undefined, .speaker = speaker };
+    clip.* = .{ .sound = self, .process = sandbox.Process.start(self.io, exe, helper.Kind.ofClip(bytes).flag()) catch return error.Failed, .watchdog = undefined, .speaker = speaker };
     clip.watchdog = .{ .io = self.io, .process = &clip.process, .cancel = cancel };
     clip.watchdog.start() catch {
         clip.process.close(self.io);
@@ -500,7 +501,7 @@ fn testSound() Sound {
 
 const never: MediaBackend.Cancel = .init(false);
 
-fn testOpen(sound: *Sound, bytes: Text) !*Clip {
+fn testOpen(sound: *Sound, bytes: Text) anyerror!*Clip {
     const opened = try open(sound, bytes, &never);
     return @ptrCast(@alignCast(opened.handle));
 }
@@ -538,6 +539,171 @@ test "the helper decodes what this process would" {
     try expectNoHelper();
 }
 
+/// Opens a clip that needs the decoder of the system. Only CI promises one.
+fn openAac(sound: *Sound, bytes: Text) anyerror!*Clip {
+    return testOpen(sound, bytes) catch |err| {
+        const may_lack = builtin.os.tag != .linux or !@import("build_options").require_decoders;
+        return if (err == error.Unsupported and may_lack) error.SkipZigTest else err;
+    };
+}
+
+fn readRest(clip: *Clip) ![]Frame {
+    var all: std.ArrayList(Frame) = .empty;
+    errdefer all.deinit(testing.allocator);
+    while (true) {
+        const reply = try clip.ask(.{ .kind = .read });
+        if (reply.kind == .end) return all.toOwnedSlice(testing.allocator);
+        try expectEqual(.sound, reply.kind);
+        try all.appendSlice(testing.allocator, clip.chunk[0..@intCast(reply.value)]);
+    }
+}
+
+test "AAC has its tone, speed and length, and after a jump comes the sound of that time" {
+    for ([_]struct { bytes: Text, seconds: usize }{
+        .{ .bytes = @embedFile("testdata/tone.m4a"), .seconds = 1 },
+        // It has no index, so nothing but reading it again finds a time.
+        .{ .bytes = @embedFile("testdata/fragments.m4a"), .seconds = 4 },
+    }) |file| {
+        errdefer std.debug.print("{d} seconds\n", .{file.seconds});
+        var sound = testSound();
+        close(null, try openAac(&sound, file.bytes));
+        const opened = try open(&sound, file.bytes, &never);
+        const clip: *Clip = @ptrCast(@alignCast(opened.handle));
+        defer close(null, clip);
+        try testing.expectApproxEqAbs(@as(f64, @floatFromInt(file.seconds * 1000)), @as(f64, @floatFromInt(opened.info.duration_ms.?)), 50);
+        const all = try readRest(clip);
+        defer testing.allocator.free(all);
+        // The encoder fills its last packet.
+        try testing.expectApproxEqAbs(@as(f64, @floatFromInt(file.seconds * helper.rate)), @as(f64, @floatFromInt(all.len)), 2200);
+        // After the noise that the encoder makes of the beginning.
+        try testing.expectApproxEqAbs(400, @as(f64, @floatFromInt(helper.waves(all[helper.rate / 10 ..][0 .. helper.rate * 8 / 10]))), 1);
+        var loudest: f32 = 0;
+        for (all) |frame| loudest = @max(loudest, frame[0]);
+        try expect(loudest > 0.05 and loudest < 0.5);
+        for ([_]usize{ all.len / 2, all.len / 5, 0, all.len - 3000, all.len, 777 }) |target| {
+            errdefer std.debug.print("to {d} of {d}\n", .{ target, all.len });
+            try expectEqual(.sought, (try clip.ask(.{ .kind = .seek, .value = target })).kind);
+            const rest = try readRest(clip);
+            defer testing.allocator.free(rest);
+            try testing.expectApproxEqAbs(@as(f64, @floatFromInt(all.len - target)), @as(f64, @floatFromInt(rest.len)), 64);
+            var difference: f32 = 0;
+            // The end depends on what the resampler still held.
+            for (0..@min(rest.len, all.len - target) -| 64) |i| difference = @max(difference, @abs(rest[i][0] - all[target + i][0]));
+            try expect(difference < loudest / 5);
+        }
+        // Far behind the end, as in a clip of hours.
+        for ([_]u64{ 3 * 3600 * helper.rate, std.math.maxInt(u64) }) |target| {
+            try expectEqual(.sought, (try clip.ask(.{ .kind = .seek, .value = target })).kind);
+            try expectEqual(.end, (try clip.ask(.{ .kind = .read })).kind);
+        }
+    }
+    try expectNoHelper();
+}
+
+test "without the library, a decoder or a sound to decode, an MP4 file is unsupported" {
+    const m4a = @embedFile("testdata/tone.m4a");
+    if (builtin.os.tag != .linux) {
+        var sound = testSound();
+        return testing.expectError(error.Unsupported, testOpen(&sound, m4a));
+    }
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var here_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const here = here_buffer[0..try tmp.dir.realPath(testing.io, &here_buffer)];
+    var path: [Io.Dir.max_path_bytes]u8 = undefined;
+    const exe = path[0..try Io.Dir.cwd().realPathFile(testing.io, @import("build_options").helper_exe, &path)];
+    const script = try std.fmt.allocPrint(testing.allocator, "#!/bin/sh\nLD_LIBRARY_PATH='{s}' exec '{s}' \"$@\"\n", .{ here, exe });
+    defer testing.allocator.free(script);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "helper", .data = script, .flags = .{ .permissions = .executable_file } });
+    const wrapped = try std.fmt.allocPrint(testing.allocator, "{s}/helper", .{here});
+    defer testing.allocator.free(wrapped);
+    var sound = testSound();
+    sound.exe = wrapped;
+
+    // The loader takes this file for the library, and it is none.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "libgstreamer-1.0.so.0", .data = "" });
+    try testing.expectError(error.Unsupported, testOpen(&sound, m4a));
+    // Other sound does not need it.
+    close(null, try testOpen(&sound, tone));
+
+    try tmp.dir.deleteFile(testing.io, "libgstreamer-1.0.so.0");
+    var folder: [Io.Dir.max_path_bytes]u8 = undefined;
+    if (SystemSound.pluginFolder(&folder)) |plugins| {
+        // All there is but a decoder.
+        try tmp.dir.createDir(testing.io, "gstreamer-1.0", .default_dir);
+        const lib = std.fs.path.dirname(plugins).?;
+        for ([_]Text{ "libgstreamer-1.0.so.0", "gstreamer-1.0/libgstisomp4.so", "gstreamer-1.0/libgstaudioconvert.so", "gstreamer-1.0/libgstaudioresample.so" }) |name| {
+            const target = try std.fmt.allocPrint(testing.allocator, "{s}/{s}", .{ lib, name });
+            defer testing.allocator.free(target);
+            try tmp.dir.symLink(testing.io, target, name, .{});
+        }
+        try testing.expectError(error.Unsupported, testOpen(&sound, m4a));
+    } else if (@import("build_options").require_decoders) return error.NoGStreamer;
+
+    // It begins like one, and that is all.
+    var real = testSound();
+    try testing.expectError(error.Unsupported, testOpen(&real, "\x00\x00\x00\x14ftypM4A \x00\x00\x00\x00M4A "));
+    try testing.expectError(error.Unsupported, testOpen(&real, m4a[0 .. m4a.len / 2]));
+    try expectNoHelper();
+}
+
+test "an MP4 file that points to another file or an address brings nothing of it" {
+    const source = @embedFile("testdata/tone.m4a");
+    var sound = testSound();
+    close(null, try openAac(&sound, source));
+    for ([_]Text{ "file:///etc/passwd", "http://127.0.0.1:9/a.m4a" }) |location| {
+        errdefer std.debug.print("{s}\n", .{location});
+        // The entry that says "in this file" gets a location instead.
+        const end = std.mem.find(u8, source, "url ").? + 8;
+        const file = try std.mem.concat(testing.allocator, u8, &.{ source[0..end], location, "\x00", source[end..] });
+        defer testing.allocator.free(file);
+        file[end - 1] = 0;
+        for ([_]Text{ "moov", "trak", "mdia", "minf", "dinf", "dref", "url " }) |name| {
+            const size = file[std.mem.find(u8, file, name).? - 4 ..][0..4];
+            std.mem.writeInt(u32, size, std.mem.readInt(u32, size, .big) + @as(u32, @intCast(location.len + 1)), .big);
+        }
+        const clip = testOpen(&sound, file) catch |err| {
+            try expectEqual(error.Unsupported, err);
+            continue;
+        };
+        defer close(null, clip);
+        // The demuxer may ignore the location. What it plays then is the clip itself.
+        const all = try readRest(clip);
+        defer testing.allocator.free(all);
+        try testing.expectApproxEqAbs(400, @as(f64, @floatFromInt(helper.waves(all[helper.rate / 10 ..][0 .. helper.rate * 8 / 10]))), 1);
+    }
+    try expectNoHelper();
+}
+
+test "a damaged MP4 file ends no helper before its time" {
+    const source = @embedFile("testdata/tone.m4a");
+    var sound = testSound();
+    close(null, try openAac(&sound, source));
+    // Always the same files, as the decoders are not ours.
+    var random: std.Random.DefaultPrng = .init(7);
+    const r = random.random();
+    for (0..@max(1, @import("build_options").fuzz_rounds / 15)) |round| {
+        errdefer std.debug.print("round {d}\n", .{round});
+        var file = source.*;
+        // The index is at the end, and most of the parser works on it.
+        const index = std.mem.find(u8, &file, "moov").? - 4;
+        for (0..r.intRangeAtMost(usize, 1, 12)) |_| {
+            const at = if (r.boolean()) r.intRangeLessThan(usize, index, file.len) else r.uintLessThan(usize, file.len);
+            // It still is an MP4 file for the app.
+            if (at >= 12) file[at] = if (r.boolean()) r.int(u8) else file[at] ^ @as(u8, 1) << r.int(u3);
+        }
+        const clip = testOpen(&sound, &file) catch |err| {
+            try expectEqual(error.Unsupported, err);
+            continue;
+        };
+        defer close(null, clip);
+        for (0..40) |_| if ((try clip.ask(.{ .kind = .read })).kind == .end) break;
+        try expectEqual(.sought, (try clip.ask(.{ .kind = .seek, .value = r.uintLessThan(u64, helper.rate) })).kind);
+        _ = try clip.ask(.{ .kind = .read });
+    }
+    try expectNoHelper();
+}
+
 test "what is no sound is unsupported" {
     var sound = testSound();
     try testing.expectError(error.Unsupported, testOpen(&sound, "GIF89a, not a sound at all"));
@@ -547,12 +713,17 @@ test "what is no sound is unsupported" {
 
 test "the helper has a sandbox and none of the open files" {
     if (builtin.os.tag != .linux) return;
+    try expectLocked(testOpen, tone);
+    try expectLocked(openAac, @embedFile("testdata/tone.m4a"));
+}
+
+fn expectLocked(openClip: *const fn (*Sound, Text) anyerror!*Clip, bytes: Text) !void {
     // Survives the start of another program, as files of careless libraries do.
     var pipe: [2]c_int = undefined;
     try expectEqual(0, std.c.pipe(&pipe));
     defer _ = std.c.close(pipe[0]);
     var sound = testSound();
-    const clip = try testOpen(&sound, tone);
+    const clip = try openClip(&sound, bytes);
     defer close(null, clip);
     _ = std.c.close(pipe[1]);
     var byte: [1]u8 = undefined;

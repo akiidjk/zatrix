@@ -29,7 +29,7 @@ miniaudio alone does not play voice messages. Its [security policy](https://gith
 
 The systems do not replace this. Safari 18.4 [added Ogg with Opus and Vorbis on macOS 15.4](https://webkit.org/blog/16574/webkit-features-in-safari-18-4/), but that does not say that AVFoundation offers it to other apps, and older versions of macOS lack it.
 
-Nothing in this table decodes AAC, so sound in `.m4a` files and the sound of most videos need a decoder of the system or another library. Until the video step is there, `.m4a` files offer only **Save as...**.
+Nothing in this table decodes AAC, so sound in `.m4a` files and the sound of most videos need a decoder of the system or another library. On Linux, `.m4a` files play with the first part of step 2. On macOS and Windows they still offer only **Save as...**.
 
 ### Zig alternatives
 
@@ -90,7 +90,12 @@ Either way hostile media is parsed by C code. In the process of the app, one mem
 In three steps, each with its own approval and dependency PR:
 
 1. **Voice messages and sound.** Add libopus and miniaudio, and write the Ogg reader in Zig. Decode in a helper process, and play from the app through miniaudio.
-2. **Video with A**, in the same helper: GStreamer through `dlopen` with an explicit list of demuxers and decoders and no network or file elements, then AVFoundation, then Media Foundation. Not FFmpeg, because of its ABI.
+2. **Video with A**, in a sandboxed helper: GStreamer through `dlopen` with an explicit list of demuxers and decoders and no network or file elements, then AVFoundation, then Media Foundation. Not FFmpeg, because of its ABI. The sound of `.m4a` files on Linux is done. Decided on the way:
+   - Sound and pictures of a video get separate helpers. A helper for the libraries of the system has its own argument and its own sandbox profile, and the one of step 1 keeps its stricter profile.
+   - No pipeline: it needs threads, which the sandbox denies. The helper pushes the clip through single elements within one call.
+   - No plugin registry. The helper loads each plugin by its path, before the sandbox closes.
+   - For AAC the first of `avdec_aac`, `fdkaacdec` and `faad` that is installed.
+   - Limits for pictures at 1080p with 30 frames a second: 20 ms a frame on average, 500 ms to the first frame, 200 MiB for the helper and three decoded frames in the app.
 3. **Not B for now.** The reasons are the patents and the parsers we would have to maintain, not the coverage of OpenH264. If the same behavior on every system matters more, B with OpenH264 is the alternative to step 2, after legal advice and a choice of demuxer and AAC decoder. Reconsider dav1d if AV1 becomes common and systems lack it.
 
 Until a step is there, and wherever a decoder is missing, the card says so and offers **Save as...**.
@@ -119,6 +124,7 @@ The approval covers these, and nothing else. Any other library needs its own, al
 - The sandbox on macOS outside CI, which runs it on arm64 with macOS 26.7.3 only. There it denied files, connections, listening, datagrams, new processes and signals to the app. A socket can be made, but not used for any of these. Its limits, x86_64 and other versions are not tested.
 - What the sandbox on Windows denies. In CI, on x86_64 with Windows Server 2025, the helper started in it and decoded clips, but no test tries to get out. arm64 was not run. Sound does not play where a sandbox fails to start. Wine has no restricted tokens, so the helper refuses to run in it. With that check left out, Wine started the helper and decoded a clip, which says nothing about the sandbox.
 - Sound from a real device. The tests use one that only keeps the time. By hand, clips played through a private PipeWire 1.6.12 with a null sink: pausing until the sink was suspended, and killing the server and starting it again three times. PipeWire does not tell clients that a sink is suspended. PulseAudio does, and was not tried.
+- `.m4a` files on aarch64 Linux, with HE-AAC, recorded by a real phone, or through a real sound device. All clips so far are AAC-LC made with ffmpeg.
 - libopus and miniaudio compile with Zig 0.17.1 for Linux and Windows on x86_64 and aarch64, without SIMD, and in CI for macOS on arm64. CI also runs the decoders on macOS on arm64 and Windows on x86_64. On aarch64 Linux and Windows nothing was run. The size they add and SIMD builds are open, and dav1d was not compiled.
 - Whether the differences in the Opus output of zig-audio can be heard. Nobody listened to it.
 - How the decoders behave in longer fuzzing with coverage. 40 seconds of mutation only finds shallow errors, and checksums in FLAC stop most changes.

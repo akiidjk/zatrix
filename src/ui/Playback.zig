@@ -16,6 +16,8 @@ const Playback = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
 
+/// Other systems have no decoder for it yet.
+const plays_mp4 = builtin.os.tag == .linux;
 /// Below this width the controls take two lines.
 const narrow = 380;
 
@@ -144,6 +146,9 @@ pub fn canPlay(self: *const Playback, m: Inbox.Message) bool {
     if ((info.size orelse 0) > MediaPlayer.max_bytes) return false;
     const mime = std.mem.trim(u8, std.mem.sliceTo(info.mimetype orelse return hasKnownName(content), ';'), " ");
     if (std.ascii.eqlIgnoreCase(mime, "application/octet-stream")) return hasKnownName(content);
+    if (plays_mp4) for ([_]Text{ "audio/mp4", "audio/x-m4a", "audio/m4a" }) |known| {
+        if (std.ascii.eqlIgnoreCase(mime, known)) return true;
+    };
     return for ([_]Text{
         "audio/ogg", "application/ogg", "audio/opus", "audio/mpeg",     "audio/mp3",  "audio/x-mp3",
         "audio/wav", "audio/x-wav",     "audio/wave", "audio/vnd.wave", "audio/flac", "audio/x-flac",
@@ -154,6 +159,7 @@ pub fn canPlay(self: *const Playback, m: Inbox.Message) bool {
 
 fn hasKnownName(content: matrix.media_events.MediaContent) bool {
     const extension = std.fs.path.extension(content.filename orelse content.body);
+    if (plays_mp4 and std.ascii.eqlIgnoreCase(extension, ".m4a")) return true;
     return for ([_]Text{ ".ogg", ".oga", ".opus", ".mp3", ".wav", ".flac" }) |known| {
         if (std.ascii.eqlIgnoreCase(extension, known)) break true;
     } else false;
