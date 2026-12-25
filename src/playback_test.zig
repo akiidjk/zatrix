@@ -419,7 +419,10 @@ test "a clip stays with its message while that is sent and edited, but not with 
     try press(&t, "Play");
     playback.fetching = null;
     const clip = player.clip.?;
-    player.load(clip, .init(std.testing.allocator), "clip");
+    // The player wipes it.
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    const bytes = try arena.allocator().dupe(u8, "clip");
+    player.load(clip, arena, bytes);
     m.event_id = "$sent";
     m.delivery = .synced;
     playback.check(&.{m.*}, &.{});
