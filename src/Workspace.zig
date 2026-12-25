@@ -532,7 +532,8 @@ fn openAttachDialog(self: *Workspace, io: std.Io) void {
 }
 
 /// Sends the currently staged attachment for `room`, using `caption` if non-empty.
-/// Refuses cleanly without crashing when an encrypted room lacks ready crypto.
+/// Refuses cleanly without crashing when an encrypted room lacks ready crypto. A picture that still
+/// loads has no size yet, so `settleAttachment` sends it later.
 pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) ?u64 {
     const att = self.staged_attachment orelse return null;
     if (room.encrypted) {
@@ -549,6 +550,10 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
             self.setStagedNotice("Cannot send encrypted media: encryption store is not ready.");
             return null;
         }
+    }
+    if (att.loading != null) {
+        self.staged_attachment.?.is_sent = true;
+        return null;
     }
     const clean_caption: ?Text = if (caption) |cap| blk: {
         const trimmed = std.mem.trim(u8, cap, " \t\r\n");
@@ -571,6 +576,35 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
     self.clearStagedAttachment();
     self.setStagedNotice(null);
     return id;
+}
+
+/// Sends the attachment with the draft as its caption, which stays if that does not work.
+fn sendWithDraft(self: *Workspace, room: Inbox.Room, draft: *Draft) void {
+    if (self.sendStagedAttachment(room, draft.buffer.text()) == null) return;
+    draft.buffer.set("");
+    self.clearLocalTyping(room.id);
+    self.send_error = false;
+}
+
+/// Takes over the picture of the attachment once it is read, also behind another page.
+fn settleAttachment(self: *Workspace, c: *ui.Context, room: Inbox.Room) void {
+    const att = if (self.staged_attachment) |*staged| staged else return;
+    if (att.poll()) {
+        c.animating = true;
+        return;
+    }
+    if (!att.converted) if (att.preview()) |bytes| if (ui.imageSize(c, stagedKey(c, att.id), bytes)) |size| {
+        att.width = @trunc(size.w);
+        att.height = @trunc(size.h);
+    };
+    if (!att.is_sent) return;
+    att.is_sent = false;
+    self.sendWithDraft(room, self.draftEntryAlloc(room.id) catch return);
+    c.changed = true;
+}
+
+fn stagedKey(c: *ui.Context, id: u64) Text {
+    return c.print("staged:{d}", .{id});
 }
 
 fn setNotifyMode(self: *Workspace, room: Text, mode: Inbox.PushRules.Mode) void {
@@ -2114,6 +2148,7 @@ pub fn view(
     if (active) |room| {
         if (!std.mem.eql(u8, self.selected orelse "", room.id)) self.select(c, io, room.id);
     } else if (self.selected != null) self.select(c, io, null);
+    if (session != null) if (active) |room| self.settleAttachment(c, room);
     if (session != null) self.playback.begin(c, io, &self.worker);
     self.avatars.worker = if (session != null) &self.worker else null;
     self.avatars.load = system.chat.auto_pictures;
@@ -2866,20 +2901,14 @@ pub fn view(
             ui.text(c, msg, .{ .size = 11, .color = tk.warning, .wrap = true });
         }
 
-        if (self.staged_attachment) |*staged| {
-            if (staged.poll()) c.animating = true;
-            const att = staged.*;
+        if (self.staged_attachment) |att| {
             var size_buf: [32]u8 = undefined;
             const size_str = MediaFiles.formatBytes(&size_buf, att.size);
             ui.key(c, "ws-staged-attachment");
             const att_bar = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(8).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-            const picture_key = c.print("staged:{d}", .{att.id});
+            const picture_key = stagedKey(c, att.id);
             const picture_size = if (att.preview()) |bytes| ui.imageSize(c, picture_key, bytes) else null;
             if (picture_size) |size| {
-                if (!att.converted) {
-                    staged.width = @trunc(size.w);
-                    staged.height = @trunc(size.h);
-                }
                 _ = ui.image(c, .{ .key = picture_key, .bytes = att.preview().?, .box = ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), 120, 72), .radius = design.radii.sm });
             } else design.icon(c, if (att.msgtype == .image or att.msgtype == .video) .image else .file_text, 14, tk.on_surface_variant);
             ui.text(c, att.filename, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
@@ -2978,11 +3007,7 @@ pub fn view(
                 }
                 c.changed = true;
             } else if (self.staged_attachment != null) {
-                if (self.sendStagedAttachment(room, text) != null) {
-                    draft.buffer.set("");
-                    self.clearLocalTyping(room.id);
-                    self.send_error = false;
-                }
+                self.sendWithDraft(room, draft);
                 c.changed = true;
             } else if (std.mem.trim(u8, text, " \t\r\n").len > 0) {
                 self.send_error = !self.echoes.send(io, &self.worker, room.id, text);

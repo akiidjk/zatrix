@@ -1393,6 +1393,65 @@ test "the file of an attachment is not read by the view, and a folder is no file
     try std.testing.expect(!workspace.stageAttachment(io, root));
 }
 
+test "a picture that still loads is sent once it has, with its size, and only once" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    workspace.customization.chat.auto_pictures = false;
+    const png = try samplePng(12, 34);
+    defer gpa.free(png);
+    const path = try sampleFile(&app, "slow.png", png);
+    defer gpa.free(path);
+    for ([_]enum { room, session, sent }{ .room, .sent, .session }) |way| {
+        try std.testing.expect(workspace.stageAttachment(io, path));
+        const loading = workspace.staged_attachment.?.loading.?;
+        for (0..4000) |_| {
+            if (loading.done.load(.acquire)) break;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        } else return error.Timeout;
+        // As on a slow disk.
+        loading.done.store(false, .release);
+        app.draft(plain).set("a caption");
+        app.frame();
+        try app.click("Send");
+        try app.click("Send");
+        try std.testing.expect(workspace.staged_attachment != null);
+        try std.testing.expectEqualStrings("a caption", app.draft(plain).text());
+        const before = app.hub.count("/upload");
+        switch (way) {
+            .room => try app.open(other),
+            .session => {
+                try app.click("Sign out");
+                try desktop.settleRequest(&app.state, &app.tester);
+            },
+            .sent => {
+                // Also behind another page.
+                workspace.main_view = .settings;
+                app.frame();
+                loading.done.store(true, .release);
+                const content = try app.sent(2);
+                try App.expectContains(content, "\"w\":12");
+                try App.expectContains(content, "\"h\":34");
+                try App.expectContains(content, "\"body\":\"a caption\"");
+                try std.testing.expectEqualStrings("", app.draft(plain).text());
+                workspace.main_view = .timeline;
+            },
+        }
+        for (0..20) |_| {
+            app.frame();
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        try std.testing.expect(workspace.staged_attachment == null);
+        try std.testing.expectEqual(before + @intFromBool(way == .sent), app.hub.count("/upload"));
+        if (way == .room) {
+            // The text stays where it was written.
+            try app.open(plain);
+            try std.testing.expectEqualStrings("a caption", app.draft(plain).text());
+        }
+    }
+}
+
 test "an attachment goes with its Remove button, its room and the session" {
     var app: App = undefined;
     try app.start(1160);

@@ -3088,11 +3088,6 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     }
 
     // 3. Send staged attachment with caption to plain room.
-    for (0..4000) |_| {
-        if (state.workspace.staged_attachment.?.width != null) break;
-        tester.settle(0.05);
-        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-    }
     const draft = state.workspace.draftFor("!plain:matrix.test") orelse return error.MissingDraft;
     draft.set("Uploaded caption");
     tester.ctx.changed = true;
