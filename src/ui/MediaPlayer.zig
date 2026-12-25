@@ -121,7 +121,12 @@ fn within(w: f32, h: f32, box: ui.Size) ui.Size {
 }
 
 fn isVisible(c: *ui.Context, id: u64) bool {
-    const seen = (c.rects.get(id) orelse return true).intersect(.{ .w = c.size.w, .h = c.size.h });
+    var seen = (c.rects.get(id) orelse return true).intersect(.{ .w = c.size.w, .h = c.size.h });
+    for (c.stack.items) |index| {
+        const box = c.nodes.items[index];
+        if (!box.style.clip and !box.style.scroll and !box.style.scroll_x) continue;
+        if (c.rects.get(box.id)) |rect| seen = seen.intersect(rect);
+    }
     return seen.w > 0 and seen.h > 0;
 }
 
@@ -312,12 +317,16 @@ const Stage = struct {
     sound: ?Sound = .{ .key = "a", .label = "Voice message" },
     video: Video = .{ .key = "v", .label = "clip.mp4", .max = .{ .w = 400, .h = 300 } },
     above: f32 = 0,
+    /// Height of the list that scrolls.
+    list: f32 = 500,
     result: Result = .{},
     last: Action = .none,
 
     fn view(self: *Stage, c: *ui.Context) void {
         const root = ui.div(c).column().sizeFull();
         defer root.end();
+        const list = ui.div(c).column().wFull().h(self.list).scrollY();
+        defer list.end();
         ui.div(c).wFull().h(self.above).end();
         const sys = design.presets[0];
         self.result = if (self.sound) |info| sound(c, sys, self.clip, info) else video(c, sys, self.clip, self.video);
@@ -497,10 +506,14 @@ test "a clip knows when it was scrolled out of the window" {
     defer tester.deinit();
     tester.frame();
     try std.testing.expect(stage.result.visible);
-    stage.above = 5000;
-    tester.settle(0.2);
-    tester.frame();
-    try std.testing.expect(!stage.result.visible);
+    // Below the window, and in it but behind what is below the list.
+    for ([_][2]f32{ .{ 5000, 500 }, .{ 300, 200 } }) |place| {
+        stage.above = place[0];
+        stage.list = place[1];
+        tester.settle(0.2);
+        tester.frame();
+        try std.testing.expect(!stage.result.visible);
+    }
 }
 
 test "waveforms are read from voice messages and hostile ones are ignored" {
