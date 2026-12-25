@@ -6,6 +6,9 @@ const Text = []const u8;
 
 /// Of the helper. The largest clip, its decoder and the program fit.
 const max_memory = 1 << 30;
+/// Seconds of computing, for a helper that was taken over and outlives the app. The longest clip takes
+/// 2,200 in a Debug build and 220 in ReleaseSafe.
+const max_cpu = 7200;
 
 pub const Handle = std.posix.fd_t;
 
@@ -49,6 +52,8 @@ const PosixProcess = struct {
 
     /// Kills it too.
     pub fn close(self: *PosixProcess, io: std.Io) void {
+        // The one below only asks it to end, and then waits.
+        self.kill();
         const old = io.swapCancelProtection(.blocked);
         defer _ = io.swapCancelProtection(old);
         self.child.kill(io);
@@ -163,6 +168,7 @@ const macos = struct {
         // A dump would hold the clip. The system has no limit for memory that works.
         try posix.limit(.CORE, 0);
         try posix.limit(.FSIZE, 0);
+        try posix.limit(.CPU, max_cpu);
         var message: ?[*:0]u8 = null;
         if (sandbox_init("(version 1)(deny default)", 0, &message) != 0) return error.NoSandbox;
     }
@@ -183,6 +189,7 @@ const linux = struct {
         // A dump would hold the clip.
         try posix.limit(.CORE, 0);
         try posix.limit(.FSIZE, 0);
+        try posix.limit(.CPU, max_cpu);
         try posix.limit(.AS, max_memory);
         try must(sys.prctl(@backingInt(PR.SET_DUMPABLE), 0, 0, 0, 0));
         try must(sys.prctl(@backingInt(PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0));
@@ -476,11 +483,18 @@ const windows = struct {
 };
 
 /// Runs `act` in a process of its own. Null if a signal ended it.
-fn runIn(place: enum { sandbox, open }, act: *const fn () bool) !?bool {
+fn runIn(place: enum { sandbox, landlock, open }, act: *const fn () bool) !?bool {
     const pid = std.c.fork();
     if (pid < 0) return error.SkipZigTest;
     if (pid == 0) {
-        if (place == .sandbox) enter() catch std.c._exit(3);
+        switch (place) {
+            .sandbox => enter() catch std.c._exit(3),
+            .landlock => {
+                linux.must(linux.sys.prctl(@backingInt(linux.PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0)) catch std.c._exit(3);
+                linux.landlock() catch std.c._exit(3);
+            },
+            .open => {},
+        }
         std.c._exit(if (act()) 0 else 1);
     }
     var status: c_int = 0;
@@ -531,6 +545,73 @@ test "inside the sandbox there is memory and nothing else" {
     }
 }
 
+test "inside the sandbox of Linux memory cannot run, is limited, and there is one thread" {
+    if (builtin.os.tag != .linux) return;
+    const cases = [_]*const fn () bool{
+        struct {
+            fn act() bool {
+                return map(4096, .{ .READ = true, .EXEC = true }) != null;
+            }
+        }.act,
+        struct {
+            fn act() bool {
+                const page = map(4096, .{ .READ = true, .WRITE = true }) orelse return false;
+                return std.c.mprotect(page, 4096, .{ .READ = true, .EXEC = true }) == 0;
+            }
+        }.act,
+        struct {
+            fn act() bool {
+                const thread = std.Thread.spawn(.{}, struct {
+                    fn run() void {}
+                }.run, .{}) catch return false;
+                thread.join();
+                return true;
+            }
+        }.act,
+        struct {
+            fn act() bool {
+                return map(max_memory, .{ .READ = true, .WRITE = true }) != null;
+            }
+        }.act,
+    };
+    for (cases, 0..) |case, index| {
+        errdefer std.debug.print("case {d}\n", .{index});
+        try std.testing.expectEqual(true, try runIn(.open, case));
+        try std.testing.expect(try runIn(.sandbox, case) != true);
+    }
+}
+
+fn map(len: usize, access: std.c.PROT) ?*align(std.heap.page_size_min) anyopaque {
+    const at = std.c.mmap(null, len, access, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    return if (at == std.c.MAP_FAILED) null else @alignCast(at);
+}
+
+test "Landlock alone denies files and TCP" {
+    if (builtin.os.tag != .linux) return;
+    const version = linux.sys.syscall3(.landlock_create_ruleset, 0, 0, 1);
+    // This kernel has none.
+    if (linux.sys.errno(version) != .SUCCESS) return error.SkipZigTest;
+    const cases = [_]*const fn () bool{
+        struct {
+            fn act() bool {
+                return std.c.open("/etc/passwd", .{}) >= 0;
+            }
+        }.act,
+        struct {
+            fn act() bool {
+                const socket = std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0);
+                const any = std.mem.zeroInit(std.c.sockaddr.in, .{ .family = std.c.AF.INET, .port = 0, .addr = 0x0100007f });
+                return std.c.bind(socket, @ptrCast(&any), @sizeOf(std.c.sockaddr.in)) == 0;
+            }
+        }.act,
+    };
+    // TCP came with the fourth version.
+    for (cases[0..if (version >= 4) 2 else 1]) |case| {
+        try std.testing.expectEqual(true, try runIn(.open, case));
+        try std.testing.expectEqual(false, try runIn(.landlock, case));
+    }
+}
+
 test "a busy helper ends soon after the app" {
     if (builtin.os.tag != .linux and builtin.os.tag != .macos) return;
     var pipe: [2]c_int = undefined;
@@ -541,6 +622,8 @@ test "a busy helper ends soon after the app" {
     if (app == 0) {
         if (std.c.fork() == 0) {
             _ = std.c.dup2(pipe[1], 1);
+            const own = std.c.getpid();
+            writeAll(1, std.mem.asBytes(&own)) catch {};
             enter() catch std.c._exit(3);
             writeAll(1, "!") catch {};
             while (true) std.atomic.spinLoopHint();
@@ -550,11 +633,17 @@ test "a busy helper ends soon after the app" {
         while (true) _ = std.posix.poll(&.{}, -1) catch 0;
     }
     _ = std.c.close(pipe[1]);
+    var busy: std.posix.pid_t = undefined;
     var byte: [1]u8 = undefined;
+    const known = readAll(pipe[0], std.mem.asBytes(&busy));
     const ready = readAll(pipe[0], &byte);
     try std.posix.kill(app, .KILL);
     while (std.c.waitpid(app, null, 0) < 0) {}
+    try known;
+    errdefer std.posix.kill(busy, .KILL) catch {};
     try ready;
-    // The helper held the last other end. If it lives on, this waits.
+    // The helper holds the last other end.
+    var end = [_]std.posix.pollfd{.{ .fd = pipe[0], .events = std.posix.POLL.IN, .revents = 0 }};
+    try std.testing.expectEqual(1, try std.posix.poll(&end, 20_000));
     try std.testing.expectError(error.Closed, readAll(pipe[0], &byte));
 }
