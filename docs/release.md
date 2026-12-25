@@ -15,9 +15,19 @@ The encryption library is a Rust `cdylib` that only builds natively, so each tar
 
 Each archive holds the binary, the encryption library beside it, `LICENSE`, `README.md` and `CHANGELOG.md`. `licenses` (`share/licenses` in the build) has the notices of libwebp, libopus and miniaudio, which are part of the binary.
 
-To decode sound, Zatrix starts its own binary again with `--decode-sound`, so there is no second program to package. The helper needs what the binary needs to start: the encryption library has to be found without environment variables such as `LD_LIBRARY_PATH`, because the helper gets none. A package that confines Zatrix must allow it to start itself and to add seccomp filters. On Linux, sound comes out through PulseAudio (also that of PipeWire) or ALSA, whose libraries are loaded when the first clip plays. Each job unpacks its archive, removes the build directories and renders one frame with the unpacked binary.
+To decode sound, Zatrix starts its own binary again with `--decode-sound`, so there is no second program to package. For `.m4a` files on Linux the argument is `--decode-system-sound`. The helper needs what the binary needs to start: the encryption library has to be found without environment variables such as `LD_LIBRARY_PATH`, because the helper gets none. A package that confines Zatrix must allow it to start itself and to add seccomp filters. On Linux, sound comes out through PulseAudio (also that of PipeWire) or ALSA, whose libraries are loaded when the first clip plays. Each job unpacks its archive, removes the build directories and renders one frame with the unpacked binary.
 
 Linux archives are built on Ubuntu 22.04 and support glibc 2.35 or later. Each Linux job logs the newest glibc symbol version it needs. When GitHub retires those runners, a newer image raises this minimum: update this page and the release notes text.
+
+### Optional packages on Linux
+
+`.m4a` files play with GStreamer 1.x, which is loaded at runtime from the plugin folder beside `libgstreamer-1.0.so.0`. Without it, or without one of the plugins `isomp4`, `audioconvert`, `audioresample` and a decoder for AAC (`libav`, `fdkaac` or `faad`), these files offer only **Save as...**. A package can recommend, but need not require:
+
+| Distribution | Packages |
+| --- | --- |
+| Debian, Ubuntu | `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `gstreamer1.0-libav` |
+| Fedora | `gstreamer1-plugins-base`, `gstreamer1-plugins-good`, `gstreamer1-plugins-bad-free` |
+| Arch | `gst-plugins-base-libs`, `gst-plugins-good`, `gst-libav` |
 
 ## Known gaps
 

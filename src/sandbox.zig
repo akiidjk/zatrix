@@ -115,10 +115,22 @@ pub fn writeAll(to: Handle, bytes: Text) error{Closed}!void {
     }
 }
 
+pub const Profile = enum {
+    strict,
+    /// Only on Linux. Allows no more, but the calls below return an error instead of ending the helper,
+    /// as libraries of the system make them and go on without:
+    /// - `openat`: glibc counts processors, and GLib looks for the names of character sets.
+    /// - `sched_getaffinity`: the same count.
+    /// - `socketpair`: every pool of buffers before GStreamer 1.26.
+    /// - `write` to anything but stdout: messages to stderr.
+    system_decoder,
+};
+
 /// Gives up everything but memory, stdin and stdout, for good. The helper calls it before it reads.
-pub fn enter() error{NoSandbox}!void {
+pub fn enter(profile: Profile) error{NoSandbox}!void {
+    if (profile != .strict and builtin.os.tag != .linux) return error.NoSandbox;
     switch (builtin.os.tag) {
-        .linux => try linux.enter(),
+        .linux => try linux.enter(profile),
         .macos => try macos.enter(),
         .windows => try windows.enter(),
         else => return error.NoSandbox,
@@ -183,7 +195,7 @@ const linux = struct {
         if (sys.errno(result) != .SUCCESS) return error.NoSandbox;
     }
 
-    fn enter() !void {
+    fn enter(profile: Profile) !void {
         if (sys.errno(sys.close_range(3, std.math.maxInt(i32), .{ .UNSHARE = false, .CLOEXEC = false })) != .SUCCESS) posix.closeOthers();
         try posix.dieWithParent();
         // A dump would hold the clip.
@@ -195,7 +207,9 @@ const linux = struct {
         try must(sys.prctl(@backingInt(PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0));
         try landlock();
         const Program = extern struct { len: u16, filter: [*]const Instruction };
-        const program: Program = .{ .len = filter.len, .filter = &filter };
+        const program: Program = switch (profile) {
+            inline else => |known| .{ .len = comptime filter(known).len, .filter = comptime filter(known).ptr },
+        };
         try must(sys.seccomp(SECCOMP.SET_MODE_FILTER, 0, &program));
     }
 
@@ -234,8 +248,12 @@ const linux = struct {
         return .{ .code = load, .k = 16 + index * 8 };
     }
 
+    fn fail(reason: sys.E) Instruction {
+        return .{ .code = finish, .k = SECCOMP.RET.ERRNO | @as(u32, @backingInt(reason)) };
+    }
+
     /// The only system calls left. Anything else kills the helper.
-    const filter = program: {
+    fn filter(comptime profile: Profile) []const Instruction {
         var list: []const Instruction = &.{
             .{ .code = load, .k = 4 },
             .{ .code = equal, .yes = 1, .k = switch (builtin.cpu.arch) {
@@ -249,18 +267,21 @@ const linux = struct {
         for ([_]sys.SYS{ .exit, .exit_group, .rt_sigreturn, .restart_syscall, .getppid, .brk, .munmap, .mremap, .madvise, .futex, .clock_gettime, .getrandom }) |call| {
             list = list ++ [_]Instruction{ .{ .code = equal, .no = 1, .k = number(call) }, allow };
         }
+        if (profile == .system_decoder) for ([_]struct { sys.SYS, sys.E }{ .{ .openat, .NOENT }, .{ .sched_getaffinity, .PERM }, .{ .socketpair, .MFILE } }) |call| {
+            list = list ++ [_]Instruction{ .{ .code = equal, .no = 1, .k = number(call[0]) }, fail(call[1]) };
+        };
         // Reads only stdin, and writes only stdout.
         for ([_]sys.SYS{ .read, .write }, 0..) |call, fd| {
-            list = list ++ [_]Instruction{ .{ .code = equal, .no = 4, .k = number(call) }, argument(0), .{ .code = equal, .no = 1, .k = fd }, allow, kill };
+            const other = if (profile == .system_decoder and call == .write) fail(.BADF) else kill;
+            list = list ++ [_]Instruction{ .{ .code = equal, .no = 4, .k = number(call) }, argument(0), .{ .code = equal, .no = 1, .k = fd }, allow, other };
         }
         // Memory, but none that can run.
         for ([_]sys.SYS{ .mmap, .mprotect }) |call| {
             const exec = 4;
             list = list ++ [_]Instruction{ .{ .code = equal, .no = 4, .k = number(call) }, argument(2), .{ .code = any_bit, .yes = 1, .k = exec }, allow, kill };
         }
-        const all = list ++ [_]Instruction{kill};
-        break :program all[0..all.len].*;
-    };
+        return list ++ [_]Instruction{kill};
+    }
 };
 
 const windows = struct {
@@ -483,12 +504,13 @@ const windows = struct {
 };
 
 /// Runs `act` in a process of its own. Null if a signal ended it.
-fn runIn(place: enum { sandbox, landlock, open }, act: *const fn () bool) !?bool {
+fn runIn(place: enum { sandbox, system_decoder, landlock, open }, act: *const fn () bool) !?bool {
     const pid = std.c.fork();
     if (pid < 0) return error.SkipZigTest;
     if (pid == 0) {
         switch (place) {
-            .sandbox => enter() catch std.c._exit(3),
+            .sandbox => enter(.strict) catch std.c._exit(3),
+            .system_decoder => enter(.system_decoder) catch std.c._exit(3),
             .landlock => {
                 linux.must(linux.sys.prctl(@backingInt(linux.PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0)) catch std.c._exit(3);
                 linux.landlock() catch std.c._exit(3);
@@ -586,6 +608,11 @@ test "inside the sandbox there is memory and nothing else" {
     for (cases) |case| {
         errdefer std.debug.print("{s}\n", .{case.name});
         try std.testing.expectEqual(true, try runIn(.open, case.act));
+        // Of the libraries of the system no more is allowed, but some of it only fails.
+        if (builtin.os.tag == .linux and try runIn(.system_decoder, case.act) == true) {
+            std.debug.print("the sandbox for system decoders lets the helper {s}\n", .{case.name});
+            wrong += 1;
+        }
         const can = try runIn(.sandbox, case.act) == true;
         if (can == (case.on_macos and builtin.os.tag == .macos)) continue;
         std.debug.print("the sandbox {s} the helper {s}\n", .{ if (can) "lets" else "no longer lets", case.name });
@@ -633,6 +660,41 @@ test "inside the sandbox of Linux memory cannot run, is limited, and there is on
         errdefer std.debug.print("case {d}\n", .{index});
         try std.testing.expectEqual(true, try runIn(.open, case));
         try std.testing.expect(try runIn(.sandbox, case) != true);
+        try std.testing.expect(try runIn(.system_decoder, case) != true);
+    }
+}
+
+test "what libraries of the system try in vain fails for their decoder and ends any other helper" {
+    if (builtin.os.tag != .linux) return;
+    const cases = [_]*const fn () bool{
+        struct {
+            fn act() bool {
+                return std.c.open("/etc/passwd", .{}) < 0;
+            }
+        }.act,
+        struct {
+            fn act() bool {
+                var set: [16]usize = undefined;
+                return linux.sys.errno(linux.sys.syscall3(.sched_getaffinity, 0, @sizeOf(@TypeOf(set)), @intFromPtr(&set))) != .SUCCESS;
+            }
+        }.act,
+        struct {
+            fn act() bool {
+                var pair: [2]c_int = undefined;
+                return std.c.socketpair(std.c.AF.UNIX, std.c.SOCK.STREAM, 0, &pair) != 0;
+            }
+        }.act,
+        struct {
+            fn act() bool {
+                return std.c.write(2, "", 0) < 0 and std.posix.errno(-1) == .BADF;
+            }
+        }.act,
+    };
+    for (cases, 0..) |case, index| {
+        errdefer std.debug.print("case {d}\n", .{index});
+        try std.testing.expectEqual(false, try runIn(.open, case));
+        try std.testing.expectEqual(true, try runIn(.system_decoder, case));
+        try std.testing.expectEqual(null, try runIn(.sandbox, case));
     }
 }
 
@@ -679,7 +741,7 @@ test "a busy helper ends soon after the app" {
             _ = std.c.dup2(pipe[1], 1);
             const own = std.c.getpid();
             writeAll(1, std.mem.asBytes(&own)) catch {};
-            enter() catch std.c._exit(3);
+            enter(.strict) catch std.c._exit(3);
             writeAll(1, "!") catch {};
             while (true) std.atomic.spinLoopHint();
         }

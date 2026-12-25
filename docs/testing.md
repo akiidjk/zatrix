@@ -31,6 +31,15 @@ The clips in `src/testdata` are generated tones of 500 Hz. With ffmpeg and `-map
 | `tone.mp3` | `sine=f=500:r=24000:d=1` | `-c:a libmp3lame -b:a 16k -id3v2_version 0` |
 | `tone.flac` | `sine=f=500:r=8000:d=0.25` | `-c:a flac -sample_fmt s16` |
 
+`tone.m4a` and `fragments.m4a` are MP4 files with AAC. Both have a creation time, as recordings of a phone do, because the demuxer looks up the time zone for it. Add `-map_metadata -1 -metadata creation_time=2026-01-01T00:00:00Z -fflags +bitexact -flags:a +bitexact`:
+
+| File | Input (`-f lavfi -i`) | Options |
+| --- | --- | --- |
+| `tone.m4a` | `sine=f=500:r=44100:d=1` | `-c:a aac -b:a 24k -metadata title=Tone` |
+| `fragments.m4a` | `sine=f=500:r=48000:d=4` | `-c:a aac -b:a 48k -movflags +frag_keyframe+empty_moov+default_base_moof -frag_duration 500000` |
+
+Tests that decode them need the packages in [release](release.md#optional-packages-on-linux) and are skipped without. `-Drequire-decoders=true` makes them fail instead, and CI sets it on Linux after a first run without the packages. The tests for a missing library and a missing decoder always run: they start the helper with a library folder of their own.
+
 ## Appearance
 
 Headless tests cover the dark default, switching presets, keeping the username across navigation, filtering sample rooms and returning to sign-in at 375 points wide. Capture the catalog on Linux with `zig build run -- --components --nanoui-snapshot=zig-out/components.png`.

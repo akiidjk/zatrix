@@ -29,11 +29,15 @@ fn start(app: *App, fake: *MediaPlayer.Fake, width: f32) !void {
 }
 
 fn sendSound(app: *App, room: Text, name: Text, mime: Text, extra: Text) !Text {
+    return sendFile(app, room, voice, name, mime, extra);
+}
+
+fn sendFile(app: *App, room: Text, bytes: Text, name: Text, mime: Text, extra: Text) !Text {
     const a = app.hub.arena.allocator();
-    const uri = try app.hub.addMedia(voice);
+    const uri = try app.hub.addMedia(bytes);
     try app.hub.receiveMessage(room, flows.bob, try std.fmt.allocPrint(a,
         \\{{"msgtype":"m.audio","body":"{s}","url":"{s}","info":{{"mimetype":"{s}","size":{d},"duration":10000}}{s}}}
-    , .{ name, uri, mime, voice.len, extra }));
+    , .{ name, uri, mime, bytes.len, extra }));
     return uri;
 }
 
@@ -305,11 +309,21 @@ test "what cannot play here keeps its card" {
     var fake: MediaPlayer.Fake = undefined;
     try start(&app, &fake, 1040);
     defer app.deinit();
-    for ([_][2]Text{ .{ "phone.m4a", "audio/mp4" }, .{ "other.m4a", "application/octet-stream" }, .{ "film.ogg", "video/ogg" } }) |file| {
+    for ([_][2]Text{ .{ "phone.aac", "audio/aac" }, .{ "other.m4b", "application/octet-stream" }, .{ "film.ogg", "video/ogg" } }) |file| {
         _ = try sendSound(&app, flows.plain, file[0], file[1], "");
         try app.waitText(file[0]);
         try expect(!has(&app.tester, "Play") and app.tester.hasText("Save as..."));
     }
+    // Only Linux has a decoder for these yet.
+    try app.open(flows.other);
+    for ([_][2]Text{ .{ "phone.m4a", "audio/mp4" }, .{ "mac.m4a", "audio/x-m4a" }, .{ "other.m4a", "application/octet-stream" } }, 1..) |file, count| {
+        _ = try sendSound(&app, flows.other, file[0], file[1], "");
+        try app.waitText(file[0]);
+        var players: usize = 0;
+        for (app.tester.ctx.a11y_items.items) |item| players += @intFromBool(std.mem.eql(u8, item.label, "Play"));
+        try expectEqual(if (@import("builtin").os.tag == .linux) count else 0, players);
+    }
+    try app.open(flows.plain);
     // More than a download may have.
     try app.hub.receiveMessage(flows.plain, flows.bob, "{\"msgtype\":\"m.audio\",\"body\":\"long.ogg\",\"url\":\"mxc://matrix.test/long\",\"info\":{\"mimetype\":\"audio/ogg\",\"size\":99000000}}");
     try app.waitText("long.ogg");
@@ -556,7 +570,59 @@ test "a voice message plays through the real helper, with its waveform" {
     try until(&app, .ended);
 }
 
+const m4a = @embedFile("testdata/tone.m4a");
+
+test "an M4A file plays, seeks and ends through the real helper, or can be saved" {
+    if (@import("builtin").os.tag != .linux) return;
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    _ = try sendFile(&app, flows.plain, m4a, "tune.m4a", "audio/mp4", "");
+    try app.waitText("tune.m4a");
+    try press(&app.tester, "Play");
+    const player = &playbackOf(&app).player.?;
+    if (!try canDecode(&app.tester, player)) {
+        app.frame();
+        try expect(!has(&app.tester, "Play") and app.tester.hasText("Save as..."));
+        return error.SkipZigTest;
+    }
+    try until(&app, .playing);
+    try app.waitText("00:00 / 00:01");
+    // A click in the middle.
+    try press(&app.tester, "Position");
+    for (0..4000) |_| {
+        app.tester.settle(0.05);
+        if (player.snapshot(player.clip.?).position_ms >= 480) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try until(&app, .ended);
+    try expect(has(&app.tester, "Play again"));
+}
+
+/// Waits until the clip is open. False without a decoder, which only CI promises.
+fn canDecode(t: *ui.Tester, player: *MediaPlayer) !bool {
+    for (0..4000) |_| {
+        t.settle(0.05);
+        switch (player.snapshot(player.clip.?).state) {
+            .idle, .loading => try std.Io.sleep(io, .fromMilliseconds(5), .awake),
+            .unsupported => return if (@import("build_options").require_decoders) error.NoDecoder else false,
+            .failed => return error.Failed,
+            else => return true,
+        }
+    }
+    return error.Timeout;
+}
+
 test "a voice message of an encrypted room plays, and only its ciphertext leaves memory" {
+    try playEncrypted(voice, "voice.ogg", "audio/ogg");
+}
+
+test "an M4A file of an encrypted room plays, and only its ciphertext leaves memory" {
+    if (@import("builtin").os.tag != .linux) return;
+    try playEncrypted(m4a, "tune.m4a", "audio/mp4");
+}
+
+fn playEncrypted(bytes: Text, name: Text, mime: Text) !void {
     if (!Inbox.Crypto.enabled) return error.SkipZigTest;
     var hub: TestHomeserver = undefined;
     try encryption.startHub(&hub);
@@ -571,11 +637,12 @@ test "a voice message of an encrypted room plays, and only its ciphertext leaves
         if (ws.worker.crypto.getStatus() == .ready) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
     }
-    _ = ws.worker.submit(.{ .send_media = .{ .room_id = encryption.room, .path = "voice.ogg", .bytes = voice, .msgtype = .audio, .content_type = "audio/ogg" } }).?;
-    try a.waitText("voice.ogg");
+    _ = ws.worker.submit(.{ .send_media = .{ .room_id = encryption.room, .path = name, .bytes = bytes, .msgtype = .audio, .content_type = mime } }).?;
+    try a.waitText(name);
     try expect(a.tester.containsText("· E2EE"));
     try press(&a.tester, "Play");
     const player = &ws.playback.player.?;
+    if (!try canDecode(&a.tester, player)) return error.SkipZigTest;
     for (0..4000) |_| {
         a.tester.settle(0.05);
         const state = player.snapshot(player.clip orelse return error.Stopped).state;
@@ -584,7 +651,7 @@ test "a voice message of an encrypted room plays, and only its ciphertext leaves
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
     } else return error.Timeout;
     try expectEqual(1, hub.count("/media/download/"));
-    const part = voice[voice.len / 2 ..][0..64];
+    const part = bytes[bytes.len / 2 ..][0..64];
     try hub.expectNeverReceived(part);
     try expect(!try @import("client/tests.zig").dirContains(a.tmp.dir, part));
 }
