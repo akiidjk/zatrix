@@ -586,7 +586,7 @@ test "notification settings warn about full content and say when the system has 
     try std.testing.expect(!tester.hasText("Unread badge counters"));
     try std.testing.expectEqual(0, state.workspace.settings.notification_mode);
     try std.testing.expect(!tester.hasText("The system may store notification text, including text of encrypted messages."));
-    try tester.clickText("Full content");
+    try tester.clickText("Message text");
     tester.settle(0.2);
     try std.testing.expectEqual(2, state.workspace.settings.notification_mode);
     try std.testing.expect(tester.hasText("The system may store notification text, including text of encrypted messages."));
@@ -611,13 +611,13 @@ test "notification settings show live privacy preview and per-room mode override
     try std.testing.expect(tester.hasText("Live preview"));
     try std.testing.expect(tester.hasText("New message"));
 
-    try tester.clickText("Sender & room");
+    try tester.clickText("Sender and room");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("New message from Elena Rostova"));
+    try std.testing.expect(tester.hasText("New message from Morgan"));
 
-    try tester.clickText("Full content");
+    try tester.clickText("Message text");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Elena Rostova: Updated the Q4 workspace milestones."));
+    try std.testing.expect(tester.hasText("Morgan: The new plan is in the design room."));
 }
 
 test "settings change the mode of a room even where the system shows no notifications" {
@@ -627,7 +627,7 @@ test "settings change the mode of a room even where the system shows no notifica
     app.state.workspace.notifications.adapter = .unavailable;
     app.state.workspace.main_view = .settings;
     app.state.workspace.settings.tab = .notifications;
-    try app.waitText("Per-Room Modes");
+    try app.waitText("Rooms");
     try std.testing.expect(app.tester.hasText("Not available on this system yet"));
     // No room of the batch has this mode yet.
     try app.click("All messages");
@@ -648,7 +648,7 @@ test "the room settings that load late do not move the notification modes" {
     try app.waitText("Room settings");
     // They appear once the worker checked the permissions, so everything above them stays in place.
     const late = app.tester.findText("Room settings").?;
-    for ([_]Text{ "Mentions only", "Room moderation & access", "Open media & files", "Leave room" }) |label| {
+    for ([_]Text{ "Mentions only", "Members and access", "Media and files", "Leave room" }) |label| {
         try std.testing.expect(app.tester.findText(label).?.y < late.y);
     }
 }

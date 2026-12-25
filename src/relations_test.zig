@@ -608,7 +608,7 @@ test "a failed thread message offers Retry, also where its thread is not shown" 
         defer app.deinit();
         app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway" };
         try app.act("from bob", "Reply in thread");
-        if (width > 1000) try app.waitText("No thread replies in the loaded history.");
+        if (width > 1000) try app.waitText("No replies loaded.");
         app.enter("lost");
         try app.waitText("Could not send to thread: server");
         try std.testing.expectEqual(1, app.shown("Could not send to thread: server"));
@@ -701,7 +701,7 @@ test "a thread starts from a message, and the panel composer writes into it" {
     defer app.deinit();
     app.draft(plain).set("room draft");
     try app.act("from bob", "Reply in thread");
-    try app.waitText("No thread replies in the loaded history.");
+    try app.waitText("No replies loaded.");
     app.enter("first");
     const first = try app.sent(2);
     try App.expectContains(first, "\"rel_type\":\"m.thread\",\"event_id\":\"$event0\",\"is_falling_back\":true,\"m.in_reply_to\":{\"event_id\":\"$event0\"}");
@@ -727,7 +727,7 @@ test "with the thread panel open, Escape closes only the suggestions of the room
     try app.start(1160);
     defer app.deinit();
     try app.act("from bob", "Reply in thread");
-    try app.waitText("No thread replies in the loaded history.");
+    try app.waitText("No replies loaded.");
     const workspace = &app.state.workspace;
     app.draft(plain).focus();
     app.frame();
@@ -874,7 +874,7 @@ test "forwarding asks for a room, sends the text there and Escape forgets it" {
     defer app.deinit();
     const secrets = app.shown(secret);
     try app.useTool("from bob", "Forward message");
-    try std.testing.expect(app.tester.hasText("Forward to room..."));
+    try std.testing.expect(app.tester.hasText("Forward to a room…"));
     // An encrypted room is offered only when it can be written to.
     if (!Inbox.Crypto.enabled) try std.testing.expectEqual(secrets, app.shown(secret));
     // No room was named, so Enter sends nothing.
@@ -1224,7 +1224,7 @@ test "message text is selected by a drag or a double-click and copied, in the ro
     for ([_]bool{ false, true }) |in_panel| {
         if (in_panel) {
             try app.act(body, "Reply in thread");
-            try app.waitText("No thread replies in the loaded history.");
+            try app.waitText("No replies loaded.");
         }
         const size: f32 = if (in_panel) 12 else 14;
         const from = try charAt(&app, body, size, word, in_panel);

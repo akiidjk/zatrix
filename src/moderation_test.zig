@@ -596,15 +596,15 @@ test "Room Moderation & Access full screen switches tabs and edits real room sta
 
     app.state.workspace.side_panel_tab = .details;
     app.frame();
-    try app.waitText("Room moderation & access");
-    try app.click("Room moderation & access");
-    try app.waitText("Room Identity");
+    try app.waitText("Members and access");
+    try app.click("Members and access");
+    try app.waitText("Name and topic");
     try app.waitText("Who can join");
-    try app.waitText("Name, Topic & Access");
+    try app.waitText("Name, topic and access");
 
-    try app.click("Members & Roles");
+    try app.click("Members and roles");
     try app.waitText("Robert");
-    try app.click("Banned Users");
+    try app.click("Banned users");
     try app.waitText("No banned users in this room.");
 
     try app.click("Back to timeline");
@@ -617,8 +617,8 @@ test "Escape in the full view first withdraws the open question" {
     defer app.deinit();
     app.state.workspace.side_panel_tab = .details;
     app.frame();
-    try app.waitText("Room moderation & access");
-    try app.click("Room moderation & access");
+    try app.waitText("Members and access");
+    try app.click("Members and access");
     try app.waitText("Make public");
     try app.click("Make public");
     try std.testing.expect(app.tester.hasText("Confirm public"));
@@ -647,7 +647,7 @@ test "the full view names a restricted join rule and never calls an unloaded ban
     try std.testing.expect(app.tester.hasText("Who can join"));
     try std.testing.expect(app.tester.hasText("Join rule: Restricted"));
     try std.testing.expect(!app.tester.hasText("Active"));
-    try app.click("Banned Users");
+    try app.click("Banned users");
     try std.testing.expect(!app.tester.hasText("No banned users in this room."));
     try app.waitText("Unban");
 }

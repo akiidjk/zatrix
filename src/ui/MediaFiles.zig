@@ -115,7 +115,7 @@ pub fn viewPanel(
             if (isVisual(media.msgtype)) media_count += 1 else file_count += 1;
         }
         if (media_count == 0 and file_count == 0) {
-            ui.text(c, "No shared media or files cached in this room yet.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+            ui.text(c, "No media or files here yet.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
             return action;
         }
         if (show_media and media_count > 0) {
@@ -257,7 +257,7 @@ pub fn viewFull(
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
         if (compact and design.iconButton(c, "mf-back", .chevron_left, false, sys, "Back")) action = .back;
         design.icon(c, .folder, 16, tk.on_surface_variant);
-        ui.text(c, c.print("Media & files / {s}", .{room_title}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, c.print("Media and files in {s}", .{room_title}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
         ui.spacer(c);
         if (!compact) {
             if (ui.button(c, "Back to timeline", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action = .back;
@@ -292,7 +292,7 @@ pub fn viewFull(
         if (media_count == 0 and file_count == 0) {
             const card = design.sectionCard(c, sys);
             ui.text(c, "No shared media or files yet", .{ .size = sys.scaleFont(14), .weight = .semibold });
-            ui.text(c, "Images, videos, audio clips, and files sent in this room will appear here automatically.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+            ui.text(c, "Pictures, videos, sounds and files sent in this room show here.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
             card.end();
             return action;
         }
@@ -332,7 +332,7 @@ pub fn viewFull(
                 if (ui.button(c, "Download", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
                     action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
                 }
-                if (ui.button(c, "Save as...", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+                if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
                     action = .{ .save = .{ .source = media.source, .filename = label } };
                 }
                 btns.end();
@@ -345,9 +345,9 @@ pub fn viewFull(
             const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
             if (!compact) {
                 const th = ui.div(c).row().wFull().px(14).py(7).itemsCenter().gap(12).bg(tk.surface);
-                ui.text(c, "FILENAME", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+                ui.text(c, "Name", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
                 ui.spacer(c);
-                ui.text(c, "TYPE · SIZE · ACTIONS", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+                ui.text(c, "Type and size", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
                 th.end();
                 design.hLine(c, tk.outline_variant);
             }
@@ -382,7 +382,7 @@ pub fn viewFull(
                 if (ui.button(c, "Download", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
                     action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
                 }
-                if (ui.button(c, "Save as...", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+                if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
                     action = .{ .save = .{ .source = media.source, .filename = label } };
                 }
                 btns.end();
@@ -425,9 +425,9 @@ pub fn viewFull(
         const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
         if (!compact) {
             const th = ui.div(c).row().wFull().px(14).py(7).itemsCenter().gap(12).bg(tk.surface);
-            ui.text(c, "FILENAME", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, "Name", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             ui.spacer(c);
-            ui.text(c, "TYPE · SIZE · DATE", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, "Type, size and date", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             th.end();
             design.hLine(c, tk.outline_variant);
         }

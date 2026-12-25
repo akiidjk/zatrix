@@ -703,9 +703,9 @@ pub const State = struct {
             if (design.link(c, if (self.details) "Close" else "About this build")) self.details = !self.details;
         }
         if (self.details) ui.text(c, if (self.store_state == .available)
-            "Experimental password login. Opt-in session restore uses the system keyring."
+            "Zatrix is experimental. It keeps you signed in through the system keyring, if you want."
         else
-            "Experimental password login. Sessions stay in memory.", .{ .size = 13, .color = c.theme.muted, .wrap = true });
+            "Zatrix is experimental. You stay signed in until it closes.", .{ .size = 13, .color = c.theme.muted, .wrap = true });
     }
 };
 
@@ -747,7 +747,7 @@ test "build details open and close without a session" {
     try std.testing.expect(tester.hasText("Zatrix"));
     try tester.clickText("About this build");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Experimental password login. Sessions stay in memory."));
+    try std.testing.expect(tester.hasText("Zatrix is experimental. You stay signed in until it closes."));
     try tester.clickText("Close");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("About this build"));
@@ -766,7 +766,7 @@ test "build details Close link stays reachable near the bottom edge" {
     tester.settle(0.2);
     try tester.clickText("About this build");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Experimental password login. Sessions stay in memory."));
+    try std.testing.expect(tester.hasText("Zatrix is experimental. You stay signed in until it closes."));
     try tester.clickText("Close");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("About this build"));
@@ -1106,7 +1106,7 @@ test "remembered sign-in restores cached rooms offline without sending, verifies
         try settleRequest(&state, &tester);
         try waitText(&state, &tester, "Offline visible");
         try std.testing.expect(tester.hasText("Saved room"));
-        try std.testing.expect(tester.hasText("Offline — showing cached rooms"));
+        try std.testing.expect(tester.hasText("Offline. Rooms show what is stored on this device."));
         try std.testing.expect(fake.hasSaved(io));
         try std.testing.expectEqual(sync_before_offline, server.sync_calls.load(.acquire));
 
@@ -1370,7 +1370,7 @@ test "failed logout and task-start failure preserve offline unverified state and
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 960, .height = 680 });
     defer tester.deinit();
     try settleRequest(&state, &tester);
-    try waitText(&state, &tester, "Offline — showing cached rooms");
+    try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
     try std.testing.expectEqual(@as(usize, 0), server.sync_calls.load(.acquire));
 
     // 1. Task-start failure on Sign out must keep offline/unverified state and never start /sync.
@@ -1387,7 +1387,7 @@ test "failed logout and task-start failure preserve offline unverified state and
     try std.testing.expect(state.pending == null);
     try std.testing.expect(state.session != null);
     state.io = io;
-    try waitText(&state, &tester, "Offline — showing cached rooms");
+    try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
     try std.testing.expect(!state.workspace.worker.verified);
     try std.testing.expectEqual(@as(usize, 0), server.sync_calls.load(.acquire));
 
@@ -1395,7 +1395,7 @@ test "failed logout and task-start failure preserve offline unverified state and
     try tester.clickText("Sign out");
     try settleRequest(&state, &tester);
     try std.testing.expect(state.session != null);
-    try waitText(&state, &tester, "Offline — showing cached rooms");
+    try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
     try std.testing.expect(tester.hasText("Sign out on this device"));
     try std.testing.expect(!state.workspace.worker.verified);
     try std.testing.expectEqual(@as(usize, 0), server.sync_calls.load(.acquire));
@@ -1407,7 +1407,7 @@ test "failed logout and task-start failure preserve offline unverified state and
     try std.testing.expect(state.pending == null);
     try std.testing.expect(state.session != null);
     state.io = io;
-    try waitText(&state, &tester, "Offline — showing cached rooms");
+    try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
     try std.testing.expect(!state.workspace.worker.verified);
     try std.testing.expectEqual(@as(usize, 0), server.sync_calls.load(.acquire));
 
@@ -1467,7 +1467,7 @@ test "remembered local logout retains session when keyring clear fails and succe
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 960, .height = 680 });
     defer tester.deinit();
     try settleRequest(&state, &tester);
-    try waitText(&state, &tester, "Offline — showing cached rooms");
+    try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
 
     try tester.clickText("Sign out");
     try settleRequest(&state, &tester);
@@ -1480,7 +1480,7 @@ test "remembered local logout retains session when keyring clear fails and succe
     try std.testing.expect(state.logout_offline_failed);
     try std.testing.expect(fake.hasSaved(io));
     try std.testing.expect(tester.hasText("Sign out on this device"));
-    try waitText(&state, &tester, "Offline — showing cached rooms");
+    try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
     try std.testing.expect(!state.workspace.worker.verified);
     try std.testing.expectEqual(@as(usize, 0), server.sync_calls.load(.acquire));
 
@@ -1722,15 +1722,15 @@ test "encrypted room hides composer and never sends plaintext" {
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Secret room");
     if (Inbox.Crypto.enabled) {
-        try std.testing.expect(tester.hasText("Encrypted · E2EE"));
+        try std.testing.expect(tester.hasText("Encrypted"));
         try std.testing.expect(tester.hasText("Write a message"));
         try tester.clickText("Write a message");
         tester.typeText("Top secret");
         try tester.clickText("Send");
         tester.settle(0.2);
     } else {
-        try std.testing.expect(tester.hasText("Encrypted · Read only"));
-        try std.testing.expect(tester.hasText("Encrypted rooms are read-only until E2EE is available"));
+        try std.testing.expect(tester.hasText("Encrypted, read only"));
+        try std.testing.expect(tester.hasText("Encrypted rooms are read only until encryption is ready."));
         try std.testing.expect(!tester.hasText("Send"));
         try std.testing.expect(!tester.hasText("Write a message"));
     }
@@ -1887,7 +1887,7 @@ test "storage failure preserves submitted draft text instead of discarding it" {
     try tester.clickText("Write a message");
     tester.typeText("Do not lose this draft");
     try tester.clickText("Send");
-    try waitText(&state, &tester, "Local storage unavailable");
+    try waitText(&state, &tester, "The local storage cannot be opened");
     try std.testing.expectEqualStrings("Do not lose this draft", state.workspace.draftFor("!u:matrix.test").?.text());
 }
 
@@ -2644,13 +2644,13 @@ test "Stitch spaces rail, space overview, media files, and diagnostics views" {
     tester.ctx.changed = true;
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Thread in Zatrix design"));
-    try std.testing.expect(tester.hasText("Elena Rostova"));
+    try std.testing.expect(tester.hasText("Morgan"));
 
     try tester.clickText("Files");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Shared media"));
     try std.testing.expect(tester.hasText("Shared files"));
-    try tester.clickText("Open full browser");
+    try tester.clickText("Show all");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Media & files / Zatrix design"));
 
@@ -2658,7 +2658,7 @@ test "Stitch spaces rail, space overview, media files, and diagnostics views" {
     state.workspace.main_view = .diagnostics;
     tester.ctx.changed = true;
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Sync & connection diagnostics"));
+    try std.testing.expect(tester.hasText("Connection"));
     try std.testing.expect(tester.hasText("Updating conversations"));
     try std.testing.expect(tester.hasText("Queued outgoing messages (0)"));
 
@@ -2667,7 +2667,7 @@ test "Stitch spaces rail, space overview, media files, and diagnostics views" {
     tester.ctx.changed = true;
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Welcome to Zatrix"));
-    try std.testing.expect(tester.hasText("Keyboard-first navigation"));
+    try std.testing.expect(tester.hasText("Keyboard shortcuts"));
 }
 
 test "Stitch settings switches presets, customizes density and accent, and resets cleanly" {
@@ -2708,7 +2708,7 @@ test "Stitch settings switches presets, customizes density and accent, and reset
     // Check Security & Shortcuts tabs
     try tester.clickText("Account");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("End-to-end encryption & verification"));
+    try std.testing.expect(tester.hasText("Encryption"));
     try tester.clickText("Shortcuts");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Ctrl+Shift+P"));
@@ -2751,7 +2751,7 @@ test "Stitch compact window collapses rail and panels cleanly at 375px" {
     _ = tester.shortcut(.{ .key = 'k', .cmd = true });
     tester.settle(0.2);
     try std.testing.expect(state.workspace.quick_switcher_open);
-    try std.testing.expect(tester.hasText("Jump to room..."));
+    try std.testing.expect(tester.hasText("Go to a room…"));
     _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
     tester.settle(0.2);
     try std.testing.expect(!state.workspace.quick_switcher_open);
@@ -2796,14 +2796,14 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     state.workspace.side_panel_tab = .members;
     tester.ctx.changed = true;
     tester.settle(0.2);
-    try std.testing.expect(!tester.hasText("Elena Rostova"));
+    try std.testing.expect(!tester.hasText("Morgan"));
     try std.testing.expect(tester.hasText("You (signed in)"));
 
     state.workspace.side_panel_tab = .threads;
     tester.ctx.changed = true;
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("No active threads"));
-    try std.testing.expect(!tester.hasText("Elena Rostova"));
+    try std.testing.expect(tester.hasText("No threads yet"));
+    try std.testing.expect(!tester.hasText("Morgan"));
 
     // Media & Files browser must show the real cached room media, not sample PDFs.
     state.workspace.main_view = .media_files;
@@ -2815,7 +2815,7 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     state.workspace.main_view = .space_overview;
     tester.ctx.changed = true;
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Rooms & directory"));
+    try std.testing.expect(tester.hasText("Rooms and Spaces"));
     try std.testing.expect(tester.hasText("Join a room"));
     try std.testing.expect(tester.hasText("Live Room"));
     try std.testing.expect(!tester.hasText("Zatrix Core"));
@@ -2826,9 +2826,9 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     tester.ctx.changed = true;
     tester.settle(0.2);
     if (Inbox.Crypto.enabled) {
-        try std.testing.expect(tester.hasText("E2EE ready"));
+        try std.testing.expect(tester.hasText("Ready"));
     } else {
-        try std.testing.expect(tester.hasText("Crypto disabled"));
+        try std.testing.expect(tester.hasText("Not in this build"));
     }
 }
 
@@ -3142,7 +3142,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     for (0..4000) |_| {
         tester.ctx.changed = true;
         tester.settle(0.05);
-        try std.testing.expect(!tester.hasText("Downloading media..."));
+        try std.testing.expect(!tester.hasText("Downloading…"));
         if (state.workspace.image_cache.contains("mxc://matrix.test/z7img")) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
     }
@@ -3357,7 +3357,7 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     tester.settle(0.1);
     try std.testing.expect(tester.hasText("Bob Builder"));
     try std.testing.expect(tester.hasText("You (signed in)"));
-    try std.testing.expect(!tester.hasText("Elena Rostova"));
+    try std.testing.expect(!tester.hasText("Morgan"));
 
     // Details tab Invite user and Leave room wire to worker actions with UI feedback.
     state.workspace.side_panel_tab = .details;
@@ -3373,7 +3373,7 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     try tester.clickText("Leave room");
     // The room is gone at once, before the server answers.
     tester.settle(0.05);
-    try std.testing.expect(tester.hasText("Your conversations will appear here"));
+    try std.testing.expect(tester.hasText("Your messages show here"));
     for (0..4000) |_| {
         tester.settle(0.05);
         if (stats.leaves.load(.acquire) > 0) break;
@@ -3680,7 +3680,7 @@ test "a cached invite shows after an offline restart, where Accept fails like ot
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
     defer tester.deinit();
     try settleRequest(&state, &tester);
-    try waitText(&state, &tester, "Offline — showing cached rooms");
+    try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
     try waitText(&state, &tester, "Secret plans");
     try tester.clickText("Accept");
     try waitText(&state, &tester, "Action failed: offline");
@@ -4054,10 +4054,10 @@ test "sign-in screen theme toggle, password reveal scrub, and locked keyring car
     tester.settle(0.2);
 
     // Subtle theme cycler on sign-in switches Mono -> Paper -> Cobalt without losing input.
-    try std.testing.expect(tester.hasText("MONO"));
-    try tester.clickText("MONO");
+    try std.testing.expect(tester.hasText("Mono"));
+    try tester.clickText("Mono");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("PAPER"));
+    try std.testing.expect(tester.hasText("Paper"));
     try std.testing.expect(!tester.ctx.theme.dark);
     try std.testing.expectEqualStrings("@alex:zatrix.dev", state.user.text());
 
@@ -4121,7 +4121,7 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
 
     // Sidebar footer exposes command palette hint and uppercase theme indicator.
     try std.testing.expect(tester.hasText("Ctrl+Shift+P · Commands"));
-    try std.testing.expect(tester.hasText("MONO"));
+    try std.testing.expect(tester.hasText("Mono"));
 
     // Selected Space view shows the Stitch identity banner with monogram and room count.
     try tester.clickText("ZC");
@@ -4134,7 +4134,7 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
     tester.ctx.changed = true;
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("NEW"));
-    try std.testing.expect(tester.hasText("Message #general..."));
+    try std.testing.expect(tester.hasText("Message #general…"));
 
     // Encrypted rooms have a choice of their own, which is off.
     try tester.clickText("Privacy");

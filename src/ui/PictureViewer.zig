@@ -157,7 +157,7 @@ pub fn view(self: *PictureViewer, c: *ui.Context, sys: design.System, cache: *Im
     if (ui.button(c, "Zoom out", .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = self.zoom <= 1 }).clicked) self.zoomTo(self.zoom / step);
     ui.text(c, c.print("{d:.0}%", .{self.zoom * 100}), .{ .size = 12, .color = tk.on_surface_variant });
     if (ui.button(c, "Zoom in", .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = self.zoom >= max_zoom }).clicked) self.zoomTo(self.zoom * step);
-    const save = ui.button(c, "Save as...", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
+    const save = ui.button(c, "Save as…", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
     const leave = design.iconButton(c, "picture-close", .close, false, sys, "Close (Escape)");
     bar.end();
 

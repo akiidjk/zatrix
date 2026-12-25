@@ -14,11 +14,11 @@ const Room = Inbox.Action.DirectoryRoom;
 
 /// The Space of `--preview`.
 pub const sample_directory = [_]Room{
-    .{ .id = "design", .name = "Zatrix design", .alias = "#design-review:zatrix.dev", .topic = "UI refinements, component feedback, and layout critiques", .members = 29, .join_rule = .invite },
-    .{ .id = "dev", .name = "Engineering", .alias = "#engineering:zatrix.dev", .topic = "Encrypted desktop client engineering and architecture notes", .members = 14, .join_rule = .invite, .encrypted = true },
-    .{ .id = "general", .name = "General", .alias = "#general:zatrix.dev", .topic = "Team coordination, weekly milestones, and workspace updates", .members = 48, .join_rule = .invite },
-    .{ .id = "community", .name = "Community", .alias = "#community:matrix.org", .topic = "Open community discussion and feedback", .members = 42 },
-    .{ .id = "product-lab", .name = "Product Lab", .alias = "#product-lab:zatrix.dev", .topic = "Early prototypes and user research sessions", .members = 19, .join_rule = .knock, .is_space = true },
+    .{ .id = "design", .name = "Zatrix design", .alias = "#design-review:zatrix.dev", .topic = "How Zatrix looks and works", .members = 29, .join_rule = .invite },
+    .{ .id = "dev", .name = "Engineering", .alias = "#engineering:zatrix.dev", .topic = "Work on the client", .members = 14, .join_rule = .invite, .encrypted = true },
+    .{ .id = "general", .name = "General", .alias = "#general:zatrix.dev", .topic = "Everything else", .members = 48, .join_rule = .invite },
+    .{ .id = "community", .name = "Community", .alias = "#community:matrix.org", .topic = "Questions and feedback", .members = 42 },
+    .{ .id = "product-lab", .name = "Product Lab", .alias = "#product-lab:zatrix.dev", .topic = "Things we try out", .members = 19, .join_rule = .knock, .is_space = true },
 };
 
 pub const Action = union(enum) {
@@ -232,7 +232,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             action = .back_to_timeline;
         }
         design.icon(c, .spaces, 16, tk.on_surface_variant);
-        const title = if (data.space) |space| c.print("{s} / Space", .{design.clip(space.title)}) else "Rooms & directory";
+        const title = if (data.space) |space| c.print("{s}", .{design.clip(space.title)}) else "Rooms and Spaces";
         ui.text(c, title, .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
         ui.spacer(c);
         if (!compact) {
@@ -429,8 +429,8 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
         defer table.end();
         if (c.size.w >= design.space.compact_breakpoint) {
             const th = ui.div(c).row().wFull().px(14).py(7).itemsCenter().justifyBetween().bg(tk.surface);
-            ui.text(c, "ROOM & TOPIC", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
-            ui.text(c, "STATUS", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, "Room and topic", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, "Status", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             th.end();
             design.hLine(c, tk.outline_variant);
         }
@@ -533,7 +533,7 @@ fn matches(self: *const SpaceOverview, texts: []const Text) bool {
 
 fn filterField(self: *SpaceOverview, c: *ui.Context, compact: bool) void {
     const wrap = ui.div(c).w(if (compact) c.size.w - 28 else 240);
-    _ = ui.textField(c, &self.filter, .{ .placeholder = "Filter rooms...", .width = .fill, .size = 12 });
+    _ = ui.textField(c, &self.filter, .{ .placeholder = "Filter rooms…", .width = .fill, .size = 12 });
     wrap.end();
 }
 

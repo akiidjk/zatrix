@@ -1066,15 +1066,15 @@ pub fn sectionCard(c: *ui.Context, sys: System) ui.Div {
 
 pub fn presetBadge(idx: usize) []const u8 {
     return switch (idx) {
-        1 => "PAPER",
-        2 => "COBALT",
-        else => "MONO",
+        1 => "Paper",
+        2 => "Cobalt",
+        else => "Mono",
     };
 }
 
 pub fn themeCycleButton(c: *ui.Context, key_str: []const u8, preset: *usize, sys: System) bool {
     ui.key(c, key_str);
-    const box = ui.div(c).row().px(8).py(4).gap(5).itemsCenter().rounded(radii.sm).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).hover(sys.tokens.surface_high).tooltip("Cycle theme (Mono / Paper / Cobalt)", .{}).control();
+    const box = ui.div(c).row().px(8).py(4).gap(5).itemsCenter().rounded(radii.sm).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).hover(sys.tokens.surface_high).tooltip("Next theme", .{}).control();
     icon(c, .contrast, 14, sys.tokens.on_surface_variant);
     ui.text(c, presetBadge(preset.*), .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
     box.end();

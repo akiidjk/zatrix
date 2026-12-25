@@ -528,7 +528,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
         if (compact and design.iconButton(c, "mod-back", .chevron_left, false, sys, "Back")) back = true;
         design.icon(c, .shield, 16, tk.on_surface_variant);
-        ui.text(c, c.print("Room Moderation & Access — {s}", .{design.clip(room.title)}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, c.print("Members and access in {s}", .{design.clip(room.title)}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
         ui.spacer(c);
         if (!compact and ui.button(c, "Back to timeline", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) back = true;
         hdr.end();
@@ -537,9 +537,9 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
 
     if (compact) {
         const tabs_bar = ui.div(c).row().wFull().px(10).py(8).gap(6).wrapRows(6).bg(tk.surface_low);
-        if (design.filterPill(c, "mod-m-gen", "Name, Topic & Access", self.full_tab == .general, sys)) self.full_tab = .general;
-        if (design.filterPill(c, "mod-m-mem", "Members & Roles", self.full_tab == .members, sys)) self.full_tab = .members;
-        if (design.filterPill(c, "mod-m-ban", "Banned Users", self.full_tab == .banned, sys)) {
+        if (design.filterPill(c, "mod-m-gen", "Name, topic and access", self.full_tab == .general, sys)) self.full_tab = .general;
+        if (design.filterPill(c, "mod-m-mem", "Members and roles", self.full_tab == .members, sys)) self.full_tab = .members;
+        if (design.filterPill(c, "mod-m-ban", "Banned users", self.full_tab == .banned, sys)) {
             self.full_tab = .banned;
             self.bans_open = true;
         }
@@ -554,9 +554,9 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
     if (!compact) {
         const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
         const tab_items = [_]struct { tab: FullTab, label: Text, icon: design.Icon }{
-            .{ .tab = .general, .label = "Name, Topic & Access", .icon = .shield },
-            .{ .tab = .members, .label = "Members & Roles", .icon = .users },
-            .{ .tab = .banned, .label = "Banned Users", .icon = .eye_off },
+            .{ .tab = .general, .label = "Name, topic and access", .icon = .shield },
+            .{ .tab = .members, .label = "Members and roles", .icon = .users },
+            .{ .tab = .banned, .label = "Banned users", .icon = .eye_off },
         };
         for (tab_items) |it| {
             ui.key(c, c.print("mod-nav:{s}", .{@tagName(it.tab)}));
@@ -590,7 +590,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
     const found = self.state();
     switch (self.full_tab) {
         .general => {
-            ui.text(c, "Room Identity", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            ui.text(c, "Name and topic", .{ .size = sys.scaleFont(16), .weight = .semibold });
             if (found) |st| {
                 const id_card = design.sectionCard(c, sys);
                 self.textSetting(c, sys, .name, st.name, st.set_name);
@@ -603,8 +603,8 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
                 const active_rule = st.join_rule orelse .unknown;
                 const cards = [_]struct { title: Text, desc: Text, active: bool }{
                     .{ .title = "Public", .desc = "Anyone can join this room", .active = active_rule == .public },
-                    .{ .title = "Knock to join", .desc = "Users request access for approval", .active = active_rule == .knock },
-                    .{ .title = "Invite only", .desc = "Only invited users can enter", .active = active_rule == .invite },
+                    .{ .title = "Ask to join", .desc = "People ask, and someone in the room decides", .active = active_rule == .knock },
+                    .{ .title = "Invite only", .desc = "People need an invite", .active = active_rule == .invite },
                 };
                 for (cards) |rc| {
                     const panel = ui.div(c).column().grow().p(12).gap(4).rounded(sys.radius).bg(if (rc.active) tk.surface_high else tk.surface_low).border(if (rc.active) sys.theme.accent else tk.outline_variant).borderW(if (rc.active) 2 else 1);
@@ -646,7 +646,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
         },
         .members => {
             const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-            ui.text(c, "Members & Roles", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            ui.text(c, "Members and roles", .{ .size = sys.scaleFont(16), .weight = .semibold });
             ui.text(c, c.print("{d} active {s}", .{ @max(@as(usize, 1), room.members.len), if (room.members.len <= 1) "member" else "members" }), .{ .size = 12, .color = tk.on_surface_variant });
             top.end();
 
@@ -667,7 +667,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
             table.end();
         },
         .banned => {
-            ui.text(c, "Banned Users", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            ui.text(c, "Banned users", .{ .size = sys.scaleFont(16), .weight = .semibold });
             if (found) |st| {
                 const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
                 if (st.banned.len == 0) {

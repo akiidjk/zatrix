@@ -430,7 +430,7 @@ test "search shows loading, errors with Retry, empty results, offline, and ignor
     try s.wait("No matching messages");
 
     s.hub.down.store(true, .release);
-    try s.wait("Offline — showing cached rooms");
+    try s.wait("Offline. Rooms show what is stored on this device.");
     s.state.workspace.search.query.focus();
     s.tester.settle(0.1);
     s.tester.key(.enter);
@@ -482,7 +482,7 @@ test "search UI displays Stitch header, scope sidebar on wide windows, result co
     s.tester.settle(0.2);
 
     s.open();
-    try s.wait("SCOPE");
+    try s.wait("Search in");
     try s.wait("Ctrl+F");
     s.submit("needle");
     try s.wait("Needle from long ago");

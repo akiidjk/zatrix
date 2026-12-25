@@ -42,16 +42,16 @@ draft: ui.TextBuffer = .{},
 local_replies: std.ArrayList([]u8) = .empty,
 
 pub const sample_root: Reply = .{
-    .sender = "Elena Rostova",
+    .sender = "Morgan",
     .initials = "ER",
     .time = "14:08",
-    .body = "Updated the Q4 workspace milestones and shared the revised timeline with the design and product teams.",
+    .body = "The new plan is in the design room. Have a look when you can.",
 };
 
 pub const sample_replies = [_]Reply{
-    .{ .sender = "Marcus Vance", .initials = "MV", .time = "14:12", .body = "Does this also include the updated theme customizer specs?" },
-    .{ .sender = "Elena Rostova", .initials = "ER", .time = "14:14", .body = "Yes, accent presets and density controls are in." },
-    .{ .sender = "Sora Takahashi", .initials = "ST", .time = "14:17", .body = "Checked on desktop and compact window layouts. Looks clean." },
+    .{ .sender = "Sam", .initials = "MV", .time = "14:12", .body = "Does it cover the theme settings too?" },
+    .{ .sender = "Morgan", .initials = "ER", .time = "14:14", .body = "Yes, colors and spacing are in." },
+    .{ .sender = "Kim", .initials = "ST", .time = "14:17", .body = "I tried it in a small window too. Works." },
 };
 
 pub fn deinit(self: *ThreadView, allocator: std.mem.Allocator) void {
@@ -129,10 +129,10 @@ pub fn view(
     {
         const comp = ui.div(c).column().wFull().p(10).gap(6).bg(tk.surface);
         if (read_only) {
-            ui.text(c, "Thread replies are disabled in read-only or encrypted rooms.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+            ui.text(c, "You cannot reply here.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
         } else {
             const box = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
-            const submitted = design.composer(c, sys, &self.draft, "Reply in thread...", sys.scaleFont(12)).submitted;
+            const submitted = design.composer(c, sys, &self.draft, "Reply in thread…", sys.scaleFont(12)).submitted;
             const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween();
             ui.text(c, "In thread (preview)", .{ .size = 11, .color = tk.on_surface_variant });
             const clicked = ui.button(c, "Reply", .{ .variant = .primary, .size = 12, .focusable = true }).clicked;
@@ -198,7 +198,7 @@ fn viewLive(
                 if (renderLiveMessage(c, sys, rm, live, null)) action = .{ .save = rm.media.? };
             } else {
                 ui.text(c, root_id, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-                ui.text(c, "Thread root is outside the loaded message window.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+                ui.text(c, "The first message of this thread is not loaded.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
             }
             root_box.end();
         }
@@ -216,7 +216,7 @@ fn viewLive(
             const stream = ui.div(c).column().wFull().grow().scrollY().p(12).gap(12);
             ui.text(c, c.print("{d} {s}", .{ reply_count, if (reply_count == 1) "reply" else "replies" }), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             if (reply_count == 0) {
-                ui.text(c, "No thread replies in the loaded history.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+                ui.text(c, "No replies loaded.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
             } else {
                 for (messages, 0..) |m, idx| {
                     const rid = m.thread_root_id orelse continue;
@@ -259,7 +259,7 @@ fn viewLive(
         if (orphan_root) |rid| {
             const list = ui.div(c).column().wFull().grow().scrollY().p(12).gap(8);
             const card = design.sectionCard(c, sys);
-            ui.text(c, "Thread with earlier root", .{ .size = 12, .weight = .semibold });
+            ui.text(c, "Thread of an older message", .{ .size = 12, .weight = .semibold });
             ui.text(c, rid, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
             if (ui.button(c, "Open thread", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                 action = .{ .select_thread = rid };
@@ -270,8 +270,8 @@ fn viewLive(
         }
         const empty = ui.div(c).column().wFull().grow().p(20).itemsCenter().justifyCenter().gap(8);
         design.icon(c, .forum, 22, tk.on_surface_variant);
-        ui.text(c, "No active threads", .{ .size = sys.scaleFont(14), .weight = .semibold });
-        ui.text(c, "Threads in loaded room history will appear here.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, "No threads yet", .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, "Threads of the loaded messages show here.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
         empty.end();
         return action;
     }

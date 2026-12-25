@@ -116,7 +116,7 @@ pub fn view(self: *Profile, c: *ui.Context, sys: design.System, worker: *Inbox.W
 }
 
 fn pick(self: *Profile, worker: *Inbox.Worker) void {
-    const picked = nanoui.dialog.open(gpa, .{ .title = "Choose a picture", .files = true, .multiple = false }) catch return self.say("File picker unavailable on this system.", .{});
+    const picked = nanoui.dialog.open(gpa, .{ .title = "Choose a picture", .files = true, .multiple = false }) catch return self.say("The dialog to open files is not available on this system.", .{});
     const paths = picked orelse return;
     defer nanoui.dialog.freePaths(gpa, paths);
     if (paths.len > 0) self.setPicture(worker, paths[0]);

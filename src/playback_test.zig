@@ -308,7 +308,7 @@ test "what cannot play here keeps its card" {
     for ([_][2]Text{ .{ "phone.m4a", "audio/mp4" }, .{ "other.m4a", "application/octet-stream" }, .{ "film.ogg", "video/ogg" } }) |file| {
         _ = try sendSound(&app, flows.plain, file[0], file[1], "");
         try app.waitText(file[0]);
-        try expect(!has(&app.tester, "Play") and app.tester.hasText("Save as..."));
+        try expect(!has(&app.tester, "Play") and app.tester.hasText("Save as…"));
     }
     // More than a download may have.
     try app.hub.receiveMessage(flows.plain, flows.bob, "{\"msgtype\":\"m.audio\",\"body\":\"long.ogg\",\"url\":\"mxc://matrix.test/long\",\"info\":{\"mimetype\":\"audio/ogg\",\"size\":99000000}}");
@@ -355,7 +355,7 @@ test "a sound device that does not open leaves the player in order, and its fail
     try until(&app, .playing);
     DeadDevice.fails.store(true, .release);
     try until(&app, .failed);
-    try expect(t.hasText("Could not play this file.") and has(t, "Try again") and t.hasText("Save as..."));
+    try expect(t.hasText("Could not play this file.") and has(t, "Try again") and t.hasText("Save as…"));
     try expectEqual(height, t.findText("below").?.y - t.findText("tune.ogg").?.y);
     try expectEqual(null, player.next_frame_s);
 
