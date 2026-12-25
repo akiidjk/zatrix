@@ -517,7 +517,14 @@ test "inside the sandbox there is memory and nothing else" {
             return memory[memory.len - 1] == 1;
         }
     }.act));
-    const cases = [_]struct { name: Text, act: *const fn () bool }{
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    _ = try std.fmt.bufPrint(&service.path, ".zig-cache/tmp/{s}/s", .{&tmp.sub_path});
+    const listener = std.c.socket(std.c.AF.UNIX, std.c.SOCK.STREAM, 0);
+    defer _ = std.c.close(listener);
+    try std.testing.expectEqual(0, std.c.bind(listener, @ptrCast(&service), @sizeOf(std.c.sockaddr.un)));
+    try std.testing.expectEqual(0, std.c.listen(listener, 8));
+    const cases = [_]struct { name: Text, on_macos: bool = false, act: *const fn () bool }{
         .{ .name = "read a file", .act = struct {
             fn act() bool {
                 return std.c.open("/etc/passwd", .{}) >= 0;
@@ -528,7 +535,8 @@ test "inside the sandbox there is memory and nothing else" {
                 return std.c.open("/dev/null", .{ .ACCMODE = .WRONLY }) >= 0;
             }
         }.act },
-        .{ .name = "make a socket", .act = struct {
+        // The profile denies what one is for, not the socket.
+        .{ .name = "make a socket", .on_macos = true, .act = struct {
             fn act() bool {
                 return std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0) >= 0;
             }
@@ -544,6 +552,12 @@ test "inside the sandbox there is memory and nothing else" {
                 }
             }.act,
         },
+        .{ .name = "connect to a service of this computer", .act = struct {
+            fn act() bool {
+                const socket = std.c.socket(std.c.AF.UNIX, std.c.SOCK.STREAM, 0);
+                return std.c.connect(socket, @ptrCast(&service), @sizeOf(std.c.sockaddr.un)) == 0;
+            }
+        }.act },
         .{ .name = "send a datagram", .act = struct {
             fn act() bool {
                 const socket = std.c.socket(std.c.AF.INET, std.c.SOCK.DGRAM, 0);
@@ -568,16 +582,20 @@ test "inside the sandbox there is memory and nothing else" {
             }
         }.act },
     };
-    var holes: usize = 0;
+    var wrong: usize = 0;
     for (cases) |case| {
         errdefer std.debug.print("{s}\n", .{case.name});
         try std.testing.expectEqual(true, try runIn(.open, case.act));
-        if (try runIn(.sandbox, case.act) != true) continue;
-        std.debug.print("the sandbox lets the helper {s}\n", .{case.name});
-        holes += 1;
+        const can = try runIn(.sandbox, case.act) == true;
+        if (can == (case.on_macos and builtin.os.tag == .macos)) continue;
+        std.debug.print("the sandbox {s} the helper {s}\n", .{ if (can) "lets" else "no longer lets", case.name });
+        wrong += 1;
     }
-    try std.testing.expectEqual(0, holes);
+    try std.testing.expectEqual(0, wrong);
 }
+
+/// Where the test listens.
+var service: std.c.sockaddr.un = .{ .path = @splat(0) };
 
 /// A port of this computer where nothing listens.
 const closed_port: std.c.sockaddr.in = .{ .port = std.mem.nativeToBig(u16, 9), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
