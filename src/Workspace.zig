@@ -2241,7 +2241,7 @@ pub fn view(
             self.media_reader.crypto = &self.worker.crypto;
             self.media_reader.poll(io, root, s, id, self.worker.offline);
         }
-        self.playback.check(self.reader.messages.items, self.media_reader.messages.items);
+        self.playback.check(self.reader.messages.items, self.media_reader.messages.items, self.media_reader.has_older);
     };
 
     if (self.worker.hasPendingCommands() or self.worker.hasPendingActions() or self.pending_select != null) {
@@ -2834,7 +2834,7 @@ pub fn view(
         messages = self.echoes.messages(c.alloc(), room.id, s.user_id, self.worker.offline, messages, self.reader.finished);
         self.shown_messages = messages;
         // Also a deletion that is still on its way.
-        self.playback.check(messages, self.media_reader.messages.items);
+        self.playback.check(messages, self.media_reader.messages.items, self.media_reader.has_older);
         self.message_actions.env.?.shown = messages;
         if (!compact and self.side_panel_open and self.side_panel_tab == .threads) self.message_actions.env.?.open_root = self.active_thread_root;
         // A mode of the thread panel ends with the panel.

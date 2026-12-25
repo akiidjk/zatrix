@@ -471,28 +471,39 @@ test "a clip stays with its message while that is sent and edited, but not with 
     player.load(clip, arena, bytes);
     m.event_id = "$sent";
     m.delivery = .synced;
-    playback.check(&.{m.*}, &.{});
+    playback.check(&.{m.*}, &.{}, false);
     m.edited = true;
     m.media.?.body = "A caption";
     m.media.?.filename = "tune.ogg";
-    playback.check(&.{m.*}, &.{});
+    playback.check(&.{m.*}, &.{}, false);
     // Not loaded any more.
-    playback.check(&.{}, &.{});
+    playback.check(&.{}, &.{}, false);
     try expectEqual(clip, player.clip);
     t.ctx.changed = true;
     t.settle(0.1);
     try expect(has(&t, "Stop loading") or has(&t, "Pause"));
     m.media.?.source = .{ .plain = try .parse("mxc://test/b") };
-    playback.check(&.{m.*}, &.{});
+    playback.check(&.{m.*}, &.{}, false);
     try expectEqual(null, player.clip);
 
-    // One that only the list of files has is gone from it once it is deleted.
+    // One that only the list of files has goes on when newer files push it out of the list, and stops
+    // when it is gone although the list goes back further, or to the start of the room.
+    const newer: Inbox.Message = .{ .sender = flows.bob, .body = "", .time = "", .event_id = "$new", .position = 9 };
+    const older: Inbox.Message = .{ .sender = flows.bob, .body = "", .time = "", .event_id = "$old", .position = 2 };
+    m.position = 5;
+    for ([_]bool{ false, true }) |to_the_start| {
+        player.request(clip);
+        playback.source = std.hash.Wyhash.hash(0, "mxc://test/b");
+        playback.check(&.{}, &.{ m.*, newer }, true);
+        playback.check(&.{}, &.{newer}, true);
+        try expectEqual(clip, player.clip);
+        if (to_the_start) playback.check(&.{}, &.{newer}, false) else playback.check(&.{}, &.{ older, newer }, true);
+        try expectEqual(null, player.clip);
+    }
+    // Nor does a list that was never read say anything.
     player.request(clip);
-    playback.source = std.hash.Wyhash.hash(0, "mxc://test/b");
-    playback.check(&.{}, &.{m.*});
+    playback.check(&.{}, &.{}, false);
     try expectEqual(clip, player.clip);
-    playback.check(&.{}, &.{});
-    try expectEqual(null, player.clip);
 }
 
 test "a voice message plays through the real helper, with its waveform" {

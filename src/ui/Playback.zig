@@ -27,8 +27,8 @@ worker: ?*Inbox.Worker = null,
 fetching: ?u64 = null,
 /// What the file of the clip is, as an edit can bring another one.
 source: u64 = 0,
-/// The list of files had the clip.
-listed: bool = false,
+/// Where the clip was in the list of files, once that had it.
+listed_at: ?i64 = null,
 /// Of the last player drawn, for one that comes into view.
 width: f32 = narrow,
 /// The players of this frame, and whether each has the height of a narrow one.
@@ -62,23 +62,27 @@ pub fn afterFrame(self: *Playback, c: *ui.Context) void {
 }
 
 /// Stops a clip whose message was deleted or no longer has that file. One that is only not loaded any
-/// more plays on.
-pub fn check(self: *Playback, messages: []const Inbox.Message, files: []const Inbox.Message) void {
+/// more plays on. `files` are the newest ones of the room.
+pub fn check(self: *Playback, messages: []const Inbox.Message, files: []const Inbox.Message, files_have_older: bool) void {
     const clip = if (self.player) |*player| player.clip orelse return else return;
     for ([_][]const Inbox.Message{ messages, files }, 0..) |list, i| for (list) |m| if (idOf(m) == clip) {
-        if (i == 1) self.listed = true;
+        if (i == 1) self.listed_at = m.position;
         if (!self.canPlay(m) or hashOf(m.media.?.source) != self.source) self.stop();
         return;
     };
-    // A deleted message leaves the list of files.
-    if (self.listed) self.stop();
+    // A deleted message leaves the list of files. So does the oldest one when newer ones arrive.
+    const at = self.listed_at orelse return;
+    if (files_have_older) for (files) |m| {
+        if ((m.position orelse continue) < at) break;
+    } else return;
+    self.stop();
 }
 
 /// Forgets the clip, as when the room changes.
 pub fn stop(self: *Playback) void {
     const player = if (self.player) |*p| p else return;
     player.stop();
-    self.listed = false;
+    self.listed_at = null;
     const id = self.fetching orelse return;
     self.fetching = null;
     _ = self.worker.?.cancelAction(player.io, id);
