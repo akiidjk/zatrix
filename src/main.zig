@@ -5,6 +5,7 @@ const ui = nanoui.ui;
 const design = @import("design.zig");
 const Gallery = @import("Gallery.zig");
 const Inbox = @import("Inbox.zig");
+const Tray = @import("ui/Tray.zig").Tray(nanoui.App, nanoui.Tray);
 pub const Notify = @import("notify.zig");
 pub const SecretStore = @import("SecretStore.zig");
 pub const session_mod = @import("session.zig");
@@ -52,6 +53,7 @@ pub fn main(init: nanoui.Init) !void {
         if (std.mem.eql(u8, arg, "--paper")) state.forced_theme = 1;
         if (std.mem.eql(u8, arg, "--components")) state.components = true;
     }
+    var with_tray = false;
     if (!state.preview and !state.components) {
         const choices = state.preferences.load(app.io, state.data_root);
         state.gallery.preset = choices.theme;
@@ -60,6 +62,7 @@ pub fn main(init: nanoui.Init) !void {
         const has_session_bus = hasLinuxSessionBus(&vars, app.io);
         state.secret_store = SecretStore.platform(has_session_bus, &state.data_root);
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
+        with_tray = builtin.os.tag != .linux or has_session_bus;
     }
     state.workspace.settings.save_failed = state.preferences.unreadable;
     if (state.forced_theme) |theme| state.gallery.preset = theme;
@@ -70,6 +73,10 @@ pub fn main(init: nanoui.Init) !void {
         .height = 720,
         .content = .{ .view = state.uiView() },
     });
+    var tray: Tray = .{ .app = app, .setup = &state.workspace.setup };
+    if (with_tray) tray.start();
+    defer tray.stop();
+    state.tray = &tray;
     try app.run();
 }
 
@@ -297,6 +304,8 @@ pub const State = struct {
     pending: ?std.Io.Future(Result) = null,
     pending_kind: PendingKind = .none,
     done: std.atomic.Value(bool) = .init(false),
+    /// Null in tests.
+    tray: ?*Tray = null,
 
     pub fn uiView(self: *State) ui.View {
         var v = ui.View.init(self, State.view);
@@ -327,6 +336,7 @@ pub const State = struct {
         if (!self.components and (self.preview or self.session != null)) {
             self.workspace.afterFrame(c);
         }
+        if (self.tray) |tray| tray.update(self.workspace.counts);
     }
 
     fn clearSecrets(self: *State) void {
@@ -693,6 +703,7 @@ test {
     _ = @import("Workspace.zig");
     _ = @import("ui/Highlight.zig");
     _ = @import("ui/MessageText.zig");
+    _ = @import("ui/Tray.zig");
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
     _ = @import("encryption_test.zig");
@@ -736,6 +747,19 @@ test "build details Close link stays reachable near the bottom edge" {
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("About this build"));
     try std.testing.expect(!state.details);
+}
+
+test "the counts for the tray add up the rooms and end with the session" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, state.uiView(), .{ .width = 1160, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    try std.testing.expectEqual(3 + 2, state.workspace.counts.unread);
+    try std.testing.expectEqual(1, state.workspace.counts.mentions);
+    state.workspace.resetSession(state.io, &tester.ctx);
+    try std.testing.expectEqual(0, state.workspace.counts.unread + state.workspace.counts.mentions);
 }
 
 test "empty sign-in stays offline and explains required fields" {

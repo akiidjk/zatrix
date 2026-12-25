@@ -22,6 +22,7 @@ const Settings = @import("ui/Settings.zig");
 const EncryptionSetup = @import("ui/EncryptionSetup.zig");
 const Notifications = @import("ui/Notifications.zig");
 const MessageActions = @import("ui/MessageActions.zig");
+const Tray = @import("ui/Tray.zig");
 const MessageText = @import("ui/MessageText.zig");
 const Moderation = @import("ui/Moderation.zig");
 const Workspace = @This();
@@ -216,6 +217,8 @@ moderation: Moderation = .{},
 media: MediaFiles = .{},
 settings: Settings = .{},
 notifications: Notifications = .{},
+/// Over all rooms, as of the last frame.
+counts: Tray.Counts = .{},
 customization: design.ThemeCustomization = .{},
 
 // Z7 media staging, decoded image cache, and transfer tracking
@@ -2439,8 +2442,12 @@ pub fn view(
     if (visible) |id| for (self.worker.rooms.items) |room| if (std.mem.eql(u8, room.id, id)) {
         if (self.echoes.markRead(room)) c.frameIn(0);
     };
-    var total_mentions: u64 = 0;
-    for (rooms) |r| total_mentions += r.highlight_count;
+    self.counts = .{};
+    for (rooms) |r| {
+        self.counts.unread += r.notification_count;
+        self.counts.mentions += r.highlight_count;
+    }
+    const total_mentions = self.counts.mentions;
 
     // Persistent status alert banners
     if (self.worker.storage_failed or self.worker.offline) {
