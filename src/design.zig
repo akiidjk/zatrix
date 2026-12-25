@@ -283,6 +283,7 @@ pub const System = struct {
         c.reduced_motion = self.reduced_motion or c.reduce_motion;
         c.theme = self.theme;
         c.theme_chosen = self.theme;
+        c.focus_ring = .{ .color = self.theme.text };
     }
 
     pub fn withCustomization(self: System, cust: ThemeCustomization) System {

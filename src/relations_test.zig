@@ -653,6 +653,54 @@ test "a message shows its Markdown, and its links open in the browser" {
     }
 }
 
+test "Tab reaches a wrapped link once, shows where it is, and Enter opens it" {
+    MessageText.open_url = struct {
+        fn open(url: Text) bool {
+            if (opened) |old| gpa.free(old);
+            opened = gpa.dupe(u8, url) catch null;
+            return true;
+        }
+    }.open;
+    opened = null;
+    defer if (opened) |url| {
+        gpa.free(url);
+        opened = null;
+    };
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const words = "many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words";
+    const url = "https://docs.example/long";
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"go to [" ++ words ++ "](" ++ url ++ ") now\"}");
+    const t = &app.tester;
+    const text = "go to " ++ words ++ " now";
+    try app.waitText(text);
+    var visits: usize = 0;
+    var first: ?u64 = null;
+    for (0..120) |_| {
+        t.key(.tab);
+        app.frame();
+        if (first == t.ctx.focus) break;
+        if (first == null) first = t.ctx.focus;
+        const item = for (t.ctx.a11y_items.items) |item| {
+            if (item.id == t.ctx.focus) break item;
+        } else continue;
+        if (item.role != .link or !std.mem.endsWith(u8, item.label, url)) continue;
+        visits += 1;
+        const rect = t.ctx.rects.get(item.id).?;
+        const line = t.findText(text).?;
+        try std.testing.expect(rect.h > 30 and rect.y == line.y);
+        const node = for (t.ctx.nodes.items) |node| {
+            if (node.id == item.id) break node;
+        } else return error.MissingLink;
+        try std.testing.expectEqual(t.ctx.theme.text, node.style.border orelse return error.NoFocusRing);
+        t.key(.enter);
+        app.frame();
+        try std.testing.expectEqualStrings(url, opened orelse return error.NotOpened);
+    } else return error.TabNeverComesRound;
+    try std.testing.expectEqual(1, visits);
+}
+
 test "a code block shows without its fence and has the colours of its language" {
     var app: App = undefined;
     try app.start(1160);
