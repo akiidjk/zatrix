@@ -233,7 +233,7 @@ pub fn viewPanel(
     return action;
 }
 
-/// Full-pane Stitch Media & Files Browser screen.
+/// The screen with all media and files of the room.
 pub fn viewFull(
     self: *MediaFiles,
     c: *ui.Context,
@@ -252,7 +252,6 @@ pub fn viewFull(
     const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
     defer root.end();
 
-    // Header
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
         if (compact and design.iconButton(c, "mf-back", .chevron_left, false, sys, "Back")) action = .back;

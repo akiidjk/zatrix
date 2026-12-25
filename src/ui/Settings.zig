@@ -137,7 +137,6 @@ pub fn view(
     const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
     defer root.end();
 
-    // Header
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
         if (design.iconButton(c, "settings-back", .chevron_left, false, sys, "Back to workspace")) {
@@ -180,7 +179,6 @@ pub fn view(
     const body = ui.div(c).row().wFull().grow();
     defer body.end();
 
-    // Category sidebar on desktop
     if (!compact) {
         const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
         for (all_tabs) |t| {
@@ -332,7 +330,6 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         card.end();
     }
 
-    // Live Workspace Preview
     {
         const wrap = ui.div(c).column().wFull().gap(6);
         ui.text(c, "Live preview", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
@@ -443,7 +440,7 @@ fn viewAccount(
     } else if (e2ee.status == .ready) {
         if (e2ee.setup) |setup| setup.view(c, sys, e2ee.worker.?, user_id);
 
-        // Active SAS verifications (Stitch Verify Device — Emoji Match card)
+        // Running verifications
         for (e2ee.verifications, 0..) |v, idx| {
             design.hLine(c, tk.outline_variant);
             ui.key(c, c.print("ver:{d}", .{idx}));
@@ -543,7 +540,7 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
             ui.text(c, "The system may store notification text, including text of encrypted messages.", .{ .size = 12, .color = tk.warning, .wrap = true });
         }
 
-        // Stitch Live Notification Preview card reflecting active privacy mode
+        // An example of what a notification shows
         {
             const preview = ui.div(c).row().wFull().p(12).gap(12).itemsCenter().justifyBetween().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
             const left = ui.div(c).row().grow().itemsCenter().gap(10);
@@ -566,7 +563,6 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
         }
     }
 
-    // Stitch Per-Room Modes list backed by synced push rule modes
     var has_modes = false;
     for (rooms) |r| if (r.notify_mode != null) {
         has_modes = true;

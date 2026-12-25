@@ -458,7 +458,7 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
                 if (room.alias) |alias| ui.text(c, design.clip(alias), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 ui.text(c, c.print("{d} members", .{room.members}), .{ .size = 11, .color = tk.on_surface_variant });
                 if (self.answer(room.id)) |item| if (item.state == .failed) {
-                    ui.text(c, c.print("Action failed: {s}", .{@tagName(item.state.failed)}), .{ .size = 11, .color = tk.info, .wrap = true });
+                    ui.text(c, c.print("Action failed: {s}", .{item.state.failed.text()}), .{ .size = 11, .color = tk.info, .wrap = true });
                 };
             }
             self.viewRoomAction(c, sys, data, room, action);
@@ -470,7 +470,7 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
     if (listing.pending != null) {
         ui.text(c, "Loading rooms…", .{ .size = 12, .color = tk.on_surface_variant });
     } else if (listing.failure) |kind| {
-        ui.text(c, c.print("Could not load rooms: {s}", .{@tagName(kind)}), .{ .size = 12, .color = tk.info, .wrap = true });
+        ui.text(c, c.print("Could not load rooms: {s}", .{kind.text()}), .{ .size = 12, .color = tk.info, .wrap = true });
         if (ui.button(c, "Retry", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) {
             action.* = .{ .submit = listing.request(listing.token) };
         }

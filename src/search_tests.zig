@@ -423,7 +423,7 @@ test "search shows loading, errors with Retry, empty results, offline, and ignor
     s.hub.next = .{ .status = "500 Internal Server Error", .body = "{}" };
     s.state.workspace.search.query.set("boom");
     s.tester.key(.enter);
-    try s.wait("Server search failed: server");
+    try s.wait("Server search failed: server error");
     try std.testing.expect(!s.tester.hasText("No matching messages"));
     s.hub.next = .{ .status = "200 OK", .body = "{\"search_categories\":{\"room_events\":{\"results\":[]}}}" };
     try s.click("Retry");
@@ -434,7 +434,7 @@ test "search shows loading, errors with Retry, empty results, offline, and ignor
     s.state.workspace.search.query.focus();
     s.tester.settle(0.1);
     s.tester.key(.enter);
-    try s.wait("Server search failed: offline");
+    try s.wait("Server search failed: you are offline");
 
     // Sign-out leaves nothing behind.
     s.state.workspace.resetSession(io, &s.tester.ctx);
@@ -474,7 +474,7 @@ test "an encrypted room is searched on this device only, and Ctrl+Shift+F still 
     try std.testing.expectEqualStrings("Secr", s.state.workspace.query.text());
 }
 
-test "search UI displays Stitch header, scope sidebar on wide windows, result count and Jump to message" {
+test "the search shows its header, the sidebar on wide windows, result count and Jump to message" {
     var s: Ui = .{};
     try s.start();
     defer s.deinit();

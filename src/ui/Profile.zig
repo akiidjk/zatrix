@@ -65,7 +65,7 @@ pub fn complete(self: *Profile, worker: *Inbox.Worker, action: *Inbox.Action) bo
         .failed => |failure| switch (failure.kind) {
             .file => self.say("This file cannot be read, or is no picture that can be used.", .{}),
             .too_large => self.say("The picture is too large.", .{}),
-            else => |kind| self.say("That did not work: {t}", .{kind}),
+            else => |kind| self.say("That did not work: {s}", .{kind.text()}),
         },
         else => self.submit(worker, .own_profile),
     }

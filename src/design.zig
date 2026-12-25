@@ -3,7 +3,7 @@ const Clock = @import("Clock.zig");
 const ui = @import("nanoui").ui;
 const Color = ui.Color;
 
-/// Strict 4px spacing grid matching the Stitch design system.
+/// Multiples of 4 px.
 pub const space = struct {
     pub const xs: f32 = 4;
     pub const sm: f32 = 8;
@@ -18,7 +18,6 @@ pub const space = struct {
     pub const compact_breakpoint: f32 = 780;
 };
 
-/// Crisp corner radii tokens from Stitch `DESIGN.md`.
 pub const radii = struct {
     pub const none: f32 = 0;
     pub const sm: f32 = 4;
@@ -653,7 +652,6 @@ pub const presets = [_]System{
     makeCobalt(),
 };
 
-/// Minimal inline SVG icon set matching the Stitch desktop workspace.
 pub const Icon = enum {
     home,
     spaces,

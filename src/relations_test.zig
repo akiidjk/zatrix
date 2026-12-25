@@ -314,12 +314,12 @@ test "a failed reply keeps its text, and Retry reuses the transaction" {
     app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway", .after = true };
     try app.act("from bob", "Reply");
     app.enter("kept");
-    try app.waitText("Could not send reply: server");
+    try app.waitText("Could not send reply: server error");
     // The timeline has the text, so the composer is free for another.
     try std.testing.expect(app.tester.hasText("kept") and app.tester.hasText("Failed to send"));
     try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
     try app.click("Retry");
-    try std.testing.expect(!app.tester.hasText("Could not send reply: server"));
+    try std.testing.expect(!app.tester.hasText("Could not send reply: server error"));
     try app.waitRequests("/send/m.room.message/", 2);
     _ = try app.sent(2);
     try std.testing.expectEqualStrings("", app.draft(plain).text());
@@ -520,7 +520,7 @@ test "an edit shows at once, and the old text returns when it fails" {
     app.enter("!");
     try std.testing.expect(app.tester.hasText("mine!"));
     try std.testing.expect(!app.tester.hasText("Editing message"));
-    try app.waitText("Could not save edit: server");
+    try app.waitText("Could not save edit: server error");
     try std.testing.expect(app.tester.hasText("mine") and !app.tester.hasText("mine!"));
 }
 
@@ -556,10 +556,10 @@ test "a failed edit stays when the same message gets a reply" {
     app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway" };
     try app.act("mine", "Edit");
     app.enter("!");
-    try app.waitText("Could not save edit: server");
+    try app.waitText("Could not save edit: server error");
     try app.act("mine", "Reply");
     app.enter("answer");
-    try std.testing.expect(app.tester.hasText("Could not save edit: server"));
+    try std.testing.expect(app.tester.hasText("Could not save edit: server error"));
 }
 
 test "a reply that arrives without its response shows once and as sent" {
@@ -610,8 +610,8 @@ test "a failed thread message offers Retry, also where its thread is not shown" 
         try app.act("from bob", "Reply in thread");
         if (width > 1000) try app.waitText("No replies loaded.");
         app.enter("lost");
-        try app.waitText("Could not send to thread: server");
-        try std.testing.expectEqual(1, app.shown("Could not send to thread: server"));
+        try app.waitText("Could not send to thread: server error");
+        try std.testing.expectEqual(1, app.shown("Could not send to thread: server error"));
         try app.click("Retry");
         try App.expectContains(try app.sent(2), "\"body\":\"lost\"");
     }

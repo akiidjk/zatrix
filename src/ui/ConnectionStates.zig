@@ -19,7 +19,7 @@ pub const Status = struct {
 
 pub const Action = enum { none, retry, back_to_timeline };
 
-/// Full Stitch Loading & Connection Diagnostics screen.
+/// The screen about the connection, the encryption keys and what waits to be sent.
 pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
     const tk = sys.tokens;
     const compact = c.size.w < design.space.compact_breakpoint;
@@ -28,7 +28,6 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
     const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
     defer root.end();
 
-    // Header
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
         if (compact and design.iconButton(c, "diag-back", .chevron_left, false, sys, "Back")) {
@@ -62,7 +61,6 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
     const inner = ui.div(c).column().wFull().maxW(720).gap(16);
     defer inner.end();
 
-    // Sync progress card
     {
         const card = design.sectionCard(c, sys);
         defer card.end();
@@ -83,7 +81,6 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
         ui.text(c, if (st.offline) "You can read what is stored on this device until the connection is back." else "Loading recent messages and changes from your homeserver.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
     }
 
-    // E2EE status card (live sessions)
     if (!st.is_preview) {
         const card = design.sectionCard(c, sys);
         defer card.end();
@@ -144,9 +141,9 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
         hdr.end();
         if (st.outbox_failure) |fail| {
             const detail = if (fail.retry_after_ms) |ms|
-                c.print("Paused: {s}. The server asked to wait {d} s.", .{ @tagName(fail.kind), (ms + 999) / 1000 })
+                c.print("Paused: {s}. The server asked to wait {d} s.", .{ fail.kind.text(), (ms + 999) / 1000 })
             else
-                c.print("Waiting: {s}.", .{@tagName(fail.kind)});
+                c.print("Waiting: {s}.", .{fail.kind.text()});
             ui.text(c, detail, .{ .size = 12, .color = tk.warning, .wrap = true });
         }
         if (queued_count == 0) {

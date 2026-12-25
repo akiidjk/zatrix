@@ -1091,7 +1091,7 @@ pub fn failures(self: *MessageActions, c: *ui.Context, sys: design.System) void 
         ui.key(c, c.print("failed:{d}", .{op.id}));
         const row = ui.div(c).row().wFull().itemsCenter().gap(8);
         defer row.end();
-        ui.text(c, c.print("Could not {s}: {t}", .{ op.label(), op.failure }), .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
+        ui.text(c, c.print("Could not {s}: {s}", .{ op.label(), op.failure.text() }), .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
         if (small(c, "Retry")) {
             self.retry(index);
             c.changed = true;
@@ -1109,7 +1109,7 @@ pub fn failedMessage(self: *MessageActions, c: *ui.Context, m: Inbox.Message) bo
     const id = m.transaction_id orelse return false;
     for (self.ops.items, 0..) |op, index| {
         if (!op.isMessage() or op.state != .failed or !std.mem.eql(u8, &op.transaction_id, id)) continue;
-        ui.text(c, c.print("Could not {s}: {t}", .{ op.label(), op.failure }), .{ .size = 11, .color = c.theme.muted });
+        ui.text(c, c.print("Could not {s}: {s}", .{ op.label(), op.failure.text() }), .{ .size = 11, .color = c.theme.muted });
         if (small(c, "Retry")) {
             self.retry(index);
             c.changed = true;

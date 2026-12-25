@@ -86,7 +86,7 @@ pub fn view(self: *Invites, c: *ui.Context, sys: design.System, invites: []const
         // Wrapped, never cut: the ID is what tells the user who is asking.
         ui.text(c, if (invite.inviter) |id| design.clip(id) else "Unknown inviter", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
         if (answer) |a| if (a.failure) |kind| {
-            ui.text(c, c.print("Action failed: {s}", .{@tagName(kind)}), .{ .size = 11, .color = tk.info, .wrap = true });
+            ui.text(c, c.print("Action failed: {s}", .{kind.text()}), .{ .size = 11, .color = tk.info, .wrap = true });
         };
         const buttons = ui.div(c).row().wFull().gap(6);
         defer buttons.end();

@@ -32,7 +32,7 @@ pub fn noMessages(c: *ui.Context, sys: design.System, room_title: []const u8, en
 
 pub const WelcomeAction = enum { none, open_spaces, open_settings, return_to_room };
 
-/// Renders the Home overview screen selected from the Spaces rail.
+/// The Home screen.
 pub fn welcome(
     c: *ui.Context,
     sys: design.System,
@@ -131,7 +131,8 @@ pub fn welcome(
         const rows = [_][2][]const u8{
             .{ "Quick switcher", "Ctrl+K" },
             .{ "Command palette", "Ctrl+Shift+P" },
-            .{ "Filter rooms", "Ctrl+F" },
+            .{ "Search messages", "Ctrl+F" },
+            .{ "Filter rooms", "Ctrl+Shift+F" },
             .{ "Settings", "Ctrl+," },
         };
         for (rows, 0..) |pair, i| {
