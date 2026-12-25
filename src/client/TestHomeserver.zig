@@ -45,6 +45,8 @@ fault: ?struct { match: Text, status: Text, body: Text = "{}", count: usize = 1,
 first_sync_limit: ?usize = null,
 /// Changes of the state are events in the timeline too, as on a real server.
 state_in_timeline: bool = false,
+/// What `preview_url` says, by address.
+link_previews: std.StringHashMapUnmanaged(Text) = .empty,
 /// Delays media downloads.
 hold_media: std.atomic.Value(bool) = .init(false),
 
@@ -202,6 +204,12 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
         const digits = std.mem.sliceTo(target[path.len..], '?');
         const stored = self.media.items[try std.fmt.parseInt(usize, digits, 10)];
         return .{ .status = "200 OK", .body = stored.bytes, .content_type = stored.content_type };
+    }
+
+    const preview_path = "/_matrix/client/v1/media/preview_url?url=";
+    if (std.mem.startsWith(u8, target, preview_path)) {
+        const url = std.Uri.percentDecodeInPlace(try a.dupe(u8, target[preview_path.len..]));
+        return .{ .status = "200 OK", .body = self.link_previews.get(url) orelse return not_found };
     }
 
     const body: Value = if (bytes.len == 0) .null else try parse(a, bytes);

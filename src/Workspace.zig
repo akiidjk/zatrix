@@ -17,6 +17,7 @@ const ImageCache = @import("ui/ImageCache.zig");
 const PictureViewer = @import("ui/PictureViewer.zig");
 const Playback = @import("ui/Playback.zig");
 const Avatars = @import("ui/Avatars.zig");
+const LinkPreviews = @import("ui/LinkPreviews.zig");
 const Profile = @import("ui/Profile.zig");
 const ConnectionStates = @import("ui/ConnectionStates.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
@@ -227,6 +228,7 @@ image_cache: ImageCache = .{},
 picture_viewer: PictureViewer = .{},
 playback: Playback = .{},
 avatars: Avatars = .{},
+link_previews: LinkPreviews = .{},
 profile: Profile = .{},
 transfers: std.ArrayList(Transfer) = .empty,
 /// Pictures that were loaded without being asked for, by the hash of their cache key.
@@ -716,6 +718,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.image_cache.deinit();
     self.picture_viewer.deinit();
     self.avatars.deinit();
+    self.link_previews.deinit();
     self.profile.deinit();
     // What NanoUI drew can come from encrypted rooms. It is wiped once its sources are gone, as
     // NanoUI decodes again what is still shown, and in a new frame, which wipes the GPU's copy.
@@ -1111,7 +1114,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             ui.key(c, "body");
             const body_wrap = ui.div(c).column().wFull().gap(4);
             rows.hold(body_wrap.index);
-            self.renderMessageContent(c, sys, io, room.id, m, body_size, false);
+            self.renderMessageContent(c, sys, io, room.id, room.encrypted, m, body_size, false);
             body_wrap.end();
             block.end();
         } else {
@@ -1120,7 +1123,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             ui.key(c, "body");
             const body_wrap = ui.div(c).column().wFull().gap(4);
             rows.hold(body_wrap.index);
-            self.renderMessageContent(c, sys, io, room.id, m, body_size, true);
+            self.renderMessageContent(c, sys, io, room.id, room.encrypted, m, body_size, true);
             body_wrap.end();
             block.end();
         }
@@ -1267,7 +1270,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             continue;
         };
         // Nothing that the timeline would have to be read again for.
-        if (self.avatars.complete(&act) or self.playback.complete(&act)) {
+        if (self.avatars.complete(&act) or self.link_previews.complete(&act) or self.playback.complete(&act)) {
             idx += 1;
             continue;
         }
@@ -1732,9 +1735,9 @@ fn viewSidePanel(
         const crypto_ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
         const read_only = is_preview or (room.encrypted and !crypto_ready);
         const live: ?ThreadView.Live = if (is_preview or self.message_actions.env == null) null else blk: {
-            const root = self.active_thread_root orelse break :blk .{ .actions = &self.message_actions, .playback = &self.playback };
-            const entry = self.threadDraft(room.id, root) catch break :blk .{ .actions = &self.message_actions, .playback = &self.playback };
-            break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .draft = &entry.draft.buffer, .draft_key = entry.key };
+            const root = self.active_thread_root orelse break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted };
+            const entry = self.threadDraft(room.id, root) catch break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted };
+            break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted, .draft = &entry.draft.buffer, .draft_key = entry.key };
         };
         const t_act = self.threads.view(
             c,
@@ -2273,6 +2276,10 @@ pub fn view(
     self.avatars.worker = if (session != null) &self.worker else null;
     self.avatars.load = system.chat.auto_pictures;
     self.avatars.room = null;
+    self.link_previews.worker = self.avatars.worker;
+    self.link_previews.enabled = self.settings.show_link_previews;
+    self.link_previews.encrypted = self.settings.encrypted_link_previews;
+    self.link_previews.load_pictures = system.chat.auto_pictures;
     for (self.worker.rooms.items) |*room| if (std.mem.eql(u8, room.id, self.selected orelse "")) {
         self.avatars.room = &room.avatars;
     };
@@ -3338,6 +3345,7 @@ fn renderMessageContent(
     sys: design.System,
     io: std.Io,
     room_id: Text,
+    room_encrypted: bool,
     m: Inbox.Message,
     body_size: f32,
     grouped: bool,
@@ -3365,6 +3373,7 @@ fn renderMessageContent(
             ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });
         }
     }
+    self.link_previews.view(c, sys, m, room_encrypted);
     if (self.playback.canPlay(m)) {
         if (self.playback.view(c, sys, m)) self.openSaveDialogAndSave(m.media.?.source, m.media.?.filename orelse m.media.?.body);
     } else if (m.media) |media_content| self.renderMediaAttachment(c, sys, io, room_id, media_content);

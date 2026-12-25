@@ -6,6 +6,7 @@ const MessageActions = @import("MessageActions.zig");
 const Avatars = @import("Avatars.zig");
 const MessageText = @import("MessageText.zig");
 const Playback = @import("Playback.zig");
+const LinkPreviews = @import("LinkPreviews.zig");
 const MediaContent = @import("matrix").media_events.MediaContent;
 const ThreadView = @This();
 
@@ -22,6 +23,9 @@ pub const Reply = struct {
 pub const Live = struct {
     actions: *MessageActions,
     playback: *Playback,
+    previews: *LinkPreviews,
+    /// Whether the room is encrypted.
+    encrypted: bool = false,
     /// Composer text of the open thread.
     draft: ?*ui.TextBuffer = null,
     draft_key: []const u8 = "",
@@ -322,6 +326,7 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
         .edited = m.edited,
         .redacted = m.redacted,
     }, if (actions) |a| (if (a.env) |env| env.avatars else null) else null);
+    if (live) |l| l.previews.view(c, sys, m, l.encrypted);
     if (live) |l| if (l.playback.canPlay(m)) {
         save = l.playback.view(c, sys, m);
     };

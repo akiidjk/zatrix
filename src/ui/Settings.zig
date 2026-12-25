@@ -91,7 +91,8 @@ notification_mode: usize = 0,
 system_notifications: enum { available, unavailable, failing } = .unavailable,
 send_read_receipts: bool = true,
 show_typing: bool = true,
-link_previews: bool = false,
+show_link_previews: bool = true,
+encrypted_link_previews: bool = false,
 saved_notice: bool = false,
 /// The choices could not be written to disk.
 save_failed: bool = false,
@@ -105,7 +106,8 @@ pub const Choices = struct {
     notification_mode: usize = 0,
     send_read_receipts: bool = true,
     show_typing: bool = true,
-    link_previews: bool = false,
+    show_link_previews: bool = true,
+    encrypted_link_previews: bool = false,
 };
 
 pub fn choices(self: *const Settings) Choices {
@@ -699,14 +701,7 @@ fn viewPrivacy(self: *Settings, c: *ui.Context, sys: design.System) void {
     ui.text(c, "Privacy", .{ .size = sys.scaleFont(16), .weight = .semibold });
     _ = ui.toggle(c, "Send read receipts", &self.send_read_receipts);
     _ = ui.toggle(c, "Show typing indicators", &self.show_typing);
-    _ = ui.toggle(c, "Inline link previews", &self.link_previews);
-    if (self.link_previews) {
-        const sample = ui.div(c).row().wFull().p(10).gap(12).itemsCenter().justifyBetween().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-        const col = ui.div(c).column().grow().gap(2);
-        ui.text(c, "zatrix.dev/roadmap", .{ .size = 11, .color = tk.on_surface_variant });
-        ui.text(c, "Zatrix Desktop Release Notes", .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
-        col.end();
-        ui.text(c, "Example", .{ .size = 11, .weight = .medium, .color = tk.on_surface_variant });
-        sample.end();
-    }
+    _ = ui.toggle(c, "Link previews", &self.show_link_previews);
+    if (self.show_link_previews) _ = ui.toggle(c, "Link previews in encrypted rooms", &self.encrypted_link_previews);
+    ui.text(c, "Your homeserver opens the linked page, not this device. In an encrypted room, it learns the link that way.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
 }

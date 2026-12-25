@@ -717,6 +717,8 @@ test {
     _ = @import("Workspace.zig");
     _ = @import("ui/Highlight.zig");
     _ = @import("ui/MessageText.zig");
+    _ = @import("client/LinkPreview.zig");
+    _ = @import("link_preview_test.zig");
     _ = @import("ui/TimelineRows.zig");
     _ = @import("ui/Tray.zig");
     _ = @import("registration.zig");
@@ -4109,7 +4111,7 @@ test "a password has no undo history, masked or revealed" {
     }
 }
 
-test "workspace Stitch polish: Space identity banner, Settings preview, and Privacy link preview" {
+test "the sidebar, a chosen Space and the settings show what they are for" {
     var state: State = .{ .io = std.testing.io, .preview = true };
     defer state.deinit();
     var tester: ui.Tester = undefined;
@@ -4134,11 +4136,12 @@ test "workspace Stitch polish: Space identity banner, Settings preview, and Priv
     try std.testing.expect(tester.hasText("NEW"));
     try std.testing.expect(tester.hasText("Message #general..."));
 
-    // Privacy tab displays the sample inline link preview when toggled on.
+    // Encrypted rooms have a choice of their own, which is off.
     try tester.clickText("Privacy");
     tester.settle(0.2);
-    try std.testing.expect(!tester.hasText("Example"));
-    try tester.clickText("Inline link previews");
+    try std.testing.expect(state.workspace.settings.show_link_previews and !state.workspace.settings.encrypted_link_previews);
+    try std.testing.expect(tester.hasText("Link previews in encrypted rooms"));
+    try tester.clickText("Link previews");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Example"));
+    try std.testing.expect(!state.workspace.settings.show_link_previews and !tester.hasText("Link previews in encrypted rooms"));
 }

@@ -8,6 +8,7 @@ pub const Relations = @import("Relations.zig");
 const PushRules = @import("PushRules.zig");
 const Moderation = @import("Moderation.zig");
 const Search = @import("Search.zig");
+const LinkPreview = @import("LinkPreview.zig");
 const Action = @This();
 const Text = []const u8;
 
@@ -83,6 +84,8 @@ pub const Request = union(enum) {
         for_player: bool = false,
     },
     fetch_thumbnail: Thumbnail,
+    /// Asks the homeserver what a linked page is about.
+    link_preview: struct { url: Text },
     save_media: struct { source: matrix.media_events.Source, path: Text, overwrite: bool = false },
     send_media: SendMedia,
     send_relation: SendRelation,
@@ -99,7 +102,7 @@ pub const Request = union(enum) {
     /// Transfers run beside the sync loop, and everything else runs inside the work step.
     pub fn isTransfer(self: Request) bool {
         return switch (self) {
-            .fetch_media, .fetch_thumbnail, .save_media, .set_avatar => true,
+            .fetch_media, .fetch_thumbnail, .link_preview, .save_media, .set_avatar => true,
             .send_media => |media| media.uploaded == null,
             else => false,
         };
@@ -237,6 +240,8 @@ pub const Outcome = union(enum) {
     media: struct { bytes: Text, content_type: ?Text },
     /// Premultiplied BGRA of the first frame.
     still: struct { bgra: Text, width: u32, height: u32 },
+    /// Null if the server knows nothing about the page.
+    link_preview: ?LinkPreview.Preview,
     sent: struct { event_id: Text },
     failed: Failure,
 };
