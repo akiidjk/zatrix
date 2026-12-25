@@ -11,12 +11,12 @@ const io = std.testing.io;
 const Text = []const u8;
 
 const alice = "@alice:matrix.test";
-const bob = "@bob:matrix.test";
-const plain = "!plain:matrix.test";
+pub const bob = "@bob:matrix.test";
+pub const plain = "!plain:matrix.test";
 const secret = "!secret:matrix.test";
-const other = "!other:matrix.test";
+pub const other = "!other:matrix.test";
 
-const App = struct {
+pub const App = struct {
     hub: TestHomeserver,
     tmp: std.testing.TmpDir,
     root: [:0]u8,
@@ -24,14 +24,14 @@ const App = struct {
     tester: ui.Tester,
 
     /// Signs in and opens a plain room that holds one message of bob.
-    fn start(self: *App, width: f32) !void {
+    pub fn start(self: *App, width: f32) !void {
         try self.startLimited(width, null, .{});
         errdefer self.deinit();
         try self.waitText("from bob");
     }
 
     /// With a limit, older messages of bob come first, and the first sync leaves out what exceeds it.
-    fn startLimited(self: *App, width: f32, first_sync_limit: ?usize, history: struct { status: ?Text = null, body: Text = "{}", unseen: usize = 0 }) !void {
+    pub fn startLimited(self: *App, width: f32, first_sync_limit: ?usize, history: struct { status: ?Text = null, body: Text = "{}", unseen: usize = 0 }) !void {
         try self.hub.start(&.{
             .{ .id = plain, .encrypted = false, .members = &.{ alice, bob } },
             .{ .id = secret, .encrypted = true, .members = &.{ alice, bob } },
@@ -65,7 +65,7 @@ const App = struct {
         if (width < 780) try self.click(plain) else try self.open(plain);
     }
 
-    fn deinit(self: *App) void {
+    pub fn deinit(self: *App) void {
         self.tester.deinit();
         self.state.deinit();
         self.hub.deinit();
@@ -73,17 +73,17 @@ const App = struct {
         self.tmp.cleanup();
     }
 
-    fn open(self: *App, room: Text) !void {
+    pub fn open(self: *App, room: Text) !void {
         self.state.workspace.pending_select = try gpa.dupe(u8, room);
         self.frame();
     }
 
-    fn frame(self: *App) void {
+    pub fn frame(self: *App) void {
         self.tester.ctx.changed = true;
         self.tester.settle(0.1);
     }
 
-    fn waitText(self: *App, text: Text) !void {
+    pub fn waitText(self: *App, text: Text) !void {
         // Generous: the machine that runs the tests may be busy.
         for (0..4000) |_| {
             self.tester.settle(0.05);
@@ -94,7 +94,7 @@ const App = struct {
         return error.TextTimeout;
     }
 
-    fn waitGone(self: *App, text: Text) !void {
+    pub fn waitGone(self: *App, text: Text) !void {
         for (0..4000) |_| {
             self.tester.settle(0.05);
             if (!self.tester.hasText(text)) return;
@@ -105,7 +105,7 @@ const App = struct {
     }
 
     /// How often a text is on the screen.
-    fn shown(self: *App, text: Text) usize {
+    pub fn shown(self: *App, text: Text) usize {
         var n: usize = 0;
         for (self.tester.ctx.nodes.items) |node| {
             if (node.content == .text and std.mem.eql(u8, node.content.text.str, text)) n += 1;
@@ -114,7 +114,7 @@ const App = struct {
     }
 
     /// Waits until the synced messages show all that was done.
-    fn settled(self: *App) !void {
+    pub fn settled(self: *App) !void {
         for (0..4000) |_| {
             self.tester.settle(0.05);
             if (self.state.workspace.message_actions.ops.items.len == 0) return;
@@ -123,13 +123,13 @@ const App = struct {
         return error.NotSettled;
     }
 
-    fn click(self: *App, label: Text) !void {
+    pub fn click(self: *App, label: Text) !void {
         try self.tester.clickText(label);
         self.frame();
     }
 
     /// The actions button of the message whose text is `body`. Only the keyboard makes it visible.
-    fn trigger(self: *App, body: Text) !ui.Rect {
+    pub fn trigger(self: *App, body: Text) !ui.Rect {
         const at = self.tester.findText(body) orelse return error.MissingMessage;
         var best: ?ui.Rect = null;
         for (self.tester.ctx.a11y_items.items) |item| {
@@ -144,7 +144,7 @@ const App = struct {
     }
 
     /// Waits until sync returned the message, which is when it has actions.
-    fn synced(self: *App, body: Text) !void {
+    pub fn synced(self: *App, body: Text) !void {
         for (0..4000) |_| {
             self.tester.settle(0.05);
             if (self.trigger(body)) |_| return else |_| {}
@@ -153,20 +153,20 @@ const App = struct {
         return error.TextTimeout;
     }
 
-    fn actions(self: *App, body: Text) !void {
+    pub fn actions(self: *App, body: Text) !void {
         _ = try self.trigger(body);
         try self.useTool(body, "More actions");
     }
 
     /// The button with this name in the bar over the message under the pointer.
-    fn tool(self: *App, label: Text) ?ui.Rect {
+    pub fn tool(self: *App, label: Text) ?ui.Rect {
         for (self.tester.ctx.a11y_items.items) |item| {
             if (std.mem.eql(u8, item.label, label)) return self.tester.ctx.rects.get(item.id);
         }
         return null;
     }
 
-    fn useTool(self: *App, body: Text, label: Text) !void {
+    pub fn useTool(self: *App, body: Text, label: Text) !void {
         try self.tester.hoverText(body);
         self.frame();
         const rect = self.tool(label) orelse return error.MissingTool;
@@ -174,23 +174,23 @@ const App = struct {
         self.frame();
     }
 
-    fn act(self: *App, body: Text, label: Text) !void {
+    pub fn act(self: *App, body: Text, label: Text) !void {
         try self.actions(body);
         try self.click(label);
     }
 
-    fn enter(self: *App, text: Text) void {
+    pub fn enter(self: *App, text: Text) void {
         self.tester.typeText(text);
         self.tester.key(.enter);
         self.frame();
     }
 
-    fn draft(self: *App, room: Text) *ui.TextBuffer {
+    pub fn draft(self: *App, room: Text) *ui.TextBuffer {
         return self.state.workspace.draftFor(room).?;
     }
 
     /// Waits for the server to hold `count` events and returns the content of the last.
-    fn sent(self: *App, count: usize) !Text {
+    pub fn sent(self: *App, count: usize) !Text {
         for (0..4000) |_| {
             self.tester.settle(0.05);
             self.hub.mutex.lockUncancelable(io);
@@ -205,7 +205,7 @@ const App = struct {
         return error.NothingSent;
     }
 
-    fn waitRequests(self: *App, path: Text, count: usize) !void {
+    pub fn waitRequests(self: *App, path: Text, count: usize) !void {
         for (0..4000) |_| {
             self.tester.settle(0.05);
             if (self.hub.count(path) >= count) break;
@@ -214,7 +214,7 @@ const App = struct {
         try std.testing.expectEqual(count, self.hub.count(path));
     }
 
-    fn expectContains(content: Text, part: Text) !void {
+    pub fn expectContains(content: Text, part: Text) !void {
         if (std.mem.find(u8, content, part) != null) return;
         std.debug.print("{s} not in {s}\n", .{ part, content });
         return error.TestExpectedContent;

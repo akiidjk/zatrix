@@ -15,6 +15,7 @@ const Media = @import("client/Media.zig");
 const MediaFiles = @import("ui/MediaFiles.zig");
 const ImageCache = @import("ui/ImageCache.zig");
 const PictureViewer = @import("ui/PictureViewer.zig");
+const Playback = @import("ui/Playback.zig");
 const Avatars = @import("ui/Avatars.zig");
 const Profile = @import("ui/Profile.zig");
 const ConnectionStates = @import("ui/ConnectionStates.zig");
@@ -220,6 +221,7 @@ staged_count: u64 = 0,
 staged_notice: ?[]u8 = null,
 image_cache: ImageCache = .{},
 picture_viewer: PictureViewer = .{},
+playback: Playback = .{},
 avatars: Avatars = .{},
 profile: Profile = .{},
 transfers: std.ArrayList(Transfer) = .empty,
@@ -582,6 +584,7 @@ fn submitSilentAction(self: *Workspace, id: ?u64) void {
 }
 
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
+    self.playback.deinit();
     self.search.deinit();
     if (c) |ctx| {
         MessageText.clearSelection(ctx);
@@ -716,6 +719,7 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     if (!std.mem.eql(u8, self.selected orelse "", id orelse "")) {
         self.clearStagedAttachment();
         self.setStagedNotice(null);
+        self.playback.stop();
     }
     self.keepPage();
     self.reader.deinit(io);
@@ -818,6 +822,7 @@ fn queueSelect(self: *Workspace, id: Text) void {
 
 /// Layout can take the timeline to its end or away from it, after "Jump to latest" was drawn or not.
 pub fn afterFrame(self: *Workspace, c: *ui.Context) void {
+    self.playback.afterFrame(c);
     if (self.main_view != .timeline) return;
     const rs = self.room_states.getPtr(self.selected orelse return) orelse return;
     if (rs.list.following() != rs.following) c.frameIn(0);
@@ -1125,7 +1130,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             continue;
         };
         // Nothing that the timeline would have to be read again for.
-        if (self.avatars.complete(&act)) {
+        if (self.avatars.complete(&act) or self.playback.complete(&act)) {
             idx += 1;
             continue;
         }
@@ -1573,9 +1578,9 @@ fn viewSidePanel(
         const crypto_ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
         const read_only = is_preview or (room.encrypted and !crypto_ready);
         const live: ?ThreadView.Live = if (is_preview or self.message_actions.env == null) null else blk: {
-            const root = self.active_thread_root orelse break :blk .{ .actions = &self.message_actions };
-            const entry = self.threadDraft(room.id, root) catch break :blk .{ .actions = &self.message_actions };
-            break :blk .{ .actions = &self.message_actions, .draft = &entry.draft.buffer, .draft_key = entry.key };
+            const root = self.active_thread_root orelse break :blk .{ .actions = &self.message_actions, .playback = &self.playback };
+            const entry = self.threadDraft(room.id, root) catch break :blk .{ .actions = &self.message_actions, .playback = &self.playback };
+            break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .draft = &entry.draft.buffer, .draft_key = entry.key };
         };
         const t_act = self.threads.view(
             c,
@@ -1598,6 +1603,7 @@ fn viewSidePanel(
                 self.setActiveThreadRoot(null);
                 c.changed = true;
             },
+            .save => |content| self.openSaveDialogAndSave(content.source, content.filename orelse content.body),
             .none => {},
         }
         return;
@@ -1790,7 +1796,7 @@ fn viewSidePanel(
             }
         },
         .files => {
-            const mf_act = self.media.viewPanel(c, sys, self.media_reader.messages.items, &self.image_cache, is_preview);
+            const mf_act = self.media.viewPanel(c, sys, self.media_reader.messages.items, &self.image_cache, &self.playback, is_preview);
             switch (mf_act) {
                 .fetch => |f| {
                     _ = self.requestFetchMedia(f.source, f.content_type, f.label);
@@ -2108,6 +2114,7 @@ pub fn view(
     if (active) |room| {
         if (!std.mem.eql(u8, self.selected orelse "", room.id)) self.select(c, io, room.id);
     } else if (self.selected != null) self.select(c, io, null);
+    if (session != null) self.playback.begin(c, io, &self.worker);
     self.avatars.worker = if (session != null) &self.worker else null;
     self.avatars.load = system.chat.auto_pictures;
     self.avatars.room = null;
@@ -2145,6 +2152,7 @@ pub fn view(
             self.media_reader.crypto = &self.worker.crypto;
             self.media_reader.poll(io, root, s, id, self.worker.offline);
         }
+        self.playback.check(self.reader.messages.items, self.media_reader.messages.items);
     };
 
     if (self.worker.hasPendingCommands() or self.worker.hasPendingActions() or self.pending_select != null) {
@@ -2483,6 +2491,7 @@ pub fn view(
                 if (active) |r| r.title else "Workspace",
                 self.media_reader.messages.items,
                 &self.image_cache,
+                &self.playback,
                 session == null,
                 self.action_notice,
             );
@@ -2735,6 +2744,8 @@ pub fn view(
         messages = self.message_actions.project(c.alloc());
         messages = self.echoes.messages(c.alloc(), room.id, s.user_id, self.worker.offline, messages, self.reader.finished);
         self.shown_messages = messages;
+        // Also a deletion that is still on its way.
+        self.playback.check(messages, self.media_reader.messages.items);
         self.message_actions.env.?.shown = messages;
         if (!compact and self.side_panel_open and self.side_panel_tab == .threads) self.message_actions.env.?.open_root = self.active_thread_root;
         // A mode of the thread panel ends with the panel.
@@ -3199,7 +3210,9 @@ fn renderMessageContent(
             ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });
         }
     }
-    if (m.media) |media_content| self.renderMediaAttachment(c, sys, io, room_id, media_content);
+    if (self.playback.canPlay(m)) {
+        if (self.playback.view(c, sys, m)) self.openSaveDialogAndSave(m.media.?.source, m.media.?.filename orelse m.media.?.body);
+    } else if (m.media) |media_content| self.renderMediaAttachment(c, sys, io, room_id, media_content);
     self.message_actions.pills(c, sys, m);
     self.message_actions.bar(c, m);
     if (m.thread_reply_count > 0) {

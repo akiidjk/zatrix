@@ -75,7 +75,13 @@ pub const Request = union(enum) {
     /// Writes a new file that only the user can read, and never replaces one.
     save_recovery_key: struct { path: Text, recovery_key: Text },
 
-    fetch_media: struct { source: matrix.media_events.Source, content_type: ?Text = null, max_bytes: u64 = @import("Media.zig").max_fetch_bytes },
+    fetch_media: struct {
+        source: matrix.media_events.Source,
+        content_type: ?Text = null,
+        max_bytes: u64 = @import("Media.zig").max_fetch_bytes,
+        /// A sound to play, which is no picture to convert or keep.
+        for_player: bool = false,
+    },
     fetch_thumbnail: Thumbnail,
     save_media: struct { source: matrix.media_events.Source, path: Text, overwrite: bool = false },
     send_media: SendMedia,

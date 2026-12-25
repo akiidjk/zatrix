@@ -5,6 +5,8 @@ const Inbox = @import("../Inbox.zig");
 const MessageActions = @import("MessageActions.zig");
 const Avatars = @import("Avatars.zig");
 const MessageText = @import("MessageText.zig");
+const Playback = @import("Playback.zig");
+const MediaContent = @import("matrix").media_events.MediaContent;
 const ThreadView = @This();
 
 pub const Reply = struct {
@@ -19,6 +21,7 @@ pub const Reply = struct {
 /// What a signed-in thread panel can do.
 pub const Live = struct {
     actions: *MessageActions,
+    playback: *Playback,
     /// Composer text of the open thread.
     draft: ?*ui.TextBuffer = null,
     draft_key: []const u8 = "",
@@ -28,6 +31,7 @@ pub const Action = union(enum) {
     none,
     select_thread: []const u8,
     back_to_list,
+    save: MediaContent,
 };
 
 draft: ui.TextBuffer = .{},
@@ -187,7 +191,7 @@ fn viewLive(
             }
             if (root_msg) |rm| {
                 ui.key(c, "thread-root");
-                renderLiveMessage(c, sys, rm, actions, null);
+                if (renderLiveMessage(c, sys, rm, live, null)) action = .{ .save = rm.media.? };
             } else {
                 ui.text(c, root_id, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 ui.text(c, "Thread root is outside the loaded message window.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
@@ -214,7 +218,7 @@ fn viewLive(
                     const rid = m.thread_root_id orelse continue;
                     if (!std.mem.eql(u8, rid, root_id)) continue;
                     ui.key(c, c.print("tmsg:{d}", .{idx}));
-                    renderLiveMessage(c, sys, m, actions, if (c.rects.get(c.node(stream.index).id)) |r| r.y else null);
+                    if (renderLiveMessage(c, sys, m, live, if (c.rects.get(c.node(stream.index).id)) |r| r.y else null)) action = .{ .save = m.media.? };
                 }
             }
             stream.end();
@@ -292,7 +296,10 @@ fn viewLive(
     return action;
 }
 
-fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actions: ?*MessageActions, top: ?f32) void {
+/// True if the user wants to save its file.
+fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live: ?Live, top: ?f32) bool {
+    const actions: ?*MessageActions = if (live) |l| l.actions else null;
+    var save = false;
     const tk = sys.tokens;
     const col = ui.div(c).column().wFull().gap(4);
     if (m.reply_to) |rep| {
@@ -315,6 +322,9 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actio
         .edited = m.edited,
         .redacted = m.redacted,
     }, if (actions) |a| (if (a.env) |env| env.avatars else null) else null);
+    if (live) |l| if (l.playback.canPlay(m)) {
+        save = l.playback.view(c, sys, m);
+    };
     if (actions) |a| {
         if (user_hit) {
             a.showUser(m.sender);
@@ -328,6 +338,7 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, actio
         a.hover(c, sys, col, m, top);
     }
     col.end();
+    return save;
 }
 
 fn senderInitial(sender: []const u8) []const u8 {

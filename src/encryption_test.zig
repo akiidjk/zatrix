@@ -10,7 +10,7 @@ const Text = []const u8;
 
 const alice = "@alice:matrix.test";
 const bob = "@bob:matrix.test";
-const room = "!secret:matrix.test";
+pub const room = "!secret:matrix.test";
 
 const login_password = "synthetic";
 const account_password = "uia-only-password";
@@ -22,7 +22,7 @@ const ready = "Cross-signing and key backup are ready.";
 const backup_exists = "A key backup exists on the server, but this device does not use it. Connect to it with its recovery key, or replace it.";
 
 /// Devices `A` and `C` of alice and `B` of bob.
-fn startHub(hub: *TestHomeserver) !void {
+pub fn startHub(hub: *TestHomeserver) !void {
     try hub.start(&.{.{ .id = room, .encrypted = true, .members = &.{ alice, bob } }});
     try hub.register(alice, "A");
     try hub.register(bob, "B");
@@ -30,7 +30,7 @@ fn startHub(hub: *TestHomeserver) !void {
     hub.password = account_password;
 }
 
-const Device = struct {
+pub const Device = struct {
     hub: *TestHomeserver,
     tmp: std.testing.TmpDir,
     root: [:0]u8,
@@ -38,7 +38,7 @@ const Device = struct {
     tester: ui.Tester,
 
     /// Signs in as the registered device at `index`.
-    fn start(self: *Device, hub: *TestHomeserver, index: usize) !void {
+    pub fn start(self: *Device, hub: *TestHomeserver, index: usize) !void {
         self.hub = hub;
         self.tmp = std.testing.tmpDir(.{ .iterate = true });
         self.root = try self.tmp.dir.realPathFileAlloc(io, ".", gpa);
@@ -57,23 +57,23 @@ const Device = struct {
         self.state.workspace.setup.banner_dismissed = false;
     }
 
-    fn deinit(self: *Device) void {
+    pub fn deinit(self: *Device) void {
         self.tester.deinit();
         self.state.deinit();
         gpa.free(self.root);
         self.tmp.cleanup();
     }
 
-    fn setup(self: *Device) *@import("ui/EncryptionSetup.zig") {
+    pub fn setup(self: *Device) *@import("ui/EncryptionSetup.zig") {
         return &self.state.workspace.setup;
     }
 
-    fn frame(self: *Device) void {
+    pub fn frame(self: *Device) void {
         self.tester.ctx.changed = true;
         self.tester.settle(0.05);
     }
 
-    fn waitText(self: *Device, text: Text) !void {
+    pub fn waitText(self: *Device, text: Text) !void {
         // A key file takes many hashing rounds, which are slow in a debug build.
         const end = std.Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(120));
         while (std.Io.Timestamp.now(io, .awake).nanoseconds < end.nanoseconds) {
@@ -87,7 +87,7 @@ const Device = struct {
     }
 
     /// Waits until no request of the panel runs, so that its buttons react.
-    fn idle(self: *Device) !void {
+    pub fn idle(self: *Device) !void {
         for (0..20000) |_| {
             self.tester.settle(0.02);
             const s = self.setup();
@@ -100,21 +100,21 @@ const Device = struct {
         return error.Busy;
     }
 
-    fn click(self: *Device, label: Text) !void {
+    pub fn click(self: *Device, label: Text) !void {
         try self.waitText(label);
         try self.idle();
         try self.tester.clickText(label);
         self.frame();
     }
 
-    fn openSecurity(self: *Device) void {
+    pub fn openSecurity(self: *Device) void {
         self.state.workspace.main_view = .settings;
         self.state.workspace.settings.tab = .account;
         self.frame();
     }
 
     /// Creates the identity and the backup. The result is the recovery key, owned by the caller.
-    fn setUpAll(self: *Device) ![]u8 {
+    pub fn setUpAll(self: *Device) ![]u8 {
         self.openSecurity();
         try self.click("Set up encryption");
         try self.click("Turn on key backup");
@@ -125,7 +125,7 @@ const Device = struct {
         return key;
     }
 
-    fn newKey(self: *Device) ![]u8 {
+    pub fn newKey(self: *Device) ![]u8 {
         try self.waitText("Your new recovery key");
         const key = self.setup().new_key.?;
         try std.testing.expect(self.tester.hasText(key));
