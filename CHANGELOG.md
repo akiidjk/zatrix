@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Play voice messages and sound files (Ogg Opus, MP3, WAV and FLAC) in the conversation, in threads and in the file lists. They load when you press play and go on while you scroll or hide the window. Video and `.m4a` files can still only be saved.
-- Paste a picture or a file into the composer to attach it. A pasted picture is never written to disk.
+- Paste a picture or a file into the composer to attach it. A pasted picture is never written to disk. A notice says when there is nothing to paste or the picture is over 50 MiB.
 - Long conversations scroll smoothly, as only the messages around the view are built. GIFs move only while you see them, and avatars stand still.
 - Users have their pictures, and **Settings → Account** (it was Security) changes your own picture and display name. They load only while **Load pictures automatically** is on.
 - Click a name or an avatar to see that user: their Matrix ID, role, how many messages they wrote here and since when, and the rooms you share. The moderation actions of a member moved there.
