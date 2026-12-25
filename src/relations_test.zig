@@ -4,24 +4,19 @@ const std = @import("std");
 const ui = @import("nanoui").ui;
 const desktop = @import("main.zig");
 const Inbox = @import("Inbox.zig");
-const MessageActions = @import("ui/MessageActions.zig");
 const MessageText = @import("ui/MessageText.zig");
-/// Comptime, so the labels can be concatenated.
-inline fn reactionLabel(comptime key: []const u8) []const u8 {
-    return comptime MessageActions.reactionLabel(key);
-}
 const TestHomeserver = @import("client/TestHomeserver.zig");
 const gpa = std.heap.c_allocator;
 const io = std.testing.io;
 const Text = []const u8;
 
 const alice = "@alice:matrix.test";
-const bob = "@bob:matrix.test";
-const plain = "!plain:matrix.test";
+pub const bob = "@bob:matrix.test";
+pub const plain = "!plain:matrix.test";
 const secret = "!secret:matrix.test";
-const other = "!other:matrix.test";
+pub const other = "!other:matrix.test";
 
-const App = struct {
+pub const App = struct {
     hub: TestHomeserver,
     tmp: std.testing.TmpDir,
     root: [:0]u8,
@@ -29,14 +24,14 @@ const App = struct {
     tester: ui.Tester,
 
     /// Signs in and opens a plain room that holds one message of bob.
-    fn start(self: *App, width: f32) !void {
+    pub fn start(self: *App, width: f32) !void {
         try self.startLimited(width, null, .{});
         errdefer self.deinit();
         try self.waitText("from bob");
     }
 
     /// With a limit, older messages of bob come first, and the first sync leaves out what exceeds it.
-    fn startLimited(self: *App, width: f32, first_sync_limit: ?usize, history: struct { status: ?Text = null, body: Text = "{}", unseen: usize = 0 }) !void {
+    pub fn startLimited(self: *App, width: f32, first_sync_limit: ?usize, history: struct { status: ?Text = null, body: Text = "{}", unseen: usize = 0 }) !void {
         try self.hub.start(&.{
             .{ .id = plain, .encrypted = false, .members = &.{ alice, bob } },
             .{ .id = secret, .encrypted = true, .members = &.{ alice, bob } },
@@ -53,7 +48,7 @@ const App = struct {
         }
         for (0..history.unseen) |_| try self.hub.receive(plain, bob, "org.example.unseen", "{}");
         try self.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"from bob\"}");
-        self.tmp = std.testing.tmpDir(.{});
+        self.tmp = std.testing.tmpDir(.{ .iterate = true });
         self.root = try self.tmp.dir.realPathFileAlloc(io, ".", gpa);
         self.state = .{ .io = io, .data_root = self.root };
         try self.tester.init(std.testing.allocator, self.state.uiView(), .{ .width = width, .height = 720 });
@@ -70,7 +65,7 @@ const App = struct {
         if (width < 780) try self.click(plain) else try self.open(plain);
     }
 
-    fn deinit(self: *App) void {
+    pub fn deinit(self: *App) void {
         self.tester.deinit();
         self.state.deinit();
         self.hub.deinit();
@@ -78,17 +73,17 @@ const App = struct {
         self.tmp.cleanup();
     }
 
-    fn open(self: *App, room: Text) !void {
+    pub fn open(self: *App, room: Text) !void {
         self.state.workspace.pending_select = try gpa.dupe(u8, room);
         self.frame();
     }
 
-    fn frame(self: *App) void {
+    pub fn frame(self: *App) void {
         self.tester.ctx.changed = true;
         self.tester.settle(0.1);
     }
 
-    fn waitText(self: *App, text: Text) !void {
+    pub fn waitText(self: *App, text: Text) !void {
         // Generous: the machine that runs the tests may be busy.
         for (0..4000) |_| {
             self.tester.settle(0.05);
@@ -99,7 +94,7 @@ const App = struct {
         return error.TextTimeout;
     }
 
-    fn waitGone(self: *App, text: Text) !void {
+    pub fn waitGone(self: *App, text: Text) !void {
         for (0..4000) |_| {
             self.tester.settle(0.05);
             if (!self.tester.hasText(text)) return;
@@ -110,7 +105,7 @@ const App = struct {
     }
 
     /// How often a text is on the screen.
-    fn shown(self: *App, text: Text) usize {
+    pub fn shown(self: *App, text: Text) usize {
         var n: usize = 0;
         for (self.tester.ctx.nodes.items) |node| {
             if (node.content == .text and std.mem.eql(u8, node.content.text.str, text)) n += 1;
@@ -119,7 +114,7 @@ const App = struct {
     }
 
     /// Waits until the synced messages show all that was done.
-    fn settled(self: *App) !void {
+    pub fn settled(self: *App) !void {
         for (0..4000) |_| {
             self.tester.settle(0.05);
             if (self.state.workspace.message_actions.ops.items.len == 0) return;
@@ -128,13 +123,13 @@ const App = struct {
         return error.NotSettled;
     }
 
-    fn click(self: *App, label: Text) !void {
+    pub fn click(self: *App, label: Text) !void {
         try self.tester.clickText(label);
         self.frame();
     }
 
     /// The actions button of the message whose text is `body`. Only the keyboard makes it visible.
-    fn trigger(self: *App, body: Text) !ui.Rect {
+    pub fn trigger(self: *App, body: Text) !ui.Rect {
         const at = self.tester.findText(body) orelse return error.MissingMessage;
         var best: ?ui.Rect = null;
         for (self.tester.ctx.a11y_items.items) |item| {
@@ -149,7 +144,7 @@ const App = struct {
     }
 
     /// Waits until sync returned the message, which is when it has actions.
-    fn synced(self: *App, body: Text) !void {
+    pub fn synced(self: *App, body: Text) !void {
         for (0..4000) |_| {
             self.tester.settle(0.05);
             if (self.trigger(body)) |_| return else |_| {}
@@ -158,20 +153,20 @@ const App = struct {
         return error.TextTimeout;
     }
 
-    fn actions(self: *App, body: Text) !void {
+    pub fn actions(self: *App, body: Text) !void {
         _ = try self.trigger(body);
         try self.useTool(body, "More actions");
     }
 
     /// The button with this name in the bar over the message under the pointer.
-    fn tool(self: *App, label: Text) ?ui.Rect {
+    pub fn tool(self: *App, label: Text) ?ui.Rect {
         for (self.tester.ctx.a11y_items.items) |item| {
             if (std.mem.eql(u8, item.label, label)) return self.tester.ctx.rects.get(item.id);
         }
         return null;
     }
 
-    fn useTool(self: *App, body: Text, label: Text) !void {
+    pub fn useTool(self: *App, body: Text, label: Text) !void {
         try self.tester.hoverText(body);
         self.frame();
         const rect = self.tool(label) orelse return error.MissingTool;
@@ -179,23 +174,23 @@ const App = struct {
         self.frame();
     }
 
-    fn act(self: *App, body: Text, label: Text) !void {
+    pub fn act(self: *App, body: Text, label: Text) !void {
         try self.actions(body);
         try self.click(label);
     }
 
-    fn enter(self: *App, text: Text) void {
+    pub fn enter(self: *App, text: Text) void {
         self.tester.typeText(text);
         self.tester.key(.enter);
         self.frame();
     }
 
-    fn draft(self: *App, room: Text) *ui.TextBuffer {
+    pub fn draft(self: *App, room: Text) *ui.TextBuffer {
         return self.state.workspace.draftFor(room).?;
     }
 
     /// Waits for the server to hold `count` events and returns the content of the last.
-    fn sent(self: *App, count: usize) !Text {
+    pub fn sent(self: *App, count: usize) !Text {
         for (0..4000) |_| {
             self.tester.settle(0.05);
             self.hub.mutex.lockUncancelable(io);
@@ -210,7 +205,7 @@ const App = struct {
         return error.NothingSent;
     }
 
-    fn waitRequests(self: *App, path: Text, count: usize) !void {
+    pub fn waitRequests(self: *App, path: Text, count: usize) !void {
         for (0..4000) |_| {
             self.tester.settle(0.05);
             if (self.hub.count(path) >= count) break;
@@ -219,7 +214,7 @@ const App = struct {
         try std.testing.expectEqual(count, self.hub.count(path));
     }
 
-    fn expectContains(content: Text, part: Text) !void {
+    pub fn expectContains(content: Text, part: Text) !void {
         if (std.mem.find(u8, content, part) != null) return;
         std.debug.print("{s} not in {s}\n", .{ part, content });
         return error.TestExpectedContent;
@@ -319,20 +314,20 @@ test "react adds once from the fixed set, and its pill removes the own reaction"
     try app.start(1160);
     defer app.deinit();
     try app.act("from bob", "React");
-    try app.click(reactionLabel("👍"));
+    try app.click("👍");
     try App.expectContains(try app.sent(2), "\"rel_type\":\"m.annotation\",\"event_id\":\"$event0\",\"key\":\"👍\"");
-    try app.waitText(reactionLabel("👍") ++ " 1");
-    try app.click(reactionLabel("👍") ++ " 1");
-    try app.waitGone(reactionLabel("👍") ++ " 1");
+    try app.waitText("👍 1");
+    try app.click("👍 1");
+    try app.waitGone("👍 1");
     try App.expectContains(try app.sent(3), "\"redacts\":\"$event1\"");
 
     // Someone else's reaction is joined by pressing its pill.
     try app.hub.events.append(app.hub.arena.allocator(), .{ .room = plain, .transaction_id = "B/1", .value = try std.json.parseFromSliceLeaky(std.json.Value, app.hub.arena.allocator(),
         \\{"type":"m.reaction","sender":"@bob:matrix.test","event_id":"$bobs","origin_server_ts":2,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$event0","key":"🎉"}}}
     , .{}) });
-    try app.waitText(reactionLabel("🎉") ++ " 1");
-    try app.click(reactionLabel("🎉") ++ " 1");
-    try app.waitText(reactionLabel("🎉") ++ " 2");
+    try app.waitText("🎉 1");
+    try app.click("🎉 1");
+    try app.waitText("🎉 2");
 }
 
 test "what the user does shows before the server knows, and follows every change of mind" {
@@ -353,9 +348,9 @@ test "what the user does shows before the server knows, and follows every change
     try std.testing.expectEqual(1, app.shown("two"));
 
     // A reaction taken back at once ends up removed on the server.
-    const pill = reactionLabel("👍") ++ " 1";
+    const pill = "👍 1";
     try app.act("from bob", "React");
-    try app.click(reactionLabel("👍"));
+    try app.click("👍");
     try std.testing.expect(app.tester.hasText(pill));
     try app.click(pill);
     try std.testing.expect(!app.tester.hasText(pill));
@@ -450,11 +445,11 @@ test "what the server did without a response counts as done" {
         // The server answers only after the change of mind.
         app.hub.mutex.lockUncancelable(io);
         defer app.hub.mutex.unlock(io);
-        try app.click(reactionLabel("👍"));
-        try app.click(reactionLabel("👍") ++ " 1");
+        try app.click("👍");
+        try app.click("👍 1");
     }
     try app.waitRequests("/redact/", 1);
-    try std.testing.expect(!app.tester.hasText(reactionLabel("👍") ++ " 1"));
+    try std.testing.expect(!app.tester.hasText("👍 1"));
 }
 
 test "a failed thread message offers Retry, also where its thread is not shown" {
@@ -478,15 +473,15 @@ test "leaving the room loses neither a change of mind nor a sent reply" {
     try app.start(1160);
     defer app.deinit();
     try app.act("from bob", "React");
-    try app.click(reactionLabel("👍"));
-    try app.click(reactionLabel("👍") ++ " 1");
+    try app.click("👍");
+    try app.click("👍 1");
     try app.act("from bob", "Reply");
     app.enter("answer");
     try app.open(secret);
     try app.waitRequests("/redact/", 1);
     try app.open(plain);
     try std.testing.expect(app.tester.hasText("answer"));
-    try std.testing.expect(!app.tester.hasText(reactionLabel("👍") ++ " 1"));
+    try std.testing.expect(!app.tester.hasText("👍 1"));
 }
 
 test "a room that was open before shows its messages in the first frame" {
@@ -618,8 +613,8 @@ test "the pointer over a message shows its actions without moving anything" {
         try std.testing.expect(app.tool("Edit message") == null);
         try std.testing.expectEqual(before.x, app.tester.findText("from bob").?.x);
         try app.useTool("from bob", "Add reaction");
-        try app.click(reactionLabel("👍"));
-        try std.testing.expect(app.tester.hasText(reactionLabel("👍") ++ " 1"));
+        try app.click("👍");
+        try std.testing.expect(app.tester.hasText("👍 1"));
         app.tester.moveTo(1, 1);
         app.frame();
         try std.testing.expect(app.tool("Reply to message") == null);
@@ -656,6 +651,54 @@ test "a message shows its Markdown, and its links open in the browser" {
         app.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
         try std.testing.expectEqualStrings(url, opened.?);
     }
+}
+
+test "Tab reaches a wrapped link once, shows where it is, and Enter opens it" {
+    MessageText.open_url = struct {
+        fn open(url: Text) bool {
+            if (opened) |old| gpa.free(old);
+            opened = gpa.dupe(u8, url) catch null;
+            return true;
+        }
+    }.open;
+    opened = null;
+    defer if (opened) |url| {
+        gpa.free(url);
+        opened = null;
+    };
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const words = "many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words " ++ "with many words";
+    const url = "https://docs.example/long";
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"go to [" ++ words ++ "](" ++ url ++ ") now\"}");
+    const t = &app.tester;
+    const text = "go to " ++ words ++ " now";
+    try app.waitText(text);
+    var visits: usize = 0;
+    var first: ?u64 = null;
+    for (0..120) |_| {
+        t.key(.tab);
+        app.frame();
+        if (first == t.ctx.focus) break;
+        if (first == null) first = t.ctx.focus;
+        const item = for (t.ctx.a11y_items.items) |item| {
+            if (item.id == t.ctx.focus) break item;
+        } else continue;
+        if (item.role != .link or !std.mem.endsWith(u8, item.label, url)) continue;
+        visits += 1;
+        const rect = t.ctx.rects.get(item.id).?;
+        const line = t.findText(text).?;
+        try std.testing.expect(rect.h > 30 and rect.y == line.y);
+        const node = for (t.ctx.nodes.items) |node| {
+            if (node.id == item.id) break node;
+        } else return error.MissingLink;
+        try std.testing.expectEqual(t.ctx.theme.text, node.style.border orelse return error.NoFocusRing);
+        t.key(.enter);
+        app.frame();
+        try std.testing.expectEqualStrings(url, opened orelse return error.NotOpened);
+    } else return error.TabNeverComesRound;
+    try std.testing.expectEqual(1, visits);
 }
 
 test "a code block shows without its fence and has the colours of its language" {
@@ -762,11 +805,12 @@ test "the actions do not stay behind for a message that is scrolled away" {
     app.tester.moveTo(600, 80);
     app.frame();
     const more = app.tool("More actions") orelse return error.MissingTool;
-    const start = app.tester.findText("line 39").?.y;
+    const id = app.state.workspace.room_states.getPtr(plain).?.scroll_id;
+    const start = ui.scrollOffset(&app.tester.ctx, id, .y);
     // Like a touchpad, so the pointer never leaves the actions.
     for (0..30) |_| app.tester.scroll(more.x + 16, more.y + 4, -6);
     app.frame();
-    try std.testing.expect(app.tester.findText("line 39").?.y < start - 100);
+    try std.testing.expect(ui.scrollOffset(&app.tester.ctx, id, .y) > start + 100);
     // Off the gap between two rows.
     app.tester.moveTo(more.x + 16, more.y + 10);
     app.frame();
@@ -1000,4 +1044,603 @@ test "Insert code block puts the caret between the fences" {
     app.tester.typeText("x");
     app.frame();
     try std.testing.expectEqualStrings("```\nx\n```", app.draft(plain).text());
+}
+
+/// Where the character at `at` of a message begins. In the thread panel, if asked for.
+fn charAt(app: *App, body: Text, size: f32, at: usize, in_panel: bool) !ui.Point {
+    for (app.tester.ctx.nodes.items) |node| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, body)) continue;
+        if ((node.rect.x > 780) != in_panel) continue;
+        return .{ .x = node.rect.x + app.tester.ctx.text.caretX(body, .{ .size = size }, at), .y = node.rect.y + 6 };
+    }
+    return error.MissingMessage;
+}
+
+test "message text is selected by a drag or a double-click and copied, in the room and in a thread" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const body = "alpine parrot habitat";
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"" ++ body ++ "\"}");
+    try app.synced(body);
+    const t = &app.tester;
+    const copy: ui.Shortcut = .{ .key = 'c', .cmd = true };
+    const word = "alpine ".len;
+
+    for ([_]bool{ false, true }) |in_panel| {
+        if (in_panel) {
+            try app.act(body, "Reply in thread");
+            try app.waitText("No thread replies in the loaded history.");
+        }
+        const size: f32 = if (in_panel) 12 else 14;
+        const from = try charAt(&app, body, size, word, in_panel);
+        const to = try charAt(&app, body, size, word + "parrot".len, in_panel);
+        // The press takes the focus from the composer, where only shortcuts arrive.
+        app.draft(plain).focus();
+        app.frame();
+        t.doubleClick(from.x + 8, from.y);
+        try std.testing.expectEqualStrings("parrot", t.ctx.selection.text.items);
+        try std.testing.expect(t.shortcut(copy));
+        try std.testing.expectEqualStrings("parrot", t.clipboard.items);
+        // With the focus back in the composer, Copy is an operation of its field.
+        t.clipboard.clearRetainingCapacity();
+        app.draft(plain).focus();
+        app.frame();
+        t.textOps(&.{.{ .command = .copy }});
+        try std.testing.expectEqualStrings("parrot", t.clipboard.items);
+
+        t.drag(from.x, from.y, to.x + 1, to.y);
+        try std.testing.expectEqualStrings("parrot", t.ctx.selection.text.items);
+        t.drag(from.x, from.y, from.x + 400, from.y);
+        try std.testing.expect(t.shortcut(copy));
+        try std.testing.expectEqualStrings("parrot habitat", t.clipboard.items);
+        t.click(from.x, from.y);
+        try std.testing.expectEqual(0, t.ctx.selection.text.items.len);
+        // Without a selection, the combination is not taken.
+        try std.testing.expect(!t.shortcut(copy));
+    }
+}
+
+test "controls over and beside a message neither select nor lose their clicks" {
+    MessageText.open_url = struct {
+        fn open(url: Text) bool {
+            if (opened) |old| gpa.free(old);
+            opened = gpa.dupe(u8, url) catch null;
+            return true;
+        }
+    }.open;
+    opened = null;
+    defer if (opened) |url| {
+        gpa.free(url);
+        opened = null;
+    };
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const t = &app.tester;
+    try app.act("from bob", "Reply");
+    app.enter("see https://b.example/c now");
+    _ = try app.sent(2);
+    try app.settled();
+    app.frame();
+
+    // The quote above the text, and the name of its sender.
+    for ([_]Text{ "from bob", bob }) |label| {
+        const quote = for (0..t.ctx.nodes.items.len) |i| {
+            const node = t.ctx.nodes.items[t.ctx.nodes.items.len - 1 - i];
+            if (node.content == .text and std.mem.eql(u8, node.content.text.str, label)) break node.rect;
+        } else return error.MissingQuote;
+        t.drag(quote.x + 2, quote.y + 5, quote.x + quote.w, quote.y + 5);
+        try std.testing.expectEqual(0, t.ctx.selection.text.items.len);
+    }
+    const link = app.tool("https://b.example/c") orelse return error.MissingLink;
+    t.click(link.x + 10, link.y + 5);
+    try std.testing.expectEqualStrings("https://b.example/c", opened.?);
+    try std.testing.expectEqual(0, t.ctx.selection.text.items.len);
+
+    // A selection stays when its message gets the menu, whose buttons work.
+    const at = try charAt(&app, "see https://b.example/c now", 14, 0, false);
+    t.doubleClick(at.x + 6, at.y);
+    try std.testing.expectEqualStrings("see", t.ctx.selection.text.items);
+    t.secondaryClick(at.x + 6, at.y);
+    app.frame();
+    try std.testing.expect(t.hasText("Reply in thread"));
+    try std.testing.expectEqualStrings("see", t.ctx.selection.text.items);
+    try app.click("React");
+    try app.click("👍");
+    try app.waitText("👍 1");
+    const pill = t.findText("👍 1").?;
+    t.drag(pill.x + 1, pill.y + 5, pill.x + pill.w, pill.y + 5);
+    try std.testing.expectEqual(0, t.ctx.selection.text.items.len);
+    try app.useTool("see https://b.example/c now", "Reply to message");
+    try std.testing.expect(t.hasText("Replying to " ++ alice));
+}
+
+test "a selection ends with its room and with the session" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const s = &app.tester.ctx.selection;
+    for ([_]bool{ false, true }) |sign_out| {
+        const at = try charAt(&app, "from bob", 14, 0, false);
+        app.tester.doubleClick(at.x + 6, at.y);
+        try std.testing.expectEqualStrings("from", s.text.items);
+        const memory = s.text.allocatedSlice();
+        const used = s.text.items.len;
+        if (sign_out) {
+            try app.click("Sign out");
+            try desktop.settleRequest(&app.state, &app.tester);
+        } else try app.open(other);
+        try std.testing.expect(s.anchor == null and s.focus == null and s.text.items.len == 0);
+        // Zeros come from the wipe only: a list that is cleared in Debug gets another pattern.
+        try std.testing.expect(std.mem.allEqual(u8, memory[0..used], 0));
+        // The rest was never written: it has the pattern of new memory, or was wiped too.
+        for (memory[used..]) |byte| try std.testing.expect(byte == 0 or byte == 0xaa);
+        if (sign_out) break;
+        try app.open(plain);
+        try app.waitText("from bob");
+        try std.testing.expectEqual(0, s.text.items.len);
+    }
+}
+
+test "the composer grows with its lines up to a limit, and each setting has its key for a new line" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const t = &app.tester;
+    const draft = app.draft(plain);
+    draft.focus();
+    app.frame();
+    const line = t.ctx.rects.get(draft.last_id).?.h;
+    // The space around the only line belongs to the field too.
+    const box = t.ctx.rects.get(draft.last_id).?;
+    t.ctx.focus = 0;
+    t.click(box.x + 50, box.y - 3);
+    app.frame();
+    try std.testing.expectEqual(draft.last_id, t.ctx.focus);
+    t.typeText("one");
+    t.setMods(.{ .shift = true });
+    t.key(.enter);
+    t.setMods(.{});
+    t.typeText("two");
+    app.frame();
+    try std.testing.expectEqualStrings("one\ntwo", draft.text());
+    try std.testing.expectApproxEqAbs(line * 2, t.ctx.rects.get(draft.last_id).?.h, 1);
+    t.key(.enter);
+    app.frame();
+    try std.testing.expectEqualStrings("", draft.text());
+    try App.expectContains(try app.sent(2), "\"body\":\"one\\ntwo\"");
+    try std.testing.expectApproxEqAbs(line, t.ctx.rects.get(draft.last_id).?.h, 1);
+
+    app.state.workspace.customization.chat.enter_sends = false;
+    for (0..20) |_| t.key(.enter);
+    app.frame();
+    try std.testing.expectEqual(20, draft.text().len);
+    try std.testing.expectApproxEqAbs(line * 8, t.ctx.rects.get(draft.last_id).?.h, 1);
+    draft.set("");
+    app.frame();
+    app.enter("three");
+    try std.testing.expectEqualStrings("three\n", draft.text());
+    // Systems offer it as a shortcut before it is a key.
+    try std.testing.expect(t.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true }));
+    app.frame();
+    try std.testing.expectEqualStrings("", draft.text());
+    try App.expectContains(try app.sent(3), "\"body\":\"three");
+    // Only the composer that has the focus sends.
+    draft.set("four");
+    t.ctx.focus = 0;
+    app.frame();
+    try std.testing.expect(!t.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true }));
+    try std.testing.expectEqualStrings("four", draft.text());
+}
+
+test "text of several lines completes a mention, survives an edit and leaves no history at sign-out" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const t = &app.tester;
+    const chat = &app.state.workspace.customization.chat;
+    const mentions = &app.state.workspace.message_actions.mentions;
+    const draft = app.draft(plain);
+    draft.focus();
+    app.frame();
+    for ([_]bool{ true, false }, [_]std.meta.Child(@FieldType(@FieldType(ui.Context, "input"), "key")){ .enter, .tab }) |enter_sends, choose| {
+        chat.enter_sends = enter_sends;
+        draft.set("above\n\nbelow");
+        draft.want_caret = "above\n".len;
+        app.frame();
+        t.typeText("@bo");
+        app.frame();
+        try std.testing.expect(mentions.open);
+        // The arrows choose in the list and leave the caret where it is.
+        t.key(.down);
+        t.key(.up);
+        t.key(choose);
+        app.frame();
+        try std.testing.expectEqualStrings("above\n" ++ bob ++ " \nbelow", draft.text());
+        t.typeText("!");
+        app.frame();
+        try std.testing.expectEqualStrings("above\n" ++ bob ++ " !\nbelow", draft.text());
+    }
+    chat.enter_sends = true;
+    draft.set("mine");
+    app.frame();
+    try app.click("Send");
+    try app.synced("mine");
+    draft.set("kept\ndraft");
+    app.frame();
+    try app.act("mine", "Edit");
+    t.setMods(.{ .shift = true });
+    t.key(.enter);
+    t.setMods(.{});
+    app.enter("too");
+    try App.expectContains(try app.sent(3), "\"body\":\"* mine\\ntoo\"");
+    try std.testing.expectEqualStrings("kept\ndraft", draft.text());
+    try app.open(other);
+    try app.open(plain);
+    try std.testing.expectEqualStrings("kept\ndraft", app.draft(plain).text());
+
+    app.draft(plain).focus();
+    app.frame();
+    t.typeText("?");
+    app.frame();
+    const id = app.draft(plain).last_id;
+    var snaps: usize = 0;
+    for (t.ctx.edits.getPtr(id).?.undo.snaps) |snap| snaps += snap.bytes.len;
+    try std.testing.expect(snaps > 0);
+    try app.click("Sign out");
+    try desktop.settleRequest(&app.state, t);
+    try std.testing.expect(t.ctx.edits.get(id) == null);
+    var edits = t.ctx.edits.valueIterator();
+    while (edits.next()) |edit| for (edit.undo.snaps) |snap| {
+        try std.testing.expect(std.mem.find(u8, snap.bytes, "mine") == null and std.mem.find(u8, snap.bytes, "draft") == null);
+    };
+}
+
+/// Not a file of the app, whose name a paste brings.
+fn sampleFile(app: *App, name: Text, bytes: Text) ![]u8 {
+    try app.tmp.dir.writeFile(io, .{ .sub_path = name, .data = bytes });
+    return std.fs.path.join(gpa, &.{ app.root, name });
+}
+
+fn samplePng(width: usize, height: usize) ![]u8 {
+    const pixels = try gpa.alloc(u8, width * height * 4);
+    defer gpa.free(pixels);
+    for (pixels, 0..) |*byte, i| byte.* = if (i % 4 == 3) 255 else @truncate(i *% 7919 >> 3);
+    return ui.png.encode(gpa, .{ .bytes = pixels, .width = @intCast(width), .height = @intCast(height) });
+}
+
+test "a pasted picture is attached from memory, sent with its size and never in a file" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.state.workspace.customization.chat.auto_pictures = false;
+    const t = &app.tester;
+    const png = try samplePng(30, 20);
+    defer gpa.free(png);
+    app.draft(plain).focus();
+    app.frame();
+    t.clipboard_image = png;
+    t.paste();
+    app.frame();
+    const staged = &(app.state.workspace.staged_attachment orelse return error.NotAttached);
+    try std.testing.expectEqualStrings(png, staged.bytes.?);
+    try std.testing.expect(staged.width == 30 and staged.height == 20);
+    try std.testing.expect(t.hasText("image.png"));
+    try std.testing.expect(t.clipboard.items.len == 0 and app.draft(plain).text().len == 0);
+    try std.testing.expect(!try @import("client/tests.zig").dirContains(app.tmp.dir, png[png.len - 40 ..]));
+
+    try app.click("Send");
+    try App.expectContains(try app.sent(2), "\"w\":30");
+    try App.expectContains(try app.sent(2), "\"body\":\"image.png\"");
+    try std.testing.expectEqualStrings(png, app.hub.media.items[0].bytes);
+    try std.testing.expect(app.state.workspace.staged_attachment == null);
+    try std.testing.expect(!try @import("client/tests.zig").dirContains(app.tmp.dir, png[png.len - 40 ..]));
+}
+
+test "a pasted picture over the limit is refused before it is converted" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    const t = &app.tester;
+    const limit = @import("client/Media.zig").max_fetch_bytes;
+    const png = try samplePng(30, 20);
+    defer gpa.free(png);
+    const large = try gpa.alloc(u8, limit + 1);
+    defer gpa.free(large);
+    @memset(large, 0);
+    @memcpy(large[0..png.len], png);
+    app.draft(plain).focus();
+    app.frame();
+
+    // NanoUI gives nothing at all, as for an empty clipboard, so there is nothing to say.
+    t.clipboard_image = large;
+    t.paste();
+    app.frame();
+    try std.testing.expect(workspace.staged_attachment == null and workspace.staged_notice == null);
+    try std.testing.expect(try t.ctx.clipboard.readImage(gpa) == null);
+
+    t.clipboard_image = large[0..limit];
+    t.paste();
+    app.frame();
+    try std.testing.expectEqual(limit, workspace.staged_attachment.?.bytes.?.len);
+}
+
+test "a paste attaches the first file, a picture that is none is refused, and text stays text" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    const t = &app.tester;
+    const png = try samplePng(12, 34);
+    defer gpa.free(png);
+    const path = try sampleFile(&app, "pasted.png", png);
+    defer gpa.free(path);
+    app.draft(plain).focus();
+    app.frame();
+
+    t.clipboard_image = "no picture at all, whatever it says";
+    t.paste();
+    app.frame();
+    try std.testing.expect(workspace.staged_attachment == null);
+    try std.testing.expect(t.hasText("The pasted picture could not be read."));
+
+    // Files come before the picture of them.
+    t.clipboard_files = &.{ path, "/nowhere" };
+    t.paste();
+    app.frame();
+    try std.testing.expect(t.hasText("pasted.png"));
+    try std.testing.expect(t.hasText("Only one file can be attached at a time. This is the first."));
+    try std.testing.expect(workspace.staged_attachment.?.bytes == null);
+    for (0..4000) |_| {
+        app.frame();
+        if (workspace.staged_attachment.?.width != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try std.testing.expect(workspace.staged_attachment.?.width == 12 and workspace.staged_attachment.?.height == 34);
+
+    try t.clipboard.appendSlice(std.testing.allocator, "only words");
+    t.paste();
+    app.frame();
+    try std.testing.expectEqualStrings("only words", app.draft(plain).text());
+    try std.testing.expectEqualStrings("pasted.png", workspace.staged_attachment.?.filename);
+}
+
+test "the file of an attachment is not read by the view, and a folder is no file" {
+    var workspace: @import("Workspace.zig") = .{};
+    defer workspace.deinit(io);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const png = try samplePng(8, 8);
+    defer gpa.free(png);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.png", .data = png });
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    const path = try std.fs.path.join(gpa, &.{ root, "a.png" });
+    defer gpa.free(path);
+    try std.testing.expect(workspace.stageAttachment(io, path));
+    // It is taken over in a later frame.
+    try std.testing.expect(workspace.staged_attachment.?.loading != null and workspace.staged_attachment.?.picture == null);
+    try std.testing.expect(!workspace.stageAttachment(io, root));
+}
+
+const waiting_picture = "Sending when the picture is ready";
+
+/// Attaches the picture and holds it in the state of one on a slow disk, until the flag is true.
+fn stageSlow(app: *App, path: Text) !*std.atomic.Value(bool) {
+    const workspace = &app.state.workspace;
+    try std.testing.expect(workspace.stageAttachment(io, path));
+    const done = &workspace.staged_attachment.?.loading.?.done;
+    for (0..4000) |_| {
+        if (done.load(.acquire)) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    done.store(false, .release);
+    app.frame();
+    return done;
+}
+
+fn write(app: *App, text: Text) void {
+    app.draft(plain).set(text);
+    app.frame();
+}
+
+/// Time for anything that is sent by mistake.
+fn linger(app: *App) !void {
+    for (0..20) |_| {
+        app.frame();
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+}
+
+test "a picture that still loads is sent once it has, with its size, and only once" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    workspace.customization.chat.auto_pictures = false;
+    const png = try samplePng(12, 34);
+    defer gpa.free(png);
+    const path = try sampleFile(&app, "slow.png", png);
+    defer gpa.free(path);
+    for ([_]enum { room, session, sent }{ .room, .sent, .session }) |way| {
+        const done = try stageSlow(&app, path);
+        write(&app, "a caption");
+        try app.click("Send");
+        try std.testing.expect(app.tester.hasText(waiting_picture) and !app.tester.hasText("Remove"));
+        try app.click("Send");
+        try std.testing.expect(workspace.staged_attachment != null);
+        try std.testing.expectEqualStrings("", app.draft(plain).text());
+        const before = app.hub.count("/media/v3/upload");
+        switch (way) {
+            .room => try app.open(other),
+            .session => {
+                try app.click("Sign out");
+                try desktop.settleRequest(&app.state, &app.tester);
+            },
+            .sent => {
+                // Also behind another page.
+                workspace.main_view = .settings;
+                app.frame();
+                done.store(true, .release);
+                const content = try app.sent(2);
+                try App.expectContains(content, "\"w\":12");
+                try App.expectContains(content, "\"h\":34");
+                try App.expectContains(content, "\"body\":\"a caption\"");
+                try std.testing.expectEqualStrings("", app.draft(plain).text());
+                workspace.main_view = .timeline;
+            },
+        }
+        try linger(&app);
+        try std.testing.expect(workspace.staged_attachment == null and !app.tester.hasText(waiting_picture));
+        try std.testing.expectEqual(before + @intFromBool(way == .sent), app.hub.count("/media/v3/upload"));
+        if (way == .room) {
+            // The text is back where it was written.
+            try app.open(plain);
+            try std.testing.expectEqualStrings("a caption", app.draft(plain).text());
+        }
+    }
+}
+
+test "what is written while a sent picture still loads stays out of its caption" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    workspace.customization.chat.auto_pictures = false;
+    const png = try samplePng(12, 34);
+    defer gpa.free(png);
+    const path = try sampleFile(&app, "slow.png", png);
+    defer gpa.free(path);
+
+    var done = try stageSlow(&app, path);
+    write(&app, "for everyone");
+    try app.click("Send");
+    try app.useTool("from bob", "Reply to message");
+    write(&app, "only for bob");
+    // Another attachment does not take its place.
+    try std.testing.expect(!workspace.stageAttachment(io, path));
+    done.store(true, .release);
+    var content = try app.sent(2);
+    try App.expectContains(content, "\"body\":\"for everyone\"");
+    try std.testing.expect(std.mem.find(u8, content, "m.relates_to") == null);
+    try std.testing.expectEqualStrings("only for bob", app.draft(plain).text());
+    try app.click("Send");
+    content = try app.sent(3);
+    try App.expectContains(content, "only for bob");
+    try App.expectContains(content, "m.in_reply_to");
+
+    // What is sent before the picture goes on its own too, as a reply and without one.
+    done = try stageSlow(&app, path);
+    write(&app, "second caption");
+    try app.click("Send");
+    try app.useTool("from bob", "Reply to message");
+    write(&app, "second reply");
+    try app.click("Send");
+    content = try app.sent(4);
+    try App.expectContains(content, "second reply");
+    try App.expectContains(content, "m.in_reply_to");
+    write(&app, "just a text");
+    try app.click("Send");
+    content = try app.sent(5);
+    try App.expectContains(content, "\"body\":\"just a text\"");
+    try App.expectContains(content, "\"msgtype\":\"m.text\"");
+    try std.testing.expect(app.tester.hasText(waiting_picture));
+    done.store(true, .release);
+    content = try app.sent(6);
+    try App.expectContains(content, "\"body\":\"second caption\"");
+    try std.testing.expect(std.mem.find(u8, content, "m.relates_to") == null);
+    try linger(&app);
+    try std.testing.expectEqual(2, app.hub.count("/media/v3/upload"));
+}
+
+test "a picture that waits to be sent can be canceled or fail, and its text comes back beside a newer one" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    workspace.customization.chat.auto_pictures = false;
+    const png = try samplePng(12, 34);
+    defer gpa.free(png);
+    const path = try sampleFile(&app, "slow.png", png);
+    defer gpa.free(path);
+
+    const done = try stageSlow(&app, path);
+    write(&app, "a caption");
+    try app.click("Send");
+    try app.click("Cancel sending");
+    try std.testing.expectEqualStrings("a caption", app.draft(plain).text());
+    try std.testing.expect(app.tester.hasText("Remove") and !app.tester.hasText(waiting_picture));
+
+    try app.click("Send");
+    write(&app, "newer");
+    try app.click("Cancel sending");
+    try std.testing.expectEqualStrings("newer", app.draft(plain).text());
+    try std.testing.expect(app.tester.containsText("a caption"));
+    // The newer text was not written for the picture.
+    try app.click("Send");
+    const content = try app.sent(2);
+    try App.expectContains(content, "\"body\":\"newer\"");
+    try App.expectContains(content, "\"msgtype\":\"m.text\"");
+    app.frame();
+    try std.testing.expectEqualStrings("a caption", app.draft(plain).text());
+
+    // An answer must not take it over either.
+    try app.click("Send");
+    try app.useTool("from bob", "Reply to message");
+    try app.click("Cancel sending");
+    try std.testing.expectEqualStrings("", app.draft(plain).text());
+    app.tester.key(.escape);
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    app.frame();
+    try std.testing.expectEqualStrings("a caption", app.draft(plain).text());
+
+    try app.click("Send");
+    write(&app, "newest");
+    // Nothing can be queued.
+    workspace.worker.storage_failed = true;
+    done.store(true, .release);
+    app.frame();
+    workspace.worker.storage_failed = false;
+    try std.testing.expect(workspace.staged_attachment != null and !app.tester.hasText(waiting_picture));
+    try std.testing.expectEqualStrings("newest", app.draft(plain).text());
+    try linger(&app);
+    try std.testing.expectEqual(0, app.hub.count("/media/v3/upload"));
+    // Leaving the room loses neither text.
+    try app.open(other);
+    try app.open(plain);
+    try std.testing.expectEqualStrings("a caption\nnewest", app.draft(plain).text());
+}
+
+test "an attachment goes with its Remove button, its room and the session" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    const png = try samplePng(8, 8);
+    defer gpa.free(png);
+    app.tester.clipboard_image = png;
+    for (0..3) |way| {
+        app.tester.paste();
+        app.frame();
+        try std.testing.expect(workspace.staged_attachment != null);
+        switch (way) {
+            0 => try app.click("Remove"),
+            1 => {
+                // The room that is open already keeps it.
+                try app.open(plain);
+                try std.testing.expect(workspace.staged_attachment != null);
+                try app.open(other);
+            },
+            else => {
+                try app.click("Sign out");
+                try desktop.settleRequest(&app.state, &app.tester);
+            },
+        }
+        try std.testing.expect(workspace.staged_attachment == null);
+        app.frame();
+        try std.testing.expect(!app.tester.hasText("image.png"));
+    }
 }

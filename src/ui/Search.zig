@@ -488,12 +488,6 @@ pub fn isJumping(self: *const View) bool {
     return if (self.jump) |jump| !jump.done else false;
 }
 
-/// Whether the timeline has to scroll to this message now.
-pub fn wantsScroll(self: *const View, event_id: ?Text) bool {
-    const jump = self.jump orelse return false;
-    return !jump.done and std.mem.eql(u8, jump.event_id, event_id orelse return false);
-}
-
 pub fn isTarget(self: *const View, event_id: ?Text) bool {
     const jump = self.jump orelse return false;
     return std.mem.eql(u8, jump.event_id, event_id orelse return false);

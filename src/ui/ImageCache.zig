@@ -16,6 +16,9 @@ pub const max_entry_bytes: usize = 8 * 1024 * 1024;
 pub const Entry = struct {
     bytes: []u8,
     content_type: ?[]u8,
+    /// Set for `bytes` that are decoded pixels.
+    width: u32 = 0,
+    height: u32 = 0,
     last_used: u64,
 };
 
@@ -25,8 +28,11 @@ pub const AttachmentInfo = struct {
 };
 
 pub const StagedAttachment = struct {
+    /// Only a name where `bytes` is set.
     path: []u8,
     filename: []u8,
+    /// A pasted picture, which is in no file.
+    bytes: ?[]u8 = null,
     size: u64,
     msgtype: matrix.media_events.MediaMsgType,
     content_type: Text,
@@ -34,69 +40,74 @@ pub const StagedAttachment = struct {
     height: ?u64 = null,
     /// The file, for a preview. Null if it is no picture that can be shown.
     picture: ?[]u8 = null,
-    /// Set while the picture is converted.
-    conversion: ?*Conversion = null,
+    /// Set while the picture is read and converted.
+    loading: ?*Loading = null,
+    /// The user sent it before that was done. It goes out with `Workspace.held_caption`.
+    is_sent: bool = false,
     /// The preview is not the file, so its size says nothing.
     converted: bool = false,
     /// Tells pictures apart, also of the same path.
     id: u64 = 0,
 
     pub fn deinit(self: *StagedAttachment, gpa: std.mem.Allocator) void {
-        if (self.picture) |bytes| session_mod.zeroing_gpa.free(bytes);
-        if (self.conversion) |job| job.leave();
+        for ([_]?[]u8{ self.bytes, self.picture }) |kept| if (kept) |bytes| session_mod.zeroing_gpa.free(bytes);
+        if (self.loading) |job| job.leave();
         gpa.free(self.path);
         gpa.free(self.filename);
         self.* = undefined;
     }
 
-    /// Reads the picture. One that NanoUI cannot draw comes later, through `poll`.
+    /// Reads the picture on its own thread, as a disk can be slow. It comes through `poll`.
     pub fn loadPicture(self: *StagedAttachment, io: std.Io) void {
-        const z = session_mod.zeroing_gpa;
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io, self.path, z, .limited(max_entry_bytes)) catch return;
-        if (looksLikeSupportedImage(bytes, null)) {
-            self.picture = bytes;
-        } else {
-            self.conversion = Conversion.start(io, bytes);
-        }
+        self.loading = Loading.start(io, self.path);
+    }
+
+    /// What the composer shows of it.
+    pub fn preview(self: *const StagedAttachment) ?Text {
+        const bytes = self.picture orelse self.bytes orelse return null;
+        return if (bytes.len <= max_entry_bytes) bytes else null;
     }
 
     /// True while the picture is on its way.
     pub fn poll(self: *StagedAttachment) bool {
-        const job = self.conversion orelse return false;
+        const job = self.loading orelse return false;
         if (!job.done.load(.acquire)) return true;
-        if (job.result) |result| {
-            self.picture = result.png;
-            self.width = result.width;
-            self.height = result.height;
+        self.picture = job.picture;
+        job.picture = null;
+        if (job.converted) {
+            self.width = job.width;
+            self.height = job.height;
             self.converted = true;
-            job.result = null;
         }
         job.leave();
-        self.conversion = null;
+        self.loading = null;
         return false;
     }
 };
 
-/// Converts a picture on its own thread, which nobody has to wait for.
-const Conversion = struct {
+/// Reads a picture on its own thread, which nobody has to wait for, and converts one that NanoUI
+/// cannot draw.
+const Loading = struct {
     io: std.Io,
-    bytes: []u8,
-    result: ?Picture.Converted = null,
+    path: []u8,
+    picture: ?[]u8 = null,
+    converted: bool = false,
+    width: ?u64 = null,
+    height: ?u64 = null,
     done: std.atomic.Value(bool) = .init(false),
     /// The thread and the attachment. The last to leave frees it.
     users: std.atomic.Value(u8) = .init(2),
 
     const z = session_mod.zeroing_gpa;
 
-    /// Takes the bytes.
-    fn start(io: std.Io, bytes: []u8) ?*Conversion {
-        const self = z.create(Conversion) catch {
-            z.free(bytes);
+    fn start(io: std.Io, path: Text) ?*Loading {
+        const self = z.create(Loading) catch return null;
+        self.* = .{ .io = io, .path = z.dupe(u8, path) catch {
+            z.destroy(self);
             return null;
-        };
-        self.* = .{ .io = io, .bytes = bytes };
+        } };
         const thread = std.Thread.spawn(.{}, run, .{self}) catch {
-            z.free(bytes);
+            z.free(self.path);
             z.destroy(self);
             return null;
         };
@@ -104,16 +115,30 @@ const Conversion = struct {
         return self;
     }
 
-    fn run(self: *Conversion) void {
-        self.result = Picture.toPng(z, self.io, self.bytes) catch null;
+    fn run(self: *Loading) void {
+        self.load() catch {};
         self.done.store(true, .release);
         self.leave();
     }
 
-    fn leave(self: *Conversion) void {
+    fn load(self: *Loading) !void {
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(self.io, self.path, z, .limited(max_entry_bytes));
+        if (contentType(bytes) != null) {
+            self.picture = bytes;
+            return;
+        }
+        defer z.free(bytes);
+        const result = try Picture.toPng(z, self.io, bytes) orelse return;
+        self.picture = result.png;
+        self.width = result.width;
+        self.height = result.height;
+        self.converted = true;
+    }
+
+    fn leave(self: *Loading) void {
         if (self.users.fetchSub(1, .acq_rel) != 1) return;
-        if (self.result) |result| z.free(result.png);
-        z.free(self.bytes);
+        if (self.picture) |bytes| z.free(bytes);
+        z.free(self.path);
         z.destroy(self);
     }
 };
@@ -162,7 +187,15 @@ pub fn contains(self: *const ImageCache, key: Text) bool {
 pub fn put(self: *ImageCache, key: Text, bytes: Text, content_type: ?Text) bool {
     if (key.len == 0 or bytes.len == 0 or bytes.len > max_entry_bytes or bytes.len > self.cap_bytes) return false;
     if (!looksLikeSupportedImage(bytes, content_type)) return false;
+    return self.insert(key, bytes, content_type, 0, 0);
+}
 
+/// Keeps a copy of a decoded picture, in premultiplied BGRA.
+pub fn putPixels(self: *ImageCache, key: Text, bgra: Text, width: u32, height: u32) bool {
+    return self.insert(key, bgra, null, width, height);
+}
+
+fn insert(self: *ImageCache, key: Text, bytes: Text, content_type: ?Text, width: u32, height: u32) bool {
     const z = session_mod.zeroing_gpa;
     if (self.entries.getPtr(key)) |existing| {
         const next_total = self.total_bytes - existing.bytes.len + bytes.len;
@@ -175,6 +208,8 @@ pub fn put(self: *ImageCache, key: Text, bytes: Text, content_type: ?Text) bool 
         if (existing.content_type) |old_ct| z.free(old_ct);
         existing.bytes = copy;
         existing.content_type = ct_copy;
+        existing.width = width;
+        existing.height = height;
         self.total_bytes = next_total;
         self.clock +%= 1;
         existing.last_used = self.clock;
@@ -193,6 +228,8 @@ pub fn put(self: *ImageCache, key: Text, bytes: Text, content_type: ?Text) bool 
     self.entries.put(z, key_copy, .{
         .bytes = bytes_copy,
         .content_type = ct_copy,
+        .width = width,
+        .height = height,
         .last_used = self.clock,
     }) catch return false;
     self.total_bytes += bytes_copy.len;
@@ -295,7 +332,7 @@ pub fn fittedBox(raw_w: ?u64, raw_h: ?u64, max_w: f32, max_h: f32) ui.Size {
 }
 
 /// The middle square of a picture, as `ui.image` takes it.
-fn middle(size: ui.Size) [4]f32 {
+pub fn middle(size: ui.Size) [4]f32 {
     const x = if (size.w > size.h) (1 - size.h / size.w) / 2 else 0;
     const y = if (size.h > size.w) (1 - size.w / size.h) / 2 else 0;
     return .{ x, y, 1 - x, 1 - y };
@@ -342,9 +379,8 @@ pub fn inferAttachment(path: Text) AttachmentInfo {
 }
 
 pub fn readFileSize(io: std.Io, path: Text) !u64 {
-    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const stat = try file.stat(io);
+    // Not opened, as a pipe would wait for its writer.
+    const stat = try std.Io.Dir.cwd().statFile(io, path, .{});
     if (stat.kind != .file) return error.NotRegularFile;
     return stat.size;
 }

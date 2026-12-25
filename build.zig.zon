@@ -3,8 +3,8 @@
     .version = "0.1.0-dev",
     .dependencies = .{
         .nanoui = .{
-            .url = "git+https://github.com/justrach/nanoui#c34e7dd8aac741fd4bcf2c6527f3ecd4069a76b1",
-            .hash = "nanoui-0.16.2-we0KMRa5jQCvqX-FIFiOKhZk_UoWtr0o5jXpsEYHsKCM",
+            .url = "git+https://github.com/akiidjk/nanoui?ref=zatrix#38c9eb6260873163152bc65815045a61757b1fe2",
+            .hash = "nanoui-0.16.2-we0KMRRekQAJkNRrniw69hVlSFFYNXztYfNR9her-oV6",
         },
         .matrix_sdk = .{
             .url = "https://github.com/akiidjk/matrix-sdk-zig/archive/refs/tags/v1.3.0.tar.gz",
@@ -14,6 +14,16 @@
         .libwebp = .{
             .url = "git+https://github.com/webmproject/libwebp#4fa21912338357f89e4fd51cf2368325b59e9bd9",
             .hash = "N-V-__8AAEIyewDs-Qt2FWog6ZRUCvQm_27MKKOfSk54_teC",
+        },
+        // v1.6.1, BSD-3-Clause. Only the decoder is compiled.
+        .libopus = .{
+            .url = "git+https://github.com/xiph/opus#22244de5a79bd1d6d623c32e72bf1954b56235be",
+            .hash = "N-V-__8AACFzKgFqLpjLjErvlhtptZ-SwhDnQETUyUCS8SEQ",
+        },
+        // 0.11.26, public domain or MIT-0. `src/sound.c` says what is compiled.
+        .miniaudio = .{
+            .url = "git+https://github.com/mackron/miniaudio#877ea4a7c2601c7b0f2a44e83dfac42e6470fea6",
+            .hash = "N-V-__8AAOYywgAhjsrAElPOjbuG-0yZyujq-XyG4tf353h2",
         },
     },
     .minimum_zig_version = "0.17.0",

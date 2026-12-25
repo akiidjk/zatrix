@@ -5,6 +5,7 @@ const ui = nanoui.ui;
 const design = @import("design.zig");
 const Gallery = @import("Gallery.zig");
 const Inbox = @import("Inbox.zig");
+const Tray = @import("ui/Tray.zig").Tray(nanoui.App, nanoui.Tray);
 pub const Notify = @import("notify.zig");
 pub const SecretStore = @import("SecretStore.zig");
 pub const session_mod = @import("session.zig");
@@ -29,10 +30,18 @@ fn hasLinuxSessionBus(vars: *const std.process.Environ.Map, io: std.Io) bool {
 }
 
 pub fn main(init: nanoui.Init) !void {
+    const args = if (nanoui.Init == std.process.Init) init.minimal.args else init.args;
+    {
+        // Before anything else: the helper has a sandbox to enter.
+        var iter = try args.iterateAllocator(gpa);
+        defer iter.deinit();
+        _ = iter.next();
+        if (iter.next()) |arg| if (std.mem.eql(u8, arg, SoundHelper.flag)) SoundHelper.run();
+    }
     if (nanoui.Init == std.process.Init and @import("builtin").os.tag == .linux) {
-        var args = init.minimal.args.iterate();
-        _ = args.next();
-        if (args.next()) |arg| if (std.mem.eql(u8, arg, Picture.helper_flag)) return Picture.serve(gpa, init.io, args.next() orelse return error.MissingArgument);
+        var iter = args.iterate();
+        _ = iter.next();
+        if (iter.next()) |arg| if (std.mem.eql(u8, arg, Picture.helper_flag)) return Picture.serve(gpa, init.io, iter.next() orelse return error.MissingArgument);
     }
     const app = try nanoui.App.create(init, .{ .name = "Zatrix" });
     defer app.destroy();
@@ -44,7 +53,6 @@ pub fn main(init: nanoui.Init) !void {
     const fallback = if (state.data_root.len == 0) try std.fs.path.join(gpa, &.{ vars.get("HOME") orelse "", ".local", "share" }) else null;
     defer if (fallback) |path| gpa.free(path);
     if (fallback) |path| state.data_root = path;
-    const args = if (nanoui.Init == std.process.Init) init.minimal.args else init.args;
     var iter = try args.iterateAllocator(gpa);
     defer iter.deinit();
     while (iter.next()) |arg| {
@@ -52,6 +60,7 @@ pub fn main(init: nanoui.Init) !void {
         if (std.mem.eql(u8, arg, "--paper")) state.forced_theme = 1;
         if (std.mem.eql(u8, arg, "--components")) state.components = true;
     }
+    var with_tray = false;
     if (!state.preview and !state.components) {
         const choices = state.preferences.load(app.io, state.data_root);
         state.gallery.preset = choices.theme;
@@ -60,6 +69,7 @@ pub fn main(init: nanoui.Init) !void {
         const has_session_bus = hasLinuxSessionBus(&vars, app.io);
         state.secret_store = SecretStore.platform(has_session_bus, &state.data_root);
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
+        with_tray = builtin.os.tag != .linux or has_session_bus;
     }
     state.workspace.settings.save_failed = state.preferences.unreadable;
     if (state.forced_theme) |theme| state.gallery.preset = theme;
@@ -70,12 +80,17 @@ pub fn main(init: nanoui.Init) !void {
         .height = 720,
         .content = .{ .view = state.uiView() },
     });
+    var tray: Tray = .{ .app = app, .io = app.io, .setup = &state.workspace.setup };
+    if (with_tray) tray.start();
+    defer tray.stop();
+    state.tray = &tray;
     try app.run();
 }
 
 const matrix = @import("matrix");
 const Picture = @import("Picture.zig");
 const Preferences = @import("Preferences.zig");
+const SoundHelper = @import("SoundHelper.zig");
 const auth = matrix.auth;
 const gpa = std.heap.c_allocator;
 
@@ -297,6 +312,8 @@ pub const State = struct {
     pending: ?std.Io.Future(Result) = null,
     pending_kind: PendingKind = .none,
     done: std.atomic.Value(bool) = .init(false),
+    /// Null in tests.
+    tray: ?*Tray = null,
 
     pub fn uiView(self: *State) ui.View {
         var v = ui.View.init(self, State.view);
@@ -327,6 +344,7 @@ pub const State = struct {
         if (!self.components and (self.preview or self.session != null)) {
             self.workspace.afterFrame(c);
         }
+        if (self.tray) |tray| tray.update(self.workspace.counts, c.input.window_active);
     }
 
     fn clearSecrets(self: *State) void {
@@ -495,6 +513,12 @@ pub const State = struct {
     }
 
     pub fn view(self: *State, c: *ui.Context) void {
+        // Nobody reads in a hidden window, and not every system says at once that it is not active.
+        const window_active = c.input.window_active;
+        defer c.input.window_active = window_active;
+        if (self.tray) |tray| if (tray.isHidden()) {
+            c.input.window_active = false;
+        };
         if (self.pending) |*job| if (self.done.load(.acquire)) {
             self.finish(job.await(self.io));
         };
@@ -693,6 +717,8 @@ test {
     _ = @import("Workspace.zig");
     _ = @import("ui/Highlight.zig");
     _ = @import("ui/MessageText.zig");
+    _ = @import("ui/TimelineRows.zig");
+    _ = @import("ui/Tray.zig");
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
     _ = @import("encryption_test.zig");
@@ -700,6 +726,13 @@ test {
     _ = @import("moderation_test.zig");
     _ = @import("profile_test.zig");
     _ = @import("search_tests.zig");
+    _ = @import("timeline_test.zig");
+    _ = @import("media_player_test.zig");
+    _ = @import("playback_test.zig");
+    _ = @import("OggOpus.zig");
+    _ = @import("sandbox.zig");
+    _ = SoundHelper;
+    _ = @import("Sound.zig");
 }
 
 test "build details open and close without a session" {
@@ -736,6 +769,19 @@ test "build details Close link stays reachable near the bottom edge" {
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("About this build"));
     try std.testing.expect(!state.details);
+}
+
+test "the counts for the tray add up the rooms and end with the session" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, state.uiView(), .{ .width = 1160, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    try std.testing.expectEqual(3 + 2, state.workspace.counts.unread);
+    try std.testing.expectEqual(1, state.workspace.counts.mentions);
+    state.workspace.resetSession(state.io, &tester.ctx);
+    try std.testing.expectEqual(0, state.workspace.counts.unread + state.workspace.counts.mentions);
 }
 
 test "empty sign-in stays offline and explains required fields" {
@@ -1936,6 +1982,15 @@ test "timeline groups adjacent messages within 5 minutes and shows UTC date divi
     // Non-highlight unread badge shows plain count `3`.
     try std.testing.expect(tester.hasText("3"));
     tester.ctx.input.window_active = true;
+    // Nor is it read while the tray hides the window, whatever the system says.
+    var app: nanoui.App = undefined;
+    app.windows = .empty;
+    var tray: Tray = .{ .app = &app, .io = io, .setup = &state.workspace.setup };
+    state.tray = &tray;
+    tester.settle(0.05);
+    try std.testing.expect(tester.hasText("3"));
+    try std.testing.expect(tester.ctx.input.window_active);
+    state.tray = null;
     tester.settle(0.05);
     try std.testing.expect(!tester.hasText("3"));
     // Both UTC dates appear as dividers.
@@ -2031,10 +2086,7 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
     var frames_after: usize = 0;
     for (0..2000) |_| {
         tester.frame();
-        const now_at = for (tester.ctx.nodes.items) |node| {
-            // A copy that nobody sees tells the height of what comes above.
-            if (node.content == .text and node.rect.y > -1000 and std.mem.eql(u8, node.content.text.str, "Msg 20")) break node.rect;
-        } else return error.TextNotFound;
+        const now_at = tester.findText("Msg 20") orelse return error.TextNotFound;
         try std.testing.expect(@abs(now_at.y - anchor_before_prepend.y) <= 2.0);
         if (state.workspace.reader.messages.items.len == 70) frames_after += 1;
         if (frames_after == 10) break;
@@ -2079,14 +2131,14 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
     const anchor_after_live = tester.findText(anchor_lbl) orelse return error.TextNotFound;
     try std.testing.expect(@abs(anchor_after_live.y - visible_y) <= 2.0);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
-    try std.testing.expect(tester.hasText("New messages"));
+    try std.testing.expect(rs.rows.unreadRow() != null);
     try std.testing.expect(tester.hasText("Jump to latest (2 new)"));
 
     // Clicking Jump to latest scrolls to end and clears the unread boundary.
     try tester.clickText("Jump to latest (2 new)");
     tester.settle(0.2);
     try std.testing.expect(ui.scrollAtEnd(&tester.ctx, scroll_id));
-    try std.testing.expect(!tester.hasText("New messages"));
+    try std.testing.expect(!tester.hasText("New messages") and rs.rows.unreadRow() == null);
     try std.testing.expect(!tester.hasText("Jump to latest"));
 
     // Sign-out clears per-room timeline state and NanoUI scroll maps.
@@ -2196,7 +2248,11 @@ test "timeline preserves scroll and unread across room switches, compact resize,
     const mid = ui.scrollMax(&tester.ctx, scroll_id_a) * 0.4;
     ui.setScrollOffset(&tester.ctx, scroll_id_a, .y, mid);
     tester.settle(0.2);
-    const saved_offset = ui.scrollOffset(&tester.ctx, scroll_id_a, .y);
+    const saved_top = rs_a.list.top() orelse return error.NoVisibleAnchor;
+    var saved_buf: [32]u8 = undefined;
+    const saved_text = try std.fmt.bufPrint(&saved_buf, "RoomA msg {d}", .{saved_top});
+    // From the top of the timeline, which a notice can move.
+    const saved_y = (tester.findText(saved_text) orelse return error.TextNotFound).y - tester.ctx.rects.get(scroll_id_a).?.y;
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id_a));
 
     // Deliver 1 own message + 2 remote messages -> own message is excluded from unread count.
@@ -2207,7 +2263,7 @@ test "timeline preserves scroll and unread across room switches, compact resize,
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
     }
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("New messages"));
+    try std.testing.expect(rs_a.rows.unreadRow() != null);
     try std.testing.expect(tester.hasText("Jump to latest (2 new)"));
 
     // Resize into compact mode (< 700) and back (>= 700): scroll_id and reading state stay intact.
@@ -2232,11 +2288,11 @@ test "timeline preserves scroll and unread across room switches, compact resize,
     try waitText(&state, &tester, "Could not refresh messages");
     state.data_root = root;
     try tester.clickText("Reload");
-    try waitText(&state, &tester, "RoomA msg 39");
+    try waitText(&state, &tester, saved_text);
     tester.settle(0.2);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id_a));
-    try std.testing.expect(@abs(ui.scrollOffset(&tester.ctx, scroll_id_a, .y) - saved_offset) <= 2.0);
-    try std.testing.expect(tester.hasText("New messages"));
+    try std.testing.expect(@abs((tester.findText(saved_text) orelse return error.TextNotFound).y - tester.ctx.rects.get(scroll_id_a).?.y - saved_y) <= 2.0);
+    try std.testing.expect(rs_a.rows.unreadRow() != null);
     try std.testing.expect(tester.hasText("Jump to latest (2 new)"));
 
     // Sign-out purges scroll + overscroll maps for all visited timeline and conversation-list IDs.
@@ -2244,7 +2300,9 @@ test "timeline preserves scroll and unread across room switches, compact resize,
     defer tracked_ids.deinit(gpa);
     var seen_it = state.workspace.seen_scroll_ids.keyIterator();
     while (seen_it.next()) |id| try tracked_ids.append(gpa, id.*);
-    try std.testing.expect(tracked_ids.items.len >= 2);
+    var states = state.workspace.room_states.valueIterator();
+    while (states.next()) |visited| try tracked_ids.append(gpa, visited.scroll_id);
+    try std.testing.expect(tracked_ids.items.len >= 3);
     for (tracked_ids.items) |id| try tester.ctx.overscroll.put(tester.ctx.gpa, id, -12.0);
     try tester.clickText("Sign out");
     try settleRequest(&state, &tester);
@@ -2329,10 +2387,8 @@ test "live sync burst of 55 messages keeps scrolled-up anchor without eviction a
     // Stay on default 50-event window (Msg 10..59) and scroll up to Msg 20.
     const rs = state.workspace.room_states.getPtr("!burst:matrix.test") orelse return error.MissingRoomState;
     const scroll_id = rs.scroll_id;
-    const box_rect = tester.ctx.rects.get(scroll_id) orelse return error.MissingScrollRect;
-    const msg20_init = tester.findText("Msg 20") orelse return error.TextNotFound;
-    const cur_scroll = ui.scrollOffset(&tester.ctx, scroll_id, .y);
-    ui.setScrollOffset(&tester.ctx, scroll_id, .y, @max(0, cur_scroll + (msg20_init.y - (box_rect.y + 40))));
+    // Under the bar that loads older messages.
+    rs.list.scrollToIndex(&tester.ctx, 1 + 10, 40);
     tester.settle(0.2);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id));
     const anchor_before = tester.findText("Msg 20") orelse return error.TextNotFound;
@@ -2347,7 +2403,7 @@ test "live sync burst of 55 messages keeps scrolled-up anchor without eviction a
     tester.settle(0.2);
     const anchor_after = tester.findText("Msg 20") orelse return error.TextNotFound;
     try std.testing.expect(@abs(anchor_after.y - anchor_before.y) <= 2.0);
-    try std.testing.expect(tester.hasText("New messages"));
+    try std.testing.expect(rs.rows.unreadRow() != null);
     try std.testing.expect(tester.hasText("Jump to latest (55 new)"));
 }
 
@@ -2516,7 +2572,7 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
     }
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("New messages"));
+    try std.testing.expect(rs.rows.unreadRow() != null);
     try std.testing.expect(tester.hasText("Jump to latest (55 new)"));
 
     // Scroll onto a synced message from the first burst (setting `anchor_pos` while `last_seen_pos`
@@ -2524,7 +2580,7 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
     const synced_pos = ui.scrollMax(&tester.ctx, rs.scroll_id) * 0.4;
     ui.setScrollOffset(&tester.ctx, rs.scroll_id, .y, synced_pos);
     tester.settle(0.2);
-    try std.testing.expect(rs.anchor_pos != null and rs.last_seen_pos == null);
+    try std.testing.expect(rs.pinnedMinPos() != null and rs.last_seen_pos == null);
     server.mode.store(3, .release);
     for (0..4000) |_| {
         tester.settle(0.05);
@@ -3006,6 +3062,11 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("sample.png"));
     try std.testing.expect(tester.hasText("image"));
+    for (0..4000) |_| {
+        if (state.workspace.staged_attachment.?.width != null) break;
+        tester.settle(0.05);
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
     // The size goes with the message, so others can keep room for the picture.
     try std.testing.expectEqual(@as(?u64, png_width), state.workspace.staged_attachment.?.width);
     try std.testing.expectEqual(@as(?u64, png_height), state.workspace.staged_attachment.?.height);
@@ -3127,6 +3188,11 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     try std.testing.expect(state.workspace.stageAttachment(io, png_path));
     tester.ctx.changed = true;
     tester.settle(0.1);
+    for (0..4000) |_| {
+        if (state.workspace.staged_attachment.?.width != null) break;
+        tester.settle(0.05);
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
     try std.testing.expectEqual(@as(?u64, 20), state.workspace.staged_attachment.?.width);
     try std.testing.expectEqual(@as(?u64, 60), state.workspace.staged_attachment.?.height);
 
@@ -3945,7 +4011,7 @@ test "sign-in screen theme toggle, password reveal scrub, and locked keyring car
     try std.testing.expect(!tester.ctx.theme.dark);
     try std.testing.expectEqualStrings("@alex:zatrix.dev", state.user.text());
 
-    // Password reveal toggles masking while still scrubbing NanoUI undo history.
+    // Password reveal toggles masking while NanoUI keeps no undo history.
     try tester.clickText("Enter password");
     tester.typeText("synthetic-secret");
     tester.settle(0.1);
@@ -3954,7 +4020,7 @@ test "sign-in screen theme toggle, password reveal scrub, and locked keyring car
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("synthetic-secret"));
     try std.testing.expect(tester.hasText("Hide"));
-    // Undo history must remain scrubbed even while revealed.
+    // There is nothing to undo, also while revealed.
     _ = tester.shortcut(.{ .key = 'z', .cmd = true });
     try std.testing.expectEqualStrings("synthetic-secret", state.password.text());
     // Switching to registration re-masks and clears the password.
@@ -3969,6 +4035,30 @@ test "sign-in screen theme toggle, password reveal scrub, and locked keyring car
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Keyring locked"));
     try std.testing.expect(tester.hasText("Retry keyring"));
+}
+
+test "a password has no undo history, masked or revealed" {
+    var state: State = .{ .io = std.testing.io };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    try tester.clickText("Enter password");
+    for ([_]bool{ false, true }) |revealed| {
+        if (revealed) {
+            try tester.clickText("Show");
+            state.password.focus();
+            tester.settle(0.2);
+        }
+        tester.typeText("synthetic");
+        tester.settle(0.1);
+        const edit = tester.ctx.edits.getPtr(state.password.last_id) orelse return error.MissingField;
+        for (edit.undo.snaps) |snap| try std.testing.expectEqual(0, snap.bytes.len);
+        const before = state.password.text().len;
+        _ = tester.shortcut(.{ .key = 'z', .cmd = true });
+        try std.testing.expectEqual(before, state.password.text().len);
+    }
 }
 
 test "workspace Stitch polish: Space identity banner, Settings preview, and Privacy link preview" {

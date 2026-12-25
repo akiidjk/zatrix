@@ -75,7 +75,13 @@ pub const Request = union(enum) {
     /// Writes a new file that only the user can read, and never replaces one.
     save_recovery_key: struct { path: Text, recovery_key: Text },
 
-    fetch_media: struct { source: matrix.media_events.Source, content_type: ?Text = null, max_bytes: u64 = @import("Media.zig").max_fetch_bytes },
+    fetch_media: struct {
+        source: matrix.media_events.Source,
+        content_type: ?Text = null,
+        max_bytes: u64 = @import("Media.zig").max_fetch_bytes,
+        /// A sound to play, which is no picture to convert or keep.
+        for_player: bool = false,
+    },
     fetch_thumbnail: Thumbnail,
     save_media: struct { source: matrix.media_events.Source, path: Text, overwrite: bool = false },
     send_media: SendMedia,
@@ -151,12 +157,16 @@ pub const Thumbnail = struct {
     width: u32,
     height: u32,
     method: matrix.media.ThumbnailMethod = .scale,
+    /// Asks for `Outcome.still`, with neither side longer than this.
+    still: ?u32 = null,
 };
 
 pub const SendMedia = struct {
     room_id: Text,
-    /// Local file to upload.
+    /// Local file to upload. Only the name where `bytes` has the content.
     path: Text,
+    /// Content that is in no file and must not get into one, as a pasted picture.
+    bytes: ?Text = null,
     msgtype: matrix.media_events.MediaMsgType = .file,
     content_type: Text = "application/octet-stream",
     caption: ?Text = null,
@@ -225,6 +235,8 @@ pub const Outcome = union(enum) {
     recovered: Crypto.Recovered,
     imported: Crypto.ImportResult,
     media: struct { bytes: Text, content_type: ?Text },
+    /// Premultiplied BGRA of the first frame.
+    still: struct { bgra: Text, width: u32, height: u32 },
     sent: struct { event_id: Text },
     failed: Failure,
 };

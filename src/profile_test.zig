@@ -16,10 +16,13 @@ fn png(shade: u8) ![]u8 {
     return ui.png.encode(gpa, .{ .bytes = &pixels, .width = 96, .height = 96 });
 }
 
+/// How often a picture is drawn, from its pixels and never from the file, which could move.
 fn drawn(app: *App, bytes: Text) usize {
+    const wanted = ui.decodeImage(gpa, bytes, 96) catch return 0;
+    defer wanted.deinit(gpa);
     var count: usize = 0;
     for (app.tester.ctx.nodes.items) |node| {
-        if (node.content == .image and node.content.image.source == .encoded and std.mem.eql(u8, node.content.image.source.encoded, bytes)) count += 1;
+        if (node.content == .image and node.content.image.source == .pixels and std.mem.eql(u8, node.content.image.source.pixels.bgra, wanted.bgra)) count += 1;
     }
     return count;
 }
@@ -72,6 +75,18 @@ test "the picture of a user shows wherever the user does, and loads once" {
     try std.testing.expectEqual(2, app.hub.count(thumbnails));
 }
 
+test "the moving picture of a user stands still" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const gif = @embedFile("testdata/moving.gif");
+    try setPicture(&app, bob, try app.hub.addMedia(gif));
+    try waitDrawn(&app, gif, 2);
+    app.frame();
+    try std.testing.expect(app.tester.ctx.gif_due == null);
+    try std.testing.expectEqual(0, app.tester.text.images.anims.players.count());
+}
+
 test "pictures of users load only where pictures may load by themselves" {
     var app: App = undefined;
     try app.start(alice, "{}");
@@ -122,20 +137,27 @@ test "only pictures in view load, few at a time, and those lost with the connect
 }
 
 test "a picture that is much too large for its place is not kept" {
-    var avatars: @import("ui/Avatars.zig") = .{};
-    defer avatars.deinit();
-    const uri = try @import("matrix").MxcUri.parse("mxc://matrix.test/large");
-    var action = try @import("Inbox.zig").Action.init(7, .{ .fetch_thumbnail = .{ .content = .{ .msgtype = .image, .body = "", .source = .{ .plain = uri } }, .width = 96, .height = 96 } });
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const avatars = &app.state.workspace.avatars;
     const small = try png(1);
     defer gpa.free(small);
-    const large = try action.arena.allocator().alloc(u8, 1024 * 1024);
+    const large = try gpa.alloc(u8, 1024 * 1024);
+    defer gpa.free(large);
     @memset(large, 0);
     @memcpy(large[0..small.len], small);
-    action.outcome = .{ .media = .{ .bytes = large, .content_type = "image/png" } };
-    try avatars.loading.put(gpa, 7, {});
-    try std.testing.expect(avatars.complete(&action));
+    const url = try app.hub.addMedia(large);
+    try setPicture(&app, bob, url);
+    const key = try std.fmt.allocPrint(gpa, "avatar:{s}", .{url});
+    defer gpa.free(key);
+    for (0..4000) |_| {
+        app.frame();
+        if (avatars.cache.contains(key)) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
     // Known as broken, so it is not asked for again.
-    try std.testing.expectEqual(0, avatars.cache.peek("avatar:mxc://matrix.test/large").?.len);
+    try std.testing.expectEqual(0, (avatars.cache.peek(key) orelse return error.PictureTimeout).len);
 }
 
 test "the own name and picture change in the settings and can be removed" {

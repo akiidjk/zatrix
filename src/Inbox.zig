@@ -12,6 +12,7 @@ pub const Notices = @import("client/Notices.zig");
 pub const PushRules = @import("client/PushRules.zig");
 pub const Moderation = @import("client/Moderation.zig");
 const Search = @import("client/Search.zig");
+const player_view = @import("ui/MediaPlayer.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
 const Session = matrix.auth.Session;
@@ -99,6 +100,8 @@ pub const Message = struct {
     trust_state: Crypto.Trust = .none,
     /// Set for images, files, audio and video. Pass its source to `Action.Request.fetch_media`.
     media: ?matrix.media_events.MediaContent = null,
+    /// Of a voice message.
+    waveform: ?player_view.Waveform = null,
     /// Reconciled M9 relationship metadata.
     edited: bool = false,
     redacted: bool = false,
@@ -230,6 +233,7 @@ fn messageFromValue(a: std.mem.Allocator, event: std.json.Value) !?Message {
 fn messageWithContent(a: std.mem.Allocator, event: std.json.Value, content: std.json.Value) !?Message {
     var result = try messageEnvelope(a, event, string(content, "body") orelse return null) orelse return null;
     result.media = try Media.parse(a, content);
+    if (result.media != null and result.media.?.msgtype == .audio) result.waveform = waveform(content);
     if (string(content, "msgtype")) |msgtype| result.msgtype = try a.dupe(u8, msgtype);
     if (field(content, "m.mentions")) |mentions| {
         if (field(mentions, "room")) |room| result.mentions_room = room == .bool and room.bool;
@@ -240,6 +244,18 @@ fn messageWithContent(a: std.mem.Allocator, event: std.json.Value, content: std.
         };
     }
     return result;
+}
+
+/// The SDK keeps numbers as their text, which `parseWaveform` does not know.
+fn waveform(content: std.json.Value) ?player_view.Waveform {
+    const audio = field(content, "org.matrix.msc1767.audio") orelse return null;
+    const samples = field(audio, "waveform") orelse return null;
+    if (samples != .array) return null;
+    for (samples.array.items) |*sample| if (sample.* == .number_string) {
+        const value = std.fmt.parseInt(i64, sample.number_string, 10) catch return null;
+        sample.* = .{ .integer = value };
+    };
+    return player_view.parseWaveform(content);
 }
 
 fn messageEnvelope(a: std.mem.Allocator, event: std.json.Value, body: Text) !?Message {

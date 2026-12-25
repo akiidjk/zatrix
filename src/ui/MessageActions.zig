@@ -1,7 +1,6 @@
 //! Reply, edit, react, delete and thread actions on messages, and the composer mode they set.
 //! A request shows as done at once (`project`), until a sync delivers the result or it fails.
 const std = @import("std");
-const builtin = @import("builtin");
 const nanoui = @import("nanoui");
 const matrix = @import("matrix");
 const ui = nanoui.ui;
@@ -16,16 +15,6 @@ const Text = []const u8;
 const gpa = std.heap.c_allocator;
 
 pub const reaction_keys = [_]Text{ "👍", "👎", "❤️", "😄", "🎉", "👀" };
-const reaction_names = [_]Text{ "Like", "Dislike", "Love", "Laugh", "Party", "Eyes" };
-
-/// How a reaction is shown. NanoUI draws no colour emoji on Linux, so the fixed set has names
-/// there, while the server still gets the emoji.
-pub fn reactionLabel(key: Text) Text {
-    if (builtin.os.tag == .linux) for (reaction_keys, reaction_names) |known, name| {
-        if (std.mem.eql(u8, key, known)) return name;
-    };
-    return key;
-}
 
 /// What the current frame shows. Set before any other function of a frame is called.
 pub const Env = struct {
@@ -789,7 +778,7 @@ pub fn bar(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
         },
         .react => for (reaction_keys) |key| {
             ui.key(c, key);
-            if (ui.button(c, reactionLabel(key), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) {
+            if (ui.button(c, key, .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) {
                 // Choosing a reaction that is already there keeps it.
                 if (!reacted(m, key)) self.toggle(m, key);
                 done = true;
@@ -839,12 +828,12 @@ pub fn pills(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbox
     defer row.end();
     for (m.reactions) |r| {
         const env = self.env orelse {
-            design.badge(c, c.print("{s} {d}", .{ reactionLabel(r.key), r.count }), sys.tokens.surface_low, sys.theme.text, sys.tokens.outline_variant);
+            design.badge(c, c.print("{s} {d}", .{ r.key, r.count }), sys.tokens.surface_low, sys.theme.text, sys.tokens.outline_variant);
             continue;
         };
         const disabled = !actionable(m) or (!env.can_send and !r.reacted_by_me);
         ui.key(c, r.key);
-        if (ui.button(c, c.print("{s} {d}", .{ reactionLabel(r.key), r.count }), .{ .variant = if (r.reacted_by_me) .primary else .secondary, .size = 11, .focusable = true, .disabled = disabled }).clicked) {
+        if (ui.button(c, c.print("{s} {d}", .{ r.key, r.count }), .{ .variant = if (r.reacted_by_me) .primary else .secondary, .size = 11, .focusable = true, .disabled = disabled }).clicked) {
             self.toggle(m, r.key);
             c.changed = true;
         }

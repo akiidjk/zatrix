@@ -16,6 +16,21 @@ The SDK targets Matrix v1.19. The desktop uses the [Matrix v1.20 legacy login fl
 
 [Matrix v1.20 registration](https://spec.matrix.org/v1.20/client-server-api/#post_matrixclientv3register) supports several verification flows. Zatrix handles direct success, dummy verification and an invitation token with an optional final dummy stage. The offline suite checks stage selection, unsupported terms, keyboard navigation and clearing secrets when switching forms.
 
+## Sound
+
+No test opens a sound device: `Sound.output` selects the null device of miniaudio, which only keeps the time. One test on Linux points libpulse at a socket that never answers, and is skipped without that library. To try a real server, start PipeWire with a null sink in a container without `/dev/snd` and with its own `XDG_RUNTIME_DIR`, never the one of your session. The tests start the real program as the helper, and shell scripts as bad ones that crash, hang or talk nonsense. On Windows the scripts are left out.
+
+`zig build test -Dtest-filter=damaged -Dfuzz-rounds=100000` tries more damaged Opus files than the usual 300. The checksums of their pages are repaired first, or the reader would drop every damaged page.
+
+The clips in `src/testdata` are generated tones of 500 Hz. With ffmpeg and `-map_metadata -1 -fflags +bitexact -flags:a +bitexact`:
+
+| File | Input (`-f lavfi -i`) | Options |
+| --- | --- | --- |
+| `mono.ogg` | `sine=f=500:r=48000:d=1` | `-c:a libopus -b:a 12k -application voip -frame_duration 20 -page_duration 100000` |
+| `stereo.ogg` | `aevalsrc=0.2*sin(2*PI*500*t)\|0.05*sin(2*PI*500*t):s=48000:d=0.5` | `-c:a libopus -b:a 24k -frame_duration 120` |
+| `tone.mp3` | `sine=f=500:r=24000:d=1` | `-c:a libmp3lame -b:a 16k -id3v2_version 0` |
+| `tone.flac` | `sine=f=500:r=8000:d=0.25` | `-c:a flac -sample_fmt s16` |
+
 ## Appearance
 
 Headless tests cover the dark default, switching presets, keeping the username across navigation, filtering sample rooms and returning to sign-in at 375 points wide. Capture the catalog on Linux with `zig build run -- --components --nanoui-snapshot=zig-out/components.png`.
@@ -33,6 +48,8 @@ zig build test-secret-store
 ```
 
 `zig build test-notify` runs `src/notify_probe.zig` against `src/notify_server.py` (needs `python3` with PyGObject) on a private session bus that activates no service, so no notification reaches the desktop.
+
+The tray tests in `src/ui/Tray.zig` replace the app and its icon with fakes, so no test reaches D-Bus or a system tray. Check the real icon, its menu and hiding the window by hand on each desktop.
 
 `zig build synapse -Dcrypto=true` adds the encrypted scenario in `src/synapse_crypto.zig` to the live Synapse test. Two disposable users drive the desktop state, its worker and `Action` requests with fake secret stores: an encrypted room with invite and join, messages in both directions rendered in each window and stored as `m.room.encrypted` on the server, cross-signing (password authentication when replacing the identity), key backup, recovery on a second device, SAS verification and a restart of both devices of one user. It logs no secrets or message text.
 

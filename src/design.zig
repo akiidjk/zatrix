@@ -155,13 +155,27 @@ pub fn takeListKey(c: *ui.Context, choosing: bool) ?ListKey {
     return key;
 }
 
-/// A text field for messages. Its result says whether to send.
+/// The text area for messages, for a box that frames it. Its result says whether to send.
 pub fn composer(c: *ui.Context, sys: System, text: *ui.TextBuffer, placeholder: []const u8, size: f32) ui.TextFieldResult {
-    const shift = c.input.shift;
-    defer c.input.shift = shift;
-    // The field starts a new line with Shift+Enter.
-    if (!sys.chat.enter_sends and c.input.key == .enter and !c.input.ctrl and !c.input.cmd) c.input.shift = true;
-    return ui.textField(c, text, .{ .placeholder = placeholder, .width = .fill, .size = size, .multiline = true });
+    // One line is a small target, so the space around it takes clicks too.
+    const box = ui.div(c).column().wFull().px(4).py(7);
+    defer box.end();
+    if (box.clicked()) text.focus();
+    if (c.hot == box.id()) {
+        c.cursor_hand = false;
+        c.cursor_text = true;
+    }
+    // Offered first on every system. As a key, macOS gives the field another command or none.
+    const enter = ui.Shortcut.enter;
+    const sends = c.focus_is_text and c.focus == text.last_id and
+        (c.shortcut(.{ .key = enter, .cmd = true }) or c.shortcut(.{ .key = enter, .ctrl = true }));
+    var result = ui.textArea(c, text, .{
+        .placeholder = placeholder,
+        .size = size,
+        .submit_on_return = sys.chat.enter_sends or c.input.ctrl or c.input.cmd,
+    });
+    result.submitted = result.submitted or sends;
+    return result;
 }
 
 /// Semantic and surface tokens beyond NanoUI's base `ui.Theme`.
@@ -269,6 +283,7 @@ pub const System = struct {
         c.reduced_motion = self.reduced_motion or c.reduce_motion;
         c.theme = self.theme;
         c.theme_chosen = self.theme;
+        c.focus_ring = .{ .color = self.theme.text };
     }
 
     pub fn withCustomization(self: System, cust: ThemeCustomization) System {
@@ -331,11 +346,11 @@ pub const System = struct {
             .password = secret,
             .width = .fill,
         });
-        if (secret) scrubUndo(c, buf.last_id);
         return result.submitted;
     }
 
-    /// Secret input with a visibility toggle. Always scrubs NanoUI undo history even while revealed.
+    /// Secret input with a visibility toggle. The buffer stays a secret to NanoUI while it is
+    /// revealed, so it never has an undo history.
     pub fn fieldSecret(self: System, c: *ui.Context, buf: *ui.TextBuffer, label: []const u8, hint: []const u8, revealed: *bool) bool {
         const group = ui.div(c).column().wFull().gap(6);
         defer group.end();
@@ -360,16 +375,7 @@ pub const System = struct {
             .password = !revealed.*,
             .width = .fill,
         });
-        scrubUndo(c, buf.last_id);
         return result.submitted;
-    }
-
-    fn scrubUndo(c: *ui.Context, id: u64) void {
-        // NanoUI 0.16 records undo snapshots even for masked fields.
-        if (c.edits.getPtr(id)) |edit| {
-            for (&edit.undo.snaps) |*snap| std.crypto.secureZero(u8, snap.bytes);
-            edit.undo.deinit(c.gpa);
-        }
     }
 };
 

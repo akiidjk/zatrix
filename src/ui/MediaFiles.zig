@@ -5,6 +5,7 @@ const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const ImageCache = @import("ImageCache.zig");
 const PictureViewer = @import("PictureViewer.zig");
+const Playback = @import("Playback.zig");
 const MediaFiles = @This();
 
 /// Preview-only view-model types for `--preview` mode.
@@ -93,6 +94,7 @@ pub fn viewPanel(
     sys: design.System,
     live_messages: []const Inbox.Message,
     image_cache: ?*ImageCache,
+    playback: *Playback,
     is_preview: bool,
 ) Action {
     const tk = sys.tokens;
@@ -162,6 +164,13 @@ pub fn viewPanel(
             for (live_messages, 0..) |m, idx| {
                 const media = m.media orelse continue;
                 if (isVisual(media.msgtype)) continue;
+                if (playback.canPlay(m)) {
+                    ui.key(c, c.print("lp:{d}", .{idx}));
+                    const item = ui.div(c).column().wFull();
+                    defer item.end();
+                    if (playback.view(c, sys, m)) action = .{ .save = .{ .source = media.source, .filename = media.filename orelse media.body } };
+                    continue;
+                }
                 var size_buf: [32]u8 = undefined;
                 const size_str = formatBytes(&size_buf, if (media.info) |info| info.size else null);
                 const label = media.filename orelse media.body;
@@ -232,6 +241,7 @@ pub fn viewFull(
     room_title: []const u8,
     live_messages: []const Inbox.Message,
     image_cache: ?*ImageCache,
+    playback: *Playback,
     is_preview: bool,
     status_notice: ?[]const u8,
 ) Action {
@@ -347,9 +357,17 @@ pub fn viewFull(
                 if (isVisual(media.msgtype)) continue;
                 if (shown > 0) design.hLine(c, tk.outline_variant);
                 shown += 1;
+                const label = media.filename orelse media.body;
+                if (playback.canPlay(m)) {
+                    ui.key(c, c.print("fp:{d}", .{idx}));
+                    const item = ui.div(c).column().wFull().px(14).py(10).gap(6);
+                    defer item.end();
+                    if (playback.view(c, sys, m)) action = .{ .save = .{ .source = media.source, .filename = label } };
+                    ui.text(c, m.sender, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                    continue;
+                }
                 var size_buf: [32]u8 = undefined;
                 const size_str = formatBytes(&size_buf, if (media.info) |info| info.size else null);
-                const label = media.filename orelse media.body;
                 ui.key(c, c.print("ff:{d}", .{idx}));
                 const row = ui.div(c).row().wFull().px(14).py(10).itemsCenter().gap(12).hover(tk.surface_high);
                 design.icon(c, if (media.source == .encrypted) .lock else .file_text, 16, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
