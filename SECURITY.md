@@ -11,3 +11,15 @@ Never record credentials, tokens, keys, message bodies, full payloads or unneces
 A new recovery key is shown once and stored nowhere by Zatrix. It leaves the app only if the user copies it, which puts it on the system clipboard, or saves it to a new file that only its owner can read where the platform allows. It is hidden from screen readers, which can copy or save it instead. An exported room key file can decrypt messages; it is protected only by its passphrase.
 
 Saved sessions and crypto store passphrases are protected by the OS for the current user, not against other programs that run as that user. This applies to DPAPI on Windows in particular. See [architecture](ARCHITECTURE.md#read-only-workspace-and-session-restoration).
+
+## Sound from other people
+
+libopus and miniaudio are C and read what others send, so a helper process runs them, not the app. It gets the clip through a pipe and no arguments, files or environment that say anything about it, and returns only samples, which the app checks. It holds no token, key or message. A clip and its samples never reach the disk. The app and the helper wipe them, but copies in the sound system are out of reach, and a helper that has to be killed leaves its memory to the system. If a step of the sandbox fails, the clip does not play.
+
+| System | What the helper cannot do | Limits | Tested |
+| --- | --- | --- | --- |
+| Linux, x86_64 and aarch64 | seccomp allows 16 system calls: memory that cannot run, reading stdin, writing stdout. Landlock denies files and TCP too where the kernel has it. | 1 GiB of memory, no core dump, no tracing by other processes of the user | On x86_64, in every test run |
+| macOS | The profile `(deny default)` denies files, network and other processes. `sandbox_init` is deprecated but has no replacement for a program without a bundle. | No core dump. The system does not enforce a limit on memory. New executable memory is not denied. | No |
+| Windows | A restricted token without privileges or groups and at untrusted integrity opens no protected object, and a job object denies other processes and the desktop. Weaker than Linux: the kernel still accepts every system call, and objects without access control stay open, which can include some file systems and the network. | 1 GiB of memory | No |
+
+The helper ends with the app: its pipe closes, on Linux and macOS a busy helper looks for its parent after each second of computing, and on Windows the job object ends it.

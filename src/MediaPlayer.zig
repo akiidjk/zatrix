@@ -62,7 +62,7 @@ pub const MediaBackend = struct {
     };
 
     ctx: ?*anyopaque = null,
-    /// Null plays nothing. No decoder is approved yet, see `docs/adr/002-inline-media.md`.
+    /// Null plays nothing. `Sound.backend` plays sound.
     vtable: ?*const VTable = null,
 
     pub const unsupported: MediaBackend = .{};

@@ -49,7 +49,7 @@ Measured on 2026-12-25 on x86_64 Linux in ReleaseSafe, with generated audio and 
 | MP3, FLAC, WAV and Vorbis, mutated | No panic | MP3 and WAV: nothing found by the address and undefined behavior sanitizers. FLAC: signed overflow in the prediction, no memory error. Vorbis: none. |
 
 - **Opus: libopus.** zig-audio refuses or distorts valid voice messages. We look again when it decodes packets with any number of frames, passes `opus_compare` on all 12 vectors, survives mutation with repaired checksums, and seeks.
-- **Ogg: a reader of our own.** A prototype of 195 lines gave exactly the samples of opusfile for 14 files, with pre-skip, gain, trimming at the end, chained streams and packets of 60 to 120 ms. After seeking it was at least as close to a full decode. After a lost page the two differ, which needs a decision when it is built. It reads mono and stereo only and copies packets into a fixed buffer. [zigggoggg](https://github.com/haruki7049/zigggoggg) `e71fdb625ea40ff028f6c82c082cd44aa6da0c62` (MIT or Apache-2.0) covers pages and chaining but not seeking, pre-skip, gain or `OpusHead`, and it stops at the first damaged page. We would still write most of the reader. libopus is then the only C that sees Opus data.
+- **Ogg: a reader of our own.** A prototype of 195 lines gave exactly the samples of opusfile for 14 files, with pre-skip, gain, trimming at the end, chained streams and packets of 60 to 120 ms. After seeking it was at least as close to a full decode. After a lost page the two differ. The reader now puts silence of the same length there, so everything after it keeps its time. It reads mono and stereo only and copies packets into a fixed buffer. [zigggoggg](https://github.com/haruki7049/zigggoggg) `e71fdb625ea40ff028f6c82c082cd44aa6da0c62` (MIT or Apache-2.0) covers pages and chaining but not seeking, pre-skip, gain or `OpusHead`, and it stops at the first damaged page. We would still write most of the reader. libopus is then the only C that sees Opus data.
 - **MP3, FLAC and WAV: miniaudio**, in the helper only. It is needed for output anyway, plays the MP3 files that zig-audio refuses, and seeks. Zig builds C with overflow checks in Debug and ReleaseSafe, so a hostile FLAC file can stop the helper. That costs one clip, so the checks stay on.
 - **Vorbis: still none.** If it is wanted, zig-audio is the first candidate, not stb_vorbis.
 - **Output: miniaudio.** [zig-wsapi](https://github.com/jcollie/zig-wsapi) (MIT) is for Windows only. The [sysaudio of Mach](https://github.com/hexops/mach/tree/main/src/sysaudio) covers all three systems but is tied to the Zig version of Mach and would have to be ported and maintained here.
@@ -82,7 +82,7 @@ B can play H.264, the same way on every system. It still needs an MP4 demuxer an
 Either way hostile media is parsed by C code. In the process of the app, one memory error reaches the access token, the crypto store and every open message. `src/Picture.zig` already has the answer for pictures on Linux: the app starts itself as a helper with limits on memory and time and talks to it over pipes. A media helper would get the bytes and return sound samples and BGRA frames, and only the app would open the sound device.
 
 - It needs no dependency, and a crash costs one clip.
-- Limits alone do not stop a helper from opening files or connections. That needs seccomp and Landlock on Linux, a sandbox profile on macOS, and a restricted token or AppContainer on Windows. Only Linux is designed so far.
+- Limits alone do not stop a helper from opening files or connections. That needs seccomp and Landlock on Linux, a sandbox profile on macOS, and a restricted token or AppContainer on Windows. Step 1 has all three, with a restricted token on Windows. [SECURITY.md](../../SECURITY.md#sound-from-other-people) says what each one denies and which are tested.
 - A 1080p BGRA frame has 8 MB, so 30 frames a second are 250 MB/s. That may need shared memory or frames scaled to their size on the screen. The backend interface has no call for that size yet, so this is open.
 
 ## Recommendation
@@ -116,7 +116,9 @@ The approval covers these, and nothing else. Any other library needs its own, al
 
 ## Not verified
 
-- libopus and miniaudio compile with Zig 0.17.1 for Linux and Windows on x86_64 and aarch64, and libopus for macOS too, without SIMD. miniaudio for macOS needs the headers of the Apple SDK, so it was not compiled. Nothing was run outside x86_64 Linux, and no sound device was opened. The size they add and SIMD builds are open, and dav1d was not compiled.
+- The sandboxes on macOS and Windows, which nobody has run on a real system. Sound does not play there if they fail.
+- Sound from a real device. The tests use one that only keeps the time.
+- libopus and miniaudio compile with Zig 0.17.1 for Linux and Windows on x86_64 and aarch64, and libopus for macOS too, without SIMD. miniaudio for macOS needs the headers of the Apple SDK, so it was not compiled. Nothing was run outside x86_64 Linux. The size they add and SIMD builds are open, and dav1d was not compiled.
 - Whether the differences in the Opus output of zig-audio can be heard. Nobody listened to it.
 - How the decoders behave in longer fuzzing with coverage. 40 seconds of mutation only finds shallow errors, and checksums in FLAC stop most changes.
 - Which formats people really send, and which H.264 profiles.
