@@ -57,8 +57,12 @@ jobs:
       - name: Install the picture loaders
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgdk-pixbuf-2.0-0
+      # Without the decoders of the system, and then with them.
       - run: zig build ci
-      - run: zig build ci -Doptimize=ReleaseSafe
+      - name: Install the decoders
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+      - run: zig build ci -Doptimize=ReleaseSafe -Drequire-decoders=${{ runner.os == 'Linux' }}
       - name: Exercise the Windows secret store
         if: runner.os == 'Windows'
         run: zig build test-secret-store
@@ -97,8 +101,11 @@ jobs:
           zig build --fetch -Dcrypto=true
           cd zig-pkg/matrix_sdk-*/crypto/ffi
           rustup toolchain install --no-self-update
-      - run: zig build ci -Dcrypto=true
-      - run: zig build ci -Dcrypto=true -Doptimize=ReleaseSafe
+      - name: Install the decoders
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+      - run: zig build ci -Dcrypto=true -Drequire-decoders=${{ runner.os == 'Linux' }}
+      - run: zig build ci -Dcrypto=true -Doptimize=ReleaseSafe -Drequire-decoders=${{ runner.os == 'Linux' }}
 
   # The only check that main requires. It always runs, because a check that never reports blocks a merge.
   passed:

@@ -36,7 +36,7 @@ pub fn main(init: nanoui.Init) !void {
         var iter = try args.iterateAllocator(gpa);
         defer iter.deinit();
         _ = iter.next();
-        if (iter.next()) |arg| if (std.mem.eql(u8, arg, SoundHelper.flag)) SoundHelper.run();
+        if (iter.next()) |arg| if (SoundHelper.Kind.ofFlag(arg)) |kind| SoundHelper.run(kind);
     }
     if (nanoui.Init == std.process.Init and @import("builtin").os.tag == .linux) {
         var iter = args.iterate();

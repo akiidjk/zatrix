@@ -15,6 +15,7 @@ pub fn build(b: *std.Build) void {
     const test_options = b.addOptions();
     test_options.addOption(bool, "crypto_enabled", crypto_enabled);
     test_options.addOption(usize, "fuzz_rounds", b.option(usize, "fuzz-rounds", "Damaged sound files to try in the tests") orelse 300);
+    test_options.addOption(bool, "require_decoders", b.option(bool, "require-decoders", "Fail tests that need the GStreamer of the system instead of skipping them") orelse false);
     // The names and keywords of the emojis are part of the binary.
     b.getInstallStep().dependOn(&b.addInstallFile(b.path("src/ui/emoji-LICENSE.txt"), "share/licenses/unicode/LICENSE.txt").step);
     const webp = buildWebp(b, target, optimize);

@@ -3,12 +3,38 @@
 //! The app sends the length of the clip and the clip, then one `Request` at a time. The helper answers
 //! the clip and each request with one `Reply`. Neither side trusts the other.
 const std = @import("std");
+const builtin = @import("builtin");
 const OggOpus = @import("OggOpus.zig");
 const sandbox = @import("sandbox.zig");
+const SystemSound = @import("SystemSound.zig");
 const max_bytes = @import("MediaPlayer.zig").max_bytes;
 const Text = []const u8;
 
-pub const flag = "--decode-sound";
+/// What the helper decodes with. Each has its own sandbox.
+pub const Kind = enum {
+    own,
+    /// The libraries of the system, for MP4 files.
+    system,
+
+    /// The argument that makes the program this helper.
+    pub fn flag(self: Kind) Text {
+        return switch (self) {
+            .own => "--decode-sound",
+            .system => "--decode-system-sound",
+        };
+    }
+
+    pub fn ofFlag(argument: Text) ?Kind {
+        return for (std.enums.values(Kind)) |kind| {
+            if (std.mem.eql(u8, argument, kind.flag())) break kind;
+        } else null;
+    }
+
+    /// Looks at the beginning only, and not at what the file calls itself.
+    pub fn ofClip(bytes: Text) Kind {
+        return if (bytes.len >= 8 and std.mem.eql(u8, bytes[4..8], "ftyp")) .system else .own;
+    }
+};
 /// Left and right, at 48 kHz.
 pub const Frame = [2]f32;
 pub const rate = 48000;
@@ -61,14 +87,16 @@ fn readMessage(Message: type, from: sandbox.Handle) error{ Closed, Invalid }!Mes
 }
 
 /// All of the helper. It ends when the app closes its side.
-pub fn run() noreturn {
-    serve() catch {};
+pub fn run(kind: Kind) noreturn {
+    serve(kind) catch {};
     // The usual exit runs code of libraries, which the sandbox kills.
-    if (@import("builtin").os.tag == .windows) std.process.exit(0) else std.c._exit(0);
+    if (builtin.os.tag == .windows) std.process.exit(0) else std.c._exit(0);
 }
 
-fn serve() !void {
-    try sandbox.enter();
+fn serve(kind: Kind) !void {
+    // Files of the system can only be opened before.
+    const system = if (kind == .system) SystemSound.load() else null;
+    try sandbox.enter(if (kind == .system and builtin.os.tag == .linux) .system_decoder else .strict);
     const gpa = std.heap.c_allocator;
     const in = sandbox.stdin();
     const out = sandbox.stdout();
@@ -80,7 +108,7 @@ fn serve() !void {
     defer std.crypto.secureZero(u8, bytes);
     try sandbox.readAll(in, bytes);
 
-    const decoder = Decoder.open(gpa, bytes) catch return writeReply(out, .{ .kind = .unsupported });
+    const decoder = (if (kind == .system) Decoder.openWith(system, bytes) else Decoder.open(gpa, bytes)) catch return writeReply(out, .{ .kind = .unsupported });
     defer decoder.close(gpa);
     try writeReply(out, .{ .kind = .opened, .value = decoder.length() });
     var chunk: [max_chunk]Frame = undefined;
@@ -117,6 +145,11 @@ extern fn zatrix_decoder_close(self: *FileDecoder) void;
 pub const Decoder = union(enum) {
     opus: *Opus,
     file: *FileDecoder,
+    system: *SystemSound,
+
+    fn openWith(system: ?*SystemSound, bytes: Text) !Decoder {
+        return .{ .system = try (system orelse return error.Unsupported).open(bytes) };
+    }
 
     /// `bytes` have to stay until `close`. What the file calls itself does not matter.
     pub fn open(gpa: std.mem.Allocator, bytes: Text) !Decoder {
@@ -129,6 +162,7 @@ pub const Decoder = union(enum) {
         switch (self) {
             .opus => |opus| opus.close(gpa),
             .file => |file| zatrix_decoder_close(file),
+            .system => |system| system.close(),
         }
     }
 
@@ -136,6 +170,7 @@ pub const Decoder = union(enum) {
         return switch (self) {
             .opus => |opus| opus.ogg.length(),
             .file => |file| zatrix_decoder_length(file),
+            .system => |system| system.length(),
         };
     }
 
@@ -144,12 +179,14 @@ pub const Decoder = union(enum) {
         return switch (self) {
             .opus => |opus| opus.read(out),
             .file => |file| zatrix_decoder_read(file, out.ptr, @intCast(out.len)),
+            .system => |system| system.read(out),
         };
     }
 
     pub fn seek(self: Decoder, frame: u64) error{Failed}!void {
         switch (self) {
             .opus => |opus| opus.seek(frame),
+            .system => |system| system.seek(frame),
             .file => |file| {
                 const end = zatrix_decoder_length(file);
                 // The MP3 decoder cannot go to the end.
@@ -315,7 +352,7 @@ fn decodeAll(bytes: Text) ![]Frame {
 }
 
 /// How often the left side goes up through 0, which is the frequency for a second of a tone.
-fn waves(frames: []const Frame) usize {
+pub fn waves(frames: []const Frame) usize {
     var count: usize = 0;
     for (frames[0 .. frames.len - 1], frames[1..]) |a, b| {
         if (a[0] < 0 and b[0] >= 0) count += 1;
