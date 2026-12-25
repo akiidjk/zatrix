@@ -218,6 +218,10 @@ customization: design.ThemeCustomization = .{},
 // Z7 media staging, decoded image cache, and transfer tracking
 staged_attachment: ?ImageCache.StagedAttachment = null,
 staged_count: u64 = 0,
+/// The caption of an attachment that was sent while it still loaded, of `zeroing_gpa`. It left the
+/// composer, whose text belongs to no attachment as long as this is set. If the attachment does not go
+/// out, it returns once the composer is empty.
+held_caption: ?[]u8 = null,
 staged_notice: ?[]u8 = null,
 image_cache: ImageCache = .{},
 picture_viewer: PictureViewer = .{},
@@ -334,9 +338,50 @@ pub fn clearStagedAttachment(self: *Workspace) void {
     self.staged_attachment = null;
 }
 
+fn setHeldCaption(self: *Workspace, caption: ?[]u8) void {
+    if (self.held_caption) |old| session_mod.zeroing_gpa.free(old);
+    self.held_caption = caption;
+}
+
+/// Whether an attachment was sent and waits until it has loaded. Another one must not take its place.
+fn isSending(self: *const Workspace) bool {
+    return if (self.staged_attachment) |att| att.is_sent else false;
+}
+
+/// Puts the text of an attachment that did not go out back into an empty composer. A reply would take
+/// it to the wrong place.
+fn returnCaption(self: *Workspace, c: *ui.Context, room: Text) void {
+    const caption = self.held_caption orelse return;
+    if (self.isSending() or self.message_actions.mode != .none) return;
+    const draft = self.draftFor(room) orelse return;
+    if (draft.text().len > 0) return;
+    draft.set(caption);
+    self.setHeldCaption(null);
+    c.changed = true;
+}
+
+/// Leaves the text of an attachment that did not go out in the draft of its room, before a newer text.
+fn leaveCaption(self: *Workspace) void {
+    const caption = self.held_caption orelse return;
+    defer self.setHeldCaption(null);
+    const draft = self.draftFor(self.selected orelse return) orelse return;
+    if (caption.len == 0) return;
+    if (draft.text().len == 0) return draft.set(caption);
+    const z = session_mod.zeroing_gpa;
+    const both = std.mem.concat(z, u8, &.{ caption, "\n", draft.text() }) catch return;
+    defer z.free(both);
+    draft.set(both);
+}
+
+const still_sending = "The attachment before this one is still being sent.";
+
 /// Stages a local file for sending with the composer. Headless-testable seam used by
 /// the attach button, drag-and-drop handler, and tests.
 pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
+    if (self.isSending()) {
+        self.setStagedNotice(still_sending);
+        return false;
+    }
     const trimmed = std.mem.trim(u8, path, " \t\r\n");
     if (trimmed.len == 0) {
         self.setStagedNotice("Could not attach an empty file path.");
@@ -373,9 +418,15 @@ fn countStaged(self: *Workspace) void {
 
 /// Stages a pasted PNG, which stays in memory. Takes the bytes, of `zeroing_gpa`.
 fn stagePicture(self: *Workspace, png: []u8) void {
-    if (png.len < 24 or !std.mem.eql(u8, ImageCache.contentType(png) orelse "", "image/png")) {
+    const refusal: ?Text = if (self.isSending())
+        still_sending
+    else if (png.len < 24 or !std.mem.eql(u8, ImageCache.contentType(png) orelse "", "image/png"))
+        "The pasted picture could not be read."
+    else
+        null;
+    if (refusal) |text| {
         session_mod.zeroing_gpa.free(png);
-        return self.setStagedNotice("The pasted picture could not be read.");
+        return self.setStagedNotice(text);
     }
     const name = "image.png";
     const path = gpa.dupe(u8, name) catch return session_mod.zeroing_gpa.free(png);
@@ -529,7 +580,7 @@ fn openAttachDialog(self: *Workspace, io: std.Io) void {
 
 /// Sends the currently staged attachment for `room`, using `caption` if non-empty.
 /// Refuses cleanly without crashing when an encrypted room lacks ready crypto. A picture that still
-/// loads has no size yet, so `settleAttachment` sends it later.
+/// loads has no size yet, so `settleAttachment` sends it later, with a copy of `caption`.
 pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) ?u64 {
     const att = self.staged_attachment orelse return null;
     if (room.encrypted) {
@@ -548,6 +599,7 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
         }
     }
     if (att.loading != null) {
+        self.setHeldCaption(session_mod.zeroing_gpa.dupe(u8, caption orelse "") catch return null);
         self.staged_attachment.?.is_sent = true;
         return null;
     }
@@ -576,7 +628,7 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
 
 /// Sends the attachment with the draft as its caption, which stays if that does not work.
 fn sendWithDraft(self: *Workspace, room: Inbox.Room, draft: *Draft) void {
-    if (self.sendStagedAttachment(room, draft.buffer.text()) == null) return;
+    if (self.sendStagedAttachment(room, draft.buffer.text()) == null and !self.isSending()) return;
     draft.buffer.set("");
     self.clearLocalTyping(room.id);
     self.send_error = false;
@@ -584,6 +636,7 @@ fn sendWithDraft(self: *Workspace, room: Inbox.Room, draft: *Draft) void {
 
 /// Takes over the picture of the attachment once it is read, also behind another page.
 fn settleAttachment(self: *Workspace, c: *ui.Context, room: Inbox.Room) void {
+    self.returnCaption(c, room.id);
     const att = if (self.staged_attachment) |*staged| staged else return;
     if (att.poll()) {
         c.animating = true;
@@ -595,7 +648,7 @@ fn settleAttachment(self: *Workspace, c: *ui.Context, room: Inbox.Room) void {
     };
     if (!att.is_sent) return;
     att.is_sent = false;
-    self.sendWithDraft(room, self.draftEntryAlloc(room.id) catch return);
+    if (self.sendStagedAttachment(room, self.held_caption) != null) self.setHeldCaption(null);
     c.changed = true;
 }
 
@@ -655,6 +708,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.transfers.deinit(gpa);
     self.auto_fetched.deinit(gpa);
     self.clearStagedAttachment();
+    self.setHeldCaption(null);
     if (self.staged_notice) |n| gpa.free(n);
     if (self.active_thread_root) |t| gpa.free(t);
     self.image_cache.deinit();
@@ -751,6 +805,7 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     // It was meant for the room it was attached in.
     if (!std.mem.eql(u8, self.selected orelse "", id orelse "")) {
         self.clearStagedAttachment();
+        self.leaveCaption();
         self.setStagedNotice(null);
         self.playback.stop();
     }
@@ -2912,15 +2967,19 @@ pub fn view(
             } else design.icon(c, if (att.msgtype == .image or att.msgtype == .video) .image else .file_text, 14, tk.on_surface_variant);
             ui.text(c, att.filename, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
             design.statusChip(c, system, @tagName(att.msgtype), .neutral);
-            ui.text(c, c.print("{s} · {s}", .{ att.content_type, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+            ui.text(c, if (att.is_sent) "Sending when the picture is ready" else c.print("{s} · {s}", .{ att.content_type, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
             ui.spacer(c);
-            if (ui.button(c, "Remove", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-                self.clearStagedAttachment();
+            if (ui.button(c, if (att.is_sent) "Cancel sending" else "Remove", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                if (att.is_sent) self.staged_attachment.?.is_sent = false else self.clearStagedAttachment();
                 self.setStagedNotice(null);
                 c.changed = true;
             }
             att_bar.end();
         }
+        if (self.held_caption) |caption| if (!self.isSending() and caption.len > 0) {
+            ui.text(c, c.print("Not sent, comes back when this field is empty: {s}", .{caption}), .{ .size = 11, .color = tk.warning, .truncate = .ellipsis });
+        };
+        const captioned = self.staged_attachment != null and self.held_caption == null;
 
         self.message_actions.banner(c, system);
         const moded = self.message_actions.active();
@@ -2945,7 +3004,7 @@ pub fn view(
                 c.changed = true;
             }
             ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
-            field = design.composer(c, system, field_text, if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message", system.control);
+            field = design.composer(c, system, field_text, if (captioned) "Add a caption (optional)" else "Write a message", system.control);
             clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
             bar.end();
         } else {
@@ -2954,7 +3013,7 @@ pub fn view(
             {
                 const top = ui.div(c).wFull().p(8);
                 ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
-                field = design.composer(c, system, field_text, if (self.staged_attachment != null) "Add a caption (optional)" else "Write a message", system.control);
+                field = design.composer(c, system, field_text, if (captioned) "Add a caption (optional)" else "Write a message", system.control);
                 top.end();
             }
             design.hLine(c, tk.outline_variant);
@@ -2997,7 +3056,7 @@ pub fn view(
             const text = field_text.text();
             // `moded` is from before the field, which can start an edit.
             if (moded) {
-                if (self.staged_attachment != null) {
+                if (captioned) {
                     self.setStagedNotice("Remove the attachment to send a reply or an edit.");
                 } else {
                     self.message_actions.submit(&draft.buffer);
@@ -3005,7 +3064,7 @@ pub fn view(
                     self.clearLocalTyping(room.id);
                 }
                 c.changed = true;
-            } else if (self.staged_attachment != null) {
+            } else if (captioned) {
                 self.sendWithDraft(room, draft);
                 c.changed = true;
             } else if (std.mem.trim(u8, text, " \t\r\n").len > 0) {

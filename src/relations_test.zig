@@ -1425,6 +1425,35 @@ test "the file of an attachment is not read by the view, and a folder is no file
     try std.testing.expect(!workspace.stageAttachment(io, root));
 }
 
+const waiting_picture = "Sending when the picture is ready";
+
+/// Attaches the picture and holds it in the state of one on a slow disk, until the flag is true.
+fn stageSlow(app: *App, path: Text) !*std.atomic.Value(bool) {
+    const workspace = &app.state.workspace;
+    try std.testing.expect(workspace.stageAttachment(io, path));
+    const done = &workspace.staged_attachment.?.loading.?.done;
+    for (0..4000) |_| {
+        if (done.load(.acquire)) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    done.store(false, .release);
+    app.frame();
+    return done;
+}
+
+fn write(app: *App, text: Text) void {
+    app.draft(plain).set(text);
+    app.frame();
+}
+
+/// Time for anything that is sent by mistake.
+fn linger(app: *App) !void {
+    for (0..20) |_| {
+        app.frame();
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+}
+
 test "a picture that still loads is sent once it has, with its size, and only once" {
     var app: App = undefined;
     try app.start(1160);
@@ -1436,21 +1465,14 @@ test "a picture that still loads is sent once it has, with its size, and only on
     const path = try sampleFile(&app, "slow.png", png);
     defer gpa.free(path);
     for ([_]enum { room, session, sent }{ .room, .sent, .session }) |way| {
-        try std.testing.expect(workspace.stageAttachment(io, path));
-        const loading = workspace.staged_attachment.?.loading.?;
-        for (0..4000) |_| {
-            if (loading.done.load(.acquire)) break;
-            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-        } else return error.Timeout;
-        // As on a slow disk.
-        loading.done.store(false, .release);
-        app.draft(plain).set("a caption");
-        app.frame();
+        const done = try stageSlow(&app, path);
+        write(&app, "a caption");
         try app.click("Send");
+        try std.testing.expect(app.tester.hasText(waiting_picture) and !app.tester.hasText("Remove"));
         try app.click("Send");
         try std.testing.expect(workspace.staged_attachment != null);
-        try std.testing.expectEqualStrings("a caption", app.draft(plain).text());
-        const before = app.hub.count("/upload");
+        try std.testing.expectEqualStrings("", app.draft(plain).text());
+        const before = app.hub.count("/media/v3/upload");
         switch (way) {
             .room => try app.open(other),
             .session => {
@@ -1461,7 +1483,7 @@ test "a picture that still loads is sent once it has, with its size, and only on
                 // Also behind another page.
                 workspace.main_view = .settings;
                 app.frame();
-                loading.done.store(true, .release);
+                done.store(true, .release);
                 const content = try app.sent(2);
                 try App.expectContains(content, "\"w\":12");
                 try App.expectContains(content, "\"h\":34");
@@ -1470,18 +1492,126 @@ test "a picture that still loads is sent once it has, with its size, and only on
                 workspace.main_view = .timeline;
             },
         }
-        for (0..20) |_| {
-            app.frame();
-            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-        }
-        try std.testing.expect(workspace.staged_attachment == null);
-        try std.testing.expectEqual(before + @intFromBool(way == .sent), app.hub.count("/upload"));
+        try linger(&app);
+        try std.testing.expect(workspace.staged_attachment == null and !app.tester.hasText(waiting_picture));
+        try std.testing.expectEqual(before + @intFromBool(way == .sent), app.hub.count("/media/v3/upload"));
         if (way == .room) {
-            // The text stays where it was written.
+            // The text is back where it was written.
             try app.open(plain);
             try std.testing.expectEqualStrings("a caption", app.draft(plain).text());
         }
     }
+}
+
+test "what is written while a sent picture still loads stays out of its caption" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    workspace.customization.chat.auto_pictures = false;
+    const png = try samplePng(12, 34);
+    defer gpa.free(png);
+    const path = try sampleFile(&app, "slow.png", png);
+    defer gpa.free(path);
+
+    var done = try stageSlow(&app, path);
+    write(&app, "for everyone");
+    try app.click("Send");
+    try app.useTool("from bob", "Reply to message");
+    write(&app, "only for bob");
+    // Another attachment does not take its place.
+    try std.testing.expect(!workspace.stageAttachment(io, path));
+    done.store(true, .release);
+    var content = try app.sent(2);
+    try App.expectContains(content, "\"body\":\"for everyone\"");
+    try std.testing.expect(std.mem.find(u8, content, "m.relates_to") == null);
+    try std.testing.expectEqualStrings("only for bob", app.draft(plain).text());
+    try app.click("Send");
+    content = try app.sent(3);
+    try App.expectContains(content, "only for bob");
+    try App.expectContains(content, "m.in_reply_to");
+
+    // What is sent before the picture goes on its own too, as a reply and without one.
+    done = try stageSlow(&app, path);
+    write(&app, "second caption");
+    try app.click("Send");
+    try app.useTool("from bob", "Reply to message");
+    write(&app, "second reply");
+    try app.click("Send");
+    content = try app.sent(4);
+    try App.expectContains(content, "second reply");
+    try App.expectContains(content, "m.in_reply_to");
+    write(&app, "just a text");
+    try app.click("Send");
+    content = try app.sent(5);
+    try App.expectContains(content, "\"body\":\"just a text\"");
+    try App.expectContains(content, "\"msgtype\":\"m.text\"");
+    try std.testing.expect(app.tester.hasText(waiting_picture));
+    done.store(true, .release);
+    content = try app.sent(6);
+    try App.expectContains(content, "\"body\":\"second caption\"");
+    try std.testing.expect(std.mem.find(u8, content, "m.relates_to") == null);
+    try linger(&app);
+    try std.testing.expectEqual(2, app.hub.count("/media/v3/upload"));
+}
+
+test "a picture that waits to be sent can be canceled or fail, and its text comes back beside a newer one" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    workspace.customization.chat.auto_pictures = false;
+    const png = try samplePng(12, 34);
+    defer gpa.free(png);
+    const path = try sampleFile(&app, "slow.png", png);
+    defer gpa.free(path);
+
+    const done = try stageSlow(&app, path);
+    write(&app, "a caption");
+    try app.click("Send");
+    try app.click("Cancel sending");
+    try std.testing.expectEqualStrings("a caption", app.draft(plain).text());
+    try std.testing.expect(app.tester.hasText("Remove") and !app.tester.hasText(waiting_picture));
+
+    try app.click("Send");
+    write(&app, "newer");
+    try app.click("Cancel sending");
+    try std.testing.expectEqualStrings("newer", app.draft(plain).text());
+    try std.testing.expect(app.tester.containsText("a caption"));
+    // The newer text was not written for the picture.
+    try app.click("Send");
+    const content = try app.sent(2);
+    try App.expectContains(content, "\"body\":\"newer\"");
+    try App.expectContains(content, "\"msgtype\":\"m.text\"");
+    app.frame();
+    try std.testing.expectEqualStrings("a caption", app.draft(plain).text());
+
+    // An answer must not take it over either.
+    try app.click("Send");
+    try app.useTool("from bob", "Reply to message");
+    try app.click("Cancel sending");
+    try std.testing.expectEqualStrings("", app.draft(plain).text());
+    app.tester.key(.escape);
+    _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    app.frame();
+    try std.testing.expectEqualStrings("a caption", app.draft(plain).text());
+
+    try app.click("Send");
+    write(&app, "newest");
+    // Nothing can be queued.
+    workspace.worker.storage_failed = true;
+    done.store(true, .release);
+    app.frame();
+    workspace.worker.storage_failed = false;
+    try std.testing.expect(workspace.staged_attachment != null and !app.tester.hasText(waiting_picture));
+    try std.testing.expectEqualStrings("newest", app.draft(plain).text());
+    try linger(&app);
+    try std.testing.expectEqual(0, app.hub.count("/media/v3/upload"));
+    // Leaving the room loses neither text.
+    try app.open(other);
+    try app.open(plain);
+    try std.testing.expectEqualStrings("a caption\nnewest", app.draft(plain).text());
 }
 
 test "an attachment goes with its Remove button, its room and the session" {

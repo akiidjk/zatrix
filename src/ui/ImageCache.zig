@@ -42,7 +42,7 @@ pub const StagedAttachment = struct {
     picture: ?[]u8 = null,
     /// Set while the picture is read and converted.
     loading: ?*Loading = null,
-    /// The user sent it before that was done.
+    /// The user sent it before that was done. It goes out with `Workspace.held_caption`.
     is_sent: bool = false,
     /// The preview is not the file, so its size says nothing.
     converted: bool = false,
