@@ -996,3 +996,137 @@ test "Insert code block puts the caret between the fences" {
     app.frame();
     try std.testing.expectEqualStrings("```\nx\n```", app.draft(plain).text());
 }
+
+/// Where the character at `at` of a message begins. In the thread panel, if asked for.
+fn charAt(app: *App, body: Text, size: f32, at: usize, in_panel: bool) !ui.Point {
+    for (app.tester.ctx.nodes.items) |node| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, body)) continue;
+        if ((node.rect.x > 780) != in_panel) continue;
+        return .{ .x = node.rect.x + app.tester.ctx.text.caretX(body, .{ .size = size }, at), .y = node.rect.y + 6 };
+    }
+    return error.MissingMessage;
+}
+
+test "message text is selected by a drag or a double-click and copied, in the room and in a thread" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const body = "alpine parrot habitat";
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"" ++ body ++ "\"}");
+    try app.synced(body);
+    const t = &app.tester;
+    const copy: ui.Shortcut = .{ .key = 'c', .cmd = true };
+    const word = "alpine ".len;
+
+    for ([_]bool{ false, true }) |in_panel| {
+        if (in_panel) {
+            try app.act(body, "Reply in thread");
+            try app.waitText("No thread replies in the loaded history.");
+        }
+        const size: f32 = if (in_panel) 12 else 14;
+        const from = try charAt(&app, body, size, word, in_panel);
+        const to = try charAt(&app, body, size, word + "parrot".len, in_panel);
+        // The press takes the focus from the composer, where only shortcuts arrive.
+        app.draft(plain).focus();
+        app.frame();
+        t.doubleClick(from.x + 8, from.y);
+        try std.testing.expectEqualStrings("parrot", t.ctx.selection.text.items);
+        try std.testing.expect(t.shortcut(copy));
+        try std.testing.expectEqualStrings("parrot", t.clipboard.items);
+        // With the focus back in the composer, Copy is an operation of its field.
+        t.clipboard.clearRetainingCapacity();
+        app.draft(plain).focus();
+        app.frame();
+        t.textOps(&.{.{ .command = .copy }});
+        try std.testing.expectEqualStrings("parrot", t.clipboard.items);
+
+        t.drag(from.x, from.y, to.x + 1, to.y);
+        try std.testing.expectEqualStrings("parrot", t.ctx.selection.text.items);
+        t.drag(from.x, from.y, from.x + 400, from.y);
+        try std.testing.expect(t.shortcut(copy));
+        try std.testing.expectEqualStrings("parrot habitat", t.clipboard.items);
+        t.click(from.x, from.y);
+        try std.testing.expectEqual(0, t.ctx.selection.text.items.len);
+        // Without a selection, the combination is not taken.
+        try std.testing.expect(!t.shortcut(copy));
+    }
+}
+
+test "controls over and beside a message neither select nor lose their clicks" {
+    MessageText.open_url = struct {
+        fn open(url: Text) bool {
+            if (opened) |old| gpa.free(old);
+            opened = gpa.dupe(u8, url) catch null;
+            return true;
+        }
+    }.open;
+    opened = null;
+    defer if (opened) |url| {
+        gpa.free(url);
+        opened = null;
+    };
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const t = &app.tester;
+    try app.act("from bob", "Reply");
+    app.enter("see https://b.example/c now");
+    _ = try app.sent(2);
+    try app.settled();
+    app.frame();
+
+    // The quote above the text, and the name of its sender.
+    for ([_]Text{ "from bob", bob }) |label| {
+        const quote = for (0..t.ctx.nodes.items.len) |i| {
+            const node = t.ctx.nodes.items[t.ctx.nodes.items.len - 1 - i];
+            if (node.content == .text and std.mem.eql(u8, node.content.text.str, label)) break node.rect;
+        } else return error.MissingQuote;
+        t.drag(quote.x + 2, quote.y + 5, quote.x + quote.w, quote.y + 5);
+        try std.testing.expectEqual(0, t.ctx.selection.text.items.len);
+    }
+    const link = app.tool("https://b.example/c") orelse return error.MissingLink;
+    t.click(link.x + 10, link.y + 5);
+    try std.testing.expectEqualStrings("https://b.example/c", opened.?);
+    try std.testing.expectEqual(0, t.ctx.selection.text.items.len);
+
+    // A selection stays when its message gets the menu, whose buttons work.
+    const at = try charAt(&app, "see https://b.example/c now", 14, 0, false);
+    t.doubleClick(at.x + 6, at.y);
+    try std.testing.expectEqualStrings("see", t.ctx.selection.text.items);
+    t.secondaryClick(at.x + 6, at.y);
+    app.frame();
+    try std.testing.expect(t.hasText("Reply in thread"));
+    try std.testing.expectEqualStrings("see", t.ctx.selection.text.items);
+    try app.click("React");
+    try app.click("👍");
+    try app.waitText("👍 1");
+    const pill = t.findText("👍 1").?;
+    t.drag(pill.x + 1, pill.y + 5, pill.x + pill.w, pill.y + 5);
+    try std.testing.expectEqual(0, t.ctx.selection.text.items.len);
+    try app.useTool("see https://b.example/c now", "Reply to message");
+    try std.testing.expect(t.hasText("Replying to " ++ alice));
+}
+
+test "a selection ends with its room and with the session" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const s = &app.tester.ctx.selection;
+    for ([_]bool{ false, true }) |sign_out| {
+        const at = try charAt(&app, "from bob", 14, 0, false);
+        app.tester.doubleClick(at.x + 6, at.y);
+        try std.testing.expectEqualStrings("from", s.text.items);
+        const memory = s.text.allocatedSlice();
+        if (sign_out) {
+            try app.click("Sign out");
+            try desktop.settleRequest(&app.state, &app.tester);
+        } else try app.open(other);
+        try std.testing.expect(s.anchor == null and s.focus == null and s.text.items.len == 0);
+        // Not only marked as unused.
+        try std.testing.expect(std.mem.find(u8, memory, "from") == null);
+        if (sign_out) break;
+        try app.open(plain);
+        try app.waitText("from bob");
+        try std.testing.expectEqual(0, s.text.items.len);
+    }
+}

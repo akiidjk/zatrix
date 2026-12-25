@@ -17,7 +17,27 @@ const max_pieces = 400;
 /// Tests put another function here.
 pub var open_url: *const fn (Text) bool = &nanoui.shell.openUrl;
 
-pub fn view(c: *ui.Context, sys: design.System, body: Text, style: Style) void {
+/// The text of a message as the chat settings ask, which the reader can select. `gap` is between blocks.
+pub fn selectable(c: *ui.Context, sys: design.System, body: Text, style: Style, gap: f32) void {
+    const box = ui.div(c).column().wFull().gap(gap);
+    defer box.end();
+    c.node(box.index).style.selectable = true;
+    if (sys.chat.markdown) view(c, sys, body, style) else ui.text(c, body, .{ .size = style.size, .color = style.color, .wrap = true });
+}
+
+/// The selected text is part of a message, so it is wiped and not only forgotten.
+pub fn clearSelection(c: *ui.Context) void {
+    std.crypto.secureZero(u8, c.selection.text.allocatedSlice());
+    c.selection.clear();
+}
+
+/// Ctrl+C where no text field takes it.
+pub fn copyShortcut(c: *ui.Context) void {
+    const text = c.selection.text.items;
+    if (text.len > 0 and !c.focus_is_text and c.shortcut(.{ .key = 'c', .cmd = true })) c.clipboard.write(c.clipboard.ctx, text);
+}
+
+fn view(c: *ui.Context, sys: design.System, body: Text, style: Style) void {
     const plain: ui.TextStyle = .{ .size = style.size, .color = style.color, .wrap = true };
     if (body.len > Markdown.max_shown) return ui.text(c, body, plain);
     const blocks = (Markdown.parse(c.alloc(), body) catch return ui.text(c, body, plain)).blocks;

@@ -539,6 +539,7 @@ fn submitSilentAction(self: *Workspace, id: ?u64) void {
 
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.search.deinit();
+    if (c) |ctx| MessageText.clearSelection(ctx);
     // Deinitialize readers before worker so neither reader can dereference `worker.crypto` after deinit.
     self.reader.deinit(io);
     self.media_reader.deinit(io);
@@ -657,11 +658,12 @@ fn keepPage(self: *Workspace) void {
     oldest.page.deinit();
 }
 
-fn select(self: *Workspace, io: std.Io, id: ?Text) void {
+fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     const next = if (id) |key| gpa.dupe(u8, key) catch {
         self.reader.failed = true;
         return;
     } else null;
+    MessageText.clearSelection(c);
     self.keepPage();
     self.reader.deinit(io);
     self.echoes.roomChanged();
@@ -1656,6 +1658,7 @@ fn closeSearch(self: *Workspace, c: *ui.Context) void {
 
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (self.picture_viewer.keys(c)) return;
+    MessageText.copyShortcut(c);
     if (c.shortcut(.{ .key = 'k', .cmd = true })) {
         self.quick_switcher_open = !self.quick_switcher_open;
         self.command_palette_open = false;
@@ -2360,7 +2363,7 @@ pub fn view(
     if (self.pending_select) |next_id| {
         self.pending_select = null;
         defer gpa.free(next_id);
-        self.select(io, next_id);
+        self.select(c, io, next_id);
     }
     const compact = c.size.w < design.space.compact_breakpoint;
     const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
@@ -2371,7 +2374,7 @@ pub fn view(
     const space = findSpace(spaces, self.space_id);
     if (self.invites.settle(self.worker.rooms.invites, self.worker.rooms.items)) |id| {
         defer gpa.free(id);
-        self.select(io, id);
+        self.select(c, io, id);
         self.show_room = true;
         self.main_view = .timeline;
     }
@@ -2380,8 +2383,8 @@ pub fn view(
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break room;
     } else if (rooms.len > 0) rooms[0] else null;
     if (active) |room| {
-        if (!std.mem.eql(u8, self.selected orelse "", room.id)) self.select(io, room.id);
-    } else if (self.selected != null) self.select(io, null);
+        if (!std.mem.eql(u8, self.selected orelse "", room.id)) self.select(c, io, room.id);
+    } else if (self.selected != null) self.select(c, io, null);
     self.avatars.worker = if (session != null) &self.worker else null;
     self.avatars.load = system.chat.auto_pictures;
     self.avatars.room = null;
@@ -3466,10 +3469,7 @@ fn renderMessageContent(
         ui.text(c, m.body, .{ .size = body_size, .color = tk.on_surface_variant, .wrap = true });
     } else {
         // Muted until the server has it.
-        if (!sys.chat.markdown)
-            ui.text(c, m.body, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null, .wrap = true })
-        else
-            MessageText.view(c, sys, m.body, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null });
+        MessageText.selectable(c, sys, m.body, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null }, 4);
         if (grouped and m.edited) {
             ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });
         }

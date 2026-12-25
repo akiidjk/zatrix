@@ -368,10 +368,8 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         meta.end();
         if (rep.redacted)
             ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true })
-        else if (!sys.chat.markdown)
-            ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = sys.theme.text, .wrap = true })
         else
-            MessageText.view(c, sys, rep.body, .{ .size = sys.scaleFont(12), .color = sys.theme.text });
+            MessageText.selectable(c, sys, rep.body, .{ .size = sys.scaleFont(12), .color = sys.theme.text }, 2);
         col.end();
     }
     row.end();
