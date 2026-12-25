@@ -52,7 +52,8 @@ pub const MediaBackend = struct {
         step: *const fn (ctx: ?*anyopaque, handle: *anyopaque, want_frame: bool) Error!Step,
         seek: *const fn (ctx: ?*anyopaque, handle: *anyopaque, ms: u64) Error!void,
         output: *const fn (ctx: ?*anyopaque, handle: *anyopaque, output: Output) void,
-        /// What the sound device has played, on the time line of the clip.
+        /// What the sound device has played, on the time line of the clip. Runs on in silence where the
+        /// sound is shorter than the picture, which follows it.
         position: *const fn (ctx: ?*anyopaque, handle: *anyopaque) u64,
         /// Wipes and frees what it decoded.
         close: *const fn (ctx: ?*anyopaque, handle: *anyopaque) void,
@@ -174,7 +175,8 @@ pub fn request(self: *MediaPlayer, clip: u64) void {
     self.playing = true;
 }
 
-/// Takes the arena that holds `bytes`, whatever happens. Bytes of a clip that is no longer wanted are
+/// Takes the arena that holds `bytes`, whatever happens. It must be on `session.zeroing_gpa`, as that
+/// of an `Action` is, because its last part is freed on the worker. Bytes of a clip that is no longer wanted are
 /// wiped. The player must not move from now on until `shutdown`.
 pub fn load(self: *MediaPlayer, clip: u64, arena: std.heap.ArenaAllocator, bytes: Text) void {
     var job: Job = .{ .generation = 0, .arena = arena, .bytes = bytes };
