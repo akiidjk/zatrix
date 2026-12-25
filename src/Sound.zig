@@ -19,24 +19,32 @@ const max_frames = MediaPlayer.max_duration_ms * per_ms;
 const ring_frames = 1 << 15;
 
 io: Io,
-/// Keeps the time without a real device.
-silent: bool = false,
+output: Output = .system,
 /// The program to run as the helper instead of this one.
 exe: ?Text = null,
 /// How long the helper may take for a clip that it gets, and for one answer.
 open_ms: u32 = 15_000,
 answer_ms: u32 = 5_000,
 
+/// Where the sound goes. `zatrix_device_open` has the same order.
+pub const Output = enum(c_int) {
+    system,
+    /// Nowhere, but in its time.
+    silent,
+    /// Only to PulseAudio, or what speaks its protocol. For tests with a server of their own.
+    pulse,
+};
+
 /// The sound must not move while a clip plays.
 pub fn backend(self: *Sound) MediaBackend {
-    return .{ .ctx = self, .vtable = &.{ .open = open, .step = step, .seek = seek, .output = output, .position = position, .close = close } };
+    return .{ .ctx = self, .vtable = &.{ .open = open, .step = step, .seek = seek, .output = setOutput, .position = position, .close = close } };
 }
 
 const Clip = struct {
     sound: *Sound,
     process: sandbox.Process,
     watchdog: Watchdog,
-    speaker: Speaker = .{},
+    speaker: *Speaker,
     playing: bool = false,
     /// Where the clip was last opened or sought, and how much was decoded from there.
     base: u64 = 0,
@@ -85,9 +93,11 @@ fn open(ctx: ?*anyopaque, bytes: Text, cancel: *const MediaBackend.Cancel) Error
     const self: *Sound = @ptrCast(@alignCast(ctx.?));
     const clip = try std.heap.c_allocator.create(Clip);
     errdefer std.heap.c_allocator.destroy(clip);
+    const speaker: *Speaker = try .create(self.output);
+    errdefer speaker.release();
     var path: [Io.Dir.max_path_bytes]u8 = undefined;
     const exe = self.exe orelse sandbox.ownPath(self.io, &path) catch return error.Failed;
-    clip.* = .{ .sound = self, .process = sandbox.Process.start(self.io, exe, helper.flag) catch return error.Failed, .watchdog = undefined };
+    clip.* = .{ .sound = self, .process = sandbox.Process.start(self.io, exe, helper.flag) catch return error.Failed, .watchdog = undefined, .speaker = speaker };
     clip.watchdog = .{ .io = self.io, .process = &clip.process, .cancel = cancel };
     clip.watchdog.start() catch {
         clip.process.close(self.io);
@@ -121,14 +131,17 @@ fn step(_: ?*anyopaque, handle: *anyopaque, _: bool) Error!MediaBackend.Step {
         }
         result = .more;
     }
-    if (clip.playing) try clip.speaker.start(clip.sound.silent);
-    if (clip.speaker.lost.load(.acquire)) return error.Failed;
+    if (clip.playing) {
+        try clip.speaker.order(.play);
+        try clip.speaker.check(clip.sound.io);
+    }
     return if (clip.ended and clip.speaker.isHeard()) .{ .end = (clip.base + clip.decoded) / per_ms } else result;
 }
 
 fn seek(_: ?*anyopaque, handle: *anyopaque, ms: u64) Error!void {
     const clip: *Clip = @ptrCast(@alignCast(handle));
-    clip.speaker.stop();
+    try clip.speaker.order(.halt);
+    if (!clip.speaker.settle(clip.sound.io, clip.watchdog.cancel, clip.sound.answer_ms)) return error.Failed;
     clip.speaker.reset();
     clip.base = ms * per_ms;
     clip.decoded = 0;
@@ -138,11 +151,12 @@ fn seek(_: ?*anyopaque, handle: *anyopaque, ms: u64) Error!void {
 }
 
 /// `step` starts the device, when there is something to hear.
-fn output(_: ?*anyopaque, handle: *anyopaque, value: MediaBackend.Output) void {
+fn setOutput(_: ?*anyopaque, handle: *anyopaque, value: MediaBackend.Output) void {
     const clip: *Clip = @ptrCast(@alignCast(handle));
     clip.playing = value.playing;
-    if (!value.playing) clip.speaker.stop();
-    clip.speaker.setVolume(if (value.muted) 0 else value.volume);
+    // A failure shows when the clip goes on.
+    if (!value.playing) clip.speaker.order(.halt) catch {};
+    clip.speaker.volume.store(if (value.muted) 0 else value.volume, .release);
 }
 
 fn position(_: ?*anyopaque, handle: *anyopaque) u64 {
@@ -152,8 +166,11 @@ fn position(_: ?*anyopaque, handle: *anyopaque) u64 {
 
 fn close(_: ?*anyopaque, handle: *anyopaque) void {
     const clip: *Clip = @ptrCast(@alignCast(handle));
-    clip.speaker.close();
+    clip.speaker.order(.close) catch {};
     clip.endHelper();
+    // If the sound server hangs, the thread of the speaker stays behind with it.
+    _ = clip.speaker.settle(clip.sound.io, null, Watchdog.grace_ms);
+    clip.speaker.release();
     std.crypto.secureZero(Frame, &clip.chunk);
     std.heap.c_allocator.destroy(clip);
 }
@@ -221,19 +238,41 @@ const Watchdog = struct {
 };
 
 const Device = opaque {};
-extern fn zatrix_device_open(silent: c_int, fill: *const fn (*Speaker, [*]Frame, u32) callconv(.c) void, stopped: *const fn (*Speaker) callconv(.c) void, user: *Speaker) ?*Device;
+extern fn zatrix_device_open(output: Output, fill: *const fn (*Speaker, [*]Frame, u32) callconv(.c) void, suspended: *const fn (*Speaker, c_int) callconv(.c) void, user: *Speaker) ?*Device;
 extern fn zatrix_device_latency(self: *const Device) u32;
 extern fn zatrix_device_start(self: *Device) c_int;
 extern fn zatrix_device_stop(self: *Device) c_int;
-extern fn zatrix_device_volume(self: *Device, volume: f32) void;
+extern fn zatrix_device_running(self: *const Device) c_int;
 extern fn zatrix_device_close(self: *Device) void;
 
 /// The sound device and what it plays next. The thread of the device takes frames out, the worker puts
-/// them in.
+/// them in. A sound server can keep any call waiting, so the speaker has a thread for these calls, and
+/// the worker waits only as long as it likes. A thread that hangs may outlive the clip, the player and
+/// the `Io` of the app, so it uses nothing of them.
 const Speaker = struct {
+    output: Output,
+    /// The worker, and the thread once it runs. The last one wipes and frees.
+    owners: std.atomic.Value(u32) = .init(1),
+
+    // Orders of the worker.
+    wanted: std.atomic.Value(Order) = .init(.halt),
+    /// Counts orders. `done` follows when the thread has carried them out.
+    asked: std.atomic.Value(u32) = .init(0),
+    volume: std.atomic.Value(f32) = .init(1),
+
+    // What the thread says.
+    done: std.atomic.Value(u32) = .init(0),
+    /// `device` is set and calls `fill`.
+    running: std.atomic.Value(bool) = .init(false),
+    failed: std.atomic.Value(bool) = .init(false),
     device: ?*Device = null,
-    latency: u32 = 0,
-    volume: f32 = 1,
+    latency: std.atomic.Value(u32) = .init(0),
+
+    // What the device says.
+    suspended: std.atomic.Value(bool) = .init(false),
+    /// Goes up with each call of `fill`.
+    fills: std.atomic.Value(u32) = .init(0),
+
     ring: [ring_frames]Frame = undefined,
     pushed: std.atomic.Value(u64) = .init(0),
     taken: std.atomic.Value(u64) = .init(0),
@@ -241,9 +280,154 @@ const Speaker = struct {
     last: std.atomic.Value(bool) = .init(false),
     /// Frames of silence after the last one, which push it out of the device.
     after: std.atomic.Value(u64) = .init(0),
-    running: std.atomic.Value(bool) = .init(false),
-    /// The device went away.
-    lost: std.atomic.Value(bool) = .init(false),
+
+    // Of `check`.
+    seen_done: u32 = 0,
+    seen_fills: u32 = 0,
+    seen_ms: i64 = 0,
+    waited_ms: i64 = 0,
+
+    const Order = enum(u8) { halt, play, close };
+
+    /// How many may hang before no clip plays any more.
+    const max_threads = 3;
+    var threads: std.atomic.Value(u32) = .init(0);
+
+    /// A server may have to start first.
+    const open_ms = 10_000;
+    /// How long a device may take no frames, and how much longer after it started.
+    const stall_ms = 2_000;
+    const start_ms = 3_000;
+
+    fn create(to: Output) error{OutOfMemory}!*Speaker {
+        const self = try std.heap.c_allocator.create(Speaker);
+        self.* = .{ .output = to };
+        return self;
+    }
+
+    fn release(self: *Speaker) void {
+        if (self.owners.fetchSub(1, .acq_rel) > 1) return;
+        std.crypto.secureZero(Frame, &self.ring);
+        std.heap.c_allocator.destroy(self);
+    }
+
+    /// Of no app, as only its futex is used.
+    fn threadIo() Io {
+        return Io.Threaded.global_single_threaded.io();
+    }
+
+    /// Returns at once.
+    fn order(self: *Speaker, wanted: Order) Error!void {
+        if (self.wanted.raw == wanted) return;
+        if (self.asked.raw == 0) {
+            // There is no thread, nor a device that could play.
+            if (wanted != .play) return;
+            if (threads.fetchAdd(1, .acq_rel) >= max_threads) {
+                _ = threads.fetchSub(1, .acq_rel);
+                return error.Failed;
+            }
+            _ = self.owners.fetchAdd(1, .acq_rel);
+            const thread = std.Thread.spawn(.{}, run, .{self}) catch {
+                _ = self.owners.fetchSub(1, .acq_rel);
+                _ = threads.fetchSub(1, .acq_rel);
+                return error.Failed;
+            };
+            thread.detach();
+        }
+        self.waited_ms = 0;
+        self.wanted.store(wanted, .release);
+        _ = self.asked.fetchAdd(1, .acq_rel);
+        const io = threadIo();
+        io.futexWake(u32, &self.asked.raw, 1);
+    }
+
+    fn isSettled(self: *const Speaker) bool {
+        return self.done.load(.acquire) == self.asked.raw;
+    }
+
+    /// Waits until the thread has carried out all orders. False if it did not in time.
+    fn settle(self: *const Speaker, io: Io, cancel: ?*const MediaBackend.Cancel, ms: u32) bool {
+        const tick_ms = 2;
+        var left = ms;
+        while (!self.isSettled()) : (left -|= tick_ms) {
+            if (left == 0) return false;
+            if (cancel) |canceled| if (canceled.load(.acquire)) return false;
+            io.sleep(.fromMilliseconds(tick_ms), .awake) catch {};
+        }
+        return true;
+    }
+
+    /// Fails when the device does not start or stops taking frames. The worker calls it often while the
+    /// clip plays.
+    fn check(self: *Speaker, io: Io) error{Failed}!void {
+        const now = Io.Clock.awake.now(io).toMilliseconds();
+        // A longer time means that the worker did not run, as when the computer sleeps.
+        const passed = @min(now - self.seen_ms, 100);
+        self.seen_ms = now;
+        return self.pass(passed);
+    }
+
+    fn pass(self: *Speaker, ms: i64) error{Failed}!void {
+        const settled = self.isSettled();
+        if (self.failed.load(.acquire)) return error.Failed;
+        self.waited_ms += ms;
+        if (!settled) return if (self.waited_ms >= open_ms) error.Failed;
+        const fills = self.fills.load(.acquire);
+        if (self.seen_done != self.done.raw) {
+            self.seen_done = self.done.raw;
+            self.waited_ms = -start_ms;
+        } else if (fills != self.seen_fills or self.isPaused()) self.waited_ms = 0;
+        self.seen_fills = fills;
+        if (self.waited_ms >= stall_ms) return error.Failed;
+    }
+
+    /// By the sound server, which will go on. A device that stopped for another reason will not.
+    fn isPaused(self: *const Speaker) bool {
+        return self.suspended.load(.acquire) and zatrix_device_running(self.device.?) != 0;
+    }
+
+    /// The thread.
+    fn run(self: *Speaker) void {
+        const io = threadIo();
+        var handled: u32 = 0;
+        while (true) {
+            const asked = self.asked.load(.acquire);
+            if (asked == handled) {
+                io.futexWaitUncancelable(u32, &self.asked.raw, asked);
+                continue;
+            }
+            const wanted = self.wanted.load(.acquire);
+            switch (wanted) {
+                .play => self.start(),
+                .halt => self.halt(),
+                .close => {
+                    if (self.device) |device| zatrix_device_close(device);
+                    _ = threads.fetchSub(1, .acq_rel);
+                },
+            }
+            handled = asked;
+            self.done.store(asked, .release);
+            if (wanted == .close) return self.release();
+        }
+    }
+
+    fn start(self: *Speaker) void {
+        if (self.running.raw or self.failed.raw) return;
+        self.device = self.device orelse zatrix_device_open(self.output, fill, setSuspended, self);
+        const device = self.device orelse return self.failed.store(true, .release);
+        // Opening can take so long that nobody wants it any more.
+        if (self.wanted.load(.acquire) != .play) return;
+        self.latency.store(zatrix_device_latency(device), .release);
+        if (zatrix_device_start(device) == 0) return self.failed.store(true, .release);
+        self.running.store(true, .release);
+    }
+
+    /// Afterwards `fill` runs no more.
+    fn halt(self: *Speaker) void {
+        if (!self.running.raw) return;
+        self.running.store(false, .release);
+        if (zatrix_device_stop(self.device.?) == 0) self.failed.store(true, .release);
+    }
 
     fn room(self: *const Speaker) u64 {
         return ring_frames - (self.pushed.raw - self.taken.load(.acquire));
@@ -264,38 +448,23 @@ const Speaker = struct {
         const last = self.last.load(.acquire);
         const taken = self.taken.raw;
         const n: usize = @intCast(@min(count, self.pushed.load(.acquire) - taken));
-        const at: usize = @intCast(taken % ring_frames);
-        const first: usize = @min(n, ring_frames - at);
-        @memcpy(out[0..first], self.ring[at..][0..first]);
-        @memcpy(out[first..n], self.ring[0 .. n - first]);
+        const volume = self.volume.load(.acquire);
+        for (out[0..n], taken..) |*frame, at| {
+            const from = self.ring[@intCast(at % ring_frames)];
+            frame.* = .{ from[0] * volume, from[1] * volume };
+        }
         @memset(out[n..count], .{ 0, 0 });
         self.taken.store(taken + n, .release);
         if (last) _ = self.after.fetchAdd(count - n, .acq_rel);
+        _ = self.fills.fetchAdd(1, .acq_rel);
     }
 
-    /// Runs on some thread of the device, also when it was asked to stop.
-    fn stopped(self: *Speaker) callconv(.c) void {
-        if (self.running.load(.acquire)) self.lost.store(true, .release);
+    /// Runs on some thread of the device. A device that only stops says so too.
+    fn setSuspended(self: *Speaker, suspended: c_int) callconv(.c) void {
+        self.suspended.store(suspended != 0, .release);
     }
 
-    fn start(self: *Speaker, silent: bool) Error!void {
-        if (self.running.raw) return;
-        const device = self.device orelse zatrix_device_open(@intFromBool(silent), fill, stopped, self) orelse return error.Failed;
-        self.device = device;
-        self.latency = zatrix_device_latency(device);
-        self.setVolume(self.volume);
-        self.running.store(true, .release);
-        if (zatrix_device_start(device) == 0) return error.Failed;
-    }
-
-    /// Afterwards `fill` runs no more.
-    fn stop(self: *Speaker) void {
-        if (!self.running.raw) return;
-        self.running.store(false, .release);
-        if (zatrix_device_stop(self.device.?) == 0) self.lost.store(true, .release);
-    }
-
-    /// Only while stopped.
+    /// Only while the thread has settled and nothing plays.
     fn reset(self: *Speaker) void {
         std.crypto.secureZero(Frame, &self.ring);
         self.pushed.raw = 0;
@@ -304,26 +473,14 @@ const Speaker = struct {
         self.last.raw = false;
     }
 
-    fn setVolume(self: *Speaker, volume: f32) void {
-        self.volume = volume;
-        if (self.device) |device| zatrix_device_volume(device, volume);
-    }
-
     /// Frames that left the device too, as far as it says how many it holds.
     fn heard(self: *const Speaker) u64 {
         const taken = self.taken.load(.acquire);
-        return @min(taken, taken + self.after.load(.acquire) -| self.latency);
+        return @min(taken, taken + self.after.load(.acquire) -| self.latency.load(.acquire));
     }
 
     fn isHeard(self: *const Speaker) bool {
-        return self.running.raw and self.taken.load(.acquire) == self.pushed.raw and self.after.load(.acquire) >= self.latency;
-    }
-
-    fn close(self: *Speaker) void {
-        self.running.store(false, .release);
-        if (self.device) |device| zatrix_device_close(device);
-        self.device = null;
-        self.reset();
+        return self.running.load(.acquire) and self.taken.load(.acquire) == self.pushed.raw and self.after.load(.acquire) >= self.latency.load(.acquire);
     }
 };
 
@@ -335,7 +492,7 @@ const tone = @embedFile("testdata/mono.ogg");
 
 /// The real program as the helper, and no sound device.
 fn testSound() Sound {
-    return .{ .io = testing.io, .silent = true, .exe = @import("build_options").helper_exe };
+    return .{ .io = testing.io, .output = .silent, .exe = @import("build_options").helper_exe };
 }
 
 const never: MediaBackend.Cancel = .init(false);
@@ -403,6 +560,10 @@ test "the helper has a sandbox and none of the open files" {
     const status = try Io.Dir.cwd().readFile(testing.io, try std.fmt.bufPrint(&path, "/proc/{d}/status", .{clip.process.child.id.?}), &buffer);
     try expect(std.mem.find(u8, status, "NoNewPrivs:\t1\n") != null);
     try expect(std.mem.find(u8, status, "Seccomp:\t2\n") != null);
+    const limits = try Io.Dir.cwd().readFile(testing.io, try std.fmt.bufPrint(&path, "/proc/{d}/limits", .{clip.process.child.id.?}), &buffer);
+    const cpu = limits[std.mem.find(u8, limits, "Max cpu time").? + 12 ..];
+    var values = std.mem.tokenizeScalar(u8, cpu, ' ');
+    for (0..2) |_| try testing.expectEqualStrings("7200", values.next().?);
 }
 
 test "a bad helper costs the clip and little time" {
@@ -415,6 +576,7 @@ test "a bad helper costs the clip and little time" {
         .{ .opens = false, .script = "exec sleep 60" },
         .{ .opens = false, .script = "printf '\\1'; exec sleep 60" },
         .{ .opens = false, .script = "while :; do :; done" },
+        .{ .opens = false, .script = "trap '' TERM; exec >&-; while :; do sleep 1; done" },
         .{ .opens = false, .script = "while :; do echo nonsense; done" },
         .{ .opens = false, .script = "printf '\\4\\0\\0\\0\\0\\0\\0\\0\\0'; exec sleep 60" },
         // It gets no environment.
@@ -466,14 +628,14 @@ test "samples that are no numbers are silent" {
 }
 
 test "what the speaker held is wiped" {
-    var speaker: Speaker = .{};
+    var speaker: Speaker = .{ .output = .silent };
     speaker.push(&.{ .{ 1, 1 }, .{ 0.5, 0.5 } });
-    speaker.close();
+    speaker.reset();
     for (speaker.ring[0..2]) |frame| try expectEqual(Frame{ 0, 0 }, frame);
 }
 
 test "the speaker plays the ring in order and then silence" {
-    var speaker: Speaker = .{ .latency = 4 };
+    var speaker: Speaker = .{ .output = .silent, .latency = .init(4) };
     speaker.reset();
     var next: f32 = 0;
     var heard_next: f32 = 0;
@@ -503,6 +665,96 @@ test "the speaker plays the ring in order and then silence" {
     try expectEqual(speaker.taken.raw - 2, speaker.heard());
     speaker.fill(&out, 2);
     try expect(speaker.isHeard());
+}
+
+test "a device that takes nothing fails, but not while the server pauses it" {
+    const speaker: *Speaker = try .create(.silent);
+    defer speaker.release();
+    try speaker.order(.play);
+    defer {
+        speaker.order(.close) catch {};
+        expect(speaker.settle(testing.io, null, 5000)) catch @panic("the speaker hangs");
+    }
+    try expect(speaker.settle(testing.io, null, 5000));
+    const io = testing.io;
+    for (0..100) |_| {
+        try speaker.check(io);
+        try io.sleep(.fromMilliseconds(5), .awake);
+    }
+    // The null device goes on by itself, so from here on its calls count as seen.
+    const still = struct {
+        fn pass(self: *Speaker, ms: i64) !void {
+            self.seen_fills = self.fills.load(.acquire);
+            while (true) {
+                try self.pass(ms);
+                // Unless one came in between.
+                if (self.waited_ms != 0 or self.suspended.raw) return;
+            }
+        }
+    }.pass;
+    speaker.setSuspended(1);
+    for (0..100) |_| try still(speaker, 100);
+    speaker.setSuspended(0);
+    for (0..18) |_| try still(speaker, 100);
+    try testing.expectError(error.Failed, for (0..20) |_| {
+        still(speaker, 100) catch |err| break err;
+    });
+}
+
+test "a sound server that never answers holds nobody up" {
+    if (builtin.os.tag != .linux) return;
+    var lib = std.DynLib.open("libpulse.so.0") catch return error.SkipZigTest;
+    lib.close();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const c = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+    };
+    var path: [128]u8 = undefined;
+    const server = try std.fmt.bufPrintSentinel(&path, "unix:.zig-cache/tmp/{s}/pulse", .{&tmp.sub_path}, 0);
+    // The library reads nothing of the user, nor writes there.
+    for ([_][2][*:0]const u8{ .{ "PULSE_SERVER", server }, .{ "PULSE_COOKIE", "/dev/null" }, .{ "PULSE_CLIENTCONFIG", "/dev/null" }, .{ "PULSE_RUNTIME_PATH", "/dev/null" } }) |variable| {
+        try expectEqual(0, c.setenv(variable[0], variable[1], 1));
+    }
+    var address: std.c.sockaddr.un = .{ .path = @splat(0) };
+    @memcpy(address.path[0 .. server.len - 5], server[5..]);
+    const listener = std.c.socket(std.c.AF.UNIX, std.c.SOCK.STREAM | std.c.SOCK.CLOEXEC, 0);
+    try expect(listener >= 0);
+    var open_listener = true;
+    defer if (open_listener) {
+        _ = std.c.close(listener);
+    };
+    try expectEqual(0, std.c.bind(listener, @ptrCast(&address), @sizeOf(std.c.sockaddr.un)));
+    try expectEqual(0, std.c.listen(listener, 16));
+
+    var rig: Rig = .{ .sound = testSound() };
+    rig.sound.output = .pulse;
+    rig.start();
+    defer rig.player.deinit();
+    for (0..Speaker.max_threads) |i| {
+        try rig.play(i, tone);
+        try rig.until(.playing, 0);
+        try Io.sleep(testing.io, .fromMilliseconds(100), .awake);
+        const begin = Io.Clock.awake.now(testing.io);
+        rig.player.shutdown();
+        try expect(begin.untilNow(testing.io, .awake).toMilliseconds() < 1000);
+        try expectNoHelper();
+        try expectEqual(i + 1, Speaker.threads.load(.acquire));
+    }
+    // No more threads can hang, so this one fails at once.
+    try rig.play(9, tone);
+    try rig.until(.failed, 0);
+    try expectEqual(Speaker.max_threads, Speaker.threads.load(.acquire));
+    // The calls return when the server is gone, and the threads go too.
+    _ = std.c.close(listener);
+    open_listener = false;
+    for (0..500) |_| {
+        if (Speaker.threads.load(.acquire) == 0) break;
+        try Io.sleep(testing.io, .fromMilliseconds(10), .awake);
+    } else return error.Timeout;
+    rig.sound.output = .silent;
+    try rig.play(10, tone);
+    try rig.until(.playing, 50);
 }
 
 /// The player with this backend, in real time.

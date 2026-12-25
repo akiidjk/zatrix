@@ -187,8 +187,9 @@ fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     return b.addLibrary(.{ .name = "webpdecoder", .root_module = module });
 }
 
-/// The decoder of libopus, and miniaudio. Undefined behavior stops the helper in every mode, as what
-/// it decodes comes from others.
+/// The decoder of libopus, and miniaudio. In the decoders, which read what others send, undefined
+/// behavior stops the process in every mode. That is the helper. `speaker.c` runs in the app, which has to
+/// go on, and gets only samples that were checked, so it has neither those traps nor assertions.
 fn buildSound(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
     const opus = b.dependency("libopus", .{});
     const miniaudio = b.dependency("miniaudio", .{});
@@ -198,6 +199,7 @@ fn buildSound(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     module.addIncludePath(miniaudio.path("."));
     for ([_][]const u8{ ".", "include", "celt", "silk", "silk/float" }) |path| module.addIncludePath(opus.path(path));
     module.addCSourceFile(.{ .file = b.path("src/sound.c") });
+    module.addCSourceFile(.{ .file = b.path("src/speaker.c"), .flags = &.{ "-fno-sanitize=all", "-DNDEBUG" } });
     if (target.result.os.tag == .macos and !target.query.isNative()) {
         if (std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result)) |sdk| {
             module.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
