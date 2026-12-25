@@ -458,7 +458,9 @@ fn takePaste(self: *Workspace, c: *ui.Context, io: std.Io) void {
     if (c.pasteFiles(gpa) catch return self.setStagedNotice(failed)) |paths| {
         defer nanoui.dialog.freePaths(gpa, paths);
         if (self.stageAttachment(io, paths[0]) and paths.len > 1) self.setStagedNotice("Only one file can be attached at a time. This is the first.");
-    } else if (c.pasteImage(session_mod.zeroing_gpa) catch return self.setStagedNotice(failed)) |png| self.stagePicture(png);
+    } else if (c.pasteImage(session_mod.zeroing_gpa) catch return self.setStagedNotice(failed)) |png| {
+        self.stagePicture(png);
+    } else if (c.input.paste_no_text) self.setStagedNotice(std.fmt.comptimePrint("Nothing to paste, or the picture is over {d} MiB.", .{Media.max_fetch_bytes >> 20}));
 }
 
 fn trackTransfer(self: *Workspace, id: u64, kind: Transfer.Kind, label: Text, cache_key: ?Text) void {

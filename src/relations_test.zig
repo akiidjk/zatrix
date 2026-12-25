@@ -1354,17 +1354,19 @@ test "a pasted picture over the limit is refused before it is converted" {
     app.draft(plain).focus();
     app.frame();
 
-    // NanoUI gives nothing at all, as for an empty clipboard, so there is nothing to say.
+    // NanoUI gives nothing at all, as for an empty clipboard, so one notice covers both.
     t.clipboard_image = large;
     t.paste();
     app.frame();
-    try std.testing.expect(workspace.staged_attachment == null and workspace.staged_notice == null);
+    try std.testing.expect(workspace.staged_attachment == null);
+    try std.testing.expect(t.hasText("Nothing to paste, or the picture is over 50 MiB."));
     try std.testing.expect(try t.ctx.clipboard.readImage(gpa) == null);
 
     t.clipboard_image = large[0..limit];
     t.paste();
     app.frame();
     try std.testing.expectEqual(limit, workspace.staged_attachment.?.bytes.?.len);
+    try std.testing.expect(workspace.staged_notice == null);
 }
 
 test "a paste attaches the first file, a picture that is none is refused, and text stays text" {
