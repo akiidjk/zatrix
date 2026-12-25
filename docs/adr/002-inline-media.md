@@ -116,9 +116,10 @@ The approval covers these, and nothing else. Any other library needs its own, al
 
 ## Not verified
 
-- The sandboxes on macOS and Windows, which nobody has run on a real system. Sound does not play there if they fail. Wine has no restricted tokens, so the helper refuses to run in it. With that check left out, Wine started the helper and decoded a clip, which says nothing about the sandbox. The code for macOS compiles and links.
+- The sandbox on macOS outside CI, which runs it on arm64 with macOS 26.7.3 only. There it denied files, connections, listening, datagrams, new processes and signals to the app. A socket can be made, but not used for any of these. Its limits, x86_64 and other versions are not tested.
+- What the sandbox on Windows denies. In CI, on x86_64 with Windows Server 2025, the helper started in it and decoded clips, but no test tries to get out. arm64 was not run. Sound does not play where a sandbox fails to start. Wine has no restricted tokens, so the helper refuses to run in it. With that check left out, Wine started the helper and decoded a clip, which says nothing about the sandbox.
 - Sound from a real device. The tests use one that only keeps the time. By hand, clips played through a private PipeWire 1.6.12 with a null sink: pausing until the sink was suspended, and killing the server and starting it again three times. PipeWire does not tell clients that a sink is suspended. PulseAudio does, and was not tried.
-- libopus and miniaudio compile with Zig 0.17.1 for Linux and Windows on x86_64 and aarch64, and libopus for macOS too, without SIMD. miniaudio for macOS needs the headers of the Apple SDK, so it was not compiled. Nothing was run outside x86_64 Linux. The size they add and SIMD builds are open, and dav1d was not compiled.
+- libopus and miniaudio compile with Zig 0.17.1 for Linux and Windows on x86_64 and aarch64, without SIMD, and in CI for macOS on arm64. CI also runs the decoders on macOS on arm64 and Windows on x86_64. On aarch64 Linux and Windows nothing was run. The size they add and SIMD builds are open, and dav1d was not compiled.
 - Whether the differences in the Opus output of zig-audio can be heard. Nobody listened to it.
 - How the decoders behave in longer fuzzing with coverage. 40 seconds of mutation only finds shallow errors, and checksums in FLAC stop most changes.
 - Which formats people really send, and which H.264 profiles.
