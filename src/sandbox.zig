@@ -517,33 +517,70 @@ test "inside the sandbox there is memory and nothing else" {
             return memory[memory.len - 1] == 1;
         }
     }.act));
-    const cases = [_]*const fn () bool{
-        struct {
+    const cases = [_]struct { name: Text, act: *const fn () bool }{
+        .{ .name = "read a file", .act = struct {
             fn act() bool {
                 return std.c.open("/etc/passwd", .{}) >= 0;
             }
-        }.act,
-        struct {
+        }.act },
+        .{ .name = "write a file", .act = struct {
+            fn act() bool {
+                return std.c.open("/dev/null", .{ .ACCMODE = .WRONLY }) >= 0;
+            }
+        }.act },
+        .{ .name = "make a socket", .act = struct {
             fn act() bool {
                 return std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0) >= 0;
             }
-        }.act,
-        struct {
+        }.act },
+        .{
+            .name = "connect",
+            .act = struct {
+                fn act() bool {
+                    const socket = std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0);
+                    // A refusal comes from the other side.
+                    const result = std.c.connect(socket, @ptrCast(&closed_port), @sizeOf(std.c.sockaddr.in));
+                    return result == 0 or std.posix.errno(result) == .CONNREFUSED;
+                }
+            }.act,
+        },
+        .{ .name = "send a datagram", .act = struct {
+            fn act() bool {
+                const socket = std.c.socket(std.c.AF.INET, std.c.SOCK.DGRAM, 0);
+                return std.c.sendto(socket, "a", 1, 0, @ptrCast(&closed_port), @sizeOf(std.c.sockaddr.in)) == 1;
+            }
+        }.act },
+        .{ .name = "listen", .act = struct {
+            fn act() bool {
+                const socket = std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0);
+                const any: std.c.sockaddr.in = .{ .port = 0, .addr = closed_port.addr };
+                return std.c.bind(socket, @ptrCast(&any), @sizeOf(std.c.sockaddr.in)) == 0 and std.c.listen(socket, 1) == 0;
+            }
+        }.act },
+        .{ .name = "start a process", .act = struct {
             fn act() bool {
                 return std.c.fork() >= 0;
             }
-        }.act,
-        struct {
+        }.act },
+        .{ .name = "signal the app", .act = struct {
             fn act() bool {
                 return std.c.kill(std.c.getppid(), @fromBackingInt(0)) == 0;
             }
-        }.act,
+        }.act },
     };
+    var holes: usize = 0;
     for (cases) |case| {
-        try std.testing.expectEqual(true, try runIn(.open, case));
-        try std.testing.expect(try runIn(.sandbox, case) != true);
+        errdefer std.debug.print("{s}\n", .{case.name});
+        try std.testing.expectEqual(true, try runIn(.open, case.act));
+        if (try runIn(.sandbox, case.act) != true) continue;
+        std.debug.print("the sandbox lets the helper {s}\n", .{case.name});
+        holes += 1;
     }
+    try std.testing.expectEqual(0, holes);
 }
+
+/// A port of this computer where nothing listens.
+const closed_port: std.c.sockaddr.in = .{ .port = std.mem.nativeToBig(u16, 9), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
 
 test "inside the sandbox of Linux memory cannot run, is limited, and there is one thread" {
     if (builtin.os.tag != .linux) return;
