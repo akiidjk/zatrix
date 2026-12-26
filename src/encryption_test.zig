@@ -672,6 +672,8 @@ test "room keys are exported to a file and imported on another device" {
     try second.start(&hub, 2);
     defer second.deinit();
     second.openSecurity();
+    // Once the state is known, nothing above the form moves it anymore.
+    try second.waitText("Set up encryption");
     second.setup().dialog_path = path;
     try second.click("Import room keys…");
     second.setup().import_passphrase.set("wrong passphrase");
