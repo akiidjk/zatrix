@@ -212,18 +212,44 @@ test "the microphone is off as soon as nothing shows that it is on" {
     // Without any room left.
     try press(t, "Record a voice message");
     try waitSound(t, ws);
-    const rooms = ws.worker.rooms.items;
-    ws.worker.rooms.items = &.{};
-    for (0..200) |_| {
+    // No sync may bring them back.
+    app.hub.fault = .{ .match = "/sync", .status = "503 Service Unavailable", .count = 100_000 };
+    for (0..4000) |_| {
+        ws.worker.rooms.items = &.{};
         t.ctx.changed = true;
         t.settle(0.05);
         if (ws.voices.recorder == null) break;
         try io.sleep(.fromMilliseconds(2), .awake);
+    } else return error.Timeout;
+}
+
+test "Cancel recording stays in place and in the window, however loud it is" {
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    try press(t, "Record a voice message");
+    try waitSound(t, ws);
+    for ([_]f32{ 1040, 320 }) |width| {
+        t.size.w = width;
+        // A narrow window shows the list of rooms first.
+        ws.show_room = true;
+        var first: ?ui.Rect = null;
+        for (0..12) |i| {
+            ws.voices.recorder.?.level.store(if (i % 2 == 0) 1 else 0, .release);
+            app.frame();
+            if (i < 4) continue;
+            const id = for (t.ctx.a11y_items.items) |item| {
+                if (std.mem.eql(u8, item.label, "Cancel recording")) break item.id;
+            } else return error.MissingControl;
+            const rect = t.ctx.rects.get(id).?;
+            try expect(rect.x + rect.w <= width - 12);
+            if (width > 500) try expect(rect.x + rect.w > width - 40);
+            try expectEqual(rect, first orelse rect);
+            first = rect;
+        }
     }
-    const is_off = ws.voices.recorder == null;
-    // A sync may have brought new ones.
-    if (ws.worker.rooms.items.len == 0) ws.worker.rooms.items = rooms;
-    try expect(is_off);
 }
 
 test "a reply and a voice message do not get into each other's way" {

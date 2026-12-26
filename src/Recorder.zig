@@ -72,6 +72,8 @@ voice: ?Voice = null,
 ring: [ring_frames]f32 = undefined,
 pushed: std.atomic.Value(u64) = .init(0),
 taken: std.atomic.Value(u64) = .init(0),
+/// The device is in `take`.
+is_taking: std.atomic.Value(bool) = .init(false),
 
 // Of the thread.
 encoder: ?[]align(16) u8 = null,
@@ -148,8 +150,11 @@ extern fn opus_encode_float(self: *OpusEncoder, in: [*]const f32, frames: c_int,
 fn run(self: *Recorder) void {
     var device: ?*Device = null;
     const state = self.record(&device) catch .failed;
-    self.wanted.store(.drop, .release);
     // The voice is there before the device closes, which can take forever. Nothing else is left by then.
+    // `take` either sees the order or is waited for, which is only as long as it copies.
+    self.wanted.store(.drop, .seq_cst);
+    while (self.is_taking.load(.seq_cst)) std.Thread.yield() catch {};
+    std.crypto.secureZero(f32, &self.ring);
     self.state.store(state, .release);
     if (device) |open| zatrix_device_close(open);
     _ = threads.fetchSub(1, .acq_rel);
@@ -200,7 +205,9 @@ fn openEncoder(self: *Recorder) !void {
 
 /// Runs on the thread of the device. Drops what does not fit.
 fn take(self: *Recorder, in: [*]const f32, count: u32) callconv(.c) void {
-    if (self.wanted.load(.acquire) != .record) return;
+    self.is_taking.store(true, .seq_cst);
+    defer self.is_taking.store(false, .release);
+    if (self.wanted.load(.seq_cst) != .record) return;
     const pushed = self.pushed.raw;
     const n = @min(count, ring_frames - (pushed - self.taken.load(.acquire)));
     for (in[0..@intCast(n)], pushed..) |sample, at| {

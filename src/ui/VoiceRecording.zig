@@ -161,17 +161,20 @@ pub fn bar(self: *VoiceRecording, c: *ui.Context, sys: design.System, room: Text
     ui.div(c).size(8, 8).rounded(4).bg(if (is_open) tk.@"error" else tk.outline_variant).end();
     if (!is_open) {
         ui.text(c, "Opening the microphone…", .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.spacer(c);
     } else {
         const seconds = recorder.elapsedMs() / 1000;
         ui.text(c, if (self.finishing) "Finishing…" else "Recording", .{ .size = 12, .weight = .semibold });
         ui.text(c, c.print("{d:0>2}:{d:0>2}", .{ seconds / 60, seconds % 60 }), .{ .size = 12, .color = tk.on_surface_variant });
-        const track = ui.div(c).row().grow().minW(16).maxW(96).h(6).rounded(3).bg(tk.surface_high).clip();
+        // Takes all that is left, so that the button stays where it is.
+        const slot = ui.div(c).row().wFull().minW(16).itemsCenter();
+        const track = ui.div(c).row().wFull().maxW(96).h(6).rounded(3).bg(tk.surface_high).clip();
         const width = if (c.rects.get(track.id())) |rect| rect.w else 0;
         // Speech is far from the loudest sound there is.
-        ui.div(c).size(width * @sqrt(recorder.level.load(.acquire)), 6).rounded(3).bg(sys.theme.accent).end();
+        ui.div(c).absolute().size(width * @sqrt(recorder.level.load(.acquire)), 6).rounded(3).bg(sys.theme.accent).end();
         track.end();
+        slot.end();
     }
-    ui.spacer(c);
     if (ui.button(c, "Cancel recording", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
         self.cancel();
         c.changed = true;
