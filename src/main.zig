@@ -338,7 +338,9 @@ pub const State = struct {
     }
 
     fn afterFrame(self: *State, c: *ui.Context) void {
-        if (self.forced_theme != self.gallery.preset) self.forced_theme = null;
+        const look = &self.workspace.customization;
+        // Any choice of a look replaces the one that `--paper` forced.
+        if (self.forced_theme != self.gallery.preset or look.palette != null or look.accent_swatch != self.preferences.stored.look.accent_swatch) self.forced_theme = null;
         switch (self.preferences.step(self.io, self.data_root, self.currentChoices())) {
             .unchanged => {},
             .waiting => c.frameIn(0.2),
@@ -1014,6 +1016,30 @@ test "Remember this device is opt-in when the secret store is available" {
     try tester.clickText("Remember this device");
     tester.settle(0.2);
     try std.testing.expect(state.remember);
+}
+
+/// Right of the rail and the room list.
+const main_area = 330;
+
+/// Where an element with this label for screen readers is, at `min_x` or right of it.
+fn labelRect(tester: *ui.Tester, label: []const u8, min_x: f32) ?ui.Rect {
+    for (tester.ctx.a11y_items.items) |item| {
+        if (!std.mem.eql(u8, item.label, label)) continue;
+        const rect = tester.ctx.rects.get(item.id) orelse continue;
+        if (rect.x >= min_x) return rect;
+    }
+    return null;
+}
+
+fn textRect(tester: *ui.Tester, text: []const u8, min_x: f32) ?ui.Rect {
+    for (tester.ctx.nodes.items) |n| if (n.content == .text and n.rect.x >= min_x and std.mem.eql(u8, n.content.text.str, text)) return n.rect;
+    return null;
+}
+
+fn clickRect(tester: *ui.Tester, rect: ?ui.Rect) !void {
+    const r = rect orelse return error.MissingElement;
+    tester.click(r.x + r.w / 2, r.y + r.h / 2);
+    tester.settle(0.2);
 }
 
 fn waitText(state: *State, tester: *ui.Tester, text: []const u8) !void {
@@ -1738,14 +1764,17 @@ test "encrypted room hides composer and never sends plaintext" {
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Secret room");
     if (Inbox.Crypto.enabled) {
-        try std.testing.expect(tester.hasText("Encrypted"));
+        // The lock says it, also to a screen reader, and the word is only the filter.
+        try std.testing.expect(labelRect(&tester, "Encrypted", main_area) != null);
+        try std.testing.expect(textRect(&tester, "Encrypted", main_area) == null);
         try std.testing.expect(tester.hasText("Write a message"));
         try tester.clickText("Write a message");
         tester.typeText("Top secret");
         try tester.clickText("Send");
         tester.settle(0.2);
     } else {
-        try std.testing.expect(tester.hasText("Encrypted, read only"));
+        try std.testing.expect(labelRect(&tester, "Encrypted", main_area) != null);
+        try std.testing.expect(tester.hasText("Read only"));
         try std.testing.expect(tester.hasText("Encrypted rooms are read only until encryption is ready."));
         try std.testing.expect(!tester.hasText("Send"));
         try std.testing.expect(!tester.hasText("Write a message"));
@@ -1826,7 +1855,9 @@ test "UI send enqueues, sends, reconciles without duplicates, and handles failed
     try tester.clickText("Sign in");
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Chat");
-    try std.testing.expect(tester.hasText("Unencrypted"));
+    try std.testing.expect(!tester.hasText("Unencrypted") and labelRect(&tester, "Encrypted", main_area) == null);
+    // The filter of the room list has that name, and no row may.
+    for (tester.ctx.a11y_items.items) |item| try std.testing.expect(!std.mem.endsWith(u8, item.label, ", Encrypted"));
 
     // Send via composer + Send button -> reconciles with zero duplicate echoes.
     try tester.clickText("Write a message");
@@ -2686,9 +2717,11 @@ test "the spaces rail, space overview, media files, and diagnostics views" {
     try std.testing.expect(tester.hasText("Hi, alex") and tester.hasText("Waiting for you"));
     try std.testing.expect(tester.hasText("5 rooms of yours") and tester.hasText("@1"));
 
+    state.workspace.overlay_query.set("left over");
     try tester.clickText("Go to a room or a person");
     tester.settle(0.2);
     try std.testing.expect(state.workspace.quick_switcher_open);
+    try std.testing.expectEqualStrings("", state.workspace.overlay_query.text());
     state.workspace.quick_switcher_open = false;
     tester.ctx.changed = true;
     tester.settle(0.2);
@@ -3221,6 +3254,13 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     tester.ctx.changed = true;
     tester.settle(0.1);
     try tester.clickText("Send");
+    // The notice belongs to the room, so another screen does not show it.
+    state.workspace.main_view = .media_files;
+    try waitText(&state, &tester, "File sent");
+    state.workspace.main_view = .space_overview;
+    tester.settle(0.05);
+    try std.testing.expect(!tester.hasText("File sent"));
+    state.workspace.main_view = .timeline;
     try waitText(&state, &tester, "Load preview");
     try std.testing.expectEqual(@as(usize, 1), cap.upload_count.load(.acquire));
     try std.testing.expect(cap.size_sent.load(.acquire));
@@ -3822,6 +3862,7 @@ const SpaceHub = struct {
     log: [8192]u8 = undefined,
     log_len: usize = 0,
     left: std.atomic.Value(bool) = .init(false),
+    refuse: std.atomic.Value(bool) = .init(false),
     fail: std.atomic.Value(bool) = .init(false),
     hold: std.atomic.Value(bool) = .init(false),
     listings: std.atomic.Value(usize) = .init(0),
@@ -3891,6 +3932,7 @@ const SpaceHub = struct {
         const joins = has(target, "/join/") or has(target, "/knock/") or std.mem.endsWith(u8, target, "/createRoom");
         if (!hierarchy and !directory and !joins) return .{ .status = "404 Not Found", .body = "{}" };
         self.record(target, request.body);
+        if (joins and self.refuse.load(.acquire)) return .{ .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"no\"}" };
         if (joins) return .{ .status = "200 OK", .body = "{\"room_id\":\"!lab:via.test\"}" };
         _ = self.listings.fetchAdd(1, .monotonic);
         while (self.hold.load(.acquire)) std.Io.sleep(server.io, .fromMilliseconds(5), .awake) catch break;
@@ -4168,6 +4210,220 @@ test "a Space is created without encryption, and sign-out forgets the selected o
     try s.click("Sign out");
     try s.wait("Sign in");
     try std.testing.expectEqual(null, s.state.workspace.space_id);
+}
+
+test "a notice of success goes by itself, and one of a failure stays until its screen is left" {
+    var s: SpaceUi = .{};
+    try s.start();
+    defer s.deinit();
+    s.explore();
+    s.state.workspace.spaces.space_name.set("Guild");
+    try s.click("Create Space");
+    try s.wait("Space created");
+    s.tester.time += 3;
+    s.tester.settle(0.05);
+    try std.testing.expect(s.has("Space created"));
+    s.tester.time += 3;
+    s.tester.settle(0.05);
+    try std.testing.expect(!s.has("Space created"));
+
+    s.hub.refuse.store(true, .release);
+    s.state.workspace.spaces.space_name.set("Guild");
+    try s.click("Create Space");
+    try s.wait("Action failed: not allowed");
+    s.tester.time += 600;
+    s.tester.settle(0.05);
+    try std.testing.expect(s.has("Action failed: not allowed"));
+    try s.click("Back to timeline");
+    s.explore();
+    try std.testing.expect(!s.has("Action failed: not allowed"));
+}
+
+test "a lock marks what is encrypted, and nothing says that a room is not" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1300, .height = 720 });
+    defer tester.deinit();
+    state.workspace.side_panel_open = true;
+    tester.settle(0.2);
+    try std.testing.expect(labelRect(&tester, "Encrypted", main_area) == null);
+    try std.testing.expect(!tester.hasText("Unencrypted"));
+    // Its row in the list stays one button.
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var elements: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&tester.ctx, arena.allocator(), &elements);
+    for (elements.items) |element| {
+        if (element.role == .button and std.mem.find(u8, element.label, "Engineering") != null) {
+            try std.testing.expect(std.mem.find(u8, element.label, "Encrypted") != null);
+            break;
+        }
+    } else return error.MissingRow;
+
+    try tester.clickText("Engineering");
+    tester.settle(0.2);
+    try std.testing.expect(textRect(&tester, "Encrypted", main_area) == null);
+    try std.testing.expect(labelRect(&tester, "Encrypted", main_area) != null);
+    // The panel has one too.
+    try std.testing.expect(labelRect(&tester, "Encrypted", 1000) != null);
+
+    state.workspace.main_view = .space_overview;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(textRect(&tester, "Encrypted", main_area) == null and !tester.hasText("Unencrypted"));
+    try std.testing.expect(labelRect(&tester, "Encrypted", main_area) != null);
+}
+
+test "the bell opens what is new in all rooms, mentions first, and an entry opens its room" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    state.workspace.room_filter = .direct;
+    tester.settle(0.2);
+    try clickRect(&tester, labelRect(&tester, "Notifications", 0));
+    const mention = textRect(&tester, "Zatrix design", main_area) orelse return error.MissingEntry;
+    const unread = textRect(&tester, "Morgan", main_area) orelse return error.MissingEntry;
+    try std.testing.expect(mention.y < unread.y);
+    try std.testing.expect(textRect(&tester, "General", main_area) == null);
+    // The list beside it is as the user left it.
+    try std.testing.expectEqual(.direct, state.workspace.room_filter);
+    for (tester.ctx.a11y_items.items) |item| {
+        if (std.mem.eql(u8, item.label, "Notifications")) try std.testing.expect(item.selected);
+    }
+
+    try clickRect(&tester, unread);
+    try std.testing.expectEqual(.timeline, state.workspace.main_view);
+    try std.testing.expectEqualStrings("m", state.workspace.selected.?);
+
+    // By keyboard too: from "Back to timeline" to the first entry.
+    try clickRect(&tester, labelRect(&tester, "Notifications", 0));
+    const back = tester.findText("Back to timeline").?;
+    tester.down(back.x + 5, back.y + 5);
+    tester.move(600, 700);
+    tester.up();
+    tester.key(.tab);
+    tester.key(.enter);
+    tester.settle(0.2);
+    try std.testing.expectEqual(.timeline, state.workspace.main_view);
+    try std.testing.expectEqualStrings("design", state.workspace.selected.?);
+
+    // The room that is open already stays as it is.
+    state.workspace.setActiveThreadRoot("$s1");
+    try clickRect(&tester, labelRect(&tester, "Notifications", 0));
+    try clickRect(&tester, textRect(&tester, "Zatrix design", main_area));
+    try std.testing.expectEqual(.timeline, state.workspace.main_view);
+    try std.testing.expectEqualStrings("$s1", state.workspace.active_thread_root.?);
+}
+
+fn pressLabel(tester: *ui.Tester, label: []const u8) !void {
+    for (0..60) |_| {
+        tester.key(.tab);
+        for (tester.ctx.a11y_items.items) |item| if (item.id == tester.ctx.focus and std.mem.eql(u8, item.label, label)) {
+            tester.key(.enter);
+            tester.settle(0.2);
+            return;
+        };
+    }
+    return error.NotReachable;
+}
+
+test "the icon buttons of the narrow layout have names and work by keyboard" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 375, .height = 680 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    try pressLabel(&tester, "Notifications");
+    try std.testing.expect(tester.hasText("Mentions") and !tester.hasText("Direct messages"));
+    try pressLabel(&tester, "Back");
+    try std.testing.expect(tester.hasText("Direct messages"));
+}
+
+test "an encrypted picture in the side panel keeps its lock once it is loaded" {
+    const ImageCache = @import("ui/ImageCache.zig");
+    const Scene = struct {
+        files: @import("ui/MediaFiles.zig") = .{},
+        cache: ImageCache = .{},
+        playback: @import("ui/Playback.zig") = .{},
+        messages: [1]Inbox.Message,
+
+        fn view(self: *@This(), c: *ui.Context) void {
+            _ = self.files.viewPanel(c, design.presets[0], &self.messages, &self.cache, &self.playback, false);
+        }
+    };
+    var url = "mxc://matrix.test/sealed".*;
+    const source: matrix.media_events.Source = .{ .encrypted = .{ .url = &url, .key = @splat(1), .iv = @splat(2), .sha256 = @splat(3) } };
+    var scene: Scene = .{ .messages = .{.{ .sender = "@bob:matrix.test", .time = "10:00", .body = "a.png", .media = .{ .msgtype = .image, .body = "a.png", .source = source } }} };
+    defer scene.cache.deinit();
+    defer scene.playback.deinit();
+    var px: [16 * 16 * 4]u8 = @splat(255);
+    const png = try ui.png.encode(gpa, .{ .bytes = &px, .width = 16, .height = 16 });
+    defer gpa.free(png);
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&scene, Scene.view), .{ .width = 400, .height = 400 });
+    defer tester.deinit();
+    tester.settle(0.1);
+    try std.testing.expect(labelRect(&tester, "Encrypted", 0) != null);
+    var key: [256]u8 = undefined;
+    try std.testing.expect(scene.cache.put(ImageCache.sourceKey(&key, source).?, png, "image/png"));
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try std.testing.expect(pictureRect(&tester, png, false) != null);
+    try std.testing.expect(labelRect(&tester, "Encrypted", 0) != null);
+}
+
+test "the notifications view shows invites and answers them" {
+    var s: SpaceUi = .{};
+    try s.start();
+    defer s.deinit();
+    try clickRect(&s.tester, labelRect(&s.tester, "Notifications", 0));
+    try std.testing.expect(!s.has("You're all caught up"));
+    try clickRect(&s.tester, textRect(&s.tester, "Accept", main_area));
+    try s.waitRequest("/join/");
+}
+
+test "the connection page is off the rail, and shows a way to it when something is wrong" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    const purpose = "Whether this device reaches your homeserver, can open its encryption keys and has sent your messages.";
+    try std.testing.expect(labelRect(&tester, "Connection", 0) == null);
+    try std.testing.expect(!tester.hasText("Connection details"));
+
+    state.workspace.main_view = .settings;
+    state.workspace.settings.tab = .account;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try tester.clickText("Connection details");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText(purpose));
+
+    _ = tester.shortcut(.{ .key = 'p', .cmd = true, .shift = true });
+    tester.settle(0.2);
+    state.workspace.main_view = .timeline;
+    try tester.clickText("Open connection status");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText(purpose));
+
+    state.workspace.main_view = .timeline;
+    for ([_]f32{ 1040, 375 }) |width| for ([_]bool{ true, false }) |offline| {
+        tester.resize(width, 720);
+        state.workspace.worker.offline = offline;
+        state.workspace.worker.outbox_failure = if (offline) null else .{ .kind = .server };
+        state.workspace.main_view = .timeline;
+        tester.ctx.changed = true;
+        tester.settle(0.2);
+        try tester.clickText("Connection details");
+        tester.settle(0.2);
+        try std.testing.expect(tester.hasText(purpose));
+    };
 }
 
 test "sign-in screen theme toggle, password reveal scrub, and the card of a locked keyring" {

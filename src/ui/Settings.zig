@@ -77,6 +77,7 @@ pub const Action = union(enum) {
     none,
     close,
     sign_out,
+    open_connection,
     retry_crypto,
     verification_step: struct {
         user_id: []const u8,
@@ -245,6 +246,7 @@ pub fn view(
     const inner = ui.div(c).column().wFull().maxW(760).gap(20);
     defer inner.end();
 
+    if (e2ee.notice) |msg| ui.text(c, msg, .{ .size = 12, .color = tk.info, .wrap = true });
     switch (self.tab) {
         .appearance => self.viewAppearance(c, sys, preset, custom, compact),
         .account => {
@@ -626,10 +628,6 @@ fn viewAccount(
     design.statusChip(c, sys, chip[0], chip[1]);
     sec_hdr.end();
 
-    if (e2ee.notice) |msg| {
-        ui.text(c, msg, .{ .size = 12, .color = tk.info, .wrap = true });
-    }
-
     if (is_preview) {
         ui.text(c, "Sign in to verify devices and recover encrypted messages.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
     } else if (e2ee.status == .disabled) {
@@ -702,6 +700,15 @@ fn viewAccount(
     sec_card.end();
 
     if (e2ee.devices) |devices| if (e2ee.status == .ready) viewDevices(c, sys, devices, e2ee.device_id, &action);
+    const con_card = design.sectionCard(c, sys);
+    const con_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
+    const con_col = ui.div(c).column().grow().gap(2);
+    ui.text(c, "Connection", .{ .size = 13, .weight = .semibold });
+    ui.text(c, "Sync, encryption keys and messages that wait to be sent.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+    con_col.end();
+    if (ui.button(c, "Connection details", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action = .open_connection;
+    con_row.end();
+    con_card.end();
 
     const out_card = design.sectionCard(c, sys);
     const out_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
@@ -735,7 +742,7 @@ fn viewDevices(c: *ui.Context, sys: design.System, devices: []const Device, own_
         defer row.end();
         const info = ui.div(c).column().grow().gap(2);
         ui.text(c, design.clip(device.display_name orelse device.device_id), .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
-        ui.text(c, if (is_this) c.print("{s} · This device", .{device.device_id}) else device.device_id, .{ .size = 11, .color = tk.on_surface_variant });
+        ui.text(c, if (is_this) c.print("{s} · This device", .{design.clip(device.device_id)}) else design.clip(device.device_id), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
         if (device.failed) ui.text(c, "That did not work. Try again.", .{ .size = 11, .color = tk.warning, .wrap = true });
         info.end();
         if (device.blocked) design.statusChip(c, sys, "Blocked", .danger) else design.statusChip(c, sys, if (device.isTrusted()) "Verified" else "Unverified", if (device.isTrusted()) .success else .warning);

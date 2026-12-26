@@ -60,6 +60,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
     defer scroll.end();
     const inner = ui.div(c).column().wFull().maxW(720).gap(16);
     defer inner.end();
+    ui.text(c, "Whether this device reaches your homeserver, can open its encryption keys and has sent your messages.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
 
     {
         const card = design.sectionCard(c, sys);

@@ -93,7 +93,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();
             design.roomRow(c, sys, Workspace.initial(room.title), room.title, detail(c, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false);
             row.end();
-            pick(c, row, room.id, data.is_live, &action);
+            pick(c, row, room.id, room.title, data.is_live, &action);
         };
         if (waiting > max_waiting) ui.text(c, c.print("And {d} more, in the list of rooms", .{waiting - max_waiting}), .{ .size = 12, .color = tk.on_surface_variant });
         if (waiting == 0) {
@@ -181,10 +181,11 @@ fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text
     const count = if (of.mentions > 0) of.mentions else of.unread;
     if (count > 0) design.badge(c, c.print("{s}{d}", .{ if (of.mentions > 0) "@" else "", count }), if (of.mentions > 0) tk.mention else tk.surface_highest, if (of.mentions > 0) tk.on_mention else sys.theme.text, null);
     box.end();
-    pick(c, box, of.id, is_live, action);
+    pick(c, box, of.id, of.title, is_live, action);
 }
 
-fn pick(c: *ui.Context, box: ui.Div, id: Text, is_live: bool, action: *Action) void {
+fn pick(c: *ui.Context, box: ui.Div, id: Text, title: Text, is_live: bool, action: *Action) void {
+    ui.access.describe(c, box.index, .{ .role = .button, .label = design.clip(title) });
     const it = c.interact(box.index, .{ .focusable = true });
     if (it.clicked) action.* = .{ .open = id };
     if (it.secondary_clicked and is_live) action.* = .{ .menu = id };

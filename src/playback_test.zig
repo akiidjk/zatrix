@@ -987,7 +987,7 @@ fn playEncrypted(bytes: Text, name: Text, mime: Text) !void {
     }
     _ = ws.worker.submit(.{ .send_media = .{ .room_id = encryption.room, .path = name, .bytes = bytes, .msgtype = if (std.mem.startsWith(u8, mime, "video/")) .video else .audio, .content_type = mime } }).?;
     try a.waitText(name);
-    try expect(a.tester.containsText("· E2EE"));
+    try expect(has(&a.tester, "Encrypted"));
     try press(&a.tester, "Play");
     const player = &ws.playback.player.?;
     if (!try canDecode(&a.tester, player)) return error.SkipZigTest;

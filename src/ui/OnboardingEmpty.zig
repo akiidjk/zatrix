@@ -18,7 +18,7 @@ pub fn noMessages(c: *ui.Context, sys: design.System, room_title: []const u8, en
     const tk = sys.tokens;
     const box = ui.div(c).column().wFull().p(20).itemsCenter().gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
     defer box.end();
-    design.icon(c, if (encrypted) .lock else .forum, 22, if (encrypted) tk.success else tk.on_surface_variant);
+    design.lockOr(c, sys, encrypted, .forum, 22);
     ui.text(c, if (has_earlier) room_title else c.print("Beginning of {s}", .{room_title}), .{ .size = sys.scaleFont(15), .weight = .semibold, .color = sys.theme.text });
     ui.text(
         c,

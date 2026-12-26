@@ -41,6 +41,8 @@ const Script = struct {
     released: std.atomic.Value(usize) = .init(1),
     arena: std.heap.ArenaAllocator = .init(gpa),
     mutex: std.Io.Mutex = .init,
+    /// Turns down every change of the push rules.
+    refuse: std.atomic.Value(bool) = .init(false),
     /// "METHOD target body" of every push rule and read marker request.
     log: std.ArrayList(Text) = .empty,
 
@@ -88,6 +90,7 @@ const Script = struct {
             const a = self.arena.allocator();
             const line = std.fmt.allocPrint(a, "{s} {s} {s}", .{ request.method, request.target, request.body }) catch return .{ .status = "500 Internal Server Error", .body = "{}" };
             self.log.append(a, line) catch return .{ .status = "500 Internal Server Error", .body = "{}" };
+            if (self.refuse.load(.acquire)) return .{ .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"no\"}" };
             // The server has no rule to delete.
             if (std.mem.eql(u8, request.method, "DELETE")) return .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"none\"}" };
             return .{ .status = "200 OK", .body = "{}" };
@@ -564,6 +567,68 @@ test "the open room of a focused window notifies nothing, and a background windo
     }
     try std.testing.expectEqual(1, app.fake.closed.items.len);
     try std.testing.expect(app.script.logged("/read_markers") > read_while_focused);
+}
+
+test "the notifications view follows the counts of the server and says when nothing is new" {
+    var app: App = undefined;
+    try app.start(&.{ initialBatch(), joined("\"!other:matrix.test\":{\"unread_notifications\":{\"highlight_count\":1,\"notification_count\":2},\"timeline\":{\"events\":[" ++ said("new", "a body that stays in its room") ++ "]}}") });
+    defer app.deinit();
+    try app.waitText("other");
+    const bell = for (app.tester.ctx.a11y_items.items) |item| {
+        if (std.mem.eql(u8, item.label, "Notifications")) break app.tester.ctx.rects.get(item.id).?;
+    } else return error.MissingButton;
+    app.tester.click(bell.x + 18, bell.y + 18);
+    try app.waitText("You're all caught up");
+
+    app.script.released.store(2, .release);
+    // Beside it in the list, and as an entry.
+    for (0..4000) |_| {
+        try app.step();
+        if (!app.tester.hasText("You're all caught up")) break;
+    }
+    var entries: usize = 0;
+    for (app.tester.ctx.nodes.items) |n| if (n.content == .text and n.rect.x > 330) {
+        entries += @intFromBool(std.mem.eql(u8, n.content.text.str, "other"));
+        try std.testing.expect(std.mem.find(u8, n.content.text.str, "a body") == null);
+    };
+    try std.testing.expectEqual(1, entries);
+    try std.testing.expect(app.tester.hasText("@ 2"));
+}
+
+test "a refused notification mode is reported where it was chosen, and nowhere else" {
+    var app: App = undefined;
+    try app.start(&.{initialBatch()});
+    defer app.deinit();
+    app.script.refuse.store(true, .release);
+    const ws = &app.state.workspace;
+    ws.main_view = .settings;
+    ws.settings.tab = .notifications;
+    try app.click("All messages");
+    try app.waitText("Action failed: not allowed");
+    ws.main_view = .timeline;
+    for (0..5) |_| try app.step();
+    try std.testing.expect(!app.tester.hasText("Action failed: not allowed"));
+
+    // From a room, also once its panel is closed and in the narrow layout.
+    ws.side_panel_open = true;
+    try app.click("muted");
+    try app.waitText("Mute ✓");
+    try app.click("Mentions only");
+    ws.side_panel_open = false;
+    ws.show_room = true;
+    app.tester.resize(375, 700);
+    try app.waitText("Action failed: not allowed");
+}
+
+test "the notifications view does not wait for rooms that the storage cannot give" {
+    var app: App = undefined;
+    try app.start(&.{});
+    defer app.deinit();
+    app.state.workspace.worker.storage_failed = true;
+    app.state.workspace.main_view = .notifications;
+    app.tester.settle(0.05);
+    try std.testing.expect(!app.tester.hasText("Loading rooms…") and !app.tester.hasText("You're all caught up"));
+    try std.testing.expect(app.tester.hasText("The rooms could not be loaded"));
 }
 
 test "notification settings warn about full content and say when the system has none" {

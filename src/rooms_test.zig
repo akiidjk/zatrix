@@ -108,8 +108,15 @@ test "private chats, rooms and favourites have a section each" {
     app.state.workspace.main_view = .home;
     app.frame();
     try expect(!t.hasText("Right-click a room and choose Add to favourites to keep it here."));
-    app.state.workspace.main_view = .timeline;
+    // The list on the left has the same name.
+    const card = for (t.ctx.a11y_items.items) |item| {
+        const rect = t.ctx.rects.get(item.id) orelse continue;
+        if (std.mem.eql(u8, item.label, "Aardvark") and rect.x > 300) break rect;
+    } else return error.NoCard;
+    t.click(card.x + 20, card.y + card.h / 2);
     app.frame();
+    try expectEqual(.timeline, app.state.workspace.main_view);
+    try expectEqualStrings(other, app.state.workspace.selected.?);
     // Alt+Down goes through the list as it is drawn.
     app.state.workspace.pending_select = try std.heap.c_allocator.dupe(u8, other);
     app.frame();

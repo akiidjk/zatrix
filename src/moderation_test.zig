@@ -559,6 +559,8 @@ test "the timeline says who pinned which message, marks it, and leads to it" {
     try app.waitText("Pin");
     try app.click("Pin");
     try app.waitText("Could not pin the message.");
+    // It is said once.
+    try std.testing.expect(!app.tester.containsText("Action failed"));
 }
 
 test "making someone Admin warns that it cannot be undone, and name and join rule change through sync" {
