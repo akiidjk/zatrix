@@ -68,7 +68,7 @@ const Notice = struct {
     seen: bool = false,
     /// When it goes by itself, once that is known.
     until: ?f64 = null,
-    /// The transfers above the composer say it too.
+    /// The transfers above the composer or the sent message say it too.
     is_transfer: bool = false,
 
     /// Only what is `done` goes by itself.
@@ -231,6 +231,8 @@ room_filter: RoomFilter = .all,
 space_id: ?[]u8 = null,
 side_panel_open: bool = false,
 side_panel_tab: SideTab = .details,
+/// The last frame drew the members in the side panel.
+are_members_drawn: bool = false,
 quick_switcher_open: bool = false,
 command_palette_open: bool = false,
 attachment_notice: bool = false,
@@ -403,6 +405,11 @@ fn clearNotice(self: *Workspace) void {
     self.action_notice = null;
 }
 
+/// Forgets what the notice says of a transfer of `place`, once the user dealt with its row.
+fn clearTransferNotice(self: *Workspace, place: Notice.Place) void {
+    if (self.action_notice) |notice| if (notice.is_transfer and std.meta.eql(notice.place, place)) self.clearNotice();
+}
+
 /// The notice to draw at `place`, if it is from there.
 fn noticeAt(self: *Workspace, place: Notice.Place) ?Text {
     const notice = if (self.action_notice) |*n| n else return null;
@@ -416,9 +423,11 @@ fn roomPlace(self: *const Workspace) Notice.Place {
 }
 
 /// Where the user is, or null where no notice belongs.
-fn currentPlace(self: *const Workspace) ?Notice.Place {
+fn currentPlace(self: *const Workspace, c: *const ui.Context) ?Notice.Place {
     return switch (self.main_view) {
-        .timeline, .media_files, .moderation => self.roomPlace(),
+        // A narrow window shows the room list instead of the room.
+        .timeline => if (c.size.w < design.space.compact_breakpoint and !self.show_room) null else self.roomPlace(),
+        .media_files, .moderation => self.roomPlace(),
         .space_overview => .spaces,
         .settings => .settings,
         .search => .search,
@@ -437,9 +446,10 @@ fn placeOf(self: *const Workspace, request: Inbox.Action.Request) Notice.Place {
 
 /// Forgets a notice whose time is over, or whose place was left after it was read there.
 fn settleNotice(self: *Workspace, c: *ui.Context) void {
-    if (self.currentPlace()) |place| self.recallFailure(place);
+    const here = self.currentPlace(c);
+    if (here) |place| self.recallFailure(place);
     const notice = if (self.action_notice) |*n| n else return;
-    if (notice.seen and !std.meta.eql(@as(?Notice.Place, notice.place), self.currentPlace())) return self.clearNotice();
+    if (notice.seen and !std.meta.eql(@as(?Notice.Place, notice.place), here)) return self.clearNotice();
     if (notice.kind != .done) return;
     const until = notice.until orelse c.time + Notice.seconds;
     notice.until = until;
@@ -1580,7 +1590,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                         }
                     }
                 }
-                if (!is_silent) self.putNotice(place, .done, "Download finished", true);
+                if (!is_silent) self.setNotice(place, .done, "Download finished");
             },
             .sent => {
                 if (transfer_idx) |ti| {
@@ -1633,10 +1643,9 @@ fn trustChanged(self: *Workspace, user_id: Text, device_id: Text, done: bool, pl
     const inspected = self.inspected_devices orelse return false;
     if (!std.mem.eql(u8, inspected.user_id, user_id)) return false;
     if (!done) {
-        const is_open = self.main_view == .timeline and self.side_panel_open and self.side_panel_tab == .members;
         for (inspected.devices) |*device| if (std.mem.eql(u8, device.device_id, device_id)) {
             device.failed = true;
-            return is_open;
+            return self.are_members_drawn;
         };
         return false;
     }
@@ -2001,6 +2010,7 @@ fn viewSidePanel(
             self.moderation.settings(c, sys);
         },
         .members => {
+            self.are_members_drawn = true;
             ui.text(c, "Room members", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
             if (is_preview) {
                 const sample_members = [_][3][]const u8{
@@ -2480,6 +2490,7 @@ pub fn view(
         defer gpa.free(next_id);
         self.select(c, io, next_id);
     }
+    self.are_members_drawn = false;
     self.settleNotice(c);
     const compact = c.size.w < design.space.compact_breakpoint;
     const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
@@ -2611,6 +2622,7 @@ pub fn view(
             .profile = if (session != null) &self.profile else null,
             .avatars = &self.avatars,
             .notice = self.noticeAt(.settings),
+            .notice_failed = if (self.action_notice) |notice| notice.kind == .failed else false,
             .rooms = rooms,
         });
         switch (s_act) {
@@ -3590,12 +3602,14 @@ fn renderTransferBar(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
                             t.failed_action = null;
                             t.state = .active;
                             t.failure = null;
+                            self.clearTransferNotice(t.place);
                             c.changed = true;
                         }
                     }
                 }
             }
             if (ui.button(c, "Dismiss", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                self.clearTransferNotice(t.place);
                 var removed = self.transfers.orderedRemove(i);
                 removed.deinit();
                 box.end();

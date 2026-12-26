@@ -100,6 +100,17 @@ pub const Device = struct {
         return error.Busy;
     }
 
+    /// Waits for the answers of all requests. `idle` leaves out those that the running job took.
+    pub fn settled(self: *Device) !void {
+        const worker = &self.state.workspace.worker;
+        for (0..20000) |_| {
+            self.tester.settle(0.02);
+            if (!worker.hasPendingActions() and worker.active_job != .work) return self.frame();
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        return error.Busy;
+    }
+
     pub fn click(self: *Device, label: Text) !void {
         try self.waitText(label);
         try self.idle();
@@ -695,6 +706,16 @@ test "a member's device is blocked and unblocked" {
     try a.click("Unblock");
     try a.waitText("Block device");
     try std.testing.expect(!a.tester.hasText("Blocked"));
+
+    // A narrow window does not draw the open panel, so a failure shows in the room.
+    const ws = &a.state.workspace;
+    @memset(ws.inspected_devices.?.devices[0].device_id, 'X');
+    ws.show_room = true;
+    a.tester.resize(375, 700);
+    a.frame();
+    _ = ws.worker.submit(.{ .set_device_trust = .{ .user_id = ws.inspected_devices.?.user_id, .device_id = ws.inspected_devices.?.devices[0].device_id, .trust = .blacklisted } }) orelse return error.SubmitRefused;
+    try a.settled();
+    try std.testing.expect(a.tester.containsText("Action failed: "));
 }
 
 test "a failure about devices is told once, in the room where it was asked for" {
@@ -726,15 +747,14 @@ test "a failure about devices is told once, in the room where it was asked for" 
     _ = ws.worker.submit(.{ .set_device_trust = .{ .user_id = ws.inspected_devices.?.user_id, .device_id = ws.inspected_devices.?.devices[0].device_id, .trust = .blacklisted } }) orelse return error.SubmitRefused;
     try a.waitText("Action failed: not possible right now");
 
-    // Another room is open when the answer comes.
-    gpa.free(ws.selected.?);
-    ws.selected = try gpa.dupe(u8, "!elsewhere:matrix.test");
-    _ = ws.submitFrom(.ofRoom(room), .{ .set_device_trust = .{ .user_id = ws.inspected_devices.?.user_id, .device_id = ws.inspected_devices.?.devices[0].device_id, .trust = .blacklisted } }) orelse return error.SubmitRefused;
-    try a.idle();
+    // Another page is open when the answer comes.
+    ws.main_view = .notifications;
     a.frame();
+    _ = ws.submitFrom(.ofRoom(room), .{ .set_device_trust = .{ .user_id = ws.inspected_devices.?.user_id, .device_id = ws.inspected_devices.?.devices[0].device_id, .trust = .blacklisted } }) orelse return error.SubmitRefused;
+    try a.settled();
+    try std.testing.expect(ws.action_notice != null);
     try std.testing.expect(!a.tester.containsText("Action failed: "));
-    gpa.free(ws.selected.?);
-    ws.selected = try gpa.dupe(u8, room);
+    ws.main_view = .timeline;
     a.frame();
     try std.testing.expect(a.tester.containsText("Action failed: "));
 }

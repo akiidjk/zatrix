@@ -618,6 +618,12 @@ test "a refused notification mode is reported where it was chosen, and nowhere e
     ws.show_room = true;
     app.tester.resize(375, 700);
     try app.waitText("Action failed: not allowed");
+    // It was seen, so the way back to the room list forgets it.
+    try app.click("Rooms");
+    for (0..3) |_| try app.step();
+    ws.show_room = true;
+    for (0..3) |_| try app.step();
+    try std.testing.expect(!app.tester.hasText("Action failed: not allowed"));
 }
 
 test "the notifications view does not wait for rooms that the storage cannot give" {
