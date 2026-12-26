@@ -134,7 +134,7 @@ pub fn length(video: *const Mp4Video) u64 {
 
 /// The next picture is then the one that shows at `ms`, not the key frame before it.
 pub fn seek(video: *Mp4Video, ms: u64) void {
-    const to = @min(ms, video.length());
+    const to: u64 = @min(ms, video.length(), MediaPlayer.max_duration_ms);
     video.decoder.flush();
     video.decoded.clear();
     video.hold(null);
@@ -339,4 +339,14 @@ test "a file that promises an earlier picture until its end fills no memory" {
         try testing.expect(video.decoded.list.items.len <= max_waiting);
     }
     try expectEqual(75, shown);
+}
+
+test "a jump to the end of a file that claims to last forever finds its last picture" {
+    if (Decoder != Fake) return;
+    const video = try load().?.open(@embedFile("testdata/count.mp4"));
+    defer video.close();
+    video.track.samples.items[74].pts = 1 << 60;
+    video.track.stop = std.math.maxInt(i64);
+    video.seek(std.math.maxInt(u64));
+    try testing.expect(video.at > 0);
 }
