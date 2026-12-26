@@ -325,6 +325,14 @@ test "a video fills the window and goes back without starting again" {
     try expectEqual(null, playback.volume_at);
     app.state.workspace.main_view = .timeline;
     app.frame();
+    // So it does when the player only leaves the view.
+    try press(t, "Volume");
+    try expect(playback.volume_at != null);
+    t.ctx.size.h = 1;
+    playback.afterFrame(&t.ctx);
+    try expectEqual(null, playback.volume_at);
+    t.ctx.size.h = 1400;
+    app.frame();
     try press(t, "Expand video");
     try expect(has(t, "Close (Escape)"));
     for (0..4000) |_| {

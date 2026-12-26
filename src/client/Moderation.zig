@@ -339,7 +339,8 @@ pub fn run(
         },
         .set_room_topic => |r| return try setTopic(ctx, r.room_id, r.topic),
         .pin_message => |r| return try pin(ctx, r.room_id, r.event_id, r.pinned),
-        .set_join_rule => |r| return try put(ctx, r.room_id, "m.room.join_rules", try accessContent(a, r.rule, r.spaces)),
+        // An empty list would admit nobody.
+        .set_join_rule => |r| return if (r.rule == .spaces and r.spaces.len == 0) invalid else try put(ctx, r.room_id, "m.room.join_rules", try accessContent(a, r.rule, r.spaces)),
         .set_room_address => |r| return try setAddress(ctx, r.room_id, r.address),
         else => return null,
     }
@@ -369,7 +370,7 @@ fn setAddress(ctx: Context, room_id: Text, typed: Text) !Action.Outcome {
         const name = typed[if (typed[0] == '#') 1 else 0..];
         alias = try if (std.mem.findScalar(u8, name, ':') == null) std.fmt.allocPrint(ctx.a, "#{s}:{s}", .{ name, server }) else std.fmt.allocPrint(ctx.a, "#{s}", .{name});
         const parsed = matrix.RoomAlias.parse(alias) catch return invalid;
-        if (!std.mem.endsWith(u8, parsed.bytes, server)) return invalid;
+        if (parsed.localpart.len == 0 or !std.mem.eql(u8, parsed.server.bytes, server)) return invalid;
         switch (try matrix.directory.createAlias(ctx.http, ctx.a, ctx.session, alias, room_id, .{})) {
             .done => {},
             .failed => |reason| {
@@ -378,7 +379,10 @@ fn setAddress(ctx: Context, room_id: Text, typed: Text) !Action.Outcome {
                 if (failure.status != 409) return .{ .failed = failure };
                 switch (try matrix.directory.resolveAlias(ctx.http, ctx.a, ctx.session, alias, .{})) {
                     .resolved => |found| if (!std.mem.eql(u8, found.room_id, room_id)) return .{ .failed = .{ .kind = .address_taken } },
-                    .failed => return .{ .failed = .{ .kind = .address_taken } },
+                    .failed => |why| {
+                        const unresolved: Action.Failure = .from(why, ctx.io);
+                        return .{ .failed = if (unresolved.kind == .not_found) .{ .kind = .address_taken } else unresolved };
+                    },
                 }
             },
         }

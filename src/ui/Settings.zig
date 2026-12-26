@@ -110,6 +110,8 @@ theme_notice: []const u8 = "",
 /// The color that is being changed, and its hex digits.
 part: ?Palette.Part = null,
 hex_input: ui.TextBuffer = .{},
+/// The color that it stands for. Another one came from elsewhere, like the next theme.
+hex_color: u24 = 0,
 saved_notice: bool = false,
 /// The choices could not be written to disk.
 save_failed: bool = false,
@@ -296,7 +298,10 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
                 if (custom.palette) |*palette| {
                     palette.colors[accent] = own;
                     self.part = null;
-                } else custom.accent_swatch = idx;
+                } else {
+                    custom.accent_swatch = idx;
+                    self.part = null;
+                }
                 self.saved_notice = true;
                 c.changed = true;
             }
@@ -405,7 +410,9 @@ fn viewThemes(self: *Settings, c: *ui.Context, sys: design.System, preset: *usiz
         const name = c.print("{s}", .{theme.title()});
         const pick = ui.div(c).row().px(4).py(3).gap(8).itemsCenter().rounded(design.radii.sm).hover(tk.surface_high).control();
         dots(c, theme.palette);
-        ui.text(c, name, .{ .size = 12, .weight = if (selected) .semibold else .medium });
+        const title = ui.div(c).maxW(200);
+        ui.text(c, name, .{ .size = 12, .weight = if (selected) .semibold else .medium, .truncate = .ellipsis });
+        title.end();
         pick.end();
         ui.access.describe(c, pick.index, .{ .role = .button, .label = name, .selected = selected });
         if (c.interact(pick.index, .{ .focusable = true }).clicked) {
@@ -447,9 +454,7 @@ fn viewThemeForm(self: *Settings, c: *ui.Context, preset: usize, custom: *design
     ui.key(c, c.print("theme-form:{t}", .{self.theme_form}));
     const row = ui.div(c).row().wFull().gap(8).itemsCenter();
     defer row.end();
-    const field = ui.div(c).grow();
     const entered = ui.textField(c, &self.theme_input, .{ .placeholder = if (saves) "Name of the theme" else "Paste a theme: Name #0B100E …", .width = .fill, .size = 12 }).submitted;
-    field.end();
     const clicked = ui.button(c, if (saves) "Save" else "Import", .{ .variant = .primary, .size = 12, .focusable = true }).clicked;
     if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) return self.openForm(.none);
     if (!entered and !clicked) return;
@@ -500,6 +505,8 @@ fn viewColors(self: *Settings, c: *ui.Context, sys: design.System, preset: usize
         if (!is_open) continue;
         const edit = ui.div(c).column().wFull().px(10).pt(6).pb(10).gap(4);
         defer edit.end();
+        if (color.* != self.hex_color) self.hex_input.set(digits);
+        defer self.hex_color = color.*;
         _ = ui.textField(c, &self.hex_input, .{ .label = c.print("{s} as hex", .{part.label()}), .placeholder = "#0B100E", .width = .fill, .size = 12 });
         if (Palette.parseColor(self.hex_input.text())) |value| color.* = value else ui.text(c, "Six hex digits, like #0B100E.", .{ .size = 11, .color = tk.warning });
         for ([_]struct { []const u8, u5 }{ .{ "Red", 16 }, .{ "Green", 8 }, .{ "Blue", 0 } }) |channel| {

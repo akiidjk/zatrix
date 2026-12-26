@@ -113,9 +113,10 @@ fn pixels(c: *const ui.Context, points: f32) u16 {
 
 /// Only the layout tells how wide a player is.
 pub fn afterFrame(self: *Playback, c: *ui.Context) void {
-    // Its player is not shown any more, so Escape is not for it.
-    if (self.volume_at) |id| if (!c.rects.contains(id)) {
+    // Its player is not in view any more, so Escape is not for it.
+    if (self.volume_at) |id| if (!player_view.isInView(c, id)) {
         self.volume_at = null;
+        c.frameIn(0);
     };
     for (self.drawn.items) |box| if (c.rects.get(box.id)) |rect| {
         if (if (box.video_width) |w| rect.w != w else (rect.w < narrow) != box.is_narrow) return c.frameIn(0);

@@ -49,7 +49,9 @@ pub fn deinit(self: *RoomMenu) void {
 pub fn open(self: *RoomMenu, c: *ui.Context, id: Text) void {
     const copy = gpa.dupe(u8, id) catch return;
     self.deinit();
-    self.* = .{ .id = copy, .at = .{ .x = c.input.mouse.x, .y = c.input.mouse.y }, .focus = c.focus };
+    // The keyboard opens it from a button, wherever the pointer is.
+    const button = if (c.focus_indicated) c.rects.get(c.focus) else null;
+    self.* = .{ .id = copy, .at = button orelse .{ .x = c.input.mouse.x, .y = c.input.mouse.y }, .focus = c.focus };
     // Its keys are not for the composer.
     c.focus = 0;
     c.changed = true;

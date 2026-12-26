@@ -159,6 +159,22 @@ fn within(w: f32, h: f32, box: ui.Size) ui.Size {
     return .{ .w = @max(1, w * scale), .h = @max(1, h * scale) };
 }
 
+/// The same after the layout, when the box is there with what is around it.
+pub fn isInView(c: *ui.Context, id: u64) bool {
+    var seen = (c.rects.get(id) orelse return false).intersect(.{ .w = c.size.w, .h = c.size.h });
+    var index = for (c.nodes.items) |node| {
+        if (node.id == id) break node.parent;
+    } else return false;
+    while (index < c.nodes.items.len) {
+        const box = c.nodes.items[index];
+        if (box.style.clip or box.style.scroll or box.style.scroll_x) if (c.rects.get(box.id)) |rect| {
+            seen = seen.intersect(rect);
+        };
+        index = box.parent;
+    }
+    return seen.w > 0 and seen.h > 0;
+}
+
 fn isVisible(c: *ui.Context, id: u64) bool {
     var seen = (c.rects.get(id) orelse return true).intersect(.{ .w = c.size.w, .h = c.size.h });
     for (c.stack.items) |index| {
@@ -645,6 +661,21 @@ test "the volume of a video stands upright over its button, after the position" 
     tester.click(2, 2);
     tester.settle(0.2);
     try std.testing.expectError(error.ElementNotFound, find(&tester, "Volume level"));
+}
+
+test "a button that its list scrolled away is not in view" {
+    var stage: Stage = .{ .sound = null, .list = 400 };
+    var tester: ui.Tester = undefined;
+    try stage.open(&tester);
+    defer tester.deinit();
+    const id = (try find(&tester, "Volume")).id;
+    try std.testing.expect(isInView(&tester.ctx, id));
+    // Still in the window, but below the end of the list.
+    stage.list = 100;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.ctx.rects.get(id).?.y < 500);
+    try std.testing.expect(!isInView(&tester.ctx, id));
 }
 
 test "a control that was clicked has no box around it" {

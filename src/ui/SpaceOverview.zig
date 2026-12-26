@@ -52,6 +52,8 @@ const Listing = struct {
     /// Token of the request in flight or failed, for Retry.
     token: ?Text = null,
     pending: ?u64 = null,
+    /// The first page is still to be asked for.
+    is_due: bool = false,
     failure: ?Inbox.Action.Failure.Kind = null,
 
     fn append(self: *Listing, page: Inbox.Action.Directory) !void {
@@ -90,6 +92,8 @@ const Answer = struct {
 filter: ui.TextBuffer = .{},
 join_input: ui.TextBuffer = .{},
 create_input: ui.TextBuffer = .{},
+/// Of the new room in a Space.
+new_name: ui.TextBuffer = .{},
 space_name: ui.TextBuffer = .{},
 search: ui.TextBuffer = .{},
 server: ui.TextBuffer = .{},
@@ -117,8 +121,8 @@ pub fn deinit(self: *SpaceOverview) void {
     if (self.creating) |created| gpa.free(created.space_id);
 }
 
-pub fn buffers(self: *SpaceOverview) [7]*ui.TextBuffer {
-    return .{ &self.topic, &self.filter, &self.join_input, &self.create_input, &self.space_name, &self.search, &self.server };
+pub fn buffers(self: *SpaceOverview) [8]*ui.TextBuffer {
+    return .{ &self.new_name, &self.topic, &self.filter, &self.join_input, &self.create_input, &self.space_name, &self.search, &self.server };
 }
 
 /// Forgets the listing, so a late page of it is ignored.
@@ -150,6 +154,7 @@ pub fn submitted(self: *SpaceOverview, request: Request, id: ?u64) void {
     switch (request) {
         .space_hierarchy, .public_rooms => {
             self.listing.pending = id;
+            self.listing.is_due = false;
             self.listing.failure = if (id == null) .internal else null;
         },
         .join_room => |r| self.track(r.room, id, false),
@@ -223,8 +228,16 @@ pub fn complete(self: *SpaceOverview, action: *const Inbox.Action) Completion {
             return .other;
         },
         .link_child => {
-            if (self.linking == action.id) self.linking = null;
-            if (outcome == .failed) self.link_failure = outcome.failed.kind else if (self.listing.source == .space) self.reload();
+            const is_own = self.linking == action.id;
+            if (is_own) self.linking = null;
+            if (outcome == .failed) {
+                // A menu asked for it, maybe far from any Space.
+                if (!is_own) return .other;
+                self.link_failure = outcome.failed.kind;
+                return .handled;
+            }
+            self.link_failure = null;
+            if (self.listing.source == .space) self.reload();
             return .handled;
         },
         .create_room => {
@@ -234,9 +247,12 @@ pub fn complete(self: *SpaceOverview, action: *const Inbox.Action) Completion {
                     gpa.free(created.space_id);
                     return .other;
                 }
-                self.create_input.set("");
-                self.topic.set("");
-                self.panel = .none;
+                // Another Space can have its panel open by now.
+                if (self.panel_space == std.hash.Wyhash.hash(0, created.space_id)) {
+                    self.new_name.set("");
+                    self.topic.set("");
+                    self.panel = .none;
+                }
                 const room_id = gpa.dupe(u8, outcome.room_id) catch {
                     gpa.free(created.space_id);
                     return .other;
@@ -277,7 +293,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             if (self.listing.arena.allocator().dupe(u8, space.id)) |id| {
                 self.listing.source = .space;
                 self.listing.space_id = id;
-                action = .{ .submit = self.listing.request(null) };
+                self.listing.is_due = true;
             } else |_| {}
         }
     } else if (self.listing.source == .space) self.leave();
@@ -296,11 +312,13 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
         ui.spacer(c);
         if (data.space) |space| if (data.is_live) {
             if (!compact and ui.button(c, "Settings", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action = .settings;
-            if (ui.button(c, "Invite people", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action = .invite;
+            if (!compact and ui.button(c, "Invite people", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action = .invite;
             if (space.can_add) {
                 if (!compact and ui.button(c, "Add room", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) self.openPanel(space.id, if (self.panel == .add) .none else .add);
                 if (ui.button(c, "Create room", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) self.openPanel(space.id, if (self.panel == .create) .none else .create);
             }
+            // The menu has what a narrow header has no room for.
+            if (compact and design.iconButton(c, "sp-menu", .more, false, sys, "Space actions")) action = .{ .menu = space.id };
         };
         if (!compact) {
             if (ui.button(c, "Back to timeline", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
@@ -340,7 +358,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
                     if (std.mem.eql(u8, r.id, space.id)) break r;
                 } else null;
                 ui.text(c, design.clip(if (about) |a| a.alias orelse space.id else space.id), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
-                if (about) |a| if (a.topic) |topic| ui.text(c, topic[0..@min(topic.len, 300)], .{ .size = 12, .color = tk.on_surface_variant, .wrap = true, .max_lines = 2 });
+                if (about) |a| if (a.topic) |topic| ui.text(c, design.clipTo(topic, 300), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true, .max_lines = 2 });
                 info.end();
             }
             left.end();
@@ -384,6 +402,10 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             bar.end();
         }
         self.viewListing(c, sys, data, &action);
+        if (self.listing.is_due) {
+            // What was clicked goes first, and the next frame asks.
+            if (action == .none) action = .{ .submit = self.listing.request(null) } else c.frameIn(0);
+        }
         return action;
     }
 
@@ -488,8 +510,14 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
 }
 
 pub fn openPanel(self: *SpaceOverview, space_id: Text, panel: Panel) void {
+    const space = std.hash.Wyhash.hash(0, space_id);
+    if (space != self.panel_space) {
+        self.new_name.set("");
+        self.topic.set("");
+        self.access = .spaces;
+    }
     self.panel = panel;
-    self.panel_space = std.hash.Wyhash.hash(0, space_id);
+    self.panel_space = space;
 }
 
 fn viewPanel(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data, space: Inbox.Space, action: *Action) void {
@@ -508,7 +536,7 @@ fn viewPanel(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Dat
         .none => {},
         .create => {
             const busy = self.creating != null;
-            const entered = ui.textField(c, &self.create_input, .{ .placeholder = "Room name", .width = .fill, .size = 12 }).submitted;
+            const entered = ui.textField(c, &self.new_name, .{ .placeholder = "Room name", .width = .fill, .size = 12 }).submitted;
             _ = ui.textField(c, &self.topic, .{ .placeholder = "Topic (optional)", .width = .fill, .size = 12 });
             ui.text(c, "Who can join", .{ .size = 12, .weight = .semibold });
             const pills = ui.div(c).row().wFull().gap(6).wrapRows(6);
@@ -517,7 +545,7 @@ fn viewPanel(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Dat
             }
             pills.end();
             if (Inbox.Crypto.enabled) _ = ui.checkbox(c, "Enable end-to-end encryption", &self.create_encrypted) else self.create_encrypted = false;
-            const name = std.mem.trim(u8, self.create_input.text(), " \t\r\n");
+            const name = std.mem.trim(u8, self.new_name.text(), " \t\r\n");
             const clicked = ui.button(c, if (busy) "Creating…" else "Create in this Space", .{ .variant = .primary, .size = 12, .disabled = busy or name.len == 0, .focusable = true }).clicked;
             if (busy or name.len == 0 or !(entered or clicked)) return;
             const topic = std.mem.trim(u8, self.topic.text(), " \t\r\n");
@@ -638,15 +666,15 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
                     else => "Private",
                 });
             }
-            const end = ui.div(c).row().w(if (is_wide) action_w else 110).itemsCenter().justifyEnd().gap(4);
+            const end = (if (is_wide) ui.div(c).row().w(action_w) else ui.div(c).row()).itemsCenter().justifyEnd().gap(4);
             self.viewRoomAction(c, sys, data, room, action);
             end.end();
         }
-        if (shown == 0 and listing.pending == null and listing.failure == null) {
+        if (shown == 0 and listing.pending == null and !listing.is_due and listing.failure == null) {
             self.viewEmpty(c, sys, if (listing.next_batch != null) "No rooms on this page" else "No rooms to show");
         }
     }
-    if (listing.pending != null) {
+    if (listing.pending != null or listing.is_due) {
         ui.text(c, "Loading rooms…", .{ .size = 12, .color = tk.on_surface_variant });
     } else if (listing.failure) |kind| {
         ui.text(c, c.print("Could not load rooms: {s}", .{kind.text()}), .{ .size = 12, .color = tk.info, .wrap = true });

@@ -52,6 +52,8 @@ link_previews: std.StringHashMapUnmanaged(Text) = .empty,
 directory: Text = "{\"results\":[]}",
 /// Direct chats that `sender` invited `user` to. They end once the user joins.
 invites: std.ArrayList(struct { room: Text, sender: Text, user: Text }) = .empty,
+/// Room that everybody was removed from.
+left: ?Text = null,
 /// Delays media downloads.
 hold_media: std.atomic.Value(bool) = .init(false),
 
@@ -218,6 +220,11 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     }
 
     const body: Value = if (bytes.len == 0) .null else try parse(a, bytes);
+    if (std.mem.find(u8, target, "/hierarchy")) |end| {
+        const v1 = "/_matrix/client/v1/rooms/";
+        if (!std.mem.startsWith(u8, target, v1)) return error.UnexpectedTarget;
+        return self.hierarchy(std.Uri.percentDecodeInPlace(target[v1.len..end]));
+    }
     if (!std.mem.startsWith(u8, target, client_path)) return error.UnexpectedTarget;
     const path = target[client_path.len..];
     if (std.mem.eql(u8, path, "logout")) return empty;
@@ -272,6 +279,35 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     }
     if (std.mem.startsWith(u8, path, "rooms/")) return self.roomRequest(request.method, user, device, path["rooms/".len..], body);
     return error.UnexpectedTarget;
+}
+
+/// The Space and the rooms it lists, all on one page.
+fn hierarchy(self: *TestHomeserver, space: Text) !TestServer.Reply {
+    const a = self.arena.allocator();
+    var ids: std.ArrayList(Text) = .empty;
+    try ids.append(a, space);
+    next: for (self.state.items) |event| {
+        if (!std.mem.eql(u8, event.room, space) or !std.mem.eql(u8, event.value.object.get("type").?.string, "m.space.child")) continue;
+        const child = event.value.object.get("state_key").?.string;
+        for (ids.items) |known| if (std.mem.eql(u8, known, child)) continue :next;
+        if (self.stateContent(space, "m.space.child", child).?.object.count() > 0) try ids.append(a, child);
+    }
+    var page: std.ArrayList(Value) = .empty;
+    for (ids.items) |id| {
+        const members = for (self.rooms.items) |room| {
+            if (std.mem.eql(u8, room.id, id)) break room.members.len;
+        } else 0;
+        var entry = try toValue(a, .{ .room_id = id, .num_joined_members = members, .world_readable = false, .guest_can_join = false, .children_state = &[_]Text{} });
+        for ([_][3]Text{
+            .{ "name", "m.room.name", "name" },
+            .{ "topic", "m.room.topic", "topic" },
+            .{ "canonical_alias", "m.room.canonical_alias", "alias" },
+            .{ "join_rule", "m.room.join_rules", "join_rule" },
+            .{ "room_type", "m.room.create", "type" },
+        }) |field| if (self.stateContent(id, field[1], "")) |content| if (content.object.get(field[2])) |value| try entry.object.put(a, field[0], value);
+        try page.append(a, entry);
+    }
+    return reply(a, .{ .rooms = page.items });
 }
 
 fn stateContent(self: *TestHomeserver, room: Text, kind: Text, state_key: Text) ?Value {
@@ -417,7 +453,7 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
         const is_member = for (room.members) |member| {
             if (std.mem.eql(u8, member, user)) break true;
         } else false;
-        if (!is_member) continue;
+        if (!is_member or self.left != null and std.mem.eql(u8, self.left.?, room.id)) continue;
         var state: std.ArrayList(Value) = .empty;
         if (is_first) {
             for (room.members, 0..) |member, index| try state.append(a, try toValue(a, .{
@@ -481,10 +517,12 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
     for (self.invites.items) |entry| if (std.mem.eql(u8, entry.user, user)) try invite.put(a, entry.room, try toValue(a, .{ .invite_state = .{ .events = &[_]Value{
         try toValue(a, .{ .type = "m.room.member", .state_key = user, .sender = entry.sender, .content = .{ .membership = "invite", .is_direct = true } }),
     } } }));
+    var leave: ObjectMap = .empty;
+    if (self.left) |id| try leave.put(a, id, .{ .object = .empty });
     return reply(a, .{
         .next_batch = try std.fmt.allocPrint(a, "{d}_{d}_{d}_{d}", .{ self.events.items.len, self.to_device.items.len, self.key_changes, self.state.items.len }),
         .account_data = .{ .events = account.items },
-        .rooms = .{ .join = Value{ .object = join }, .invite = Value{ .object = invite } },
+        .rooms = .{ .join = Value{ .object = join }, .invite = Value{ .object = invite }, .leave = Value{ .object = leave } },
         .to_device = .{ .events = messages.items },
         .device_lists = .{ .changed = changed },
         .device_one_time_keys_count = .{ .signed_curve25519 = key_count },

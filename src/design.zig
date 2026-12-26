@@ -397,7 +397,7 @@ pub const System = struct {
         t.accent_text = ink;
         t.accent_hover = accent.mix(ink, 0.14);
         t.track = k.surface_highest;
-        t.knob = text;
+        t.knob = if (t.dark) text else .white;
     }
 
     pub fn scaleFont(self: System, base: f32) f32 {
@@ -1032,7 +1032,9 @@ pub fn iconButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool,
     icon(c, kind, 16, if (active) sys.theme.text else sys.tokens.on_surface_variant);
     box.end();
     if (help_text) |tip| ui.access.describe(c, box.index, .{ .role = .button, .label = tip, .selected = active });
-    return c.interact(box.index, .{ .focusable = true }).clicked;
+    const clicked = c.interact(box.index, .{ .focusable = true }).clicked;
+    if (clicked) c.changed = true;
+    return clicked;
 }
 
 pub fn railButton(
@@ -1081,10 +1083,14 @@ const max_text = 255;
 
 /// The first line of untrusted `text`, at most `max_text` bytes.
 pub fn clip(text: []const u8) []const u8 {
+    return clipTo(text, max_text);
+}
+
+pub fn clipTo(text: []const u8, max: usize) []const u8 {
     var end: usize = 0;
-    while (end < text.len and end <= max_text and !std.ascii.isControl(text[end])) end += 1;
-    if (end > max_text) {
-        end = max_text;
+    while (end < text.len and end <= max and !std.ascii.isControl(text[end])) end += 1;
+    if (end > max) {
+        end = max;
         while (end > 0 and text[end] & 0xc0 == 0x80) end -= 1;
     }
     return text[0..end];
@@ -1098,7 +1104,10 @@ pub fn filterPill(c: *ui.Context, key_str: []const u8, label: []const u8, active
     if (!active) box = box.border(sys.tokens.outline_variant).borderW(1);
     ui.text(c, label, .{ .size = 11, .weight = .medium, .color = fg });
     box.end();
-    return box.clicked();
+    ui.access.describe(c, box.index, .{ .role = .button, .label = label, .selected = active });
+    const clicked = c.interact(box.index, .{ .focusable = true }).clicked;
+    if (clicked) c.changed = true;
+    return clicked;
 }
 
 /// A reaction and its count, over whatever is behind it. The own reaction has the stronger border.

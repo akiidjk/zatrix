@@ -1331,7 +1331,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
-        if (self.new_message.complete(&act) or self.moderation.complete(&act) or self.profile.complete(&self.worker, &act)) {
+        if (self.new_message.complete(&act) or self.moderation.complete(&self.worker, &act) or self.profile.complete(&self.worker, &act)) {
             any = true;
             idx += 1;
             continue;
@@ -1356,7 +1356,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 continue;
             },
         }
-        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_read_markers) {
+        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_favourite) self.echoes.favouriteStored(act.id) else if (act.request == .set_read_markers) {
             self.echoes.readStored(act.request.set_read_markers.room_id, self.worker.syncs);
         }
         const is_silent = self.silent_action_ids.remove(act.id);
@@ -1575,6 +1575,9 @@ fn readDevices(self: *Workspace, user_id: Text) void {
 }
 
 pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("matrix").auth.Session, store: SecretStore, remembered: bool) ?Text {
+    // Both borrow the synced rooms, which a poll replaces.
+    self.moderation.env = null;
+    self.avatars.room = null;
     const worker_changed = self.worker.poll(io, root, session, store, remembered);
     const drafts_changed = self.applyDraftAcknowledgements();
     const actions_changed = self.applyCompletedActions(io);
@@ -1654,10 +1657,13 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.leaveSpace(c);
             // Its button would show a focus ring now that a key was pressed, and look selected.
             c.focus = 0;
+        } else if (self.main_view == .moderation and self.managed_space != null) {
+            self.showSpace(self.managed_space.?);
         } else if (self.main_view != .timeline) {
             self.main_view = .timeline;
         } else if (self.side_panel_open) {
             self.side_panel_open = false;
+            c.focus = 0;
         }
     }
 }
@@ -1765,11 +1771,16 @@ fn managedRoom(self: *const Workspace) ?Inbox.Room {
 /// Opens the settings of a room or a Space.
 fn manage(self: *Workspace, id: Text, is_space: bool, tab: Moderation.FullTab) void {
     const space = if (is_space) gpa.dupe(u8, id) catch return else null;
-    if (self.managed_space) |old| gpa.free(old);
+    self.forgetManagedSpace();
     self.managed_space = space;
     if (!is_space) self.goToRoom(id);
     self.manage_tab = tab;
     self.main_view = .moderation;
+}
+
+fn forgetManagedSpace(self: *Workspace) void {
+    if (self.managed_space) |id| gpa.free(id);
+    self.managed_space = null;
 }
 
 fn goToRoom(self: *Workspace, id: Text) void {
@@ -2263,7 +2274,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
         if (moved and current) self.overlay_room = std.hash.Wyhash.hash(0, room.id);
         count += 1;
         ui.key(c, c.print("qs:{s}", .{room.id}));
-        const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).bg(if (current) tk.primary_tint else tk.surface_low).hover(tk.surface_high).control();
+        const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).bg(if (current) tk.primary_container else tk.surface_low).hover(tk.surface_high).control();
         if (moved and current) if (c.rects.get(c.node(row.index).id)) |r| if (c.rects.get(list_id)) |box| {
             const scroll = c.scroll.get(list_id) orelse 0;
             if (r.y < box.y) ui.setScrollOffset(c, list_id, .y, @max(0, scroll - (box.y - r.y) - 6));
@@ -2516,6 +2527,7 @@ pub fn view(
     const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
     const user_id: Text = if (session) |s| s.user_id else "@alex:example.org";
     const spaces: []const Inbox.Space = if (session == null) &sample_spaces else self.echoes.spaces(c.alloc(), self.worker.rooms.spaces);
+    if (session != null) self.echoes.forgetGone(self.worker.rooms.items, self.worker.rooms.spaces);
     // The Space was left, or its sync is not there anymore.
     if (self.space_id != null and findSpace(spaces, self.space_id) == null) self.selectSpace(null);
     const space = findSpace(spaces, self.space_id);
@@ -2551,6 +2563,11 @@ pub fn view(
     if (self.main_view != .settings) self.profile.asked = false;
     self.moderation.env = null;
     const managed = if (self.main_view == .moderation) findSpace(spaces, self.managed_space) else null;
+    if (self.managed_space != null and managed == null) {
+        // It was left meanwhile, and its settings are not those of the open room.
+        if (self.main_view == .moderation) self.main_view = .timeline;
+        self.forgetManagedSpace();
+    }
     if (session != null) if (if (managed) |s| s.id else self.selected) |id| {
         const hash = std.hash.Wyhash.hash(0, id);
         if (self.managed != hash) self.moderation.roomChanged();
@@ -2650,6 +2667,7 @@ pub fn view(
     // The settings have a sidebar of their own
     if (self.main_view != .settings) self.own_devices_at = null;
     if (self.main_view == .settings) {
+        for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.hex_input }) |buffer| self.trackEditId(buffer.last_id);
         self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
         const is_ready = session != null and self.worker.crypto.getStatus() == .ready;
         // Another device can come, go or be verified with each sync.
@@ -3047,9 +3065,11 @@ pub fn view(
         },
         .moderation => {
             if (self.managedRoom()) |room| {
-                if (managed) |s| self.avatars.room = &s.room.avatars;
+                if (managed) |s| for (self.worker.rooms.spaces) |*synced| if (std.mem.eql(u8, synced.id, s.id)) {
+                    self.avatars.room = &synced.room.avatars;
+                };
                 if (self.moderation.viewFull(c, system, &self.avatars, room, user_id)) {
-                    self.main_view = if (managed != null) .space_overview else .timeline;
+                    if (managed) |s| self.showSpace(s.id) else self.main_view = .timeline;
                     c.changed = true;
                 }
             } else {
@@ -3385,6 +3405,7 @@ pub fn view(
             const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
             if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, "Attach file")) {
                 self.openAttachDialog(io);
+                field_text.focus();
                 c.changed = true;
             }
             self.message_actions.emojiButton(c, system);
@@ -3407,6 +3428,7 @@ pub fn view(
                 const left_tools = ui.div(c).row().itemsCenter().gap(4);
                 if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, "Attach file")) {
                     self.openAttachDialog(io);
+                    field_text.focus();
                     c.changed = true;
                 }
                 self.message_actions.emojiButton(c, system);

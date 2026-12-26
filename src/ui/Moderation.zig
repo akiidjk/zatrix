@@ -116,12 +116,11 @@ fn select(self: *Moderation, user_id: ?Text) void {
     self.reason.set("");
     self.activity = .{};
     self.counting = null;
-    if (next) |id| self.count(id);
+    if (next) |id| if (self.env) |env| self.count(env.worker, env.room, id);
 }
 
-fn count(self: *Moderation, user_id: Text) void {
-    const env = self.env orelse return;
-    self.counting = env.worker.submit(.{ .count_messages = .{ .room_id = env.room, .user_id = user_id, .so_far = self.activity } });
+fn count(self: *Moderation, worker: *Inbox.Worker, room: Text, user_id: Text) void {
+    self.counting = worker.submit(.{ .count_messages = .{ .room_id = room, .user_id = user_id, .so_far = self.activity } });
 }
 
 /// Opens the card of a user of the room.
@@ -157,14 +156,14 @@ pub fn state(self: *const Moderation) ?*const Client.State {
 }
 
 /// Takes a completed moderation action. False for any other, which the caller keeps.
-pub fn complete(self: *Moderation, action: *Inbox.Action) bool {
+pub fn complete(self: *Moderation, worker: *Inbox.Worker, action: *Inbox.Action) bool {
     switch (action.request) {
         .focus_moderation => {},
-        .count_messages => if (self.counting == action.id) {
+        .count_messages => |request| if (self.counting == action.id) {
             self.counting = null;
             if (action.outcome.? == .activity) {
                 self.activity = action.outcome.?.activity;
-                if (!self.activity.done) self.count(self.member.?);
+                if (!self.activity.done) self.count(worker, request.room_id, self.member.?);
             }
         },
         .kick_user, .ban_user, .unban_user, .set_role, .set_room_name, .set_room_topic, .set_room_address, .set_join_rule, .invite_user => {
@@ -509,7 +508,10 @@ fn accessCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *const
         else => null,
     };
     const may = st.set_join_rule != .denied;
-    if (!may) self.access = null;
+    // A sync can take away what was chosen.
+    if (self.access) |access| if (!may or access == now or !access.isKnown(st.version) or access == .spaces and env.parents.len == 0) {
+        self.access = null;
+    };
     const grid = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().itemsStretch().gap(10);
     for (std.enums.values(Client.Access)) |access| {
         const is_now = access == now;
@@ -563,7 +565,7 @@ fn invitePage(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *A
     } else {
         self.field(c, &self.invitee, "invite-field", "@user:server", false);
         const user = std.mem.trim(u8, self.invitee.text(), " \t\r\n");
-        const is_valid = if (@import("matrix").UserId.parse(user)) |_| true else |_| false;
+        const is_valid = if (@import("matrix").UserId.parseHistorical(user)) |id| id.localpart.len > 0 else |_| false;
         const is_here = for (room.members) |member| {
             if (std.mem.eql(u8, member.user_id, user)) break true;
         } else false;

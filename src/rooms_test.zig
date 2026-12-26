@@ -198,7 +198,7 @@ test "a room is created in a Space, and existing ones are added" {
     try app.click("Create room");
     try app.waitText("New room in Garden");
     t.typeText("");
-    app.state.workspace.spaces.create_input.set("Greenhouse");
+    app.state.workspace.spaces.new_name.set("Greenhouse");
     app.frame();
     try app.click("Create in this Space");
     try wait(&app, struct {
@@ -242,8 +242,75 @@ test "people are invited to a Space, whose settings are its own" {
     try app.click("Send invite");
     try app.waitText("Invited");
     try expectEqual(1, app.hub.count("POST " ++ rooms_path ++ "%21space%3Amatrix.test/invite"));
+    const ws = &app.state.workspace;
     try app.click("Back to the Space");
-    try expect(app.state.workspace.main_view == .space_overview);
+    try expect(ws.main_view == .space_overview);
+    try expectEqualStrings(space, ws.space_id.?);
+
+    // Escape goes back there too.
+    try app.click("Settings");
+    try app.waitText("Members and roles");
+    app.escape();
+    try expect(ws.main_view == .space_overview and ws.managed_space == null);
+    try expectEqualStrings(space, ws.space_id.?);
+
+    // Once the Space is gone, its settings do not turn into those of a room.
+    try app.click("Settings");
+    try app.waitText("Members and roles");
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        app.hub.left = space;
+    }
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            return !hasSpace(x);
+        }
+    }.ready);
+    app.frame();
+    try expect(ws.main_view == .timeline and ws.managed_space == null);
+}
+
+test "the overview of a Space tells about it and its rooms" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const t = &app.tester;
+    try app.hub.setState(space, "m.room.topic", "", alice, "{\"topic\":\"Everything that grows\"}");
+    try app.hub.setState(space, "m.room.canonical_alias", "", alice, "{\"alias\":\"#garden:matrix.test\"}");
+    try app.hub.setState(space, "m.space.child", other, alice, "{\"via\":[\"matrix.test\"]}");
+    try app.hub.setState(other, "m.room.name", "", alice, "{\"name\":\"Aardvark\"}");
+    try app.hub.setState(other, "m.room.topic", "", alice, "{\"topic\":\"Ants\"}");
+    try app.hub.setState(other, "m.room.join_rules", "", alice, "{\"join_rule\":\"public\"}");
+    try addSpace(&app);
+    try app.click("G");
+    try app.waitText("Everything that grows");
+    for ([_]Text{ "#garden:matrix.test", "Ants", "Public" }) |text| try expect(t.hasText(text));
+
+    // Nothing of one Space is left in the panel of another.
+    const spaces = &app.state.workspace.spaces;
+    try app.click("Create room");
+    spaces.new_name.set("Draft");
+    spaces.access = .public;
+    spaces.openPanel("!elsewhere:matrix.test", .create);
+    try expectEqualStrings("", spaces.new_name.text());
+    try expectEqual(.spaces, spaces.access);
+    spaces.openPanel(space, .none);
+    app.frame();
+
+    // A menu that could not change the Space says so where the user is.
+    const button = labelled(&app, "Room actions").?;
+    t.click(button.x + 5, button.y + 5);
+    app.frame();
+    app.hub.fault = .{ .match = child_path, .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\"}" };
+    try app.click("Spaces");
+    try app.click("Remove from Garden");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            return x.state.workspace.action_notice != null;
+        }
+    }.ready);
+    try expectEqual(null, spaces.link_failure);
 }
 
 test "a room is opened to the members of its Space, and gets an address nobody else has" {
@@ -278,6 +345,14 @@ test "a room is opened to the members of its Space, and gets an address nobody e
     app.frame();
     try app.click("Save address");
     try app.waitText("Could not set the address: another room has this address");
+    // Only the own server gives out addresses, and not one without a name.
+    for ([_]Text{ "#lobby:evil-matrix.test", "#", "#:matrix.test" }) |address| {
+        app.state.workspace.moderation.address.set(address);
+        app.frame();
+        try app.click("Save address");
+        try app.waitText("Could not set the address: the server did not understand it");
+    }
+    try expectEqual(0, app.hub.count("PUT /_matrix/client/v3/directory/room/%23lobby") + app.hub.count("directory/room/%23%3A"));
     app.state.workspace.moderation.address.set("#lobby:matrix.test");
     app.frame();
     try app.click("Save address");

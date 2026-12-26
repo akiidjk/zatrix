@@ -72,7 +72,10 @@ pub fn main(init: nanoui.Init) !void {
         with_tray = builtin.os.tag != .linux or has_session_bus;
     }
     state.workspace.settings.save_failed = state.preferences.unreadable;
-    if (state.forced_theme) |theme| state.gallery.preset = theme;
+    if (state.forced_theme) |theme| {
+        state.gallery.preset = theme;
+        state.workspace.customization.palette = null;
+    }
     defer state.deinit();
     _ = try app.newWindow(.{
         .title = "Zatrix",
@@ -328,7 +331,10 @@ pub const State = struct {
 
     fn currentChoices(self: *const State) Preferences.Choices {
         const theme = if (self.forced_theme == self.gallery.preset) self.preferences.stored.theme else self.gallery.preset;
-        return .{ .theme = theme, .look = self.workspace.customization, .app = self.workspace.settings.choices() };
+        var look = self.workspace.customization;
+        // `--paper` hides the own colors, and does not forget them.
+        if (self.forced_theme == self.gallery.preset and look.palette == null) look.palette = self.preferences.stored.look.palette;
+        return .{ .theme = theme, .look = look, .app = self.workspace.settings.choices() };
     }
 
     fn afterFrame(self: *State, c: *ui.Context) void {
@@ -572,7 +578,7 @@ pub const State = struct {
             }
         }
         if (!in_workspace) design.hLine(c, tk.outline_variant);
-        if (self.components) return self.gallery.view(c);
+        if (self.components) return self.gallery.view(c, system, &self.workspace.customization);
         if (in_workspace) {
             if (self.message != null or self.logout_offline_failed) {
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(6).bg(tk.warning_container);
@@ -2779,6 +2785,21 @@ test "the colors of a theme can be changed, saved, shared and imported" {
     expected.colors[@backingInt(design.Palette.Part.accent)] = 0x2e9e6b;
     try std.testing.expectEqual(expected, custom.palette.?);
     try std.testing.expectEqual(0x2e9e6b, design.Palette.toHex(tester.ctx.theme.accent));
+
+    // Another theme does not take the color that is open, and the next one comes.
+    const own = custom.palette.?;
+    design.cycleTheme(&tester.ctx, &state.gallery.preset, custom);
+    design.cycleTheme(&tester.ctx, &state.gallery.preset, custom);
+    tester.settle(0.2);
+    try std.testing.expect(custom.palette == null and state.gallery.preset == 1);
+    try std.testing.expectEqual(design.Palette.toHex(design.presets[1].theme.accent), design.Palette.parseColor(settings.hex_input.text()).?);
+    try tester.clickText("Emerald");
+    tester.settle(0.2);
+    try std.testing.expect(custom.palette == null and custom.accent_swatch != 0);
+    state.gallery.preset = 0;
+    custom.* = .{ .palette = own };
+    tester.ctx.changed = true;
+    tester.settle(0.2);
 
     try tester.clickText("Save theme");
     tester.settle(0.2);
