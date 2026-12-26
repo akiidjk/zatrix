@@ -87,10 +87,6 @@ pub fn deinit(self: *Playback) void {
 /// also that of a video. A hidden window has no frames, so it takes none of the video either.
 pub fn begin(self: *Playback, c: *ui.Context, io: std.Io, worker: *Inbox.Worker) void {
     self.worker = worker;
-    // Its player is not shown any more.
-    if (self.volume_at) |id| if (!c.rects.contains(id)) {
-        self.volume_at = null;
-    };
     self.drawn.clearRetainingCapacity();
     self.missing.clearRetainingCapacity();
     if (self.player == null) {
@@ -117,6 +113,10 @@ fn pixels(c: *const ui.Context, points: f32) u16 {
 
 /// Only the layout tells how wide a player is.
 pub fn afterFrame(self: *Playback, c: *ui.Context) void {
+    // Its player is not shown any more, so Escape is not for it.
+    if (self.volume_at) |id| if (!c.rects.contains(id)) {
+        self.volume_at = null;
+    };
     for (self.drawn.items) |box| if (c.rects.get(box.id)) |rect| {
         if (if (box.video_width) |w| rect.w != w else (rect.w < narrow) != box.is_narrow) return c.frameIn(0);
     };
@@ -322,6 +322,7 @@ pub fn view(self: *Playback, c: *ui.Context, sys: design.System, m: Inbox.Messag
     if (act == .expand) {
         // The field that had it must not get what is typed now.
         c.focus = 0;
+        self.volume_at = null;
         self.expanded = player.clip == clip;
     }
     return self.apply(clip, act);

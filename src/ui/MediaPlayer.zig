@@ -281,6 +281,11 @@ fn uprightVolume(c: *ui.Context, sys: design.System, clip: Player.Snapshot, volu
         return;
     }
     const anchor = c.rects.get(id) orelse return;
+    if (!isVisible(c, id)) {
+        c.changed = true;
+        action.* = .{ .show_volume = null };
+        return;
+    }
     const pop = design.popover(c, sys, "volume-popover", .{ .x = anchor.x + (anchor.w - w) / 2, .y = anchor.y, .w = w, .h = anchor.h }, w, h);
     defer pop.end();
     // Over a video that fills the window too.
@@ -290,7 +295,9 @@ fn uprightVolume(c: *ui.Context, sys: design.System, clip: Player.Snapshot, volu
     volumeSlider(c, sys, clip, .{ .label = "Volume level", .height = track }, action);
     muteButton(c, sys, clip, action);
     const inside = c.focusable_ids.items[first..];
-    if (c.focus == id and inside.len > 0) c.focusId(inside[0]);
+    // From the button that opened it. Shift+Tab leads back there.
+    const is_new = inside.len > 0 and !c.wasFocusable(inside[0]);
+    if (c.focus == id and is_new) c.focusId(inside[0]);
     // Tab leads out of it.
     if (pop.beside or c.focus != 0 and std.mem.findScalar(u64, inside, c.focus) == null) {
         c.changed = true;
@@ -620,6 +627,14 @@ test "the volume of a video stands upright over its button, after the position" 
     try std.testing.expect(level.adjustable and level.rect.h > 2 * level.rect.w);
     try std.testing.expectEqual(level.id, tester.ctx.focus);
     try std.testing.expectEqual(save, (try find(&tester, "Save as…")).rect);
+    tester.ctx.input.shift = true;
+    tester.key(.tab);
+    tester.ctx.input.shift = false;
+    tester.settle(0.2);
+    try std.testing.expectError(error.ElementNotFound, find(&tester, "Volume level"));
+    try std.testing.expectEqual(opener.id, tester.ctx.focus);
+    tester.key(.enter);
+    tester.settle(0.2);
     tester.key(.up);
     try std.testing.expectApproxEqAbs(0.6, stage.last.volume, 0.001);
     tester.click(level.rect.x + level.rect.w / 2, level.rect.y + level.rect.h * 0.25);

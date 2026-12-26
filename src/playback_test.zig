@@ -317,6 +317,14 @@ test "a video fills the window and goes back without starting again" {
     // Also while paused it becomes sharp.
     try press(t, "Pause");
     try until(&app, .paused);
+    // The volume goes with its player, and does not take the next Escape.
+    try press(t, "Volume");
+    try expect(has(t, "Volume level"));
+    app.state.workspace.main_view = .settings;
+    app.frame();
+    try expectEqual(null, playback.volume_at);
+    app.state.workspace.main_view = .timeline;
+    app.frame();
     try press(t, "Expand video");
     try expect(has(t, "Close (Escape)"));
     for (0..4000) |_| {
