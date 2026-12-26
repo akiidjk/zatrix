@@ -13,9 +13,12 @@ const App = flows.App;
 const io = std.testing.io;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
 const Text = []const u8;
 
 const voice = @embedFile("testdata/mono.ogg");
+const count_mp4 = @embedFile("testdata/count.mp4");
+const plays_video = @import("builtin").os.tag == .linux;
 
 fn playbackOf(app: *App) *Playback {
     return &app.state.workspace.playback;
@@ -26,6 +29,20 @@ fn start(app: *App, fake: *MediaPlayer.Fake, width: f32) !void {
     fake.* = .{ .info = .{ .has_audio = true, .duration_ms = 10_000 }, .length_ms = 10_000 };
     try app.start(width);
     playbackOf(app).player.?.backend = fake.backend();
+    playbackOf(app).videos = fake.backend();
+}
+
+/// The same for videos, which last a second.
+fn startVideo(app: *App, fake: *MediaPlayer.Fake, width: f32) !void {
+    try start(app, fake, width);
+    fake.info = .{ .has_audio = true, .has_video = true, .duration_ms = 1000 };
+    fake.length_ms = 1000;
+}
+
+fn sendVideo(app: *App, name: Text, info: Text) !void {
+    try app.hub.receiveMessage(flows.plain, flows.bob, try std.fmt.allocPrint(app.hub.arena.allocator(),
+        \\{{"msgtype":"m.video","body":"{s}","url":"{s}","info":{{"mimetype":"video/mp4","w":1920,"h":1080{s}}}}}
+    , .{ name, try app.hub.addMedia(count_mp4), info }));
 }
 
 fn sendSound(app: *App, room: Text, name: Text, mime: Text, extra: Text) !Text {
@@ -42,8 +59,10 @@ fn sendFile(app: *App, room: Text, bytes: Text, name: Text, mime: Text, extra: T
 }
 
 fn press(t: *ui.Tester, label: Text) !void {
-    for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) {
+    // What is behind a video over the window cannot be reached.
+    for ([_]bool{ true, false }) |reachable| for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) {
         const rect = t.ctx.rects.get(item.id) orelse continue;
+        if (reachable and !t.ctx.wasFocusable(item.id)) continue;
         t.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
         t.ctx.changed = true;
         return t.settle(0.05);
@@ -160,6 +179,165 @@ test "a sound plays on out of view and behind other pages, and shows where it is
     app.state.workspace.room_states.getPtr(flows.plain).?.list.scrollToIndex(&app.tester.ctx, 1, 0);
     try app.waitText("00:04 / 00:10");
     try expect(has(&app.tester, "Pause"));
+    try expectEqual(1, fake.opens.load(.acquire));
+}
+
+test "a video keeps its place from the click to the end, and is not fetched before" {
+    if (!plays_video) return;
+    var app: App = undefined;
+    var fake: MediaPlayer.Fake = undefined;
+    try startVideo(&app, &fake, 1040);
+    defer app.deinit();
+    const t = &app.tester;
+    try sendVideo(&app, "film.mp4", "");
+    try app.hub.receiveMessage(flows.plain, flows.bob, "{\"msgtype\":\"m.text\",\"body\":\"below\"}");
+    try app.waitText("below");
+    try quiet(&app);
+    try expectEqual(0, app.hub.count("/media/download/"));
+    const height = t.findText("below").?.y - t.findText("film.mp4").?.y;
+    app.hub.hold_media.store(true, .release);
+    defer app.hub.hold_media.store(false, .release);
+    try press(t, "Play");
+    try until(&app, .loading);
+    try expectEqual(height, t.findText("below").?.y - t.findText("film.mp4").?.y);
+    app.hub.hold_media.store(false, .release);
+    try until(&app, .playing);
+    try expectEqual(1, t.ctx.textures.items.len);
+    try expectEqual(height, t.findText("below").?.y - t.findText("film.mp4").?.y);
+    // As large as its place, and not as the video.
+    const box = fake.box.load(.acquire);
+    try expect(box >> 16 <= 400 * 2 and box & 0xffff <= 300 * 2);
+    try press(t, "Pause");
+    try until(&app, .paused);
+    try quiet(&app);
+    try expectEqual(null, playbackOf(&app).player.?.next_frame_s);
+    try press(t, "Play");
+    fake.audio_ms.store(1000, .release);
+    try until(&app, .ended);
+    try expectEqual(height, t.findText("below").?.y - t.findText("film.mp4").?.y);
+    try expectEqual(1, app.hub.count("/media/download/"));
+    fake.refuse = error.Unsupported;
+    try app.open(flows.other);
+    try app.open(flows.plain);
+    try app.waitText("below");
+    try press(t, "Play");
+    try until(&app, .unsupported);
+    try expect(t.containsText("cannot be played here"));
+    try expectEqual(height, t.findText("below").?.y - t.findText("film.mp4").?.y);
+}
+
+test "the thumbnail of a video comes without a click only where pictures do" {
+    if (!plays_video) return;
+    var app: App = undefined;
+    var fake: MediaPlayer.Fake = undefined;
+    try startVideo(&app, &fake, 1040);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    ws.customization.chat.auto_pictures = false;
+    var pixels: [4 * 8 * 8]u8 = @splat(255);
+    const png = try ui.png.encode(std.testing.allocator, .{ .bytes = &pixels, .width = 8, .height = 8 });
+    defer std.testing.allocator.free(png);
+    const uri = try app.hub.addMedia(png);
+    try sendVideo(&app, "film.mp4", try std.fmt.allocPrint(app.hub.arena.allocator(), ",\"thumbnail_url\":\"{s}\",\"thumbnail_info\":{{\"mimetype\":\"image/png\",\"size\":{d}}}", .{ uri, png.len }));
+    try app.waitText("film.mp4");
+    try quiet(&app);
+    try expectEqual(0, app.hub.count("/media/download/"));
+    ws.customization.chat.auto_pictures = true;
+    for (0..4000) |_| {
+        app.frame();
+        if (ws.image_cache.contains(uri)) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try quiet(&app);
+    // Only that, once, and nobody is told.
+    try expectEqual(1, app.hub.count("/media/download/"));
+    try expectEqual(null, ws.action_notice);
+    try expect(has(&app.tester, "Play"));
+}
+
+test "a video fills the window and goes back without starting again" {
+    if (!plays_video) return;
+    var app: App = undefined;
+    var fake: MediaPlayer.Fake = undefined;
+    try startVideo(&app, &fake, 1040);
+    defer app.deinit();
+    const t = &app.tester;
+    const playback = playbackOf(&app);
+    try sendVideo(&app, "film.mp4", "");
+    try app.waitText("film.mp4");
+    try press(t, "Play");
+    try until(&app, .playing);
+    const small = fake.box.load(.acquire);
+    // Also while paused it becomes sharp.
+    try press(t, "Pause");
+    try until(&app, .paused);
+    try press(t, "Expand video");
+    try expect(has(t, "Close (Escape)"));
+    for (0..4000) |_| {
+        app.frame();
+        if (fake.box.load(.acquire) >> 16 > small >> 16) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    const seeks = fake.seeks.load(.acquire);
+    for (0..10) |_| app.frame();
+    try expectEqual(seeks, fake.seeks.load(.acquire));
+    // All of it with the keyboard, and nothing behind it.
+    for ([_]Text{ "Close (Escape)", "Position", "Mute", "Volume" }) |label| {
+        const id = for (t.ctx.a11y_items.items) |item| {
+            if (std.mem.eql(u8, item.label, label) and t.ctx.wasFocusable(item.id)) break item.id;
+        } else return error.NotFocusable;
+        const rect = t.ctx.rects.get(id).?;
+        try expect(rect.x >= 0 and rect.x + rect.w <= t.ctx.size.w and rect.y + rect.h <= t.ctx.size.h);
+    }
+    // Uploaded once, and what is typed goes nowhere.
+    try expectEqual(1, t.ctx.textures.items.len);
+    t.typeText("hello");
+    app.frame();
+    try expectEqualStrings("", app.draft(flows.plain).text());
+    try expect(t.shortcut(.{ .key = ui.Shortcut.escape }));
+    app.frame();
+    try expect(!playback.expanded and !has(t, "Close (Escape)") and has(t, "Expand video"));
+    try expectEqual(1, fake.opens.load(.acquire));
+
+    // From a clip that was not played yet, and gone with the room.
+    playback.stop();
+    app.frame();
+    try press(t, "Expand video");
+    try until(&app, .playing);
+    try expect(playback.expanded);
+    try app.open(flows.other);
+    try expect(!playback.expanded and playback.playing == null);
+    try expect(!has(t, "Close (Escape)"));
+}
+
+test "a video behind another page is heard, and makes no pictures until it is back" {
+    if (!plays_video) return;
+    var app: App = undefined;
+    var fake: MediaPlayer.Fake = undefined;
+    try startVideo(&app, &fake, 1040);
+    defer app.deinit();
+    try sendVideo(&app, "film.mp4", "");
+    try app.waitText("film.mp4");
+    try press(&app.tester, "Play");
+    try until(&app, .playing);
+    app.state.workspace.main_view = .settings;
+    for (0..5) |_| app.frame();
+    const player = &playbackOf(&app).player.?;
+    fake.audio_ms.store(500, .release);
+    for (0..4000) |_| {
+        try until(&app, .playing);
+        if (player.snapshot(player.clip.?).position_ms == 500) break;
+    } else return error.Timeout;
+    try expect(fake.sounds.load(.acquire));
+    const frames = fake.frames.load(.acquire);
+    for (0..20) |_| try until(&app, .playing);
+    try expectEqual(frames, fake.frames.load(.acquire));
+    app.state.workspace.main_view = .timeline;
+    for (0..4000) |_| {
+        try until(&app, .playing);
+        if (fake.frames.load(.acquire) > frames) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
     try expectEqual(1, fake.opens.load(.acquire));
 }
 
@@ -487,6 +665,54 @@ test "a player keeps its height in every state and holds all of it" {
     };
 }
 
+test "a video keeps its height in every state and width, whatever its sender claims" {
+    if (!plays_video) return;
+    var worker: Inbox.Worker = .{};
+    defer worker.deinit(io);
+    var playback: Playback = .{};
+    defer playback.deinit();
+    var stage: Stage = .{ .playback = &playback, .worker = &worker };
+    var t: ui.Tester = undefined;
+    try t.init(std.testing.allocator, stage.uiView(), .{ .width = 900, .height = 900 });
+    defer t.deinit();
+    const player = &playback.player.?;
+    for ([_][2]?u64{ .{ 1920, 1080 }, .{ 1080, 1920 }, .{ null, null }, .{ 1, 1 << 40 } }) |claimed| for ([_]f32{ 240, 320, 420, 800 }) |width| {
+        stage.width = width;
+        stage.message.media = .{ .msgtype = .video, .body = "film.mp4", .source = .{ .plain = try .parse("mxc://test/a") }, .info = .{ .mimetype = "video/mp4", .w = claimed[0], .h = claimed[1] } };
+        player.stop();
+        t.ctx.changed = true;
+        t.settle(0.2);
+        const idle = t.findText("below").?.y;
+        for (std.enums.values(MediaPlayer.State)) |state| {
+            player.stop();
+            if (state != .idle) {
+                player.request(std.hash.Wyhash.hash(0, "$a"));
+                if (state != .loading) player.waiting = false;
+                player.shared_status = .{ .phase = switch (state) {
+                    .unsupported => .unsupported,
+                    .failed => .failed,
+                    else => .open,
+                }, .info = .{ .has_audio = true, .has_video = true, .duration_ms = 3_599_000 }, .seek_serial = player.want.seek_serial };
+                player.status = player.shared_status;
+                player.playing = state == .playing;
+                player.started = state != .ready;
+                player.ended = state == .ended;
+            }
+            t.ctx.changed = true;
+            t.settle(0.2);
+            errdefer std.debug.print("{any}, {d} wide, {t}\n", .{ claimed, width, state });
+            try expectEqual(idle, t.findText("below").?.y);
+            for (t.ctx.nodes.items[2..]) |node| {
+                if (node.content == .text and std.mem.eql(u8, node.content.text.str, "below")) continue;
+                if (node.rect.y + node.rect.h > idle or node.rect.x + node.rect.w > width + 0.5) {
+                    std.debug.print("{any} sticks out of {d}\n", .{ node.rect, idle });
+                    return error.WrongSize;
+                }
+            }
+        }
+    };
+}
+
 test "a clip stays with its message while that is sent and edited, but not with another file" {
     var worker: Inbox.Worker = .{};
     defer worker.deinit(io);
@@ -618,6 +844,37 @@ fn canDecode(t: *ui.Tester, player: *MediaPlayer) !bool {
     return error.Timeout;
 }
 
+test "a video plays through the real helpers, jumps and ends, or can be saved" {
+    if (!plays_video) return;
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    try sendVideo(&app, "film.mp4", ",\"duration\":3000");
+    try app.waitText("film.mp4");
+    try press(&app.tester, "Play");
+    const player = &playbackOf(&app).player.?;
+    if (!try canDecode(&app.tester, player)) return error.SkipZigTest;
+    try until(&app, .playing);
+    try press(&app.tester, "Expand video");
+    // A click in the middle.
+    try press(&app.tester, "Position");
+    for (0..4000) |_| {
+        app.tester.settle(0.05);
+        const now = player.snapshot(player.clip.?);
+        if (now.position_ms >= 1300 and now.frame != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try expectEqual(1, app.tester.ctx.textures.items.len);
+    try expect(app.tester.shortcut(.{ .key = ui.Shortcut.escape }));
+    try until(&app, .ended);
+    try expect(has(&app.tester, "Play again"));
+}
+
+test "a video of an encrypted room plays, and only its ciphertext leaves memory" {
+    if (!plays_video) return;
+    try playEncrypted(count_mp4, "film.mp4", "video/mp4");
+}
+
 test "a voice message of an encrypted room plays, and only its ciphertext leaves memory" {
     try playEncrypted(voice, "voice.ogg", "audio/ogg");
 }
@@ -642,7 +899,7 @@ fn playEncrypted(bytes: Text, name: Text, mime: Text) !void {
         if (ws.worker.crypto.getStatus() == .ready) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
     }
-    _ = ws.worker.submit(.{ .send_media = .{ .room_id = encryption.room, .path = name, .bytes = bytes, .msgtype = .audio, .content_type = mime } }).?;
+    _ = ws.worker.submit(.{ .send_media = .{ .room_id = encryption.room, .path = name, .bytes = bytes, .msgtype = if (std.mem.startsWith(u8, mime, "video/")) .video else .audio, .content_type = mime } }).?;
     try a.waitText(name);
     try expect(a.tester.containsText("· E2EE"));
     try press(&a.tester, "Play");

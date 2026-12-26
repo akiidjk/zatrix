@@ -1,6 +1,6 @@
 # 2. Play sound and video in the timeline
 
-Accepted on 2026-12-25, up to step 1 of the recommendation. Facts were checked on 2026-12-25 against the sources linked below. What could not be checked is listed at the end.
+Accepted on 2026-12-25: step 1 of the recommendation, and step 2 for Linux. Facts were checked on 2026-12-25 against the sources linked below. What could not be checked is listed at the end.
 
 ## What has to play
 
@@ -95,8 +95,9 @@ In three steps, each with its own approval and dependency PR:
    - No pipeline: it needs threads, which the sandbox denies. The helper pushes the clip through single elements within one call.
    - No plugin registry. The helper loads each plugin by its path, before the sandbox closes.
    - For AAC the first of `avdec_aac`, `fdkaacdec` and `faad` that is installed.
-   - Video decoding on Linux is done too, but the interface does not offer it yet. H.264, HEVC, VP8, VP9 and AV1, each if the system has its decoder, with AAC or Opus. Only 8 bits with 4:2:0 chroma in BT.601 or BT.709. HDR, 10 bits and other formats are refused, as nothing here maps their colours.
+   - Videos play on Linux too, in the conversation and over the whole window. H.264, HEVC, VP8, VP9 and AV1, each if the system has its decoder, with AAC or Opus. Only 8 bits with 4:2:0 chroma in BT.601 or BT.709. HDR, 10 bits and other formats are refused, as nothing here maps their colours.
    - Larger videos are scaled down, never refused for being too large up to 4096x2304. Colours, size and orientation are done by Zatrix, as the converter of GStreamer wants threads.
+   - Out of view a video is heard but not decoded. Back in view it jumps to the picture of the clock. In a window that the system hides nothing is drawn, which has the same effect.
    - Frames go through the pipe and not through shared memory, in the size that is of use.
    - Limits for pictures at 1080p with 30 frames a second: 20 ms a frame on average, 500 ms to the first frame, 200 MiB for the helper and three decoded frames in the app.
    - Measured on one laptop with ReleaseSafe at full 1080p: H.264 19 ms a picture on average, HEVC 20.2 ms, which is just over the limit, and VP9 16 ms. H.264 in 720p takes 9 ms. The first picture came after 160 to 270 ms.
@@ -131,6 +132,8 @@ The approval covers these, and nothing else. Any other library needs its own, al
 - `.m4a` files on aarch64 Linux, with HE-AAC, recorded by a real phone, or through a real sound device. All clips so far are AAC-LC made with ffmpeg.
 - OpenH264 on Fedora decodes the clips of the tests, also after jumps, but no larger or real video was tried with it. No test in CI uses it.
 - GStreamer 1.20 and 1.22 (Ubuntu 22.04, Debian 12) can leave out the last pictures of an MP4 file without sound, as their demuxer compares times of B-frames with the length in the wrong way. A clip of five pictures shows one. Later versions show all. Zatrix does not work around it.
+- How smooth the interface is while a video plays on a real screen, and what the upload of its frames to the graphics card costs. Without a screen, building one frame of the window with a video over it takes 3 ms in a Debug build.
+- That a minimized window gets no frames on every Linux desktop. Where it does, the video is decoded on.
 - Videos from real phones and on aarch64 Linux. All clips so far were made with ffmpeg. A 4K video cannot be decoded in time on one thread and leaves pictures out.
 - libopus and miniaudio compile with Zig 0.17.1 for Linux and Windows on x86_64 and aarch64, without SIMD, and in CI for macOS on arm64. CI also runs the decoders on macOS on arm64 and Windows on x86_64. On aarch64 Linux and Windows nothing was run. The size they add and SIMD builds are open, and dav1d was not compiled.
 - Whether the differences in the Opus output of zig-audio can be heard. Nobody listened to it.
