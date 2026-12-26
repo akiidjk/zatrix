@@ -3,7 +3,7 @@
     .version = "0.1.0-dev",
     .dependencies = .{
         .nanoui = .{
-            .url = "git+https://github.com/akiidjk/nanoui?ref=fix/opengl-textures#ca5b40d985460e9c26fed079c9d8aaa0d8ff1070",
+            .url = "git+https://github.com/akiidjk/nanoui?ref=zatrix#ca5b40d985460e9c26fed079c9d8aaa0d8ff1070",
             .hash = "nanoui-0.16.2-we0KMVR7kQB0piIxiH7kXzJxoJPFbHefwkMveS1HLF8s",
         },
         .matrix_sdk = .{
