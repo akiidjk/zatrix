@@ -529,6 +529,7 @@ test "the timeline says who pinned which message, marks it, and leads to it" {
     defer app.deinit();
     app.hub.state_in_timeline = true;
     try app.messageActions();
+    try app.waitText("Pin");
     try app.click("Pin");
     try app.waitText("pinned a message.");
     try app.waitText("Pinned");
@@ -555,6 +556,7 @@ test "the timeline says who pinned which message, marks it, and leads to it" {
 
     app.hub.fault = .{ .match = "PUT ", .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"synthetic\"}" };
     try app.messageActions();
+    try app.waitText("Pin");
     try app.click("Pin");
     try app.waitText("Could not pin the message.");
 }
