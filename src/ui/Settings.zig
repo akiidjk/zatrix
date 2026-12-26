@@ -6,6 +6,7 @@ const EncryptionSetup = @import("EncryptionSetup.zig");
 const Profile = @import("Profile.zig");
 const Avatars = @import("Avatars.zig");
 const PushRules = @import("../client/PushRules.zig");
+const Palette = design.Palette;
 const Settings = @This();
 
 pub const Tab = enum(usize) {
@@ -93,6 +94,14 @@ send_read_receipts: bool = true,
 show_typing: bool = true,
 show_link_previews: bool = true,
 encrypted_link_previews: bool = false,
+themes: Palette.Saved = .{},
+/// What is open over the themes.
+theme_form: enum { none, save, import } = .none,
+theme_input: ui.TextBuffer = .{},
+theme_notice: []const u8 = "",
+/// The color that is being changed, and its hex digits.
+part: ?Palette.Part = null,
+hex_input: ui.TextBuffer = .{},
 saved_notice: bool = false,
 /// The choices could not be written to disk.
 save_failed: bool = false,
@@ -108,7 +117,13 @@ pub const Choices = struct {
     show_typing: bool = true,
     show_link_previews: bool = true,
     encrypted_link_previews: bool = false,
+    themes: Palette.Saved = .{},
 };
+
+pub fn deinit(self: *Settings) void {
+    self.theme_input.deinit();
+    self.hex_input.deinit();
+}
 
 pub fn choices(self: *const Settings) Choices {
     var now: Choices = .{};
@@ -153,7 +168,8 @@ pub fn view(
             preset.* = 0;
             custom.reset();
             // Not what others may see of the user, which nobody expects to change here.
-            self.choose(.{ .send_read_receipts = self.send_read_receipts, .show_typing = self.show_typing });
+            self.choose(.{ .send_read_receipts = self.send_read_receipts, .show_typing = self.show_typing, .themes = self.themes });
+            self.part = null;
             self.saved_notice = false;
             c.changed = true;
         }
@@ -230,35 +246,16 @@ pub fn view(
 fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *usize, custom: *design.ThemeCustomization, compact: bool) void {
     const tk = sys.tokens;
 
-    // Presets
-    {
-        const sec = ui.div(c).column().wFull().gap(10);
-        const hdr = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-        ui.text(c, "Theme", .{ .size = sys.scaleFont(16), .weight = .semibold });
-        if (custom.isCustom()) design.statusChip(c, sys, "Custom", .info);
-        hdr.end();
-        ui.text(c, "Mono and Cobalt are dark, Paper is light.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+    self.viewThemes(c, sys, preset, custom, compact);
 
-        const grid = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().gap(10);
-        const descs = [_][]const u8{ "Dark gray", "Warm and light", "Dark blue" };
-        for (design.presets, 0..) |p, idx| {
-            ui.key(c, c.print("preset:{d}", .{idx}));
-            const selected = preset.* == idx;
-            const card = ui.div(c).column().grow().p(12).gap(6).rounded(sys.radius).bg(if (selected) tk.surface_high else tk.surface_low).border(if (selected) sys.theme.accent else tk.outline_variant).borderW(if (selected) 2 else 1).hover(tk.surface_high).control();
-            const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-            ui.text(c, p.name, .{ .size = 13, .weight = .semibold, .color = sys.theme.text });
-            ui.div(c).size(14, 14).roundedFull().bg(p.theme.accent).border(p.theme.border).borderW(1).end();
-            top.end();
-            ui.text(c, descs[idx], .{ .size = 11, .color = tk.on_surface_variant });
-            card.end();
-            if (card.clicked()) {
-                preset.* = idx;
-                self.saved_notice = true;
-                c.changed = true;
-            }
-        }
-        grid.end();
-        sec.end();
+    design.hLine(c, tk.outline_variant);
+
+    // The colors, and beside them what they do.
+    {
+        const both = if (compact) ui.div(c).column().wFull().gap(16) else ui.div(c).row().wFull().gap(16);
+        defer both.end();
+        self.viewColors(c, sys, preset.*, custom);
+        viewSample(c, sys, custom);
     }
 
     design.hLine(c, tk.outline_variant);
@@ -270,14 +267,19 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         const row = ui.div(c).row().wFull().gap(8).wrapRows(6);
         for (design.accent_swatches, 0..) |sw, idx| {
             ui.key(c, c.print("accent:{d}", .{idx}));
-            const active = custom.accent_swatch == idx;
+            const own = Palette.toHex(sw.color orelse design.presets[preset.*].theme.accent);
+            const accent = @backingInt(Palette.Part.accent);
+            const active = if (custom.palette) |palette| palette.colors[accent] == own else custom.accent_swatch == idx;
             const chip = ui.div(c).row().px(10).py(6).gap(6).itemsCenter().rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).border(if (active) sys.theme.accent else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
             const dot_color = sw.color orelse design.presets[preset.*].theme.accent;
             ui.div(c).size(12, 12).roundedFull().bg(dot_color).border(tk.outline_variant).borderW(1).end();
             ui.text(c, sw.name, .{ .size = 12, .weight = if (active) .semibold else .medium });
             chip.end();
             if (chip.clicked()) {
-                custom.accent_swatch = idx;
+                if (custom.palette) |*palette| {
+                    palette.colors[accent] = own;
+                    self.part = null;
+                } else custom.accent_swatch = idx;
                 self.saved_notice = true;
                 c.changed = true;
             }
@@ -329,7 +331,183 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         }
         card.end();
     }
+}
 
+/// The presets, and the themes that the user saved.
+fn viewThemes(self: *Settings, c: *ui.Context, sys: design.System, preset: *usize, custom: *design.ThemeCustomization, compact: bool) void {
+    const tk = sys.tokens;
+    const sec = ui.div(c).column().wFull().gap(10);
+    defer sec.end();
+    {
+        const hdr = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(6);
+        defer hdr.end();
+        ui.text(c, "Theme", .{ .size = sys.scaleFont(16), .weight = .semibold });
+        if (custom.isCustom()) design.statusChip(c, sys, "Custom", .info);
+        ui.spacer(c);
+        if (ui.button(c, "Save theme", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) self.openForm(.save);
+        if (ui.button(c, "Import theme", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) self.openForm(.import);
+    }
+    ui.text(c, "Mono and Cobalt are dark, Paper is light.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+
+    if (self.theme_form != .none) self.viewThemeForm(c, preset.*, custom);
+    if (self.theme_notice.len > 0) ui.text(c, self.theme_notice, .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+
+    const grid = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().gap(10);
+    const descs = [_][]const u8{ "Dark gray", "Warm and light", "Dark blue" };
+    for (design.presets, 0..) |p, idx| {
+        ui.key(c, c.print("preset:{d}", .{idx}));
+        const selected = custom.palette == null and preset.* == idx;
+        const card = ui.div(c).column().grow().p(12).gap(6).rounded(sys.radius).bg(if (selected) tk.surface_high else tk.surface_low).border(if (selected) sys.theme.accent else tk.outline_variant).borderW(if (selected) 2 else 1).hover(tk.surface_high).control();
+        const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
+        ui.text(c, p.name, .{ .size = 13, .weight = .semibold, .color = sys.theme.text });
+        dots(c, p.palette());
+        top.end();
+        ui.text(c, descs[idx], .{ .size = 11, .color = tk.on_surface_variant });
+        card.end();
+        ui.access.describe(c, card.index, .{ .role = .button, .label = p.name, .selected = selected });
+        if (c.interact(card.index, .{ .focusable = true }).clicked) {
+            preset.* = idx;
+            custom.palette = null;
+            self.part = null;
+            self.saved_notice = true;
+            c.changed = true;
+        }
+    }
+    grid.end();
+
+    if (self.themes.len == 0) return;
+    ui.text(c, "Saved themes", .{ .size = sys.scaleFont(13), .weight = .semibold });
+    const list = ui.div(c).row().wFull().gap(8).wrapRows(8);
+    defer list.end();
+    var gone: ?usize = null;
+    for (self.themes.slice(), 0..) |*theme, idx| {
+        ui.key(c, c.print("theme:{s}", .{theme.title()}));
+        const selected = std.meta.eql(custom.palette, theme.palette);
+        const chip = ui.div(c).row().px(6).py(4).gap(4).itemsCenter().rounded(sys.radius).bg(if (selected) tk.surface_high else tk.surface_low).border(if (selected) sys.theme.accent else tk.outline_variant).borderW(1);
+        defer chip.end();
+        const name = c.print("{s}", .{theme.title()});
+        const pick = ui.div(c).row().px(4).py(3).gap(8).itemsCenter().rounded(design.radii.sm).hover(tk.surface_high).control();
+        dots(c, theme.palette);
+        ui.text(c, name, .{ .size = 12, .weight = if (selected) .semibold else .medium });
+        pick.end();
+        ui.access.describe(c, pick.index, .{ .role = .button, .label = name, .selected = selected });
+        if (c.interact(pick.index, .{ .focusable = true }).clicked) {
+            custom.palette = theme.palette;
+            custom.accent_swatch = 0;
+            self.part = null;
+            self.saved_notice = true;
+            c.changed = true;
+        }
+        if (design.iconButton(c, "theme-share", .copy, false, sys, c.print("Copy {s} to share it", .{name}))) {
+            c.clipboard.write(c.clipboard.ctx, c.print("{f}", .{theme.*}));
+            self.theme_notice = "Copied. Others can paste it under Import theme.";
+            c.changed = true;
+        }
+        if (design.iconButton(c, "theme-delete", .close, false, sys, c.print("Delete {s}", .{name}))) gone = idx;
+    }
+    if (gone) |idx| {
+        self.themes.remove(idx);
+        c.changed = true;
+    }
+}
+
+fn dots(c: *ui.Context, palette: Palette) void {
+    const row = ui.div(c).row().gap(3);
+    defer row.end();
+    for ([_]Palette.Part{ .background, .card, .accent }) |part| {
+        ui.div(c).size(12, 12).roundedFull().bg(palette.get(part)).border(palette.get(.muted)).borderW(1).end();
+    }
+}
+
+fn openForm(self: *Settings, form: @FieldType(Settings, "theme_form")) void {
+    self.theme_form = if (self.theme_form == form) .none else form;
+    self.theme_input.set("");
+    self.theme_notice = "";
+}
+
+fn viewThemeForm(self: *Settings, c: *ui.Context, preset: usize, custom: *design.ThemeCustomization) void {
+    const saves = self.theme_form == .save;
+    ui.key(c, c.print("theme-form:{t}", .{self.theme_form}));
+    const row = ui.div(c).row().wFull().gap(8).itemsCenter();
+    defer row.end();
+    const field = ui.div(c).grow();
+    const entered = ui.textField(c, &self.theme_input, .{ .placeholder = if (saves) "Name of the theme" else "Paste a theme: Name #0B100E …", .width = .fill, .size = 12 }).submitted;
+    field.end();
+    const clicked = ui.button(c, if (saves) "Save" else "Import", .{ .variant = .primary, .size = 12, .focusable = true }).clicked;
+    if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) return self.openForm(.none);
+    if (!entered and !clicked) return;
+    c.changed = true;
+    const theme = if (saves) Palette.Named.init(self.theme_input.text(), paletteOf(preset, custom.*)) else Palette.Named.parse(self.theme_input.text());
+    if (theme) |t| if (self.themes.put(t)) {
+        custom.palette = t.palette;
+        custom.accent_swatch = 0;
+        self.part = null;
+        self.openForm(.none);
+        self.saved_notice = true;
+        return;
+    };
+    self.theme_notice = if (theme != null) "There is no room for more themes. Delete one first." else if (saves) "Enter a name of up to 40 letters, without #." else "This is not a theme. It has a name and seven colors.";
+}
+
+/// The colors in use, without what high contrast makes of them.
+fn paletteOf(preset: usize, custom: design.ThemeCustomization) Palette {
+    return custom.palette orelse design.presets[preset].withCustomization(.{ .accent_swatch = custom.accent_swatch }).palette();
+}
+
+fn viewColors(self: *Settings, c: *ui.Context, sys: design.System, preset: usize, custom: *design.ThemeCustomization) void {
+    const tk = sys.tokens;
+    const col = ui.div(c).column().wFull().gap(6);
+    defer col.end();
+    ui.text(c, "Colors", .{ .size = sys.scaleFont(14), .weight = .semibold });
+    var palette = paletteOf(preset, custom.*);
+    const before = palette;
+    for (std.enums.values(Palette.Part)) |part| {
+        const color = &palette.colors[@backingInt(part)];
+        const is_open = self.part == part;
+        ui.key(c, c.print("color:{t}", .{part}));
+        const box = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(if (is_open) sys.theme.accent else tk.outline_variant).borderW(1);
+        defer box.end();
+        const row = ui.div(c).row().wFull().px(10).py(7).gap(8).itemsCenter().rounded(sys.radius).hover(tk.surface_high).control();
+        ui.text(c, part.label(), .{ .size = 12, .weight = .medium });
+        ui.spacer(c);
+        const digits = c.print("#{X:0>6}", .{color.*});
+        ui.text(c, digits, .{ .size = 12, .color = tk.on_surface_variant });
+        ui.div(c).size(18, 18).rounded(design.radii.sm).bg(.hex(color.*)).border(tk.outline).borderW(1).end();
+        row.end();
+        ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ part.label(), digits }), .selected = is_open });
+        if (c.interact(row.index, .{ .focusable = true }).clicked) {
+            self.part = if (is_open) null else part;
+            self.hex_input.set(digits);
+            c.changed = true;
+        }
+        if (!is_open) continue;
+        const edit = ui.div(c).column().wFull().px(10).pt(6).pb(10).gap(4);
+        defer edit.end();
+        _ = ui.textField(c, &self.hex_input, .{ .label = c.print("{s} as hex", .{part.label()}), .placeholder = "#0B100E", .width = .fill, .size = 12 });
+        if (Palette.parseColor(self.hex_input.text())) |value| color.* = value else ui.text(c, "Six hex digits, like #0B100E.", .{ .size = 11, .color = tk.warning });
+        for ([_]struct { []const u8, u5 }{ .{ "Red", 16 }, .{ "Green", 8 }, .{ "Blue", 0 } }) |channel| {
+            const line = ui.div(c).row().wFull().gap(8).itemsCenter();
+            defer line.end();
+            const name = ui.div(c).w(44);
+            ui.text(c, channel[0], .{ .size = 11, .color = tk.on_surface_variant });
+            name.end();
+            var value: f32 = @floatFromInt(color.* >> channel[1] & 0xff);
+            if (ui.slider(c, &value, .{ .min = 0, .max = 255, .width = .fill })) {
+                color.* = color.* & ~(@as(u24, 0xff) << channel[1]) | @as(u24, @intFromFloat(@round(value))) << channel[1];
+                self.hex_input.set(c.print("#{X:0>6}", .{color.*}));
+            }
+        }
+    }
+    if (!palette.isReadable()) ui.text(c, "Some text will be hard to read with these colors.", .{ .size = 12, .color = tk.warning, .wrap = true });
+    if (std.meta.eql(palette, before)) return;
+    custom.palette = palette;
+    custom.accent_swatch = 0;
+    self.saved_notice = true;
+    c.changed = true;
+}
+
+fn viewSample(c: *ui.Context, sys: design.System, custom: *const design.ThemeCustomization) void {
+    const tk = sys.tokens;
     {
         const wrap = ui.div(c).column().wFull().gap(6);
         ui.text(c, "Live preview", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
@@ -342,7 +520,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         ph.end();
         design.hLine(c, tk.outline_variant);
         const pm = ui.div(c).column().wFull().p(12).gap(custom.density.messageGap()).bg(sys.theme.background);
-        previewMsg(c, sys, "ER", "Morgan", "14:08", "The timeline keeps its place now.");
+        previewMsg(c, sys, "M", "Morgan", "14:08", "The timeline keeps its place now.");
         {
             const div = ui.div(c).row().wFull().itemsCenter().gap(8);
             ui.div(c).grow().h(1).bg(tk.mention).end();
@@ -350,7 +528,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
             ui.div(c).grow().h(1).bg(tk.mention).end();
             div.end();
         }
-        previewMsg(c, sys, "AR", "Alex", "14:21", "I will try Paper in daylight.");
+        previewMsg(c, sys, "A", "Alex", "14:21", "I will try Paper in daylight.");
         pm.end();
         design.hLine(c, tk.outline_variant);
         {

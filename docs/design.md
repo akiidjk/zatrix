@@ -4,9 +4,9 @@ Zatrix opens in Mono, a dark grayscale theme. Black frames the line artwork, cha
 
 ## Presets and components
 
-Open **UI components** in the window header or run `zig build run -- --components`. Choose Mono, Paper or Cobalt to preview the whole app. Back returns to the previous screen. Theme choices last until quit. The catalog uses local examples and never sends Matrix requests.
+Open **UI components** in the window header or run `zig build run -- --components`. Choose Mono, Paper or Cobalt to preview the whole app. Back returns to the previous screen. Theme choices are kept in `settings.json`. The catalog uses local examples and never sends Matrix requests.
 
-Add a preset to `presets` in [design.zig](../src/design.zig). Each entry supplies a NanoUI palette, spacing, heading and control sizes, and a swatch radius. NanoUI owns the shape of its standard controls. Keep shared components in the same module and demo data in [Gallery.zig](../src/Gallery.zig). Use text or shape as a second cue for status. Keep focus, hover and disabled states legible in every preset.
+Add a preset to `presets` in [design.zig](../src/design.zig). Each entry supplies a NanoUI palette, spacing, heading and control sizes, and a swatch radius. NanoUI owns the shape of its standard controls. Keep shared components in the same module and demo data in [Gallery.zig](../src/Gallery.zig). Use text or shape as a second cue for status. Keep focus, hover and disabled states legible in every preset. [Palette.zig](../src/Palette.zig) has the seven colors that users can change and the text form in which themes are saved and shared. `System.paint` derives the other colors from them.
 
 ## Workspace
 

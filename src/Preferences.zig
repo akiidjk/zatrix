@@ -74,7 +74,7 @@ fn read(io: std.Io, root: Text) !Choices {
 
 /// Takes over each value that is understood. One of another version must not cost the others.
 fn merge(comptime T: type, a: std.mem.Allocator, to: *T, value: std.json.Value) void {
-    if (@typeInfo(T) != .@"struct") {
+    if (@typeInfo(T) != .@"struct" or @hasDecl(T, "jsonParseFromValue")) {
         to.* = std.json.parseFromValueLeaky(T, a, value, .{}) catch return;
     } else if (value == .object) {
         inline for (comptime std.meta.fieldNames(T)) |name| {
@@ -137,6 +137,8 @@ test "choices last until the next start, and nothing understood or unreadable in
     now.look.chat.clock.hours = .h12;
     now.look.font_scale = 1.1;
     now.app.show_typing = false;
+    now.look.palette = design.presets[2].palette();
+    _ = now.app.themes.put(design.Palette.Named.init("Notte è \"blu\"", now.look.palette.?).?);
     try std.testing.expectEqual(.waiting, first.step(io, root, now));
     try std.testing.expectEqual(.saved, first.step(io, root, now));
     try std.testing.expectEqual(.unchanged, first.step(io, root, now));
@@ -159,6 +161,13 @@ test "choices last until the next start, and nothing understood or unreadable in
     try tmp.dir.writeFile(io, .{ .sub_path = "zatrix/settings.json", .data = "{\"theme\":1,\"look\":{\"density\":\"odd\",\"chat\":{\"markdown\":false}},\"app\":{\"send_read_receipts\":false}}" });
     const partly = second.load(io, root);
     try std.testing.expect(partly.theme == 1 and partly.look.density == .default and !partly.look.chat.markdown and !partly.app.send_read_receipts);
+
+    // So does one theme.
+    try tmp.dir.writeFile(io, .{ .sub_path = "zatrix/settings.json", .data = "{\"look\":{\"palette\":\"red\"},\"app\":{\"themes\":[7,\"Odd #1\",\"Good #000000 #000000 #000000 #000000 #FFFFFF #FFFFFF #000000\"],\"show_typing\":false}}" });
+    const themed = second.load(io, root);
+    try std.testing.expect(themed.look.palette == null and !themed.app.show_typing);
+    try std.testing.expectEqualStrings("Good", themed.app.themes.slice()[0].title());
+    try std.testing.expectEqual(1, themed.app.themes.len);
 
     // What failed is tried once more at the end.
     _ = second.step(io, "relative", now);

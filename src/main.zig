@@ -565,7 +565,7 @@ pub const State = struct {
             design.brand(c);
             const right = ui.div(c).row().itemsCenter().gap(8);
             defer right.end();
-            _ = design.themeCycleButton(c, "auth-theme", &self.gallery.preset, system);
+            _ = design.themeCycleButton(c, "auth-theme", &self.gallery.preset, &self.workspace.customization, system);
             if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
                 self.components = !self.components;
                 self.clearSecrets();
@@ -725,6 +725,7 @@ test {
     _ = @import("client/Direct.zig");
     _ = @import("direct_test.zig");
     _ = @import("rooms_test.zig");
+    _ = @import("Palette.zig");
     _ = @import("ui/TimelineRows.zig");
     _ = @import("ui/Tray.zig");
     _ = @import("registration.zig");
@@ -2730,6 +2731,90 @@ test "the settings switches presets, customizes density and accent, and resets c
     try tester.clickText("Done");
     tester.settle(0.2);
     try std.testing.expectEqual(@import("Workspace.zig").MainView.timeline, state.workspace.main_view);
+}
+
+test "the colors of a theme can be changed, saved, shared and imported" {
+    var state: State = .{ .io = std.testing.io };
+    defer state.deinit();
+    state.preview = true;
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1200, .height = 1600 });
+    defer tester.deinit();
+    const Copied = struct {
+        var bytes: [256]u8 = undefined;
+        var len: usize = 0;
+        fn write(_: ?*anyopaque, text: []const u8) void {
+            len = @min(text.len, bytes.len);
+            @memcpy(bytes[0..len], text[0..len]);
+        }
+    };
+    tester.ctx.clipboard.write = Copied.write;
+    state.workspace.main_view = .settings;
+    tester.settle(0.2);
+    const custom = &state.workspace.customization;
+    const settings = &state.workspace.settings;
+    const before = design.presets[0].palette();
+
+    try tester.clickText("Accent");
+    tester.settle(0.2);
+    settings.hex_input.set("#2e9e6");
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Six hex digits, like #0B100E.") and custom.palette == null);
+    settings.hex_input.set("2e9e6b");
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    var expected = before;
+    expected.colors[@backingInt(design.Palette.Part.accent)] = 0x2e9e6b;
+    try std.testing.expectEqual(expected, custom.palette.?);
+    try std.testing.expectEqual(0x2e9e6b, design.Palette.toHex(tester.ctx.theme.accent));
+
+    try tester.clickText("Save theme");
+    tester.settle(0.2);
+    try tester.clickText("Save");
+    tester.settle(0.2);
+    try std.testing.expect(settings.themes.len == 0);
+    settings.theme_input.set("Midnight");
+    try tester.clickText("Save");
+    tester.settle(0.2);
+    try std.testing.expectEqual(1, settings.themes.len);
+
+    // The defaults are back, and the saved one stays.
+    try tester.clickText("Reset defaults");
+    tester.settle(0.2);
+    try std.testing.expect(custom.palette == null and settings.themes.len == 1);
+    try tester.clickText("Midnight");
+    tester.settle(0.2);
+    try std.testing.expectEqual(expected, custom.palette.?);
+    // The next theme is a preset again, starting with the one it was made from.
+    for (tester.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, "Next theme")) {
+        const box = tester.ctx.rects.get(item.id).?;
+        tester.click(box.x + box.w / 2, box.y + box.h / 2);
+        break;
+    };
+    tester.settle(0.2);
+    try std.testing.expect(custom.palette == null and state.gallery.preset == 0);
+
+    for ([_][]const u8{ "Copy Midnight to share it", "Delete Midnight" }) |label| {
+        const id = for (tester.ctx.a11y_items.items) |item| {
+            if (std.mem.eql(u8, item.label, label)) break item.id;
+        } else return error.NotFound;
+        const box = tester.ctx.rects.get(id).?;
+        tester.click(box.x + box.w / 2, box.y + box.h / 2);
+        tester.settle(0.2);
+    }
+    try std.testing.expectEqual(0, settings.themes.len);
+    try tester.clickText("Import theme");
+    tester.settle(0.2);
+    settings.theme_input.set("what?");
+    try tester.clickText("Import");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("This is not a theme. It has a name and seven colors."));
+    settings.theme_input.set(Copied.bytes[0..Copied.len]);
+    try tester.clickText("Import");
+    tester.settle(0.2);
+    try std.testing.expectEqualStrings("Midnight", settings.themes.slice()[0].title());
+    try std.testing.expectEqual(expected, custom.palette.?);
 }
 
 test "the compact window collapses rail and panels cleanly at 375px" {

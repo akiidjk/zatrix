@@ -681,6 +681,7 @@ fn submitSilentAction(self: *Workspace, id: ?u64) void {
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.playback.deinit();
     self.search.deinit();
+    self.settings.deinit();
     if (c) |ctx| ctx.selection.clear();
     // Deinitialize readers before worker so neither reader can dereference `worker.crypto` after deinit.
     self.reader.deinit(io);
@@ -1847,8 +1848,7 @@ fn viewSpacesRail(
     ui.spacer(c);
 
     if (design.railButton(c, "rail-theme", .contrast, null, false, 0, false, sys, "Next theme")) {
-        preset.* = (preset.* + 1) % design.presets.len;
-        c.changed = true;
+        design.cycleTheme(c, preset, &self.customization);
     }
     if (design.railButton(c, "rail-settings", .settings, null, self.main_view == .settings, 0, false, sys, "Settings (Ctrl+,)")) {
         self.main_view = if (self.main_view == .settings) .timeline else .settings;
@@ -2328,7 +2328,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
             self.command_palette_open = false;
             switch (cmd.id) {
                 0 => self.main_view = .settings,
-                1 => preset.* = (preset.* + 1) % design.presets.len,
+                1 => design.cycleTheme(c, preset, &self.customization),
                 2 => self.main_view = .space_overview,
                 3 => self.main_view = .media_files,
                 4 => self.main_view = .diagnostics,
@@ -2838,7 +2838,7 @@ pub fn view(
             if (!compact) {
                 const hint_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().pt(2);
                 ui.text(c, "Ctrl+Shift+P · Commands", .{ .size = 10, .color = tk.on_surface_variant });
-                ui.text(c, design.presetBadge(preset.*), .{ .size = 10, .weight = .medium, .color = tk.on_surface_variant });
+                ui.text(c, system.name, .{ .size = 10, .weight = .medium, .color = tk.on_surface_variant });
                 hint_row.end();
             }
             footer.end();
@@ -3131,8 +3131,7 @@ pub fn view(
             ui.spacer(c);
             const right = ui.div(c).row().itemsCenter().gap(4);
             if (design.iconButton(c, "hdr-theme-m", .contrast, false, system, "Next theme")) {
-                preset.* = (preset.* + 1) % design.presets.len;
-                c.changed = true;
+                design.cycleTheme(c, preset, &self.customization);
             }
             if (design.iconButton(c, "hdr-search-m", .search, self.quick_switcher_open, system, "Quick switcher")) {
                 self.quick_switcher_open = !self.quick_switcher_open;

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Change every color of the theme under **Settings → Appearance** and see it at once. Save your themes, copy one as a line of text to share it, and import those of others.
+- Buttons that are only an icon can be reached with Tab and have a name for screen readers.
 - Videos show their picture on Linux instead of a white box.
 - The room list has sections for favourites, direct messages and rooms. Right-click a room or a Space to favourite it, set its notifications, invite people, open its settings, put it in a Space or take it out, copy its link, or leave it. Favourites are the ones of your other clients too.
 - Create rooms inside a Space, add rooms you are in, invite people to the Space and change its settings from its overview, which now shows the topic, members and who can join each room.
