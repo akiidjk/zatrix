@@ -595,6 +595,48 @@ test "the notifications view follows the counts of the server and says when noth
     try std.testing.expect(app.tester.hasText("@ 2"));
 }
 
+test "the notifications empty state is centered in the pane with centered wrapped copy" {
+    const design = @import("design.zig");
+    const NotificationsPage = @import("ui/NotificationsPage.zig");
+    const Invites = @import("ui/Invites.zig");
+    const Scene = struct {
+        invites: Invites = .{},
+        fn view(self: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).row().sizeFull();
+            defer root.end();
+            _ = NotificationsPage.view(c, design.presets[0], .{
+                .rooms = &.{},
+                .invites = &.{},
+                .answers = &self.invites,
+                .loading = false,
+                .failed = false,
+            });
+        }
+    };
+    var scene: Scene = .{};
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&scene, Scene.view), .{ .width = 1000, .height = 600 });
+    defer tester.deinit();
+    tester.settle(0.1);
+
+    var found_heading = false;
+    var found_detail = false;
+    for (tester.ctx.nodes.items) |n| {
+        if (n.content != .text) continue;
+        const tx = n.content.text;
+        if (std.mem.eql(u8, tx.str, "You're all caught up")) {
+            found_heading = true;
+            try std.testing.expectEqual(ui.TextAlign.center, tx.style.text_align);
+            try std.testing.expect(@abs((n.rect.x + n.rect.w / 2) - 500) < 2);
+        } else if (std.mem.eql(u8, tx.str, "New messages, mentions and invites show here.")) {
+            found_detail = true;
+            try std.testing.expectEqual(ui.TextAlign.center, tx.style.text_align);
+            try std.testing.expect(@abs((n.rect.x + n.rect.w / 2) - 500) < 2);
+        }
+    }
+    try std.testing.expect(found_heading and found_detail);
+}
+
 test "a refused notification mode is reported where it was chosen, and nowhere else" {
     var app: App = undefined;
     try app.start(&.{initialBatch()});

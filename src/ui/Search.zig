@@ -207,6 +207,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
 
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
+        if (design.backButton(c, sys, "search-back", compact, "Back")) out = .close;
         design.icon(c, .search, 16, tk.on_surface_variant);
         ui.text(c, "Search messages", .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
         if (!compact) design.kbdTag(c, sys, "Ctrl+F");
@@ -215,7 +216,6 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
         if (self.searched and !pending) {
             ui.text(c, c.print("{d} {s}", .{ visible_count, if (visible_count == 1) "result" else "results" }), .{ .size = 11, .color = tk.on_surface_variant });
         }
-        if (design.link(c, "Close")) out = .close;
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -366,7 +366,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
     if (visible_count == 0 and self.searched and !pending and self.server.failure == null and self.history.failure == null) {
         const empty = ui.div(c).column().wFull().p(24).itemsCenter().gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
         design.icon(c, .search, 22, tk.on_surface_variant);
-        note(c, tk.on_surface_variant, if (self.sender_filter != null) "No matches for this sender." else if (more_server or more_history) "No matches yet." else "No matching messages");
+        ui.text(c, if (self.sender_filter != null) "No matches for this sender." else if (more_server or more_history) "No matches yet." else "No matching messages", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
         if (self.sender_filter != null and ui.button(c, "Show all senders", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
             self.clearSenderFilter();
             c.changed = true;

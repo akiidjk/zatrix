@@ -30,7 +30,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
 
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
-        if (compact and design.iconButton(c, "diag-back", .chevron_left, false, sys, "Back")) {
+        if (design.backButton(c, sys, "diag-back", compact, "Back to timeline")) {
             action = .back_to_timeline;
         }
         design.icon(c, if (st.offline or st.storage_failed) .cloud_off else .check_circle, 16, if (st.offline or st.storage_failed) tk.@"error" else tk.success);
@@ -39,9 +39,6 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
         const chip_label = if (st.storage_failed) "Storage error" else if (st.offline) "Offline" else if (st.is_preview) "Preview" else if (st.syncing) "Syncing" else "Connected";
         const chip_tone: design.Tone = if (st.storage_failed or st.offline) .danger else if (st.syncing) .info else .success;
         design.statusChip(c, sys, chip_label, chip_tone);
-        if (!compact and ui.button(c, "Back", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
-            action = .back_to_timeline;
-        }
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);

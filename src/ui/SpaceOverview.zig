@@ -303,7 +303,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
 
     {
         const header = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
-        if (compact and design.iconButton(c, "sp-back", .chevron_left, false, sys, "Back")) {
+        if (design.backButton(c, sys, "sp-back", compact, "Back to timeline")) {
             action = .back_to_timeline;
         }
         design.icon(c, .spaces, 16, tk.on_surface_variant);
@@ -320,11 +320,6 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             // The menu has what a narrow header has no room for.
             if (compact and design.iconButton(c, "sp-menu", .more, false, sys, "Space actions")) action = .{ .menu = space.id };
         };
-        if (!compact) {
-            if (ui.button(c, "Back to timeline", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
-                action = .back_to_timeline;
-            }
-        }
         header.end();
     }
     design.hLine(c, tk.outline_variant);

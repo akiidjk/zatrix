@@ -144,20 +144,7 @@ pub const MainView = enum {
 
 pub const RoomFilter = enum {
     all,
-    unread,
-    mentions,
     direct,
-    encrypted,
-
-    pub fn label(self: RoomFilter) []const u8 {
-        return switch (self) {
-            .all => "All",
-            .unread => "Unread",
-            .mentions => "Mentions",
-            .direct => "Direct",
-            .encrypted => "Encrypted",
-        };
-    }
 };
 
 pub const SideTab = enum(usize) {
@@ -1097,6 +1084,7 @@ fn selectSpace(self: *Workspace, id: ?Text) void {
     const next = if (id) |key| gpa.dupe(u8, key) catch return else null;
     if (self.space_id) |old| gpa.free(old);
     self.space_id = next;
+    if (next != null) self.room_filter = .all;
     self.spaces.leave();
     if (self.action_notice) |notice| if (notice.seen and notice.place == .spaces) self.clearNotice();
 }
@@ -1463,10 +1451,7 @@ fn matchesFilter(room: Inbox.Room, filter: RoomFilter, search: Text) bool {
     if (search.len > 0 and std.ascii.findIgnoreCase(room.title, search) == null) return false;
     return switch (filter) {
         .all => true,
-        .unread => room.notification_count > 0 or room.highlight_count > 0,
-        .mentions => room.highlight_count > 0,
         .direct => isDirectRoom(room),
-        .encrypted => room.encrypted,
     };
 }
 
@@ -2002,9 +1987,7 @@ fn viewSpacesRail(
     self: *Workspace,
     c: *ui.Context,
     sys: design.System,
-    preset: *usize,
     total_mentions: u64,
-    user_id: Text,
     spaces: []const Inbox.Space,
 ) void {
     const tk = sys.tokens;
@@ -2013,8 +1996,9 @@ fn viewSpacesRail(
     defer rail.end();
 
     if (design.railButton(c, "rail-home", .home, null, self.main_view == .home or (self.main_view == .timeline and self.space_id == null and self.room_filter != .direct), 0, false, sys, "Home")) {
-        if (self.space_id != null) {
+        if (self.space_id != null or self.room_filter != .all) {
             self.selectSpace(null);
+            self.room_filter = .all;
             self.main_view = .timeline;
         } else {
             self.main_view = if (self.main_view == .home) .timeline else .home;
@@ -2025,7 +2009,7 @@ fn viewSpacesRail(
 
     {
         // Scrolls, so many Spaces cannot push the buttons below off the window.
-        const list = ui.div(c).column().maxH(@max(36, c.size.h - 396)).scrollY().itemsCenter().gap(8);
+        const list = ui.div(c).column().maxH(@max(36, c.size.h - 220)).scrollY().itemsCenter().gap(8);
         defer list.end();
         for (spaces) |space| {
             if (!space.top_level and !space.favourite) continue;
@@ -2047,6 +2031,7 @@ fn viewSpacesRail(
                     self.leaveSpace(c);
                 } else {
                     if (!current) self.selectSpace(space.id);
+                    self.room_filter = .all;
                     self.main_view = .space_overview;
                 }
             }
@@ -2063,32 +2048,54 @@ fn viewSpacesRail(
     if (design.railButton(c, "rail-notifications", .bell, null, self.main_view == .notifications, total_mentions, false, sys, "Notifications")) {
         self.main_view = if (self.main_view == .notifications) .timeline else .notifications;
     }
-    if (design.railButton(c, "rail-media", .folder, null, self.main_view == .media_files, 0, false, sys, "Media and files")) {
-        self.main_view = if (self.main_view == .media_files) .timeline else .media_files;
-    }
     if (design.railButton(c, "rail-add-space", .plus, null, self.space_id == null and self.main_view == .space_overview, 0, true, sys, "Join or create a room")) {
         self.selectSpace(null);
         self.main_view = .space_overview;
         c.changed = true;
     }
+}
 
-    ui.spacer(c);
+fn showsSide(self: *const Workspace, tab: SideTab) bool {
+    return self.side_panel_open and self.side_panel_tab == tab;
+}
 
-    if (design.railButton(c, "rail-theme", .contrast, null, false, 0, false, sys, "Next theme")) {
-        design.cycleTheme(c, preset, &self.customization);
+fn toggleSide(self: *Workspace, tab: SideTab) void {
+    self.side_panel_open = !self.showsSide(tab);
+    self.side_panel_tab = tab;
+}
+
+/// Below this width a docked side panel leaves too little room for the room header and media list.
+const media_panel_min_w: f32 = 860;
+
+/// Shows the media of the room beside the conversation, or on a screen of its own in narrow windows.
+fn openMedia(self: *Workspace, c: *ui.Context) void {
+    c.changed = true;
+    if (c.size.w < media_panel_min_w) {
+        self.main_view = .media_files;
+        return;
     }
-    if (design.railButton(c, "rail-settings", .settings, null, self.main_view == .settings, 0, false, sys, "Settings (Ctrl+,)")) {
-        self.main_view = if (self.main_view == .settings) .timeline else .settings;
+    self.main_view = .timeline;
+    self.side_panel_open = true;
+    self.side_panel_tab = .files;
+}
+
+fn olderMedia(self: *const Workspace) MediaFiles.Older {
+    if (self.selected == null) return .none;
+    const reader = &self.media_reader;
+    if (reader.loading_older or (reader.finished == 0 and !reader.failed)) return .loading;
+    return if (reader.has_older) .offered else .none;
+}
+
+fn handleMedia(self: *Workspace, c: *ui.Context, action: MediaFiles.Action) void {
+    switch (action) {
+        .none => return,
+        .back => self.main_view = .timeline,
+        .fetch => |f| _ = self.requestFetchMedia(f.source, f.content_type, f.label),
+        .save => |sv| self.openSaveDialogAndSave(sv.source, sv.filename),
+        .show => |content| self.picture_viewer.open(c, content, self.selected),
+        .load_older => _ = self.media_reader.loadOlder(),
     }
-    const avatar_btn = ui.div(c).size(32, 32).roundedFull().bg(tk.surface_high).border(tk.outline_variant).borderW(1).center().tooltip(user_id, .{}).control();
-    self.avatars.view(c, avatar_btn, user_id, initial(user_id), 32, 16, 11);
-    const status_dot = ui.div(c).absolute().offset(22, 22).size(9, 9).roundedFull().bg(if (self.worker.offline) tk.warning else tk.success).border(tk.surface_lowest).borderW(1.5);
-    status_dot.end();
-    avatar_btn.end();
-    if (avatar_btn.clicked()) {
-        self.main_view = .settings;
-        self.settings.tab = .account;
-    }
+    c.changed = true;
 }
 
 fn viewSidePanel(
@@ -2103,7 +2110,11 @@ fn viewSidePanel(
     const tk = sys.tokens;
     design.vLine(c, tk.outline_variant);
     ui.key(c, "ws-side-panel");
-    const panel_w = if (self.side_panel_tab == .threads and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
+    const is_wide = self.side_panel_tab == .threads or self.side_panel_tab == .files;
+    const wanted_w = if (is_wide and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
+    // Leave room for the chat header icons even just above the compact breakpoint.
+    const max_panel_w = @max(@as(f32, 220), c.size.w - design.space.rail - 256 - 220);
+    const panel_w = @min(wanted_w, max_panel_w);
     const panel = ui.div(c).column().w(panel_w).hFull().bg(tk.surface_low);
     defer panel.end();
 
@@ -2112,7 +2123,7 @@ fn viewSidePanel(
         const hdr = ui.div(c).row().wFull().h(48).px(8).itemsCenter().gap(4).bg(tk.surface_low);
         if (design.tabButton(c, "sp-details", "Details", self.side_panel_tab == .details, sys)) self.side_panel_tab = .details;
         if (design.tabButton(c, "sp-members", "Members", self.side_panel_tab == .members, sys)) self.side_panel_tab = .members;
-        if (design.tabButton(c, "sp-files", "Files", self.side_panel_tab == .files, sys)) self.side_panel_tab = .files;
+        if (design.tabButton(c, "sp-media", "Media", self.side_panel_tab == .files, sys)) self.side_panel_tab = .files;
         if (design.tabButton(c, "sp-threads", "Threads", self.side_panel_tab == .threads, sys)) self.side_panel_tab = .threads;
         if (design.tabButton(c, "sp-pinned", "Pinned", self.side_panel_tab == .pinned, sys)) self.side_panel_tab = .pinned;
         hdr.end();
@@ -2236,7 +2247,7 @@ fn viewSidePanel(
                 c.changed = true;
             }
             if (ui.button(c, "Media and files", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
-                self.main_view = .media_files;
+                self.openMedia(c);
             }
             if (ui.button(c, "Rooms and Spaces", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.main_view = .space_overview;
@@ -2341,23 +2352,8 @@ fn viewSidePanel(
             }
         },
         .files => {
-            const mf_act = self.media.viewPanel(c, sys, self.media_reader.messages.items, &self.image_cache, &self.playback, is_preview);
-            switch (mf_act) {
-                .fetch => |f| {
-                    _ = self.requestFetchMedia(f.source, f.content_type, f.label);
-                    c.changed = true;
-                },
-                .save => |sv| {
-                    self.openSaveDialogAndSave(sv.source, sv.filename);
-                    c.changed = true;
-                },
-                .show => |content| self.picture_viewer.open(c, content, self.selected),
-                .back, .none => {},
-            }
+            self.handleMedia(c, self.media.viewPanel(c, sys, self.media_reader.messages.items, self.olderMedia(), &self.image_cache, &self.playback, is_preview));
             self.renderTransferBar(c, io, sys, true);
-            if (ui.button(c, "Show all", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
-                self.main_view = .media_files;
-            }
         },
         .pinned => {
             ui.text(c, "Pinned messages", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
@@ -2531,7 +2527,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
         .{ .label = "Open settings", .hint = "Ctrl+,", .id = 0 },
         .{ .label = "Next theme", .hint = "Theme", .id = 1 },
         .{ .label = "Open rooms and Spaces", .hint = "Spaces", .id = 2 },
-        .{ .label = "Media and files", .hint = "Files", .id = 3 },
+        .{ .label = "Media and files", .hint = "Media", .id = 3 },
         .{ .label = "Open connection status", .hint = "Status", .id = 4 },
         .{ .label = "Toggle side panel", .hint = "Panel", .id = 5 },
         .{ .label = "Open threads", .hint = "Threads", .id = 6 },
@@ -2556,7 +2552,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
                 0 => self.main_view = .settings,
                 1 => design.cycleTheme(c, preset, &self.customization),
                 2 => self.main_view = .space_overview,
-                3 => self.main_view = .media_files,
+                3 => self.openMedia(c),
                 4 => self.main_view = .diagnostics,
                 5 => {
                     self.main_view = .timeline;
@@ -2731,6 +2727,8 @@ pub fn view(
     self.are_members_drawn = false;
     self.settleNotice(c);
     const compact = c.size.w < design.space.compact_breakpoint;
+    // The window grew: the media screen is only for narrow ones.
+    if (c.size.w >= media_panel_min_w and self.main_view == .media_files) self.openMedia(c);
     const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
     const user_id: Text = if (session) |s| s.user_id else "@alex:example.org";
     const spaces: []const Inbox.Space = if (session == null) &sample_spaces else self.echoes.spaces(c.alloc(), self.worker.rooms.spaces);
@@ -2817,7 +2815,7 @@ pub fn view(
         }
         self.reader.crypto = &self.worker.crypto;
         self.reader.poll(io, root, s, id, self.worker.offline);
-        if (self.main_view == .media_files or (self.side_panel_open and self.side_panel_tab == .files)) {
+        if (self.main_view == .media_files or self.showsSide(.files)) {
             self.media_reader.filter = .media;
             self.media_reader.crypto = &self.worker.crypto;
             self.media_reader.poll(io, root, s, id, self.worker.offline);
@@ -2870,7 +2868,7 @@ pub fn view(
 
     // A. Spaces Rail (desktop only; collapses automatically on <780px)
     if (!compact) {
-        self.viewSpacesRail(c, system, preset, total_mentions, user_id, spaces);
+        self.viewSpacesRail(c, system, total_mentions, spaces);
         design.vLine(c, tk.outline_variant);
     }
 
@@ -2953,11 +2951,6 @@ pub fn view(
             if (!compact and design.kbdButton(c, "sb-qs", "Ctrl+K", system, "Quick switcher (Ctrl+K)")) {
                 self.openQuickSwitcher(c);
             }
-            if (compact) {
-                if (design.iconButton(c, "sb-settings-m", .settings, false, system, "Settings")) {
-                    self.main_view = .settings;
-                }
-            }
             heading.end();
         }
         design.hLine(c, tk.outline_variant);
@@ -2979,13 +2972,15 @@ pub fn view(
             const controls = ui.div(c).column().wFull().p(10).gap(8);
             _ = ui.textField(c, &self.query, .{ .placeholder = "Filter rooms…", .width = .fill, .size = system.control });
             self.trackEditId(self.query.last_id);
-            const pills = ui.div(c).row().wFull().gap(4).wrapRows(4);
-            for ([_]RoomFilter{ .all, .unread, .mentions, .direct, .encrypted }) |f| {
-                if (design.filterPill(c, c.print("rf:{s}", .{@tagName(f)}), f.label(), self.room_filter == f, system)) {
-                    self.room_filter = f;
+            if (self.room_filter == .direct) {
+                const bar = ui.div(c).row().wFull().px(8).py(4).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+                ui.text(c, "Direct messages only", .{ .size = 11, .weight = .medium, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.spacer(c);
+                if (design.iconButton(c, "rf-clear", .close, false, system, "Show all rooms")) {
+                    self.room_filter = .all;
                 }
+                bar.end();
             }
-            pills.end();
             controls.end();
         }
         design.hLine(c, tk.outline_variant);
@@ -3065,45 +3060,69 @@ pub fn view(
                 const empty = ui.div(c).column().wFull().p(16).itemsCenter().gap(6);
                 design.icon(c, .inbox, 20, tk.on_surface_variant);
                 ui.text(c, "No rooms yet", .{ .size = 12, .weight = .semibold, .color = system.theme.text });
-                ui.text(c, "Join a room or write to someone, and it shows here.", .{ .size = 11, .color = c.theme.muted, .wrap = true });
+                ui.text(c, "Join a room or write to someone, and it shows here.", .{ .size = 11, .color = c.theme.muted, .wrap = true, .text_align = .center });
                 empty.end();
             }
         }
         list.end();
 
+        const keys_closed = switch (self.worker.crypto.getStatus()) {
+            .locked, .failed => true,
+            .ready, .closed, .disabled => false,
+        };
+        const is_degraded = self.reader.failed or keys_closed or self.worker.outbox_failure != null;
+        const sync_dot = if (self.worker.storage_failed or self.worker.offline) tk.@"error" else if (is_degraded) tk.warning else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
+        const sync_label = if (session == null) "Preview" else if (self.worker.storage_failed) "Storage unavailable" else if (self.worker.offline) "Offline" else if (self.reader.failed) "Showing cached messages" else if (keys_closed) "Keys not open" else if (self.worker.outbox_failure != null) "Messages waiting" else if (self.worker.ready) "Synced" else "Syncing…";
+        if (self.worker.storage_failed or self.worker.offline or is_degraded) {
+            design.hLine(c, tk.outline_variant);
+            const strip = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(6).bg(tk.surface_lowest);
+            design.icon(c, if (self.worker.offline) .wifi_off else .warning, 13, sync_dot);
+            if (design.textLink(c, "Connection details", 11)) self.main_view = .diagnostics;
+            strip.end();
+        }
         design.hLine(c, tk.outline_variant);
         {
-            const footer = ui.div(c).column().wFull().px(12).py(8).gap(4).bg(tk.surface_lowest);
+            const dock = ui.div(c).row().wFull().px(8).py(8).itemsCenter().gap(4).bg(tk.surface_lowest);
+            defer dock.end();
             {
-                const top_row = ui.div(c).row().wFull().itemsCenter().gap(8);
-                const keys_closed = switch (self.worker.crypto.getStatus()) {
-                    .locked, .failed => true,
-                    .ready, .closed, .disabled => false,
-                };
-                const is_degraded = self.reader.failed or keys_closed or self.worker.outbox_failure != null;
-                const sync_dot = if (self.worker.storage_failed or self.worker.offline) tk.@"error" else if (is_degraded) tk.warning else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
-                ui.div(c).size(7, 7).roundedFull().bg(sync_dot).end();
-                const sync_label = if (session == null) "Preview" else if (self.worker.storage_failed) "Storage unavailable" else if (self.worker.offline) "Offline" else if (self.reader.failed) "Showing cached messages" else if (keys_closed) "Keys not open" else if (self.worker.outbox_failure != null) "Messages waiting" else if (self.worker.ready) "Synced" else "Syncing…";
-                ui.text(c, sync_label, .{ .color = c.theme.muted, .size = 12, .truncate = .ellipsis });
-                ui.spacer(c);
-                if (compact) {
-                    if (design.iconButton(c, "sb-spaces-m", .spaces, false, system, "Spaces")) self.main_view = .space_overview;
-                    if (design.iconButton(c, "sb-notifications-m", .bell, false, system, "Notifications")) self.main_view = .notifications;
+                ui.key(c, "dock-account");
+                const account = ui.div(c).row().grow().minW(0).px(6).py(4).itemsCenter().gap(8).rounded(system.radius).hover(tk.surface_high).tooltip(c.print("{s} · {s}", .{ user_id, sync_label }), .{}).control();
+                ui.access.describe(c, account.index, .{ .role = .button, .label = c.print("Account, {s}, {s}", .{ user_id, sync_label }) });
+                const hit = c.interact(account.index, .{ .focusable = true });
+                {
+                    const av = ui.div(c).size(32, 32).roundedFull().bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
+                    self.avatars.view(c, av, user_id, initial(user_id), 32, 16, 11);
+                    const dot = ui.div(c).absolute().offset(22, 22).size(10, 10).roundedFull().bg(sync_dot).border(tk.surface_lowest).borderW(2);
+                    dot.end();
+                    av.end();
                 }
-                if (design.link(c, if (session == null) "Exit preview" else "Sign out")) {
-                    if (self.setup.blocksSignOut()) self.setStagedNotice("Wait until the key backup is set up.") else action = .sign_out;
+                {
+                    const info = ui.div(c).column().grow().minW(0).gap(1);
+                    ui.text(c, design.clip(design.localpart(user_id)), .{ .size = 13, .weight = .semibold, .color = system.theme.text, .truncate = .ellipsis });
+                    ui.text(c, sync_label, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                    info.end();
                 }
-                top_row.end();
-                if ((self.worker.storage_failed or self.worker.offline or is_degraded) and design.textLink(c, "Connection details", 12)) self.main_view = .diagnostics;
+                account.end();
+                if (hit.clicked) {
+                    self.main_view = .settings;
+                    self.settings.tab = .account;
+                    c.changed = true;
+                }
             }
-            ui.text(c, user_id, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
-            if (!compact) {
-                const hint_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().pt(2);
-                ui.text(c, "Ctrl+Shift+P · Commands", .{ .size = 10, .color = tk.on_surface_variant });
-                ui.text(c, system.name, .{ .size = 10, .weight = .medium, .color = tk.on_surface_variant });
-                hint_row.end();
+            const actions = ui.div(c).row().itemsCenter().gap(2);
+            if (compact) {
+                if (design.iconButton(c, "sb-spaces-m", .spaces, false, system, "Spaces")) self.main_view = .space_overview;
+                if (design.iconButton(c, "sb-notifications-m", .bell, false, system, "Notifications")) self.main_view = .notifications;
+                if (design.iconButton(c, "sb-settings-m", .settings, false, system, "Settings")) self.main_view = .settings;
+            } else {
+                if (design.iconButton(c, "dock-theme", .contrast, false, system, "Next theme")) {
+                    design.cycleTheme(c, preset, &self.customization);
+                }
+                if (design.iconButton(c, "dock-settings", .settings, false, system, "Settings (Ctrl+,)")) {
+                    self.main_view = .settings;
+                }
             }
-            footer.end();
+            actions.end();
         }
         if (compact) {
             if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
@@ -3215,29 +3234,17 @@ pub fn view(
             return action;
         },
         .media_files => {
-            const mf_act = self.media.viewFull(
+            self.handleMedia(c, self.media.viewFull(
                 c,
                 system,
                 if (active) |r| r.title else "Workspace",
                 self.media_reader.messages.items,
+                self.olderMedia(),
                 &self.image_cache,
                 &self.playback,
                 session == null,
                 self.noticeAt(self.roomPlace()),
-            );
-            switch (mf_act) {
-                .back => self.main_view = .timeline,
-                .fetch => |f| {
-                    _ = self.requestFetchMedia(f.source, f.content_type, f.label);
-                    c.changed = true;
-                },
-                .save => |sv| {
-                    self.openSaveDialogAndSave(sv.source, sv.filename);
-                    c.changed = true;
-                },
-                .show => |content| self.picture_viewer.open(c, content, self.selected),
-                .none => {},
-            }
+            ));
             if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
@@ -3317,7 +3324,11 @@ pub fn view(
             return action;
         },
         .timeline => {},
-        .settings => unreachable,
+        // Opened from the sidebar dock on this build pass; pass 2 draws Settings above.
+        .settings => {
+            c.changed = true;
+            return action;
+        },
     }
 
     // C. Main Timeline Region (keyed identically across compact/desktop resize for scroll ID stability)
@@ -3363,26 +3374,31 @@ pub fn view(
 
     // Room header
     {
-        const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact) 8 else 12).px(if (compact) 12 else 16).bg(tk.surface_lowest);
+        const tight_header = !compact and self.side_panel_open and c.size.w < 1200;
+        const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact or tight_header) 6 else 12).px(if (compact or tight_header) 10 else 16).bg(tk.surface_lowest);
         if (compact and design.link(c, "Rooms")) self.show_room = false;
-        {
-            const title_grp = ui.div(c).row().itemsCenter().gap(8);
-            design.lockOr(c, system, room.encrypted, .tag, 16);
-            ui.text(c, room.title, .{ .weight = .semibold, .size = sysFont(system, 14), .truncate = if (compact) .ellipsis else .none });
-            title_grp.end();
-        }
         const crypto_status = self.worker.crypto.getStatus();
         const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
         const room_status = if (session == null) (sampleTopic(room.id) orelse "Preview") else if (room.encrypted and !can_send_encrypted) "Read only" else "";
         if (!compact) {
-            if (room_status.len > 0) ui.div(c).w(1).h(16).bg(tk.surface_highest).end();
-            const topic_wrap = ui.div(c).row().grow().itemsCenter().clip();
-            ui.text(c, room_status, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
-            topic_wrap.end();
+            const left = ui.div(c).row().grow().minW(0).itemsCenter().gap(10).clip();
+            {
+                const title_grp = ui.div(c).row().minW(0).itemsCenter().gap(8);
+                design.lockOr(c, system, room.encrypted, .tag, 16);
+                ui.text(c, room.title, .{ .weight = .semibold, .size = sysFont(system, 14), .truncate = .ellipsis });
+                title_grp.end();
+            }
+            if (!tight_header and room_status.len > 0) {
+                ui.div(c).w(1).h(16).bg(tk.surface_highest).end();
+                const topic_wrap = ui.div(c).row().grow().minW(0).itemsCenter().clip();
+                ui.text(c, room_status, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                topic_wrap.end();
+            }
+            left.end();
 
             {
                 const right = ui.div(c).row().itemsCenter().gap(4);
-                {
+                if (!tight_header) {
                     const status_grp = ui.div(c).row().px(8).py(4).itemsCenter().gap(6);
                     const dot_col = if (self.worker.offline or self.worker.storage_failed) tk.warning else tk.success;
                     ui.div(c).size(6, 6).roundedFull().bg(dot_col).end();
@@ -3400,21 +3416,10 @@ pub fn view(
                 if (design.iconButton(c, "hdr-search", .search, false, system, "Search messages (Ctrl+F)")) {
                     self.openSearch(c);
                 }
-                if (design.iconButton(c, "hdr-threads", .forum, self.side_panel_open and self.side_panel_tab == .threads, system, "Threads")) {
-                    if (self.side_panel_open and self.side_panel_tab == .threads) {
-                        self.side_panel_open = false;
-                    } else {
-                        self.side_panel_open = true;
-                        self.side_panel_tab = .threads;
-                    }
-                }
-                if (design.iconButton(c, "hdr-pinned", .pin, self.side_panel_open and self.side_panel_tab == .pinned, system, "Pinned messages")) {
-                    if (self.side_panel_open and self.side_panel_tab == .pinned) {
-                        self.side_panel_open = false;
-                    } else {
-                        self.side_panel_open = true;
-                        self.side_panel_tab = .pinned;
-                    }
+                if (design.iconButton(c, "hdr-threads", .forum, self.showsSide(.threads), system, "Threads")) self.toggleSide(.threads);
+                if (design.iconButton(c, "hdr-pinned", .pin, self.showsSide(.pinned), system, "Pinned messages")) self.toggleSide(.pinned);
+                if (design.iconButton(c, "hdr-media", .folder, self.showsSide(.files), system, "Media and files")) {
+                    if (c.size.w < media_panel_min_w) self.openMedia(c) else self.toggleSide(.files);
                 }
                 if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, "Side panel")) {
                     self.side_panel_open = !self.side_panel_open;
@@ -3422,7 +3427,10 @@ pub fn view(
                 right.end();
             }
         } else {
-            ui.spacer(c);
+            const title_grp = ui.div(c).row().grow().minW(0).itemsCenter().gap(8).clip();
+            design.lockOr(c, system, room.encrypted, .tag, 16);
+            ui.text(c, room.title, .{ .weight = .semibold, .size = sysFont(system, 14), .truncate = .ellipsis });
+            title_grp.end();
             const right = ui.div(c).row().itemsCenter().gap(4);
             if (design.iconButton(c, "hdr-theme-m", .contrast, false, system, "Next theme")) {
                 design.cycleTheme(c, preset, &self.customization);
@@ -3430,6 +3438,7 @@ pub fn view(
             if (design.iconButton(c, "hdr-search-m", .search, self.quick_switcher_open, system, "Quick switcher")) {
                 if (self.quick_switcher_open) self.quick_switcher_open = false else self.openQuickSwitcher(c);
             }
+            if (design.iconButton(c, "hdr-media-m", .folder, false, system, "Media and files")) self.openMedia(c);
             if (design.iconButton(c, "hdr-settings-m", .settings, false, system, "Settings")) {
                 self.main_view = .settings;
             }
@@ -4027,7 +4036,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
                 if (picture.clicked()) self.picture_viewer.open(c, content, self.selected);
             } else {
                 const fallback = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).p(6).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
-                ui.text(c, "Cannot show this picture. Save it to open it elsewhere.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                ui.text(c, "Cannot show this picture. Save it to open it elsewhere.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
                 fallback.end();
             }
         } else {
@@ -4059,7 +4068,6 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         const foot = ui.div(c).row().wFull().itemsCenter().gap(8);
         ui.text(c, c.print("{s} · {s} · {s}", .{ label, mime, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.spacer(c);
-        if (content.source == .encrypted) design.lock(c, sys, 14);
         if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
             self.openSaveDialogAndSave(content.source, label);
             c.changed = true;
@@ -4078,7 +4086,6 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
     ui.text(c, label, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
     ui.text(c, c.print("{s} · {s}", .{ mime, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
     meta.end();
-    if (content.source == .encrypted) design.lock(c, sys, 14);
     if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
         self.openSaveDialogAndSave(content.source, label);
         c.changed = true;

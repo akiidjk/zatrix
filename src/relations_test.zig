@@ -688,7 +688,7 @@ test "a deleted target and a room change leave the composer mode, and sign-out p
     try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
     try std.testing.expectEqualStrings("room draft", app.draft(plain).text());
 
-    try app.click("Sign out");
+    try desktop.clickSignOut(&app.tester);
     try desktop.settleRequest(&app.state, &app.tester);
     const after = &app.state.workspace.message_actions;
     try std.testing.expect(after.mode == .none and after.ops.items.len == 0);
@@ -1322,7 +1322,7 @@ test "a selection ends with its room and with the session" {
         const memory = s.text.allocatedSlice();
         const used = s.text.items.len;
         if (sign_out) {
-            try app.click("Sign out");
+            try desktop.clickSignOut(&app.tester);
             try desktop.settleRequest(&app.state, &app.tester);
         } else try app.open(other);
         try std.testing.expect(s.anchor == null and s.focus == null and s.text.items.len == 0);
@@ -1442,7 +1442,7 @@ test "text of several lines completes a mention, survives an edit and leaves no 
     var snaps: usize = 0;
     for (t.ctx.edits.getPtr(id).?.undo.snaps) |snap| snaps += snap.bytes.len;
     try std.testing.expect(snaps > 0);
-    try app.click("Sign out");
+    try desktop.clickSignOut(t);
     try desktop.settleRequest(&app.state, t);
     try std.testing.expect(t.ctx.edits.get(id) == null);
     var edits = t.ctx.edits.valueIterator();
@@ -1632,7 +1632,7 @@ test "a picture that still loads is sent once it has, with its size, and only on
         switch (way) {
             .room => try app.open(other),
             .session => {
-                try app.click("Sign out");
+                try desktop.clickSignOut(&app.tester);
                 try desktop.settleRequest(&app.state, &app.tester);
             },
             .sent => {
@@ -1791,7 +1791,7 @@ test "an attachment goes with its Remove button, its room and the session" {
                 try app.open(other);
             },
             else => {
-                try app.click("Sign out");
+                try desktop.clickSignOut(&app.tester);
                 try desktop.settleRequest(&app.state, &app.tester);
             },
         }

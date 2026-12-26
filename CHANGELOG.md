@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The sidebar drops the room filter pills (Direct messages stays on the rail with a clear bar when active) and replaces its footer with a Discord-style user dock showing your avatar, status dot, name, theme toggle and Settings; Sign out moved to the foot of the Settings navigation.
+- Room media opens in the right side panel from the room header instead of a left-rail page, newest first with **Load older** (below 860px it uses a screen of its own).
+- Secondary pages use a top-left back arrow icon instead of "Back to timeline", and the empty Notifications view (along with other empty states) centers its wrapped text cleanly.
 - Record voice messages: one click on the microphone beside the text field starts, the next one finishes. Then listen to it, send it or remove it. It lasts up to 30 minutes, stays with its room until you send it, and is never written to disk. In encrypted rooms it is encrypted like every file. Other clients show it as a voice message with its waveform, or as a sound file if they do not know these.
 - **Home** shows what waits for you, your favourites and your Spaces, with a way to any room, instead of counters and shortcuts.
 - **Settings → Account** lists your devices and which are verified, to verify or block one. Separate switches choose whether a notification shows the sender and the message.
@@ -11,7 +14,7 @@
 - Create rooms inside a Space, add rooms you are in, invite people to the Space and change its settings from its overview, which now shows the topic, members and who can join each room.
 - **Room moderation & access** covers Spaces too, has a page to invite people, sets the address of the room, and chooses who can join: everyone, members of its Space, people who ask, or invited people.
 - Each sound and video has its own volume. That of a video opens upright from the speaker after the position bar, and a slider no longer gets a box around it when you use it.
-- A yellow lock marks encrypted rooms and files, instead of the words "Encrypted" and "Unencrypted". What is not encrypted has no mark. Screen readers still say "Encrypted".
+- A yellow lock marks encrypted rooms, instead of the words "Encrypted" and "Unencrypted" (individual media items inside a room do not repeat the lock). What is not encrypted has no mark. Screen readers still say "Encrypted".
 - Notices such as "File sent" go away after a few seconds and show only in the room or on the screen they are about. Those of a room show above the composer, also in a narrow window. One about a failure stays until you have seen it and leave that place, or another notice replaces it.
 - Icon buttons, such as the bell and Back in a narrow window, can be reached with Tab, and screen readers say their names.
 - The bell opens **Notifications**: rooms with mentions, other unread rooms and invites, instead of filtering the room list.

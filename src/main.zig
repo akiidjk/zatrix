@@ -571,11 +571,8 @@ pub const State = struct {
             const bar = ui.div(c).row().wFull().h(46).itemsCenter().justifyBetween().px(if (compact_bar) 12 else 20).bg(tk.surface_lowest);
             defer bar.end();
             design.brand(c);
-            const right = ui.div(c).row().itemsCenter().gap(8);
-            defer right.end();
-            _ = design.themeCycleButton(c, "auth-theme", &self.gallery.preset, &self.workspace.customization, system);
-            if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
-                self.components = !self.components;
+            if (self.components and self.pending == null and design.link(c, "Back")) {
+                self.components = false;
                 self.clearSecrets();
             }
         }
@@ -842,6 +839,23 @@ test "insecure remote URL is rejected and the password is cleared" {
     try std.testing.expect(state.password.text().len == 0);
 }
 
+/// Opens Settings from the user dock when needed and clicks Sign out.
+pub fn clickSignOut(tester: *ui.Tester) !void {
+    if (!tester.hasText("Sign out")) {
+        const rect = labelRect(tester, "Settings (Ctrl+,)", 0) orelse labelRect(tester, "Settings", 0) orelse return error.MissingButton;
+        tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        tester.settle(0.1);
+    }
+    try tester.clickText("Sign out");
+}
+
+pub fn hasAccount(tester: *ui.Tester, user_id: []const u8) bool {
+    for (tester.ctx.a11y_items.items) |item| {
+        if (std.mem.startsWith(u8, item.label, "Account, ") and std.mem.find(u8, item.label, user_id) != null) return true;
+    }
+    return false;
+}
+
 pub fn settleRequest(state: *State, tester: *ui.Tester) !void {
     for (0..1600) |_| {
         tester.settle(0.05);
@@ -856,7 +870,7 @@ pub fn settleRequest(state: *State, tester: *ui.Tester) !void {
 }
 
 test "dark by default, components change the app theme without losing the form" {
-    var state: State = .{ .io = std.testing.io };
+    var state: State = .{ .io = std.testing.io, .components = true };
     defer state.deinit();
     state.user.set("alice");
     var tester: ui.Tester = undefined;
@@ -864,8 +878,6 @@ test "dark by default, components change the app theme without losing the form" 
     defer tester.deinit();
     tester.settle(0.2);
     try std.testing.expect(tester.ctx.theme.dark);
-    try tester.clickText("UI components");
-    tester.settle(0.2);
     try std.testing.expect(tester.hasText("Buttons"));
     try tester.clickText("Paper");
     tester.settle(0.2);
@@ -873,6 +885,7 @@ test "dark by default, components change the app theme without losing the form" 
     try tester.clickText("Back");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Sign in"));
+    try std.testing.expect(!tester.hasText("UI components"));
     try std.testing.expectEqualStrings("alice", state.user.text());
     try std.testing.expect(!tester.ctx.theme.dark);
 }
@@ -1161,7 +1174,7 @@ test "remembered sign-in restores cached rooms offline without sending, verifies
         try waitText(&state, &tester, "Synced");
         try std.testing.expect(server.sync_calls.load(.acquire) > sync_before_offline);
 
-        try tester.clickText("Sign out");
+        try clickSignOut(&tester);
         try settleRequest(&state, &tester);
         try std.testing.expect(state.session == null);
         try std.testing.expect(!fake.hasSaved(io));
@@ -1237,7 +1250,7 @@ test "unchecked Remember this device keeps session memory-only and offline sign-
         try settleRequest(&state, &tester);
         try std.testing.expect(fake.hasSaved(io));
 
-        try tester.clickText("Sign out");
+        try clickSignOut(&tester);
         try settleRequest(&state, &tester);
         try std.testing.expect(state.session != null);
         try std.testing.expect(fake.hasSaved(io));
@@ -1301,7 +1314,8 @@ test "locked keyring preserves saved credentials and Retry keyring restores once
     try tester.clickText("Retry keyring");
     try settleRequest(&state, &tester);
     try std.testing.expect(state.session != null);
-    try std.testing.expect(tester.hasText("@alice:matrix.test"));
+    try std.testing.expect(tester.hasText("alice"));
+    try std.testing.expect(hasAccount(&tester, "@alice:matrix.test"));
 }
 
 test "invalid saved session clears credentials and returns to sign-in" {
@@ -1427,7 +1441,7 @@ test "failed logout and task-start failure preserve offline unverified state and
     }.fail;
     const failing_io: std.Io = .{ .userdata = io.userdata, .vtable = &failing_vtable };
     state.io = failing_io;
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     tester.settle(0.1);
     try std.testing.expect(state.pending == null);
     try std.testing.expect(state.session != null);
@@ -1437,7 +1451,7 @@ test "failed logout and task-start failure preserve offline unverified state and
     try std.testing.expectEqual(@as(usize, 0), server.sync_calls.load(.acquire));
 
     // 2. Transient server logout failure must also preserve offline/unverified state and never start /sync.
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     try settleRequest(&state, &tester);
     try std.testing.expect(state.session != null);
     try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
@@ -1514,7 +1528,7 @@ test "remembered local logout retains session when keyring clear fails and succe
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
 
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     try settleRequest(&state, &tester);
     try std.testing.expect(tester.hasText("Sign out on this device"));
 
@@ -1698,7 +1712,7 @@ test "per-room drafts survive switching rooms and are cleared on sign-out" {
     try std.testing.expect(alpha_edit_id != 0);
     try std.testing.expect(tester.ctx.edits.contains(alpha_edit_id));
 
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     try settleRequest(&state, &tester);
     try std.testing.expectEqual(@as(usize, 0), state.workspace.drafts.count());
     try std.testing.expect(!tester.ctx.edits.contains(alpha_edit_id));
@@ -2194,7 +2208,7 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
     try std.testing.expect(!tester.hasText("Jump to latest"));
 
     // Sign-out clears per-room timeline state and NanoUI scroll maps.
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     try settleRequest(&state, &tester);
     try std.testing.expectEqual(@as(usize, 0), state.workspace.room_states.count());
     try std.testing.expect(!tester.ctx.scroll.contains(scroll_id));
@@ -2356,7 +2370,7 @@ test "timeline preserves scroll and unread across room switches, compact resize,
     while (states.next()) |visited| try tracked_ids.append(gpa, visited.scroll_id);
     try std.testing.expect(tracked_ids.items.len >= 3);
     for (tracked_ids.items) |id| try tester.ctx.overscroll.put(tester.ctx.gpa, id, -12.0);
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     try settleRequest(&state, &tester);
     for (tracked_ids.items) |id| {
         try std.testing.expect(!tester.ctx.scroll.contains(id));
@@ -2643,7 +2657,7 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
     try std.testing.expect(tester.hasText("Jump to latest (110 new)"));
 }
 
-test "the filter pills filter rooms and Clear filters restores list" {
+test "sidebar omits room filter pills, filters direct messages, and Clear filters restores list" {
     var state: State = .{ .io = std.testing.io, .preview = true };
     defer state.deinit();
     var tester: ui.Tester = undefined;
@@ -2651,15 +2665,18 @@ test "the filter pills filter rooms and Clear filters restores list" {
     defer tester.deinit();
     tester.settle(0.2);
 
-    try tester.clickText("Encrypted");
-    tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Engineering"));
+    try std.testing.expect(!tester.hasText("Unread"));
+    try std.testing.expect(!tester.hasText("Mentions"));
+    try std.testing.expect(!tester.hasText("Encrypted"));
+
+    try clickRect(&tester, labelRect(&tester, "Direct messages", 0));
+    try std.testing.expect(tester.hasText("Direct messages only"));
+    try std.testing.expect(tester.hasText("Morgan"));
     try std.testing.expect(!tester.hasText("General"));
 
-    try tester.clickText("Mentions");
-    tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Zatrix design"));
-    try std.testing.expect(!tester.hasText("Engineering"));
+    try clickRect(&tester, labelRect(&tester, "Show all rooms", 0));
+    try std.testing.expect(!tester.hasText("Direct messages only"));
+    try std.testing.expect(tester.hasText("General"));
 
     state.workspace.query.set("nonexistent-room");
     tester.settle(0.2);
@@ -2686,8 +2703,8 @@ test "the spaces rail, space overview, media files, and diagnostics views" {
     try std.testing.expect(tester.hasText("Community"));
     try std.testing.expect(tester.hasText("Request to join"));
 
-    // Back to timeline & open contextual side panel -> Threads + Files
-    try tester.clickText("Back to timeline");
+    // Back to timeline & open contextual side panel -> Threads + Media
+    try clickRect(&tester, labelRect(&tester, "Back to timeline", main_area));
     tester.settle(0.2);
     state.workspace.side_panel_open = true;
     state.workspace.side_panel_tab = .threads;
@@ -2696,13 +2713,11 @@ test "the spaces rail, space overview, media files, and diagnostics views" {
     try std.testing.expect(tester.hasText("Thread in Zatrix design"));
     try std.testing.expect(tester.hasText("Morgan"));
 
-    try tester.clickText("Files");
+    try tester.clickText("Media");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Shared media"));
     try std.testing.expect(tester.hasText("Shared files"));
-    try tester.clickText("Show all");
-    tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Media and files in Zatrix design"));
+    try std.testing.expect(!tester.hasText("Show all"));
 
     // Diagnostics screen
     state.workspace.main_view = .diagnostics;
@@ -2854,14 +2869,12 @@ test "the colors of a theme can be changed, saved, shared and imported" {
     try tester.clickText("Midnight");
     tester.settle(0.2);
     try std.testing.expectEqual(expected, custom.palette.?);
-    // The next theme is a preset again, starting with the one it was made from.
-    for (tester.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, "Next theme")) {
-        const box = tester.ctx.rects.get(item.id).?;
-        tester.click(box.x + box.w / 2, box.y + box.h / 2);
-        break;
-    };
+    // The next theme is a preset again, starting with the one it was made from (via the user dock).
+    try tester.clickText("Done");
     tester.settle(0.2);
+    try clickRect(&tester, labelRect(&tester, "Next theme", 0));
     try std.testing.expect(custom.palette == null and state.gallery.preset == 0);
+    try clickRect(&tester, labelRect(&tester, "Settings (Ctrl+,)", 0));
 
     for ([_][]const u8{ "Copy Midnight to share it", "Delete Midnight" }) |label| {
         const id = for (tester.ctx.a11y_items.items) |item| {
@@ -2919,6 +2932,62 @@ test "the compact window collapses rail and panels cleanly at 375px" {
     try std.testing.expect(!state.workspace.quick_switcher_open);
 }
 
+test "the media button of the room header opens and closes the media panel" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1120, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    // The rail has none.
+    const button = labelRect(&tester, "Media and files", 0) orelse return error.MissingElement;
+    try std.testing.expect(button.x > main_area);
+
+    try clickRect(&tester, button);
+    const heading = textRect(&tester, "Shared media", 0) orelse return error.MissingElement;
+    try std.testing.expect(heading.x >= 1120 - design.space.thread_panel and heading.x < 1120 - design.space.side_panel);
+    try std.testing.expect(tester.hasText("Preview mode. Sign in to send messages."));
+    // From another tab it changes the tab, and only then it closes the panel.
+    try clickRect(&tester, labelRect(&tester, "Threads", main_area));
+    try std.testing.expect(!tester.hasText("Shared media"));
+    try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+    try std.testing.expect(tester.hasText("Shared media"));
+    try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+    try std.testing.expect(!tester.hasText("Shared media") and !state.workspace.side_panel_open);
+
+    // From another screen, the command goes back to the conversation.
+    state.workspace.main_view = .notifications;
+    state.workspace.command_palette_open = true;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try tester.clickText("Media and files");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Shared media") and tester.hasText("Preview mode. Sign in to send messages."));
+}
+
+test "a compact window shows media on its own screen, which becomes the panel when it grows" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    state.workspace.show_room = true;
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 375, .height = 680 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    const settings = labelRect(&tester, "Settings", 0) orelse return error.MissingElement;
+    try std.testing.expect(settings.x + settings.w <= 375);
+    try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+    try std.testing.expect(tester.hasText("Media and files in Zatrix design") and tester.hasText("Shared media"));
+    try clickRect(&tester, labelRect(&tester, "Back", 0));
+    try std.testing.expect(tester.hasText("Preview mode. Sign in to send messages.") and !tester.hasText("Shared media"));
+
+    try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+    tester.resize(1120, 680);
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Shared media") and tester.hasText("Preview mode. Sign in to send messages."));
+    try std.testing.expect(!tester.hasText("Media and files in Zatrix design"));
+}
+
 test "live session wires media, directory, E2EE status, and never leaks preview fixtures" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -2967,10 +3036,11 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     try std.testing.expect(tester.hasText("No threads yet"));
     try std.testing.expect(!tester.hasText("Morgan"));
 
-    // Media & Files browser must show the real cached room media, not sample PDFs.
-    state.workspace.main_view = .media_files;
+    // The media panel must show the real cached room media, not sample PDFs.
+    state.workspace.side_panel_tab = .files;
     tester.ctx.changed = true;
-    try waitText(&state, &tester, "diagram.png");
+    try waitText(&state, &tester, "Shared media");
+    try std.testing.expect(textRect(&tester, "diagram.png", 1120 - design.space.thread_panel) != null);
     try std.testing.expect(!tester.hasText("q4-roadmap-summary.pdf"));
 
     // Space/Room Directory shows live joined rooms and join/create controls, not sample Zatrix Core.
@@ -3258,11 +3328,14 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     tester.settle(0.1);
     try tester.clickText("Send");
     // The notice belongs to the room, so another screen does not show it.
+    const size = tester.ctx.size;
+    tester.resize(700, size.h);
     state.workspace.main_view = .media_files;
     try waitText(&state, &tester, "File sent");
     state.workspace.main_view = .space_overview;
     tester.settle(0.05);
     try std.testing.expect(!tester.hasText("File sent"));
+    tester.resize(size.w, size.h);
     state.workspace.main_view = .timeline;
     try waitText(&state, &tester, "Load preview");
     try std.testing.expectEqual(@as(usize, 1), cap.upload_count.load(.acquire));
@@ -3342,7 +3415,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
 
     // 6. Sign out wipes image cache and transfer list.
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     try settleRequest(&state, &tester);
     try std.testing.expectEqual(@as(usize, 0), state.workspace.image_cache.entries.count());
     try std.testing.expectEqual(@as(usize, 0), state.workspace.transfers.items.len);
@@ -4013,6 +4086,12 @@ const SpaceUi = struct {
         self.tester.settle(0.05);
     }
 
+    fn clickLabel(self: *SpaceUi, label: []const u8) !void {
+        const rect = labelRect(&self.tester, label, 0) orelse return error.MissingButton;
+        self.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        self.tester.settle(0.05);
+    }
+
     fn has(self: *SpaceUi, text: []const u8) bool {
         return self.tester.hasText(text);
     }
@@ -4107,7 +4186,7 @@ test "no Space looks selected once it was left, in whichever way" {
         switch (way) {
             .home => s.home(),
             .again => try s.click("A"),
-            .back => try s.click("Back to timeline"),
+            .back => try s.clickLabel("Back to timeline"),
             .escape => _ = s.tester.shortcut(.{ .key = ui.Shortcut.escape }),
             .direct => {
                 const rect = s.railRect("Direct messages").?;
@@ -4212,7 +4291,7 @@ test "a Space is created without encryption, and sign-out forgets the selected o
 
     try s.click("A");
     try std.testing.expect(s.state.workspace.space_id != null);
-    try s.click("Sign out");
+    try clickSignOut(&s.tester);
     try s.wait("Sign in");
     try std.testing.expectEqual(null, s.state.workspace.space_id);
 }
@@ -4239,7 +4318,7 @@ test "a notice of success goes by itself, and one of a failure stays until its s
     s.tester.time += 600;
     s.tester.settle(0.05);
     try std.testing.expect(s.has("Action failed: not allowed"));
-    try s.click("Back to timeline");
+    try s.clickLabel("Back to timeline");
     s.explore();
     try std.testing.expect(!s.has("Action failed: not allowed"));
 }
@@ -4303,9 +4382,9 @@ test "the bell opens what is new in all rooms, mentions first, and an entry open
     try std.testing.expectEqual(.timeline, state.workspace.main_view);
     try std.testing.expectEqualStrings("m", state.workspace.selected.?);
 
-    // By keyboard too: from "Back to timeline" to the first entry.
+    // By keyboard too: from the back arrow to the first entry.
     try clickRect(&tester, labelRect(&tester, "Notifications", 0));
-    const back = tester.findText("Back to timeline").?;
+    const back = labelRect(&tester, "Back to timeline", main_area).?;
     tester.down(back.x + 5, back.y + 5);
     tester.move(600, 700);
     tester.up();
@@ -4348,7 +4427,7 @@ test "the icon buttons of the narrow layout have names and work by keyboard" {
     try std.testing.expect(tester.hasText("Direct messages"));
 }
 
-test "an encrypted picture in the side panel keeps its lock once it is loaded" {
+test "encrypted media in the side panel does not repeat a per-item lock" {
     const ImageCache = @import("ui/ImageCache.zig");
     const Scene = struct {
         files: @import("ui/MediaFiles.zig") = .{},
@@ -4357,7 +4436,7 @@ test "an encrypted picture in the side panel keeps its lock once it is loaded" {
         messages: [1]Inbox.Message,
 
         fn view(self: *@This(), c: *ui.Context) void {
-            _ = self.files.viewPanel(c, design.presets[0], &self.messages, &self.cache, &self.playback, false);
+            _ = self.files.viewPanel(c, design.presets[0], &self.messages, .none, &self.cache, &self.playback, false);
         }
     };
     var url = "mxc://matrix.test/sealed".*;
@@ -4372,13 +4451,15 @@ test "an encrypted picture in the side panel keeps its lock once it is loaded" {
     try tester.init(std.testing.allocator, .init(&scene, Scene.view), .{ .width = 400, .height = 400 });
     defer tester.deinit();
     tester.settle(0.1);
-    try std.testing.expect(labelRect(&tester, "Encrypted", 0) != null);
+    try std.testing.expect(labelRect(&tester, "Encrypted", 0) == null);
+    try std.testing.expect(tester.hasText("Load preview"));
     var key: [256]u8 = undefined;
     try std.testing.expect(scene.cache.put(ImageCache.sourceKey(&key, source).?, png, "image/png"));
     tester.ctx.changed = true;
     tester.settle(0.1);
     try std.testing.expect(pictureRect(&tester, png, false) != null);
-    try std.testing.expect(labelRect(&tester, "Encrypted", 0) != null);
+    try std.testing.expect(labelRect(&tester, "Encrypted", 0) == null);
+    try std.testing.expect(!tester.hasText("Load preview") and tester.hasText("Save"));
 }
 
 test "the notifications view shows invites and answers them" {
@@ -4431,7 +4512,7 @@ test "the connection page is off the rail, and shows a way to it when something 
     };
 }
 
-test "sign-in screen theme toggle, password reveal scrub, and the card of a locked keyring" {
+test "sign-in screen header stays clean, password reveal scrubs undo, and locked keyring shows card" {
     var state: State = .{ .io = std.testing.io };
     defer state.deinit();
     state.user.set("@alex:zatrix.dev");
@@ -4440,13 +4521,7 @@ test "sign-in screen theme toggle, password reveal scrub, and the card of a lock
     defer tester.deinit();
     tester.settle(0.2);
 
-    // Subtle theme cycler on sign-in switches Mono -> Paper -> Cobalt without losing input.
-    try std.testing.expect(tester.hasText("Mono"));
-    try tester.clickText("Mono");
-    tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Paper"));
-    try std.testing.expect(!tester.ctx.theme.dark);
-    try std.testing.expectEqualStrings("@alex:zatrix.dev", state.user.text());
+    try std.testing.expect(!tester.hasText("Mono") and !tester.hasText("UI components"));
 
     // Password reveal toggles masking while NanoUI keeps no undo history.
     try tester.clickText("Enter password");
@@ -4506,9 +4581,24 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
     defer tester.deinit();
     tester.settle(0.2);
 
-    // Sidebar footer exposes command palette hint and the theme.
-    try std.testing.expect(tester.hasText("Ctrl+Shift+P · Commands"));
-    try std.testing.expect(tester.hasText("Mono"));
+    // Sidebar user dock shows localpart, status, and actions without footer clutter.
+    try std.testing.expect(tester.hasText("alex") and tester.hasText("Preview"));
+    try std.testing.expect(hasAccount(&tester, "@alex:example.org"));
+    try std.testing.expect(!tester.hasText("Ctrl+Shift+P · Commands"));
+    try std.testing.expect(labelRect(&tester, "Next theme", 56) != null);
+    try std.testing.expect(labelRect(&tester, "Settings (Ctrl+,)", 56) != null);
+    // Rail bottom has no duplicated theme or settings buttons.
+    const theme_rect = labelRect(&tester, "Next theme", 0).?;
+    try std.testing.expect(theme_rect.x >= design.space.rail);
+    // Clicking the account dock opens Settings → Account, and Settings nav has Exit preview.
+    try clickRect(&tester, labelRect(&tester, "Account, @alex:example.org, Preview", 56));
+    try std.testing.expectEqual(@import("Workspace.zig").MainView.settings, state.workspace.main_view);
+    try std.testing.expectEqual(@import("ui/Settings.zig").Tab.account, state.workspace.settings.tab);
+    try std.testing.expect(tester.hasText("Exit preview"));
+    try tester.clickText("Appearance");
+    tester.settle(0.2);
+    try tester.clickText("Done");
+    tester.settle(0.2);
 
     // Selected Space view shows the identity banner with monogram and room count.
     try tester.clickText("ZC");
@@ -4531,4 +4621,44 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
     try tester.clickText("Link previews");
     tester.settle(0.2);
     try std.testing.expect(!state.workspace.settings.show_link_previews and !tester.hasText("Link previews in encrypted rooms"));
+}
+
+test "room header toggles stay clickable with the side panel open and opening a Space clears direct filter" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1120, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    for ([_]f32{ 780, 1040, 1120 }) |w| {
+        tester.resize(w, 720);
+        state.workspace.side_panel_open = true;
+        state.workspace.side_panel_tab = .details;
+        tester.ctx.changed = true;
+        tester.settle(0.1);
+        try clickRect(&tester, labelRect(&tester, "Side panel", 0));
+        try std.testing.expect(!state.workspace.side_panel_open);
+
+        try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+        if (w < 860) {
+            try std.testing.expectEqual(@import("Workspace.zig").MainView.media_files, state.workspace.main_view);
+            try clickRect(&tester, labelRect(&tester, "Back to timeline", 0));
+        } else {
+            try std.testing.expect(state.workspace.side_panel_open and state.workspace.side_panel_tab == .files);
+            try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+            try std.testing.expect(!state.workspace.side_panel_open);
+        }
+    }
+
+    // Opening a Space from Home resets an active direct-message filter.
+    try clickRect(&tester, labelRect(&tester, "Direct messages", 0));
+    try std.testing.expectEqual(@import("Workspace.zig").RoomFilter.direct, state.workspace.room_filter);
+    state.workspace.main_view = .home;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try tester.clickText("5 rooms of yours");
+    tester.settle(0.1);
+    try std.testing.expectEqual(@import("Workspace.zig").RoomFilter.all, state.workspace.room_filter);
+    try std.testing.expect(!tester.hasText("Direct messages only"));
 }

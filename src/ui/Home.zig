@@ -45,13 +45,13 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
         defer hdr.end();
-        if (compact and design.iconButton(c, "home-back", .chevron_left, false, sys, "Back")) action = .back;
+        if (compact) {
+            if (design.backButton(c, sys, "home-back", true, "Back")) action = .back;
+        } else if (data.active) |title| {
+            if (design.backButton(c, sys, "home-back", false, c.print("Back to {s}", .{design.clip(title)}))) action = .back;
+        }
         design.icon(c, .home, 16, tk.on_surface_variant);
         ui.text(c, "Home", .{ .size = sys.scaleFont(14), .weight = .semibold });
-        ui.spacer(c);
-        if (!compact) if (data.active) |title| {
-            if (ui.button(c, c.print("Back to {s}", .{design.clip(title)}), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action = .back;
-        };
     }
     design.hLine(c, tk.outline_variant);
 

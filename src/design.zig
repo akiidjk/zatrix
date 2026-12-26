@@ -746,6 +746,7 @@ pub const Icon = enum {
     file_text,
     users,
     chevron_left,
+    arrow_left,
     palette,
     shield,
     keyboard,
@@ -761,6 +762,7 @@ pub const Icon = enum {
     id,
     chevron_right,
     message_plus,
+    log_out,
 
     fn svgBytes(self: Icon) []const u8 {
         return switch (self) {
@@ -854,6 +856,9 @@ pub const Icon = enum {
             .chevron_left =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
             ,
+            .arrow_left =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+            ,
             .palette =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r="0.8" fill="currentColor"/><circle cx="17.5" cy="10.5" r="0.8" fill="currentColor"/><circle cx="8.5" cy="7.5" r="0.8" fill="currentColor"/><circle cx="6.5" cy="12.5" r="0.8" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.75 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9z"/></svg>
             ,
@@ -898,6 +903,9 @@ pub const Icon = enum {
             ,
             .message_plus =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="12" y1="7" x2="12" y2="13"/><line x1="9" y1="10" x2="15" y2="10"/></svg>
+            ,
+            .log_out =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
             ,
         };
     }
@@ -1075,6 +1083,10 @@ pub fn iconButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool,
     return it.clicked;
 }
 
+pub fn backButton(c: *ui.Context, sys: System, key_str: []const u8, compact: bool, label: []const u8) bool {
+    return iconButton(c, key_str, .arrow_left, false, sys, if (compact) "Back" else label);
+}
+
 pub fn railButton(
     c: *ui.Context,
     key_str: []const u8,
@@ -1114,6 +1126,13 @@ pub fn railButton(
     box.end();
     if (it.clicked) c.changed = true;
     return it.clicked;
+}
+
+/// The localpart of a Matrix ID (`@alice:example.org` → `alice`), or the input as-is.
+pub fn localpart(user_id: []const u8) []const u8 {
+    const start: usize = @intFromBool(user_id.len > 0 and user_id[0] == '@');
+    const end = std.mem.findScalar(u8, user_id, ':') orelse user_id.len;
+    return if (end > start) user_id[start..end] else user_id;
 }
 
 /// The longest Matrix identifier.
@@ -1165,24 +1184,21 @@ pub fn sectionCard(c: *ui.Context, sys: System) ui.Div {
     return ui.div(c).column().wFull().p(space.lg).gap(space.sm).rounded(sys.radius).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1);
 }
 
+/// Centered empty state with explicitly centered wrapped text (NanoUI gives wrapped text `fill` width).
+pub fn emptyState(c: *ui.Context, sys: System, icon_kind: ?Icon, icon_color: ?Color, heading: ?[]const u8, detail: ?[]const u8) void {
+    const tk = sys.tokens;
+    const box = ui.div(c).column().wFull().maxW(360).itemsCenter().gap(8);
+    defer box.end();
+    if (icon_kind) |k| icon(c, k, 22, icon_color orelse tk.on_surface_variant);
+    if (heading) |h| ui.text(c, h, .{ .size = sys.scaleFont(14), .weight = .semibold, .color = sys.theme.text, .wrap = true, .text_align = .center });
+    if (detail) |d| ui.text(c, d, .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
+}
+
 /// The next preset, instead of the colors of the user too.
 pub fn cycleTheme(c: *ui.Context, preset: *usize, custom: *ThemeCustomization) void {
     if (custom.palette == null) preset.* = (preset.* + 1) % presets.len;
     custom.palette = null;
     c.changed = true;
-}
-
-pub fn themeCycleButton(c: *ui.Context, key_str: []const u8, preset: *usize, custom: *ThemeCustomization, sys: System) bool {
-    ui.key(c, key_str);
-    const box = ui.div(c).row().px(8).py(4).gap(5).itemsCenter().rounded(radii.sm).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).hover(sys.tokens.surface_high).tooltip("Next theme", .{}).control();
-    icon(c, .contrast, 14, sys.tokens.on_surface_variant);
-    ui.text(c, sys.name, .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
-    box.end();
-    if (box.clicked()) {
-        cycleTheme(c, preset, custom);
-        return true;
-    }
-    return false;
 }
 
 pub fn skeletonRoomRow(c: *ui.Context, key_str: []const u8, sys: System, alpha: f32) void {

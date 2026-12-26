@@ -650,11 +650,9 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
 
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
-        if (compact and design.iconButton(c, "mod-back", .chevron_left, false, sys, "Back")) back = true;
+        if (design.backButton(c, sys, "mod-back", compact, if (self.env != null and self.env.?.is_space) "Back to the Space" else "Back to timeline")) back = true;
         design.icon(c, .shield, 16, tk.on_surface_variant);
         ui.text(c, c.print("Members and access in {s}", .{design.clip(room.title)}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
-        ui.spacer(c);
-        if (!compact and ui.button(c, if (self.env != null and self.env.?.is_space) "Back to the Space" else "Back to timeline", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) back = true;
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
