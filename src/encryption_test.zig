@@ -100,6 +100,17 @@ pub const Device = struct {
         return error.Busy;
     }
 
+    /// Waits for the answers of all requests. `idle` leaves out those that the running job took.
+    pub fn settled(self: *Device) !void {
+        const worker = &self.state.workspace.worker;
+        for (0..20000) |_| {
+            self.tester.settle(0.02);
+            if (!worker.hasPendingActions() and worker.active_job != .work) return self.frame();
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        return error.Busy;
+    }
+
     pub fn click(self: *Device, label: Text) !void {
         try self.waitText(label);
         try self.idle();
@@ -695,4 +706,55 @@ test "a member's device is blocked and unblocked" {
     try a.click("Unblock");
     try a.waitText("Block device");
     try std.testing.expect(!a.tester.hasText("Blocked"));
+
+    // A narrow window does not draw the open panel, so a failure shows in the room.
+    const ws = &a.state.workspace;
+    @memset(ws.inspected_devices.?.devices[0].device_id, 'X');
+    ws.show_room = true;
+    a.tester.resize(375, 700);
+    a.frame();
+    _ = ws.worker.submit(.{ .set_device_trust = .{ .user_id = ws.inspected_devices.?.user_id, .device_id = ws.inspected_devices.?.devices[0].device_id, .trust = .blacklisted } }) orelse return error.SubmitRefused;
+    try a.settled();
+    try std.testing.expect(a.tester.containsText("Action failed: "));
+}
+
+test "a failure about devices is told once, in the room where it was asked for" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var b: Device = undefined;
+    try b.start(&hub, 1);
+    defer b.deinit();
+    b.openSecurity();
+    try b.waitText("Set up encryption");
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    const ws = &a.state.workspace;
+    ws.side_panel_open = true;
+    ws.side_panel_tab = .members;
+    a.frame();
+    try a.click("Devices");
+    try a.waitText("Block device");
+    // The device is gone by the time it is blocked.
+    @memset(ws.inspected_devices.?.devices[0].device_id, 'X');
+    try a.click("Block device");
+    try a.waitText("That did not work. Try again.");
+    try std.testing.expectEqual(null, ws.action_notice);
+    // Nothing is told in a panel that is closed.
+    ws.side_panel_open = false;
+    _ = ws.worker.submit(.{ .set_device_trust = .{ .user_id = ws.inspected_devices.?.user_id, .device_id = ws.inspected_devices.?.devices[0].device_id, .trust = .blacklisted } }) orelse return error.SubmitRefused;
+    try a.waitText("Action failed: not possible right now");
+
+    // Another page is open when the answer comes.
+    ws.main_view = .notifications;
+    a.frame();
+    _ = ws.submitFrom(.ofRoom(room), .{ .set_device_trust = .{ .user_id = ws.inspected_devices.?.user_id, .device_id = ws.inspected_devices.?.devices[0].device_id, .trust = .blacklisted } }) orelse return error.SubmitRefused;
+    try a.settled();
+    try std.testing.expect(ws.action_notice != null);
+    try std.testing.expect(!a.tester.containsText("Action failed: "));
+    ws.main_view = .timeline;
+    a.frame();
+    try std.testing.expect(a.tester.containsText("Action failed: "));
 }

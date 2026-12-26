@@ -143,18 +143,19 @@ pub fn viewPanel(
                         if (thumbnail(c, cache_key.?, bytes, 34, label)) action = .{ .show = media };
                     } else {
                         const thumb = ui.div(c).size(34, 34).rounded(design.radii.sm).bg(tk.surface_high).center();
-                        design.icon(c, if (media.source == .encrypted) .lock else .image, 15, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
+                        design.icon(c, .image, 15, tk.on_surface_variant);
                         thumb.end();
                     }
                 } else {
                     const thumb = ui.div(c).size(34, 34).rounded(design.radii.sm).bg(tk.surface_high).center();
-                    design.icon(c, if (media.source == .encrypted) .lock else .image, 15, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
+                    design.icon(c, .image, 15, tk.on_surface_variant);
                     thumb.end();
                 }
                 const meta = ui.div(c).column().grow().gap(2);
                 ui.text(c, label, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
                 ui.text(c, c.print("{s} · {s} · {s}", .{ m.sender, size_str, sys.chat.clock.time(c, m) }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 meta.end();
+                if (media.source == .encrypted) design.lock(c, sys, 14);
                 const btns = ui.div(c).row().gap(4);
                 if (ui.button(c, "Fetch", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
@@ -184,12 +185,13 @@ pub fn viewPanel(
                 ui.key(c, c.print("lf:{d}", .{idx}));
                 const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
                 const ico = ui.div(c).size(32, 32).rounded(design.radii.sm).bg(tk.surface_high).center();
-                design.icon(c, if (media.source == .encrypted) .lock else .file_text, 15, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
+                design.icon(c, .file_text, 15, tk.on_surface_variant);
                 ico.end();
                 const meta = ui.div(c).column().grow().gap(2);
                 ui.text(c, label, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
                 ui.text(c, c.print("{s} · {s}", .{ size_str, kindLabel(media) }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 meta.end();
+                if (media.source == .encrypted) design.lock(c, sys, 14);
                 const btns = ui.div(c).row().gap(4);
                 if (ui.button(c, "Fetch", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
@@ -331,16 +333,16 @@ pub fn viewFull(
                     if (ui.imageSize(c, cache_key.?, bytes) != null) {
                         if (thumbnail(c, cache_key.?, bytes, 48, label)) action = .{ .show = media };
                     } else {
-                        design.icon(c, if (media.source == .encrypted) .lock else .image, 16, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
+                        design.icon(c, .image, 16, tk.on_surface_variant);
                     }
                 } else {
-                    design.icon(c, if (media.source == .encrypted) .lock else .image, 16, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
+                    design.icon(c, .image, 16, tk.on_surface_variant);
                 }
                 const name_col = ui.div(c).column().grow().gap(2);
                 ui.text(c, label, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
                 ui.text(c, m.sender, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 name_col.end();
-                if (media.source == .encrypted) design.statusChip(c, sys, "Encrypted", .success);
+                if (media.source == .encrypted) design.lock(c, sys, 14);
                 ui.text(c, c.print("{s}", .{size_str}), .{ .size = 12, .color = sys.theme.text });
                 const btns = ui.div(c).row().gap(6);
                 if (ui.button(c, "Download", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
@@ -384,13 +386,13 @@ pub fn viewFull(
                 const size_str = formatBytes(&size_buf, if (media.info) |info| info.size else null);
                 ui.key(c, c.print("ff:{d}", .{idx}));
                 const row = ui.div(c).row().wFull().px(14).py(10).itemsCenter().gap(12).hover(tk.surface_high);
-                design.icon(c, if (media.source == .encrypted) .lock else .file_text, 16, if (media.source == .encrypted) tk.success else tk.on_surface_variant);
+                design.icon(c, .file_text, 16, tk.on_surface_variant);
                 const name_col = ui.div(c).column().grow().gap(2);
                 ui.text(c, label, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
                 ui.text(c, m.sender, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 name_col.end();
                 if (!compact) ui.text(c, kindLabel(media), .{ .size = 12, .color = tk.on_surface_variant });
-                if (media.source == .encrypted) design.statusChip(c, sys, "Encrypted", .success);
+                if (media.source == .encrypted) design.lock(c, sys, 14);
                 ui.text(c, c.print("{s}", .{size_str}), .{ .size = 12, .color = sys.theme.text });
                 const btns = ui.div(c).row().gap(6);
                 if (ui.button(c, "Download", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {

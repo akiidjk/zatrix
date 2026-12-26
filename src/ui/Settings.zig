@@ -64,6 +64,7 @@ pub const E2EEState = struct {
     profile: ?*Profile = null,
     avatars: ?*Avatars = null,
     notice: ?[]const u8 = null,
+    notice_failed: bool = false,
     rooms: []const Inbox.Room = &.{},
 };
 
@@ -71,6 +72,7 @@ pub const Action = union(enum) {
     none,
     close,
     sign_out,
+    open_connection,
     retry_crypto,
     verification_step: struct {
         user_id: []const u8,
@@ -176,6 +178,17 @@ pub fn view(
         design.hLine(c, tk.outline_variant);
     }
 
+    // Above what scrolls, so that it is in view on a long tab.
+    if (e2ee.notice) |msg| {
+        ui.key(c, "set-notice");
+        const bar = ui.div(c).wFull().px(if (compact) 14 else 24).py(8).bg(tk.surface_low);
+        ui.text(c, msg, .{ .size = 12, .color = if (e2ee.notice_failed) tk.warning else tk.info, .wrap = true });
+        bar.end();
+        design.hLine(c, tk.outline_variant);
+    }
+
+    // The key keeps the scroll position when the notice comes and goes.
+    ui.key(c, "set-body");
     const body = ui.div(c).row().wFull().grow();
     defer body.end();
 
@@ -424,10 +437,6 @@ fn viewAccount(
     design.statusChip(c, sys, chip[0], chip[1]);
     sec_hdr.end();
 
-    if (e2ee.notice) |msg| {
-        ui.text(c, msg, .{ .size = 12, .color = tk.info, .wrap = true });
-    }
-
     if (is_preview) {
         ui.text(c, "Sign in to verify devices and recover encrypted messages.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
     } else if (e2ee.status == .disabled) {
@@ -498,6 +507,16 @@ fn viewAccount(
         }
     }
     sec_card.end();
+
+    const con_card = design.sectionCard(c, sys);
+    const con_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
+    const con_col = ui.div(c).column().grow().gap(2);
+    ui.text(c, "Connection", .{ .size = 13, .weight = .semibold });
+    ui.text(c, "Sync, encryption keys and messages that wait to be sent.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+    con_col.end();
+    if (ui.button(c, "Connection details", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action = .open_connection;
+    con_row.end();
+    con_card.end();
 
     const out_card = design.sectionCard(c, sys);
     const out_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
