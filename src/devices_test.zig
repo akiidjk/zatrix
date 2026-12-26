@@ -659,8 +659,11 @@ test "a device is renamed, a failure keeps what was typed, and one that is gone 
     try app.waitText("The name was not saved: server error.");
     try expectEqualStrings("Work phone", devices.new_name.text());
     try live.click("Save");
-    try app.waitText("Work phone");
-    try expect(!live.has("Save") and !live.has("Phone"));
+    try live.wait(struct {
+        fn done(x: *Live) bool {
+            return !x.has("Save") and !x.has("Phone") and x.has("Work phone");
+        }
+    }.done);
     try expectEqualStrings("{\"display_name\":\"Work phone\"}", try lastBody(&app.hub, "PUT /_matrix/client/v3/devices/PHONE"));
 
     // The own device has a name too.
@@ -669,7 +672,11 @@ test "a device is renamed, a failure keeps what was typed, and one that is gone 
     devices.new_name.set("Desk");
     app.frame();
     try live.click("Save");
-    try app.waitText("Desk");
+    try live.wait(struct {
+        fn done(x: *Live) bool {
+            return !x.has("Save") and x.has("Desk");
+        }
+    }.done);
 
     try live.click("Work phone");
     try live.click("Rename");
