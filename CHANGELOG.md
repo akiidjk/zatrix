@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Settings → Devices** shows this device and your other ones: which are verified, their ID and fingerprint, and what to do about those that are not. **Encryption** has a page of its own too, and **Account** keeps your profile.
+- **Devices** also shows when and from which address each device was last used, and points out those not used for more than 90 days. Rename a device, or remove one, several or all others. The server may ask for your password or a step in the browser first. If it manages accounts on its own page, Zatrix opens that page. This works without encryption too.
 - A device counts as verified only if your encryption identity signed it. Before, a device could call itself verified without that. Only a verified device can verify others.
 - Signing out asks first, and says if encrypted history would be lost because the keys are not backed up.
 - A request to verify a device shows wherever you are in the app, and a dialog leads through comparing the emojis. It names the other device instead of your own Matrix ID.

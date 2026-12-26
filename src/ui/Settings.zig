@@ -8,6 +8,7 @@ const Avatars = @import("Avatars.zig");
 const Dialog = @import("Dialog.zig");
 const ConnectionStates = @import("ConnectionStates.zig");
 const Devices = @import("Devices.zig");
+const OwnDevices = @import("OwnDevices.zig");
 const Verification = @import("Verification.zig");
 const PushRules = @import("../client/PushRules.zig");
 const Palette = design.Palette;
@@ -87,6 +88,9 @@ pub const E2EEState = struct {
     /// Those of the user, once they are read.
     devices: ?[]const Device = null,
     device_id: []const u8 = "",
+    management: OwnDevices.Management = .checking,
+    devices_failure: ?Inbox.Action.Failure.Kind = null,
+    now_ms: i64 = 0,
     connection: ConnectionStates.Status = .{},
 };
 
@@ -148,6 +152,7 @@ pub const Choices = struct {
 pub fn deinit(self: *Settings) void {
     self.theme_input.deinit();
     self.hex_input.deinit();
+    self.devices.deinit();
 }
 
 pub fn choices(self: *const Settings) Choices {
@@ -257,7 +262,7 @@ pub fn view(
         ui.text(c, user_id, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
         const unverified = count: {
             var n: usize = 0;
-            for (e2ee.devices orelse &.{}) |device| n += @intFromBool(!device.isTrusted());
+            for (e2ee.devices orelse &.{}) |device| n += @intFromBool(!device.isTrusted() and device.trust() != .unknown);
             break :count n;
         };
         ui.text(c, if (is_preview) "Preview session" else if (e2ee.devices) |devices| c.print("{d} {s}{s}", .{
@@ -290,6 +295,9 @@ pub fn view(
                 .devices = e2ee.devices,
                 .device_id = e2ee.device_id,
                 .setup = e2ee.setup,
+                .now_ms = e2ee.now_ms,
+                .management = e2ee.management,
+                .failure = e2ee.devices_failure,
             });
             if (asked != .none) action = .{ .devices = asked };
         },

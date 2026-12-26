@@ -3,16 +3,22 @@
 //! own with made up states, in every preset and width. `encryption_test.zig` has the flows between
 //! real devices.
 const std = @import("std");
+const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
 const design = @import("design.zig");
 const desktop = @import("main.zig");
 const Inbox = @import("Inbox.zig");
 const EncryptionSetup = @import("ui/EncryptionSetup.zig");
 const Devices = @import("ui/Devices.zig");
+const OwnDevices = @import("ui/OwnDevices.zig");
+const MessageText = @import("ui/MessageText.zig");
+const RemoveDevices = @import("ui/RemoveDevices.zig");
 const SignOut = @import("ui/SignOut.zig");
 const Verification = @import("ui/Verification.zig");
 const InspectedDevices = @import("Workspace.zig").InspectedDevices;
 const App = @import("moderation_test.zig").App;
+const lastBody = @import("moderation_test.zig").lastBody;
+const session_gpa = std.heap.c_allocator;
 const Flow = Inbox.Crypto.Verification;
 const io = std.testing.io;
 const expect = std.testing.expect;
@@ -21,6 +27,8 @@ const expectEqualStrings = std.testing.expectEqualStrings;
 const Text = []const u8;
 
 const alice = "@alice:matrix.test";
+const now_ms = 1_800_000_000_000;
+const day_ms = std.time.ms_per_day;
 const key = "AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK";
 const grouped = "AAAA BBBB CCCC DDDD EEEE FFFF GGGG HHHH IIII JJJJ KKK";
 const sizes = [_][2]f32{ .{ 1100, 900 }, .{ 700, 900 }, .{ 375, 760 } };
@@ -45,15 +53,18 @@ fn found(id: Text, name: ?Text, trust: enum { signed, unsigned, local_only, owne
 
 const Stage = struct {
     preset: usize = 0,
-    page: enum { devices, sign_out, verification } = .devices,
+    page: enum { devices, sign_out, verification, removal } = .devices,
     status: Inbox.Crypto.Status = .ready,
     is_offline: bool = false,
     known: ?InspectedDevices = null,
+    management: OwnDevices.Management = .checking,
+    failure: ?Inbox.Action.Failure.Kind = null,
     setup: EncryptionSetup = .{ .stale = false, .has_identity = true, .holds_identity = true },
     worker: Inbox.Worker = .{},
     devices: Devices = .{},
     sign_out: SignOut = .{},
     verification: Verification = .{},
+    removal: RemoveDevices = .{},
     /// What the last click asked for.
     asked: Devices.Action = .none,
     choice: SignOut.Choice = .none,
@@ -67,6 +78,8 @@ const Stage = struct {
     fn deinit(self: *Stage) void {
         self.tester.deinit();
         if (self.known) |*known| known.deinit();
+        self.devices.deinit();
+        self.removal.deinit();
         self.verification.deinit();
         self.setup.deinit();
         self.worker.deinit(io);
@@ -80,13 +93,14 @@ const Stage = struct {
         const devices = if (self.known) |known| known.devices else null;
         switch (self.page) {
             .devices => {
-                const asked = self.devices.view(c, sys, .{ .status = self.status, .is_preview = false, .is_offline = self.is_offline, .devices = devices, .device_id = "HERE", .setup = &self.setup });
+                const asked = self.devices.view(c, sys, .{ .status = self.status, .is_preview = false, .is_offline = self.is_offline, .devices = devices, .device_id = "HERE", .setup = &self.setup, .now_ms = now_ms, .management = self.management, .failure = self.failure });
                 if (asked != .none) self.asked = asked;
             },
             .sign_out => if (self.sign_out.scope != null) {
                 const choice = self.sign_out.view(c, sys, .{ .status = self.status, .is_offline = self.is_offline, .setup = &self.setup, .devices = devices, .device_id = "HERE" });
                 if (choice != .none) self.choice = choice;
             },
+            .removal => if (self.removal.isOpen()) self.removal.view(c, sys, .{ .worker = &self.worker, .user_id = alice }),
             .verification => {
                 const env: Verification.Env = .{ .worker = &self.worker, .devices = devices };
                 self.verification.banner(c, sys, env);
@@ -188,7 +202,7 @@ test "the devices page recommends, filters and opens one device at a time, in ev
     });
     for (0..design.presets.len) |preset| for (sizes) |size| {
         s.preset = preset;
-        s.devices = .{};
+        s.devices.deinit();
         s.tester.resize(size[0], size[1]);
         s.frame();
         // What is blocked was dealt with.
@@ -272,7 +286,7 @@ test "the devices page says why devices are not known" {
     try s.has("Offline. This is what this device knew last, and nothing can be verified until the connection is back.");
     try s.has("Phone");
     for ([_]struct { Inbox.Crypto.Status, Text }{
-        .{ .disabled, "This build has no encryption, so it cannot tell which of your devices are verified. Build with -Dcrypto=true to list them." },
+        .{ .disabled, "This build has no encryption, so it cannot tell which of your devices are verified. Build with -Dcrypto=true to check them." },
         .{ .closed, "The encryption keys of this device are being opened." },
         .{ .locked, "Your devices cannot be checked while the system keyring is locked. Unlock it and try again." },
         .{ .failed, "Your devices cannot be checked, as the encryption keys of this device could not be opened. They are still on the disk, unchanged." },
@@ -286,6 +300,589 @@ test "the devices page says why devices are not known" {
     }
     try s.click("Retry unlock");
     try expectEqual(.retry_crypto, std.meta.activeTag(s.asked));
+}
+
+/// A device as the server lists it.
+fn listed(id: Text, name: ?Text, ago_ms: ?i64) matrix.devices.Device {
+    return .{
+        .device_id = @constCast(id),
+        .display_name = if (name) |text| @constCast(text) else null,
+        .last_seen_ip = @constCast("192.0.2.1"),
+        .last_seen_ts = if (ago_ms) |ago| now_ms - ago else null,
+    };
+}
+
+test "the server decides which devices there are, and the crypto store only what is known about them" {
+    const server = [_]matrix.devices.Device{
+        listed("OLD", "Old laptop", 200 * day_ms),
+        listed("NEVER", null, null),
+        listed("PHONE", "Phone", 60_000),
+        listed("BRIDGE", "Bridge", 60_000),
+        listed("HERE", "Zatrix", 0),
+    };
+    const keys = [_]Inbox.Crypto.Device{ found("HERE", "stale name", .signed), found("PHONE", null, .unsigned), found("GONE", "Signed out", .signed) };
+    var known: InspectedDevices = try .merge(alice, &server, &keys);
+    defer known.deinit();
+    const Row = struct { Text, Text, InspectedDevices.DeviceEntry.Trust };
+    // The last used first, then by name, and those without a time at the end.
+    const table = [_]Row{
+        .{ "HERE", "Zatrix", .verified },
+        .{ "BRIDGE", "Bridge", .no_encryption },
+        .{ "PHONE", "Phone", .not_verified },
+        .{ "OLD", "Old laptop", .no_encryption },
+        .{ "NEVER", "NEVER", .no_encryption },
+    };
+    try expectEqual(table.len, known.devices.len);
+    for (table, known.devices) |row, device| {
+        try expectEqualStrings(row[0], device.device_id);
+        try expectEqualStrings(row[1], device.name());
+        try expectEqual(row[2], device.trust());
+        try expectEqualStrings("192.0.2.1", device.last_seen_ip.?);
+    }
+    try expectEqualStrings("No encryption", known.devices[1].trust().label());
+    try expectEqualStrings(key, known.devices[2].ed25519.?);
+
+    // Nobody looked for keys, so a missing one says nothing.
+    var unchecked: InspectedDevices = try .merge(alice, &server, null);
+    defer unchecked.deinit();
+    try expectEqual(server.len, unchecked.devices.len);
+    for (unchecked.devices) |device| try expectEqual(.unknown, device.trust());
+}
+
+fn list(s: *Stage, server: []const matrix.devices.Device, keys: ?[]const Inbox.Crypto.Device) !void {
+    if (s.known) |*known| known.deinit();
+    s.known = try .merge(alice, server, keys);
+    s.frame();
+}
+
+const two_old = [_]matrix.devices.Device{
+    listed("HERE", "Zatrix", 0),
+    listed("PHONE", "Phone", day_ms),
+    // Not one millisecond more.
+    listed("EDGE", "Edge", 90 * day_ms),
+    listed("OLD", "Old laptop", 90 * day_ms + 1),
+    listed("NEVER", "Bot", null),
+};
+const two_old_keys = [_]Inbox.Crypto.Device{ found("HERE", null, .signed), found("PHONE", null, .signed), found("EDGE", null, .signed), found("OLD", null, .unsigned) };
+
+test "devices that were not used for 90 days are recommended for review, in every preset and width" {
+    var s: Stage = .{ .management = .here };
+    try s.start();
+    defer s.deinit();
+    try list(&s, &two_old, &two_old_keys);
+    for (0..design.presets.len) |preset| for (sizes) |size| {
+        s.preset = preset;
+        s.devices.deinit();
+        s.tester.resize(size[0], size[1]);
+        s.frame();
+        try s.fits("Security recommendations");
+        try s.fits("1 other device is not verified. Verify it if it is yours.");
+        try s.fits("1 other device was not used for more than 90 days. Remove it if you no longer need it.");
+        try s.fits("Inactive for 90+ days · Details");
+        for ([_]Text{ "Inactive", "Select", "No encryption", "Remove all other devices…" }) |label| try s.fits(label);
+
+        // The second one is about the inactive device.
+        const items = s.tester.ctx.a11y_items.items;
+        var last: usize = 0;
+        for (items, 0..) |item, index| if (std.mem.eql(u8, item.label, "Review")) {
+            last = index;
+        };
+        const rect = s.tester.ctx.rects.get(items[last].id).?;
+        s.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        s.frame();
+        try expectEqual(.inactive, s.devices.filter);
+        try expect(s.tester.hasText("Old laptop"));
+        for ([_]Text{ "Phone", "Edge", "Bot" }) |name| try expect(!s.tester.hasText(name));
+        try s.click("Old laptop");
+        for ([_]Text{ "IP address", "192.0.2.1", "Last activity", "Remove…", "Rename" }) |text| try s.fits(text);
+        try s.click("Remove…");
+        try expectEqual(1, s.asked.remove.len);
+
+        s.devices.filter = .all;
+        s.devices.expanded_id = null;
+        s.frame();
+        try s.click("Bot");
+        // Neither can be done without its keys.
+        try s.has("It has no encryption keys, so it can read no encrypted messages and cannot be verified. Remove it if you do not know it.");
+        try expect(!s.tester.hasText("Verify") and !s.tester.hasText("Block on this device") and !s.tester.hasText("Last activity"));
+    };
+}
+
+test "the devices of the server show without encryption keys, and can be renamed and removed" {
+    var s: Stage = .{ .management = .here };
+    try s.start();
+    defer s.deinit();
+    try list(&s, &two_old, null);
+    for ([_]Inbox.Crypto.Status{ .disabled, .closed, .locked, .failed }) |status| {
+        s.status = status;
+        s.devices.deinit();
+        s.frame();
+        for ([_]Text{ "Zatrix", "Phone", "Old laptop", "Unknown", "Other devices (4)" }) |text| try s.has(text);
+        // Nothing says that they have no keys, or that this device is not verified.
+        for ([_]Text{ "No encryption", "Not verified", "Use recovery key…" }) |text| try expect(!s.tester.hasText(text));
+        try s.click("Phone");
+        for ([_]Text{ "Rename", "Remove…" }) |label| try s.has(label);
+        try expect(!s.tester.hasText("Block on this device"));
+    }
+    // The list stays when the server does not answer the next time.
+    s.failure = .server;
+    s.frame();
+    try s.has("The server did not list your devices: server error.");
+    try s.has("Phone");
+    s.asked = .none;
+    try s.click("Retry");
+    try expectEqual(.refresh, std.meta.activeTag(s.asked));
+}
+
+test "chosen devices are removed together, and another filter forgets the choice" {
+    var s: Stage = .{ .management = .here };
+    try s.start();
+    defer s.deinit();
+    try list(&s, &two_old, &two_old_keys);
+    for (0..design.presets.len) |preset| for (sizes) |size| {
+        s.preset = preset;
+        s.devices.deinit();
+        s.tester.resize(size[0], size[1]);
+        s.frame();
+        try s.click("Select");
+        try s.fits("0 selected");
+        for ([_]Text{ "Inactive", "Remove all other devices…" }) |label| try expect(!s.tester.hasText(label));
+        s.asked = .none;
+        try s.click("Remove…");
+        try expectEqual(.none, std.meta.activeTag(s.asked));
+        try s.click("Phone");
+        try s.click("Edge");
+        try s.click("Bot");
+        try s.click("Edge");
+        for ([_]Text{ "2 selected", "Cancel", "Remove…" }) |label| try s.fits(label);
+        // The own device opens its details as ever.
+        try s.click("Zatrix");
+        try s.has("2 selected");
+        try s.click("Zatrix");
+        try s.click("Remove…");
+        try expectEqual(2, s.asked.remove.len);
+        try expectEqualStrings("PHONE", s.asked.remove[0]);
+        try expectEqualStrings("NEVER", s.asked.remove[1]);
+
+        // Only the one about unverified devices is found by its text.
+        try s.click("Review");
+        try expectEqual(.unverified, s.devices.filter);
+        try expect(!s.devices.is_selecting and s.devices.selected.count() == 0);
+        try s.click("Select");
+        try s.has("0 selected");
+        try s.click("Cancel");
+        try s.has("Inactive");
+        // All of them, also those that the filter hides.
+        try s.click("Remove all other devices…");
+        try expectEqual(4, s.asked.remove.len);
+        for (s.asked.remove) |id| try expect(!std.mem.eql(u8, id, "HERE"));
+    };
+    // Only a server without OAuth 2.0 lets a client do it.
+    for ([_]OwnDevices.Management{ .checking, .failed, .browser, .elsewhere }) |management| {
+        s.management = management;
+        s.devices.deinit();
+        s.frame();
+        try s.click("Phone");
+        for ([_]Text{ "Select", "Remove…", "Remove all other devices…" }) |label| try expect(!s.tester.hasText(label));
+        try expectEqual(management == .browser, s.tester.hasText("Manage in browser"));
+        try expectEqual(management == .browser, s.tester.hasText("Remove in browser"));
+    }
+}
+
+/// 101 characters of two bytes each.
+const accents: [202]u8 = @bitCast(@as([101][2]u8, @splat("é".*)));
+
+test "a new name has at most 100 characters, and says who sees it" {
+    var s: Stage = .{ .management = .here };
+    try s.start();
+    defer s.deinit();
+    try list(&s, &two_old, &two_old_keys);
+    for (0..design.presets.len) |preset| for (sizes) |size| for ([_][2]Text{ .{ "Zatrix", "HERE" }, .{ "Phone", "PHONE" } }) |device| {
+        s.preset = preset;
+        s.devices.deinit();
+        // High enough that no click misses a button further down.
+        s.tester.resize(size[0], 1600);
+        s.frame();
+        try s.click(device[0]);
+        try s.click("Rename");
+        try expectEqualStrings(device[0], s.devices.new_name.text());
+        for ([_]Text{ "People you talk to can see this name.", "Save", "Cancel" }) |text| try s.fits(text);
+        s.asked = .none;
+        s.devices.new_name.set(&accents);
+        s.frame();
+        try s.fits("101 characters are too many. At most 100 are allowed.");
+        try s.click("Save");
+        s.devices.new_name.set("  ");
+        s.frame();
+        try s.click("Save");
+        try expectEqual(.none, std.meta.activeTag(s.asked));
+        s.devices.new_name.set(" " ++ accents[0..200]);
+        s.frame();
+        try s.click("Save");
+        try expectEqualStrings(device[1], s.asked.rename.device_id);
+        try expectEqualStrings(accents[0..200], s.asked.rename.name);
+        try s.click("Cancel");
+        try expect(s.tester.hasText("Rename") and !s.tester.hasText("Save"));
+    };
+}
+
+/// The settings of a signed-in account with devices on the server.
+const Live = struct {
+    app: App,
+
+    fn start(self: *Live) !void {
+        try self.app.start(alice, "{}");
+        errdefer self.app.deinit();
+        try self.add("PHONE", "Phone", 1);
+        try self.add("OLD", "Old laptop", 100);
+        try self.add("A", "Zatrix here", 0);
+    }
+
+    fn add(self: *Live, id: Text, name: Text, days_ago: i64) !void {
+        const hub = &self.app.hub;
+        hub.mutex.lockUncancelable(io);
+        defer hub.mutex.unlock(io);
+        const a = hub.arena.allocator();
+        if (!hub.users.contains(id)) try hub.users.put(a, id, alice);
+        const seen = std.Io.Clock.real.now(io).toMilliseconds() - days_ago * day_ms;
+        try hub.device_info.put(a, id, try std.fmt.allocPrint(a, "{{\"display_name\":\"{s}\",\"last_seen_ip\":\"192.0.2.1\",\"last_seen_ts\":{d}}}", .{ name, seen }));
+    }
+
+    fn show(self: *Live) !void {
+        self.app.state.workspace.settings.is_open = true;
+        self.app.state.workspace.settings.tab = .devices;
+        self.app.frame();
+        try self.app.waitText("Other devices (2)");
+    }
+
+    /// Scrolls to the text, and clicks once it stands still, as answers can still move it.
+    fn click(self: *Live, label: Text) !void {
+        const tester = &self.app.tester;
+        try self.app.waitText(label);
+        var at = tester.findText(label);
+        var still: usize = 0;
+        for (0..2000) |_| {
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+            tester.settle(0.05);
+            const now = tester.findText(label);
+            still = if (now != null and std.meta.eql(now, at)) still + 1 else 0;
+            at = now;
+            if (still < 10) continue;
+            still = 0;
+            // The page scrolls between the title and the footer of the settings, which are at most 820 high.
+            const rect = at.?;
+            const middle = tester.ctx.size.h / 2;
+            if (!self.app.state.workspace.remove_devices.isOpen() and @abs(rect.y - middle) > 330) {
+                tester.scroll(tester.ctx.size.w / 2, middle, middle - rect.y);
+                continue;
+            }
+            return self.app.click(label);
+        }
+        return error.NeverStill;
+    }
+
+    fn wait(self: *Live, comptime done: fn (*Live) bool) !void {
+        for (0..4000) |_| {
+            self.app.tester.settle(0.05);
+            if (done(self)) return self.app.frame();
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        return error.Timeout;
+    }
+
+    fn has(self: *Live, text: Text) bool {
+        return self.app.tester.hasText(text);
+    }
+};
+
+const list_path = "GET /_matrix/client/v3/devices";
+const delete_path = "POST /_matrix/client/v3/delete_devices";
+
+test "the server lists the devices once for each visit, not with every sync" {
+    var live: Live = undefined;
+    try live.start();
+    defer live.app.deinit();
+    const app = &live.app;
+    try expectEqual(0, app.hub.count(list_path));
+    try live.show();
+    // The crypto store may have found this device since, which counts as one more reason.
+    const before = app.hub.count(list_path);
+    try expect(before >= 1 and before <= 2);
+    try expectEqual(1, app.hub.count("/auth_metadata"));
+    const syncs = app.state.workspace.worker.syncs;
+    for (0..3) |index| {
+        try app.hub.receiveMessage("!room:matrix.test", "@bob:matrix.test", "{\"msgtype\":\"m.text\",\"body\":\"again\"}");
+        for (0..4000) |_| {
+            app.tester.settle(0.05);
+            if (app.state.workspace.worker.syncs > syncs + index) break;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        } else return error.Timeout;
+    }
+    try expect(app.hub.count(list_path) <= 2);
+
+    // A failure keeps what was there.
+    app.hub.fault = .{ .match = list_path, .status = "500 Internal Server Error" };
+    try live.click("Refresh");
+    try app.waitText("The server did not list your devices: server error.");
+    try expect(live.has("Phone") and live.has("Old laptop"));
+    try live.add("TABLET", "Tablet", 0);
+    try live.click("Retry");
+    try app.waitText("Other devices (3)");
+    try expect(!live.has("The server did not list your devices: server error."));
+    // An expired token is refreshed.
+    app.hub.fault = .{ .match = list_path, .status = "401 Unauthorized", .body = "{\"errcode\":\"M_UNKNOWN_TOKEN\",\"error\":\"synthetic\"}" };
+    const asked = app.hub.count(list_path);
+    try live.click("Refresh");
+    try live.wait(struct {
+        fn done(l: *Live) bool {
+            return l.app.state.workspace.own_devices.listed_id == null and !l.app.state.workspace.own_devices.wanted;
+        }
+    }.done);
+    try expect(app.hub.count(list_path) > asked);
+    // How the account is managed does not change.
+    try expectEqual(1, app.hub.count("/auth_metadata"));
+}
+
+test "a device is renamed, a failure keeps what was typed, and one that is gone says so" {
+    var live: Live = undefined;
+    try live.start();
+    defer live.app.deinit();
+    const app = &live.app;
+    const devices = &app.state.workspace.settings.devices;
+    try live.show();
+    try live.click("Phone");
+    try live.click("Rename");
+    devices.new_name.set("Work phone");
+    app.frame();
+    app.hub.fault = .{ .match = "PUT ", .status = "500 Internal Server Error" };
+    try live.click("Save");
+    try app.waitText("The name was not saved: server error.");
+    try expectEqualStrings("Work phone", devices.new_name.text());
+    try live.click("Save");
+    try app.waitText("Work phone");
+    try expect(!live.has("Save") and !live.has("Phone"));
+    try expectEqualStrings("{\"display_name\":\"Work phone\"}", try lastBody(&app.hub, "PUT /_matrix/client/v3/devices/PHONE"));
+
+    // The own device has a name too.
+    try live.click("Zatrix here");
+    try live.click("Rename");
+    devices.new_name.set("Desk");
+    app.frame();
+    try live.click("Save");
+    try app.waitText("Desk");
+
+    try live.click("Work phone");
+    try live.click("Rename");
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        _ = app.hub.users.orderedRemove("PHONE");
+    }
+    try live.click("Save");
+    try app.waitText("This device no longer exists.");
+    try app.waitText("Other devices (1)");
+    try expect(!live.has("Work phone") and app.state.session != null);
+}
+
+test "removing a device asks first, then for the password until it is right, and reads the list again" {
+    var live: Live = undefined;
+    try live.start();
+    defer live.app.deinit();
+    const app = &live.app;
+    const ws = &app.state.workspace;
+    app.hub.password = "synthetic-uia-password";
+    try live.show();
+    try live.click("Phone");
+    try live.click("Remove…");
+    try app.waitText("Remove this device?");
+    try expect(live.has("Phone") and live.has("PHONE"));
+    app.escape();
+    try expect(!ws.remove_devices.isOpen() and ws.settings.is_open);
+    try expectEqual(0, app.hub.count(delete_path));
+
+    try live.click("Remove…");
+    app.hub.fault = .{ .match = delete_path, .status = "429 Too Many Requests", .body = "{\"errcode\":\"M_LIMIT_EXCEEDED\",\"error\":\"synthetic\",\"retry_after_ms\":2500}" };
+    try live.click("Remove device");
+    try app.waitText("Too many requests. Try again in 3 s.");
+    try live.click("Remove device");
+    try app.waitText("The server asks for your password first.");
+    try expectEqualStrings("{\"devices\":[\"PHONE\"]}", try lastBody(&app.hub, delete_path));
+    // Nothing is sent without one.
+    const asked = app.hub.count(delete_path);
+    try live.click("Remove device");
+    try expectEqual(asked, app.hub.count(delete_path));
+
+    try live.click("Password of your account");
+    app.tester.typeText("wrong");
+    app.frame();
+    try live.click("Remove device");
+    try expectEqual(0, ws.remove_devices.password.text().len);
+    try app.waitText("Wrong password. Enter it again.");
+
+    // The token expires while the user types: the server is asked again, and the session goes on.
+    app.hub.fault = .{ .match = delete_path, .status = "401 Unauthorized", .body = "{\"errcode\":\"M_UNKNOWN_TOKEN\",\"error\":\"synthetic\"}" };
+    app.state.session.?.refresh_token = app.state.session.?.refresh_token orelse try session_gpa.dupe(u8, "ref-A");
+    app.tester.typeText("synthetic-uia-password");
+    app.frame();
+    try live.click("Remove device");
+    try live.wait(struct {
+        fn done(l: *Live) bool {
+            return l.app.state.workspace.remove_devices.running == null;
+        }
+    }.done);
+    try expect(app.state.session != null and live.has("The server asks for your password first."));
+    try expect(!live.has("Wrong password. Enter it again."));
+
+    app.tester.typeText("synthetic-uia-password");
+    app.frame();
+    app.tester.key(.enter);
+    try app.waitText("Other devices (1)");
+    try app.waitText("Device removed");
+    try expect(!ws.remove_devices.isOpen() and !live.has("Phone") and live.has("Old laptop"));
+    try expectEqual(0, app.hub.count("/logout"));
+}
+
+test "the dialog removes exactly what it lists, and never this device" {
+    var live: Live = undefined;
+    try live.start();
+    defer live.app.deinit();
+    const app = &live.app;
+    const ws = &app.state.workspace;
+    app.hub.removal_stage = null;
+    try live.show();
+    // The worker refuses, whoever asks.
+    for ([_][]const Text{ &.{"A"}, &.{ "PHONE", "A" } }) |ids| {
+        _ = ws.worker.submit(.{ .remove_devices = .{ .device_ids = ids } }) orelse return error.Refused;
+        try app.waitText("Action failed: the server did not understand it");
+        ws.clearNotice();
+        app.frame();
+    }
+    try expectEqual(0, app.hub.count(delete_path));
+
+    try live.click("Remove all other devices…");
+    try app.waitText("Remove 2 devices?");
+    for ([_]Text{ "Phone", "PHONE", "Old laptop", "OLD" }) |text| try expect(live.has(text));
+    try expect(!live.has("Zatrix here"));
+    // One that signs in meanwhile was not agreed to.
+    try live.add("TABLET", "Tablet", 0);
+    ws.own_devices.wanted = true;
+    try live.wait(struct {
+        fn done(l: *Live) bool {
+            return (l.app.state.workspace.own_devices.devices() orelse return false).len == 4;
+        }
+    }.done);
+    try live.click("Remove 2 devices");
+    try app.waitText("Other devices (1)");
+    try app.waitText("2 devices removed");
+    try expect(live.has("Tablet"));
+    try expectEqualStrings("{\"devices\":[\"PHONE\",\"OLD\"]}", try lastBody(&app.hub, delete_path));
+
+    // A dummy stage needs no question.
+    app.hub.removal_stage = "m.login.dummy";
+    try live.click("Tablet");
+    try live.click("Remove…");
+    try live.click("Remove device");
+    try app.waitText("You are signed in nowhere else.");
+    try expect(app.state.session != null);
+}
+
+var opened: [512]u8 = undefined;
+var opened_len: usize = 0;
+
+fn remember(url: Text) bool {
+    @memcpy(opened[0..url.len], url);
+    opened_len = url.len;
+    return true;
+}
+
+test "a server that wants a step in the browser gets one, and goes on after it" {
+    const before = MessageText.open_url;
+    MessageText.open_url = remember;
+    defer MessageText.open_url = before;
+    var live: Live = undefined;
+    try live.start();
+    defer live.app.deinit();
+    const app = &live.app;
+    try live.show();
+    var url: [64]u8 = undefined;
+    var page: [192]u8 = undefined;
+    const fallback = try std.fmt.bufPrint(&page, "{s}/_matrix/client/v3/auth/m.login.sso/fallback/web?session=uia", .{std.mem.trimEnd(u8, try app.hub.server.baseUrl(&url), "/")});
+    for ([_]struct { stage: Text, params: Text, url: Text, device: Text, left: Text }{
+        .{ .stage = "m.login.sso", .params = "{}", .url = fallback, .device = "Phone", .left = "Other devices (1)" },
+        .{ .stage = "m.oauth", .params = "{\"url\":\"https://account.example/confirm\"}", .url = "https://account.example/confirm", .device = "Old laptop", .left = "You are signed in nowhere else." },
+    }) |case| {
+        app.hub.removal_stage = case.stage;
+        app.hub.removal_params = case.params;
+        app.hub.browser_done = false;
+        try live.click(case.device);
+        try live.click("Remove…");
+        try live.click("Remove device");
+        try live.click("Open in browser");
+        try expectEqualStrings(case.url, opened[0..opened_len]);
+        try live.click("Continue");
+        try app.waitText("The step in the browser is not finished yet. Finish it there, and then continue.");
+        try expectEqualStrings("{\"session\":\"uia\"}", tail: {
+            const body = try lastBody(&app.hub, delete_path);
+            const at = std.mem.find(u8, body, "\"auth\":").? + "\"auth\":".len;
+            break :tail body[at .. body.len - 1];
+        });
+        app.hub.browser_done = true;
+        try live.click("Continue");
+        try app.waitText(case.left);
+    }
+}
+
+test "a server with OAuth 2.0 removes devices on its own page only" {
+    const before = MessageText.open_url;
+    MessageText.open_url = remember;
+    defer MessageText.open_url = before;
+    var live: Live = undefined;
+    try live.start();
+    defer live.app.deinit();
+    const app = &live.app;
+    app.hub.auth_metadata =
+        \\{"issuer":"https://account.example/","authorization_endpoint":"https://account.example/authorize","token_endpoint":"https://account.example/token",
+        \\"response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],
+        \\"account_management_uri":"https://account.example/account","account_management_actions_supported":["org.matrix.device_delete"]}
+    ;
+    try live.show();
+    try live.click("Phone");
+    try live.click("Remove in browser");
+    try expectEqualStrings("https://account.example/account?action=org.matrix.device_delete&device_id=PHONE", opened[0..opened_len]);
+    // It does not offer a page for all devices, so its start page has to do.
+    try live.click("Manage in browser");
+    try expectEqualStrings("https://account.example/account", opened[0..opened_len]);
+    for ([_]Text{ "Select", "Remove…", "Remove all other devices…" }) |label| try expect(!live.has(label));
+    // A name is no business of that page.
+    try expect(live.has("Rename"));
+    try expectEqual(0, app.hub.count(delete_path));
+}
+
+test "each step of a removal is legible in every preset and width" {
+    var s: Stage = .{ .page = .removal, .management = .here };
+    try s.start();
+    defer s.deinit();
+    try list(&s, &two_old, &two_old_keys);
+    for (0..design.presets.len) |preset| for (sizes) |size| {
+        s.preset = preset;
+        s.tester.resize(size[0], size[1]);
+        s.removal.open(s.known.?.devices, &.{ "PHONE", "OLD" });
+        s.frame();
+        for ([_]Text{ "Remove 2 devices?", "Phone", "PHONE", "Old laptop", "OLD", "Cancel", "Remove 2 devices" }) |text| try s.fits(text);
+        s.removal.stage = .password;
+        s.frame();
+        for ([_]Text{ "The server asks for your password first.", "Account password", "Phone", "Remove 2 devices" }) |text| try s.fits(text);
+        s.removal.password.set("synthetic");
+        s.removal.stage = .browser;
+        s.frame();
+        for ([_]Text{ "Open in browser", "Cancel", "Continue" }) |text| try s.fits(text);
+        s.removal.stage = .unsupported;
+        s.frame();
+        try s.fits("This server asks for a step that Zatrix does not support. Remove them in another Matrix client, or on the website of your homeserver.");
+        try expect(!s.tester.hasText("Remove 2 devices"));
+        try s.click("Cancel");
+        try expect(!s.removal.isOpen() and s.removal.password.text().len == 0 and s.removal.password.buf.capacity == 0);
+    };
 }
 
 const alone = [_]Inbox.Crypto.Device{ found("HERE", null, .signed), found("PHONE", null, .unsigned), found("OLD", null, .owner_signed) };
@@ -520,7 +1117,7 @@ test "account, encryption and devices are pages of their own, and the preview en
         state.gallery.preset = preset;
         tester.resize(width, 900);
         for ([_]struct { Text, Text }{
-            .{ "Account", "Connection details" },
+            .{ "Account", "Offline UI preview account" },
             .{ "Encryption", "Sign in to verify devices and recover encrypted messages." },
             .{ "Devices", "Sign in to see your devices and verify them." },
         }) |page| {
@@ -528,7 +1125,7 @@ test "account, encryption and devices are pages of their own, and the preview en
             tester.settle(0.2);
             try tester.clickText(page[0]);
             tester.settle(0.2);
-            for ([_]Text{ "Connection details", "Sign in to verify devices and recover encrypted messages.", "Sign in to see your devices and verify them." }) |text| {
+            for ([_]Text{ "Offline UI preview account", "Sign in to verify devices and recover encrypted messages.", "Sign in to see your devices and verify them." }) |text| {
                 try expectEqual(std.mem.eql(u8, text, page[1]), tester.hasText(text));
             }
         }

@@ -11,6 +11,7 @@ const Moderation = @import("Moderation.zig");
 const Search = @import("Search.zig");
 const LinkPreview = @import("LinkPreview.zig");
 const Direct = @import("Direct.zig");
+const Devices = @import("Devices.zig");
 const Action = @This();
 const Text = []const u8;
 
@@ -93,6 +94,14 @@ pub const Request = union(enum) {
     import_room_keys: struct { path: Text, passphrase: Text },
     /// Writes a new file that only the user can read, and never replaces one.
     save_recovery_key: struct { path: Text, recovery_key: Text },
+
+    /// The devices of the account as the server lists them, without a word about their keys.
+    list_server_devices,
+    /// Whether devices are removed here or on a page of the account.
+    find_account,
+    /// Other users can see the name.
+    rename_device: struct { device_id: Text, name: Text },
+    remove_devices: Devices.Remove,
 
     fetch_media: struct {
         source: matrix.media_events.Source,
@@ -239,6 +248,10 @@ pub const Outcome = union(enum) {
     /// Null while the user has no known cross-signing identity.
     identity: ?Crypto.UserIdentity,
     devices: []const Crypto.Device,
+    server_devices: []const matrix.devices.Device,
+    account: Devices.Account,
+    /// Nothing was removed yet. Repeat the request with `auth`.
+    removal_challenge: Devices.Challenge,
     /// Repeat the request with the account password.
     password_required: struct { wrong_password: bool },
     /// The server asks for a login stage other than the password.
@@ -457,6 +470,7 @@ fn secrets(self: *const Action) [1]?Text {
         .recover => |r| r.recovery_key,
         .save_recovery_key => |r| r.recovery_key,
         inline .export_room_keys, .import_room_keys => |r| r.passphrase,
+        .remove_devices => |r| if (r.auth) |auth| Devices.password(auth) else null,
         else => null,
     }};
 }
@@ -503,6 +517,12 @@ test "cloned requests own their slices and wipe their secrets" {
     try std.testing.expect(action.hasSecrets());
     action.wipeSecrets();
     try std.testing.expect(std.mem.allEqual(u8, action.request.recover.recovery_key, 0));
+
+    var removal = try init(3, .{ .remove_devices = .{ .device_ids = &.{"PHONE"}, .auth = .{ .password = .{ .user = "@alice:matrix.test", .password = "synthetic", .session = "s" } } } });
+    defer removal.deinit();
+    try std.testing.expect(removal.hasSecrets());
+    removal.wipeSecrets();
+    try std.testing.expect(std.mem.allEqual(u8, removal.request.remove_devices.auth.?.password.password, 0));
 
     var create = try init(2, .{ .create_room = .{ .options = .{ .invite = &.{ "@bob:matrix.test", "@eve:matrix.test" } }, .encrypted = true } });
     defer create.deinit();

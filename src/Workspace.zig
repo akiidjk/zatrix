@@ -30,6 +30,8 @@ const Home = @import("ui/Home.zig");
 const Settings = @import("ui/Settings.zig");
 const EncryptionSetup = @import("ui/EncryptionSetup.zig");
 const Devices = @import("ui/Devices.zig");
+const OwnDevices = @import("ui/OwnDevices.zig");
+const RemoveDevices = @import("ui/RemoveDevices.zig");
 const SignOut = @import("ui/SignOut.zig");
 const Verification = @import("ui/Verification.zig");
 const Notifications = @import("ui/Notifications.zig");
@@ -118,11 +120,21 @@ pub const InspectedDevices = struct {
         blocked: bool = false,
         /// Blocking or unblocking did not work.
         failed: bool = false,
+        /// The server listed it, which says nothing about its keys.
+        from_server: bool = false,
+        /// The crypto store was read, so a missing key means that the device has none.
+        crypto_checked: bool = false,
+        /// Milliseconds since the Unix epoch, as the server says. Can be some minutes out of date.
+        last_seen_ts: ?i64 = null,
+        last_seen_ip: ?[]u8 = null,
 
         pub const Trust = enum {
             verified,
             not_verified,
             blocked,
+            /// It is signed in without encryption keys.
+            no_encryption,
+            /// Nobody could check its keys.
             unknown,
 
             pub fn label(self: Trust) Text {
@@ -130,6 +142,7 @@ pub const InspectedDevices = struct {
                     .verified => "Verified",
                     .not_verified => "Not verified",
                     .blocked => "Blocked",
+                    .no_encryption => "No encryption",
                     .unknown => "Unknown",
                 };
             }
@@ -154,6 +167,16 @@ pub const InspectedDevices = struct {
             gpa.free(self.device_id);
             if (self.display_name) |text| gpa.free(text);
             if (self.ed25519) |key| gpa.free(key);
+            if (self.last_seen_ip) |ip| gpa.free(ip);
+        }
+
+        fn setListed(self: *DeviceEntry, found: matrix.devices.Device) !void {
+            const display_name = if (found.display_name) |text| try gpa.dupe(u8, text) else null;
+            if (self.display_name) |old| gpa.free(old);
+            self.display_name = display_name;
+            if (found.last_seen_ip) |ip| self.last_seen_ip = try gpa.dupe(u8, ip);
+            self.last_seen_ts = found.last_seen_ts;
+            self.from_server = true;
         }
 
         pub fn isTrusted(self: DeviceEntry) bool {
@@ -163,7 +186,8 @@ pub const InspectedDevices = struct {
         pub fn trust(self: DeviceEntry) Trust {
             if (self.blocked) return .blocked;
             if (self.isTrusted()) return .verified;
-            return if (self.ed25519 == null) .unknown else .not_verified;
+            if (self.ed25519 != null) return .not_verified;
+            return if (self.from_server and self.crypto_checked) .no_encryption else .unknown;
         }
 
         pub fn name(self: DeviceEntry) Text {
@@ -173,6 +197,16 @@ pub const InspectedDevices = struct {
 
         fn isBefore(_: void, a: DeviceEntry, b: DeviceEntry) bool {
             return std.mem.lessThan(u8, a.device_id, b.device_id);
+        }
+
+        /// The last used first, and those without a time after all others.
+        fn wasUsedLater(_: void, a: DeviceEntry, b: DeviceEntry) bool {
+            if (a.last_seen_ts != b.last_seen_ts) return (a.last_seen_ts orelse -1) > (b.last_seen_ts orelse -1);
+            return switch (std.mem.order(u8, a.name(), b.name())) {
+                .lt => true,
+                .gt => false,
+                .eq => isBefore({}, a, b),
+            };
         }
     };
 
@@ -188,6 +222,30 @@ pub const InspectedDevices = struct {
         for (found) |device| if (!device.is_deleted) devices.appendAssumeCapacity(try .init(device));
         // The store has no order, and rows must not move with every sync.
         std.mem.sort(DeviceEntry, devices.items, {}, DeviceEntry.isBefore);
+        return .{ .user_id = owner, .devices = try devices.toOwnedSlice(gpa) };
+    }
+
+    /// The server decides which devices there are, and `keys` only adds what the crypto store knows about
+    /// them. Null while it cannot be read.
+    pub fn merge(user_id: Text, server: []const matrix.devices.Device, keys: ?[]const Inbox.Crypto.Device) !InspectedDevices {
+        const owner = try gpa.dupe(u8, user_id);
+        errdefer gpa.free(owner);
+        var devices: std.ArrayList(DeviceEntry) = .empty;
+        errdefer {
+            for (devices.items) |device| device.deinit();
+            devices.deinit(gpa);
+        }
+        try devices.ensureTotalCapacity(gpa, server.len);
+        for (server) |device| {
+            const known = for (keys orelse &.{}) |known| {
+                if (!known.is_deleted and std.mem.eql(u8, known.device_id, device.device_id)) break known;
+            } else null;
+            devices.appendAssumeCapacity(if (known) |key| try .init(key) else .{ .device_id = try gpa.dupe(u8, device.device_id) });
+            const entry = &devices.items[devices.items.len - 1];
+            entry.crypto_checked = keys != null;
+            try entry.setListed(device);
+        }
+        std.mem.sort(DeviceEntry, devices.items, {}, DeviceEntry.wasUsedLater);
         return .{ .user_id = owner, .devices = try devices.toOwnedSlice(gpa) };
     }
 
@@ -369,10 +427,7 @@ leave_action_id: ?u64 = null,
 devices_action_id: ?u64 = null,
 inspected_devices: ?InspectedDevices = null,
 /// Those of the user.
-own_devices_action_id: ?u64 = null,
-own_devices: ?InspectedDevices = null,
-/// The sync after which they were last read, while something shows them.
-own_devices_at: ?u64 = null,
+own_devices: OwnDevices = .{},
 silent_action_ids: std.AutoHashMapUnmanaged(u64, void) = .empty,
 last_receipts: std.StringHashMapUnmanaged([]u8) = .empty,
 pending_receipt_room: ?[]u8 = null,
@@ -386,6 +441,7 @@ typing_last_sent_ms: i64 = 0,
 typing_last_hash: u64 = 0,
 setup: EncryptionSetup = .{},
 sign_out: SignOut = .{},
+remove_devices: RemoveDevices = .{},
 verification: Verification = .{},
 action_notice: ?Notice = null,
 /// Failures nobody read yet, at most one for each place. `action_notice` has its place not in here.
@@ -489,7 +545,7 @@ fn recallFailure(self: *Workspace, place: Notice.Place) void {
     }
 }
 
-fn clearNotice(self: *Workspace) void {
+pub fn clearNotice(self: *Workspace) void {
     if (self.action_notice) |old| gpa.free(old.text);
     self.action_notice = null;
 }
@@ -985,6 +1041,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         purgeEditId(ctx, self.command_query.last_id);
         purgeEditId(ctx, self.invite_input.last_id);
         purgeEditId(ctx, self.profile.name.last_id);
+        purgeEditId(ctx, self.settings.devices.new_name.last_id);
+        purgeEditId(ctx, self.remove_devices.password.last_id);
         purgeEditId(ctx, self.new_message.query.last_id);
         for (self.spaces.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         for (self.create.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
@@ -1044,7 +1102,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     if (self.typing_sent_room) |r| gpa.free(r);
     if (self.typing_observed_room) |r| gpa.free(r);
     if (self.inspected_devices) |*devs| devs.deinit();
-    if (self.own_devices) |*devs| devs.deinit();
+    self.own_devices.deinit();
+    self.remove_devices.deinit();
     self.verification.deinit();
     if (self.pending_select) |id| gpa.free(id);
     if (self.selected) |id| gpa.free(id);
@@ -1644,6 +1703,20 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
+        const own = self.own_devices.complete(&act);
+        if (own != .other) {
+            if (own == .failed) self.failNotice(.settings, own.failed);
+            any = true;
+            idx += 1;
+            continue;
+        }
+        if (act.request == .rename_device or act.request == .remove_devices) {
+            self.deviceChanged(&act);
+            any = true;
+            act.deinit();
+            idx += 1;
+            continue;
+        }
         // The encryption settings can ask for one too.
         if (outcome == .verification) self.verification.show(outcome.verification.flow_id);
         switch (self.setup.complete(&act)) {
@@ -1676,8 +1749,6 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         if (self.leave_action_id == act.id) self.leave_action_id = null;
         const is_devices = self.devices_action_id == act.id;
         if (is_devices) self.devices_action_id = null;
-        const is_own_devices = self.own_devices_action_id == act.id;
-        if (is_own_devices) self.own_devices_action_id = null;
         if (self.search.complete(&act)) {
             any = true;
             act.deinit();
@@ -1746,11 +1817,10 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 self.setNotice(place, .done, "Joined room");
             },
             // Another person may have been asked about since.
-            .devices => |found| if (is_devices or is_own_devices) {
-                const list = if (is_own_devices) &self.own_devices else &self.inspected_devices;
+            .devices => |found| if (is_devices) {
                 if (InspectedDevices.init(act.request.user_devices.user_id, found)) |next| {
-                    if (list.*) |*old| old.deinit();
-                    list.* = next;
+                    if (self.inspected_devices) |*old| old.deinit();
+                    self.inspected_devices = next;
                 } else |_| {}
             },
             .media => |m| {
@@ -1822,10 +1892,34 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
     return any;
 }
 
+fn failNotice(self: *Workspace, place: Notice.Place, kind: Inbox.Action.Failure.Kind) void {
+    var buffer: [96]u8 = undefined;
+    self.setNotice(place, .failed, std.fmt.bufPrint(&buffer, "Action failed: {s}", .{kind.text()}) catch "Action failed");
+}
+
+/// A device was renamed or removed, or that failed. The server knows how it is now, also after an
+/// answer that got lost.
+fn deviceChanged(self: *Workspace, act: *const Inbox.Action) void {
+    const outcome = act.outcome.?;
+    self.own_devices.wanted = true;
+    if (act.request == .rename_device) {
+        if (!self.settings.devices.complete(act) and outcome == .failed) self.failNotice(.settings, outcome.failed.kind);
+        return;
+    }
+    const is_told = self.remove_devices.complete(act);
+    if (outcome == .done) {
+        self.settings.devices.is_selecting = false;
+        self.settings.devices.selected.clearRetainingCapacity();
+        const count = act.request.remove_devices.device_ids.len;
+        var buffer: [48]u8 = undefined;
+        self.setNotice(.settings, .done, if (count == 1) "Device removed" else std.fmt.bufPrint(&buffer, "{d} devices removed", .{count}) catch "Devices removed");
+    } else if (outcome == .failed and !is_told) self.failNotice(.settings, outcome.failed.kind);
+}
+
 /// Reads the devices again, or marks the one that stayed as it was. True if that mark shows.
 fn trustChanged(self: *Workspace, user_id: Text, device_id: Text, done: bool, place: Notice.Place) bool {
-    const is_own = if (self.own_devices) |own| std.mem.eql(u8, own.user_id, user_id) else false;
-    const inspected = (if (is_own) self.own_devices else self.inspected_devices) orelse return false;
+    const is_own = if (self.own_devices.list) |own| std.mem.eql(u8, own.user_id, user_id) else false;
+    const inspected = (if (is_own) self.own_devices.list else self.inspected_devices) orelse return false;
     if (!std.mem.eql(u8, inspected.user_id, user_id)) return false;
     if (!done) {
         const is_open = if (place == .settings)
@@ -1838,7 +1932,7 @@ fn trustChanged(self: *Workspace, user_id: Text, device_id: Text, done: bool, pl
         };
         return false;
     }
-    if (is_own) self.own_devices_at = null else self.readDevices(user_id, place);
+    if (is_own) self.own_devices.keys_at = null else self.readDevices(user_id, place);
     return false;
 }
 
@@ -1846,21 +1940,11 @@ fn readDevices(self: *Workspace, user_id: Text, place: Notice.Place) void {
     self.devices_action_id = self.submitFrom(place, .{ .user_devices = .{ .user_id = user_id } });
 }
 
-/// Reads the devices of the user while something shows them. They can come, go or be verified with each sync.
+/// Reads the devices of the user while something shows them. What the crypto store knows can change with each sync.
 fn readOwnDevices(self: *Workspace, user_id: Text) void {
     const is_shown = self.settings.is_open or self.sign_out.scope != null or self.verification.is_open or
         Verification.pending(self.worker.verifications.items) != null;
-    if (!is_shown) {
-        self.own_devices_at = null;
-        return;
-    }
-    if (self.worker.crypto.getStatus() != .ready or self.own_devices_action_id != null or self.own_devices_at == self.worker.syncs) return;
-    self.own_devices_at = self.worker.syncs;
-    self.own_devices_action_id = self.submitFrom(.settings, .{ .user_devices = .{ .user_id = user_id } });
-}
-
-fn ownDevices(self: *const Workspace) ?[]const InspectedDevices.DeviceEntry {
-    return if (self.own_devices) |own| own.devices else null;
+    self.own_devices.poll(&self.worker, user_id, is_shown, self.settings.is_open and self.settings.tab == .devices);
 }
 
 /// Asks before the session ends. A recovery key that is shown or on its way would be lost.
@@ -1891,7 +1975,8 @@ pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("m
 
 /// Whether a dialog covers the workspace.
 fn hasDialog(self: *const Workspace) bool {
-    return self.settings.is_open or self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open;
+    return self.settings.is_open or self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or
+        self.remove_devices.isOpen();
 }
 
 /// Whether anything does that takes the keyboard and the pointer from the conversation.
@@ -1955,7 +2040,7 @@ fn closeSearch(self: *Workspace, c: *ui.Context) void {
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
     // The dialog takes Escape itself, and what was typed there is not lost to another shortcut.
-    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open) return;
+    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen()) return;
     if (self.create_menu.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.create_menu.close(c);
     if (self.room_menu.id != null and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         _ = self.room_menu.escape(c);
@@ -2773,6 +2858,7 @@ fn holdRecoveryKey(self: *Workspace, c: *ui.Context) void {
     if (self.new_message.is_open) self.new_message.close(c);
     if (self.create.is_open) self.create.close(c);
     self.sign_out.scope = null;
+    if (self.remove_devices.isOpen()) self.remove_devices.close();
     self.playback.shrink(c);
     if (self.settings.is_open and self.settings.tab == .encryption and !self.quick_switcher_open and !self.command_palette_open) return;
     self.openSettings(c, .encryption);
@@ -2889,7 +2975,7 @@ fn viewSignOut(self: *Workspace, c: *ui.Context, sys: design.System, session: *c
         .status = self.worker.crypto.getStatus(),
         .is_offline = self.worker.offline,
         .setup = &self.setup,
-        .devices = self.ownDevices(),
+        .devices = self.own_devices.checked(),
         .device_id = session.device_id orelse "",
     })) {
         .none => {},
@@ -2911,8 +2997,9 @@ fn viewSettings(
     preset: *usize,
     rooms: []const Inbox.Room,
     user_id: Text,
+    now_ms: i64,
 ) Action {
-    for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.hex_input }) |buffer| self.trackEditId(buffer.last_id);
+    for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.hex_input, &self.settings.devices.new_name }) |buffer| self.trackEditId(buffer.last_id);
     self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
     switch (self.settings.view(c, system, preset, &self.customization, user_id, session == null, .{
         .status = self.worker.crypto.getStatus(),
@@ -2924,8 +3011,11 @@ fn viewSettings(
         .notice = self.noticeAt(.settings),
         .notice_failed = if (self.action_notice) |notice| notice.kind == .failed else false,
         .rooms = rooms,
-        .devices = self.ownDevices(),
+        .devices = self.own_devices.devices(),
         .device_id = if (session) |s| s.device_id orelse "" else "",
+        .management = self.own_devices.management(),
+        .devices_failure = self.own_devices.failure,
+        .now_ms = now_ms,
         .connection = .{
             .offline = self.worker.offline,
             .storage_failed = self.worker.storage_failed,
@@ -2945,7 +3035,25 @@ fn viewSettings(
     })) {
         .devices => |asked| switch (asked) {
             .none => {},
-            .refresh => self.own_devices_at = null,
+            .refresh => {
+                self.own_devices.keys_at = null;
+                self.own_devices.wanted = true;
+                c.changed = true;
+            },
+            .rename => |name| {
+                self.settings.devices.renaming = self.worker.submit(.{ .rename_device = .{ .device_id = name.device_id, .name = name.name } });
+                if (self.settings.devices.renaming == null) self.settings.devices.rename_failure = .storage;
+                c.changed = true;
+            },
+            .remove => |ids| {
+                self.remove_devices.open(self.own_devices.devices() orelse &.{}, ids);
+                c.changed = true;
+            },
+            .open_page => |id| {
+                const url = self.own_devices.pageUrl(c.alloc(), id);
+                if (url == null or !MessageText.open_url(url.?)) self.setNotice(.settings, .failed, "The browser could not be opened.");
+                c.changed = true;
+            },
             .retry_crypto => self.retryCrypto(c),
             .verify_this => self.verification.start(&self.worker, .{ .request_verification = .{ .user_id = user_id } }),
             .verify => |id| self.verification.start(&self.worker, .{ .request_verification = .{ .user_id = user_id, .device_id = id } }),
@@ -3142,7 +3250,7 @@ pub fn view(
 
     if (session != null and !(self.settings.is_open and self.settings.tab == .encryption) and self.setup.banner(c, system)) self.openSettings(c, .encryption);
     // The settings have it too, as nothing under a dialog can be clicked.
-    if (session != null and !self.hasDialog()) self.verification.banner(c, system, .{ .worker = &self.worker, .devices = self.ownDevices() });
+    if (session != null and !self.hasDialog()) self.verification.banner(c, system, .{ .worker = &self.worker, .devices = self.own_devices.checked() });
 
     // Explicit keys on body and chat keep timeline scroll IDs stable across compact toggles and banners.
     ui.key(c, "ws-body");
@@ -3173,14 +3281,16 @@ pub fn view(
     // One at a time, and the settings wait below.
     if (self.sign_out.scope != null and session != null) {
         action = self.viewSignOut(c, system, session.?);
+    } else if (self.remove_devices.isOpen() and session != null) {
+        self.remove_devices.view(c, system, .{ .worker = &self.worker, .user_id = user_id });
     } else if (self.verification.is_open and session != null) {
-        self.verification.view(c, system, .{ .worker = &self.worker, .devices = self.ownDevices() });
+        self.verification.view(c, system, .{ .worker = &self.worker, .devices = self.own_devices.checked() });
     } else if (self.new_message.is_open and session != null) {
         self.viewNewMessage(c, system, io, user_id);
     } else if (self.create.is_open) {
         self.create.view(c, system, .{ .worker = &self.worker, .rooms = rooms, .spaces = spaces, .me = user_id, .is_live = session != null });
     } else if (self.settings.is_open) {
-        action = self.viewSettings(c, system, session, preset, rooms, user_id);
+        action = self.viewSettings(c, system, session, preset, rooms, user_id, std.Io.Clock.real.now(io).toMilliseconds());
     }
     // It is not for screen readers either.
     if (self.hasDialog() or self.create_menu.at != null or self.room_menu.id != null) ui.access.hide(c, body.index);

@@ -64,7 +64,7 @@ Feature work targeted after Z8 for full Element parity.
 | OAuth 2.0, SSO & QR login | Wire the SDK's OAuth 2.0 and legacy SSO flows into sign-in, plus QR code login. |
 | Multi-account support | Switch between and persist multiple isolated Matrix accounts in one window. |
 | QR code device verification | Scan and display QR codes alongside existing SAS verification. |
-| Account & session management | Rename devices, remotely sign out other sessions, change password, manage 3PIDs and deactivate account. |
+| Account management | Change password, manage 3PIDs and deactivate account. |
 
 ### Sync, presence & desktop
 
