@@ -19,7 +19,7 @@ To decode sound, Zatrix starts its own binary again with `--decode-sound`, so th
 
 Linux archives are built on Ubuntu 22.04 and support glibc 2.35 or later. Each Linux job logs the newest glibc symbol version it needs. When GitHub retires those runners, a newer image raises this minimum: update this page and the release notes text.
 
-On macOS, `.m4a` files, MP4 and MOV play with the VideoToolbox and AudioToolbox of the system. Nothing has to be installed.
+On macOS, `.m4a` files, MP4 and MOV play with the VideoToolbox and AudioToolbox of the system, and on Windows with its Media Foundation. Nothing has to be installed, but for the N editions of Windows, which need the Media Feature Pack. Without it these files offer only **Save as...**. All these libraries are loaded at runtime: on Windows `mfplat.dll`, `msmpeg2vdec.dll` and `msauddecmft.dll`, only from the folder of the system.
 
 ### Optional packages on Linux
 

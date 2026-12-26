@@ -20,7 +20,10 @@ const Text = []const u8;
 const gpa = std.heap.c_allocator;
 
 /// Whether the system can have a decoder for MP4 files, and for WebM files.
-const plays_mp4 = builtin.os.tag == .linux or builtin.os.tag == .macos;
+const plays_mp4 = switch (builtin.os.tag) {
+    .linux, .macos, .windows => true,
+    else => false,
+};
 const plays_webm = builtin.os.tag == .linux;
 /// Below this width the controls take two lines.
 const narrow = 380;

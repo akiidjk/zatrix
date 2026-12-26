@@ -1,6 +1,6 @@
 # 2. Play sound and video in the timeline
 
-Accepted on 2026-12-25: step 1 of the recommendation, and step 2 for Linux. Step 2 for macOS follows on 2026-12-26. Facts were checked on 2026-12-25 against the sources linked below. What could not be checked is listed at the end.
+Accepted on 2026-12-25: step 1 of the recommendation, and step 2 for Linux. Step 2 for macOS and Windows follows on 2026-12-26. Facts were checked on 2026-12-25 against the sources linked below. What could not be checked is listed at the end.
 
 ## What has to play
 
@@ -29,7 +29,7 @@ miniaudio alone does not play voice messages. Its [security policy](https://gith
 
 The systems do not replace this. Safari 18.4 [added Ogg with Opus and Vorbis on macOS 15.4](https://webkit.org/blog/16574/webkit-features-in-safari-18-4/), but that does not say that AVFoundation offers it to other apps, and older versions of macOS lack it.
 
-Nothing in this table decodes AAC, so sound in `.m4a` files and the sound of most videos need a decoder of the system or another library. On Linux and macOS, `.m4a` files play with step 2. On Windows they still offer only **Save as...**.
+Nothing in this table decodes AAC, so sound in `.m4a` files and the sound of most videos need a decoder of the system or another library. With step 2, `.m4a` files play on all three systems.
 
 ### Zig alternatives
 
@@ -103,6 +103,8 @@ In three steps, each with its own approval and dependency PR:
    - Measured on one laptop with ReleaseSafe at full 1080p: H.264 19 ms a picture on average, HEVC 20.2 ms, which is just over the limit, and VP9 16 ms. H.264 in 720p takes 9 ms. The first picture came after 160 to 270 ms.
    - On macOS, VideoToolbox and AudioToolbox instead of AVFoundation. They are what AVFoundation decodes with, but take single packets. AVFoundation wants a URL. A resource loader delegate and an `AVMovie` from memory both failed in a spike, even without a sandbox, and its reader works through other processes, which `(deny default)` does not let the helper reach. So a reader of our own in Zig finds the packets of MP4 and MOV files. It is tested with 3,000 damaged files in every run.
    - The profile of the helper on macOS has no exception. A decoder that starts inside it fails: VideoToolbox looks up a service and opens a driver, and AudioToolbox loads a plug-in. After it has decoded one picture outside, it can open new sessions for H.264 and HEVC of any larger size inside. So the helper first decodes a black picture and a short tone that are part of Zatrix. That needs the video hardware: its software decoder starts a new connection for each session, and those are denied. Every Mac with Apple silicon has the hardware. It takes no video as small as 64x48, which then can only be saved.
+   - On Windows, the decoders of Media Foundation without its source reader. That one starts threads, which begin with the restricted token of the helper and may open nothing, so it failed with "access denied". The registry, which finds a decoder, is closed as well. So the helper loads `msmpeg2vdec.dll` for H.264 and `msauddecmft.dll` for AAC by name, decodes the same picture and tone with them before the sandbox closes, and then gives them the packets of our reader.
+   - No HEVC on Windows: its decoder is an app of the Microsoft Store, which the helper cannot load this way. N editions of Windows have no Media Foundation without the Media Feature Pack. Both offer **Save as...**.
    - WebM plays only on Linux, as the systems of the others read no Matroska and we do not want another reader yet.
 3. **Not B for now.** The reasons are the patents and the parsers we would have to maintain, not the coverage of OpenH264. If the same behavior on every system matters more, B with OpenH264 is the alternative to step 2, after legal advice and a choice of demuxer and AAC decoder. Reconsider dav1d if AV1 becomes common and systems lack it.
 
@@ -144,8 +146,9 @@ The approval covers these, and nothing else. Any other library needs its own, al
 - How the decoders behave in longer fuzzing with coverage. 40 seconds of mutation only finds shallow errors, and checksums in FLAC stop most changes.
 - Which formats people really send, and which H.264 profiles.
 - How well OpenH264 decodes real videos in the Main and High profiles.
-- HE-AAC on macOS. It may play without its highs, or be refused.
-- Whether AVFoundation or Media Foundation read Ogg, and which codecs Media Foundation has beyond H.264 and AAC without an extension from the Store.
+- HE-AAC on macOS and Windows. On macOS it may play without its highs, or be refused.
+- An N edition of Windows. No test runs on one.
+- Whether AVFoundation or Media Foundation read Ogg.
 - Whether GStreamer writes temporary files or can be limited to a list of elements in every distribution, and how Flatpak or musl systems behave.
 - Patent fees for H.264 and AAC. This is not legal advice.
 - The cost of moving frames between processes, and how exact the sound clocks are.

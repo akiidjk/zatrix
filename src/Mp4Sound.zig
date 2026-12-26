@@ -11,6 +11,7 @@ const gpa = std.heap.c_allocator;
 
 const Decoder = switch (builtin.os.tag) {
     .macos => @import("VideoToolbox.zig").Sound,
+    .windows => @import("MediaFoundation.zig").Sound,
     else => Fake,
 };
 

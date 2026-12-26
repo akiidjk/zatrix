@@ -55,9 +55,11 @@ The videos show the number of each picture as eight bits, black or white, in the
 | `av1.webm` | 64x48, 0.4 s | `-c:v libsvtav1 -crf 12 -color_range tv -colorspace smpte170m` |
 | `resized.webm` | 0.4 s of 64x48, then 0.4 s of 32x64, joined with `-f concat -c copy` | `-c:v libvpx -crf 4 -b:v 1M` |
 
-The clips in `src/warm` are part of the program, which decodes them on macOS before the sandbox closes. They are one black picture of 640x360 (`color=black:s=640x360:r=25`, `-frames:v 1`, with `libx264 -x264-params aud=0:sei=0` and `libx265 -tag:v hvc1 -x265-params log-level=none:info=0`) and 0.2 s of `sine=440:r=48000` with `-c:a aac -b:a 64k`.
+The clips in `src/warm` are part of the program, which decodes them on macOS and Windows before the sandbox closes. They are one black picture of 640x360 (`color=black:s=640x360:r=25`, `-frames:v 1`, with `libx264 -x264-params aud=0:sei=0` and `libx265 -tag:v hvc1 -x265-params log-level=none:info=0`) and 0.2 s of `sine=440:r=48000` with `-c:a aac -b:a 64k`.
 
-Tests that decode them need, on Linux, the packages in [release](release.md#optional-packages-on-linux) and are skipped without. `-Drequire-decoders=true` makes them fail instead. CI sets it on macOS, and on Linux after a first run without the packages. WebM files are only decoded on Linux, so these cases are left out on macOS. The tests for a missing library and a missing decoder always run: they start the helper with a library folder of their own.
+Tests that decode them need, on Linux, the packages in [release](release.md#optional-packages-on-linux) and are skipped without. `-Drequire-decoders=true` makes them fail instead. CI sets it on macOS and Windows, and on Linux after a first run without the packages. WebM files are only decoded on Linux and HEVC not on Windows, so these cases are left out there.
+
+Windows has no `fork`, so `src/sandbox_probe.zig` is a small program for one test of `src/sandbox.zig`. The test does each forbidden thing itself, where it has to work, and then has the probe try it inside the sandbox. It listens on 127.0.0.1 only. The tests for a missing library and a missing decoder always run: they start the helper with a library folder of their own.
 
 ## Appearance
 
