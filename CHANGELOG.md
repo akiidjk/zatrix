@@ -3,7 +3,8 @@
 ## Unreleased
 
 - A yellow lock marks encrypted rooms and files, instead of the words "Encrypted" and "Unencrypted". What is not encrypted has no mark. Screen readers still say "Encrypted".
-- Notices such as "File sent" go away after a few seconds and show only in the room or on the screen they are about. One about a failure stays until you leave that place or another notice replaces it.
+- Notices such as "File sent" go away after a few seconds and show only in the room or on the screen they are about. Those of a room show above the composer, also in a narrow window. One about a failure stays until you have seen it and leave that place, or another notice replaces it.
+- Icon buttons, such as the bell and Back in a narrow window, can be reached with Tab, and screen readers say their names.
 - The bell opens **Notifications**: rooms with mentions, other unread rooms and invites, instead of filtering the room list.
 - **Connection** left the rail. It is in **Settings → Account** and the command palette, and the foot of the room list links to it while you are offline, messages wait or the encryption keys are not open. The page says what it is for.
 - The chosen room in the quick switcher is readable in every theme.

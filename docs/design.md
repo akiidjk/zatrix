@@ -16,7 +16,7 @@ The bell of the rail opens the notifications view: rooms with mentions, other un
 
 Mark encryption with a yellow lock (`design.lock`, token `lock`) and no word, and leave out the mark where there is no encryption. The lock carries the label "Encrypted" for screen readers. In a row that is one button, use `design.describeEncrypted` on the row instead. Keep text that explains or warns.
 
-A notice about an action belongs to the room or screen of that action and shows nowhere else. Success goes by itself after five seconds. A failure stays until it was shown and its place is left, or another notice replaces it.
+A notice about an action belongs to the room or screen of that action and shows nowhere else. Success goes by itself after five seconds. A failure stays until it was shown and its place is left, or another notice replaces it. An unread failure holds back notices of its own place only. Room notices show above the composer. Raise none for an error that shows beside what failed.
 
 Group adjacent messages by author. Preserve the reading anchor when history or media arrives. Show unread boundaries, pending sends, retry and jump to latest. Offer compact density and optional bubbles later. Keep drafts per room. Start with reliable multiline text, then add mentions, commands, Markdown, code, emoji, stickers, replies, editing, paste, drop and upload progress.
 

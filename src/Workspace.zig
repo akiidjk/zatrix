@@ -68,6 +68,8 @@ const Notice = struct {
     seen: bool = false,
     /// When it goes by itself, once that is known.
     until: ?f64 = null,
+    /// The transfers above the composer say it too.
+    is_transfer: bool = false,
 
     /// Only what is `done` goes by itself.
     const Kind = enum { progress, done, failed };
@@ -79,12 +81,16 @@ const Notice = struct {
         settings,
         search,
 
-        fn ofRoom(id: Text) Place {
+        pub fn ofRoom(id: Text) Place {
             return .{ .room = std.hash.Wyhash.hash(0, id) };
         }
     };
 
     const seconds = 5;
+
+    fn isUnread(self: Notice) bool {
+        return self.kind == .failed and !self.seen;
+    }
 };
 
 pub const InspectedDevices = struct {
@@ -291,6 +297,10 @@ typing_last_sent_ms: i64 = 0,
 typing_last_hash: u64 = 0,
 setup: EncryptionSetup = .{},
 action_notice: ?Notice = null,
+/// Failures nobody read yet, at most one for each place. `action_notice` has its place not in here.
+waiting_failures: std.ArrayList(Notice) = .empty,
+/// Where an action was started, by its ID, if its request does not say.
+action_places: std.AutoHashMapUnmanaged(u64, Notice.Place) = .empty,
 
 fn draftEntryAlloc(self: *Workspace, room_id: Text) !*Draft {
     if (self.drafts.getPtr(room_id)) |entry| return entry;
@@ -353,11 +363,39 @@ fn trackScrollId(self: *Workspace, id: u64) void {
 }
 
 fn setNotice(self: *Workspace, place: Notice.Place, kind: Notice.Kind, msg: Text) void {
-    // There is one at a time, and a failure waits until it was read.
-    if (self.action_notice) |old| if (old.kind == .failed and !old.seen and kind != .failed) return;
+    self.putNotice(place, kind, msg, false);
+}
+
+/// Shows one notice at a time. An unread failure gives way only to another failure of its place,
+/// and waits while a notice of another place shows.
+fn putNotice(self: *Workspace, place: Notice.Place, kind: Notice.Kind, msg: Text, is_transfer: bool) void {
+    self.recallFailure(place);
+    if (self.action_notice) |old| if (old.isUnread()) {
+        if (!std.meta.eql(old.place, place)) {
+            self.waiting_failures.append(gpa, old) catch return;
+            self.action_notice = null;
+        } else if (kind != .failed or is_transfer) return;
+    };
     const text = gpa.dupe(u8, msg) catch return;
     self.clearNotice();
-    self.action_notice = .{ .text = text, .kind = kind, .place = place };
+    // The row of a failed transfer keeps saying it, and a retry there would leave this behind.
+    self.action_notice = .{ .text = text, .kind = kind, .place = place, .is_transfer = is_transfer, .seen = is_transfer and kind == .failed };
+}
+
+/// Makes the failure that waits for `place` the current notice.
+fn recallFailure(self: *Workspace, place: Notice.Place) void {
+    for (self.waiting_failures.items, 0..) |*waiting, index| {
+        if (!std.meta.eql(waiting.place, place)) continue;
+        const current = self.action_notice;
+        self.action_notice = waiting.*;
+        if (current != null and current.?.isUnread()) {
+            waiting.* = current.?;
+        } else {
+            if (current) |old| gpa.free(old.text);
+            _ = self.waiting_failures.swapRemove(index);
+        }
+        return;
+    }
 }
 
 fn clearNotice(self: *Workspace) void {
@@ -399,6 +437,7 @@ fn placeOf(self: *const Workspace, request: Inbox.Action.Request) Notice.Place {
 
 /// Forgets a notice whose time is over, or whose place was left after it was read there.
 fn settleNotice(self: *Workspace, c: *ui.Context) void {
+    if (self.currentPlace()) |place| self.recallFailure(place);
     const notice = if (self.action_notice) |*n| n else return;
     if (notice.seen and !std.meta.eql(@as(?Notice.Place, notice.place), self.currentPlace())) return self.clearNotice();
     if (notice.kind != .done) return;
@@ -599,7 +638,7 @@ pub fn requestFetchMedia(self: *Workspace, source: matrix.media_events.Source, c
         return null;
     };
     self.trackTransfer(id, .download, label, cache_key);
-    self.setNotice(self.roomPlace(), .progress, "Downloading…");
+    self.putNotice(self.roomPlace(), .progress, "Downloading…", true);
     return id;
 }
 
@@ -636,7 +675,7 @@ pub fn requestSaveMedia(self: *Workspace, source: matrix.media_events.Source, pa
         return null;
     };
     self.trackTransfer(id, .save, label, null);
-    self.setNotice(self.roomPlace(), .progress, "Saving…");
+    self.putNotice(self.roomPlace(), .progress, "Saving…", true);
     return id;
 }
 
@@ -745,10 +784,17 @@ fn stagedKey(c: *ui.Context, id: u64) Text {
     return c.print("staged:{d}", .{id});
 }
 
-fn setNotifyMode(self: *Workspace, room: Text, mode: Inbox.PushRules.Mode) void {
-    const id = self.worker.submit(.{ .set_room_notifications = .{ .room_id = room, .mode = mode } }) orelse
-        return self.setNotice(.ofRoom(room), .failed, "Could not change notifications.");
+fn setNotifyMode(self: *Workspace, room: Text, mode: Inbox.PushRules.Mode, place: Notice.Place) void {
+    const id = self.submitFrom(place, .{ .set_room_notifications = .{ .room_id = room, .mode = mode } }) orelse
+        return self.setNotice(place, .failed, "Could not change notifications.");
     self.echoes.setMode(room, mode, id);
+}
+
+/// Tells a failure of `request` at `place`, whatever is open by then.
+pub fn submitFrom(self: *Workspace, place: Notice.Place, request: Inbox.Action.Request) ?u64 {
+    const id = self.worker.submit(request) orelse return null;
+    self.action_places.put(gpa, id, place) catch {};
+    return id;
 }
 
 fn submitSilentAction(self: *Workspace, id: ?u64) void {
@@ -830,6 +876,9 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     if (self.selected) |id| gpa.free(id);
     if (self.space_id) |id| gpa.free(id);
     self.clearNotice();
+    for (self.waiting_failures.items) |notice| gpa.free(notice.text);
+    self.waiting_failures.deinit(gpa);
+    self.action_places.deinit(gpa);
     self.query.deinit();
     self.overlay_query.deinit();
     self.command_query.deinit();
@@ -1427,10 +1476,13 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             continue;
         }
         const transfer_idx = self.findTransferIndex(act.id);
-        const place = if (transfer_idx) |ti| self.transfers.items[ti].place else self.placeOf(act.request);
+        const started = self.action_places.fetchRemove(act.id);
+        const place = if (transfer_idx) |ti| self.transfers.items[ti].place else if (started) |entry| entry.value else self.placeOf(act.request);
+        // A failure that shows beside what failed needs no notice.
+        var is_told = false;
         var moved_action = false;
         if (!is_silent) any = true;
-        if (act.request == .set_device_trust) self.trustChanged(act.request.set_device_trust.user_id, act.request.set_device_trust.device_id, outcome == .done);
+        if (act.request == .set_device_trust) is_told = self.trustChanged(act.request.set_device_trust.user_id, act.request.set_device_trust.device_id, outcome == .done, place);
         switch (outcome) {
             .done => {
                 if (transfer_idx) |ti| {
@@ -1528,7 +1580,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                         }
                     }
                 }
-                if (!is_silent) self.setNotice(place, .done, "Download finished");
+                if (!is_silent) self.putNotice(place, .done, "Download finished", true);
             },
             .sent => {
                 if (transfer_idx) |ti| {
@@ -1537,7 +1589,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 }
                 self.reader.dirty = true;
                 self.media_reader.dirty = true;
-                self.setNotice(place, .done, "File sent");
+                self.putNotice(place, .done, "File sent", true);
             },
             .failed => |fail| {
                 if (transfer_idx) |ti| {
@@ -1555,19 +1607,16 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                         }
                     }
                 }
-                if (act.request == .pin_message) {
+                if (act.request == .pin_message and std.mem.eql(u8, act.request.pin_message.room_id, self.selected orelse "")) {
+                    is_told = true;
                     self.message_actions.notice = if (act.request.pin_message.pinned) "Could not pin the message." else "Could not unpin the message.";
                 }
-                if (!is_silent) {
+                if (!is_silent and !is_told) {
                     var msg_buf: [96]u8 = undefined;
                     const txt = std.fmt.bufPrint(&msg_buf, "Action failed: {s}", .{fail.kind.text()}) catch "Action failed";
                     // The user canceled it, so it is no news.
                     const is_canceled = fail.kind == .canceled;
-                    self.setNotice(place, if (is_canceled) .done else .failed, txt);
-                    // Its row among the transfers keeps saying it, and a retry there would leave this behind.
-                    if (transfer_idx != null and !is_canceled) if (self.action_notice) |*notice| {
-                        notice.seen = true;
-                    };
+                    self.putNotice(place, if (is_canceled) .done else .failed, txt, transfer_idx != null);
                 }
             },
             else => {},
@@ -1579,19 +1628,22 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
     return any;
 }
 
-/// Reads the devices again, or marks the one that stayed as it was.
-fn trustChanged(self: *Workspace, user_id: Text, device_id: Text, done: bool) void {
-    const inspected = self.inspected_devices orelse return;
-    if (!std.mem.eql(u8, inspected.user_id, user_id)) return;
+/// Reads the devices again, or marks the one that stayed as it was. True if that mark shows.
+fn trustChanged(self: *Workspace, user_id: Text, device_id: Text, done: bool, place: Notice.Place) bool {
+    const inspected = self.inspected_devices orelse return false;
+    if (!std.mem.eql(u8, inspected.user_id, user_id)) return false;
     if (!done) {
-        for (inspected.devices) |*device| {
-            if (std.mem.eql(u8, device.device_id, device_id)) device.failed = true;
-        }
-        return;
+        const is_open = self.main_view == .timeline and self.side_panel_open and self.side_panel_tab == .members;
+        for (inspected.devices) |*device| if (std.mem.eql(u8, device.device_id, device_id)) {
+            device.failed = true;
+            return is_open;
+        };
+        return false;
     }
     if (self.devices_target_user) |old| gpa.free(old);
     self.devices_target_user = gpa.dupe(u8, user_id) catch null;
-    self.devices_action_id = self.worker.submit(.{ .user_devices = .{ .user_id = user_id } });
+    self.devices_action_id = self.submitFrom(place, .{ .user_devices = .{ .user_id = user_id } });
+    return false;
 }
 
 pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("matrix").auth.Session, store: SecretStore, remembered: bool) ?Text {
@@ -1881,9 +1933,6 @@ fn viewSidePanel(
             if (!is_preview) {
                 const mgmt = design.sectionCard(c, sys);
                 ui.text(c, "Room management", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
-                if (self.noticeAt(.ofRoom(room.id))) |msg| {
-                    ui.text(c, msg, .{ .size = 11, .color = tk.info, .wrap = true });
-                }
                 const inv_submitted = ui.textField(c, &self.invite_input, .{
                     .placeholder = "@user:server.org",
                     .width = .fill,
@@ -1927,7 +1976,7 @@ fn viewSidePanel(
             }
 
             if (room.notify_mode) |mode| if (Notifications.roomModeView(c, sys, mode)) |picked| {
-                self.setNotifyMode(room.id, picked);
+                self.setNotifyMode(room.id, picked, .ofRoom(room.id));
                 c.changed = true;
             };
 
@@ -2008,7 +2057,7 @@ fn viewSidePanel(
                         if (ui.button(c, "Devices", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                             if (self.devices_target_user) |old| gpa.free(old);
                             self.devices_target_user = gpa.dupe(u8, member.user_id) catch null;
-                            self.devices_action_id = self.worker.submit(.{ .user_devices = .{ .user_id = member.user_id } });
+                            self.devices_action_id = self.submitFrom(.ofRoom(room.id), .{ .user_devices = .{ .user_id = member.user_id } });
                             c.changed = true;
                         }
                         act_row.end();
@@ -2027,7 +2076,7 @@ fn viewSidePanel(
                                     if (dev.blocked) design.statusChip(c, sys, "Blocked", .danger) else design.statusChip(c, sys, if (trusted) "Verified" else "Unverified", if (trusted) .success else .warning);
                                     drow.end();
                                     if (ui.button(c, if (dev.blocked) "Unblock" else "Block device", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-                                        _ = self.worker.submit(.{ .set_device_trust = .{ .user_id = member.user_id, .device_id = dev.device_id, .trust = if (dev.blocked) .unset else .blacklisted } });
+                                        _ = self.submitFrom(.ofRoom(room.id), .{ .set_device_trust = .{ .user_id = member.user_id, .device_id = dev.device_id, .trust = if (dev.blocked) .unset else .blacklisted } });
                                         c.changed = true;
                                     }
                                     if (dev.failed) ui.text(c, "That did not work. Try again.", .{ .size = 11, .color = tk.warning, .wrap = true });
@@ -2561,7 +2610,7 @@ pub fn view(
             .worker = &self.worker,
             .profile = if (session != null) &self.profile else null,
             .avatars = &self.avatars,
-            .notice = if (self.settings.tab == .account) self.noticeAt(.settings) else null,
+            .notice = self.noticeAt(.settings),
             .rooms = rooms,
         });
         switch (s_act) {
@@ -2581,7 +2630,7 @@ pub fn view(
                 c.changed = true;
             },
             .set_room_notifications => |rn| {
-                self.setNotifyMode(rn.room_id, rn.mode);
+                self.setNotifyMode(rn.room_id, rn.mode, .settings);
                 c.changed = true;
             },
             .none => {},
@@ -2804,11 +2853,13 @@ pub fn view(
                 .invites = self.worker.rooms.invites,
                 .answers = &self.invites,
                 .loading = rooms.len == 0 and !self.worker.ready and !self.worker.offline,
+                .failed = rooms.len == 0 and self.worker.storage_failed,
             })) {
                 .none => {},
                 .back => self.main_view = .timeline,
                 .open => |id| {
-                    self.queueSelect(id);
+                    // Selecting it again would close its thread and its reply.
+                    if (!std.mem.eql(u8, id, self.selected orelse "")) self.queueSelect(id);
                     self.show_room = true;
                     self.main_view = .timeline;
                     c.frameIn(0);
@@ -3195,6 +3246,10 @@ pub fn view(
     }
 
     self.message_actions.failures(c, system);
+    const is_transfer = if (self.action_notice) |notice| notice.is_transfer else false;
+    if (!is_transfer) if (self.noticeAt(.ofRoom(room.id))) |msg| {
+        ui.text(c, msg, .{ .size = 11, .color = if (self.action_notice.?.kind == .failed) tk.warning else tk.on_surface_variant, .wrap = true });
+    };
 
     if (session == null) {
         ui.text(c, if (room.encrypted) "Encrypted rooms are read only until encryption is ready." else "Preview mode. Sign in to send messages.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
@@ -3766,18 +3821,24 @@ test {
     _ = ImageCache;
 }
 
-test "an unread failure waits in its room, and no success takes its place" {
+test "an unread failure waits in its room, and no success there takes its place" {
     var ws: Workspace = .{};
     defer ws.deinit(std.testing.io);
     ws.selected = try gpa.dupe(u8, "!b:test");
     ws.setNotice(.ofRoom("!a:test"), .failed, "Could not send invitation.");
-    ws.setNotice(ws.roomPlace(), .done, "File sent");
-    try std.testing.expectEqual(null, ws.noticeAt(ws.roomPlace()));
+    // It holds nothing back in another place.
+    ws.setNotice(ws.roomPlace(), .done, "File saved");
+    try std.testing.expectEqualStrings("File saved", ws.noticeAt(ws.roomPlace()).?);
+    ws.setNotice(.spaces, .failed, "Could not send the request.");
+    ws.setNotice(.ofRoom("!a:test"), .done, "Joined room");
     try std.testing.expectEqualStrings("Could not send invitation.", ws.noticeAt(.ofRoom("!a:test")).?);
     // It was read.
-    ws.setNotice(ws.roomPlace(), .done, "File sent");
-    try std.testing.expectEqualStrings("File sent", ws.noticeAt(ws.roomPlace()).?);
-    try std.testing.expectEqual(null, ws.noticeAt(.spaces));
+    ws.setNotice(.ofRoom("!a:test"), .done, "Joined room");
+    try std.testing.expectEqualStrings("Joined room", ws.noticeAt(.ofRoom("!a:test")).?);
+    // Each frame does this for the place that is open.
+    ws.recallFailure(.spaces);
+    try std.testing.expectEqualStrings("Could not send the request.", ws.noticeAt(.spaces).?);
+    try std.testing.expectEqual(null, ws.noticeAt(.settings));
 }
 
 test "timeline keeps anchored message steady when an above-viewport message expands" {

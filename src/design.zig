@@ -1001,10 +1001,15 @@ pub fn iconButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool,
     const bg = if (active) sys.tokens.surface_high else sys.tokens.surface_lowest.alpha(0);
     var box = ui.div(c).size(30, 30).rounded(sys.radius).bg(bg).center().hover(sys.tokens.surface_high).control();
     if (active) box = box.border(sys.tokens.outline_variant).borderW(1);
-    if (help_text) |tip| box = box.tooltip(tip, .{});
+    if (help_text) |tip| {
+        box = box.tooltip(tip, .{});
+        ui.access.describe(c, box.index, .{ .role = .button, .label = tip, .selected = active });
+    }
+    const it = c.interact(box.index, .{ .focusable = true });
     icon(c, kind, 16, if (active) sys.theme.text else sys.tokens.on_surface_variant);
     box.end();
-    return box.clicked();
+    if (it.clicked) c.changed = true;
+    return it.clicked;
 }
 
 pub fn railButton(

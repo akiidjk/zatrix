@@ -4185,6 +4185,71 @@ test "the bell opens what is new in all rooms, mentions first, and an entry open
     tester.settle(0.2);
     try std.testing.expectEqual(.timeline, state.workspace.main_view);
     try std.testing.expectEqualStrings("design", state.workspace.selected.?);
+
+    // The room that is open already stays as it is.
+    state.workspace.setActiveThreadRoot("$s1");
+    try clickRect(&tester, labelRect(&tester, "Notifications", 0));
+    try clickRect(&tester, textRect(&tester, "Zatrix design", main_area));
+    try std.testing.expectEqual(.timeline, state.workspace.main_view);
+    try std.testing.expectEqualStrings("$s1", state.workspace.active_thread_root.?);
+}
+
+fn pressLabel(tester: *ui.Tester, label: []const u8) !void {
+    for (0..60) |_| {
+        tester.key(.tab);
+        for (tester.ctx.a11y_items.items) |item| if (item.id == tester.ctx.focus and std.mem.eql(u8, item.label, label)) {
+            tester.key(.enter);
+            tester.settle(0.2);
+            return;
+        };
+    }
+    return error.NotReachable;
+}
+
+test "the icon buttons of the narrow layout have names and work by keyboard" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 375, .height = 680 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    try pressLabel(&tester, "Notifications");
+    try std.testing.expect(tester.hasText("Mentions") and !tester.hasText("Conversations"));
+    try pressLabel(&tester, "Back");
+    try std.testing.expect(tester.hasText("Conversations"));
+}
+
+test "an encrypted picture in the side panel keeps its lock once it is loaded" {
+    const ImageCache = @import("ui/ImageCache.zig");
+    const Scene = struct {
+        files: @import("ui/MediaFiles.zig") = .{},
+        cache: ImageCache = .{},
+        playback: @import("ui/Playback.zig") = .{},
+        messages: [1]Inbox.Message,
+
+        fn view(self: *@This(), c: *ui.Context) void {
+            _ = self.files.viewPanel(c, design.presets[0], &self.messages, &self.cache, &self.playback, false);
+        }
+    };
+    var url = "mxc://matrix.test/sealed".*;
+    const source: matrix.media_events.Source = .{ .encrypted = .{ .url = &url, .key = @splat(1), .iv = @splat(2), .sha256 = @splat(3) } };
+    var scene: Scene = .{ .messages = .{.{ .sender = "@bob:matrix.test", .time = "10:00", .body = "a.png", .media = .{ .msgtype = .image, .body = "a.png", .source = source } }} };
+    defer scene.cache.deinit();
+    defer scene.playback.deinit();
+    var px: [16 * 16 * 4]u8 = @splat(255);
+    const png = try ui.png.encode(gpa, .{ .bytes = &px, .width = 16, .height = 16 });
+    defer gpa.free(png);
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&scene, Scene.view), .{ .width = 400, .height = 400 });
+    defer tester.deinit();
+    tester.settle(0.1);
+    try std.testing.expect(labelRect(&tester, "Encrypted", 0) != null);
+    var key: [256]u8 = undefined;
+    try std.testing.expect(scene.cache.put(ImageCache.sourceKey(&key, source).?, png, "image/png"));
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try std.testing.expect(pictureRect(&tester, png, false) != null);
+    try std.testing.expect(labelRect(&tester, "Encrypted", 0) != null);
 }
 
 test "the notifications view shows invites and answers them" {

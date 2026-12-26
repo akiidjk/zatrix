@@ -211,6 +211,7 @@ pub fn view(
     const inner = ui.div(c).column().wFull().maxW(760).gap(20);
     defer inner.end();
 
+    if (e2ee.notice) |msg| ui.text(c, msg, .{ .size = 12, .color = tk.info, .wrap = true });
     switch (self.tab) {
         .appearance => self.viewAppearance(c, sys, preset, custom, compact),
         .account => {
@@ -424,10 +425,6 @@ fn viewAccount(
     };
     design.statusChip(c, sys, chip[0], chip[1]);
     sec_hdr.end();
-
-    if (e2ee.notice) |msg| {
-        ui.text(c, msg, .{ .size = 12, .color = tk.info, .wrap = true });
-    }
 
     if (is_preview) {
         ui.text(c, "Sign in to verify devices and recover encrypted messages.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });

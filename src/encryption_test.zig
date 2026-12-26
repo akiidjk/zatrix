@@ -696,3 +696,45 @@ test "a member's device is blocked and unblocked" {
     try a.waitText("Block device");
     try std.testing.expect(!a.tester.hasText("Blocked"));
 }
+
+test "a failure about devices is told once, in the room where it was asked for" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var b: Device = undefined;
+    try b.start(&hub, 1);
+    defer b.deinit();
+    b.openSecurity();
+    try b.waitText("Set up encryption");
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    const ws = &a.state.workspace;
+    ws.side_panel_open = true;
+    ws.side_panel_tab = .members;
+    a.frame();
+    try a.click("Devices");
+    try a.waitText("Block device");
+    // The device is gone by the time it is blocked.
+    @memset(ws.inspected_devices.?.devices[0].device_id, 'X');
+    try a.click("Block device");
+    try a.waitText("That did not work. Try again.");
+    try std.testing.expectEqual(null, ws.action_notice);
+    // Nothing is told in a panel that is closed.
+    ws.side_panel_open = false;
+    _ = ws.worker.submit(.{ .set_device_trust = .{ .user_id = ws.inspected_devices.?.user_id, .device_id = ws.inspected_devices.?.devices[0].device_id, .trust = .blacklisted } }) orelse return error.SubmitRefused;
+    try a.waitText("Action failed: not possible right now");
+
+    // Another room is open when the answer comes.
+    gpa.free(ws.selected.?);
+    ws.selected = try gpa.dupe(u8, "!elsewhere:matrix.test");
+    _ = ws.submitFrom(.ofRoom(room), .{ .set_device_trust = .{ .user_id = ws.inspected_devices.?.user_id, .device_id = ws.inspected_devices.?.devices[0].device_id, .trust = .blacklisted } }) orelse return error.SubmitRefused;
+    try a.idle();
+    a.frame();
+    try std.testing.expect(!a.tester.containsText("Action failed: "));
+    gpa.free(ws.selected.?);
+    ws.selected = try gpa.dupe(u8, room);
+    a.frame();
+    try std.testing.expect(a.tester.containsText("Action failed: "));
+}

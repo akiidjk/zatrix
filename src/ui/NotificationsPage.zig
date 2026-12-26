@@ -13,6 +13,8 @@ pub const Data = struct {
     answers: *Invites,
     /// No room is known yet, so nothing says that the user is up to date.
     loading: bool,
+    /// The storage gives no rooms.
+    failed: bool,
 };
 
 pub const Action = union(enum) { none, back, open: Text, answer: Invites.Choice };
@@ -62,7 +64,10 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
     if (shown == 0) {
         const empty = ui.div(c).column().wFull().p(24).itemsCenter().gap(8);
         defer empty.end();
-        if (data.loading) {
+        if (data.failed) {
+            design.icon(c, .warning, 22, tk.warning);
+            ui.text(c, "The rooms could not be loaded", .{ .size = sys.scaleFont(14), .weight = .semibold });
+        } else if (data.loading) {
             ui.text(c, "Loading rooms…", .{ .size = 12, .color = tk.on_surface_variant });
         } else {
             design.icon(c, .check_circle, 22, tk.on_surface_variant);
