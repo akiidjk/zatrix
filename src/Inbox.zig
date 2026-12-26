@@ -12,6 +12,7 @@ pub const Notices = @import("client/Notices.zig");
 pub const PushRules = @import("client/PushRules.zig");
 pub const Moderation = @import("client/Moderation.zig");
 const Search = @import("client/Search.zig");
+const Direct = @import("client/Direct.zig");
 const player_view = @import("ui/MediaPlayer.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
@@ -33,6 +34,10 @@ pub const Room = struct {
     notification_count: u64 = 0,
     highlight_count: u64 = 0,
     joined_member_count: u64 = 0,
+    /// The other user, if the account lists the room as a direct chat.
+    direct_user: ?Text = null,
+    /// That user left, or was removed.
+    direct_left: bool = false,
     /// Null until the push rules of the account are synced.
     notify_mode: ?PushRules.Mode = null,
     members: []const RoomMember = &.{},
@@ -116,6 +121,13 @@ pub const Message = struct {
     mentions_room: bool = false,
     /// Relates to another event by a `rel_type`, so it cannot start a thread.
     has_rel_type: bool = false,
+    /// It is no message: `sender` pinned one here.
+    pin: ?Pin = null,
+
+    pub const Pin = struct {
+        /// The pinned message, if the event tells which one is new.
+        event_id: ?Text = null,
+    };
 };
 
 pub fn utcDay(timestamp_ms: u64) u64 {
@@ -175,6 +187,26 @@ pub fn string(value: std.json.Value, key: Text) ?Text {
 }
 
 pub fn title(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text) !Text {
+    if (try givenTitle(a, room)) |given| return given;
+    return if (room.heroes.len > 0) a.dupe(u8, room.heroes[0]) else id;
+}
+
+const Peer = struct { name: ?Text = null, left: bool = false };
+
+/// The other user of a direct chat, who names it as long as nobody else did.
+fn directPeer(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, user_id: Text) !Peer {
+    const doc = try stateDoc(room, "m.room.member", user_id) orelse return .{ .name = try a.dupe(u8, user_id) };
+    defer doc.deinit();
+    const content = field(doc.value, "content") orelse return .{ .name = try a.dupe(u8, user_id) };
+    const membership = string(content, "membership") orelse "";
+    return .{
+        .name = try a.dupe(u8, string(content, "displayname") orelse user_id),
+        .left = std.mem.eql(u8, membership, "leave") or std.mem.eql(u8, membership, "ban"),
+    };
+}
+
+/// The name or main address of the room.
+fn givenTitle(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) !?Text {
     for ([_]Text{ "m.room.name", "m.room.canonical_alias" }, [_]Text{ "name", "alias" }) |kind, key| {
         const raw = room.stateEvent(kind, "") orelse continue;
         var doc = matrix.parseJson(gpa, raw.bytes) catch |err| switch (err) {
@@ -183,9 +215,9 @@ pub fn title(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text)
         };
         defer doc.deinit();
         const content = field(doc.value, "content") orelse continue;
-        if (string(content, key)) |name| return a.dupe(u8, name);
+        if (string(content, key)) |name| return try a.dupe(u8, name);
     }
-    return if (room.heroes.len > 0) a.dupe(u8, room.heroes[0]) else id;
+    return null;
 }
 
 fn invite(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text, user_id: Text) !Invite {
@@ -217,6 +249,36 @@ fn stateDoc(room: *const matrix.SyncStore.Room, kind: Text, state_key: Text) !?s
         error.OutOfMemory => return err,
         else => null,
     };
+}
+
+/// The row for a change of the pinned messages, or null if it pins nothing. `before` holds the pinned
+/// messages up to here where the timeline showed them.
+fn pinRow(a: std.mem.Allocator, event: std.json.Value, before: ?std.json.Value) !?Message {
+    // Without a state key anyone may send it.
+    const state_key = field(event, "state_key") orelse return null;
+    if (state_key != .string or state_key.string.len != 0) return null;
+    const now = pinnedIn(field(event, "content")) orelse return null;
+    const old = if (field(event, "unsigned")) |unsigned| pinnedIn(field(unsigned, "prev_content")) orelse before else before;
+    var pin: Message.Pin = .{};
+    if (old != null or now.array.items.len == 1) {
+        const added = for (0..now.array.items.len) |i| {
+            const item = now.array.items[now.array.items.len - 1 - i];
+            if (item != .string) continue;
+            const known = if (old) |list| for (list.array.items) |other| {
+                if (other == .string and std.mem.eql(u8, other.string, item.string)) break true;
+            } else false else false;
+            if (!known) break item.string;
+        } else return null;
+        pin.event_id = try a.dupe(u8, added);
+    } else if (now.array.items.len == 0) return null;
+    var row = try messageEnvelope(a, event, "") orelse return null;
+    row.pin = pin;
+    return row;
+}
+
+fn pinnedIn(content: ?std.json.Value) ?std.json.Value {
+    const list = field(content orelse return null, "pinned") orelse return null;
+    return if (list == .array) list else null;
 }
 
 fn messageFromValue(a: std.mem.Allocator, event: std.json.Value) !?Message {
@@ -850,6 +912,7 @@ pub const Worker = struct {
         var rules_arena: std.heap.ArenaAllocator = .init(gpa);
         defer rules_arena.deinit();
         const rules = try PushRules.ruleset(rules_arena.allocator(), &sync_client.store);
+        const direct = try Direct.rooms(rules_arena.allocator(), &sync_client.store);
         var iter = sync_client.store.rooms.iterator();
         while (iter.next()) |entry| {
             if (entry.value_ptr.membership == .invite) {
@@ -873,9 +936,13 @@ pub const Worker = struct {
             var avatars: std.StringHashMapUnmanaged(Text) = .empty;
             const members = try extractMembers(a, entry.value_ptr, &avatars);
             const member_count = @max(entry.value_ptr.joined_member_count, @as(u64, members.len));
+            const other = direct.get(id);
+            const peer: Peer = if (other) |user| try directPeer(a, entry.value_ptr, user) else .{};
             try list.append(a, .{
                 .id = id,
-                .title = try title(a, entry.value_ptr, id),
+                .title = try givenTitle(a, entry.value_ptr) orelse peer.name orelse try title(a, entry.value_ptr, id),
+                .direct_user = if (other) |user| try a.dupe(u8, user) else null,
+                .direct_left = peer.left,
                 .encrypted = encrypted,
                 .notification_count = entry.value_ptr.notification_count,
                 .highlight_count = entry.value_ptr.highlight_count,
@@ -1180,6 +1247,7 @@ pub const Worker = struct {
             else => {},
         }
         if (try Moderation.run(io, a, http, ctx.session, &self.client.?.store, action.request)) |outcome| return outcome;
+        if (try Direct.run(io, a, http, ctx.session, action.request)) |outcome| return outcome;
         if (try RoomActions.run(io, a, http, ctx.session, db, action.request)) |outcome| return outcome;
         return self.crypto.run(.{ .io = io, .a = a, .http = http, .session = ctx.session, .rooms = &self.client.?.store }, action.request);
     }
@@ -2237,6 +2305,7 @@ pub const Reader = struct {
         const own_reactions = try ownReactions(wa, &rel_view, relation_events.items, key.user_id);
 
         var list: std.ArrayList(Message) = .empty;
+        var pinned: ?std.json.Value = null;
         // Iterate oldest -> newest (loaded was queried newest -> oldest).
         var idx = loaded.items.len;
         while (idx > 0) {
@@ -2246,6 +2315,15 @@ pub const Reader = struct {
             const relation = matrix.relations.decode(row.value);
             if (relation == .redaction or relation == .reaction or relation == .edit) continue;
 
+            if (std.mem.eql(u8, kind, "m.room.pinned_events")) {
+                defer pinned = pinnedIn(field(row.value, "content")) orelse pinned;
+                if (options.filter == .media or row.encrypted) continue;
+                var pin = try pinRow(a, row.value, pinned) orelse continue;
+                pin.position = row.position;
+                pin.event_id = row.event_id;
+                try list.append(a, pin);
+                continue;
+            }
             const is_message = std.mem.eql(u8, kind, "m.room.message");
             const is_undecrypted = row.encrypted and !row.decrypted;
             if (!is_message and !is_undecrypted) continue;
@@ -3415,4 +3493,30 @@ test "Reader reverts requested_limit on failed loadOlder so next retry does not 
     try std.testing.expectEqual(@as(usize, 100), reader.limit);
     try std.testing.expectEqual(@as(usize, 100), reader.messages.items.len);
     try std.testing.expect(reader.has_older);
+}
+
+test "a pin row names the message that is new in the list, and an unpin makes none" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Case = struct { json: Text, before: ?Text = null, row: bool = true, id: ?Text = null };
+    const head = "{\"type\":\"m.room.pinned_events\",\"sender\":\"@a:x\",\"origin_server_ts\":1,";
+    for ([_]Case{
+        .{ .json = head ++ "\"state_key\":\"\",\"content\":{\"pinned\":[\"$1\"]}}", .id = "$1" },
+        .{ .json = head ++ "\"state_key\":\"\",\"content\":{\"pinned\":[\"$2\",\"$1\"]},\"unsigned\":{\"prev_content\":{\"pinned\":[\"$1\"]}}}", .id = "$2" },
+        .{ .json = head ++ "\"state_key\":\"\",\"content\":{\"pinned\":[\"$1\",\"$2\"]}}", .before = "{\"pinned\":[\"$2\"]}", .id = "$1" },
+        // Which one is new is unknown.
+        .{ .json = head ++ "\"state_key\":\"\",\"content\":{\"pinned\":[\"$1\",\"$2\"]}}" },
+        .{ .json = head ++ "\"state_key\":\"\",\"content\":{\"pinned\":[\"$1\"]},\"unsigned\":{\"prev_content\":{\"pinned\":[\"$1\",\"$2\"]}}}", .row = false },
+        .{ .json = head ++ "\"state_key\":\"\",\"content\":{\"pinned\":[]}}", .row = false },
+        .{ .json = head ++ "\"state_key\":\"\",\"content\":{\"pinned\":[7]}}", .row = false },
+        .{ .json = head ++ "\"state_key\":\"\",\"content\":{}}", .row = false },
+        .{ .json = head ++ "\"content\":{\"pinned\":[\"$1\"]}}", .row = false },
+    }) |case| {
+        const event = try std.json.parseFromSliceLeaky(std.json.Value, a, case.json, .{ .parse_numbers = false });
+        const before = if (case.before) |text| pinnedIn(try std.json.parseFromSliceLeaky(std.json.Value, a, text, .{})) else null;
+        const row = try pinRow(a, event, before);
+        try std.testing.expectEqual(case.row, row != null);
+        if (case.id) |id| try std.testing.expectEqualStrings(id, row.?.pin.?.event_id.?) else if (row) |found| try std.testing.expectEqual(null, found.pin.?.event_id);
+    }
 }

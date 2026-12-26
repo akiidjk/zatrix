@@ -12,6 +12,14 @@ A new recovery key is shown once and stored nowhere by Zatrix. It leaves the app
 
 Saved sessions and crypto store passphrases are protected by the OS for the current user, not against other programs that run as that user. This applies to DPAPI on Windows in particular. See [architecture](ARCHITECTURE.md#read-only-workspace-and-session-restoration).
 
+## Links from other people
+
+For a card below a message, Zatrix asks the homeserver about the linked page with `GET /_matrix/client/v1/media/preview_url`. It never connects to the page, so the page does not learn the IP address of the reader, and a link cannot reach the network of the reader. The picture also comes from the homeserver: an `og:image` that is no `mxc://` address is ignored.
+
+The homeserver does fetch the page, so a message could aim it at something internal. `src/client/LinkPreview.zig` asks only about `http` and `https` addresses with a public host name and the default port. It refuses every IP address in any notation, names without a dot, names of local networks such as `.local` and `.internal`, characters outside ASCII, and addresses with a user name. It cannot know what a public name resolves to. That check belongs to the homeserver, as `url_preview_ip_range_blacklist` in Synapse. The fragment of a link stays on the device, as it can hold a key.
+
+In an encrypted room, asking would tell the homeserver which links are in the messages. Previews are off there unless the user turns them on. The answer is bounded text, control and direction characters are removed, and the card always shows the real host. A click opens the address of the message, never one that the page gave.
+
 ## Sound from other people
 
 libopus and miniaudio are C and read what others send, so a helper process runs them, not the app. On Linux other helpers, with their own profile, read MP4 and WebM files with the GStreamer of the system: one for the sound, and one for the pictures of a video. The app takes no picture that is larger than it asked for. It gets the clip through a pipe and no arguments, files or environment that say anything about it, and returns only samples, which the app checks. It holds no token, key or message. Zatrix never writes a clip or its samples to a file, but the system can write memory to the disk when it swaps or hibernates. The app and the helper wipe them, but copies in the sound system are out of reach, and a helper that has to be killed leaves its memory to the system. If a step of the sandbox fails, the clip does not play.

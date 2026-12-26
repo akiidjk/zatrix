@@ -19,10 +19,10 @@ pub const Tab = enum(usize) {
 
     fn label(self: Tab) []const u8 {
         return switch (self) {
-            .appearance => "Appearance & theme",
-            .account => "Account & E2EE security",
+            .appearance => "Appearance",
+            .account => "Account and encryption",
             .notifications => "Notifications",
-            .accessibility => "Accessibility & layout",
+            .accessibility => "Accessibility",
             .shortcuts => "Keyboard shortcuts",
             .privacy => "Privacy",
             .chat => "Chat",
@@ -91,7 +91,8 @@ notification_mode: usize = 0,
 system_notifications: enum { available, unavailable, failing } = .unavailable,
 send_read_receipts: bool = true,
 show_typing: bool = true,
-link_previews: bool = false,
+show_link_previews: bool = true,
+encrypted_link_previews: bool = false,
 saved_notice: bool = false,
 /// The choices could not be written to disk.
 save_failed: bool = false,
@@ -105,7 +106,8 @@ pub const Choices = struct {
     notification_mode: usize = 0,
     send_read_receipts: bool = true,
     show_typing: bool = true,
-    link_previews: bool = false,
+    show_link_previews: bool = true,
+    encrypted_link_previews: bool = false,
 };
 
 pub fn choices(self: *const Settings) Choices {
@@ -135,7 +137,6 @@ pub fn view(
     const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
     defer root.end();
 
-    // Header
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
         if (design.iconButton(c, "settings-back", .chevron_left, false, sys, "Back to workspace")) {
@@ -178,7 +179,6 @@ pub fn view(
     const body = ui.div(c).row().wFull().grow();
     defer body.end();
 
-    // Category sidebar on desktop
     if (!compact) {
         const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
         for (all_tabs) |t| {
@@ -234,13 +234,13 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
     {
         const sec = ui.div(c).column().wFull().gap(10);
         const hdr = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-        ui.text(c, "Theme preset", .{ .size = sys.scaleFont(16), .weight = .semibold });
+        ui.text(c, "Theme", .{ .size = sys.scaleFont(16), .weight = .semibold });
         if (custom.isCustom()) design.statusChip(c, sys, "Custom", .info);
         hdr.end();
-        ui.text(c, "Switch between Mono (default dark grayscale), Paper (warm light), and Cobalt (slate-navy blue accent).", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, "Mono and Cobalt are dark, Paper is light.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
 
         const grid = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().gap(10);
-        const descs = [_][]const u8{ "Default dark grayscale", "Crisp warm light mode", "Deep slate with blue accent" };
+        const descs = [_][]const u8{ "Dark gray", "Warm and light", "Dark blue" };
         for (design.presets, 0..) |p, idx| {
             ui.key(c, c.print("preset:{d}", .{idx}));
             const selected = preset.* == idx;
@@ -266,7 +266,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
     // Accent override swatches
     {
         const sec = ui.div(c).column().wFull().gap(8);
-        ui.text(c, "Accent color override", .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, "Accent color", .{ .size = sys.scaleFont(14), .weight = .semibold });
         const row = ui.div(c).row().wFull().gap(8).wrapRows(6);
         for (design.accent_swatches, 0..) |sw, idx| {
             ui.key(c, c.print("accent:{d}", .{idx}));
@@ -293,7 +293,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         const grid = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().gap(12);
         {
             const card = design.sectionCard(c, sys);
-            ui.text(c, "Message density", .{ .size = 13, .weight = .semibold });
+            ui.text(c, "Spacing", .{ .size = 13, .weight = .semibold });
             var dens = custom.density.index();
             if (ui.segmented(c, &.{ "Compact", "Default", "Spacious" }, &dens)) {
                 custom.density = design.Density.fromIndex(dens);
@@ -320,7 +320,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
     {
         const card = design.sectionCard(c, sys);
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-        ui.text(c, "Text size scale", .{ .size = 13, .weight = .semibold });
+        ui.text(c, "Text size", .{ .size = 13, .weight = .semibold });
         ui.text(c, c.print("{d}px", .{@as(i32, @intFromFloat(@round(13.0 * custom.font_scale)))}), .{ .size = 12, .color = tk.on_surface_variant });
         top.end();
         if (ui.slider(c, &custom.font_scale, .{ .min = 0.85, .max = 1.25, .width = .fill })) {
@@ -330,7 +330,6 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         card.end();
     }
 
-    // Live Workspace Preview
     {
         const wrap = ui.div(c).column().wFull().gap(6);
         ui.text(c, "Live preview", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
@@ -343,7 +342,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         ph.end();
         design.hLine(c, tk.outline_variant);
         const pm = ui.div(c).column().wFull().p(12).gap(custom.density.messageGap()).bg(sys.theme.background);
-        previewMsg(c, sys, "ER", "Elena Rostova", "14:08", "Pushed the 0.3 timeline anchor fix to main.");
+        previewMsg(c, sys, "ER", "Morgan", "14:08", "The timeline keeps its place now.");
         {
             const div = ui.div(c).row().wFull().itemsCenter().gap(8);
             ui.div(c).grow().h(1).bg(tk.mention).end();
@@ -351,12 +350,12 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
             ui.div(c).grow().h(1).bg(tk.mention).end();
             div.end();
         }
-        previewMsg(c, sys, "AR", "Alex Rivera", "14:21", "Checking the Paper preset in daylight.");
+        previewMsg(c, sys, "AR", "Alex", "14:21", "I will try Paper in daylight.");
         pm.end();
         design.hLine(c, tk.outline_variant);
         {
             const pc = ui.div(c).row().wFull().px(12).py(8).itemsCenter().justifyBetween().gap(8).bg(tk.surface);
-            ui.text(c, "Message #general...", .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+            ui.text(c, "Message #general…", .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
             design.badge(c, "Send", sys.theme.accent, sys.theme.accent_text, null);
             pc.end();
         }
@@ -412,15 +411,15 @@ fn viewAccount(
     // E2EE & device verification
     const sec_card = design.sectionCard(c, sys);
     const sec_hdr = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8);
-    ui.text(c, "End-to-end encryption & verification", .{ .size = sys.scaleFont(14), .weight = .semibold });
+    ui.text(c, "Encryption", .{ .size = sys.scaleFont(14), .weight = .semibold });
     const chip: struct { []const u8, design.Tone } = if (is_preview)
         .{ "Preview", .neutral }
     else switch (e2ee.status) {
-        .ready => .{ "E2EE ready", .success },
-        .closed => .{ "Initializing", .info },
+        .ready => .{ "Ready", .success },
+        .closed => .{ "Opening", .info },
         .locked => .{ "Keyring locked", .warning },
-        .failed => .{ "Store error", .danger },
-        .disabled => .{ "Crypto disabled", .warning },
+        .failed => .{ "Cannot be opened", .danger },
+        .disabled => .{ "Not in this build", .warning },
     };
     design.statusChip(c, sys, chip[0], chip[1]);
     sec_hdr.end();
@@ -430,29 +429,29 @@ fn viewAccount(
     }
 
     if (is_preview) {
-        ui.text(c, "Sign in with a Matrix account to verify devices, inspect cross-signing, and recover encrypted history.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, "Sign in to verify devices and recover encrypted messages.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
     } else if (e2ee.status == .disabled) {
-        ui.text(c, "Built without -Dcrypto=true. Rebuild with -Dcrypto=true to enable E2EE, SAS verification, and key backup.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, "This build has no encryption. Build with -Dcrypto=true to use encrypted rooms, device verification and key backup.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
     } else if (e2ee.status == .locked or e2ee.status == .failed) {
-        ui.text(c, "Unlock the OS secret store and retry to open this device's encryption keys.", .{ .size = 12, .color = tk.warning, .wrap = true });
+        ui.text(c, "Unlock the system keyring and try again to open the keys of this device.", .{ .size = 12, .color = tk.warning, .wrap = true });
         if (ui.button(c, "Retry unlock", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) {
             action = .retry_crypto;
         }
     } else if (e2ee.status == .ready) {
         if (e2ee.setup) |setup| setup.view(c, sys, e2ee.worker.?, user_id);
 
-        // Active SAS verifications (Stitch Verify Device — Emoji Match card)
+        // Running verifications
         for (e2ee.verifications, 0..) |v, idx| {
             design.hLine(c, tk.outline_variant);
             ui.key(c, c.print("ver:{d}", .{idx}));
             const is_match_step = v.phase == .keys_exchanged;
             const vbox = ui.div(c).column().wFull().p(12).gap(10).rounded(sys.radius).bg(if (is_match_step) tk.surface_low else tk.surface).border(if (is_match_step) tk.info else tk.outline_variant).borderW(1);
             const vtop = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8);
-            ui.text(c, if (is_match_step) "Verify Device — Emoji Match" else c.print("Verification with {s}", .{v.other_user_id}), .{ .size = 13, .weight = .semibold });
+            ui.text(c, if (is_match_step) "Compare the emojis" else c.print("Verification with {s}", .{v.other_user_id}), .{ .size = 13, .weight = .semibold });
             design.statusChip(c, sys, @tagName(v.phase), if (v.phase == .done) .success else if (v.phase == .cancelled) .danger else .info);
             vtop.end();
             if (is_match_step) {
-                ui.text(c, c.print("Confirm these symbols match what is displayed for {s}:", .{v.other_user_id}), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+                ui.text(c, c.print("Do you both see these emojis, in this order? Compare them with {s}.", .{v.other_user_id}), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
             }
             if (v.emojis) |emojis| {
                 const erow = ui.div(c).row().wFull().p(8).gap(8).wrapRows(8).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
@@ -465,7 +464,7 @@ fn viewAccount(
                 erow.end();
             } else if (v.decimals) |dec| {
                 const dbox = ui.div(c).row().wFull().p(10).justifyCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-                ui.text(c, c.print("Decimals: {d} · {d} · {d}", .{ dec[0], dec[1], dec[2] }), .{ .size = 13, .weight = .semibold });
+                ui.text(c, c.print("Or compare the numbers: {d} {d} {d}", .{ dec[0], dec[1], dec[2] }), .{ .size = 13, .weight = .semibold });
                 dbox.end();
             }
             const btns = ui.div(c).row().wFull().justifyEnd().gap(6);
@@ -474,15 +473,15 @@ fn viewAccount(
                     action = .{ .verification_step = .{ .user_id = v.other_user_id, .flow_id = v.flow_id, .step = .accept_request } };
                 }
             } else if (v.phase == .ready) {
-                if (ui.button(c, "Start SAS", .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
+                if (ui.button(c, "Start", .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
                     action = .{ .verification_step = .{ .user_id = v.other_user_id, .flow_id = v.flow_id, .step = .start_sas } };
                 }
             } else if (v.phase == .start_received) {
-                if (ui.button(c, "Accept SAS", .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
+                if (ui.button(c, "Accept", .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
                     action = .{ .verification_step = .{ .user_id = v.other_user_id, .flow_id = v.flow_id, .step = .accept_sas } };
                 }
             } else if (v.phase == .keys_exchanged) {
-                if (ui.button(c, "Mismatch", .{ .variant = .danger, .size = 11, .focusable = true }).clicked) {
+                if (ui.button(c, "They differ", .{ .variant = .danger, .size = 11, .focusable = true }).clicked) {
                     action = .{ .verification_step = .{ .user_id = v.other_user_id, .flow_id = v.flow_id, .step = .mismatch } };
                 }
                 if (ui.button(c, "They match", .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
@@ -504,7 +503,7 @@ fn viewAccount(
     const out_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
     const out_col = ui.div(c).column().grow().gap(2);
     ui.text(c, if (is_preview) "Exit preview session" else "Sign out of Zatrix", .{ .size = 13, .weight = .semibold });
-    ui.text(c, if (is_preview) "Return to the sign-in screen." else "Local unencrypted room cache stays on disk after sign-out.", .{ .size = 12, .color = tk.on_surface_variant });
+    ui.text(c, if (is_preview) "Return to the sign-in screen." else "Rooms stay stored on this device, without encryption, after you sign out.", .{ .size = 12, .color = tk.on_surface_variant });
     out_col.end();
     const blocked = if (e2ee.setup) |setup| setup.blocksSignOut() else false;
     if (ui.button(c, if (is_preview) "Exit preview" else "Sign out", .{ .variant = .danger, .size = 12, .focusable = true, .disabled = blocked }).clicked) {
@@ -535,13 +534,13 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
         _ = ui.toggle(c, "Desktop notifications", &self.desktop_notifications);
         _ = ui.toggle(c, "Notification sounds", &self.notification_sounds);
         design.hLine(c, tk.outline_variant);
-        ui.text(c, "Notification content privacy", .{ .size = 13, .weight = .medium });
-        _ = ui.segmented(c, &.{ "Generic alert", "Sender & room", "Full content" }, &self.notification_mode);
+        ui.text(c, "What a notification shows", .{ .size = 13, .weight = .medium });
+        _ = ui.segmented(c, &.{ "Only that there is one", "Sender and room", "Message text" }, &self.notification_mode);
         if (self.notification_mode == 2) {
             ui.text(c, "The system may store notification text, including text of encrypted messages.", .{ .size = 12, .color = tk.warning, .wrap = true });
         }
 
-        // Stitch Live Notification Preview card reflecting active privacy mode
+        // An example of what a notification shows
         {
             const preview = ui.div(c).row().wFull().p(12).gap(12).itemsCenter().justifyBetween().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
             const left = ui.div(c).row().grow().itemsCenter().gap(10);
@@ -551,8 +550,8 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
             const text_col = ui.div(c).column().grow().gap(2);
             const prev_title: []const u8 = if (self.notification_mode == 0) "Zatrix" else "#general";
             const prev_body: []const u8 = switch (self.notification_mode) {
-                1 => "New message from Elena Rostova",
-                2 => "Elena Rostova: Updated the Q4 workspace milestones.",
+                1 => "New message from Morgan",
+                2 => "Morgan: The new plan is in the design room.",
                 else => "New message",
             };
             ui.text(c, prev_title, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
@@ -564,7 +563,6 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
         }
     }
 
-    // Stitch Per-Room Modes list backed by synced push rule modes
     var has_modes = false;
     for (rooms) |r| if (r.notify_mode != null) {
         has_modes = true;
@@ -573,8 +571,8 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
     if (has_modes) {
         const sec = ui.div(c).column().wFull().gap(8);
         defer sec.end();
-        ui.text(c, "Per-Room Modes", .{ .size = sys.scaleFont(16), .weight = .semibold });
-        ui.text(c, "Override global notification behavior for individual rooms.", .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, "Rooms", .{ .size = sys.scaleFont(16), .weight = .semibold });
+        ui.text(c, "Choose for each room what notifies you.", .{ .size = 12, .color = tk.on_surface_variant });
         const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
         var shown: usize = 0;
         for (rooms) |room| {
@@ -607,7 +605,7 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
 fn viewAccessibility(_: *Settings, c: *ui.Context, sys: design.System, custom: *design.ThemeCustomization) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, "Accessibility & layout", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    ui.text(c, "Accessibility", .{ .size = sys.scaleFont(16), .weight = .semibold });
     if (ui.toggle(c, "High contrast borders", &custom.high_contrast)) c.changed = true;
     if (ui.toggle(c, "Reduce motion", &custom.reduced_motion)) c.changed = true;
     if (ui.toggle(c, "Right-to-left (RTL) layout", &custom.rtl)) c.changed = true;
@@ -678,10 +676,10 @@ fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
         .{ "Mention a member", "@" },
         .{ "Command palette", "Ctrl+Shift+P" },
         .{ "Search messages", "Ctrl+F" },
-        .{ "Focus room filter", "Ctrl+Shift+F" },
+        .{ "Filter rooms", "Ctrl+Shift+F" },
         .{ "Open settings", "Ctrl+," },
-        .{ "Close active overlay / panel", "Escape" },
-        .{ "Edit previous message (empty composer)", "ArrowUp" },
+        .{ "Close what is open", "Escape" },
+        .{ "Edit your last message (nothing typed)", "Up" },
     };
     for (shortcuts, 0..) |pair, i| {
         if (i > 0) design.hLine(c, sys.tokens.outline_variant);
@@ -699,14 +697,7 @@ fn viewPrivacy(self: *Settings, c: *ui.Context, sys: design.System) void {
     ui.text(c, "Privacy", .{ .size = sys.scaleFont(16), .weight = .semibold });
     _ = ui.toggle(c, "Send read receipts", &self.send_read_receipts);
     _ = ui.toggle(c, "Show typing indicators", &self.show_typing);
-    _ = ui.toggle(c, "Inline link previews", &self.link_previews);
-    if (self.link_previews) {
-        const sample = ui.div(c).row().wFull().p(10).gap(12).itemsCenter().justifyBetween().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-        const col = ui.div(c).column().grow().gap(2);
-        ui.text(c, "zatrix.dev/roadmap", .{ .size = 11, .color = tk.on_surface_variant });
-        ui.text(c, "Zatrix Desktop Release Notes", .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
-        col.end();
-        ui.text(c, "Example", .{ .size = 11, .weight = .medium, .color = tk.on_surface_variant });
-        sample.end();
-    }
+    _ = ui.toggle(c, "Link previews", &self.show_link_previews);
+    if (self.show_link_previews) _ = ui.toggle(c, "Link previews in encrypted rooms", &self.encrypted_link_previews);
+    ui.text(c, "Your homeserver opens the linked page, not this device. In an encrypted room, it learns the link that way.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
 }

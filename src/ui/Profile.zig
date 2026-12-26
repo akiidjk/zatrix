@@ -65,7 +65,7 @@ pub fn complete(self: *Profile, worker: *Inbox.Worker, action: *Inbox.Action) bo
         .failed => |failure| switch (failure.kind) {
             .file => self.say("This file cannot be read, or is no picture that can be used.", .{}),
             .too_large => self.say("The picture is too large.", .{}),
-            else => |kind| self.say("That did not work: {t}", .{kind}),
+            else => |kind| self.say("That did not work: {s}", .{kind.text()}),
         },
         else => self.submit(worker, .own_profile),
     }
@@ -116,7 +116,7 @@ pub fn view(self: *Profile, c: *ui.Context, sys: design.System, worker: *Inbox.W
 }
 
 fn pick(self: *Profile, worker: *Inbox.Worker) void {
-    const picked = nanoui.dialog.open(gpa, .{ .title = "Choose a picture", .files = true, .multiple = false }) catch return self.say("File picker unavailable on this system.", .{});
+    const picked = nanoui.dialog.open(gpa, .{ .title = "Choose a picture", .files = true, .multiple = false }) catch return self.say("The dialog to open files is not available on this system.", .{});
     const paths = picked orelse return;
     defer nanoui.dialog.freePaths(gpa, paths);
     if (paths.len > 0) self.setPicture(worker, paths[0]);

@@ -41,6 +41,8 @@ pub const FullTab = enum { general, members, banned };
 env: ?Env = null,
 /// The user whose card is open.
 member: ?[]u8 = null,
+/// The card of `member` was asked for a direct chat.
+wants_message: bool = false,
 /// What the user wrote here. Counted when the card opens.
 activity: Client.Activity = .{},
 /// The request that counts, or null if it failed.
@@ -57,6 +59,16 @@ op: ?Op = null,
 /// Hash of the focus the worker was told last.
 focused: u64 = 0,
 notice: ?Text = null,
+
+/// Takes the user whose card asked for a direct chat, and closes it. The caller frees the ID.
+pub fn takeMessage(self: *Moderation) ?[]u8 {
+    if (!self.wants_message) return null;
+    self.wants_message = false;
+    const user_id = self.member orelse return null;
+    self.member = null;
+    self.select(null);
+    return user_id;
+}
 
 pub fn deinit(self: *Moderation) void {
     self.roomChanged();
@@ -200,7 +212,7 @@ fn status(self: *Moderation, c: *ui.Context, sys: design.System, control: Contro
     const message = if (failure == .unusable_power_levels)
         "The room's power levels are missing or unreadable, so no role was changed."
     else
-        c.print("Could not {s}: {t}", .{ op.label, failure });
+        c.print("Could not {s}: {s}", .{ op.label, failure.text() });
     ui.text(c, message, .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
     const row = ui.div(c).row().gap(6);
     defer row.end();
@@ -267,6 +279,7 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
     id_text.end();
     if (ui.button(c, "Copy ID", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) c.clipboard.write(c.clipboard.ctx, user_id);
     id_row.end();
+    if (!std.mem.eql(u8, user_id, me) and ui.button(c, "Message", .{ .variant = .primary, .size = 12, .width = .fill, .focusable = true }).clicked) self.wants_message = true;
     design.hLine(c, tk.outline_variant);
 
     const activity = self.activity;
@@ -306,14 +319,10 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
     else if (member.level) |level| switch (level) {
         100 => "Admin",
         50 => "Moderator",
+        0 => "User",
         else => c.print("{d}", .{level}),
     } else "Unknown";
-    {
-        const role_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
-        note(c, sys, c.print("Role: {s}", .{role}));
-        design.statusChip(c, sys, role, if (member.creator or (member.level != null and member.level.? >= 50)) .info else .neutral);
-        role_row.end();
-    }
+    note(c, sys, c.print("Role: {s}", .{role}));
 
     const remove: Text = if (member.membership == .invite) "Remove invite" else "Remove from room";
     const request: @import("matrix").rooms.ModerationRequest = .{
@@ -513,7 +522,7 @@ fn textSetting(self: *Moderation, c: *ui.Context, sys: design.System, control: C
     self.status(c, sys, control, "");
 }
 
-/// Full-pane Stitch Room Moderation & Access view backed by real room moderation state.
+/// The screen about the name, access, members and bans of the room.
 /// Returns true when the user navigates back to the timeline.
 pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *Avatars, room: Inbox.Room, user_id: Text) bool {
     const tk = sys.tokens;
@@ -523,12 +532,11 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
     const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
     defer root.end();
 
-    // 48px Stitch Moderation Header
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
         if (compact and design.iconButton(c, "mod-back", .chevron_left, false, sys, "Back")) back = true;
         design.icon(c, .shield, 16, tk.on_surface_variant);
-        ui.text(c, c.print("Room Moderation & Access — {s}", .{design.clip(room.title)}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, c.print("Members and access in {s}", .{design.clip(room.title)}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
         ui.spacer(c);
         if (!compact and ui.button(c, "Back to timeline", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) back = true;
         hdr.end();
@@ -537,9 +545,9 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
 
     if (compact) {
         const tabs_bar = ui.div(c).row().wFull().px(10).py(8).gap(6).wrapRows(6).bg(tk.surface_low);
-        if (design.filterPill(c, "mod-m-gen", "Name, Topic & Access", self.full_tab == .general, sys)) self.full_tab = .general;
-        if (design.filterPill(c, "mod-m-mem", "Members & Roles", self.full_tab == .members, sys)) self.full_tab = .members;
-        if (design.filterPill(c, "mod-m-ban", "Banned Users", self.full_tab == .banned, sys)) {
+        if (design.filterPill(c, "mod-m-gen", "Name, topic and access", self.full_tab == .general, sys)) self.full_tab = .general;
+        if (design.filterPill(c, "mod-m-mem", "Members and roles", self.full_tab == .members, sys)) self.full_tab = .members;
+        if (design.filterPill(c, "mod-m-ban", "Banned users", self.full_tab == .banned, sys)) {
             self.full_tab = .banned;
             self.bans_open = true;
         }
@@ -550,13 +558,12 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
     const body = ui.div(c).row().wFull().grow();
     defer body.end();
 
-    // Left Room Management Sidebar on desktop
     if (!compact) {
         const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
         const tab_items = [_]struct { tab: FullTab, label: Text, icon: design.Icon }{
-            .{ .tab = .general, .label = "Name, Topic & Access", .icon = .shield },
-            .{ .tab = .members, .label = "Members & Roles", .icon = .users },
-            .{ .tab = .banned, .label = "Banned Users", .icon = .eye_off },
+            .{ .tab = .general, .label = "Name, topic and access", .icon = .shield },
+            .{ .tab = .members, .label = "Members and roles", .icon = .users },
+            .{ .tab = .banned, .label = "Banned users", .icon = .eye_off },
         };
         for (tab_items) |it| {
             ui.key(c, c.print("mod-nav:{s}", .{@tagName(it.tab)}));
@@ -590,7 +597,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
     const found = self.state();
     switch (self.full_tab) {
         .general => {
-            ui.text(c, "Room Identity", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            ui.text(c, "Name and topic", .{ .size = sys.scaleFont(16), .weight = .semibold });
             if (found) |st| {
                 const id_card = design.sectionCard(c, sys);
                 self.textSetting(c, sys, .name, st.name, st.set_name);
@@ -603,8 +610,8 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
                 const active_rule = st.join_rule orelse .unknown;
                 const cards = [_]struct { title: Text, desc: Text, active: bool }{
                     .{ .title = "Public", .desc = "Anyone can join this room", .active = active_rule == .public },
-                    .{ .title = "Knock to join", .desc = "Users request access for approval", .active = active_rule == .knock },
-                    .{ .title = "Invite only", .desc = "Only invited users can enter", .active = active_rule == .invite },
+                    .{ .title = "Ask to join", .desc = "People ask, and someone in the room decides", .active = active_rule == .knock },
+                    .{ .title = "Invite only", .desc = "People need an invite", .active = active_rule == .invite },
                 };
                 for (cards) |rc| {
                     const panel = ui.div(c).column().grow().p(12).gap(4).rounded(sys.radius).bg(if (rc.active) tk.surface_high else tk.surface_low).border(if (rc.active) sys.theme.accent else tk.outline_variant).borderW(if (rc.active) 2 else 1);
@@ -646,7 +653,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
         },
         .members => {
             const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-            ui.text(c, "Members & Roles", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            ui.text(c, "Members and roles", .{ .size = sys.scaleFont(16), .weight = .semibold });
             ui.text(c, c.print("{d} active {s}", .{ @max(@as(usize, 1), room.members.len), if (room.members.len <= 1) "member" else "members" }), .{ .size = 12, .color = tk.on_surface_variant });
             top.end();
 
@@ -667,7 +674,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
             table.end();
         },
         .banned => {
-            ui.text(c, "Banned Users", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            ui.text(c, "Banned users", .{ .size = sys.scaleFont(16), .weight = .semibold });
             if (found) |st| {
                 const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
                 if (st.banned.len == 0) {

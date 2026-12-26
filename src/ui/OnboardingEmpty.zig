@@ -23,7 +23,7 @@ pub fn noMessages(c: *ui.Context, sys: design.System, room_title: []const u8, en
     ui.text(
         c,
         if (encrypted)
-            "Encrypted room. History appears here once keys are available."
+            "This room is encrypted. Messages show once this device has their keys."
         else
             "No recent messages",
         .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true },
@@ -32,7 +32,7 @@ pub fn noMessages(c: *ui.Context, sys: design.System, room_title: []const u8, en
 
 pub const WelcomeAction = enum { none, open_spaces, open_settings, return_to_room };
 
-/// Renders the Home overview screen selected from the Spaces rail.
+/// The Home screen.
 pub fn welcome(
     c: *ui.Context,
     sys: design.System,
@@ -82,32 +82,32 @@ pub fn welcome(
 
     {
         const grid = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().gap(12);
-        metricCard(c, sys, "Unread mentions", c.print("{d}", .{unread_mentions}), "Across joined rooms", if (unread_mentions > 0) tk.mention else sys.theme.text);
-        metricCard(c, sys, "Conversations", c.print("{d}", .{room_count}), "Available locally", sys.theme.text);
-        metricCard(c, sys, "Connection", if (online) "Online" else "Offline", if (online) "Synced with homeserver" else "Showing cached rooms", if (online) tk.success else tk.warning);
+        metricCard(c, sys, "Unread mentions", c.print("{d}", .{unread_mentions}), "In all rooms", if (unread_mentions > 0) tk.mention else sys.theme.text);
+        metricCard(c, sys, "Conversations", c.print("{d}", .{room_count}), "On this device", sys.theme.text);
+        metricCard(c, sys, "Connection", if (online) "Online" else "Offline", if (online) "Up to date" else "Showing cached rooms", if (online) tk.success else tk.warning);
         grid.end();
     }
 
     {
         const card = design.sectionCard(c, sys);
         defer card.end();
-        ui.text(c, "Workspace setup", .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, "Your account", .{ .size = sys.scaleFont(14), .weight = .semibold });
         const row0 = ui.div(c).row().wFull().itemsCenter().gap(10);
         design.icon(c, .check_circle, 16, if (online) tk.success else tk.warning);
         const c0 = ui.div(c).column().grow().gap(2);
-        ui.text(c, if (online) "Account connected" else "Offline cache active", .{ .size = 13, .weight = .medium });
-        ui.text(c, if (online) "Rooms and Spaces follow your homeserver" else "Showing what is stored on this device", .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, if (online) "Connected" else "Offline", .{ .size = 13, .weight = .medium });
+        ui.text(c, if (online) "Rooms and Spaces are up to date" else "Showing what is stored on this device", .{ .size = 12, .color = tk.on_surface_variant });
         c0.end();
-        design.statusChip(c, sys, if (online) "READY" else "OFFLINE", if (online) .success else .warning);
+        design.statusChip(c, sys, if (online) "Ready" else "Offline", if (online) .success else .warning);
         row0.end();
         design.hLine(c, tk.outline_variant);
         const row1 = ui.div(c).row().wFull().itemsCenter().gap(10);
         design.icon(c, .palette, 16, tk.info);
         const c1 = ui.div(c).column().grow().gap(2);
-        ui.text(c, "Appearance & themes", .{ .size = 13, .weight = .medium });
-        ui.text(c, "Switch between Mono, Paper, and Cobalt or adjust density.", .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, "Appearance", .{ .size = 13, .weight = .medium });
+        ui.text(c, "Theme, colors, text size and spacing.", .{ .size = 12, .color = tk.on_surface_variant });
         c1.end();
-        if (ui.button(c, "Customize", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+        if (ui.button(c, "Change", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
             action = .open_settings;
         }
         row1.end();
@@ -115,10 +115,10 @@ pub fn welcome(
         const row2 = ui.div(c).row().wFull().itemsCenter().gap(10);
         design.icon(c, .spaces, 16, tk.success);
         const c2 = ui.div(c).column().grow().gap(2);
-        ui.text(c, "Rooms & directory", .{ .size = 13, .weight = .medium });
-        ui.text(c, "Join a room, create a new one, or browse your space.", .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, "Rooms and Spaces", .{ .size = 13, .weight = .medium });
+        ui.text(c, "Join or create a room, or look through a Space.", .{ .size = 12, .color = tk.on_surface_variant });
         c2.end();
-        if (ui.button(c, "Browse spaces", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+        if (ui.button(c, "Open", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
             action = .open_spaces;
         }
         row2.end();
@@ -127,12 +127,13 @@ pub fn welcome(
     {
         const card = design.sectionCard(c, sys);
         defer card.end();
-        ui.text(c, "Keyboard-first navigation", .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, "Keyboard shortcuts", .{ .size = sys.scaleFont(14), .weight = .semibold });
         const rows = [_][2][]const u8{
             .{ "Quick switcher", "Ctrl+K" },
             .{ "Command palette", "Ctrl+Shift+P" },
-            .{ "Filter rooms", "Ctrl+F" },
-            .{ "Preferences & themes", "Ctrl+," },
+            .{ "Search messages", "Ctrl+F" },
+            .{ "Filter rooms", "Ctrl+Shift+F" },
+            .{ "Settings", "Ctrl+," },
         };
         for (rows, 0..) |pair, i| {
             if (i > 0) design.hLine(c, tk.outline_variant);

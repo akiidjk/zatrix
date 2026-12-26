@@ -251,6 +251,7 @@ fn execute(self: *Media, slot: *Slot, job: Job) anyerror!?Outcome {
             defer memory.free(picture.bgra);
             break :blk .{ .still = .{ .bgra = try a.dupe(u8, picture.bgra), .width = picture.w, .height = picture.h } };
         },
+        .link_preview => |r| if (job.offline) refuse(.offline) else try @import("LinkPreview.zig").fetch(job.io, a, job.http, &slot.session, r.url),
         .save_media => |r| try self.save(a, slot, job, r.source, r.path, r.overwrite),
         .send_media => |*r| try self.upload(a, slot, job, r),
         .set_avatar => |r| try setAvatar(a, slot, job, r.path),

@@ -1,0 +1,329 @@
+//! Chooses one of all emojis, by category, by name or with the arrow keys. It floats over the window.
+const std = @import("std");
+const ui = @import("nanoui").ui;
+const design = @import("../design.zig");
+const Emoji = @import("Emoji.zig");
+const EmojiPicker = @This();
+const Text = []const u8;
+
+const columns = 9;
+const cell = 36;
+const header_h = 28;
+const grid_h = 288;
+const width = columns * cell + 24;
+const height = 44 + 40 + grid_h + 44;
+const max_recent = 2 * columns;
+/// Offered until others were used.
+const common = [_]Text{ "👍", "👎", "❤️", "😄", "🎉", "👀" };
+
+query: ui.TextBuffer = .{},
+/// 0 is the yellow one.
+tone: u3 = 0,
+tones_open: bool = false,
+/// What the arrow keys chose among the emojis that show.
+index: usize = 0,
+query_hash: u64 = 0,
+/// The last ones that were used, the newest first.
+recent: [max_recent]u16 = undefined,
+recent_len: usize = 0,
+/// The scroll box, once it was drawn.
+grid: u64 = 0,
+
+pub fn deinit(self: *EmojiPicker) void {
+    self.query.deinit();
+}
+
+pub fn open(self: *EmojiPicker, c: *ui.Context) void {
+    self.query.set("");
+    self.query.focus();
+    self.tones_open = false;
+    self.toTop(c);
+    c.changed = true;
+}
+
+fn toTop(self: *EmojiPicker, c: *ui.Context) void {
+    self.index = 0;
+    if (self.grid != 0) ui.setScrollOffset(c, self.grid, .y, 0);
+}
+
+/// Remembers that this emoji was used.
+pub fn use(self: *EmojiPicker, text: Text) void {
+    const id = Emoji.find(text) orelse return;
+    var next: [max_recent]u16 = undefined;
+    next[0] = @intCast(id);
+    var len: usize = 1;
+    for (self.recent[0..self.recent_len]) |old| if (old != id and len < next.len) {
+        next[len] = old;
+        len += 1;
+    };
+    self.recent = next;
+    self.recent_len = len;
+}
+
+/// Indexes into `Emoji.all()`: the last ones that were used, then common ones.
+pub fn frequent(self: *const EmojiPicker, out: []u16) []u16 {
+    var len = @min(out.len, self.recent_len);
+    @memcpy(out[0..len], self.recent[0..len]);
+    for (common) |text| {
+        if (len == out.len) break;
+        const id: u16 = @intCast(Emoji.find(text) orelse continue);
+        if (std.mem.findScalar(u16, out[0..len], id) != null) continue;
+        out[len] = id;
+        len += 1;
+    }
+    return out[0..len];
+}
+
+/// One line of the grid: the name of a category, or up to `columns` emojis.
+const Line = struct { y: f32, header: ?Text = null, category: ?u8 = null, first: usize = 0, len: usize = 0 };
+
+const Shown = struct {
+    /// Indexes into `Emoji.all()`.
+    ids: std.ArrayList(u16) = .empty,
+    lines: std.ArrayList(Line) = .empty,
+    h: f32 = 0,
+
+    fn section(self: *Shown, a: std.mem.Allocator, name: Text, category: ?u8, from: usize) !void {
+        const count = self.ids.items.len - from;
+        if (count == 0) return;
+        try self.lines.append(a, .{ .y = self.h, .header = name, .category = category });
+        self.h += header_h;
+        var at = from;
+        while (at < self.ids.items.len) : (at += columns) {
+            try self.lines.append(a, .{ .y = self.h, .first = at, .len = @min(columns, self.ids.items.len - at) });
+            self.h += cell;
+        }
+    }
+
+    fn lineOf(self: Shown, index: usize) ?usize {
+        for (self.lines.items, 0..) |line, i| if (index >= line.first and index < line.first + line.len) return i;
+        return null;
+    }
+};
+
+fn collect(self: *const EmojiPicker, a: std.mem.Allocator, query: Text) !Shown {
+    var out: Shown = .{};
+    const entries = Emoji.all();
+    try out.ids.ensureTotalCapacity(a, entries.len + max_recent);
+    if (query.len > 0) {
+        for (0..3) |wanted| for (entries, 0..) |entry, i| {
+            if (Emoji.rank(entry, query) == @as(u8, @intCast(wanted))) out.ids.appendAssumeCapacity(@intCast(i));
+        };
+        try out.section(a, "Results", null, 0);
+        return out;
+    }
+    var buf: [max_recent]u16 = undefined;
+    out.ids.appendSliceAssumeCapacity(self.frequent(&buf));
+    try out.section(a, "Frequently used", null, 0);
+    for (Emoji.categories, 0..) |category, n| {
+        const from = out.ids.items.len;
+        for (entries, 0..) |entry, i| if (entry.category == n) out.ids.appendAssumeCapacity(@intCast(i));
+        try out.section(a, category.name, @intCast(n), from);
+    }
+    return out;
+}
+
+const Move = enum { left, right, up, down, choose };
+
+/// Takes the keys that walk the grid from the query, which has the focus.
+fn takeMove(self: *EmojiPicker, c: *ui.Context) ?Move {
+    if (self.query.last_id == 0 or c.focus != self.query.last_id) return null;
+    if (c.edits.get(self.query.last_id)) |edit| if (edit.marked != null) return null;
+    if (design.takeListKey(c, true)) |key| return switch (key) {
+        .up => .up,
+        .down => .down,
+        .choose => .choose,
+    };
+    if (c.input.shift or c.input.alt or c.input.ctrl or c.input.cmd) return null;
+    const side: Move = found: {
+        if (c.input.key) |key| switch (key) {
+            .left => break :found .left,
+            .right => break :found .right,
+            else => {},
+        };
+        for (c.input.ops) |op| if (op == .command) switch (op.command) {
+            .move_left => break :found .left,
+            .move_right => break :found .right,
+            else => {},
+        };
+        return null;
+    };
+    c.input.key = null;
+    c.input.ops = &.{};
+    c.changed = true;
+    return side;
+}
+
+pub const Result = union(enum) { none, close, chosen: Text };
+
+/// Draws it at `anchor`. The chosen emoji lives as long as the frame.
+pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.Rect) Result {
+    const tk = sys.tokens;
+    var result: Result = .none;
+    // What is behind cannot be reached with Tab.
+    c.focusable_ids.clearRetainingCapacity();
+    const pop = design.popover(c, sys, "emoji-picker", anchor, width, height);
+    defer pop.end();
+    if (pop.beside) result = .close;
+
+    const move = self.takeMove(c);
+    {
+        const bar = ui.div(c).row().wFull().h(44).px(8).itemsCenter().gap(6);
+        defer bar.end();
+        _ = ui.textField(c, &self.query, .{ .placeholder = "Search emojis", .width = .fill, .size = 13 });
+    }
+    const query = c.print("{s}", .{std.mem.trim(u8, self.query.text(), " :")});
+    const hash = std.hash.Wyhash.hash(0, query);
+    if (hash != self.query_hash) self.toTop(c);
+    self.query_hash = hash;
+    const shown = self.collect(c.alloc(), query) catch return result;
+    const ids = shown.ids.items;
+    self.index = @min(self.index, ids.len -| 1);
+    var picked: ?usize = null;
+    if (move) |to| {
+        if (shown.lineOf(self.index)) |at| switch (to) {
+            .left => self.index -|= 1,
+            .right => self.index = @min(self.index + 1, ids.len - 1),
+            .choose => picked = self.index,
+            .up, .down => {
+                const column = self.index - shown.lines.items[at].first;
+                var next = at;
+                while (true) {
+                    if (to == .up and next == 0 or to == .down and next + 1 == shown.lines.items.len) break;
+                    if (to == .up) next -= 1 else next += 1;
+                    const line = shown.lines.items[next];
+                    if (line.len == 0) continue;
+                    self.index = line.first + @min(column, line.len - 1);
+                    break;
+                }
+            },
+        };
+        if (self.grid != 0) if (shown.lineOf(self.index)) |at| {
+            const y = shown.lines.items[at].y;
+            const top = ui.scrollOffset(c, self.grid, .y);
+            // With the name of the category over its first line.
+            if (y - header_h < top) ui.setScrollOffset(c, self.grid, .y, @max(0, y - header_h));
+            if (y + cell > top + grid_h) ui.setScrollOffset(c, self.grid, .y, y + cell - grid_h);
+        };
+    }
+
+    const top = if (self.grid != 0) ui.scrollOffset(c, self.grid, .y) else 0;
+    {
+        const tabs = ui.div(c).row().wFull().h(40).px(8).itemsCenter().justifyBetween();
+        defer tabs.end();
+        var current: ?usize = null;
+        for (shown.lines.items) |line| if (line.y <= top + 1) if (line.header != null) {
+            current = if (line.category) |n| n else null;
+        };
+        for (Emoji.categories, 0..) |category, i| {
+            ui.key(c, category.name);
+            const tab = ui.div(c).size(34, 32).center().rounded(sys.radius).bg(if (current == i) tk.surface_highest else tk.surface_highest.alpha(0)).hover(tk.surface_high).control().tooltip(category.name, .{});
+            defer tab.end();
+            ui.access.describe(c, tab.index, .{ .role = .button, .label = category.name, .selected = current == i });
+            ui.text(c, category.icon, .{ .size = 16 });
+            if (!tab.clicked()) continue;
+            self.query.set("");
+            self.query_hash = std.hash.Wyhash.hash(0, "");
+            const all = self.collect(c.alloc(), "") catch continue;
+            for (all.lines.items) |line| if (line.category) |n| if (n == i and self.grid != 0) {
+                ui.setScrollOffset(c, self.grid, .y, line.y);
+                self.index = @min(all.ids.items.len - 1, all.lines.items[all.lineOf(self.index) orelse 0].first);
+            };
+            self.query.focus();
+            c.changed = true;
+        }
+    }
+    design.hLine(c, tk.outline_variant);
+
+    const entries = Emoji.all();
+    var named: ?usize = if (ids.len > 0) ids[self.index] else null;
+    var buf: [Emoji.max_len]u8 = undefined;
+    {
+        ui.key(c, "emoji-grid");
+        const grid = ui.div(c).column().wFull().h(grid_h).scrollY().px(8);
+        defer grid.end();
+        self.grid = grid.id();
+        if (ids.len == 0) {
+            const none = ui.div(c).wFull().h(80).center();
+            ui.text(c, "No emoji found", .{ .size = 12, .color = tk.on_surface_variant });
+            none.end();
+        }
+        // Only what is in view is built.
+        var from: usize = 0;
+        while (from < shown.lines.items.len and shown.lines.items[from].y + 4 * cell < top) from += 1;
+        var to = from;
+        while (to < shown.lines.items.len and shown.lines.items[to].y < top + grid_h + 4 * cell) to += 1;
+        const end_y = if (to < shown.lines.items.len) shown.lines.items[to].y else shown.h;
+        if (from < shown.lines.items.len) ui.div(c).w(1).h(shown.lines.items[from].y).end();
+        for (shown.lines.items[from..to]) |line| {
+            if (line.header) |name| {
+                ui.key(c, name);
+                const head = ui.div(c).row().wFull().h(header_h).px(4).itemsCenter();
+                ui.text(c, name, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+                head.end();
+                continue;
+            }
+            ui.key(c, c.print("line:{d}", .{line.first}));
+            const row = ui.div(c).row().wFull().h(cell);
+            defer row.end();
+            for (ids[line.first..][0..line.len], line.first..) |id, i| {
+                const entry = entries[id];
+                ui.key(c, c.print("cell:{d}", .{i}));
+                const on = i == self.index;
+                const box = ui.div(c).size(cell, cell).center().rounded(sys.radius).bg(if (on) tk.surface_highest else tk.surface_highest.alpha(0)).hover(tk.surface_high).control();
+                defer box.end();
+                ui.access.describe(c, box.index, .{ .role = .button, .label = entry.name, .selected = on });
+                ui.text(c, c.print("{s}", .{Emoji.withTone(entry, self.tone, &buf)}), .{ .size = 22 });
+                const it = box.interaction();
+                if (it.hovered) named = id;
+                if (it.clicked) picked = i;
+            }
+        }
+        ui.div(c).w(1).h(@max(0, shown.h - end_y)).end();
+    }
+    design.hLine(c, tk.outline_variant);
+    {
+        const foot = ui.div(c).row().wFull().h(43).px(10).itemsCenter().gap(8);
+        defer foot.end();
+        const hand = entries[Emoji.find("✋").?];
+        if (self.tones_open) {
+            for (0..6) |tone| {
+                ui.key(c, c.print("tone:{d}", .{tone}));
+                if (toneButton(c, sys, hand, @intCast(tone), self.tone == tone, tone_names[tone])) {
+                    self.tone = @intCast(tone);
+                    self.tones_open = false;
+                    c.changed = true;
+                }
+            }
+        } else {
+            if (named) |id| {
+                ui.text(c, c.print("{s}", .{Emoji.withTone(entries[id], self.tone, &buf)}), .{ .size = 22 });
+                ui.text(c, entries[id].name, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
+            }
+            ui.spacer(c);
+            ui.key(c, "tone");
+            if (toneButton(c, sys, hand, self.tone, false, "Skin tone")) {
+                self.tones_open = true;
+                c.changed = true;
+            }
+        }
+    }
+    if (picked) |i| {
+        const entry = entries[ids[i]];
+        self.use(entry.text);
+        c.changed = true;
+        return .{ .chosen = c.print("{s}", .{Emoji.withTone(entry, self.tone, &buf)}) };
+    }
+    return result;
+}
+
+const tone_names = [_]Text{ "Default skin tone", "Light skin tone", "Medium-light skin tone", "Medium skin tone", "Medium-dark skin tone", "Dark skin tone" };
+
+fn toneButton(c: *ui.Context, sys: design.System, hand: Emoji.Entry, tone: u3, on: bool, label: Text) bool {
+    var buf: [Emoji.max_len]u8 = undefined;
+    const box = ui.div(c).size(34, 32).center().rounded(sys.radius).bg(if (on) sys.tokens.surface_highest else sys.tokens.surface_highest.alpha(0)).hover(sys.tokens.surface_high).control().tooltip(label, .{});
+    defer box.end();
+    ui.access.describe(c, box.index, .{ .role = .button, .label = label, .selected = on });
+    ui.text(c, c.print("{s}", .{Emoji.withTone(hand, tone, &buf)}), .{ .size = 18 });
+    return c.interact(box.index, .{ .focusable = true }).clicked;
+}
