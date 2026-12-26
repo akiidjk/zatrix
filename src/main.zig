@@ -747,10 +747,12 @@ test {
     _ = @import("timeline_test.zig");
     _ = @import("media_player_test.zig");
     _ = @import("playback_test.zig");
+    _ = @import("voice_test.zig");
     _ = @import("OggOpus.zig");
     _ = @import("sandbox.zig");
     _ = SoundHelper;
     _ = @import("Sound.zig");
+    _ = @import("Recorder.zig");
     _ = @import("SystemVideo.zig");
     _ = @import("Video.zig");
     _ = @import("yuv.zig");

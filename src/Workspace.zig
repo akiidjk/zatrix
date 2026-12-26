@@ -16,6 +16,8 @@ const MediaFiles = @import("ui/MediaFiles.zig");
 const ImageCache = @import("ui/ImageCache.zig");
 const PictureViewer = @import("ui/PictureViewer.zig");
 const Playback = @import("ui/Playback.zig");
+const player_view = @import("ui/MediaPlayer.zig");
+const VoiceRecording = @import("ui/VoiceRecording.zig");
 const Avatars = @import("ui/Avatars.zig");
 const LinkPreviews = @import("ui/LinkPreviews.zig");
 const NewMessage = @import("ui/NewMessage.zig");
@@ -274,6 +276,7 @@ staged_count: u64 = 0,
 /// out, it returns once the composer is empty.
 held_caption: ?[]u8 = null,
 staged_notice: ?[]u8 = null,
+voices: VoiceRecording = .{},
 image_cache: ImageCache = .{},
 picture_viewer: PictureViewer = .{},
 playback: Playback = .{},
@@ -492,7 +495,10 @@ pub fn setActiveThreadRoot(self: *Workspace, root_id: ?Text) void {
 }
 
 pub fn clearStagedAttachment(self: *Workspace) void {
-    if (self.staged_attachment) |*att| att.deinit(gpa);
+    if (self.staged_attachment) |*att| {
+        if (att.voice != null) self.playback.stopOwn(att.id);
+        att.deinit(gpa);
+    }
     self.staged_attachment = null;
 }
 
@@ -531,13 +537,41 @@ fn leaveCaption(self: *Workspace) void {
     draft.set(both);
 }
 
-const still_sending = "The attachment before this one is still being sent.";
+/// Takes over a voice message that was recorded in this room, now or before the user left it.
+fn settleVoice(self: *Workspace, c: *ui.Context, room: Text) void {
+    if (self.voices.poll(c)) |text| self.setStagedNotice(text);
+    if (self.isSending()) return;
+    const voice = self.voices.takeKept(room) orelse return;
+    self.clearStagedAttachment();
+    self.staged_attachment = voice;
+    self.staged_attachment.?.id = self.staged_count;
+    self.staged_count += 1;
+    c.changed = true;
+}
+
+fn toggleVoice(self: *Workspace, room: Text) void {
+    if (self.voices.recorder == null) {
+        if (self.staged_attachment != null) return self.setStagedNotice(self.attachRefusal() orelse "Send or remove the attachment first.");
+        // The microphone would hear it.
+        self.playback.stop();
+        self.setStagedNotice(null);
+    }
+    if (!self.voices.toggle(room)) self.setStagedNotice("The recording could not start.");
+}
+
+/// Why nothing can be attached now. A file can be attached again, but nothing brings back a voice message.
+fn attachRefusal(self: *const Workspace) ?Text {
+    if (self.isSending()) return "The attachment before this one is still being sent.";
+    if (self.voices.recorder != null) return "Finish the recording first.";
+    const att = self.staged_attachment orelse return null;
+    return if (att.voice != null) "Send or remove the voice message first." else null;
+}
 
 /// Stages a local file for sending with the composer. Headless-testable seam used by
 /// the attach button, drag-and-drop handler, and tests.
 pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
-    if (self.isSending()) {
-        self.setStagedNotice(still_sending);
+    if (self.attachRefusal()) |text| {
+        self.setStagedNotice(text);
         return false;
     }
     const trimmed = std.mem.trim(u8, path, " \t\r\n");
@@ -576,8 +610,8 @@ fn countStaged(self: *Workspace) void {
 
 /// Stages a pasted PNG, which stays in memory. Takes the bytes, of `zeroing_gpa`.
 fn stagePicture(self: *Workspace, png: []u8) void {
-    const refusal: ?Text = if (self.isSending())
-        still_sending
+    const refusal: ?Text = if (self.attachRefusal()) |text|
+        text
     else if (png.len < 24 or !std.mem.eql(u8, ImageCache.contentType(png) orelse "", "image/png"))
         "The pasted picture could not be read."
     else
@@ -777,6 +811,8 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
         .caption = clean_caption,
         .width = att.width,
         .height = att.height,
+        .duration_ms = if (att.voice) |voice| voice.duration_ms else null,
+        .waveform = if (att.voice) |voice| voice.waveform else null,
     } }) orelse {
         self.setStagedNotice("Could not start the upload.");
         return null;
@@ -787,8 +823,13 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
     return id;
 }
 
-/// Sends the attachment with the draft as its caption, which stays if that does not work.
+/// Sends the attachment with the draft as its caption, which stays if that does not work. A voice
+/// message has none, as others show only its sound, so the draft stays too.
 fn sendWithDraft(self: *Workspace, room: Inbox.Room, draft: *Draft) void {
+    if (self.staged_attachment.?.voice != null) {
+        _ = self.sendStagedAttachment(room, null);
+        return;
+    }
     if (self.sendStagedAttachment(room, draft.buffer.text()) == null and !self.isSending()) return;
     draft.buffer.set("");
     self.clearLocalTyping(room.id);
@@ -878,6 +919,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.transfers.deinit(gpa);
     self.auto_fetched.deinit(gpa);
     self.clearStagedAttachment();
+    self.voices.deinit();
     self.setHeldCaption(null);
     if (self.staged_notice) |n| gpa.free(n);
     if (self.active_thread_root) |t| gpa.free(t);
@@ -980,6 +1022,11 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     c.selection.clear();
     // It was meant for the room it was attached in.
     if (!std.mem.eql(u8, self.selected orelse "", id orelse "")) {
+        self.voices.finish();
+        if (self.staged_attachment) |att| if (att.voice != null) if (self.selected) |old| {
+            self.voices.keep(old, att);
+            self.staged_attachment = null;
+        };
         self.clearStagedAttachment();
         self.leaveCaption();
         self.setStagedNotice(null);
@@ -2706,7 +2753,10 @@ pub fn view(
     if (active) |room| {
         if (!std.mem.eql(u8, self.selected orelse "", room.id)) self.select(c, io, room.id);
     } else if (self.selected != null) self.select(c, io, null);
-    if (session != null) if (active) |room| self.settleAttachment(c, room);
+    if (session != null) if (active) |room| {
+        self.settleVoice(c, room.id);
+        self.settleAttachment(c, room);
+    };
     self.playback.posters = &self.image_cache;
     if (session != null) self.playback.begin(c, io, &self.worker);
     self.avatars.worker = if (session != null) &self.worker else null;
@@ -3499,6 +3549,7 @@ pub fn view(
         ui.text(c, msg, .{ .size = 11, .color = if (self.action_notice.?.kind == .failed) tk.warning else tk.on_surface_variant, .wrap = true });
     };
 
+    self.voices.bar(c, system);
     if (session == null) {
         ui.text(c, if (room.encrypted) "Encrypted rooms are read only until encryption is ready." else "Preview mode. Sign in to send messages.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
     } else if (room.encrypted and !can_send_encrypted) {
@@ -3546,16 +3597,22 @@ pub fn view(
             var size_buf: [32]u8 = undefined;
             const size_str = MediaFiles.formatBytes(&size_buf, att.size);
             ui.key(c, "ws-staged-attachment");
-            const att_bar = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(8).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+            var att_bar = ui.div(c).row().wFull().itemsCenter().gap(8);
+            // The player of a voice message has a frame.
+            if (att.voice == null) att_bar = att_bar.px(10).py(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
             const picture_key = stagedKey(c, att.id);
             const picture_size = if (att.preview()) |bytes| ui.imageSize(c, picture_key, bytes) else null;
             if (picture_size) |size| {
                 _ = ui.image(c, .{ .key = picture_key, .bytes = att.preview().?, .box = ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), 120, 72), .radius = design.radii.sm });
-            } else design.icon(c, if (att.msgtype == .image or att.msgtype == .video) .image else .file_text, 14, tk.on_surface_variant);
-            ui.text(c, att.filename, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-            design.statusChip(c, system, @tagName(att.msgtype), .neutral);
-            ui.text(c, if (att.is_sent) "Sending when the picture is ready" else c.print("{s} · {s}", .{ att.content_type, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
-            ui.spacer(c);
+            } else if (att.voice == null) design.icon(c, if (att.msgtype == .image or att.msgtype == .video) .image else .file_text, 14, tk.on_surface_variant);
+            if (att.voice) |voice| {
+                self.playback.viewOwn(c, system, att.id, att.bytes.?, voice.duration_ms, player_view.barsOf(&voice.waveform));
+            } else {
+                ui.text(c, att.filename, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+                design.statusChip(c, system, @tagName(att.msgtype), .neutral);
+                ui.text(c, if (att.is_sent) "Sending when the picture is ready" else c.print("{s} · {s}", .{ att.content_type, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.spacer(c);
+            }
             if (ui.button(c, if (att.is_sent) "Cancel sending" else "Remove", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                 if (att.is_sent) self.staged_attachment.?.is_sent = false else self.clearStagedAttachment();
                 self.setStagedNotice(null);
@@ -3567,6 +3624,12 @@ pub fn view(
             ui.text(c, c.print("Not sent, comes back when this field is empty: {s}", .{caption}), .{ .size = 11, .color = tk.warning, .truncate = .ellipsis });
         };
         const captioned = self.staged_attachment != null and self.held_caption == null;
+        const hint = if (!captioned)
+            "Write a message"
+        else if (self.staged_attachment.?.voice != null)
+            "Send the voice message, or remove it"
+        else
+            "Add a caption (optional)";
 
         self.message_actions.banner(c, system);
         const moded = self.message_actions.active();
@@ -3591,9 +3654,10 @@ pub fn view(
                 field_text.focus();
                 c.changed = true;
             }
+            if (self.voices.button(c, system)) self.toggleVoice(room.id);
             self.message_actions.emojiButton(c, system);
             ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
-            field = design.composer(c, system, field_text, if (captioned) "Add a caption (optional)" else "Write a message", system.control);
+            field = design.composer(c, system, field_text, hint, system.control);
             clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
             bar.end();
         } else {
@@ -3602,7 +3666,7 @@ pub fn view(
             {
                 const top = ui.div(c).wFull().p(8);
                 ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
-                field = design.composer(c, system, field_text, if (captioned) "Add a caption (optional)" else "Write a message", system.control);
+                field = design.composer(c, system, field_text, hint, system.control);
                 top.end();
             }
             design.hLine(c, tk.outline_variant);
@@ -3614,6 +3678,7 @@ pub fn view(
                     field_text.focus();
                     c.changed = true;
                 }
+                if (self.voices.button(c, system)) self.toggleVoice(room.id);
                 self.message_actions.emojiButton(c, system);
                 if (design.iconButton(c, "cmp-code", .code, false, system, "Insert code block")) {
                     const existing = field_text.text();

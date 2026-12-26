@@ -41,6 +41,7 @@ pub const Sound = struct {
     waveform: ?Waveform = null,
     /// The controls take two lines.
     is_narrow: bool = false,
+    can_save: bool = true,
 };
 
 pub const Video = struct {
@@ -82,6 +83,17 @@ pub fn parseWaveform(content: std.json.Value) ?Waveform {
     return bars;
 }
 
+/// The same of heights up to 1024 that this app measured.
+pub fn barsOf(samples: []const u16) Waveform {
+    var bars: Waveform = undefined;
+    for (&bars, 0..) |*bar, i| {
+        const from = i * samples.len / bars.len;
+        const to = @max(from + 1, (i + 1) * samples.len / bars.len);
+        bar.* = @intCast(@as(u32, std.mem.max(u16, samples[from..to])) * 255 / loudest);
+    }
+    return bars;
+}
+
 /// The box that a video keeps from the first frame on, whatever its sender claims.
 pub fn reservedBox(width: ?u64, height: ?u64, max: ui.Size) ui.Size {
     const fitted = ImageCache.fittedBox(width, height, max.w, max.h);
@@ -95,7 +107,7 @@ pub fn sound(c: *ui.Context, sys: design.System, clip: Player.Snapshot, info: So
     defer card.end();
     var result: Result = .{ .visible = isVisible(c, card.id()) };
     ui.text(c, info.label, .{ .size = 12, .line_height = 16, .weight = .medium, .truncate = .ellipsis });
-    controls(c, sys, clip, info.duration_ms, info.waveform, if (info.is_narrow) .narrow else .wide, null, &result.action);
+    controls(c, sys, clip, info.duration_ms, info.waveform, if (info.is_narrow) .narrow else .wide, null, info.can_save, &result.action);
     if (clip.next_frame_s) |seconds| c.frameIn(seconds);
     return result;
 }
@@ -113,7 +125,7 @@ pub fn video(c: *ui.Context, sys: design.System, clip: Player.Snapshot, info: Vi
         _ = ui.image(c, .{ .key = poster.key, .bytes = poster.bytes, .box = within(picture.w, picture.h, box), .radius = 0 });
     };
     stage.end();
-    controls(c, sys, clip, info.duration_ms, null, .video, info.volume_at, &result.action);
+    controls(c, sys, clip, info.duration_ms, null, .video, info.volume_at, true, &result.action);
     if (clip.next_frame_s) |seconds| c.frameIn(seconds);
     return result;
 }
@@ -142,7 +154,7 @@ pub fn fullWindow(c: *ui.Context, sys: design.System, clip: Player.Snapshot, lab
     if (clip.frame) |frame| texture(c, frame, room.*);
     stage.end();
     const below = ui.div(c).column().wFull().h(controls_height).px(12).justifyCenter();
-    controls(c, sys, clip, null, null, .window, volume_at, &action);
+    controls(c, sys, clip, null, null, .window, volume_at, true, &action);
     below.end();
     if (clip.next_frame_s) |seconds| c.frameIn(seconds);
     return action;
@@ -186,7 +198,7 @@ fn isVisible(c: *ui.Context, id: u64) bool {
 }
 
 /// Their height follows from `kind` and from whether the clip can play, not from the font.
-fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_ms: ?u64, waveform: ?Waveform, kind: enum { wide, narrow, video, window }, volume_at: ?u64, action: *Action) void {
+fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_ms: ?u64, waveform: ?Waveform, kind: enum { wide, narrow, video, window }, volume_at: ?u64, can_save: bool, action: *Action) void {
     const muted_text = sys.tokens.on_surface_variant;
     const broken = clip.state == .unsupported or clip.state == .failed;
     const reason = if (clip.state == .unsupported) "This format cannot be played here. Save it to open it in another app." else "Could not play this file.";
@@ -260,7 +272,7 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
             },
         }
     }
-    if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) action.* = .save;
+    if (can_save and ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) action.* = .save;
 }
 
 fn muteButton(c: *ui.Context, sys: design.System, clip: Player.Snapshot, action: *Action) void {

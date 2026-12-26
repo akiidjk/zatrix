@@ -1,0 +1,224 @@
+//! Voice messages from the click on the microphone to the event that others get.
+const std = @import("std");
+const ui = @import("nanoui").ui;
+const matrix = @import("matrix");
+const Inbox = @import("Inbox.zig");
+const Recorder = @import("Recorder.zig");
+const TestHomeserver = @import("client/TestHomeserver.zig");
+const Workspace = @import("Workspace.zig");
+const flows = @import("relations_test.zig");
+const encryption = @import("encryption_test.zig");
+const playback = @import("playback_test.zig");
+const App = flows.App;
+const io = std.testing.io;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const has = playback.has;
+const press = playback.press;
+
+/// Draws frames until the recording has some sound.
+fn waitSound(t: *ui.Tester, ws: *Workspace) !void {
+    for (0..4000) |_| {
+        t.settle(0.05);
+        if ((ws.voices.recorder orelse return error.Stopped).elapsedMs() >= 1000) return;
+        try io.sleep(.fromMilliseconds(2), .awake);
+    }
+    return error.Timeout;
+}
+
+/// The same until there is no recorder any more.
+fn waitEnd(t: *ui.Tester, ws: *Workspace) !void {
+    for (0..4000) |_| {
+        t.settle(0.05);
+        if (ws.voices.recorder == null) return t.settle(0.05);
+        try io.sleep(.fromMilliseconds(2), .awake);
+    }
+    return error.Timeout;
+}
+
+fn wasReceived(hub: *TestHomeserver, part: []const u8) bool {
+    return if (hub.expectNeverReceived(part)) false else |_| true;
+}
+
+fn record(t: *ui.Tester, ws: *Workspace) !void {
+    try press(t, "Record a voice message");
+    try waitSound(t, ws);
+    try press(t, "Finish recording");
+    try waitEnd(t, ws);
+}
+
+test "one click records, the next one finishes, and the message has its sound, length and waveform" {
+    for ([_]f32{ 1040, 420 }) |width| {
+        errdefer std.debug.print("at {d}\n", .{width});
+        var app: App = undefined;
+        try app.start(width);
+        defer app.deinit();
+        const ws = &app.state.workspace;
+        const t = &app.tester;
+        const draft = ws.draftFor(flows.plain).?;
+        draft.set("written before");
+        try press(t, "Record a voice message");
+        try waitSound(t, ws);
+        try expect(t.hasText("Recording") and t.hasText("Cancel recording"));
+        // Nothing is sent before the user says so.
+        try press(t, "Finish recording");
+        try waitEnd(t, ws);
+        try expect(ws.staged_attachment.?.voice != null and has(t, "Record a voice message"));
+
+        // To hear it needs no server.
+        try press(t, "Play");
+        try playback.until(&app, .playing);
+        try expectEqual(0, app.hub.count("/media/v3/upload"));
+        const bytes = try std.testing.allocator.dupe(u8, ws.staged_attachment.?.bytes.?);
+        defer std.testing.allocator.free(bytes);
+        const voice = ws.staged_attachment.?.voice.?;
+        try t.clickText("Send");
+        t.settle(0.05);
+        try expect(ws.staged_attachment == null and ws.playback.player.?.clip == null);
+        // Others would not see a text with it.
+        try std.testing.expectEqualStrings("written before", draft.text());
+
+        for (0..4000) |_| {
+            t.settle(0.05);
+            const messages = ws.reader.messages.items;
+            if (messages.len > 0) if (messages[messages.len - 1].media) |media| {
+                try expectEqual(.audio, media.msgtype);
+                try std.testing.expectEqualStrings("Voice message.ogg", media.body);
+                try std.testing.expectEqualStrings("audio/ogg", media.info.?.mimetype.?);
+                try expectEqual(voice.duration_ms, media.info.?.duration.?);
+                try expectEqual(bytes.len, media.info.?.size.?);
+                // What came back is what was measured.
+                try expectEqual(@import("ui/MediaPlayer.zig").barsOf(&voice.waveform), messages[messages.len - 1].waveform.?);
+                break;
+            };
+            try io.sleep(.fromMilliseconds(2), .awake);
+        } else return error.Timeout;
+        try expectEqual(1, app.hub.count("/media/v3/upload"));
+        try expect(wasReceived(&app.hub, bytes[bytes.len / 2 ..][0..64]));
+        try expect(wasReceived(&app.hub, "\"org.matrix.msc3245.voice\":{}"));
+    }
+}
+
+test "a recording stays with its room, and Cancel or signing out drops it" {
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    // While it still records, and once it is there.
+    for ([_]bool{ true, false }) |is_recording| {
+        try press(t, "Record a voice message");
+        try waitSound(t, ws);
+        if (!is_recording) {
+            try press(t, "Finish recording");
+            try waitEnd(t, ws);
+        }
+        try app.open(flows.other);
+        try waitEnd(t, ws);
+        try expect(ws.staged_attachment == null and ws.voices.kept.items.len == 1);
+        try app.open(flows.plain);
+        t.settle(0.05);
+        t.settle(0.05);
+        try expect(ws.staged_attachment.?.voice != null and ws.voices.kept.items.len == 0);
+        try t.clickText("Remove");
+        t.settle(0.05);
+        try expect(ws.staged_attachment == null);
+    }
+    try press(t, "Record a voice message");
+    try waitSound(t, ws);
+    try t.clickText("Cancel recording");
+    t.settle(0.05);
+    try expect(ws.voices.recorder == null and ws.staged_attachment == null);
+    // Both of what can be there.
+    try record(t, ws);
+    try app.open(flows.other);
+    try press(t, "Record a voice message");
+    ws.resetSession(io, &t.ctx);
+    try expect(ws.voices.recorder == null and ws.voices.kept.items.len == 0);
+}
+
+test "what the microphone does not give is told" {
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    ws.voices.input = .silent;
+    try record(t, ws);
+    try expect(t.hasText("The microphone gave only silence. Check that it is not muted and that Zatrix may use it."));
+    try expect(ws.staged_attachment == null);
+}
+
+test "a voice message of an encrypted room leaves only as ciphertext" {
+    if (!Inbox.Crypto.enabled) return error.SkipZigTest;
+    var hub: TestHomeserver = undefined;
+    try encryption.startHub(&hub);
+    defer hub.deinit();
+    var a: encryption.Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    const ws = &a.state.workspace;
+    try a.waitText(encryption.room);
+    for (0..4000) |_| {
+        a.frame();
+        if (ws.worker.crypto.getStatus() == .ready) break;
+        try io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try record(&a.tester, ws);
+    const bytes = try std.testing.allocator.dupe(u8, ws.staged_attachment.?.bytes.?);
+    defer std.testing.allocator.free(bytes);
+    try a.tester.clickText("Send");
+    try a.waitText("Voice message.ogg");
+    const messages = ws.reader.messages.items;
+    const sent = messages[messages.len - 1];
+    try expect(sent.media.?.source == .encrypted and sent.waveform != null);
+    const part = bytes[bytes.len / 2 ..][0..64];
+    try hub.expectNeverReceived(part);
+    try hub.expectNeverReceived("msc3245");
+    try hub.expectNeverReceived("waveform");
+    try expect(!try @import("client/tests.zig").dirContains(a.tmp.dir, part));
+}
+
+test "the microphone is off as soon as nothing shows that it is on" {
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    try press(t, "Record a voice message");
+    try waitSound(t, ws);
+    ws.main_view = .settings;
+    t.ctx.changed = true;
+    try waitEnd(t, ws);
+    ws.main_view = .timeline;
+    app.frame();
+    // What was said is still there.
+    try expect(ws.staged_attachment.?.voice != null);
+}
+
+test "neither a file nor another recording replaces a voice message" {
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    try app.tmp.dir.writeFile(io, .{ .sub_path = "file.txt", .data = "text" });
+    const path = try app.tmp.dir.realPathFileAlloc(io, "file.txt", std.testing.allocator);
+    defer std.testing.allocator.free(path);
+    try press(t, "Record a voice message");
+    try waitSound(t, ws);
+    try expect(!ws.stageAttachment(io, path));
+    try press(t, "Finish recording");
+    try waitEnd(t, ws);
+    try expect(!ws.stageAttachment(io, path));
+    try press(t, "Record a voice message");
+    try expect(ws.voices.recorder == null and ws.staged_attachment.?.voice != null);
+    try expect(t.hasText("Send or remove the voice message first."));
+    // Nor does a recording replace a file.
+    try t.clickText("Remove");
+    t.settle(0.05);
+    try expect(ws.stageAttachment(io, path));
+    app.frame();
+    try press(t, "Record a voice message");
+    try expect(ws.voices.recorder == null and t.hasText("Send or remove the attachment first."));
+}

@@ -1289,6 +1289,7 @@ pub const Worker = struct {
 
     fn sendMediaEvent(self: *Worker, io: std.Io, a: std.mem.Allocator, ctx: *const WorkContext, media: Action.SendMedia) !Action.Outcome {
         const content = media.uploaded.?;
+        if (media.waveform) |*heights| return self.sendMessageEvent(io, a, ctx, media, try voiceContent(a, content, heights));
         if (content.source == .encrypted) switch (try self.crypto.sendMedia(io, &self.http.?, ctx.session, media.room_id, &media.transaction_id, content)) {
             .sent => |event_id| {
                 defer gpa.free(event_id);
@@ -1302,6 +1303,33 @@ pub const Worker = struct {
             .sent => |sent| .{ .sent = .{ .event_id = sent.event_id } },
             .failed => |reason| .{ .failed = .from(reason, io) },
         };
+    }
+
+    /// Like `sendMediaEvent`, for content that the SDK has no type for.
+    fn sendMessageEvent(self: *Worker, io: std.Io, a: std.mem.Allocator, ctx: *const WorkContext, media: Action.SendMedia, content: Text) !Action.Outcome {
+        const event_type = "m.room.message";
+        // What has the key of an encrypted file must never go out as it is.
+        if (media.uploaded.?.source == .encrypted) return switch (try self.crypto.sendEvent(io, &self.http.?, ctx.session, media.room_id, &media.transaction_id, event_type, content)) {
+            .sent => |event_id| {
+                defer gpa.free(event_id);
+                return .{ .sent = .{ .event_id = try a.dupe(u8, event_id) } };
+            },
+            .failed => |failure| .{ .failed = failure },
+            .unavailable => .{ .failed = .{ .kind = .crypto_unavailable, .retryable = true } },
+        };
+        // Refused by the SDK if the room became encrypted since the upload.
+        return switch (try self.client.?.sendEvent(a, .{ .room_id = media.room_id, .transaction_id = &media.transaction_id, .event_type = event_type, .content_json = content }, .{})) {
+            .sent => |sent| .{ .sent = .{ .event_id = sent.event_id } },
+            .failed => |reason| .{ .failed = .from(reason, io) },
+        };
+    }
+
+    /// Marks the sound as a voice message (MSC3245), with its waveform (MSC1767 and MSC3246).
+    fn voiceContent(a: std.mem.Allocator, content: matrix.media_events.MediaContent, heights: []const u16) !Text {
+        const plain = try matrix.media_events.toJsonAlloc(a, content);
+        return std.fmt.allocPrint(a,
+            \\{s},"org.matrix.msc1767.audio":{{"duration":{d},"waveform":{f}}},"org.matrix.msc3245.voice":{{}}}}
+        , .{ plain[0 .. plain.len - 1], content.info.?.duration.?, std.json.fmt(heights, .{}) });
     }
 
     /// Encrypts the event if the room is encrypted. Never sends it in plaintext then.

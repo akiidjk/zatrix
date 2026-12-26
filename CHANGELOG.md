@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Record voice messages: one click on the microphone beside the text field starts, the next one finishes. Then listen to it, send it or remove it. It lasts up to 30 minutes, stays with its room until you send it, and is never written to disk. In encrypted rooms it is encrypted like every file. Other clients show it as a voice message with its waveform, or as a sound file if they do not know these.
 - **Home** shows what waits for you, your favourites and your Spaces, with a way to any room, instead of counters and shortcuts.
 - **Settings → Account** lists your devices and which are verified, to verify or block one. Separate switches choose whether a notification shows the sender and the message.
 - Change every color of the theme under **Settings → Appearance** and see it at once. Save your themes, copy one as a line of text to share it, and import those of others.
