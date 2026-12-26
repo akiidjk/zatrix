@@ -20,6 +20,8 @@ pub fn build(b: *std.Build) void {
     test_options.addOption(bool, "crypto_enabled", crypto_enabled);
     test_options.addOption(usize, "fuzz_rounds", fuzz_rounds);
     test_options.addOption(bool, "require_decoders", require_decoders);
+    // The names and keywords of the emojis are part of the binary.
+    b.getInstallStep().dependOn(&b.addInstallFile(b.path("src/ui/emoji-LICENSE.txt"), "share/licenses/unicode/LICENSE.txt").step);
     const webp = buildWebp(b, target, optimize);
     const sound = buildSound(b, target, optimize);
     var modules: [2]*std.Build.Module = undefined;

@@ -3,7 +3,7 @@ const Clock = @import("Clock.zig");
 const ui = @import("nanoui").ui;
 const Color = ui.Color;
 
-/// Strict 4px spacing grid matching the Stitch design system.
+/// Multiples of 4 px.
 pub const space = struct {
     pub const xs: f32 = 4;
     pub const sm: f32 = 8;
@@ -18,7 +18,6 @@ pub const space = struct {
     pub const compact_breakpoint: f32 = 780;
 };
 
-/// Crisp corner radii tokens from Stitch `DESIGN.md`.
 pub const radii = struct {
     pub const none: f32 = 0;
     pub const sm: f32 = 4;
@@ -125,6 +124,33 @@ pub const accent_swatches = [_]AccentSwatch{
     .{ .name = "Rose", .color = .hex(0xe05252), .ink = .hex(0x1b1b1b) },
     .{ .name = "Slate", .color = .hex(0x767982), .ink = .white },
 };
+
+/// A panel that floats over the window at `anchor`: under it, or over it where that has no room.
+pub const Popover = struct {
+    backdrop: ui.Div,
+    panel: ui.Div,
+    /// A click outside, which goes to nothing else.
+    beside: bool,
+
+    pub fn end(self: Popover) void {
+        self.panel.end();
+        self.backdrop.end();
+    }
+};
+
+pub fn popover(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, w: f32, h: f32) Popover {
+    const margin = 8;
+    // From the left edge of the anchor, or else to its right edge.
+    const x = if (anchor.x + w + margin <= c.size.w) anchor.x else anchor.x + anchor.w - w;
+    const below = anchor.y + anchor.h + 4;
+    const y = if (below + h + margin <= c.size.h) below else if (anchor.y - 4 - h >= margin) anchor.y - 4 - h else c.size.h - h - margin;
+    ui.key(c, key);
+    const backdrop = ui.div(c).fixed().sizeFull().layer(10).occlude();
+    const it = c.interact(backdrop.index, .{});
+    const panel = ui.div(c).fixed().offset(@max(margin, @min(x, c.size.w - w - margin)), @max(margin, y)).w(w).maxH(@max(80, c.size.h - 2 * margin)).layer(10)
+        .column().rounded(radii.md).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).shadowLg().scrollY().occlude();
+    return .{ .backdrop = backdrop, .panel = panel, .beside = it.clicked or it.secondary_clicked };
+}
 
 pub const ListKey = enum { up, down, choose };
 
@@ -626,7 +652,6 @@ pub const presets = [_]System{
     makeCobalt(),
 };
 
-/// Minimal inline SVG icon set matching the Stitch desktop workspace.
 pub const Icon = enum {
     home,
     spaces,
@@ -665,6 +690,12 @@ pub const Icon = enum {
     forward,
     edit,
     more,
+    copy,
+    link,
+    trash,
+    id,
+    chevron_right,
+    message_plus,
 
     fn svgBytes(self: Icon) []const u8 {
         return switch (self) {
@@ -779,6 +810,24 @@ pub const Icon = enum {
             .more =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
             ,
+            .copy =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
+            ,
+            .link =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
+            ,
+            .trash =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><line x1="10" y1="11" x2="10" y2="16"/><line x1="14" y1="11" x2="14" y2="16"/></svg>
+            ,
+            .id =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><line x1="8" y1="9.500" x2="8" y2="14.500"/><path d="M12 9.500h2a2.500 2.500 0 0 1 0 5h-2z"/></svg>
+            ,
+            .chevron_right =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>
+            ,
+            .message_plus =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="12" y1="7" x2="12" y2="13"/><line x1="9" y1="10" x2="15" y2="10"/></svg>
+            ,
         };
     }
 };
@@ -802,6 +851,17 @@ pub fn vLine(c: *ui.Context, color: Color) void {
 
 pub fn link(c: *ui.Context, label: []const u8) bool {
     return ui.button(c, label, .{ .variant = .ghost, .size = 13, .focusable = true }).clicked;
+}
+
+/// A link in a line of text, without space of its own.
+pub fn textLink(c: *ui.Context, label: []const u8, size: f32) bool {
+    ui.key(c, label);
+    const box = ui.div(c).rounded(radii.sm).control();
+    defer box.end();
+    ui.access.describe(c, box.index, .{ .role = .link, .label = label });
+    const it = c.interact(box.index, .{ .focusable = true });
+    ui.text(c, label, .{ .size = size, .weight = .medium, .color = if (it.hovered) c.theme.muted else c.theme.text });
+    return it.clicked;
 }
 
 pub fn brand(c: *ui.Context) void {
@@ -944,7 +1004,6 @@ pub fn railButton(
         ui.access.describe(c, box.index, .{ .role = .button, .label = tip, .selected = active });
     }
     const it = c.interact(box.index, .{ .focusable = true });
-    if (c.focus == box.id()) box = box.border(sys.theme.text).borderW(2);
     if (monogram) |txt| {
         ui.text(c, txt, .{ .size = 11, .weight = .bold, .color = if (active) sys.theme.accent_text else sys.theme.text });
     } else if (kind) |k| {
@@ -986,21 +1045,34 @@ pub fn filterPill(c: *ui.Context, key_str: []const u8, label: []const u8, active
     return box.clicked();
 }
 
+/// A reaction and its count, over whatever is behind it. The own reaction has the stronger border.
+pub fn reactionPill(c: *ui.Context, sys: System, label: []const u8, own: bool, enabled: bool) bool {
+    const box = ui.div(c).row().px(8).py(3).center().roundedFull().border(if (own) sys.theme.text else sys.tokens.outline_variant).borderW(1).opacity(if (enabled) 1 else 0.6);
+    defer box.end();
+    ui.access.describe(c, box.index, .{ .role = .button, .label = label, .enabled = enabled, .selected = own });
+    ui.text(c, label, .{ .size = 12, .weight = if (own) .semibold else .medium, .color = if (own) sys.theme.text else sys.tokens.on_surface_variant });
+    if (!enabled) return false;
+    _ = box.hover(sys.tokens.surface_high).control();
+    const clicked = c.interact(box.index, .{ .focusable = true }).clicked;
+    if (clicked) c.changed = true;
+    return clicked;
+}
+
 pub fn sectionCard(c: *ui.Context, sys: System) ui.Div {
     return ui.div(c).column().wFull().p(space.lg).gap(space.sm).rounded(sys.radius).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1);
 }
 
 pub fn presetBadge(idx: usize) []const u8 {
     return switch (idx) {
-        1 => "PAPER",
-        2 => "COBALT",
-        else => "MONO",
+        1 => "Paper",
+        2 => "Cobalt",
+        else => "Mono",
     };
 }
 
 pub fn themeCycleButton(c: *ui.Context, key_str: []const u8, preset: *usize, sys: System) bool {
     ui.key(c, key_str);
-    const box = ui.div(c).row().px(8).py(4).gap(5).itemsCenter().rounded(radii.sm).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).hover(sys.tokens.surface_high).tooltip("Cycle theme (Mono / Paper / Cobalt)", .{}).control();
+    const box = ui.div(c).row().px(8).py(4).gap(5).itemsCenter().rounded(radii.sm).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).hover(sys.tokens.surface_high).tooltip("Next theme", .{}).control();
     icon(c, .contrast, 14, sys.tokens.on_surface_variant);
     ui.text(c, presetBadge(preset.*), .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
     box.end();

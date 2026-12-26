@@ -17,6 +17,8 @@ const ImageCache = @import("ui/ImageCache.zig");
 const PictureViewer = @import("ui/PictureViewer.zig");
 const Playback = @import("ui/Playback.zig");
 const Avatars = @import("ui/Avatars.zig");
+const LinkPreviews = @import("ui/LinkPreviews.zig");
+const NewMessage = @import("ui/NewMessage.zig");
 const Profile = @import("ui/Profile.zig");
 const ConnectionStates = @import("ui/ConnectionStates.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
@@ -185,7 +187,6 @@ show_room: bool = false,
 send_error: bool = false,
 session_generation: u64 = 1,
 
-// Stitch UI shell state
 main_view: MainView = .timeline,
 room_filter: RoomFilter = .all,
 /// The Space that filters the room list. Null is Home.
@@ -227,6 +228,8 @@ image_cache: ImageCache = .{},
 picture_viewer: PictureViewer = .{},
 playback: Playback = .{},
 avatars: Avatars = .{},
+link_previews: LinkPreviews = .{},
+new_message: NewMessage = .{},
 profile: Profile = .{},
 transfers: std.ArrayList(Transfer) = .empty,
 /// Pictures that were loaded without being asked for, by the hash of their cache key.
@@ -234,7 +237,6 @@ transfers: std.ArrayList(Transfer) = .empty,
 auto_fetched: std.AutoHashMapUnmanaged(u64, bool) = .empty,
 active_thread_root: ?[]u8 = null,
 
-// Live M6/M7/M8 action state
 backfill_action_id: ?u64 = null,
 /// Older messages could not be fetched. They are asked for again by hand, or if another try can work,
 /// after the sync with this number and this time.
@@ -384,11 +386,11 @@ pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
     }
     const trimmed = std.mem.trim(u8, path, " \t\r\n");
     if (trimmed.len == 0) {
-        self.setStagedNotice("Could not attach an empty file path.");
+        self.setStagedNotice("No file was chosen.");
         return false;
     }
     const size = ImageCache.readFileSize(io, trimmed) catch {
-        self.setStagedNotice("Could not read attachment file.");
+        self.setStagedNotice("The file could not be read.");
         return false;
     };
     const path_copy = gpa.dupe(u8, trimmed) catch return false;
@@ -508,11 +510,11 @@ pub fn requestFetchMedia(self: *Workspace, source: matrix.media_events.Source, c
         .source = source,
         .content_type = content_type,
     } }) orelse {
-        self.setNotice("Could not start media download.");
+        self.setNotice("Could not start the download.");
         return null;
     };
     self.trackTransfer(id, .download, label, cache_key);
-    self.setNotice("Downloading media...");
+    self.setNotice("Downloading…");
     return id;
 }
 
@@ -545,20 +547,20 @@ pub fn requestSaveMedia(self: *Workspace, source: matrix.media_events.Source, pa
         .path = path,
         .overwrite = overwrite,
     } }) orelse {
-        self.setNotice("Could not start media save.");
+        self.setNotice("Could not save the file.");
         return null;
     };
     self.trackTransfer(id, .save, label, null);
-    self.setNotice("Saving media...");
+    self.setNotice("Saving…");
     return id;
 }
 
 fn openSaveDialogAndSave(self: *Workspace, source: matrix.media_events.Source, filename: Text) void {
     const picked = nanoui.dialog.save(gpa, .{
-        .title = "Save media",
+        .title = "Save file",
         .name = filename,
     }) catch {
-        self.setNotice("File save dialog unavailable.");
+        self.setNotice("The dialog to save files is not available on this system.");
         return;
     };
     const path = picked orelse return;
@@ -572,7 +574,7 @@ fn openAttachDialog(self: *Workspace, io: std.Io) void {
         .files = true,
         .multiple = false,
     }) catch {
-        self.setStagedNotice("File picker unavailable on this system.");
+        self.setStagedNotice("The dialog to open files is not available on this system.");
         return;
     };
     const paths = picked orelse return;
@@ -588,15 +590,15 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
     if (room.encrypted) {
         const status = self.worker.crypto.getStatus();
         if (!Inbox.Crypto.enabled) {
-            self.setStagedNotice("Cannot send encrypted media: build without -Dcrypto=true.");
+            self.setStagedNotice("This build has no encryption, so the file was not sent.");
             return null;
         }
         if (status == .locked) {
-            self.setStagedNotice("Cannot send encrypted media: keyring is locked.");
+            self.setStagedNotice("The system keyring is locked, so the file was not sent.");
             return null;
         }
         if (status != .ready) {
-            self.setStagedNotice("Cannot send encrypted media: encryption store is not ready.");
+            self.setStagedNotice("The encryption is not ready, so the file was not sent.");
             return null;
         }
     }
@@ -619,7 +621,7 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
         .width = att.width,
         .height = att.height,
     } }) orelse {
-        self.setStagedNotice("Could not queue attachment upload.");
+        self.setStagedNotice("Could not start the upload.");
         return null;
     };
     self.trackTransfer(id, .upload, att.filename, null);
@@ -682,6 +684,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         purgeEditId(ctx, self.command_query.last_id);
         purgeEditId(ctx, self.invite_input.last_id);
         purgeEditId(ctx, self.profile.name.last_id);
+        purgeEditId(ctx, self.new_message.query.last_id);
         for (self.spaces.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         purgeEditId(ctx, self.threads.draft.last_id);
         for (self.setup.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
@@ -716,6 +719,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.image_cache.deinit();
     self.picture_viewer.deinit();
     self.avatars.deinit();
+    self.link_previews.deinit();
+    self.new_message.deinit();
     self.profile.deinit();
     // What NanoUI drew can come from encrypted rooms. It is wiped once its sources are gone, as
     // NanoUI decodes again what is still shown, and in a new frame, which wipes the GPU's copy.
@@ -879,6 +884,13 @@ fn selectSpace(self: *Workspace, id: ?Text) void {
     self.spaces.leave();
 }
 
+/// Leaves the Space and its overview for the conversation. The room list shows all rooms again.
+fn leaveSpace(self: *Workspace, c: *ui.Context) void {
+    if (self.space_id != null) self.selectSpace(null);
+    if (self.main_view == .space_overview) self.main_view = .timeline;
+    c.changed = true;
+}
+
 fn findSpace(spaces: []const Inbox.Space, id: ?Text) ?Inbox.Space {
     const key = id orelse return null;
     for (spaces) |space| if (std.mem.eql(u8, space.id, key)) return space;
@@ -1030,7 +1042,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
                 if (self.reader.loading_older) {
                     ui.text(c, "Loading older messages…", .{ .size = 13, .color = c.theme.muted });
                 } else if (!show_load_older and !has_server_gap) {
-                    ui.text(c, "Beginning of cached history", .{ .size = 12, .color = c.theme.muted });
+                    ui.text(c, "Start of the stored history", .{ .size = 12, .color = c.theme.muted });
                 } else if (!show_load_older and self.backfill_action_id != null) {
                     ui.text(c, "Loading earlier messages…", .{ .size = 13, .color = c.theme.muted });
                 } else if (design.link(c, if (show_load_older) "Load older messages" else "Load earlier messages")) {
@@ -1047,6 +1059,11 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
         const top_pad: f32 = if (first or planned.day != null or planned.unread) 0 else if (planned.grouped) grp_gap else msg_gap;
         var item = ui.div(c).column().wFull().pt(top_pad);
         if (self.search.isTarget(m.event_id)) item = item.bg(c.theme.surface_hover);
+        if (m.pin) |pin| {
+            self.viewPin(c, sys, room.id, messages, m, pin);
+            item.end();
+            continue;
+        }
         const row = ui.div(c).row().wFull().gap(12);
         if (!planned.grouped) {
             if (sys.chat.avatars) {
@@ -1079,7 +1096,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             if (m.encrypted and m.decrypted and m.trust_state != .verified and m.trust_state != .none) {
                 const trust_lbl = switch (m.trust_state) {
                     .identity_changed => "Identity changed",
-                    .mismatched_sender => "Mismatched sender",
+                    .mismatched_sender => "Sender does not match",
                     .unauthenticated_key => "Backup key",
                     else => "Unverified",
                 };
@@ -1099,7 +1116,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             ui.key(c, "body");
             const body_wrap = ui.div(c).column().wFull().gap(4);
             rows.hold(body_wrap.index);
-            self.renderMessageContent(c, sys, io, room.id, m, body_size, false);
+            self.renderMessageContent(c, sys, io, room.id, room.encrypted, m, body_size, false);
             body_wrap.end();
             block.end();
         } else {
@@ -1108,7 +1125,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             ui.key(c, "body");
             const body_wrap = ui.div(c).column().wFull().gap(4);
             rows.hold(body_wrap.index);
-            self.renderMessageContent(c, sys, io, room.id, m, body_size, true);
+            self.renderMessageContent(c, sys, io, room.id, room.encrypted, m, body_size, true);
             body_wrap.end();
             block.end();
         }
@@ -1147,6 +1164,41 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
     }
 }
 
+/// The line in the timeline that says who pinned which message.
+fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, messages: []const Inbox.Message, m: Inbox.Message, pin: Inbox.Message.Pin) void {
+    const tk = sys.tokens;
+    ui.key(c, "pin-row");
+    const row = ui.div(c).row().wFull().gap(12);
+    defer row.end();
+    const mark = ui.div(c).row().w(if (sys.chat.avatars) 34 else 16).pt(2).justifyCenter();
+    design.icon(c, .pin, 16, tk.on_surface_variant);
+    mark.end();
+    const block = ui.div(c).row().w(0).grow().gap(8).itemsCenter().wrapRows(4);
+    defer block.end();
+    ui.text(c, design.clip(m.sender), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+    ui.text(c, if (pin.event_id == null) "changed the pinned messages." else "pinned a message.", .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant });
+    ui.text(c, sys.chat.clock.time(c, m), .{ .size = 11, .color = tk.on_surface_variant });
+    if (pin.event_id) |event_id| {
+        const target: ?Inbox.Message = for (messages) |known| {
+            if (std.mem.eql(u8, known.event_id orelse continue, event_id)) break known;
+        } else null;
+        if (target) |known| if (!known.redacted) {
+            const quote = ui.div(c).maxW(320);
+            ui.text(c, design.clip(known.body), .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant, .truncate = .ellipsis });
+            quote.end();
+        };
+        if (design.textLink(c, "Show message", 12)) {
+            self.search.startJump(room_id, event_id);
+            c.changed = true;
+        }
+    }
+    if (c.size.w >= design.space.compact_breakpoint and design.textLink(c, "All pinned messages", 12)) {
+        self.side_panel_open = true;
+        self.side_panel_tab = .pinned;
+        c.changed = true;
+    }
+}
+
 pub fn initial(name: Text) Text {
     if (name.len == 0) return "#";
     const start: usize = if (name.len > 1 and name[0] == '@') 1 else 0;
@@ -1155,7 +1207,8 @@ pub fn initial(name: Text) Text {
 }
 
 fn isDirectRoom(room: Inbox.Room) bool {
-    return room.title.len > 0 and (room.title[0] == '@' or std.mem.eql(u8, room.id, "m"));
+    // Without a name and listed by no client, it can only be named after its other user.
+    return room.direct_user != null or (room.title.len > 0 and room.title[0] == '@');
 }
 
 fn matchesFilter(room: Inbox.Room, filter: RoomFilter, search: Text) bool {
@@ -1220,11 +1273,11 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             continue;
         };
         // Nothing that the timeline would have to be read again for.
-        if (self.avatars.complete(&act) or self.playback.complete(&act)) {
+        if (self.avatars.complete(&act) or self.link_previews.complete(&act) or self.playback.complete(&act)) {
             idx += 1;
             continue;
         }
-        if (self.moderation.complete(&act) or self.profile.complete(&self.worker, &act)) {
+        if (self.new_message.complete(&act) or self.moderation.complete(&act) or self.profile.complete(&self.worker, &act)) {
             any = true;
             idx += 1;
             continue;
@@ -1299,7 +1352,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                     var removed = self.transfers.orderedRemove(ti);
                     removed.deinit();
                     if (kind == .save) {
-                        self.setNotice("Media saved to disk");
+                        self.setNotice("File saved");
                     }
                 } else if (is_invite) {
                     self.invite_input.set("");
@@ -1391,7 +1444,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                         }
                     }
                 }
-                if (!is_silent) self.setNotice("Media downloaded to local cache");
+                if (!is_silent) self.setNotice("Download finished");
             },
             .sent => {
                 if (transfer_idx) |ti| {
@@ -1400,7 +1453,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 }
                 self.reader.dirty = true;
                 self.media_reader.dirty = true;
-                self.setNotice("Media sent");
+                self.setNotice("File sent");
             },
             .failed => |fail| {
                 if (transfer_idx) |ti| {
@@ -1418,9 +1471,12 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                         }
                     }
                 }
+                if (act.request == .pin_message) {
+                    self.message_actions.notice = if (act.request.pin_message.pinned) "Could not pin the message." else "Could not unpin the message.";
+                }
                 if (!is_silent) {
                     var msg_buf: [96]u8 = undefined;
-                    const txt = std.fmt.bufPrint(&msg_buf, "Action failed: {s}", .{@tagName(fail.kind)}) catch "Action failed";
+                    const txt = std.fmt.bufPrint(&msg_buf, "Action failed: {s}", .{fail.kind.text()}) catch "Action failed";
                     self.setNotice(txt);
                 }
             },
@@ -1476,6 +1532,10 @@ fn closeSearch(self: *Workspace, c: *ui.Context) void {
 
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
+    if (self.new_message.is_open) {
+        if (c.shortcut(.{ .key = ui.Shortcut.escape })) self.new_message.close(c);
+        return;
+    }
     MessageText.copyShortcut(c);
     if (c.shortcut(.{ .key = 'k', .cmd = true })) {
         self.quick_switcher_open = !self.quick_switcher_open;
@@ -1512,10 +1572,14 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.command_palette_open = false;
         } else if ((self.main_view == .timeline or self.main_view == .moderation) and self.moderation.escape()) {
             c.changed = true;
-        } else if (self.main_view == .timeline and self.message_actions.escape()) {
+        } else if (self.main_view == .timeline and self.message_actions.escape(c)) {
             return;
         } else if (self.main_view == .search) {
             self.closeSearch(c);
+        } else if (self.main_view == .space_overview) {
+            self.leaveSpace(c);
+            // Its button would show a focus ring now that a key was pressed, and look selected.
+            c.focus = 0;
         } else if (self.main_view != .timeline) {
             self.main_view = .timeline;
         } else if (self.side_panel_open) {
@@ -1565,7 +1629,7 @@ fn viewSpacesRail(
     const rail = ui.div(c).column().w(design.space.rail).hFull().bg(tk.surface_lowest).py(12).itemsCenter().gap(8);
     defer rail.end();
 
-    if (design.railButton(c, "rail-home", .home, null, self.space_id == null and self.main_view == .home, 0, false, sys, "Home")) {
+    if (design.railButton(c, "rail-home", .home, null, self.main_view == .home or (self.main_view == .timeline and self.space_id == null and self.room_filter != .direct and self.room_filter != .mentions), 0, false, sys, "Home")) {
         if (self.space_id != null) {
             self.selectSpace(null);
             self.main_view = .timeline;
@@ -1584,10 +1648,15 @@ fn viewSpacesRail(
             if (!space.top_level) continue;
             const current = std.mem.eql(u8, self.space_id orelse "", space.id);
             const key = c.print("rail-space:{s}", .{space.id});
-            if (design.railButton(c, key, null, monogram(c, space.title), current, 0, false, sys, c.print("{s}", .{design.clip(space.title)}))) {
-                // A second click goes back to the conversation.
+            // One item of the rail is lit: a screen that has its own is not the Space.
+            const lit = current and switch (self.main_view) {
+                .timeline, .space_overview, .search, .moderation => true,
+                .home, .media_files, .diagnostics, .settings => false,
+            };
+            if (design.railButton(c, key, null, monogram(c, space.title), lit, 0, false, sys, c.print("{s}", .{design.clip(space.title)}))) {
+                // A second click leaves it.
                 if (current and self.main_view == .space_overview) {
-                    self.main_view = .timeline;
+                    self.leaveSpace(c);
                 } else {
                     if (!current) self.selectSpace(space.id);
                     self.main_view = .space_overview;
@@ -1596,21 +1665,26 @@ fn viewSpacesRail(
         }
     }
     ui.div(c).w(24).h(1).bg(tk.surface_highest).end();
-    if (design.railButton(c, "rail-dms", .forum, null, self.main_view == .timeline and self.room_filter == .direct, 0, false, sys, "Direct messages")) {
-        self.room_filter = if (self.room_filter == .direct) .all else .direct;
+    if (design.railButton(c, "rail-dms", .forum, null, self.main_view == .timeline and self.space_id == null and self.room_filter == .direct, 0, false, sys, "Direct messages")) {
+        // From another screen or a Space, the first click never turns the filter off.
+        const on = self.main_view == .timeline and self.space_id == null and self.room_filter == .direct;
+        self.leaveSpace(c);
+        self.room_filter = if (on) .all else .direct;
         self.main_view = .timeline;
     }
-    if (design.railButton(c, "rail-mentions", .bell, null, self.main_view == .timeline and self.room_filter == .mentions, total_mentions, false, sys, "Mentions")) {
-        self.room_filter = if (self.room_filter == .mentions) .all else .mentions;
+    if (design.railButton(c, "rail-mentions", .bell, null, self.main_view == .timeline and self.space_id == null and self.room_filter == .mentions, total_mentions, false, sys, "Mentions")) {
+        const on = self.main_view == .timeline and self.space_id == null and self.room_filter == .mentions;
+        self.leaveSpace(c);
+        self.room_filter = if (on) .all else .mentions;
         self.main_view = .timeline;
     }
-    if (design.railButton(c, "rail-media", .folder, null, self.main_view == .media_files, 0, false, sys, "Media & Files")) {
+    if (design.railButton(c, "rail-media", .folder, null, self.main_view == .media_files, 0, false, sys, "Media and files")) {
         self.main_view = if (self.main_view == .media_files) .timeline else .media_files;
     }
-    if (design.railButton(c, "rail-diag", if (self.worker.offline or self.worker.storage_failed) .cloud_off else .check_circle, null, self.main_view == .diagnostics, 0, false, sys, "Sync Diagnostics")) {
+    if (design.railButton(c, "rail-diag", if (self.worker.offline or self.worker.storage_failed) .cloud_off else .check_circle, null, self.main_view == .diagnostics, 0, false, sys, "Connection")) {
         self.main_view = if (self.main_view == .diagnostics) .timeline else .diagnostics;
     }
-    if (design.railButton(c, "rail-add-space", .plus, null, self.space_id == null and self.main_view == .space_overview, 0, true, sys, "Explore & create rooms or spaces")) {
+    if (design.railButton(c, "rail-add-space", .plus, null, self.space_id == null and self.main_view == .space_overview, 0, true, sys, "Join or create a room")) {
         self.selectSpace(null);
         self.main_view = .space_overview;
         c.changed = true;
@@ -1618,7 +1692,7 @@ fn viewSpacesRail(
 
     ui.spacer(c);
 
-    if (design.railButton(c, "rail-theme", .contrast, null, false, 0, false, sys, "Cycle theme preset")) {
+    if (design.railButton(c, "rail-theme", .contrast, null, false, 0, false, sys, "Next theme")) {
         preset.* = (preset.* + 1) % design.presets.len;
         c.changed = true;
     }
@@ -1652,7 +1726,7 @@ fn viewSidePanel(
     const panel = ui.div(c).column().w(panel_w).hFull().bg(tk.surface_low);
     defer panel.end();
 
-    // Tab strip (flush with the 48px unified Stitch navbar)
+    // Tabs, as high as the room header
     {
         const hdr = ui.div(c).row().wFull().h(48).px(8).itemsCenter().gap(4).bg(tk.surface_low);
         if (design.tabButton(c, "sp-details", "Details", self.side_panel_tab == .details, sys)) self.side_panel_tab = .details;
@@ -1668,9 +1742,9 @@ fn viewSidePanel(
         const crypto_ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
         const read_only = is_preview or (room.encrypted and !crypto_ready);
         const live: ?ThreadView.Live = if (is_preview or self.message_actions.env == null) null else blk: {
-            const root = self.active_thread_root orelse break :blk .{ .actions = &self.message_actions, .playback = &self.playback };
-            const entry = self.threadDraft(room.id, root) catch break :blk .{ .actions = &self.message_actions, .playback = &self.playback };
-            break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .draft = &entry.draft.buffer, .draft_key = entry.key };
+            const root = self.active_thread_root orelse break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted };
+            const entry = self.threadDraft(room.id, root) catch break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted };
+            break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted, .draft = &entry.draft.buffer, .draft_key = entry.key };
         };
         const t_act = self.threads.view(
             c,
@@ -1704,7 +1778,7 @@ fn viewSidePanel(
 
     switch (self.side_panel_tab) {
         .details => {
-            ui.text(c, "ROOM IDENTITY", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, "Room", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             const card = design.sectionCard(c, sys);
             const t_row = ui.div(c).row().wFull().itemsCenter().gap(8);
             design.icon(c, if (room.encrypted) .lock else .tag, 16, if (room.encrypted) tk.success else tk.on_surface_variant);
@@ -1733,7 +1807,7 @@ fn viewSidePanel(
                     .size = 12,
                 }).submitted;
                 self.trackEditId(self.invite_input.last_id);
-                const inv_clicked = ui.button(c, if (self.invite_action_id != null) "Inviting..." else "Invite user", .{
+                const inv_clicked = ui.button(c, if (self.invite_action_id != null) "Inviting…" else "Invite user", .{
                     .variant = .primary,
                     .width = .fill,
                     .size = 12,
@@ -1744,7 +1818,7 @@ fn viewSidePanel(
                     if (target.len > 0) {
                         if (self.worker.inviteUser(room.id, target)) |aid| {
                             self.invite_action_id = aid;
-                            self.setNotice("Sending invitation...");
+                            self.setNotice("Sending invitation…");
                         } else {
                             self.setNotice("Could not send invitation.");
                         }
@@ -1752,7 +1826,7 @@ fn viewSidePanel(
                     }
                 }
                 design.hLine(c, tk.outline_variant);
-                if (ui.button(c, if (self.leave_action_id != null) "Leaving..." else "Leave room", .{
+                if (ui.button(c, if (self.leave_action_id != null) "Leaving…" else "Leave room", .{
                     .variant = .danger,
                     .width = .fill,
                     .size = 12,
@@ -1775,19 +1849,19 @@ fn viewSidePanel(
             };
 
             const actions = design.sectionCard(c, sys);
-            ui.text(c, "Quick views", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
-            if (!is_preview and ui.button(c, "Room moderation & access", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+            ui.text(c, "More", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+            if (!is_preview and ui.button(c, "Members and access", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.main_view = .moderation;
                 self.moderation.full_tab = .general;
                 c.changed = true;
             }
-            if (ui.button(c, "Open media & files", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+            if (ui.button(c, "Media and files", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.main_view = .media_files;
             }
-            if (ui.button(c, "Open Space Directory", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+            if (ui.button(c, "Rooms and Spaces", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.main_view = .space_overview;
             }
-            if (ui.button(c, "Sync Diagnostics", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+            if (ui.button(c, "Connection", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.main_view = .diagnostics;
             }
             actions.end();
@@ -1798,9 +1872,9 @@ fn viewSidePanel(
             ui.text(c, "Room members", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
             if (is_preview) {
                 const sample_members = [_][3][]const u8{
-                    .{ "ER", "Elena Rostova", "@elena:zatrix.dev" },
-                    .{ "MV", "Marcus Vance", "@mvance:matrix.org" },
-                    .{ "ST", "Sora Takahashi", "@sora:zatrix.dev" },
+                    .{ "ER", "Morgan", "@elena:zatrix.dev" },
+                    .{ "MV", "Sam", "@mvance:matrix.org" },
+                    .{ "ST", "Kim", "@sora:zatrix.dev" },
                     .{ initial(user_id), user_id, "You" },
                 };
                 for (sample_members) |m| {
@@ -1900,16 +1974,16 @@ fn viewSidePanel(
                 .back, .none => {},
             }
             self.renderTransferBar(c, io, sys, true);
-            if (ui.button(c, "Open full browser", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+            if (ui.button(c, "Show all", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.main_view = .media_files;
             }
         },
         .pinned => {
-            ui.text(c, "PINNED MESSAGES", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, "Pinned messages", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             if (is_preview) {
                 const card = design.sectionCard(c, sys);
                 ui.text(c, "Pinned in Zatrix design", .{ .size = 12, .weight = .semibold });
-                ui.text(c, "Compare Mono, Paper, and Cobalt presets before cutting the 0.3 preview.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+                ui.text(c, "Compare Mono, Paper and Cobalt before the release.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
                 card.end();
             } else if (room.pinned_event_ids.len == 0) {
                 const card = design.sectionCard(c, sys);
@@ -1994,7 +2068,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
         index = ((index orelse 0) + if (key == .up) matches - 1 else 1) % matches;
         moved = true;
     };
-    const field = ui.textField(c, &self.overlay_query, .{ .placeholder = if (forward == null) "Jump to room..." else "Forward to room...", .width = .fill, .size = 13 });
+    const field = ui.textField(c, &self.overlay_query, .{ .placeholder = if (forward == null) "Go to a room…" else "Forward to a room…", .width = .fill, .size = 13 });
     self.trackEditId(self.overlay_query.last_id);
     if (design.iconButton(c, "qs-close", .close, false, sys, "Close (Escape)")) {
         self.quick_switcher_open = false;
@@ -2062,7 +2136,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
 
     const bar = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8);
     design.icon(c, .search, 16, tk.on_surface_variant);
-    _ = ui.textField(c, &self.command_query, .{ .placeholder = "Type a command...", .width = .fill, .size = 13 });
+    _ = ui.textField(c, &self.command_query, .{ .placeholder = "Type a command…", .width = .fill, .size = 13 });
     self.trackEditId(self.command_query.last_id);
     if (design.iconButton(c, "cp-close", .close, false, sys, "Close (Escape)")) {
         self.command_palette_open = false;
@@ -2073,14 +2147,15 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
     const Cmd = struct { label: []const u8, hint: []const u8, id: usize };
     const cmds = [_]Cmd{
         .{ .label = "Open settings", .hint = "Ctrl+,", .id = 0 },
-        .{ .label = "Cycle theme (Mono / Paper / Cobalt)", .hint = "Theme", .id = 1 },
-        .{ .label = "Open space directory", .hint = "Spaces", .id = 2 },
-        .{ .label = "Open media & files", .hint = "Files", .id = 3 },
-        .{ .label = "Open sync diagnostics", .hint = "Status", .id = 4 },
+        .{ .label = "Next theme", .hint = "Theme", .id = 1 },
+        .{ .label = "Open rooms and Spaces", .hint = "Spaces", .id = 2 },
+        .{ .label = "Media and files", .hint = "Files", .id = 3 },
+        .{ .label = "Open connection status", .hint = "Status", .id = 4 },
         .{ .label = "Toggle side panel", .hint = "Panel", .id = 5 },
         .{ .label = "Open threads", .hint = "Threads", .id = 6 },
         .{ .label = "Clear room filters", .hint = "Filter", .id = 7 },
         .{ .label = "Search messages", .hint = "Ctrl+F", .id = 8 },
+        .{ .label = "New message", .hint = "Direct", .id = 9 },
     };
 
     const list = ui.div(c).column().wFull().maxH(300).scrollY().p(6).gap(2);
@@ -2114,6 +2189,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
                     self.query.set("");
                 },
                 8 => self.openSearch(c),
+                9 => if (self.worker.ready) self.new_message.open(c, ""),
                 else => {},
             }
             c.changed = true;
@@ -2126,6 +2202,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
 fn holdRecoveryKey(self: *Workspace, c: *ui.Context) void {
     if (!self.setup.holdsKey()) return;
     self.picture_viewer.close(c);
+    if (self.new_message.is_open) self.new_message.close(c);
     self.playback.shrink(c);
     if (self.main_view == .settings and self.settings.tab == .account and !self.quick_switcher_open and !self.command_palette_open) return;
     self.main_view = .settings;
@@ -2145,6 +2222,57 @@ fn viewPicture(self: *Workspace, c: *ui.Context, sys: design.System) void {
     if (!self.picture_viewer.view(c, sys, &self.image_cache, self.selected)) return;
     const shown = self.picture_viewer.shown orelse return;
     self.openSaveDialogAndSave(shown.source, shown.label);
+    c.changed = true;
+}
+
+fn showRoom(self: *Workspace, c: *ui.Context, io: std.Io, id: Text) void {
+    self.select(c, io, id);
+    self.show_room = true;
+    self.main_view = .timeline;
+    c.changed = true;
+}
+
+fn acceptInvite(self: *Workspace, room_id: Text) ?u64 {
+    for (self.worker.rooms.invites) |invite| if (invite.is_direct and std.mem.eql(u8, invite.room_id, room_id)) {
+        if (invite.inviter) |user_id| return self.worker.submit(.{ .join_direct = .{ .room_id = room_id, .user_id = user_id } });
+    };
+    return self.worker.joinRoom(.{ .room = room_id });
+}
+
+/// Goes to the chat with the user, or accepts their invite to one. False if there is neither.
+fn openDirect(self: *Workspace, c: *ui.Context, user_id: Text) bool {
+    if (NewMessage.existing(self.worker.rooms.items, user_id)) |room| {
+        self.queueSelect(room.id);
+        self.show_room = true;
+        self.main_view = .timeline;
+        c.changed = true;
+        return true;
+    }
+    for (self.worker.rooms.invites) |invite| {
+        if (!invite.is_direct or !std.mem.eql(u8, invite.inviter orelse "", user_id)) continue;
+        self.invites.answered(.{ .room_id = invite.room_id, .accept = true }, self.acceptInvite(invite.room_id));
+        return true;
+    }
+    return false;
+}
+
+fn viewNewMessage(self: *Workspace, c: *ui.Context, sys: design.System, io: std.Io, me: Text) void {
+    const can_encrypt = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
+    if (self.moderation.takeMessage()) |user_id| {
+        defer gpa.free(user_id);
+        // The dialog says that a chat would not be encrypted.
+        if (!self.openDirect(c, user_id)) if (can_encrypt) self.new_message.start(&self.worker, user_id, true) else self.new_message.open(c, user_id);
+    }
+    if (!self.new_message.is_open) return;
+    const user_id = self.new_message.view(c, sys, .{
+        .io = io,
+        .worker = &self.worker,
+        .avatars = &self.avatars,
+        .me = me,
+        .rooms = self.worker.rooms.items,
+        .can_encrypt = can_encrypt,
+    }) orelse return;
+    if (self.openDirect(c, user_id)) self.new_message.close(c) else self.new_message.start(&self.worker, user_id, can_encrypt);
     c.changed = true;
 }
 
@@ -2190,6 +2318,7 @@ pub fn view(
     defer self.settleSetup(c);
     // Over everything else, so after it.
     defer self.viewPicture(c, system);
+    defer if (session) |s| self.viewNewMessage(c, system, io, s.user_id);
     defer if (session) |s| if ((self.main_view == .timeline or self.main_view == .moderation) and !self.quick_switcher_open and !self.command_palette_open) self.moderation.card(c, system, self.worker.rooms.items, s.user_id);
     if (session) |signed_in| self.setup.poll(&self.worker, signed_in.user_id);
     // Closed in any way, the room picker forgets the message.
@@ -2218,11 +2347,14 @@ pub fn view(
     const space = findSpace(spaces, self.space_id);
     if (self.invites.settle(self.worker.rooms.invites, self.worker.rooms.items)) |id| {
         defer gpa.free(id);
-        self.select(c, io, id);
-        self.show_room = true;
-        self.main_view = .timeline;
+        self.showRoom(c, io, id);
     }
-    if (!self.quick_switcher_open and !self.command_palette_open and self.main_view != .settings and self.main_view != .search) self.stepRoom(c, rooms, space);
+    if (self.new_message.arrived(self.worker.rooms.items)) |id| {
+        defer gpa.free(id);
+        self.new_message.close(c);
+        self.showRoom(c, io, id);
+    }
+    if (!self.new_message.is_open and !self.quick_switcher_open and !self.command_palette_open and self.main_view != .settings and self.main_view != .search) self.stepRoom(c, rooms, space);
     const active: ?Inbox.Room = for (rooms) |room| {
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break room;
     } else if (rooms.len > 0) rooms[0] else null;
@@ -2235,6 +2367,10 @@ pub fn view(
     self.avatars.worker = if (session != null) &self.worker else null;
     self.avatars.load = system.chat.auto_pictures;
     self.avatars.room = null;
+    self.link_previews.worker = self.avatars.worker;
+    self.link_previews.enabled = self.settings.show_link_previews;
+    self.link_previews.encrypted = self.settings.encrypted_link_previews;
+    self.link_previews.load_pictures = system.chat.auto_pictures;
     for (self.worker.rooms.items) |*room| if (std.mem.eql(u8, room.id, self.selected orelse "")) {
         self.avatars.room = &room.avatars;
     };
@@ -2293,7 +2429,7 @@ pub fn view(
 
     // Persistent status alert banners
     if (self.worker.storage_failed or self.worker.offline) {
-        const msg = if (self.worker.storage_failed) "Local storage unavailable" else "Offline — showing cached rooms";
+        const msg = if (self.worker.storage_failed) "The local storage cannot be opened" else "Offline. Rooms show what is stored on this device.";
         if (design.statusBanner(c, system, if (self.worker.storage_failed) .warning else .wifi_off, msg, "Retry", .danger)) {
             self.worker.retry();
             self.reader.dirty = true;
@@ -2321,7 +2457,7 @@ pub fn view(
         design.vLine(c, tk.outline_variant);
     }
 
-    // Full Settings screen replaces the sidebar with its own category sidebar
+    // The settings have a sidebar of their own
     if (self.main_view == .settings) {
         self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
         const s_act = self.settings.view(c, system, preset, &self.customization, user_id, session == null, .{
@@ -2371,13 +2507,12 @@ pub fn view(
         const side = ui.div(c).column().w(side_w).hFull().bg(tk.surface_low);
         defer side.end();
 
-        // Sidebar 48px Stitch navbar header (Space title + version pill + ⌘K trigger)
         {
             const heading = ui.div(c).row().wFull().h(48).px(12).itemsCenter().gap(8).bg(tk.surface_low);
             ui.text(c, if (session == null) "Zatrix Core" else "Zatrix", .{ .size = 14, .weight = .semibold, .truncate = .ellipsis });
             design.badge(c, if (session == null) "v0.1" else c.print("{d}", .{rooms.len}), tk.surface_high, tk.on_surface_variant, null);
             ui.spacer(c);
-            if (!compact and design.kbdButton(c, "sb-qs", "⌘K", system, "Quick switcher (Ctrl+K)")) {
+            if (!compact and design.kbdButton(c, "sb-qs", "Ctrl+K", system, "Quick switcher (Ctrl+K)")) {
                 self.quick_switcher_open = true;
                 self.overlay_query.set("");
                 self.overlay_query.focus();
@@ -2396,17 +2531,12 @@ pub fn view(
             ui.spacer(c);
             const all = design.link(c, "Show all");
             row.end();
-            if (all) {
-                self.selectSpace(null);
-                if (self.main_view == .space_overview) self.main_view = .timeline;
-                c.changed = true;
-            }
+            if (all) self.leaveSpace(c);
         }
 
-        // Search input & filter pills
         {
             const controls = ui.div(c).column().wFull().p(10).gap(8);
-            _ = ui.textField(c, &self.query, .{ .placeholder = "Filter rooms...", .width = .fill, .size = system.control });
+            _ = ui.textField(c, &self.query, .{ .placeholder = "Filter rooms…", .width = .fill, .size = system.control });
             self.trackEditId(self.query.last_id);
             const pills = ui.div(c).row().wFull().gap(4).wrapRows(4);
             for ([_]RoomFilter{ .all, .unread, .mentions, .direct, .encrypted }) |f| {
@@ -2419,11 +2549,19 @@ pub fn view(
         }
         design.hLine(c, tk.outline_variant);
 
-        // Conversation list section header
         {
             const sec = ui.div(c).row().wFull().px(12).pt(8).pb(4).itemsCenter().justifyBetween();
-            ui.text(c, "Conversations", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
-            ui.text(c, c.print("{d}", .{rooms.len}), .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, if (self.room_filter == .direct) "Direct messages" else "Conversations", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            const right = ui.div(c).row().itemsCenter().gap(6);
+            var listed: usize = 0;
+            for (rooms) |room| {
+                if (space) |selected_space| if (!selected_space.contains(room.id)) continue;
+                if (matchesFilter(room, self.room_filter, self.query.text())) listed += 1;
+            }
+            ui.text(c, c.print("{d}", .{listed}), .{ .size = 11, .color = tk.on_surface_variant });
+            // The preview has no server.
+            if (session != null and design.iconButton(c, "sb-new-message", .message_plus, false, system, "New message")) self.new_message.open(c, "");
+            right.end();
             sec.end();
         }
 
@@ -2433,7 +2571,7 @@ pub fn view(
         self.trackScrollId(list.c.node(list.index).id);
         if (self.invites.view(c, system, self.worker.rooms.invites)) |choice| {
             self.invites.answered(choice, if (choice.accept)
-                self.worker.joinRoom(.{ .room = choice.room_id })
+                self.acceptInvite(choice.room_id)
             else
                 self.worker.leaveRoom(choice.room_id));
             c.changed = true;
@@ -2477,8 +2615,13 @@ pub fn view(
             }
         }
         if (count == 0) {
-            if (rooms.len > 0) {
-                if (OnboardingEmpty.emptyFilter(c, system, "No matching rooms", "Adjust your search query or active filter pills.", "Clear filters")) {
+            if (session != null and self.room_filter == .direct and self.query.text().len == 0) {
+                const empty = ui.div(c).column().wFull().p(16).itemsCenter().gap(10);
+                ui.text(c, "No direct messages yet", .{ .size = 12, .weight = .semibold });
+                if (ui.button(c, "Start one", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) self.new_message.open(c, "");
+                empty.end();
+            } else if (rooms.len > 0) {
+                if (OnboardingEmpty.emptyFilter(c, system, "No matching rooms", "Nothing matches the search and the filters.", "Clear filters")) {
                     self.query.set("");
                     self.room_filter = .all;
                     self.selectSpace(null);
@@ -2494,15 +2637,14 @@ pub fn view(
             } else {
                 const empty = ui.div(c).column().wFull().p(16).itemsCenter().gap(6);
                 design.icon(c, .inbox, 20, tk.on_surface_variant);
-                ui.text(c, "No joined rooms", .{ .size = 12, .weight = .semibold, .color = system.theme.text });
-                ui.text(c, "Join a space or start a direct message to populate your sidebar.", .{ .size = 11, .color = c.theme.muted, .wrap = true });
+                ui.text(c, "No rooms yet", .{ .size = 12, .weight = .semibold, .color = system.theme.text });
+                ui.text(c, "Join a room or write to someone, and it shows here.", .{ .size = 11, .color = c.theme.muted, .wrap = true });
                 empty.end();
             }
         }
         list.end();
 
         design.hLine(c, tk.outline_variant);
-        // Sidebar footer with sync status, user ID, and sign-out / exit-preview
         {
             const footer = ui.div(c).column().wFull().px(12).py(8).gap(4).bg(tk.surface_lowest);
             {
@@ -2515,7 +2657,7 @@ pub fn view(
                 if (compact) {
                     if (design.iconButton(c, "sb-spaces-m", .spaces, false, system, "Spaces")) self.main_view = .space_overview;
                     const diag_icon: design.Icon = if (self.worker.offline or self.worker.storage_failed) .cloud_off else .check_circle;
-                    if (design.iconButton(c, "sb-diag-m", diag_icon, false, system, "Diagnostics")) self.main_view = .diagnostics;
+                    if (design.iconButton(c, "sb-diag-m", diag_icon, false, system, "Connection")) self.main_view = .diagnostics;
                 }
                 if (design.link(c, if (session == null) "Exit preview" else "Sign out")) {
                     if (self.setup.blocksSignOut()) self.setStagedNotice("Wait until the key backup is set up.") else action = .sign_out;
@@ -2539,7 +2681,7 @@ pub fn view(
     }
     if (!compact) design.vLine(c, tk.outline_variant);
 
-    // Secondary full-pane Stitch screens
+    // Screens that take the place of the timeline
     switch (self.main_view) {
         .home => {
             const h_act = OnboardingEmpty.welcome(
@@ -2570,7 +2712,7 @@ pub fn view(
                 .status_notice = self.action_notice,
             });
             switch (s_act) {
-                .back_to_timeline => self.main_view = .timeline,
+                .back_to_timeline => self.leaveSpace(c),
                 .open_room => |id| {
                     for (rooms) |r| {
                         if (std.mem.eql(u8, r.id, id)) {
@@ -2707,7 +2849,7 @@ pub fn view(
     ui.key(c, "ws-chat");
     const chat = ui.div(c).column().grow().hFull().clip();
     if (session != null and active != null) {
-        const covered = self.picture_viewer.shown != null or self.playback.expanded or self.moderation.member != null;
+        const covered = self.picture_viewer.shown != null or self.playback.expanded or self.new_message.is_open or self.moderation.member != null;
         if (!covered) c.acceptDrop(chat.index);
         if (!covered and !self.quick_switcher_open and !self.command_palette_open) self.takePaste(c, io);
         if (if (covered) null else c.dropAt(chat.index)) |drop| {
@@ -2728,7 +2870,8 @@ pub fn view(
         if (!compact and self.side_panel_open and active != null) {
             self.viewSidePanel(c, io, system, active.?, user_id, session == null);
         }
-        // After the timeline and the thread panel, which both can ask for it.
+        if (!self.quick_switcher_open and !self.command_palette_open) self.message_actions.floating(c, system);
+        // After the timeline, the thread panel and the menu, which all can ask for it.
         if (self.message_actions.forward != null and !self.quick_switcher_open) {
             self.quick_switcher_open = true;
             self.overlay_query.set("");
@@ -2741,12 +2884,12 @@ pub fn view(
 
     const room = active orelse {
         const empty = ui.div(c).sizeFull().center();
-        ui.text(c, "Your conversations will appear here", .{ .color = c.theme.muted });
+        ui.text(c, "Your messages show here", .{ .color = c.theme.muted });
         empty.end();
         return action;
     };
 
-    // Room Header (48px unified Stitch navbar)
+    // Room header
     {
         const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact) 8 else 12).px(if (compact) 12 else 16).bg(tk.surface_lowest);
         if (compact and design.link(c, "Rooms")) self.show_room = false;
@@ -2758,14 +2901,13 @@ pub fn view(
         }
         const crypto_status = self.worker.crypto.getStatus();
         const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
-        const room_status = if (session == null) (sampleTopic(room.id) orelse "Preview") else if (room.encrypted) (if (can_send_encrypted) "Encrypted · E2EE" else "Encrypted · Read only") else "Unencrypted";
+        const room_status = if (session == null) (sampleTopic(room.id) orelse "Preview") else if (room.encrypted) (if (can_send_encrypted) "Encrypted" else "Encrypted, read only") else "Unencrypted";
         if (!compact) {
             ui.div(c).w(1).h(16).bg(tk.surface_highest).end();
             const topic_wrap = ui.div(c).row().grow().itemsCenter().clip();
             ui.text(c, room_status, .{ .size = 12, .color = if (session != null and room.encrypted) tk.success else tk.on_surface_variant, .truncate = .ellipsis });
             topic_wrap.end();
 
-            // Presence / status pill + action icons matching Stitch Main Workspace
             {
                 const right = ui.div(c).row().itemsCenter().gap(4);
                 {
@@ -2773,7 +2915,7 @@ pub fn view(
                     const dot_col = if (self.worker.offline or self.worker.storage_failed) tk.warning else tk.success;
                     ui.div(c).size(6, 6).roundedFull().bg(dot_col).end();
                     const metric = if (session == null)
-                        "14 · 6 online"
+                        "14 members"
                     else if (self.worker.offline)
                         "Offline"
                     else if (room.joined_member_count > 0)
@@ -2802,7 +2944,7 @@ pub fn view(
                         self.side_panel_tab = .pinned;
                     }
                 }
-                if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, "Toggle contextual side panel")) {
+                if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, "Side panel")) {
                     self.side_panel_open = !self.side_panel_open;
                 }
                 right.end();
@@ -2810,7 +2952,7 @@ pub fn view(
         } else {
             ui.spacer(c);
             const right = ui.div(c).row().itemsCenter().gap(4);
-            if (design.iconButton(c, "hdr-theme-m", .contrast, false, system, "Cycle theme")) {
+            if (design.iconButton(c, "hdr-theme-m", .contrast, false, system, "Next theme")) {
                 preset.* = (preset.* + 1) % design.presets.len;
                 c.changed = true;
             }
@@ -2902,38 +3044,35 @@ pub fn view(
     }
     design.hLine(c, tk.outline_variant);
 
-    // Drag-over affordance bar when dragging files onto the live chat pane
     if (session != null) {
         if (c.input.drag_over) |drag_pt| {
             if (c.rects.get(chat.c.node(chat.index).id)) |r| {
                 if (r.contains(drag_pt)) {
                     const drop_bar = ui.div(c).row().wFull().px(18).py(6).itemsCenter().gap(8).bg(tk.primary_container);
                     design.icon(c, .paperclip, 14, tk.on_primary_container);
-                    ui.text(c, "Drop file to attach", .{ .size = 12, .weight = .medium, .color = tk.on_primary_container });
+                    ui.text(c, "Drop the file to attach it", .{ .size = 12, .weight = .medium, .color = tk.on_primary_container });
                     drop_bar.end();
                 }
             }
         }
     }
 
-    // Composer Bar
+    // Composer
     ui.key(c, "ws-composer");
     const composer = ui.div(c).column().wFull().px(if (compact) 12 else 18).py(10).gap(6).bg(tk.surface_low);
     defer composer.end();
     const crypto_status = self.worker.crypto.getStatus();
     const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
 
-    // Live typing indicator line above composer
     if (session != null and self.settings.show_typing) {
         const typers = self.worker.roomTyping(room.id);
         if (typers.len == 1) {
-            ui.text(c, c.print("{s} is typing...", .{typers[0]}), .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, c.print("{s} is typing…", .{typers[0]}), .{ .size = 11, .color = tk.on_surface_variant });
         } else if (typers.len > 1) {
-            ui.text(c, c.print("{d} people are typing...", .{typers.len}), .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, c.print("{d} people are typing…", .{typers.len}), .{ .size = 11, .color = tk.on_surface_variant });
         }
     }
 
-    // Active / failed media transfer progress bar
     if (session != null) {
         self.renderTransferBar(c, io, system, false);
     }
@@ -2941,7 +3080,7 @@ pub fn view(
     self.message_actions.failures(c, system);
 
     if (session == null) {
-        ui.text(c, if (room.encrypted) "Encrypted rooms are read-only until E2EE is available" else "Preview mode. Sign in to send messages.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
+        ui.text(c, if (room.encrypted) "Encrypted rooms are read only until encryption is ready." else "Preview mode. Sign in to send messages.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
     } else if (room.encrypted and !can_send_encrypted) {
         if (self.staged_attachment) |att| {
             var size_buf: [32]u8 = undefined;
@@ -2960,25 +3099,25 @@ pub fn view(
             ui.text(c, msg, .{ .size = 11, .color = tk.warning, .wrap = true });
         }
         if (!Inbox.Crypto.enabled) {
-            ui.text(c, "Encrypted rooms are read-only until E2EE is available", .{ .size = 12, .color = c.theme.muted, .wrap = true });
+            ui.text(c, "Encrypted rooms are read only until encryption is ready.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
         } else if (crypto_status == .locked) {
             const lock_row = ui.div(c).row().wFull().itemsCenter().gap(10);
-            ui.text(c, "Keyring locked. Unlock your secret store to send encrypted messages.", .{ .size = 12, .color = tk.warning, .wrap = true });
+            ui.text(c, "The system keyring is locked. Unlock it to send encrypted messages.", .{ .size = 12, .color = tk.warning, .wrap = true });
             if (design.link(c, "Retry")) {
                 self.worker.retry();
                 c.changed = true;
             }
             lock_row.end();
         } else if (crypto_status == .closed) {
-            ui.text(c, "Opening encryption store…", .{ .size = 12, .color = c.theme.muted });
+            ui.text(c, "Opening the encryption keys…", .{ .size = 12, .color = c.theme.muted });
         } else {
-            ui.text(c, "Encryption store unavailable. Encrypted rooms stay read-only.", .{ .size = 12, .color = tk.@"error", .wrap = true });
+            ui.text(c, "The encryption keys of this device cannot be opened. Encrypted rooms stay read only.", .{ .size = 12, .color = tk.@"error", .wrap = true });
         }
     } else if (self.draftEntryAlloc(room.id) catch null) |draft| {
         if (self.worker.storage_failed) {
-            ui.text(c, "Local storage unavailable. Messages cannot be queued.", .{ .size = 12, .color = tk.@"error" });
+            ui.text(c, "The local storage cannot be opened, so messages cannot be sent.", .{ .size = 12, .color = tk.@"error" });
         } else if (self.send_error) {
-            ui.text(c, "Could not queue message. Check your text and try again.", .{ .size = 12, .color = tk.@"error" });
+            ui.text(c, "Could not send the message. Try again.", .{ .size = 12, .color = tk.@"error" });
         } else if (self.staged_notice) |msg| {
             ui.text(c, msg, .{ .size = 11, .color = tk.warning, .wrap = true });
         }
@@ -3013,10 +3152,10 @@ pub fn view(
         const moded = self.message_actions.active();
         const field_text = self.message_actions.buffer(&draft.buffer);
         const editing = field_text != &draft.buffer;
-        self.message_actions.takeFocus(field_text);
+        self.message_actions.takeFocus(c, field_text);
         // Typing with nothing else in use writes to the room, from the first letter on. Space presses
         // a focused button.
-        if (field_text.last_id != 0 and !c.focus_is_text and self.message_actions.menu == null and self.moderation.member == null and self.moderation.confirm == .none and !self.quick_switcher_open and !self.command_palette_open and
+        if (field_text.last_id != 0 and !c.focus_is_text and !self.message_actions.isFloating() and !self.new_message.is_open and self.moderation.member == null and self.moderation.confirm == .none and !self.quick_switcher_open and !self.command_palette_open and
             c.input.chars.len > 0 and c.input.chars[0] > ' ' and !c.input.ctrl and !c.input.cmd and !c.input.alt)
         {
             c.focus = field_text.last_id;
@@ -3031,6 +3170,7 @@ pub fn view(
                 self.openAttachDialog(io);
                 c.changed = true;
             }
+            self.message_actions.emojiButton(c, system);
             ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
             field = design.composer(c, system, field_text, if (captioned) "Add a caption (optional)" else "Write a message", system.control);
             clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
@@ -3052,6 +3192,7 @@ pub fn view(
                     self.openAttachDialog(io);
                     c.changed = true;
                 }
+                self.message_actions.emojiButton(c, system);
                 if (design.iconButton(c, "cmp-code", .code, false, system, "Insert code block")) {
                     const existing = field_text.text();
                     const fenced = if (existing.len == 0)
@@ -3267,7 +3408,7 @@ fn renderTransferBar(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
             box.end();
             i += 1;
         } else {
-            const fail_name = if (t.failure) |f| @tagName(f) else if (t.state == .canceled) "canceled" else "failed";
+            const fail_name = if (t.failure) |f| f.text() else if (t.state == .canceled) "canceled" else "failed";
             ui.text(c, c.print("{s}: {s}", .{ t.label, fail_name }), .{ .size = 11, .color = if (t.state == .canceled) tk.on_surface_variant else tk.@"error", .truncate = .ellipsis });
             ui.spacer(c);
             if (!compact_panel or t.failed_action != null) {
@@ -3301,11 +3442,19 @@ fn renderMessageContent(
     sys: design.System,
     io: std.Io,
     room_id: Text,
+    room_encrypted: bool,
     m: Inbox.Message,
     body_size: f32,
     grouped: bool,
 ) void {
     const tk = sys.tokens;
+    if (self.message_actions.pinned(m)) {
+        ui.key(c, "pinned");
+        const mark = ui.div(c).row().itemsCenter().gap(4);
+        design.icon(c, .pin, 12, tk.on_surface_variant);
+        ui.text(c, "Pinned", .{ .size = 11, .weight = .medium, .color = tk.on_surface_variant });
+        mark.end();
+    }
     if (m.reply_to) |rep| {
         const q = ui.div(c).row().wFull().maxW(520).px(8).py(4).gap(6).itemsCenter().rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
         ui.text(c, rep.sender orelse "Reply", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
@@ -3321,11 +3470,11 @@ fn renderMessageContent(
             ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });
         }
     }
+    self.link_previews.view(c, sys, m, room_encrypted);
     if (self.playback.canPlay(m)) {
         if (self.playback.view(c, sys, m)) self.openSaveDialogAndSave(m.media.?.source, m.media.?.filename orelse m.media.?.body);
     } else if (m.media) |media_content| self.renderMediaAttachment(c, sys, io, room_id, media_content);
     self.message_actions.pills(c, sys, m);
-    self.message_actions.bar(c, m);
     if (m.thread_reply_count > 0) {
         if (m.event_id) |eid| {
             const trow = ui.div(c).row().itemsCenter().gap(6);
@@ -3402,7 +3551,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
                     var p_buf: [32]u8 = undefined;
                     ui.text(c, c.print("{s}", .{MediaFiles.formatBytes(&p_buf, prog.bytes_transferred)}), .{ .size = 11, .color = tk.on_surface_variant });
                 } else {
-                    ui.text(c, "Loading preview...", .{ .size = 11, .color = tk.on_surface_variant });
+                    ui.text(c, "Loading preview…", .{ .size = 11, .color = tk.on_surface_variant });
                 }
                 if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     _ = self.worker.cancelAction(io, tid);
@@ -3420,7 +3569,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         ui.text(c, c.print("{s} · {s} · {s}", .{ label, mime, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.spacer(c);
         if (content.source == .encrypted) design.statusChip(c, sys, "E2EE", .success);
-        if (ui.button(c, "Save as...", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+        if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
             self.openSaveDialogAndSave(content.source, label);
             c.changed = true;
         }
@@ -3439,7 +3588,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
     ui.text(c, c.print("{s} · {s}", .{ mime, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
     meta.end();
     if (content.source == .encrypted) design.statusChip(c, sys, "E2EE", .success);
-    if (ui.button(c, "Save as...", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+    if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
         self.openSaveDialogAndSave(content.source, label);
         c.changed = true;
     }
@@ -3451,19 +3600,19 @@ fn sysFont(system: design.System, base: f32) f32 {
 }
 
 fn sampleTopic(id: Text) ?Text {
-    if (std.mem.eql(u8, id, "design")) return "UI refinements, component feedback, and layout critiques";
-    if (std.mem.eql(u8, id, "dev")) return "Encrypted desktop client engineering and architecture notes";
+    if (std.mem.eql(u8, id, "design")) return "How Zatrix looks and works";
+    if (std.mem.eql(u8, id, "dev")) return "Work on the client";
     if (std.mem.eql(u8, id, "m")) return "Direct conversation";
-    if (std.mem.eql(u8, id, "general")) return "Team coordination, weekly milestones, and workspace updates";
-    if (std.mem.eql(u8, id, "docs")) return "Guides, release notes, and specification reviews";
+    if (std.mem.eql(u8, id, "general")) return "Everything else";
+    if (std.mem.eql(u8, id, "docs")) return "Guides and release notes";
     return null;
 }
 
 fn sampleSubtitle(id: Text) ?Text {
     if (std.mem.eql(u8, id, "design")) return "Compare both versions at review";
-    if (std.mem.eql(u8, id, "dev")) return "Encrypted room · Read only";
+    if (std.mem.eql(u8, id, "dev")) return "Encrypted, read only";
     if (std.mem.eql(u8, id, "m")) return "Sent the layout spec";
-    if (std.mem.eql(u8, id, "general")) return "Updated Q4 milestones";
+    if (std.mem.eql(u8, id, "general")) return "The new plan is up";
     if (std.mem.eql(u8, id, "docs")) return "Release notes draft ready";
     return null;
 }
@@ -3480,7 +3629,7 @@ fn sampleTimestamp(id: Text) ?Text {
 const sample_rooms = [_]Inbox.Room{
     .{ .id = "design", .title = "Zatrix design", .notification_count = 3, .highlight_count = 1 },
     .{ .id = "dev", .title = "Engineering", .encrypted = true },
-    .{ .id = "m", .title = "Morgan", .notification_count = 2 },
+    .{ .id = "m", .title = "Morgan", .direct_user = "@morgan:example.org", .notification_count = 2 },
     .{ .id = "general", .title = "General" },
     .{ .id = "docs", .title = "Documentation" },
 };
@@ -3489,7 +3638,7 @@ const sample_spaces = [_]Inbox.Space{
 };
 const sample_messages = [_]Inbox.Message{
     .{ .event_id = "$s1", .sender = "@morgan:example.org", .time = "23:52", .timestamp_ms = 1_700_005_920_000, .body = "I put the first set of sketches in the design room." },
-    .{ .event_id = "$s2", .sender = "@morgan:example.org", .time = "23:54", .timestamp_ms = 1_700_006_040_000, .body = "Consecutive notes from the same author group tightly while keeping the message body aligned." },
+    .{ .event_id = "$s2", .sender = "@morgan:example.org", .time = "23:54", .timestamp_ms = 1_700_006_040_000, .body = "They follow the notes from yesterday." },
     .{ .event_id = "$s3", .sender = "@alex:example.org", .time = "00:06", .timestamp_ms = 1_700_006_760_000, .body = "The narrow layout looks good.\nCan we keep the room search visible when the window gets smaller?" },
     .{ .event_id = "$s4", .sender = "@morgan:example.org", .time = "00:08", .timestamp_ms = 1_700_006_880_000, .body = "Yes. The room list gets its own view on small screens." },
     .{ .event_id = "$s5", .sender = "@sam:example.org", .time = "00:21", .timestamp_ms = 1_700_007_660_000, .body = "I tried the Paper theme this morning. It works well in daylight and high-contrast rooms." },

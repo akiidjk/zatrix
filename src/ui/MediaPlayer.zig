@@ -219,7 +219,7 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
             .enabled = movable,
             .waveform = waveform,
         })) |part| action.* = .{ .seek = @intFromFloat(part * length) };
-        ui.text(c, if (clip.state == .loading) "Loading..." else time, .{ .size = 11, .line_height = 14, .color = muted_text, .truncate = .ellipsis });
+        ui.text(c, if (clip.state == .loading) "Loading…" else time, .{ .size = 11, .line_height = 14, .color = muted_text, .truncate = .ellipsis });
         if (kind == .video and button(c, sys, "expand", .expand, "Expand video")) action.* = .expand;
         if (kind != .wide) {
             row.end();
@@ -235,7 +235,7 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
             .width = 48,
         })) |volume| action.* = .{ .volume = volume };
     }
-    if (ui.button(c, "Save as...", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) action.* = .save;
+    if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) action.* = .save;
 }
 
 fn line(c: *ui.Context, h: f32) ui.Div {
@@ -449,7 +449,7 @@ test "a clip that cannot be decoded can only be saved" {
         for ([_]Text{ "Play", "Position", "Volume", "Expand video" }) |label| {
             try std.testing.expectError(error.ElementNotFound, find(&tester, label));
         }
-        try tester.clickText("Save as...");
+        try tester.clickText("Save as…");
         try std.testing.expectEqual(Action.save, stage.last);
     }
 }
@@ -487,7 +487,7 @@ test "every control has a name and can be reached with Tab" {
     var tester: ui.Tester = undefined;
     try stage.open(&tester);
     defer tester.deinit();
-    for ([_]Text{ "Pause", "Position", "Mute", "Volume", "Expand video", "Save as..." }) |label| {
+    for ([_]Text{ "Pause", "Position", "Mute", "Volume", "Expand video", "Save as…" }) |label| {
         const element = try find(&tester, label);
         try std.testing.expect(tester.ctx.wasFocusable(element.id));
     }
@@ -525,7 +525,7 @@ test "the controls of a narrow video stay inside its room" {
     for ([_]f32{ 200, 320 }) |room| {
         stage.video.max = .{ .w = room, .h = 220 };
         tester.settle(0.2);
-        for ([_]Text{ "Pause", "Position", "Mute", "Volume", "Expand video", "Save as..." }) |label| {
+        for ([_]Text{ "Pause", "Position", "Mute", "Volume", "Expand video", "Save as…" }) |label| {
             const rect = (try find(&tester, label)).rect;
             try std.testing.expect(rect.w >= 28 and rect.x >= 0 and rect.x + rect.w <= room);
         }

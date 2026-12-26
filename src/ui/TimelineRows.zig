@@ -124,7 +124,7 @@ fn make(self: *TimelineRows, input: Input) !void {
     for (messages, 0..) |m, index| {
         const synced = if (m.delivery == .synced) m.position else null;
         if (synced) |at| self.newest = @max(at, self.newest orelse at);
-        const is_new = if (input.seen) |seen| synced != null and synced.? > seen and !std.mem.eql(u8, m.sender, input.me orelse "") else false;
+        const is_new = if (m.pin != null) false else if (input.seen) |seen| synced != null and synced.? > seen and !std.mem.eql(u8, m.sender, input.me orelse "") else false;
         self.new += @intFromBool(is_new);
         // The thread pill of the root opens its replies.
         if (m.thread_root_id) |root| if (ids.contains(root)) continue;
@@ -145,6 +145,7 @@ fn make(self: *TimelineRows, input: Input) !void {
 
 /// Whether a message goes under the header of the one before it.
 fn follows(before: Inbox.Message, m: Inbox.Message) bool {
+    if (before.pin != null or m.pin != null) return false;
     // A row that shows how its delivery went has its own header.
     for ([_]Inbox.Delivery{ before.delivery, m.delivery }) |d| if (d == .failed or d == .queued_offline) return false;
     if (!std.mem.eql(u8, before.sender, m.sender)) return false;
