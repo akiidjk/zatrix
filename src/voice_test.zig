@@ -163,7 +163,7 @@ test "a voice message of an encrypted room leaves only as ciphertext" {
         a.frame();
         if (ws.worker.crypto.getStatus() == .ready) break;
         try io.sleep(.fromMilliseconds(5), .awake);
-    }
+    } else return error.Timeout;
     try record(&a.tester, ws);
     const bytes = try std.testing.allocator.dupe(u8, ws.staged_attachment.?.bytes.?);
     defer std.testing.allocator.free(bytes);
@@ -174,7 +174,7 @@ test "a voice message of an encrypted room leaves only as ciphertext" {
     try expect(sent.media.?.source == .encrypted and sent.waveform != null);
     const part = bytes[bytes.len / 2 ..][0..64];
     try hub.expectNeverReceived(part);
-    try hub.expectNeverReceived("msc3245");
+    for ([_][]const u8{ "msc3245", "msc1767", "Voice message" }) |secret| try hub.expectNeverReceived(secret);
     try hub.expectNeverReceived("waveform");
     try expect(!try @import("client/tests.zig").dirContains(a.tmp.dir, part));
 }
@@ -194,6 +194,76 @@ test "the microphone is off as soon as nothing shows that it is on" {
     app.frame();
     // What was said is still there.
     try expect(ws.staged_attachment.?.voice != null);
+    try t.clickText("Remove");
+    t.settle(0.05);
+
+    // A picture over the window hides the composer, which is still drawn.
+    try press(t, "Record a voice message");
+    try waitSound(t, ws);
+    ws.picture_viewer.shown = .{ .key = "none", .label = "", .source = undefined, .room = 0 };
+    t.ctx.changed = true;
+    t.settle(0.05);
+    ws.picture_viewer.shown = null;
+    try waitEnd(t, ws);
+    try expect(ws.staged_attachment.?.voice != null);
+    try t.clickText("Remove");
+    t.settle(0.05);
+
+    // Without any room left.
+    try press(t, "Record a voice message");
+    try waitSound(t, ws);
+    const rooms = ws.worker.rooms.items;
+    ws.worker.rooms.items = &.{};
+    for (0..200) |_| {
+        t.ctx.changed = true;
+        t.settle(0.05);
+        if (ws.voices.recorder == null) break;
+        try io.sleep(.fromMilliseconds(2), .awake);
+    }
+    const is_off = ws.voices.recorder == null;
+    // A sync may have brought new ones.
+    if (ws.worker.rooms.items.len == 0) ws.worker.rooms.items = rooms;
+    try expect(is_off);
+}
+
+test "a reply and a voice message do not get into each other's way" {
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    try app.act("from bob", "Reply");
+    try press(t, "Record a voice message");
+    try expect(ws.voices.recorder == null and t.hasText("Send or cancel the reply or edit first."));
+    ws.message_actions.cancel();
+    app.frame();
+    try record(t, ws);
+    try app.act("from bob", "Reply");
+    try t.clickText("Send");
+    t.settle(0.05);
+    try expect(t.hasText("Cancel the reply or edit to send the voice message."));
+    try expect(ws.staged_attachment.?.voice != null);
+}
+
+test "a voice message whose event fails is sent once by Retry" {
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    try record(&app.tester, ws);
+    app.hub.fault = .{ .match = "/send/m.room.message/", .status = "503 Service Unavailable", .after = true };
+    try app.tester.clickText("Send");
+    try app.waitText("Retry");
+    try app.click("Retry");
+    // The server got it twice, and knows it by its transaction.
+    for (0..4000) |_| {
+        app.tester.settle(0.05);
+        if (ws.reader.messages.items.len == 2 and app.hub.count("/send/m.room.message/") == 2) break;
+        try io.sleep(.fromMilliseconds(2), .awake);
+    } else return error.Timeout;
+    app.frame();
+    try expect(ws.reader.messages.items.len == 2 and ws.reader.messages.items[1].waveform != null);
+    try expectEqual(1, app.hub.count("/media/v3/upload"));
 }
 
 test "neither a file nor another recording replaces a voice message" {

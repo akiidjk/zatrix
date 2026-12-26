@@ -538,10 +538,10 @@ fn leaveCaption(self: *Workspace) void {
 }
 
 /// Takes over a voice message that was recorded in this room, now or before the user left it.
-fn settleVoice(self: *Workspace, c: *ui.Context, room: Text) void {
-    if (self.voices.poll(c)) |text| self.setStagedNotice(text);
+fn settleVoice(self: *Workspace, c: *ui.Context, room: ?Text) void {
+    if (self.voices.poll(c, room)) |text| self.setStagedNotice(text);
     if (self.isSending()) return;
-    const voice = self.voices.takeKept(room) orelse return;
+    const voice = self.voices.takeKept(room orelse return) orelse return;
     self.clearStagedAttachment();
     self.staged_attachment = voice;
     self.staged_attachment.?.id = self.staged_count;
@@ -552,6 +552,7 @@ fn settleVoice(self: *Workspace, c: *ui.Context, room: Text) void {
 fn toggleVoice(self: *Workspace, room: Text) void {
     if (self.voices.recorder == null) {
         if (self.staged_attachment != null) return self.setStagedNotice(self.attachRefusal() orelse "Send or remove the attachment first.");
+        if (self.message_actions.active()) return self.setStagedNotice("Send or cancel the reply or edit first.");
         // The microphone would hear it.
         self.playback.stop();
         self.setStagedNotice(null);
@@ -562,7 +563,7 @@ fn toggleVoice(self: *Workspace, room: Text) void {
 /// Why nothing can be attached now. A file can be attached again, but nothing brings back a voice message.
 fn attachRefusal(self: *const Workspace) ?Text {
     if (self.isSending()) return "The attachment before this one is still being sent.";
-    if (self.voices.recorder != null) return "Finish the recording first.";
+    if (self.voices.isIn(self.selected orelse "")) return "Finish the recording first.";
     const att = self.staged_attachment orelse return null;
     return if (att.voice != null) "Send or remove the voice message first." else null;
 }
@@ -2753,10 +2754,10 @@ pub fn view(
     if (active) |room| {
         if (!std.mem.eql(u8, self.selected orelse "", room.id)) self.select(c, io, room.id);
     } else if (self.selected != null) self.select(c, io, null);
-    if (session != null) if (active) |room| {
-        self.settleVoice(c, room.id);
-        self.settleAttachment(c, room);
-    };
+    if (session != null) {
+        self.settleVoice(c, if (active) |room| room.id else null);
+        if (active) |room| self.settleAttachment(c, room);
+    }
     self.playback.posters = &self.image_cache;
     if (session != null) self.playback.begin(c, io, &self.worker);
     self.avatars.worker = if (session != null) &self.worker else null;
@@ -3549,7 +3550,6 @@ pub fn view(
         ui.text(c, msg, .{ .size = 11, .color = if (self.action_notice.?.kind == .failed) tk.warning else tk.on_surface_variant, .wrap = true });
     };
 
-    self.voices.bar(c, system);
     if (session == null) {
         ui.text(c, if (room.encrypted) "Encrypted rooms are read only until encryption is ready." else "Preview mode. Sign in to send messages.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
     } else if (room.encrypted and !can_send_encrypted) {
@@ -3620,11 +3620,13 @@ pub fn view(
             }
             att_bar.end();
         }
+        // Not under what fills the window, so that the microphone goes off.
+        if (self.picture_viewer.shown == null and !self.playback.expanded) self.voices.bar(c, system, room.id);
         if (self.held_caption) |caption| if (!self.isSending() and caption.len > 0) {
             ui.text(c, c.print("Not sent, comes back when this field is empty: {s}", .{caption}), .{ .size = 11, .color = tk.warning, .truncate = .ellipsis });
         };
         const captioned = self.staged_attachment != null and self.held_caption == null;
-        const hint = if (!captioned)
+        const hint = if (!captioned or self.message_actions.active())
             "Write a message"
         else if (self.staged_attachment.?.voice != null)
             "Send the voice message, or remove it"
@@ -3654,7 +3656,7 @@ pub fn view(
                 field_text.focus();
                 c.changed = true;
             }
-            if (self.voices.button(c, system)) self.toggleVoice(room.id);
+            if (self.voices.button(c, system, room.id)) self.toggleVoice(room.id);
             self.message_actions.emojiButton(c, system);
             ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
             field = design.composer(c, system, field_text, hint, system.control);
@@ -3678,7 +3680,7 @@ pub fn view(
                     field_text.focus();
                     c.changed = true;
                 }
-                if (self.voices.button(c, system)) self.toggleVoice(room.id);
+                if (self.voices.button(c, system, room.id)) self.toggleVoice(room.id);
                 self.message_actions.emojiButton(c, system);
                 if (design.iconButton(c, "cmp-code", .code, false, system, "Insert code block")) {
                     const existing = field_text.text();
@@ -3713,7 +3715,7 @@ pub fn view(
             // `moded` is from before the field, which can start an edit.
             if (moded) {
                 if (captioned) {
-                    self.setStagedNotice("Remove the attachment to send a reply or an edit.");
+                    self.setStagedNotice(if (self.staged_attachment.?.voice != null) "Cancel the reply or edit to send the voice message." else "Remove the attachment to send a reply or an edit.");
                 } else {
                     self.message_actions.submit(&draft.buffer);
                     self.follow_sent = !editing;

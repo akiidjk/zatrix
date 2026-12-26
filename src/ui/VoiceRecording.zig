@@ -50,8 +50,15 @@ pub fn toggle(self: *VoiceRecording, room: Text) bool {
     return true;
 }
 
+/// Whether it records for this room, or just did.
+pub fn isIn(self: *const VoiceRecording, room: Text) bool {
+    return self.recorder != null and std.mem.eql(u8, self.room, room);
+}
+
 pub fn finish(self: *VoiceRecording) void {
     const recorder = self.recorder orelse return;
+    // There is nothing to keep, and nobody knows how long the opening takes.
+    if (recorder.state.load(.acquire) == .opening) return self.cancel();
     recorder.finish();
     self.finishing = true;
 }
@@ -85,20 +92,21 @@ pub fn takeKept(self: *VoiceRecording, room: Text) ?ImageCache.StagedAttachment 
     return null;
 }
 
-/// Once a frame. Keeps a recording that is done. Returns what to tell the user.
-pub fn poll(self: *VoiceRecording, c: *ui.Context) ?Text {
-    const recorder = self.recorder orelse return null;
+/// Once a frame. Keeps a recording that is done. Returns what to tell the user in its room.
+pub fn poll(self: *VoiceRecording, c: *ui.Context, room: ?Text) ?Text {
     // It must not listen behind another page.
     if (!self.is_shown) self.finish();
     self.is_shown = false;
+    const recorder = self.recorder orelse return null;
     const state = recorder.state.load(.acquire);
     if (state == .opening or state == .recording) {
         c.frameIn(0.05);
         return null;
     }
     c.changed = true;
+    const is_here = self.isIn(room orelse "");
     defer self.cancel();
-    return switch (state) {
+    const text: ?Text = switch (state) {
         .opening, .recording => unreachable,
         .done => done: {
             const voice = recorder.takeVoice();
@@ -115,6 +123,7 @@ pub fn poll(self: *VoiceRecording, c: *ui.Context) ?Text {
         .too_short => "The recording was too short.",
         .failed => "The recording failed.",
     };
+    return if (is_here) text else null;
 }
 
 fn staged(voice: Recorder.Voice) !ImageCache.StagedAttachment {
@@ -134,14 +143,15 @@ fn staged(voice: Recorder.Voice) !ImageCache.StagedAttachment {
 }
 
 /// The button that starts and finishes. True if it was clicked.
-pub fn button(self: *const VoiceRecording, c: *ui.Context, sys: design.System) bool {
-    const is_on = self.recorder != null;
+pub fn button(self: *const VoiceRecording, c: *ui.Context, sys: design.System, room: Text) bool {
+    const is_on = self.isIn(room);
     return design.iconButton(c, "cmp-voice", if (is_on) .stop else .microphone, is_on, sys, if (is_on) "Finish recording" else "Record a voice message");
 }
 
-/// Shows the recording that runs, if there is one.
-pub fn bar(self: *VoiceRecording, c: *ui.Context, sys: design.System) void {
-    const recorder = self.recorder orelse return;
+/// Shows the recording that runs in this room, if there is one.
+pub fn bar(self: *VoiceRecording, c: *ui.Context, sys: design.System, room: Text) void {
+    if (!self.isIn(room)) return;
+    const recorder = self.recorder.?;
     self.is_shown = true;
     const tk = sys.tokens;
     ui.key(c, "voice-recording");
@@ -155,8 +165,8 @@ pub fn bar(self: *VoiceRecording, c: *ui.Context, sys: design.System) void {
         const seconds = recorder.elapsedMs() / 1000;
         ui.text(c, if (self.finishing) "Finishing…" else "Recording", .{ .size = 12, .weight = .semibold });
         ui.text(c, c.print("{d:0>2}:{d:0>2}", .{ seconds / 60, seconds % 60 }), .{ .size = 12, .color = tk.on_surface_variant });
-        const width = 96;
-        const track = ui.div(c).row().size(width, 6).rounded(3).bg(tk.surface_high).clip();
+        const track = ui.div(c).row().grow().minW(16).maxW(96).h(6).rounded(3).bg(tk.surface_high).clip();
+        const width = if (c.rects.get(track.id())) |rect| rect.w else 0;
         // Speech is far from the loudest sound there is.
         ui.div(c).size(width * @sqrt(recorder.level.load(.acquire)), 6).rounded(3).bg(sys.theme.accent).end();
         track.end();
