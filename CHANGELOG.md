@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Each sound and video has its own volume. That of a video opens upright from the speaker after the position bar, and a slider no longer gets a box around it when you use it.
 - Write to someone directly: **New message** beside the room list, or **Message** on the card of a user. It finds people of your rooms and of the homeserver, takes a full Matrix ID, and opens the chat you already have instead of a second one. Direct chats are named after the other person and are the same ones as in other clients.
 - Links show a card with the title, text and picture of the page. Your homeserver fetches it, never this device. In encrypted rooms this is off until you turn it on under **Settings → Privacy**.
 - Pinning shows in the timeline who did it, with a way to the message, and a pinned message says so.

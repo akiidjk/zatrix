@@ -19,6 +19,8 @@ pub const Action = union(enum) {
     mute: bool,
     save,
     expand,
+    /// Open the volume of the button with this ID, or close it.
+    show_volume: ?u64,
 };
 
 pub const Result = struct {
@@ -51,6 +53,8 @@ pub const Video = struct {
     /// The most room it takes.
     max: ui.Size,
     poster: ?Poster = null,
+    /// The button whose volume is open.
+    volume_at: ?u64 = null,
 
     pub const Poster = struct { key: Text, bytes: Text };
 };
@@ -91,7 +95,7 @@ pub fn sound(c: *ui.Context, sys: design.System, clip: Player.Snapshot, info: So
     defer card.end();
     var result: Result = .{ .visible = isVisible(c, card.id()) };
     ui.text(c, info.label, .{ .size = 12, .line_height = 16, .weight = .medium, .truncate = .ellipsis });
-    controls(c, sys, clip, info.duration_ms, info.waveform, if (info.is_narrow) .narrow else .wide, &result.action);
+    controls(c, sys, clip, info.duration_ms, info.waveform, if (info.is_narrow) .narrow else .wide, null, &result.action);
     if (clip.next_frame_s) |seconds| c.frameIn(seconds);
     return result;
 }
@@ -109,7 +113,7 @@ pub fn video(c: *ui.Context, sys: design.System, clip: Player.Snapshot, info: Vi
         _ = ui.image(c, .{ .key = poster.key, .bytes = poster.bytes, .box = within(picture.w, picture.h, box), .radius = 0 });
     };
     stage.end();
-    controls(c, sys, clip, info.duration_ms, null, .video, &result.action);
+    controls(c, sys, clip, info.duration_ms, null, .video, info.volume_at, &result.action);
     if (clip.next_frame_s) |seconds| c.frameIn(seconds);
     return result;
 }
@@ -118,7 +122,7 @@ pub fn video(c: *ui.Context, sys: design.System, clip: Player.Snapshot, info: Vi
 pub const under_video = 70;
 
 /// The same clip over the whole window. `expand` ends that. Sets `room` to what its picture has.
-pub fn fullWindow(c: *ui.Context, sys: design.System, clip: Player.Snapshot, label: Text, room: *ui.Size) Action {
+pub fn fullWindow(c: *ui.Context, sys: design.System, clip: Player.Snapshot, label: Text, volume_at: ?u64, room: *ui.Size) Action {
     const bar_height = 48;
     const controls_height = 62;
     var action: Action = .none;
@@ -138,7 +142,7 @@ pub fn fullWindow(c: *ui.Context, sys: design.System, clip: Player.Snapshot, lab
     if (clip.frame) |frame| texture(c, frame, room.*);
     stage.end();
     const below = ui.div(c).column().wFull().h(controls_height).px(12).justifyCenter();
-    controls(c, sys, clip, null, null, .wide, &action);
+    controls(c, sys, clip, null, null, .window, volume_at, &action);
     below.end();
     if (clip.next_frame_s) |seconds| c.frameIn(seconds);
     return action;
@@ -166,18 +170,19 @@ fn isVisible(c: *ui.Context, id: u64) bool {
 }
 
 /// Their height follows from `kind` and from whether the clip can play, not from the font.
-fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_ms: ?u64, waveform: ?Waveform, kind: enum { wide, narrow, video }, action: *Action) void {
+fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_ms: ?u64, waveform: ?Waveform, kind: enum { wide, narrow, video, window }, volume_at: ?u64, action: *Action) void {
     const muted_text = sys.tokens.on_surface_variant;
     const broken = clip.state == .unsupported or clip.state == .failed;
     const reason = if (clip.state == .unsupported) "This format cannot be played here. Save it to open it in another app." else "Could not play this file.";
     const reason_style: ui.TextStyle = .{ .size = 12, .line_height = 16, .color = muted_text, .wrap = true, .max_lines = 3 };
-    if (broken and kind != .wide) {
+    const has_one_line = kind == .wide or kind == .window;
+    if (broken and !has_one_line) {
         const box = line(c, 3 * 16);
         ui.text(c, reason, reason_style);
         box.end();
     }
     // With a reason it fills the height that `Playback` keeps.
-    var row = line(c, if (broken and kind == .wide) 50 else 28);
+    var row = line(c, if (broken and has_one_line) 50 else 28);
     defer row.end();
     if (clip.state != .unsupported) {
         const pressed: Action = switch (clip.state) {
@@ -199,7 +204,7 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
         }, label)) action.* = pressed;
     }
     if (broken) {
-        if (kind == .wide) ui.text(c, reason, reason_style);
+        if (has_one_line) ui.text(c, reason, reason_style);
     } else {
         const plausible = if (claimed_ms) |ms| if (ms == 0 or ms > Player.max_duration_ms) null else ms else null;
         const total = clip.duration_ms orelse plausible;
@@ -219,23 +224,78 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
             .enabled = movable,
             .waveform = waveform,
         })) |part| action.* = .{ .seek = @intFromFloat(part * length) };
-        ui.text(c, if (clip.state == .loading) "Loading…" else time, .{ .size = 11, .line_height = 14, .color = muted_text, .truncate = .ellipsis });
-        if (kind == .video and button(c, sys, "expand", .expand, "Expand video")) action.* = .expand;
-        if (kind != .wide) {
+        if (kind == .video) {
+            uprightVolume(c, sys, clip, volume_at, action);
+            if (button(c, sys, "expand", .expand, "Expand video")) action.* = .expand;
             row.end();
             row = line(c, 28);
         }
-        if (button(c, sys, "mute", if (clip.muted) .muted else .volume, if (clip.muted) "Unmute" else "Mute")) action.* = .{ .mute = !clip.muted };
-        if (slider(c, sys, .{
-            .key = "volume",
-            .label = "Volume",
-            .text = c.print("{d:.0}%", .{clip.volume * 100}),
-            .value = clip.volume,
-            .step = 0.1,
-            .width = 48,
-        })) |volume| action.* = .{ .volume = volume };
+        ui.text(c, if (clip.state == .loading) "Loading…" else time, .{ .size = 11, .line_height = 14, .color = muted_text, .truncate = .ellipsis });
+        switch (kind) {
+            .video => ui.spacer(c),
+            .window => uprightVolume(c, sys, clip, volume_at, action),
+            .wide, .narrow => {
+                if (kind == .narrow) {
+                    row.end();
+                    row = line(c, 28);
+                }
+                muteButton(c, sys, clip, action);
+                volumeSlider(c, sys, clip, .{ .width = 48 }, action);
+            },
+        }
     }
     if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) action.* = .save;
+}
+
+fn muteButton(c: *ui.Context, sys: design.System, clip: Player.Snapshot, action: *Action) void {
+    if (button(c, sys, "mute", if (clip.muted) .muted else .volume, if (clip.muted) "Unmute" else "Mute")) action.* = .{ .mute = !clip.muted };
+}
+
+fn volumeSlider(c: *ui.Context, sys: design.System, clip: Player.Snapshot, shape: struct { label: Text = "Volume", width: ?f32 = null, height: ?f32 = null }, action: *Action) void {
+    if (slider(c, sys, .{
+        .key = "volume",
+        .label = shape.label,
+        .text = c.print("{d:.0}%", .{clip.volume * 100}),
+        .value = clip.volume,
+        .step = 0.1,
+        .width = shape.width,
+        .height = shape.height,
+    })) |volume| action.* = .{ .volume = volume };
+}
+
+/// A button that opens the volume over it.
+fn uprightVolume(c: *ui.Context, sys: design.System, clip: Player.Snapshot, volume_at: ?u64, action: *Action) void {
+    const track = 96;
+    const w = 40;
+    const h = 8 + track + 4 + 28 + 6;
+    ui.key(c, "volume-button");
+    const box = iconBox(c, sys, if (clip.muted or clip.volume == 0) .muted else .volume, "Volume");
+    const id = box.id();
+    const it = c.interact(box.index, .{ .focusable = true });
+    box.end();
+    if (volume_at != id) {
+        if (it.clicked) {
+            c.changed = true;
+            action.* = .{ .show_volume = id };
+        }
+        return;
+    }
+    const anchor = c.rects.get(id) orelse return;
+    const pop = design.popover(c, sys, "volume-popover", .{ .x = anchor.x + (anchor.w - w) / 2, .y = anchor.y, .w = w, .h = anchor.h }, w, h);
+    defer pop.end();
+    // Over a video that fills the window too.
+    _ = pop.backdrop.layer(21);
+    _ = pop.panel.layer(21).h(h).pt(8).itemsCenter().gap(4);
+    const first = c.focusable_ids.items.len;
+    volumeSlider(c, sys, clip, .{ .label = "Volume level", .height = track }, action);
+    muteButton(c, sys, clip, action);
+    const inside = c.focusable_ids.items[first..];
+    if (c.focus == id and inside.len > 0) c.focusId(inside[0]);
+    // Tab leads out of it.
+    if (pop.beside or c.focus != 0 and std.mem.findScalar(u64, inside, c.focus) == null) {
+        c.changed = true;
+        action.* = .{ .show_volume = null };
+    }
 }
 
 fn line(c: *ui.Context, h: f32) ui.Div {
@@ -272,14 +332,18 @@ const Glyph = enum {
 
 fn button(c: *ui.Context, sys: design.System, key: Text, glyph: Glyph, label: Text) bool {
     ui.key(c, key);
-    const box = ui.div(c).size(28, 28).rounded(sys.radius).center().hover(sys.tokens.surface_high).control().tooltip(label, .{});
+    const box = iconBox(c, sys, glyph, label);
     defer box.end();
-    ui.access.describe(c, box.index, .{ .role = .button, .label = label });
     const it = c.interact(box.index, .{ .focusable = true });
-    if (it.focused) _ = box.border(sys.theme.text).borderW(1);
-    _ = ui.svg(c, .{ .key = @tagName(glyph), .bytes = glyph.svg(), .size = 16, .color = sys.theme.text });
     if (it.clicked) c.changed = true;
     return it.clicked;
+}
+
+fn iconBox(c: *ui.Context, sys: design.System, glyph: Glyph, label: Text) ui.Div {
+    const box = ui.div(c).size(28, 28).rounded(sys.radius).center().hover(sys.tokens.surface_high).control().tooltip(label, .{});
+    ui.access.describe(c, box.index, .{ .role = .button, .label = label });
+    _ = ui.svg(c, .{ .key = @tagName(glyph), .bytes = glyph.svg(), .size = 16, .color = sys.theme.text });
+    return box;
 }
 
 const Slider = struct {
@@ -294,46 +358,70 @@ const Slider = struct {
     enabled: bool = true,
     /// Null takes what is left.
     width: ?f32 = null,
+    /// Upright, and this high.
+    height: ?f32 = null,
     waveform: ?Waveform = null,
 };
 
 /// The new value, if the user moves it. Unlike the one of NanoUI it takes the keyboard.
 fn slider(c: *ui.Context, sys: design.System, opts: Slider) ?f32 {
+    const knob = 12;
     ui.key(c, opts.key);
-    var box = ui.div(c).row().h(24).itemsCenter().rounded(design.radii.sm);
-    box = if (opts.width) |w| box.w(w) else box.grow().minW(40);
+    var box = if (opts.height) |h| ui.div(c).column().size(24, h) else ui.div(c).row().h(24);
+    box = box.itemsCenter();
+    if (opts.height == null) box = if (opts.width) |w| box.w(w) else box.grow().minW(40);
     if (opts.waveform != null) box = box.gap(1);
     defer box.end();
     c.adjustable(box.index, .{ .label = opts.label, .value = opts.text, .enabled = opts.enabled });
     const value = std.math.clamp(opts.value, 0, 1);
     var moved: ?f32 = null;
+    var is_marked = false;
     if (opts.enabled) {
         const it = c.interact(box.index, .{ .focusable = true });
-        if (it.focused) {
-            _ = box.border(sys.theme.text).borderW(1);
-            if (takeArrow(c)) |arrow| moved = switch (arrow) {
+        // It shows that it has the keyboard on its knob, and not with a box around it.
+        c.node(box.index).style.border = null;
+        is_marked = it.focus_visible;
+        if (it.focused) if (takeArrow(c)) |arrow| {
+            moved = switch (arrow) {
                 .back => value - opts.step,
                 .forward => value + opts.step,
                 .start => 0,
                 .end => 1,
             };
-        }
+        };
         if (it.a11y_step != 0) moved = value + @as(f32, @floatFromInt(it.a11y_step)) * opts.step;
         if (it.pressed) if (it.rect) |rect| {
             c.wants_moves = true;
-            moved = (c.input.mouse.x - rect.x) / @max(1, rect.w);
+            // The middle of the knob follows the pointer.
+            const margin: f32 = if (opts.waveform == null) knob / 2.0 else 0;
+            moved = if (opts.height != null)
+                (rect.y + rect.h - margin - c.input.mouse.y) / @max(1, rect.h - 2 * margin)
+            else
+                (c.input.mouse.x - rect.x - margin) / @max(1, rect.w - 2 * margin);
         };
     }
     const played = sys.theme.accent;
     const rest = sys.tokens.outline_variant;
     if (opts.waveform) |bars| {
+        const at = @min(bars.len - 1, @as(usize, @intFromFloat(value * bars.len)));
         for (bars, 0..) |bar, i| {
             const done = @as(f32, @floatFromInt(i)) < value * bars.len;
-            ui.div(c).grow().h(2 + @as(f32, @floatFromInt(bar)) / 255 * 20).rounded(1).bg(if (done) played else rest).end();
+            const is_mark = is_marked and i == at;
+            ui.div(c).grow().h(if (is_mark) 24 else 2 + @as(f32, @floatFromInt(bar)) / 255 * 20).rounded(1).bg(if (is_mark) sys.theme.text else if (done) played else rest).end();
         }
     } else {
-        _ = c.leaf(.{ .grow = value, .height = .{ .px = 4 }, .radius = 2, .background = played }, .none, null);
-        _ = c.leaf(.{ .grow = 1 - value, .height = .{ .px = 4 }, .radius = 2, .background = rest }, .none, null);
+        const parts: [2]struct { f32, ui.Color } = if (opts.height != null) .{ .{ 1 - value, rest }, .{ value, played } } else .{ .{ value, played }, .{ 1 - value, rest } };
+        for (parts, 0..) |part, i| {
+            if (i == 1) {
+                const slot = ui.div(c).size(knob, knob).center();
+                const size: f32 = if (is_marked) knob else 8;
+                ui.div(c).size(size, size).rounded(size / 2).bg(if (!opts.enabled) rest else if (is_marked) sys.theme.text else played).end();
+                slot.end();
+            }
+            var bar: ui.Style = .{ .grow = part[0], .radius = 2, .background = part[1] };
+            if (opts.height != null) bar.width = .{ .px = 4 } else bar.height = .{ .px = 4 };
+            _ = c.leaf(bar, .none, null);
+        }
     }
     const next = std.math.clamp(moved orelse return null, 0, 1);
     if (next == value) return null;
@@ -385,7 +473,12 @@ const Stage = struct {
         ui.div(c).wFull().h(self.above).end();
         const sys = design.presets[0];
         self.result = if (self.sound) |info| sound(c, sys, self.clip, info) else video(c, sys, self.clip, self.video);
-        if (self.result.action != .none) self.last = self.result.action;
+        switch (self.result.action) {
+            .none => return,
+            .show_volume => |id| self.video.volume_at = id,
+            else => {},
+        }
+        self.last = self.result.action;
     }
 
     fn open(self: *Stage, tester: *ui.Tester) !void {
@@ -487,20 +580,85 @@ test "every control has a name and can be reached with Tab" {
     var tester: ui.Tester = undefined;
     try stage.open(&tester);
     defer tester.deinit();
-    for ([_]Text{ "Pause", "Position", "Mute", "Volume", "Expand video", "Save as…" }) |label| {
+    for ([_]Text{ "Pause", "Position", "Volume", "Expand video", "Save as…" }) |label| {
         const element = try find(&tester, label);
         try std.testing.expect(tester.ctx.wasFocusable(element.id));
     }
     tester.ctx.focusId((try find(&tester, "Pause")).id);
     tester.key(.enter);
     try std.testing.expectEqual(Action.toggle, stage.last);
+    try press(&tester, "Expand video");
+    try std.testing.expectEqual(Action.expand, stage.last);
+    stage.sound = .{ .key = "a", .label = "Voice message" };
+    tester.settle(0.2);
+    for ([_]Text{ "Pause", "Position", "Mute", "Volume", "Save as…" }) |label| {
+        try std.testing.expect(tester.ctx.wasFocusable((try find(&tester, label)).id));
+    }
     try press(&tester, "Mute");
     try std.testing.expect(stage.last.mute);
     tester.ctx.focusId((try find(&tester, "Volume")).id);
     tester.key(.right);
     try std.testing.expectApproxEqAbs(0.6, stage.last.volume, 0.001);
-    try press(&tester, "Expand video");
-    try std.testing.expectEqual(Action.expand, stage.last);
+}
+
+test "the volume of a video stands upright over its button, after the position" {
+    var stage: Stage = .{ .sound = null, .clip = .{ .state = .playing, .duration_ms = 1000, .volume = 0.5 } };
+    var tester: ui.Tester = undefined;
+    try stage.open(&tester);
+    defer tester.deinit();
+    const opener = try find(&tester, "Volume");
+    const position = (try find(&tester, "Position")).rect;
+    try std.testing.expect(opener.rect.x >= position.x + position.w and opener.rect.y < position.y + position.h);
+    try std.testing.expectError(error.ElementNotFound, find(&tester, "Volume level"));
+    const save = (try find(&tester, "Save as…")).rect;
+
+    tester.ctx.focusId(opener.id);
+    tester.key(.enter);
+    tester.settle(0.2);
+    // It has the keyboard, and moves nothing.
+    const level = try find(&tester, "Volume level");
+    try std.testing.expect(level.adjustable and level.rect.h > 2 * level.rect.w);
+    try std.testing.expectEqual(level.id, tester.ctx.focus);
+    try std.testing.expectEqual(save, (try find(&tester, "Save as…")).rect);
+    tester.key(.up);
+    try std.testing.expectApproxEqAbs(0.6, stage.last.volume, 0.001);
+    tester.click(level.rect.x + level.rect.w / 2, level.rect.y + level.rect.h * 0.25);
+    try std.testing.expectApproxEqAbs(0.75, stage.last.volume, 0.05);
+    try press(&tester, "Mute");
+    try std.testing.expect(stage.last.mute);
+    // A click beside it closes it.
+    tester.click(2, 2);
+    tester.settle(0.2);
+    try std.testing.expectError(error.ElementNotFound, find(&tester, "Volume level"));
+}
+
+test "a control that was clicked has no box around it" {
+    var stage: Stage = .{ .clip = .{ .state = .playing, .duration_ms = 1000 } };
+    var tester: ui.Tester = undefined;
+    try stage.open(&tester);
+    defer tester.deinit();
+    tester.ctx.focus_ring = .{ .color = design.presets[0].theme.text };
+    for ([_]Text{ "Volume", "Position", "Mute" }) |label| {
+        try press(&tester, label);
+        tester.settle(0.2);
+        try std.testing.expectEqual((try find(&tester, label)).id, tester.ctx.focus);
+        try std.testing.expectEqual(0, borderOf(&tester, tester.ctx.focus));
+    }
+    // With the keyboard, a slider shows it by itself and a button has the ring.
+    tester.ctx.focusId((try find(&tester, "Volume")).id);
+    tester.key(.left);
+    tester.settle(0.2);
+    try std.testing.expect(tester.ctx.focus_indicated);
+    try std.testing.expectEqual(0, borderOf(&tester, tester.ctx.focus));
+    tester.ctx.focusId((try find(&tester, "Mute")).id);
+    tester.settle(0.2);
+    try std.testing.expect(borderOf(&tester, tester.ctx.focus) > 0);
+}
+
+fn borderOf(tester: *ui.Tester, id: u64) f32 {
+    return for (tester.ctx.nodes.items) |node| {
+        if (node.id == id) break if (node.style.border == null) 0 else node.style.border_width;
+    } else 0;
 }
 
 test "a video keeps its box whatever its sender claims" {
@@ -525,7 +683,7 @@ test "the controls of a narrow video stay inside its room" {
     for ([_]f32{ 200, 320 }) |room| {
         stage.video.max = .{ .w = room, .h = 220 };
         tester.settle(0.2);
-        for ([_]Text{ "Pause", "Position", "Mute", "Volume", "Expand video", "Save as…" }) |label| {
+        for ([_]Text{ "Pause", "Position", "Volume", "Expand video", "Save as…" }) |label| {
             const rect = (try find(&tester, label)).rect;
             try std.testing.expect(rect.w >= 28 and rect.x >= 0 and rect.x + rect.w <= room);
         }
