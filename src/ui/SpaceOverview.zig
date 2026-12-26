@@ -7,6 +7,7 @@ const matrix = @import("matrix");
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Create = @import("Create.zig");
+const Avatars = @import("Avatars.zig");
 const SpaceOverview = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
@@ -208,6 +209,7 @@ pub const Data = struct {
     status_notice: ?Text,
     /// There is a server.
     is_live: bool = true,
+    avatars: *Avatars,
 };
 
 pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data) Action {
@@ -271,7 +273,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             const left = ui.div(c).row().itemsCenter().gap(12).grow();
             {
                 const mono = ui.div(c).size(44, 44).rounded(sys.radius).bg(sys.theme.accent).center();
-                ui.text(c, spaceMonogram(c, space.title), .{ .size = 15, .weight = .bold, .color = sys.theme.accent_text });
+                if (!data.avatars.picture(c, mono, space.avatar_url, 44, sys.radius)) ui.text(c, spaceMonogram(c, space.title), .{ .size = 15, .weight = .bold, .color = sys.theme.accent_text });
                 mono.end();
             }
             {
@@ -352,7 +354,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
         for (data.spaces, 0..) |space, index| {
             if (index > 0) design.hLine(c, tk.outline_variant);
             const row = Row.begin(c, sys, c.print("space:{s}", .{space.id}), space.title, false, true);
-            design.icon(c, .spaces, 14, tk.on_surface_variant);
+            data.avatars.space(c, sys, space.avatar_url, space.title, 28);
             const col = ui.div(c).column().grow().minW(0);
             ui.text(c, design.clip(space.title), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
             col.end();
@@ -468,7 +470,12 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             const joined: ?Text = joinedId(data, room.id);
             if (joined != null) self.forget(room.id);
             const row = Row.begin(c, sys, c.print("dir:{s}", .{room.id}), name, room.encrypted and !room.is_space, joined != null);
-            design.lockOr(c, sys, room.encrypted and !room.is_space, if (room.is_space) .spaces else .tag, 14);
+            if (room.is_space) data.avatars.space(c, sys, room.avatar_url, name, 28) else {
+                // As wide as the tile of a Space, so that the names line up.
+                const mark = ui.div(c).row().w(28).justifyCenter();
+                design.lockOr(c, sys, room.encrypted, .tag, 14);
+                mark.end();
+            }
             {
                 const col = ui.div(c).column().grow().gap(2);
                 defer col.end();

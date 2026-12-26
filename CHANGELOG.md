@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Spaces show their picture on the rail, at Home and on their page, and a letter without one. Change or remove it in the settings of the Space if you are allowed to. They load only while **Load pictures automatically** is on.
 - **Settings** open in a dialog over what you were doing, and closing them brings you back there.
 - A Space on the rail opens the room you last had open in it, or its first one. **Details** in its right-click menu shows the page of the Space, with icons for inviting people and settings.
 - **+** on the rail creates a Space, and **+** beside **Rooms** creates, adds or joins a room. In a narrow window one **+** has it all. Each has a dialog of its own that says what is missing or went wrong, and the new room or Space opens when it is ready.

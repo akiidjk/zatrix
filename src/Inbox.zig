@@ -64,6 +64,8 @@ pub const Space = struct {
     reachable: []const Text = &.{},
     /// Not below another joined space. Of spaces that list each other, one is top level.
     top_level: bool = true,
+    /// Its picture. Always a valid `mxc://` address.
+    avatar_url: ?Text = null,
     /// Its members and counts, which it has like any room.
     room: Room = .{ .id = "", .title = "" },
     /// The ones that it lists itself.
@@ -256,6 +258,14 @@ fn isSpace(room: *const matrix.SyncStore.Room) !bool {
     return std.mem.eql(u8, string(content, "type") orelse "", "m.space");
 }
 
+/// The address of the picture of the room, or null without a valid one.
+pub fn avatarUrl(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{OutOfMemory}!?Text {
+    const doc = try stateDoc(room, "m.room.avatar", "") orelse return null;
+    defer doc.deinit();
+    const uri = matrix.MxcUri.parse(string(field(doc.value, "content") orelse return null, "url") orelse return null) catch return null;
+    return try a.dupe(u8, uri.bytes);
+}
+
 fn mayAdd(room: *const matrix.SyncStore.Room, me: Text) error{OutOfMemory}!bool {
     const own = matrix.UserId.parseHistorical(me) catch return false;
     // The rules do not depend on the room.
@@ -263,10 +273,10 @@ fn mayAdd(room: *const matrix.SyncStore.Room, me: Text) error{OutOfMemory}!bool 
 }
 
 /// The parsed state event, or null if it is missing or malformed.
-fn stateDoc(room: *const matrix.SyncStore.Room, kind: Text, state_key: Text) !?std.json.Parsed(std.json.Value) {
+fn stateDoc(room: *const matrix.SyncStore.Room, kind: Text, state_key: Text) error{OutOfMemory}!?std.json.Parsed(std.json.Value) {
     const raw = room.stateEvent(kind, state_key) orelse return null;
     return matrix.parseJson(gpa, raw.bytes) catch |err| switch (err) {
-        error.OutOfMemory => return err,
+        error.OutOfMemory => return error.OutOfMemory,
         else => null,
     };
 }
@@ -977,6 +987,7 @@ pub const Worker = struct {
                 try spaces.append(a, .{
                     .id = id,
                     .title = room.title,
+                    .avatar_url = try avatarUrl(a, entry.value_ptr),
                     .room = room,
                     .reachable = below.keys(),
                     .children = children.items,

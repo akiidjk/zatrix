@@ -4,6 +4,7 @@ const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Workspace = @import("../Workspace.zig");
+const Avatars = @import("Avatars.zig");
 const Text = []const u8;
 
 pub const Data = struct {
@@ -19,6 +20,7 @@ pub const Data = struct {
     has_failed: bool,
     /// The room behind this page.
     active: ?Text,
+    avatars: *Avatars,
 };
 
 pub const Action = union(enum) {
@@ -122,7 +124,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
                 .about = detail(c, room),
                 .unread = room.notification_count,
                 .mentions = room.highlight_count,
-            }, data.is_live, &action);
+            }, data, &action);
         };
         if (count == 0) ui.text(c, "Right-click a room and choose Add to favourites to keep it here.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
     }
@@ -148,7 +150,8 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
                 .about = if (joined == 1) "1 room of yours" else c.print("{d} rooms of yours", .{joined}),
                 .unread = unread,
                 .mentions = mentions,
-            }, data.is_live, &action);
+                .avatar_url = space.avatar_url,
+            }, data, &action);
         }
     }
     return action;
@@ -170,13 +173,13 @@ fn detail(c: *ui.Context, room: Inbox.Room) Text {
     };
 }
 
-fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64 }, is_live: bool, action: *Action) void {
+fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64, avatar_url: ?Text = null }, data: Data, action: *Action) void {
     const tk = sys.tokens;
     ui.key(c, c.print("home-card:{s}", .{of.id}));
     var box = ui.div(c).row().p(12).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
     box = if (compact) box.wFull() else box.w(260);
     const mark = ui.div(c).size(34, 34).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
-    ui.text(c, Workspace.initial(of.title), .{ .size = 13, .weight = .bold });
+    if (!data.avatars.picture(c, mark, of.avatar_url, 34, sys.radius)) ui.text(c, Workspace.initial(of.title), .{ .size = 13, .weight = .bold });
     mark.end();
     const col = ui.div(c).column().grow().gap(2);
     ui.text(c, design.clip(of.title), .{ .size = 13, .weight = .semibold, .truncate = .ellipsis });
@@ -186,7 +189,7 @@ fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text
     if (count > 0) design.badge(c, c.print("{s}{d}", .{ if (of.mentions > 0) "@" else "", count }), if (of.mentions > 0) tk.mention else tk.surface_highest, if (of.mentions > 0) tk.on_mention else sys.theme.text, null);
     box.end();
     ui.access.describe(c, box.index, .{ .role = .button, .label = design.clip(of.title) });
-    pick(c, box, of.id, is_live, action);
+    pick(c, box, of.id, data.is_live, action);
 }
 
 fn pick(c: *ui.Context, box: ui.Div, id: Text, is_live: bool, action: *Action) void {
@@ -197,7 +200,9 @@ fn pick(c: *ui.Context, box: ui.Div, id: Text, is_live: bool, action: *Action) v
 
 test "a screen reader is told that a room that waits is encrypted" {
     const Page = struct {
-        fn draw(_: *@This(), c: *ui.Context) void {
+        avatars: Avatars = .{},
+
+        fn draw(self: *@This(), c: *ui.Context) void {
             _ = view(c, design.presets[0], .{
                 .user_id = "@alice:matrix.test",
                 .rooms = &.{
@@ -210,10 +215,12 @@ test "a screen reader is told that a room that waits is encrypted" {
                 .is_loading = false,
                 .has_failed = false,
                 .active = null,
+                .avatars = &self.avatars,
             });
         }
     };
     var page: Page = .{};
+    defer page.avatars.deinit();
     var tester: ui.Tester = undefined;
     try tester.init(std.testing.allocator, .init(&page, Page.draw), .{ .width = 900, .height = 700 });
     defer tester.deinit();

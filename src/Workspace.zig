@@ -1143,7 +1143,7 @@ fn findSpace(spaces: []const Inbox.Space, id: ?Text) ?Inbox.Space {
 }
 
 /// The first letters of the first two words.
-fn monogram(c: *ui.Context, title: Text) Text {
+pub fn monogram(c: *ui.Context, title: Text) Text {
     var words = std.mem.tokenizeAny(u8, design.clip(title), " ");
     const first = initial(words.next() orelse return "#");
     return c.print("{s}{s}", .{ first, if (words.next()) |word| initial(word) else "" });
@@ -2153,7 +2153,7 @@ fn viewSpacesRail(
             };
             ui.key(c, c.print("rail-box:{s}", .{space.id}));
             const box = ui.div(c);
-            const clicked = design.railButton(c, key, null, monogram(c, space.title), lit, 0, false, sys, c.print("{s}", .{design.clip(space.title)}));
+            const clicked = design.railPicture(c, key, null, monogram(c, space.title), lit, 0, false, sys, c.print("{s}", .{design.clip(space.title)}), &self.avatars, space.avatar_url);
             box.end();
             if (box.secondaryClicked()) self.openRoomMenu(c, space.id);
             if (clicked) self.openSpace(rooms, space);
@@ -3348,6 +3348,7 @@ fn viewPages(
                 .is_loading = session != null and rooms.len == 0 and !self.worker.ready and !self.worker.offline,
                 .has_failed = rooms.len == 0 and self.worker.storage_failed,
                 .active = if (active) |r| r.title else null,
+                .avatars = &self.avatars,
             })) {
                 .back => self.main_view = .timeline,
                 .find => self.openQuickSwitcher(c),
@@ -3392,6 +3393,7 @@ fn viewPages(
                 .spaces = spaces,
                 .status_notice = self.noticeAt(.spaces),
                 .is_live = session != null,
+                .avatars = &self.avatars,
             });
             switch (s_act) {
                 .invite, .settings => if (space) |s| {

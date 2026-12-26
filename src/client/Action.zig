@@ -58,6 +58,9 @@ pub const Request = union(enum) {
     set_role: struct { room_id: Text, user_id: Text, role: Moderation.Role },
     set_room_name: struct { room_id: Text, name: Text },
     set_room_topic: struct { room_id: Text, topic: Text },
+    /// Uploads a local picture and makes it the one of the room. Not for encrypted rooms.
+    set_room_avatar: struct { room_id: Text, path: Text },
+    remove_room_avatar: struct { room_id: Text },
     /// Adds the event to the pinned messages of the room, or takes it away.
     pin_message: struct { room_id: Text, event_id: Text, pinned: bool },
     set_join_rule: struct {
@@ -120,7 +123,7 @@ pub const Request = union(enum) {
     /// Transfers run beside the sync loop, and everything else runs inside the work step.
     pub fn isTransfer(self: Request) bool {
         return switch (self) {
-            .fetch_media, .fetch_thumbnail, .link_preview, .save_media, .set_avatar => true,
+            .fetch_media, .fetch_thumbnail, .link_preview, .save_media, .set_avatar, .set_room_avatar => true,
             .send_media => |media| media.uploaded == null,
             else => false,
         };
@@ -157,6 +160,7 @@ pub const DirectoryRoom = struct {
     members: u64 = 0,
     join_rule: matrix.community_events.JoinRule = .public,
     is_space: bool = false,
+    avatar_url: ?Text = null,
     /// False does not prove that the room is unencrypted.
     encrypted: bool = false,
     /// Servers to join through. A hierarchy lists them in `Directory.links` instead.
