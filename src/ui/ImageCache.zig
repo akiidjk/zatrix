@@ -3,6 +3,7 @@
 //! so decrypted bytes are wiped on eviction and sign-out.
 const std = @import("std");
 const matrix = @import("matrix");
+const Recorder = @import("../Recorder.zig");
 const ui = @import("nanoui").ui;
 const session_mod = @import("../session.zig");
 const Picture = @import("../Picture.zig");
@@ -31,13 +32,15 @@ pub const StagedAttachment = struct {
     /// Only a name where `bytes` is set.
     path: []u8,
     filename: []u8,
-    /// A pasted picture, which is in no file.
+    /// A pasted picture or a voice message, which are in no file.
     bytes: ?[]u8 = null,
     size: u64,
     msgtype: matrix.media_events.MediaMsgType,
     content_type: Text,
     width: ?u64 = null,
     height: ?u64 = null,
+    /// Of a voice message.
+    voice: ?struct { duration_ms: u64, waveform: Recorder.Waveform } = null,
     /// The file, for a preview. Null if it is no picture that can be shown.
     picture: ?[]u8 = null,
     /// Set while the picture is read and converted.
@@ -64,6 +67,7 @@ pub const StagedAttachment = struct {
 
     /// What the composer shows of it.
     pub fn preview(self: *const StagedAttachment) ?Text {
+        if (self.voice != null) return null;
         const bytes = self.picture orelse self.bytes orelse return null;
         return if (bytes.len <= max_entry_bytes) bytes else null;
     }

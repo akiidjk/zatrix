@@ -1,4 +1,4 @@
-// The sound device of miniaudio, which runs in the app.
+// The sound devices of miniaudio, which run in the app.
 #define MA_NO_DECODING
 #define MA_ENABLE_ONLY_SPECIFIC_BACKENDS
 #define MA_ENABLE_WASAPI
@@ -14,8 +14,19 @@ typedef struct {
     ma_device device;
     void (*fill)(void *user, float *out, uint32_t frames);
     void (*suspended)(void *user, int suspended);
+    void (*take)(void *user, const float *in, uint32_t frames);
     void *user;
 } Device;
+
+static const ma_backend backends[] = {ma_backend_wasapi, ma_backend_coreaudio, ma_backend_pulseaudio, ma_backend_alsa, ma_backend_null};
+static const struct { int first, count; } choices[] = {{0, 4}, {4, 1}, {2, 1}};
+
+static ma_result init(Device *self, int choice, const ma_device_config *config) {
+    ma_context_config context = ma_context_config_init();
+    context.pulse.pApplicationName = "Zatrix";
+    context.allocationCallbacks = wiping;
+    return ma_device_init_ex(backends + choices[choice].first, choices[choice].count, &context, config, &self->device);
+}
 
 static void fill(ma_device *device, void *out, const void *in, ma_uint32 frames) {
     (void)in;
@@ -32,16 +43,11 @@ static void notify(const ma_device_notification *notice) {
 
 // `output` is a `Sound.Output`. Every call but `zatrix_device_running` can wait for the sound server.
 Device *zatrix_device_open(int output, void (*fill_)(void *, float *, uint32_t), void (*suspended)(void *, int), void *user) {
-    static const ma_backend backends[] = {ma_backend_wasapi, ma_backend_coreaudio, ma_backend_pulseaudio, ma_backend_alsa, ma_backend_null};
-    static const struct { int first, count; } choices[] = {{0, 4}, {4, 1}, {2, 1}};
     Device *self = calloc(1, sizeof *self);
     if (!self) return NULL;
     self->fill = fill_;
     self->suspended = suspended;
     self->user = user;
-    ma_context_config context = ma_context_config_init();
-    context.pulse.pApplicationName = "Zatrix";
-    context.allocationCallbacks = wiping;
     ma_device_config config = ma_device_config_init(ma_device_type_playback);
     config.playback.format = ma_format_f32;
     config.playback.channels = channels;
@@ -49,7 +55,30 @@ Device *zatrix_device_open(int output, void (*fill_)(void *, float *, uint32_t),
     config.dataCallback = fill;
     config.notificationCallback = notify;
     config.pUserData = self;
-    if (ma_device_init_ex(backends + choices[output].first, choices[output].count, &context, &config, &self->device) == MA_SUCCESS) return self;
+    if (init(self, output, &config) == MA_SUCCESS) return self;
+    free(self);
+    return NULL;
+}
+
+static void take_in(ma_device *device, void *out, const void *in, ma_uint32 frames) {
+    (void)out;
+    Device *self = device->pUserData;
+    self->take(self->user, in, frames);
+}
+
+// The microphone, in mono. `input` is a `Recorder.Input`. Also here every call can wait for the server.
+Device *zatrix_microphone_open(int input, void (*take_)(void *, const float *, uint32_t), void *user) {
+    Device *self = calloc(1, sizeof *self);
+    if (!self) return NULL;
+    self->take = take_;
+    self->user = user;
+    ma_device_config config = ma_device_config_init(ma_device_type_capture);
+    config.capture.format = ma_format_f32;
+    config.capture.channels = 1;
+    config.sampleRate = rate;
+    config.dataCallback = take_in;
+    config.pUserData = self;
+    if (init(self, input, &config) == MA_SUCCESS) return self;
     free(self);
     return NULL;
 }

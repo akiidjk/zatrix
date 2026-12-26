@@ -4,6 +4,7 @@ const std = @import("std");
 const matrix = @import("matrix");
 const session_mod = @import("../session.zig");
 const Crypto = @import("Crypto.zig");
+const Recorder = @import("../Recorder.zig");
 pub const Relations = @import("Relations.zig");
 const PushRules = @import("PushRules.zig");
 const Moderation = @import("Moderation.zig");
@@ -193,6 +194,8 @@ pub const SendMedia = struct {
     width: ?u64 = null,
     height: ?u64 = null,
     duration_ms: ?u64 = null,
+    /// Makes a sound a voice message.
+    waveform: ?Recorder.Waveform = null,
     /// Set by the worker once the file is uploaded. A retried action then sends only the event.
     uploaded: ?matrix.media_events.MediaContent = null,
     transaction_id: [32]u8 = @splat('0'),

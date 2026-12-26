@@ -331,6 +331,48 @@ pub fn view(self: *Playback, c: *ui.Context, sys: design.System, m: Inbox.Messag
     return self.apply(clip, act);
 }
 
+/// Shows the player of a voice message that is not sent yet. `id` tells these apart.
+pub fn viewOwn(self: *Playback, c: *ui.Context, sys: design.System, id: u64, bytes: Text, duration_ms: u64, waveform: player_view.Waveform) void {
+    const clip = ownClip(id);
+    const player = &(self.player orelse return);
+    ui.key(c, c.print("own-clip:{d}", .{id}));
+    const box = ui.div(c).column().grow().minW(0).maxW(420);
+    defer box.end();
+    const is_narrow = if (c.rects.get(box.id())) |rect| rect.w < narrow else false;
+    self.drawn.append(gpa, .{ .id = box.id(), .is_narrow = is_narrow }) catch {};
+    const act = player_view.sound(c, sys, self.snapshot(clip), .{
+        .key = "player",
+        .label = "Voice message",
+        .duration_ms = duration_ms,
+        .waveform = waveform,
+        .is_narrow = is_narrow,
+        .can_save = false,
+    }).action;
+    if (act == .none) return;
+    c.changed = true;
+    if (act == .start) {
+        self.stop();
+        // The player wipes its copy.
+        var arena: std.heap.ArenaAllocator = .init(zeroing_gpa);
+        const copy = arena.allocator().dupe(u8, bytes) catch return arena.deinit();
+        player.request(clip);
+        const level = self.levels.get(clip) orelse Level{};
+        player.setVolume(level.volume);
+        player.setMuted(level.muted);
+        player.loadWith(player.backend, clip, arena, copy);
+    }
+    _ = self.apply(clip, act);
+}
+
+pub fn stopOwn(self: *Playback, id: u64) void {
+    const player = if (self.player) |*p| p else return;
+    if (player.clip == ownClip(id)) self.stop();
+}
+
+fn ownClip(id: u64) u64 {
+    return std.hash.Wyhash.hash(1, std.mem.asBytes(&id));
+}
+
 fn snapshot(self: *const Playback, clip: u64) MediaPlayer.Snapshot {
     var now = self.player.?.snapshot(clip);
     const level = self.levels.get(clip) orelse Level{};

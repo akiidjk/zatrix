@@ -1,4 +1,5 @@
-//! Reads the packets of an Ogg Opus file in memory (RFC 3533 and RFC 7845), also of chained ones.
+//! Reads the packets of an Ogg Opus file in memory (RFC 3533 and RFC 7845), also of chained ones, and
+//! writes such files.
 //!
 //! A page that is damaged or missing leaves a gap of its length, which the caller fills with silence, so
 //! that everything after it keeps its time. If the first pages of sound are missing, the clip begins
@@ -295,6 +296,60 @@ pub fn repair(bytes: []u8) void {
     }
 }
 
+/// What `write` takes: packets of 20 ms.
+pub const written_packet = 960;
+
+/// A mono file of the packets in `data`, one for each of `lengths`. An encoder starts `pre_skip` samples
+/// late, so the packets have to last that much longer than the `heard` samples.
+pub fn write(gpa: std.mem.Allocator, pre_skip: u16, heard: u64, lengths: []const u16, data: Text) error{OutOfMemory}![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    var head = "OpusHead\x01\x01\x00\x00\x80\xbb\x00\x00\x00\x00\x00".*;
+    std.mem.writeInt(u16, head[10..12], pre_skip, .little);
+    try appendPage(gpa, &out, .{ .flags = 2, .granule = 0, .sequence = 0 }, &.{head.len}, &head);
+    const tags = "OpusTags\x06\x00\x00\x00Zatrix\x00\x00\x00\x00";
+    try appendPage(gpa, &out, .{ .granule = 0, .sequence = 1 }, &.{tags.len}, tags);
+    var sequence: u32 = 2;
+    var index: usize = 0;
+    var at: usize = 0;
+    while (index < lengths.len) : (sequence += 1) {
+        var lacing: [255]u8 = @splat(255);
+        var segments: usize = 0;
+        const from = at;
+        // A second for each page.
+        const end = @min(lengths.len, index + 50);
+        while (index < end) : (index += 1) {
+            const last = segments + lengths[index] / 255;
+            if (last >= lacing.len) break;
+            lacing[last] = @intCast(lengths[index] % 255);
+            segments = last + 1;
+            at += lengths[index];
+        }
+        const is_last = index == lengths.len;
+        try appendPage(gpa, &out, .{
+            .flags = if (is_last) 4 else 0,
+            .granule = @intCast(if (is_last) pre_skip + heard else index * written_packet),
+            .sequence = sequence,
+        }, lacing[0..segments], data[from..at]);
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+const PageHead = struct { flags: u8 = 0, granule: i64, serial: u32 = 1, sequence: u32 };
+
+fn appendPage(gpa: std.mem.Allocator, out: *std.ArrayList(u8), head: PageHead, lacing: Text, body: Text) !void {
+    const at = out.items.len;
+    var bytes = "OggS\x00".* ++ @as([22]u8, @splat(0));
+    bytes[5] = head.flags;
+    std.mem.writeInt(i64, bytes[6..14], head.granule, .little);
+    std.mem.writeInt(u32, bytes[14..18], head.serial, .little);
+    std.mem.writeInt(u32, bytes[18..22], head.sequence, .little);
+    bytes[26] = @intCast(lacing.len);
+    for ([_]Text{ &bytes, lacing, body }) |part| try out.appendSlice(gpa, part);
+    const page = out.items[at..];
+    std.mem.writeInt(u32, page[22..26], checksum(page), .little);
+}
+
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 
@@ -309,18 +364,8 @@ const Writer = struct {
     const gpa = std.testing.allocator;
 
     fn page(self: *Writer, flags: u8, granule: i64, lacing: Text, body: Text) !void {
-        const at = self.out.items.len;
-        try self.out.print(gpa, "OggS\x00{c}", .{flags});
-        var numbers: [20]u8 = @splat(0);
-        std.mem.writeInt(i64, numbers[0..8], granule, .little);
-        std.mem.writeInt(u32, numbers[8..12], self.serial, .little);
-        std.mem.writeInt(u32, numbers[12..16], self.sequence, .little);
+        try appendPage(gpa, &self.out, .{ .flags = flags, .granule = granule, .serial = self.serial, .sequence = self.sequence }, lacing, body);
         self.sequence += 1;
-        try self.out.appendSlice(gpa, &numbers);
-        try self.out.append(gpa, @intCast(lacing.len));
-        try self.out.appendSlice(gpa, lacing);
-        try self.out.appendSlice(gpa, body);
-        repair(self.out.items[at..]);
     }
 
     fn head(self: *Writer, pre_skip: u16, tags: usize) !void {
@@ -521,4 +566,31 @@ test "hostile files end soon and stay within bounds" {
         _ = strange.seek(strange.length());
         while (strange.next()) |packet| try expect(packet.gap <= max_length);
     }
+}
+
+test "a written file has its packets, of any size, and its length" {
+    const gpa = std.testing.allocator;
+    var data: [130 * 1275]u8 = undefined;
+    for ([_]u16{ 1, 254, 255, 510, 1275 }) |size| for ([_]usize{ 1, 49, 50, 51, 130 }) |count| {
+        errdefer std.debug.print("{d} packets of {d}\n", .{ count, size });
+        var lengths: [130]u16 = @splat(size);
+        @memset(&data, 0);
+        for (0..count) |i| {
+            data[i * size] = 1 << 3;
+            if (size > 1) data[i * size + size - 1] = @intCast(i);
+        }
+        const heard = count * written_packet - 312 - 7;
+        const bytes = try write(gpa, 312, heard, lengths[0..count], data[0 .. count * size]);
+        defer gpa.free(bytes);
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        var ogg: OggOpus = try .init(arena.allocator(), bytes);
+        try expectEqual(heard, ogg.length());
+        for (0..count) |i| {
+            const packet = ogg.next().?;
+            try expectEqual(0, packet.gap);
+            try std.testing.expectEqualSlices(u8, data[i * size ..][0..size], packet.data);
+        }
+        try expect(ogg.next() == null);
+    };
 }

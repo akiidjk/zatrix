@@ -22,6 +22,8 @@ In an encrypted room, asking would tell the homeserver which links are in the me
 
 ## Sound from other people
 
+The encoder of libopus runs in the app, but only on what the microphone of the user records. The microphone is on only while the composer shows it.
+
 libopus and miniaudio are C and read what others send, so a helper process runs them, not the app. Other helpers read MP4 and WebM files with the decoders of the system: one for the sound, and one for the pictures of a video. On Linux that is GStreamer, and they have a profile of their own. On macOS and Windows a reader in Zig takes the file apart, and AudioToolbox and VideoToolbox, or Media Foundation, get only single packets. The app takes no picture that is larger than it asked for. It gets the clip through a pipe and no arguments, files or environment that say anything about it, and returns only samples, which the app checks. It holds no token, key or message. Zatrix never writes a clip or its samples to a file, but the system can write memory to the disk when it swaps or hibernates. The app and the helper wipe them, but copies in the sound system are out of reach, and a helper that has to be killed leaves its memory to the system. If a step of the sandbox fails, the clip does not play.
 
 | System | What the helper cannot do | Limits | Tested |

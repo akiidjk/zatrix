@@ -57,7 +57,7 @@ fn sendFile(app: *App, room: Text, bytes: Text, name: Text, mime: Text, extra: T
     return uri;
 }
 
-fn press(t: *ui.Tester, label: Text) !void {
+pub fn press(t: *ui.Tester, label: Text) !void {
     // What is behind a video over the window cannot be reached.
     for ([_]bool{ true, false }) |reachable| for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) {
         const rect = t.ctx.rects.get(item.id) orelse continue;
@@ -87,12 +87,12 @@ fn pressNth(t: *ui.Tester, label: Text, n: usize) !void {
     t.settle(0.05);
 }
 
-fn has(t: *ui.Tester, label: Text) bool {
+pub fn has(t: *ui.Tester, label: Text) bool {
     for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) return true;
     return false;
 }
 
-fn until(app: *App, state: MediaPlayer.State) !void {
+pub fn until(app: *App, state: MediaPlayer.State) !void {
     for (0..4000) |_| {
         app.tester.settle(0.05);
         const player = &playbackOf(app).player.?;
