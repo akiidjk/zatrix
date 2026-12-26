@@ -562,8 +562,7 @@ test "the helper decodes what this process would" {
 /// Opens a clip that needs the decoder of the system. Only CI promises one.
 pub fn openAac(sound: *Sound, bytes: Text) anyerror!*Clip {
     return testOpen(sound, bytes) catch |err| {
-        const may_lack = builtin.os.tag != .linux or !@import("build_options").require_decoders;
-        return if (err == error.Unsupported and may_lack) error.SkipZigTest else err;
+        return if (err == error.Unsupported and !@import("build_options").require_decoders) error.SkipZigTest else err;
     };
 }
 
@@ -620,12 +619,31 @@ test "AAC has its tone, speed and length, and after a jump comes the sound of th
     try expectNoHelper();
 }
 
-test "without the library, a decoder or a sound to decode, an MP4 file is unsupported" {
+test "an MP4 file without a sound to decode is unsupported" {
     const m4a = @embedFile("testdata/tone.m4a");
-    if (builtin.os.tag != .linux) {
-        var sound = testSound();
-        return testing.expectError(error.Unsupported, testOpen(&sound, m4a));
-    }
+    var sound = testSound();
+    // It begins like one, and that is all.
+    try testing.expectError(error.Unsupported, testOpen(&sound, "\x00\x00\x00\x14ftypM4A \x00\x00\x00\x00M4A "));
+    try testing.expectError(error.Unsupported, testOpen(&sound, m4a[0 .. m4a.len / 2]));
+    try expectNoHelper();
+}
+
+test "each channel of AAC comes from its side" {
+    var sound = testSound();
+    const clip = try openAac(&sound, @embedFile("testdata/left.m4a"));
+    defer close(null, clip);
+    const all = try readRest(clip);
+    defer testing.allocator.free(all);
+    var loudest: Frame = .{ 0, 0 };
+    for (all) |frame| for (&loudest, frame) |*most, value| {
+        most.* = @max(most.*, @abs(value));
+    };
+    try expect(loudest[0] > 0.05 and loudest[1] < loudest[0] / 20);
+}
+
+test "without the library or a decoder, an MP4 file is unsupported" {
+    if (builtin.os.tag != .linux) return;
+    const m4a = @embedFile("testdata/tone.m4a");
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var here_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
@@ -659,11 +677,6 @@ test "without the library, a decoder or a sound to decode, an MP4 file is unsupp
         }
         try testing.expectError(error.Unsupported, testOpen(&sound, m4a));
     } else if (@import("build_options").require_decoders) return error.NoGStreamer;
-
-    // It begins like one, and that is all.
-    var real = testSound();
-    try testing.expectError(error.Unsupported, testOpen(&real, "\x00\x00\x00\x14ftypM4A \x00\x00\x00\x00M4A "));
-    try testing.expectError(error.Unsupported, testOpen(&real, m4a[0 .. m4a.len / 2]));
     try expectNoHelper();
 }
 

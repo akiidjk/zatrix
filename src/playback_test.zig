@@ -18,7 +18,7 @@ const Text = []const u8;
 
 const voice = @embedFile("testdata/mono.ogg");
 const count_mp4 = @embedFile("testdata/count.mp4");
-const plays_video = @import("builtin").os.tag == .linux;
+const plays_mp4 = @import("builtin").os.tag != .windows;
 
 fn playbackOf(app: *App) *Playback {
     return &app.state.workspace.playback;
@@ -183,7 +183,7 @@ test "a sound plays on out of view and behind other pages, and shows where it is
 }
 
 test "a video keeps its place from the click to the end, and is not fetched before" {
-    if (!plays_video) return;
+    if (!plays_mp4) return;
     var app: App = undefined;
     var fake: MediaPlayer.Fake = undefined;
     try startVideo(&app, &fake, 1040);
@@ -227,7 +227,7 @@ test "a video keeps its place from the click to the end, and is not fetched befo
 }
 
 test "the thumbnail of a video comes without a click only where pictures do" {
-    if (!plays_video) return;
+    if (!plays_mp4) return;
     var app: App = undefined;
     var fake: MediaPlayer.Fake = undefined;
     try startVideo(&app, &fake, 1040);
@@ -256,7 +256,7 @@ test "the thumbnail of a video comes without a click only where pictures do" {
 }
 
 test "a video fills the window and goes back without starting again" {
-    if (!plays_video) return;
+    if (!plays_mp4) return;
     var app: App = undefined;
     var fake: MediaPlayer.Fake = undefined;
     try startVideo(&app, &fake, 1040);
@@ -311,7 +311,7 @@ test "a video fills the window and goes back without starting again" {
 }
 
 test "a video behind another page is heard, and makes no pictures until it is back" {
-    if (!plays_video) return;
+    if (!plays_mp4) return;
     var app: App = undefined;
     var fake: MediaPlayer.Fake = undefined;
     try startVideo(&app, &fake, 1040);
@@ -488,7 +488,7 @@ test "a thread and the files of a room have the same player" {
 }
 
 test "the files of a room play its videos" {
-    if (!plays_video) return;
+    if (!plays_mp4) return;
     var app: App = undefined;
     var fake: MediaPlayer.Fake = undefined;
     try startVideo(&app, &fake, 1240);
@@ -522,14 +522,14 @@ test "what cannot play here keeps its card" {
         try app.waitText(file[0]);
         try expect(!has(&app.tester, "Play") and app.tester.hasText("Save as..."));
     }
-    // Only Linux has a decoder for these yet.
+    // Windows has no decoder for these yet.
     try app.open(flows.other);
     for ([_][2]Text{ .{ "phone.m4a", "audio/mp4" }, .{ "mac.m4a", "audio/x-m4a" }, .{ "other.m4a", "application/octet-stream" } }, 1..) |file, count| {
         _ = try sendSound(&app, flows.other, file[0], file[1], "");
         try app.waitText(file[0]);
         var players: usize = 0;
         for (app.tester.ctx.a11y_items.items) |item| players += @intFromBool(std.mem.eql(u8, item.label, "Play"));
-        try expectEqual(if (@import("builtin").os.tag == .linux) count else 0, players);
+        try expectEqual(if (plays_mp4) count else 0, players);
     }
     try app.open(flows.plain);
     // More than a download may have.
@@ -691,7 +691,7 @@ test "a player keeps its height in every state and holds all of it" {
 }
 
 test "a video keeps its height in every state and width, whatever its sender claims" {
-    if (!plays_video) return;
+    if (!plays_mp4) return;
     var worker: Inbox.Worker = .{};
     defer worker.deinit(io);
     var playback: Playback = .{};
@@ -829,7 +829,7 @@ test "a voice message plays through the real helper, with its waveform" {
 const m4a = @embedFile("testdata/tone.m4a");
 
 test "an M4A file plays, seeks and ends through the real helper, or can be saved" {
-    if (@import("builtin").os.tag != .linux) return;
+    if (!plays_mp4) return;
     var app: App = undefined;
     try app.start(1040);
     defer app.deinit();
@@ -870,7 +870,7 @@ fn canDecode(t: *ui.Tester, player: *MediaPlayer) !bool {
 }
 
 test "a video plays through the real helpers, jumps and ends, or can be saved" {
-    if (!plays_video) return;
+    if (!plays_mp4) return;
     var app: App = undefined;
     try app.start(1040);
     defer app.deinit();
@@ -896,7 +896,7 @@ test "a video plays through the real helpers, jumps and ends, or can be saved" {
 }
 
 test "a video of an encrypted room plays, and only its ciphertext leaves memory" {
-    if (!plays_video) return;
+    if (!plays_mp4) return;
     try playEncrypted(count_mp4, "film.mp4", "video/mp4");
 }
 
@@ -905,7 +905,7 @@ test "a voice message of an encrypted room plays, and only its ciphertext leaves
 }
 
 test "an M4A file of an encrypted room plays, and only its ciphertext leaves memory" {
-    if (@import("builtin").os.tag != .linux) return;
+    if (!plays_mp4) return;
     try playEncrypted(m4a, "tune.m4a", "audio/mp4");
 }
 

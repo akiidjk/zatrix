@@ -39,3 +39,27 @@ void zatrix_decoder_close(ma_decoder *self) {
     for (size_t i = 0; i < sizeof *self; i++) bytes[i] = 0;
     free(self);
 }
+
+// Turns what a decoder of the system gives into frames of the helper. NULL if it makes no sense.
+ma_data_converter *zatrix_converter_open(uint32_t from_channels, uint32_t from_rate) {
+    if (from_channels == 0 || from_channels > 8 || from_rate < 4000 || from_rate > 192000) return NULL;
+    ma_data_converter *self = calloc(1, sizeof *self);
+    if (!self) return NULL;
+    ma_data_converter_config config = ma_data_converter_config_init(ma_format_f32, ma_format_f32, from_channels, channels, from_rate, rate);
+    if (ma_data_converter_init(&config, &wiping, self) == MA_SUCCESS) return self;
+    free(self);
+    return NULL;
+}
+
+int zatrix_converter_run(ma_data_converter *self, const float *in, uint64_t *in_frames, float *out, uint64_t *out_frames) {
+    ma_uint64 took = *in_frames, made = *out_frames;
+    if (ma_data_converter_process_pcm_frames(self, in, &took, out, &made) != MA_SUCCESS) return 0;
+    *in_frames = took;
+    *out_frames = made;
+    return 1;
+}
+
+void zatrix_converter_close(ma_data_converter *self) {
+    ma_data_converter_uninit(self, &wiping);
+    free(self);
+}

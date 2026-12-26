@@ -510,7 +510,12 @@ fn runIn(place: enum { sandbox, system_decoder, landlock, open }, act: *const fn
     if (pid == 0) {
         switch (place) {
             .sandbox => enter(.strict) catch std.c._exit(3),
-            .system_decoder => enter(.system_decoder) catch std.c._exit(3),
+            .system_decoder => if (builtin.os.tag == .macos) {
+                // What these keep open must not let more in.
+                const decoders = @import("VideoToolbox.zig");
+                if (decoders.Video.load() == null or decoders.Sound.load() == null) std.c._exit(3);
+                enter(.strict) catch std.c._exit(3);
+            } else enter(.system_decoder) catch std.c._exit(3),
             .landlock => {
                 linux.must(linux.sys.prctl(@backingInt(linux.PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0)) catch std.c._exit(3);
                 linux.landlock() catch std.c._exit(3);
@@ -609,7 +614,7 @@ test "inside the sandbox there is memory and nothing else" {
         errdefer std.debug.print("{s}\n", .{case.name});
         try std.testing.expectEqual(true, try runIn(.open, case.act));
         // Of the libraries of the system no more is allowed, but some of it only fails.
-        if (builtin.os.tag == .linux and try runIn(.system_decoder, case.act) == true) {
+        if ((builtin.os.tag == .linux or !case.on_macos) and try runIn(.system_decoder, case.act) == true) {
             std.debug.print("the sandbox for system decoders lets the helper {s}\n", .{case.name});
             wrong += 1;
         }

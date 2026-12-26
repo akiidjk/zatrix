@@ -229,8 +229,7 @@ const TestClip = struct {
     fn start(self: *TestClip, bytes: Text) !void {
         self.video = .{ .sound = &self.sound, .exe = self.sound.exe };
         self.opened = open(&self.video, bytes, &never) catch |err| {
-            const may_lack = builtin.os.tag != .linux or !@import("build_options").require_decoders;
-            return if (err == error.Unsupported and may_lack) error.SkipZigTest else err;
+            return if (err == error.Unsupported and !@import("build_options").require_decoders) error.SkipZigTest else err;
         };
     }
 
@@ -276,6 +275,15 @@ fn expectColor(expected: [3]u8, frame: MediaBackend.Frame, x: usize, y: usize) !
 const red: [3]u8 = .{ 0, 0, 255 };
 const blue: [3]u8 = .{ 255, 0, 0 };
 
+/// Whether the system can have a decoder for it. WebM files play only on Linux, and HEVC not on Windows.
+fn plays(bytes: Text) bool {
+    return switch (builtin.os.tag) {
+        .linux => true,
+        .windows => !std.mem.startsWith(u8, bytes, "\x1a\x45") and std.mem.find(u8, bytes, "hvcC") == null,
+        else => !std.mem.startsWith(u8, bytes, "\x1a\x45"),
+    };
+}
+
 /// When fragments.mp4 begins, as a file without an index at the front cannot hide the time of its B-frames.
 const late_start = 120;
 
@@ -285,15 +293,16 @@ fn isKept(number: usize) bool {
 }
 
 test "every picture comes once, in order, at its time and in its colours" {
-    for ([_]struct { name: Text, bytes: Text, count: usize, size: [2]u32 = .{ 64, 48 }, uneven: bool = false, has_audio: bool = false }{
+    for ([_]struct { name: Text, bytes: Text, count: usize, size: [2]u32 = .{ 128, 96 }, uneven: bool = false, has_audio: bool = false }{
         .{ .name = "H.264", .bytes = @embedFile("testdata/count.mp4"), .count = 75, .has_audio = true },
         .{ .name = "fragments", .bytes = @embedFile("testdata/fragments.mp4"), .count = 75, .uneven = true },
         .{ .name = "VP9", .bytes = @embedFile("testdata/odd.webm"), .count = 25, .size = .{ 63, 47 }, .has_audio = true },
         .{ .name = "HEVC", .bytes = @embedFile("testdata/hevc.mp4"), .count = 10 },
-        .{ .name = "AV1", .bytes = @embedFile("testdata/av1.webm"), .count = 10 },
+        .{ .name = "AV1", .bytes = @embedFile("testdata/av1.webm"), .count = 10, .size = .{ 64, 48 } },
         .{ .name = "full range", .bytes = @embedFile("testdata/full601.mp4"), .count = 5 },
-        .{ .name = "BT.709, wide pixels", .bytes = @embedFile("testdata/wide709.mp4"), .count = 5, .size = .{ 128, 48 } },
+        .{ .name = "BT.709, wide pixels", .bytes = @embedFile("testdata/wide709.mp4"), .count = 5, .size = .{ 256, 96 } },
     }) |case| {
+        if (!plays(case.bytes)) continue;
         errdefer std.debug.print("{s}\n", .{case.name});
         var t: TestClip = undefined;
         try t.init(case.bytes);
@@ -326,6 +335,7 @@ test "a jump shows the picture of its time and goes on from there" {
         .{ .name = "VP9", .bytes = @embedFile("testdata/odd.webm"), .count = 25 },
         .{ .name = "HEVC", .bytes = @embedFile("testdata/hevc.mp4"), .count = 10 },
     }) |case| {
+        if (!plays(case.bytes)) continue;
         errdefer std.debug.print("{s}\n", .{case.name});
         var t: TestClip = undefined;
         try t.init(case.bytes);
@@ -385,9 +395,9 @@ test "after a while in which nobody asked, the picture of the clock comes and no
 test "a video from a phone held upright stands upright" {
     const upright = [_][9]i32{
         .{ 1, 0, 0, 0, 1, 0, 0, 0, 0 },
-        .{ 0, 1, 0, -1, 0, 0, 48, 0, 0 },
-        .{ -1, 0, 0, 0, -1, 0, 64, 48, 0 },
-        .{ 0, -1, 0, 1, 0, 0, 0, 64, 0 },
+        .{ 0, 1, 0, -1, 0, 0, 96, 0, 0 },
+        .{ -1, 0, 0, 0, -1, 0, 128, 96, 0 },
+        .{ 0, -1, 0, 1, 0, 0, 0, 128, 0 },
     };
     for (upright, 0..) |matrix, quarters| {
         errdefer std.debug.print("{d} quarters\n", .{quarters});
@@ -402,13 +412,13 @@ test "a video from a phone held upright stands upright" {
         try t.init(&file);
         defer t.deinit();
         const frame = try t.next(.{}) orelse return error.TooFew;
-        try expectEqual(if (quarters % 2 == 0) [2]u32{ 64, 48 } else [2]u32{ 48, 64 }, [2]u32{ frame.width, frame.height });
+        try expectEqual(if (quarters % 2 == 0) [2]u32{ 128, 96 } else [2]u32{ 96, 128 }, [2]u32{ frame.width, frame.height });
         // Red was below on the left.
         const at: [2][2]usize = switch (quarters) {
-            0 => .{ .{ 16, 36 }, .{ 48, 36 } },
-            1 => .{ .{ 12, 16 }, .{ 12, 48 } },
-            2 => .{ .{ 48, 12 }, .{ 16, 12 } },
-            else => .{ .{ 36, 48 }, .{ 36, 16 } },
+            0 => .{ .{ 32, 72 }, .{ 96, 72 } },
+            1 => .{ .{ 24, 32 }, .{ 24, 96 } },
+            2 => .{ .{ 96, 24 }, .{ 32, 24 } },
+            else => .{ .{ 72, 96 }, .{ 72, 32 } },
         };
         try expectColor(red, frame, at[0][0], at[0][1]);
         try expectColor(blue, frame, at[1][0], at[1][1]);
@@ -419,7 +429,7 @@ test "a picture is no larger than what it is for, and keeps its proportions" {
     var t: TestClip = undefined;
     try t.init(@embedFile("testdata/count.mp4"));
     defer t.deinit();
-    for ([_][4]u16{ .{ 32, 1000, 32, 24 }, .{ 1000, 12, 16, 12 }, .{ 50, 50, 50, 37 }, .{ 1920, 1920, 64, 48 }, .{ 1, 1, 1, 1 }, .{ 40, 30, 40, 30 } }) |size| {
+    for ([_][4]u16{ .{ 32, 1000, 32, 24 }, .{ 1000, 12, 16, 12 }, .{ 50, 50, 50, 37 }, .{ 1920, 1920, 128, 96 }, .{ 1, 1, 1, 1 }, .{ 40, 30, 40, 30 } }) |size| {
         const frame = try t.next(.{ .width = size[0], .height = size[1] }) orelse return error.TooFew;
         try expectEqual([2]u32{ size[2], size[3] }, [2]u32{ frame.width, frame.height });
         if (frame.width < 16) continue;
@@ -429,6 +439,7 @@ test "a picture is no larger than what it is for, and keeps its proportions" {
 }
 
 test "a video may change its size on the way" {
+    if (!plays(@embedFile("testdata/resized.webm"))) return;
     var t: TestClip = undefined;
     try t.init(@embedFile("testdata/resized.webm"));
     defer t.deinit();
@@ -459,7 +470,7 @@ test "a picture that is late makes room for one that is not" {
     while (try t.next(.{ .clock_ms = 2300 })) |frame| {
         try expectEqual(numberOf(frame), frame.pts_ms / 40);
         if (frame.pts_ms >= 2220) {
-            try expectEqual(64, numberOf(frame));
+            try expectEqual(60, numberOf(frame));
             break;
         }
     } else return error.TooFew;
@@ -520,7 +531,7 @@ const Player = struct {
         self.player.load(1, arena, try arena.allocator().dupe(u8, bytes));
         for (0..4000) |_| switch (self.update().state) {
             .loading => try Io.sleep(testing.io, .fromMilliseconds(5), .awake),
-            .unsupported => return if (builtin.os.tag == .linux and @import("build_options").require_decoders) error.Unsupported else error.SkipZigTest,
+            .unsupported => return if (@import("build_options").require_decoders) error.Unsupported else error.SkipZigTest,
             else => return,
         };
         return error.Timeout;
@@ -538,6 +549,7 @@ test "pictures follow the clock to the end, with sound that is shorter, longer o
         .{ .name = "longer", .bytes = @embedFile("testdata/odd.webm"), .last = 24, .ms = 2000 },
         .{ .name = "missing", .bytes = @embedFile("testdata/fragments.mp4"), .last = 74, .ms = 3120, .begin = late_start },
     }) |case| {
+        if (!plays(case.bytes)) continue;
         errdefer std.debug.print("{s}\n", .{case.name});
         var p: Player = undefined;
         try p.start(case.bytes);
@@ -664,6 +676,7 @@ test "a damaged video ends no helper before its time" {
     var random: std.Random.DefaultPrng = .init(11);
     const r = random.random();
     for ([_]Text{ @embedFile("testdata/count.mp4"), @embedFile("testdata/odd.webm"), @embedFile("testdata/fragments.mp4"), @embedFile("testdata/hevc.mp4") }) |source| {
+        if (!plays(source)) continue;
         var whole: TestClip = undefined;
         try whole.init(source);
         whole.deinit();

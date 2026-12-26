@@ -715,6 +715,9 @@ test {
     _ = session_mod;
     _ = Inbox;
     _ = @import("Workspace.zig");
+    _ = @import("Mp4.zig");
+    _ = @import("Mp4Video.zig");
+    _ = @import("Mp4Sound.zig");
     _ = @import("ui/Highlight.zig");
     _ = @import("ui/MessageText.zig");
     _ = @import("ui/TimelineRows.zig");
