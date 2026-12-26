@@ -250,6 +250,7 @@ pub fn view(
             design.icon(c, .log_out, 15, tk.@"error");
             ui.text(c, out_label, .{ .size = 13, .weight = .medium, .color = tk.@"error" });
             item.end();
+            if (blocked) ui.text(c, "Wait until the key backup is set up.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
             if (hit) |h| if (h.clicked) {
                 action = .sign_out;
                 c.changed = true;
@@ -746,9 +747,9 @@ fn viewAccount(
     const out_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
     const out_col = ui.div(c).column().grow().gap(2);
     ui.text(c, if (is_preview) "Exit preview session" else "Sign out of Zatrix", .{ .size = 13, .weight = .semibold });
-    ui.text(c, if (is_preview) "Return to the sign-in screen." else "Rooms stay stored on this device, without encryption, after you sign out.", .{ .size = 12, .color = tk.on_surface_variant });
-    out_col.end();
     const blocked = if (e2ee.setup) |setup| setup.blocksSignOut() else false;
+    ui.text(c, if (blocked) "Wait until the key backup is set up." else if (is_preview) "Return to the sign-in screen." else "Rooms stay stored on this device, without encryption, after you sign out.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+    out_col.end();
     if (ui.button(c, if (is_preview) "Exit preview" else "Sign out", .{ .variant = .danger, .size = 12, .focusable = true, .disabled = blocked }).clicked) {
         action = .sign_out;
     }

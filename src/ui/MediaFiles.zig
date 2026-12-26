@@ -210,12 +210,17 @@ pub fn viewPanel(
                 card.end();
             }
         }
-        switch (older) {
-            .none => {},
-            .loading => ui.text(c, "Loading…", .{ .size = 12, .color = tk.on_surface_variant }),
-            .offered => if (ui.button(c, "Load older", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+        if (older != .none) {
+            ui.key(c, "mf-older");
+            if (ui.button(c, if (older == .loading) "Loading…" else "Load older", .{
+                .variant = .ghost,
+                .width = .fill,
+                .size = 12,
+                .focusable = true,
+                .disabled = older == .loading,
+            }).clicked) {
                 action = .load_older;
-            },
+            }
         }
         return action;
     }
@@ -274,8 +279,9 @@ pub fn viewFull(
     const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
     defer root.end();
 
-    const hdr = ui.div(c).row().wFull().h(48).px(12).itemsCenter().gap(10).bg(tk.surface_lowest);
-    const back = design.backButton(c, sys, "mf-back", true, "Back to timeline");
+    const compact = c.size.w < design.space.compact_breakpoint;
+    const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
+    const back = design.backButton(c, sys, "mf-back", compact, "Back to timeline");
     design.icon(c, .folder, 16, tk.on_surface_variant);
     ui.text(c, c.print("Media and files in {s}", .{room_title}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
     hdr.end();

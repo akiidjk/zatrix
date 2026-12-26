@@ -1084,6 +1084,7 @@ fn selectSpace(self: *Workspace, id: ?Text) void {
     const next = if (id) |key| gpa.dupe(u8, key) catch return else null;
     if (self.space_id) |old| gpa.free(old);
     self.space_id = next;
+    if (next != null) self.room_filter = .all;
     self.spaces.leave();
     if (self.action_notice) |notice| if (notice.seen and notice.place == .spaces) self.clearNotice();
 }
@@ -2063,10 +2064,13 @@ fn toggleSide(self: *Workspace, tab: SideTab) void {
     self.side_panel_tab = tab;
 }
 
-/// Shows the media of the room beside the conversation, or on a screen of its own in a compact window.
+/// Below this width a docked side panel leaves too little room for the room header and media list.
+const media_panel_min_w: f32 = 860;
+
+/// Shows the media of the room beside the conversation, or on a screen of its own in narrow windows.
 fn openMedia(self: *Workspace, c: *ui.Context) void {
     c.changed = true;
-    if (c.size.w < design.space.compact_breakpoint) {
+    if (c.size.w < media_panel_min_w) {
         self.main_view = .media_files;
         return;
     }
@@ -2107,7 +2111,10 @@ fn viewSidePanel(
     design.vLine(c, tk.outline_variant);
     ui.key(c, "ws-side-panel");
     const is_wide = self.side_panel_tab == .threads or self.side_panel_tab == .files;
-    const panel_w = if (is_wide and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
+    const wanted_w = if (is_wide and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
+    // Leave room for the chat header icons even just above the compact breakpoint.
+    const max_panel_w = @max(@as(f32, 220), c.size.w - design.space.rail - 256 - 220);
+    const panel_w = @min(wanted_w, max_panel_w);
     const panel = ui.div(c).column().w(panel_w).hFull().bg(tk.surface_low);
     defer panel.end();
 
@@ -2720,8 +2727,8 @@ pub fn view(
     self.are_members_drawn = false;
     self.settleNotice(c);
     const compact = c.size.w < design.space.compact_breakpoint;
-    // The window grew: the media screen is only for compact ones.
-    if (!compact and self.main_view == .media_files) self.openMedia(c);
+    // The window grew: the media screen is only for narrow ones.
+    if (c.size.w >= media_panel_min_w and self.main_view == .media_files) self.openMedia(c);
     const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
     const user_id: Text = if (session) |s| s.user_id else "@alex:example.org";
     const spaces: []const Inbox.Space = if (session == null) &sample_spaces else self.echoes.spaces(c.alloc(), self.worker.rooms.spaces);
@@ -3079,7 +3086,7 @@ pub fn view(
             defer dock.end();
             {
                 ui.key(c, "dock-account");
-                const account = ui.div(c).row().grow().minW(0).px(6).py(4).itemsCenter().gap(8).rounded(system.radius).hover(tk.surface_high).tooltip(user_id, .{}).control();
+                const account = ui.div(c).row().grow().minW(0).px(6).py(4).itemsCenter().gap(8).rounded(system.radius).hover(tk.surface_high).tooltip(c.print("{s} · {s}", .{ user_id, sync_label }), .{}).control();
                 ui.access.describe(c, account.index, .{ .role = .button, .label = c.print("Account, {s}, {s}", .{ user_id, sync_label }) });
                 const hit = c.interact(account.index, .{ .focusable = true });
                 {
@@ -3368,7 +3375,7 @@ pub fn view(
     // Room header
     {
         const tight_header = !compact and self.side_panel_open and c.size.w < 1200;
-        const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact) 8 else 12).px(if (compact) 12 else 16).bg(tk.surface_lowest);
+        const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact or tight_header) 6 else 12).px(if (compact or tight_header) 10 else 16).bg(tk.surface_lowest);
         if (compact and design.link(c, "Rooms")) self.show_room = false;
         const crypto_status = self.worker.crypto.getStatus();
         const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
@@ -3411,7 +3418,9 @@ pub fn view(
                 }
                 if (design.iconButton(c, "hdr-threads", .forum, self.showsSide(.threads), system, "Threads")) self.toggleSide(.threads);
                 if (design.iconButton(c, "hdr-pinned", .pin, self.showsSide(.pinned), system, "Pinned messages")) self.toggleSide(.pinned);
-                if (design.iconButton(c, "hdr-media", .folder, self.showsSide(.files), system, "Media and files")) self.toggleSide(.files);
+                if (design.iconButton(c, "hdr-media", .folder, self.showsSide(.files), system, "Media and files")) {
+                    if (c.size.w < media_panel_min_w) self.openMedia(c) else self.toggleSide(.files);
+                }
                 if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, "Side panel")) {
                     self.side_panel_open = !self.side_panel_open;
                 }

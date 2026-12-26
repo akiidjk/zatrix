@@ -4632,3 +4632,43 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
     tester.settle(0.2);
     try std.testing.expect(!state.workspace.settings.show_link_previews and !tester.hasText("Link previews in encrypted rooms"));
 }
+
+test "room header toggles stay clickable with the side panel open and opening a Space clears direct filter" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1120, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+
+    for ([_]f32{ 780, 1040, 1120 }) |w| {
+        tester.resize(w, 720);
+        state.workspace.side_panel_open = true;
+        state.workspace.side_panel_tab = .details;
+        tester.ctx.changed = true;
+        tester.settle(0.1);
+        try clickRect(&tester, labelRect(&tester, "Side panel", 0));
+        try std.testing.expect(!state.workspace.side_panel_open);
+
+        try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+        if (w < 860) {
+            try std.testing.expectEqual(@import("Workspace.zig").MainView.media_files, state.workspace.main_view);
+            try clickRect(&tester, labelRect(&tester, "Back to timeline", 0));
+        } else {
+            try std.testing.expect(state.workspace.side_panel_open and state.workspace.side_panel_tab == .files);
+            try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+            try std.testing.expect(!state.workspace.side_panel_open);
+        }
+    }
+
+    // Opening a Space from Home resets an active direct-message filter.
+    try clickRect(&tester, labelRect(&tester, "Direct messages", 0));
+    try std.testing.expectEqual(@import("Workspace.zig").RoomFilter.direct, state.workspace.room_filter);
+    state.workspace.main_view = .home;
+    tester.ctx.changed = true;
+    tester.settle(0.1);
+    try tester.clickText("5 rooms of yours");
+    tester.settle(0.1);
+    try std.testing.expectEqual(@import("Workspace.zig").RoomFilter.all, state.workspace.room_filter);
+    try std.testing.expect(!tester.hasText("Direct messages only"));
+}
