@@ -182,6 +182,63 @@ pub fn takeListKey(c: *ui.Context, choosing: bool) ?ListKey {
     return key;
 }
 
+pub const MenuEntry = struct {
+    label: []const u8,
+    icon: Icon,
+    /// Starts a new group.
+    apart: bool = false,
+    danger: bool = false,
+};
+
+/// Draws a menu at `anchor`, which the arrow keys go through. `note` is a line of text over the entries.
+pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title: []const u8, note: ?[]const u8, entries: []const MenuEntry) struct { chosen: ?usize, beside: bool } {
+    const tk = sys.tokens;
+    const entry_h = 32;
+    var h: f32 = 12 + 26 + @as(f32, if (note != null) 36 else 0);
+    for (entries, 0..) |entry, index| h += entry_h + @as(f32, if (entry.apart and index > 0) 9 else 0);
+    // What is behind cannot be reached with Tab.
+    c.focusable_ids.clearRetainingCapacity();
+    const pop = popover(c, sys, key, anchor, 232, h);
+    defer pop.end();
+    _ = pop.panel.p(6);
+    {
+        const head = ui.div(c).wFull().h(26).px(8).column().justifyCenter();
+        ui.text(c, title, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        head.end();
+    }
+    if (note) |text| {
+        const box = ui.div(c).wFull().h(36).px(8);
+        ui.text(c, text, .{ .size = 12, .color = tk.on_surface_variant, .wrap = true, .max_lines = 2 });
+        box.end();
+    }
+    const ids = c.alloc().alloc(u64, entries.len) catch return .{ .chosen = null, .beside = pop.beside };
+    var chosen: ?usize = null;
+    for (entries, ids, 0..) |entry, *id, index| {
+        if (entry.apart and index > 0) {
+            const line = ui.div(c).wFull().h(9).px(4).column().justifyCenter();
+            hLine(c, tk.outline_variant);
+            line.end();
+        }
+        const color = if (entry.danger) tk.@"error" else sys.theme.text;
+        ui.key(c, c.print("entry:{d}:{s}", .{ index, entry.label }));
+        const row = ui.div(c).row().wFull().h(entry_h).px(8).gap(10).itemsCenter().rounded(radii.sm).bg(tk.surface_low).hover(if (entry.danger) tk.error_container else tk.surface_highest).control();
+        defer row.end();
+        ui.access.describe(c, row.index, .{ .role = .button, .label = entry.label });
+        ui.text(c, entry.label, .{ .size = 13, .weight = .medium, .color = color, .truncate = .ellipsis });
+        ui.spacer(c);
+        icon(c, entry.icon, 16, if (entry.danger) color else tk.on_surface_variant);
+        const it = c.interact(row.index, .{ .focusable = true });
+        id.* = it.id;
+        if (it.clicked) chosen = index;
+    }
+    if (ids.len > 0) if (takeListKey(c, false)) |arrow| {
+        const n = ids.len;
+        const at = std.mem.findScalar(u64, ids, c.focus);
+        c.focus = ids[if (at) |i| (i + if (arrow == .up) n - 1 else 1) % n else if (arrow == .up) n - 1 else 0];
+    };
+    return .{ .chosen = chosen, .beside = pop.beside };
+}
+
 /// The text area for messages, for a box that frames it. Its result says whether to send.
 pub fn composer(c: *ui.Context, sys: System, text: *ui.TextBuffer, placeholder: []const u8, size: f32) ui.TextFieldResult {
     // One line is a small target, so the space around it takes clicks too.

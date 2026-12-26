@@ -5,6 +5,7 @@ const Inbox = @import("../Inbox.zig");
 const EncryptionSetup = @import("EncryptionSetup.zig");
 const Profile = @import("Profile.zig");
 const Avatars = @import("Avatars.zig");
+const Dialog = @import("Dialog.zig");
 const PushRules = @import("../client/PushRules.zig");
 const Palette = design.Palette;
 const Settings = @This();
@@ -94,6 +95,7 @@ pub const Action = union(enum) {
     },
 };
 
+is_open: bool = false,
 tab: Tab = .appearance,
 desktop_notifications: bool = true,
 notification_sounds: bool = true,
@@ -161,36 +163,13 @@ pub fn view(
     const compact = c.size.w < design.space.compact_breakpoint;
     var action: Action = .none;
 
-    const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
-    defer root.end();
-
-    {
-        const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
-        if (design.backButton(c, sys, "settings-back", compact, "Back to workspace")) {
-            action = .close;
-        }
-        ui.text(c, c.print("Settings / {s}", .{self.tab.label()}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
-        ui.spacer(c);
-        if (self.save_failed) {
-            design.statusChip(c, sys, "Not saved on this device", .warning);
-        } else if (self.saved_notice) {
-            design.statusChip(c, sys, "Saved", .success);
-        }
-        if (!compact and ui.button(c, "Reset defaults", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
-            preset.* = 0;
-            custom.reset();
-            // Not what others may see of the user, which nobody expects to change here.
-            self.choose(.{ .send_read_receipts = self.send_read_receipts, .show_typing = self.show_typing, .themes = self.themes });
-            self.part = null;
-            self.saved_notice = false;
-            c.changed = true;
-        }
-        if (ui.button(c, "Done", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) {
-            action = .close;
-        }
-        hdr.end();
+    // What is open over the themes goes first.
+    if (self.theme_form != .none and c.shortcut(.{ .key = ui.Shortcut.escape })) {
+        self.theme_form = .none;
+        c.changed = true;
     }
-    design.hLine(c, tk.outline_variant);
+    var dialog = Dialog.begin(c, sys, .{ .key = "settings", .title = c.print("Settings / {s}", .{self.tab.label()}), .size = .wide, .scroll = false });
+    defer dialog.end();
 
     if (compact) {
         const tabs_bar = ui.div(c).row().wFull().px(10).py(8).gap(6).wrapRows(6).bg(tk.surface_low);
@@ -215,11 +194,10 @@ pub fn view(
 
     // The key keeps the scroll position when the notice comes and goes.
     ui.key(c, "set-body");
-    const body = ui.div(c).row().wFull().grow();
-    defer body.end();
+    const body = ui.div(c).row().wFull().grow().bg(sys.theme.background);
 
     if (!compact) {
-        const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
+        const nav = ui.div(c).column().w(230).hFull().scrollY().bg(tk.surface_low).p(10).gap(4);
         for (all_tabs) |t| {
             ui.key(c, c.print("stab:{s}", .{@tagName(t)}));
             const active = self.tab == t;
@@ -228,9 +206,11 @@ pub fn view(
             design.icon(c, t.iconKind(), 15, if (active) sys.theme.text else tk.on_surface_variant);
             ui.text(c, t.shortLabel(), .{ .size = 13, .weight = if (active) .semibold else .medium, .color = if (active) sys.theme.text else tk.on_surface_variant });
             item.end();
-            if (item.clicked()) {
+            ui.access.describe(c, item.index, .{ .role = .tab, .label = t.shortLabel(), .selected = active });
+            if (c.interact(item.index, .{ .focusable = true }).clicked) {
                 self.tab = t;
                 self.saved_notice = false;
+                c.changed = true;
             }
         }
         ui.spacer(c);
@@ -276,9 +256,7 @@ pub fn view(
 
     // Active settings panel
     const scroll = ui.div(c).column().grow().hFull().scrollY().p(if (compact) 14 else 24).gap(20);
-    defer scroll.end();
     const inner = ui.div(c).column().wFull().maxW(760).gap(20);
-    defer inner.end();
 
     switch (self.tab) {
         .appearance => self.viewAppearance(c, sys, preset, custom, compact),
@@ -293,7 +271,28 @@ pub fn view(
         .privacy => self.viewPrivacy(c, sys),
         .chat => viewChat(c, sys, &custom.chat, compact),
     }
+    inner.end();
+    scroll.end();
+    body.end();
 
+    dialog.footer(c, sys);
+    if (ui.button(c, "Reset defaults", .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) {
+        preset.* = 0;
+        custom.reset();
+        // Not what others may see of the user, which nobody expects to change here.
+        self.choose(.{ .send_read_receipts = self.send_read_receipts, .show_typing = self.show_typing, .themes = self.themes });
+        self.part = null;
+        self.saved_notice = false;
+        c.changed = true;
+    }
+    ui.spacer(c);
+    if (self.save_failed) {
+        design.statusChip(c, sys, "Not saved on this device", .warning);
+    } else if (self.saved_notice) {
+        design.statusChip(c, sys, "Saved", .success);
+    }
+    if (ui.button(c, "Done", .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (dialog.closed and action == .none) action = .close;
     return action;
 }
 

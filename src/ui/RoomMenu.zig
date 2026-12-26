@@ -9,9 +9,6 @@ const Mode = Inbox.PushRules.Mode;
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
 
-const entry_h = 32;
-const menu_w = 232;
-
 const Page = enum { main, notify, spaces, leave };
 
 /// The room or Space it is for.
@@ -104,48 +101,20 @@ pub fn view(self: *RoomMenu, c: *ui.Context, sys: design.System, data: Data) ?Ch
 
     var entries: std.ArrayList(Entry) = .empty;
     self.fill(c.alloc(), &entries, room, space, data) catch return null;
-    var h: f32 = 12 + 26;
-    for (entries.items) |entry| h += entry_h + @as(f32, if (entry.apart) 9 else 0);
-    if (self.page == .leave) h += 36;
-
-    // What is behind cannot be reached with Tab.
-    c.focusable_ids.clearRetainingCapacity();
-    const pop = design.popover(c, sys, "room-menu", self.at, menu_w, h);
-    defer pop.end();
-    _ = pop.panel.p(6);
-    {
-        const head = ui.div(c).wFull().h(26).px(8).column().justifyCenter();
-        ui.text(c, design.clip(title), .{ .size = 11, .weight = .semibold, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
-        head.end();
-    }
-    if (self.page == .leave) {
-        const note = ui.div(c).wFull().h(36).px(8);
-        ui.text(c, if (space != null) "You stay in its rooms." else "You may need an invite to come back.", .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true, .max_lines = 2 });
-        note.end();
-    }
-    var ids: std.ArrayList(u64) = .empty;
-    var chosen: ?Entry = null;
-    for (entries.items, 0..) |entry, index| {
-        if (entry.apart) {
-            const line = ui.div(c).wFull().h(9).px(4).column().justifyCenter();
-            design.hLine(c, sys.tokens.outline_variant);
-            line.end();
-        }
-        ui.key(c, c.print("entry:{d}:{t}", .{ index, self.page }));
-        const it = entryRow(c, sys, entry);
-        ids.append(c.alloc(), it.id) catch {};
-        if (it.clicked) chosen = entry;
-    }
-    if (ids.items.len > 0) if (design.takeListKey(c, false)) |key| {
-        const n = ids.items.len;
-        const at = std.mem.findScalar(u64, ids.items, c.focus);
-        c.focus = ids.items[if (at) |i| (i + if (key == .up) n - 1 else 1) % n else if (key == .up) n - 1 else 0];
+    const drawn = c.alloc().alloc(design.MenuEntry, entries.items.len) catch return null;
+    for (drawn, entries.items) |*row, entry| row.* = .{
+        .label = entry.label,
+        .icon = if (entry.act == .turn and !entry.danger) .chevron_right else entry.icon,
+        .apart = entry.apart,
+        .danger = entry.danger,
     };
-    const entry = chosen orelse {
-        if (pop.beside) self.close(c);
+    const note: ?Text = if (self.page != .leave) null else if (space != null) "You stay in its rooms." else "You may need an invite to come back.";
+    const it = design.menu(c, sys, "room-menu", self.at, design.clip(title), note, drawn);
+    const chosen = it.chosen orelse {
+        if (it.beside) self.close(c);
         return null;
     };
-    switch (entry.act) {
+    switch (entries.items[chosen].act) {
         .choose => |choice| return choice,
         .turn => |page| {
             self.turn(c, page);
@@ -196,16 +165,4 @@ fn fill(self: *const RoomMenu, a: std.mem.Allocator, out: *std.ArrayList(Entry),
             try out.append(a, .{ .label = "Stay", .icon = .chevron_left, .act = .{ .turn = .main } });
         },
     }
-}
-
-fn entryRow(c: *ui.Context, sys: design.System, entry: Entry) ui.Interaction {
-    const tk = sys.tokens;
-    const color = if (entry.danger) tk.@"error" else sys.theme.text;
-    const row = ui.div(c).row().wFull().h(entry_h).px(8).gap(10).itemsCenter().rounded(design.radii.sm).bg(tk.surface_low).hover(if (entry.danger) tk.error_container else tk.surface_highest).control();
-    defer row.end();
-    ui.access.describe(c, row.index, .{ .role = .button, .label = entry.label });
-    ui.text(c, entry.label, .{ .size = 13, .weight = .medium, .color = color, .truncate = .ellipsis });
-    ui.spacer(c);
-    design.icon(c, if (entry.act == .turn and !entry.danger) .chevron_right else entry.icon, 16, if (entry.danger) color else tk.on_surface_variant);
-    return c.interact(row.index, .{ .focusable = true });
 }

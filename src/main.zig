@@ -731,6 +731,7 @@ test {
     _ = @import("client/Direct.zig");
     _ = @import("direct_test.zig");
     _ = @import("rooms_test.zig");
+    _ = @import("dialog_test.zig");
     _ = @import("Palette.zig");
     _ = @import("ui/TimelineRows.zig");
     _ = @import("ui/Tray.zig");
@@ -1050,6 +1051,12 @@ fn labelRect(tester: *ui.Tester, label: []const u8, min_x: f32) ?ui.Rect {
 fn textRect(tester: *ui.Tester, text: []const u8, min_x: f32) ?ui.Rect {
     for (tester.ctx.nodes.items) |n| if (n.content == .text and n.rect.x >= min_x and std.mem.eql(u8, n.content.text.str, text)) return n.rect;
     return null;
+}
+
+fn countText(tester: *ui.Tester, text: []const u8) usize {
+    var n: usize = 0;
+    for (tester.ctx.nodes.items) |node| n += @intFromBool(node.content == .text and std.mem.eql(u8, node.content.text.str, text));
+    return n;
 }
 
 fn clickRect(tester: *ui.Tester, rect: ?ui.Rect) !void {
@@ -2763,7 +2770,7 @@ test "the settings switches presets, customizes density and accent, and resets c
     // Open Settings via Ctrl+, shortcut
     _ = tester.shortcut(.{ .key = ',', .cmd = true });
     tester.settle(0.2);
-    try std.testing.expectEqual(@import("Workspace.zig").MainView.settings, state.workspace.main_view);
+    try std.testing.expect(state.workspace.settings.is_open);
     try std.testing.expect(tester.hasText("Settings / Appearance"));
 
     // Switch to Paper preset
@@ -2798,7 +2805,8 @@ test "the settings switches presets, customizes density and accent, and resets c
     try std.testing.expect(!state.workspace.customization.isCustom());
     try tester.clickText("Done");
     tester.settle(0.2);
-    try std.testing.expectEqual(@import("Workspace.zig").MainView.timeline, state.workspace.main_view);
+    try std.testing.expect(!state.workspace.settings.is_open);
+    try std.testing.expectEqual(.timeline, state.workspace.main_view);
 }
 
 test "the colors of a theme can be changed, saved, shared and imported" {
@@ -2817,7 +2825,7 @@ test "the colors of a theme can be changed, saved, shared and imported" {
         }
     };
     tester.ctx.clipboard.write = Copied.write;
-    state.workspace.main_view = .settings;
+    state.workspace.settings.is_open = true;
     tester.settle(0.2);
     const custom = &state.workspace.customization;
     const settings = &state.workspace.settings;
@@ -2913,14 +2921,15 @@ test "the compact window collapses rail and panels cleanly at 375px" {
     try std.testing.expect(tester.hasText("Direct messages"));
 
     // Settings renders cleanly at 375px with mobile category pills
-    state.workspace.main_view = .settings;
+    state.workspace.settings.is_open = true;
     tester.ctx.changed = true;
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Appearance"));
     try std.testing.expect(tester.hasText("Account"));
     try tester.clickText("Done");
     tester.settle(0.2);
-    try std.testing.expectEqual(@import("Workspace.zig").MainView.timeline, state.workspace.main_view);
+    try std.testing.expect(!state.workspace.settings.is_open);
+    try std.testing.expectEqual(.timeline, state.workspace.main_view);
 
     // Quick switcher opens via Ctrl+K and closes via Escape
     _ = tester.shortcut(.{ .key = 'k', .cmd = true });
@@ -3053,7 +3062,7 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     try std.testing.expect(!tester.hasText("Zatrix Core"));
 
     // Settings Security tab reflects live E2EE capability.
-    state.workspace.main_view = .settings;
+    state.workspace.settings.is_open = true;
     state.workspace.settings.tab = .account;
     tester.ctx.changed = true;
     tester.settle(0.2);
@@ -3402,7 +3411,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     }
     try std.testing.expect(tester.hasText("Load preview"));
     // It does once it left the view.
-    state.workspace.main_view = .settings;
+    state.workspace.main_view = .notifications;
     tester.ctx.changed = true;
     tester.settle(0.1);
     state.workspace.main_view = .timeline;
@@ -4227,7 +4236,8 @@ test "a Space lists unjoined rooms, joins through their via servers, knocks, and
     try s.wait("Later room");
     try std.testing.expect(!s.has("Load more"));
 
-    try s.click("Open");
+    try std.testing.expect(!s.has("Open"));
+    try s.clickLabel("Open General");
     try std.testing.expectEqual(.timeline, s.state.workspace.main_view);
 }
 
@@ -4282,12 +4292,18 @@ test "a Space is created without encryption, and sign-out forgets the selected o
     var s: SpaceUi = .{};
     try s.start();
     defer s.deinit();
-    s.explore();
-    s.state.workspace.spaces.space_name.set("Guild");
+    try s.clickLabel("Create or join");
+    try s.click("New Space");
+    s.tester.typeText("Guild");
     try s.click("Create Space");
     try s.waitRequest("\"creation_content\":{\"type\":\"m.space\"}");
-    try s.wait("Space created");
     try std.testing.expect(!s.hub.saw("m.room.encryption"));
+    // The sync never brings this one, and the user need not wait for it.
+    s.tester.settle(0.5);
+    try std.testing.expect(s.has("Creating…"));
+    _ = s.tester.shortcut(.{ .key = ui.Shortcut.escape });
+    s.tester.settle(0.1);
+    try std.testing.expect(!s.has("New Space"));
 
     try s.click("A");
     try std.testing.expect(s.state.workspace.space_id != null);
@@ -4300,27 +4316,29 @@ test "a notice of success goes by itself, and one of a failure stays until its s
     var s: SpaceUi = .{};
     try s.start();
     defer s.deinit();
-    s.explore();
-    s.state.workspace.spaces.space_name.set("Guild");
-    try s.click("Create Space");
-    try s.wait("Space created");
+    try s.click("A");
+    try s.click("Join");
+    try s.wait("Joined room");
     s.tester.time += 3;
     s.tester.settle(0.05);
-    try std.testing.expect(s.has("Space created"));
+    try std.testing.expect(s.has("Joined room"));
     s.tester.time += 3;
     s.tester.settle(0.05);
-    try std.testing.expect(!s.has("Space created"));
+    try std.testing.expect(!s.has("Joined room"));
 
     s.hub.refuse.store(true, .release);
-    s.state.workspace.spaces.space_name.set("Guild");
-    try s.click("Create Space");
+    s.home();
+    s.explore();
+    try s.click("Search");
+    try s.click("Join");
+    // Once as the notice, and once in the row of the room.
     try s.wait("Action failed: not allowed");
     s.tester.time += 600;
     s.tester.settle(0.05);
-    try std.testing.expect(s.has("Action failed: not allowed"));
+    try std.testing.expectEqual(2, countText(&s.tester, "Action failed: not allowed"));
     try s.clickLabel("Back to timeline");
     s.explore();
-    try std.testing.expect(!s.has("Action failed: not allowed"));
+    try std.testing.expect(countText(&s.tester, "Action failed: not allowed") < 2);
 }
 
 test "a lock marks what is encrypted, and nothing says that a room is not" {
@@ -4483,7 +4501,7 @@ test "the connection page is off the rail, and shows a way to it when something 
     try std.testing.expect(labelRect(&tester, "Connection", 0) == null);
     try std.testing.expect(!tester.hasText("Connection details"));
 
-    state.workspace.main_view = .settings;
+    state.workspace.settings.is_open = true;
     state.workspace.settings.tab = .account;
     tester.ctx.changed = true;
     tester.settle(0.2);
@@ -4592,7 +4610,7 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
     try std.testing.expect(theme_rect.x >= design.space.rail);
     // Clicking the account dock opens Settings → Account, and Settings nav has Exit preview.
     try clickRect(&tester, labelRect(&tester, "Account, @alex:example.org, Preview", 56));
-    try std.testing.expectEqual(@import("Workspace.zig").MainView.settings, state.workspace.main_view);
+    try std.testing.expect(state.workspace.settings.is_open);
     try std.testing.expectEqual(@import("ui/Settings.zig").Tab.account, state.workspace.settings.tab);
     try std.testing.expect(tester.hasText("Exit preview"));
     try tester.clickText("Appearance");
@@ -4607,7 +4625,7 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
     try std.testing.expect(tester.hasText("Rooms"));
 
     // Settings Appearance live preview includes the unread divider and composer bar.
-    state.workspace.main_view = .settings;
+    state.workspace.settings.is_open = true;
     tester.ctx.changed = true;
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("NEW"));

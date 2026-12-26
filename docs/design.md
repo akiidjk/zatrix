@@ -14,6 +14,12 @@ Use a Spaces rail, resizable conversation list with a compact bottom-left user d
 
 The bell of the rail opens the notifications view: rooms with mentions, other unread rooms, then invites. It shows names and counts, never message text. The rail holds places to go to, not diagnostics: the connection page is reached from the settings, the command palette and, while something is wrong, the foot of the room list.
 
+Use a page of its own for what the user reads or works in: the timeline, search, notifications, media, a Space, the members and access of a room. Use a [dialog](../src/ui/Dialog.zig) for what the user does and leaves again: the settings, a new message, a new room or Space, joining by address, adding rooms to a Space. A dialog keeps the page behind it as it is. It has a title, a close button, content that scrolls, and buttons at the bottom right with the main one last. `compact` is for short forms, `medium` for lists, `wide` for the settings. Below 780 px it takes nearly the whole width. Escape, the close button and a click beside it close it; while a request runs, the click does not. Show what is wrong with a field under it, and why a request failed above the form, whose text stays. If that comes after the dialog was closed, it opens again.
+
+Escape closes the innermost thing first: a menu, a form inside a dialog, the dialog, a card or panel of the room, then the page. Tab stays inside a dialog, and closing it returns the focus.
+
+**+** opens a menu of what can be started here: at Home a direct message, a room, a Space, joining by address and the public rooms; in a Space, what its power levels allow there. Offer only what works. A joined room or Space opens with a click anywhere on its row, so it has no button for that; **Join** and **Request to join** are for the others.
+
 Mark encrypted rooms with a yellow lock (`design.lock`, token `lock`) and no word, and leave out the mark where there is no encryption (individual media items inside a room do not repeat the lock). The lock carries the label "Encrypted" for screen readers. In a row that is one button, use `design.describeEncrypted` on the row instead. Keep text that explains or warns.
 
 A notice about an action belongs to the room or screen of that action and shows nowhere else. Success goes by itself after five seconds. A failure stays until it was shown and its place is left, or another notice replaces it. An unread failure holds back notices of its own place only. Room notices show above the composer. Raise none for an error that shows beside what failed.

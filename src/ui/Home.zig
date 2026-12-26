@@ -26,7 +26,8 @@ pub const Action = union(enum) {
     back,
     find,
     new_message,
-    join_or_create,
+    /// Open the menu of what can be created or joined.
+    create,
     /// A room or a Space, and its menu.
     open: Text,
     menu: Text,
@@ -78,7 +79,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             const row = ui.div(c).row().wFull().gap(8).wrapRows(8);
             defer row.end();
             if (ui.button(c, "New message", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) action = .new_message;
-            if (ui.button(c, "Join or create a room", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action = .join_or_create;
+            if (ui.button(c, "Create or join", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action = .create;
         }
     }
 

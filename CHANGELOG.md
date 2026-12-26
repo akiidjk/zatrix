@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Settings** open in a dialog over what you were doing, and closing them brings you back there.
+- **+** shows what you can start: a direct message, a room, a Space, joining by address or exploring public rooms, and in a Space a new room there, adding one of yours or inviting people. Each has a dialog of its own that says what is missing or went wrong, and the new room or Space opens when it is ready.
+- Rooms you are in open with a click anywhere on their row, instead of an **Open** button.
 - The sidebar drops the room filter pills (Direct messages stays on the rail with a clear bar when active) and replaces its footer with a Discord-style user dock showing your avatar, status dot, name, theme toggle and Settings; Sign out moved to the foot of the Settings navigation.
 - Room media opens in the right side panel from the room header instead of a left-rail page, newest first with **Load older** (below 860px it uses a screen of its own).
 - Secondary pages use a top-left back arrow icon instead of "Back to timeline", and the empty Notifications view (along with other empty states) centers its wrapped text cleanly.

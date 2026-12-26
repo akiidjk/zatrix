@@ -421,6 +421,9 @@ fn createRoom(self: *TestHomeserver, user: Text, body: Value) !TestServer.Reply 
     const a = self.arena.allocator();
     const id = try std.fmt.allocPrint(a, "!created{d}:matrix.test", .{self.rooms.items.len});
     var encrypted = false;
+    if (body.object.get("creation_content")) |content| if (content == .object) {
+        _ = try self.addState(id, "m.room.create", "", user, content);
+    };
     if (body.object.get("initial_state")) |initial| for (initial.array.items) |event| {
         const kind = event.object.get("type").?.string;
         if (std.mem.eql(u8, kind, "m.room.encryption")) encrypted = true;

@@ -187,10 +187,10 @@ test "the microphone is off as soon as nothing shows that it is on" {
     const t = &app.tester;
     try press(t, "Record a voice message");
     try waitSound(t, ws);
-    ws.main_view = .settings;
+    ws.settings.is_open = true;
     t.ctx.changed = true;
     try waitEnd(t, ws);
-    ws.main_view = .timeline;
+    ws.settings.is_open = false;
     app.frame();
     // What was said is still there.
     try expect(ws.staged_attachment.?.voice != null);

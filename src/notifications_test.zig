@@ -643,11 +643,11 @@ test "a refused notification mode is reported where it was chosen, and nowhere e
     defer app.deinit();
     app.script.refuse.store(true, .release);
     const ws = &app.state.workspace;
-    ws.main_view = .settings;
+    ws.settings.is_open = true;
     ws.settings.tab = .notifications;
     try app.click("All messages");
     try app.waitText("Action failed: not allowed");
-    ws.main_view = .timeline;
+    ws.settings.is_open = false;
     for (0..5) |_| try app.step();
     try std.testing.expect(!app.tester.hasText("Action failed: not allowed"));
 
@@ -693,7 +693,7 @@ test "notification settings warn about full content and say when the system has 
     defer fake.deinit();
     var state: State = .{ .io = io, .preview = true };
     defer state.deinit();
-    state.workspace.main_view = .settings;
+    state.workspace.settings.is_open = true;
     state.workspace.settings.tab = .notifications;
     var tester: ui.Tester = undefined;
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
@@ -723,7 +723,7 @@ test "notification settings show live privacy preview and per-room mode override
     var state: State = .{ .io = io, .preview = true };
     defer state.deinit();
     state.workspace.notifications.adapter = fake.notify();
-    state.workspace.main_view = .settings;
+    state.workspace.settings.is_open = true;
     state.workspace.settings.tab = .notifications;
     var tester: ui.Tester = undefined;
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
@@ -751,7 +751,7 @@ test "settings change the mode of a room even where the system shows no notifica
     try app.start(&.{initialBatch()});
     defer app.deinit();
     app.state.workspace.notifications.adapter = .unavailable;
-    app.state.workspace.main_view = .settings;
+    app.state.workspace.settings.is_open = true;
     app.state.workspace.settings.tab = .notifications;
     try app.waitText("Rooms");
     try std.testing.expect(app.tester.hasText("Not available on this system yet"));

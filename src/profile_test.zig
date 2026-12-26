@@ -165,7 +165,7 @@ test "the own name and picture change in the settings and can be removed" {
     try app.start(alice, "{}");
     defer app.deinit();
     const workspace = &app.state.workspace;
-    workspace.main_view = .settings;
+    workspace.settings.is_open = true;
     workspace.settings.tab = .account;
     try app.waitText("Save name");
     try waitRequests(&app, "GET /_matrix/client/v3/profile/", 1);

@@ -206,8 +206,7 @@ test "a room is created in a Space, and existing ones are added" {
     try app.click("G");
     try app.click("Create room");
     try app.waitText("New room in Garden");
-    t.typeText("");
-    app.state.workspace.spaces.new_name.set("Greenhouse");
+    t.typeText("Greenhouse");
     app.frame();
     try app.click("Create in this Space");
     try wait(&app, struct {
@@ -219,13 +218,20 @@ test "a room is created in a Space, and existing ones are added" {
     const body = try lastBody(&app, "createRoom");
     for ([_]Text{ "\"name\":\"Greenhouse\"", "\"join_rule\":\"restricted\"", "\"room_id\":\"" ++ space ++ "\"", "m.space.parent" }) |part| try expect(std.mem.find(u8, body, part) != null);
     try expectEqualStrings("{\"via\":[\"matrix.test\"]}", try lastBody(&app, "PUT " ++ child_path));
-    try expect(!t.hasText("New room in Garden"));
+    // The new room opens, and the dialog is gone.
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            return !x.state.workspace.create.is_open;
+        }
+    }.ready);
+    try expect(app.state.workspace.main_view == .timeline and std.mem.startsWith(u8, app.state.workspace.selected.?, "!created"));
 
+    try app.click("Garden");
     try app.click("Add room");
     try app.click("Add");
     try wait(&app, struct {
         fn ready(x: *App) bool {
-            return x.state.workspace.worker.rooms.spaces[0].children.len == 2 and x.state.workspace.spaces.linking == null;
+            return x.state.workspace.worker.rooms.spaces[0].children.len == 2 and x.state.workspace.create.running == null;
         }
     }.ready);
     try app.click("Add");
@@ -296,16 +302,18 @@ test "the overview of a Space tells about it and its rooms" {
     try app.waitText("Everything that grows");
     for ([_]Text{ "#garden:matrix.test", "Ants", "Public" }) |text| try expect(t.hasText(text));
 
-    // Nothing of one Space is left in the panel of another.
-    const spaces = &app.state.workspace.spaces;
+    // Nothing of one Space is left in the dialog of another.
+    const create = &app.state.workspace.create;
     try app.click("Create room");
-    spaces.new_name.set("Draft");
-    spaces.access = .public;
-    spaces.openPanel("!elsewhere:matrix.test", .create);
-    try expectEqualStrings("", spaces.new_name.text());
-    try expectEqual(.spaces, spaces.access);
-    spaces.openPanel(space, .none);
+    create.name.set("Draft");
+    create.access = .public;
+    app.escape();
+    create.open(&t.ctx, .room, "!elsewhere:matrix.test");
+    try expectEqualStrings("", create.name.text());
+    try expectEqual(.spaces, create.access);
+    // It is no Space of the user, so there is nothing to show.
     app.frame();
+    try expect(!create.is_open);
 
     // A menu that could not change the Space says so where the user is.
     const button = labelled(&app, "Room actions").?;
@@ -319,7 +327,7 @@ test "the overview of a Space tells about it and its rooms" {
             return x.state.workspace.action_notice != null;
         }
     }.ready);
-    try expectEqual(null, spaces.link_failure);
+    try app.waitText("Action failed: not allowed");
 }
 
 test "a room is opened to the members of its Space, and gets an address nobody else has" {
