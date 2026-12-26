@@ -664,6 +664,8 @@ fn readFragment(self: *Mp4, arena: std.mem.Allocator, fragment: Box, defaults: *
 fn readRun(self: *const Mp4, arena: std.mem.Allocator, track: *Track, run: Text, duration: u32, size: u32, flags: u32, base: u64, offset: *u64, time: *i64) !bool {
     const has = int(u32, run, 0) orelse return true;
     const count = int(u32, run, 4) orelse return true;
+    // Without bytes of their own nothing limits how many there are.
+    if (size == 0 and has & 0x200 == 0) return true;
     var at: usize = 8;
     if (has & 1 != 0) {
         const shift = int(i32, run, at) orelse return true;
@@ -838,4 +840,14 @@ test "a damaged or cut file only has packets that are in it" {
             }
         };
     }
+}
+
+test "a run of empty packets costs no time, however many it claims" {
+    const mp4: Mp4 = .{ .bytes = "" };
+    var track: Track = .{ .codec = .aac };
+    var offset: u64 = 0;
+    var time: i64 = 0;
+    const run = [_]u8{ 0, 0, 0, 0, 255, 255, 255, 255 };
+    try expect(try mp4.readRun(testing.allocator, &track, &run, 1, 0, 0, 0, &offset, &time));
+    try expectEqual(0, time);
 }
