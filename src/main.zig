@@ -852,6 +852,14 @@ fn clickLocalSignOut(tester: *ui.Tester) !void {
 fn confirmSignOut(tester: *ui.Tester) !void {
     tester.settle(0.1);
     if (!tester.hasText("Sign out?")) return error.SignOutWithoutQuestion;
+    // Wait for the async device/backup risk check to settle so the confirm button does not shift mid-click.
+    const io = std.Io.Threaded.global_single_threaded.io();
+    for (0..200) |_| {
+        if (!tester.hasText("Still checking your devices and your key backup…")) break;
+        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+        tester.settle(0.05);
+    }
+    if (!tester.hasText("Sign out?")) return error.SignOutWithoutQuestion;
     try tester.clickText(if (tester.hasText("Sign out anyway")) "Sign out anyway" else "Sign out");
 }
 
