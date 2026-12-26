@@ -4,7 +4,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const sandbox = @import("sandbox.zig");
 const SoundHelper = @import("SoundHelper.zig");
-const SystemVideo = @import("SystemVideo.zig");
+const System = if (builtin.os.tag == .linux) @import("SystemVideo.zig") else @import("Mp4Video.zig");
 
 /// The value of `Request.next`.
 pub const Want = packed struct(u64) {
@@ -57,7 +57,7 @@ pub const Size = extern struct { width: u32, height: u32 };
 /// All of the helper, until the app closes its side.
 pub fn serve() !void {
     // Files of the system can only be opened before.
-    const system = SystemVideo.load();
+    const system = System.load();
     try sandbox.enter(if (builtin.os.tag == .linux) .system_decoder else .strict);
     const in = sandbox.stdin();
     const out = sandbox.stdout();

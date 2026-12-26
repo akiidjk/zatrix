@@ -1,6 +1,6 @@
 # 2. Play sound and video in the timeline
 
-Accepted on 2026-12-25: step 1 of the recommendation, and step 2 for Linux. Facts were checked on 2026-12-25 against the sources linked below. What could not be checked is listed at the end.
+Accepted on 2026-12-25: step 1 of the recommendation, and step 2 for Linux. Step 2 for macOS follows on 2026-12-26. Facts were checked on 2026-12-25 against the sources linked below. What could not be checked is listed at the end.
 
 ## What has to play
 
@@ -29,7 +29,7 @@ miniaudio alone does not play voice messages. Its [security policy](https://gith
 
 The systems do not replace this. Safari 18.4 [added Ogg with Opus and Vorbis on macOS 15.4](https://webkit.org/blog/16574/webkit-features-in-safari-18-4/), but that does not say that AVFoundation offers it to other apps, and older versions of macOS lack it.
 
-Nothing in this table decodes AAC, so sound in `.m4a` files and the sound of most videos need a decoder of the system or another library. On Linux, `.m4a` files play with the first part of step 2. On macOS and Windows they still offer only **Save as...**.
+Nothing in this table decodes AAC, so sound in `.m4a` files and the sound of most videos need a decoder of the system or another library. On Linux and macOS, `.m4a` files play with step 2. On Windows they still offer only **Save as...**.
 
 ### Zig alternatives
 
@@ -101,6 +101,10 @@ In three steps, each with its own approval and dependency PR:
    - Frames go through the pipe and not through shared memory, in the size that is of use.
    - Limits for pictures at 1080p with 30 frames a second: 20 ms a frame on average, 500 ms to the first frame, 200 MiB for the helper and three decoded frames in the app.
    - Measured on one laptop with ReleaseSafe at full 1080p: H.264 19 ms a picture on average, HEVC 20.2 ms, which is just over the limit, and VP9 16 ms. H.264 in 720p takes 9 ms. The first picture came after 160 to 270 ms.
+   - On macOS, VideoToolbox and AudioToolbox instead of AVFoundation. They are what AVFoundation decodes with, but take single packets. AVFoundation wants a URL. A resource loader delegate and an `AVMovie` from memory both failed in a spike, even without a sandbox, and its reader works through other processes, which `(deny default)` does not let the helper reach. So a reader of our own in Zig finds the packets of MP4 and MOV files. It is tested with 3,000 damaged files in every run.
+   - The profile of the helper on macOS has no exception. A decoder that starts inside it fails: VideoToolbox looks up a service and opens a driver, and AudioToolbox loads a plug-in. After it has decoded one picture outside, it can open new sessions for H.264 and HEVC of any larger size inside. So the helper first decodes a black picture and a short tone that are part of Zatrix. That needs the video hardware: its software decoder starts a new connection for each session, and those are denied. Every Mac with Apple silicon has the hardware. It takes no video as small as 64x48, which then can only be saved.
+   - Measured in ReleaseSafe in CI, on a virtual Mac with Apple silicon, at full 1080p and through the helper: H.264 and HEVC 11 ms a picture. The first picture came after 250 ms, and after a jump 80 to 100 ms. The helper took at most 52 MiB.
+   - WebM plays only on Linux, as the systems of the others read no Matroska and we do not want another reader yet.
 3. **Not B for now.** The reasons are the patents and the parsers we would have to maintain, not the coverage of OpenH264. If the same behavior on every system matters more, B with OpenH264 is the alternative to step 2, after legal advice and a choice of demuxer and AAC decoder. Reconsider dav1d if AV1 becomes common and systems lack it.
 
 Until a step is there, and wherever a decoder is missing, the card says so and offers **Save as...**.
@@ -129,6 +133,7 @@ The approval covers these, and nothing else. Any other library needs its own, al
 - The sandbox on macOS outside CI, which runs it on arm64 with macOS 26.7.3 only. There it denied files, connections, listening, datagrams, new processes and signals to the app. A socket can be made, but not used for any of these. Its limits, x86_64 and other versions are not tested.
 - What the sandbox on Windows denies. In CI, on x86_64 with Windows Server 2025, the helper started in it and decoded clips, but no test tries to get out. arm64 was not run. Sound does not play where a sandbox fails to start. Wine has no restricted tokens, so the helper refuses to run in it. With that check left out, Wine started the helper and decoded a clip, which says nothing about the sandbox.
 - Sound from a real device. The tests use one that only keeps the time. By hand, clips played through a private PipeWire 1.6.12 with a null sink: pausing until the sink was suspended, and killing the server and starting it again three times. PipeWire does not tell clients that a sink is suspended. PulseAudio does, and was not tried.
+- Videos and `.m4a` files on a real Mac. CI has a virtual one on arm64 with macOS 26.7.3, whose video hardware is that of its host behind another driver. Intel and older versions were not tried, nor what happens while other programs use all sessions of the hardware.
 - `.m4a` files on aarch64 Linux, with HE-AAC, recorded by a real phone, or through a real sound device. All clips so far are AAC-LC made with ffmpeg.
 - OpenH264 on Fedora decodes the clips of the tests, also after jumps, but no larger or real video was tried with it. No test in CI uses it.
 - GStreamer 1.20 and 1.22 (Ubuntu 22.04, Debian 12) can leave out the last pictures of an MP4 file without sound, as their demuxer compares times of B-frames with the length in the wrong way. A clip of five pictures shows one. Later versions show all. Zatrix does not work around it.
@@ -140,6 +145,7 @@ The approval covers these, and nothing else. Any other library needs its own, al
 - How the decoders behave in longer fuzzing with coverage. 40 seconds of mutation only finds shallow errors, and checksums in FLAC stop most changes.
 - Which formats people really send, and which H.264 profiles.
 - How well OpenH264 decodes real videos in the Main and High profiles.
+- HE-AAC on macOS. It may play without its highs, or be refused.
 - Whether AVFoundation or Media Foundation read Ogg, and which codecs Media Foundation has beyond H.264 and AAC without an extension from the Store.
 - Whether GStreamer writes temporary files or can be limited to a list of elements in every distribution, and how Flatpak or musl systems behave.
 - Patent fees for H.264 and AAC. This is not legal advice.

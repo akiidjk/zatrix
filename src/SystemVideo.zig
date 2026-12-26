@@ -24,16 +24,16 @@ const gpa = std.heap.c_allocator;
 const ns_per_ms = std.time.ns_per_ms;
 
 /// A little more than 4K, in either direction.
-const max_stored_pixels = 4096 * 2304;
+pub const max_stored_pixels = 4096 * 2304;
 /// Far more than a piece of a file holds.
 const max_queued = 1 << 14;
 /// How long one answer may keep the app from asking for something else, but for the picture in work.
-const slice_ns = 40 * ns_per_ms;
+pub const slice_ns = 40 * ns_per_ms;
 /// Pictures so late are not worth the conversion, unless there was none for a while.
-const late_ms = 80;
-const max_skipped = 2;
+pub const late_ms = 80;
+pub const max_skipped = 2;
 /// A decoder so late cannot keep up. It goes on with a key frame that is not over yet.
-const lost_ms = 1500;
+pub const lost_ms = 1500;
 
 const Codec = enum { h264, h265, vp8, vp9, av1 };
 const Decoder = struct {
@@ -43,7 +43,7 @@ const Decoder = struct {
     fresh: ?[2]*Element = null,
 };
 
-const Format = struct {
+pub const Format = struct {
     width: usize,
     height: usize,
     /// Of a pixel, to its height.
@@ -322,7 +322,7 @@ fn show(video: *SystemVideo, want: Want) Answer {
 }
 
 /// Never larger than the picture is.
-fn fit(format: Format, orientation: yuv.Orientation, want: Want) [2]usize {
+pub fn fit(format: Format, orientation: yuv.Orientation, want: Want) [2]usize {
     var width = @as(f64, @floatFromInt(format.width)) * format.aspect;
     var height: f64 = @floatFromInt(format.height);
     if (orientation.swapsSides()) std.mem.swap(f64, &width, &height);

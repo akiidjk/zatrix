@@ -19,8 +19,9 @@ const Playback = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
 
-/// MP4 and WebM files. Other systems have no decoder for them yet.
-const plays_mp4 = builtin.os.tag == .linux;
+/// Whether the system can have a decoder for MP4 files, and for WebM files.
+const plays_mp4 = builtin.os.tag == .linux or builtin.os.tag == .macos;
+const plays_webm = builtin.os.tag == .linux;
 /// Below this width the controls take two lines.
 const narrow = 380;
 
@@ -206,9 +207,9 @@ pub fn canPlay(self: *const Playback, m: Inbox.Message) bool {
     if ((info.size orelse 0) > MediaPlayer.max_bytes) return false;
     const mime = std.mem.trim(u8, std.mem.sliceTo(info.mimetype orelse return hasKnownName(content), ';'), " ");
     if (std.ascii.eqlIgnoreCase(mime, "application/octet-stream")) return hasKnownName(content);
-    if (is_video) return for ([_]Text{ "video/mp4", "video/quicktime", "video/webm", "video/x-m4v" }) |known| {
+    if (is_video) return for ([_]Text{ "video/mp4", "video/quicktime", "video/x-m4v" }) |known| {
         if (std.ascii.eqlIgnoreCase(mime, known)) break true;
-    } else false;
+    } else plays_webm and std.ascii.eqlIgnoreCase(mime, "video/webm");
     if (plays_mp4) for ([_]Text{ "audio/mp4", "audio/x-m4a", "audio/m4a" }) |known| {
         if (std.ascii.eqlIgnoreCase(mime, known)) return true;
     };
@@ -222,9 +223,9 @@ pub fn canPlay(self: *const Playback, m: Inbox.Message) bool {
 
 fn hasKnownName(content: matrix.media_events.MediaContent) bool {
     const extension = std.fs.path.extension(content.filename orelse content.body);
-    if (content.msgtype == .video) return for ([_]Text{ ".mp4", ".mov", ".webm", ".m4v" }) |known| {
+    if (content.msgtype == .video) return for ([_]Text{ ".mp4", ".mov", ".m4v" }) |known| {
         if (std.ascii.eqlIgnoreCase(extension, known)) break true;
-    } else false;
+    } else plays_webm and std.ascii.eqlIgnoreCase(extension, ".webm");
     if (plays_mp4 and std.ascii.eqlIgnoreCase(extension, ".m4a")) return true;
     return for ([_]Text{ ".ogg", ".oga", ".opus", ".mp3", ".wav", ".flac" }) |known| {
         if (std.ascii.eqlIgnoreCase(extension, known)) break true;

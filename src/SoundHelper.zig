@@ -7,7 +7,7 @@ const builtin = @import("builtin");
 const OggOpus = @import("OggOpus.zig");
 const sandbox = @import("sandbox.zig");
 const SystemClip = @import("SystemClip.zig");
-const SystemSound = @import("SystemSound.zig");
+const SystemSound = if (builtin.os.tag == .linux) @import("SystemSound.zig") else @import("Mp4Sound.zig");
 const VideoHelper = @import("VideoHelper.zig");
 const max_bytes = @import("MediaPlayer.zig").max_bytes;
 const Text = []const u8;

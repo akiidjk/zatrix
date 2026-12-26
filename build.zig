@@ -5,7 +5,7 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const crypto_enabled = b.option(bool, "crypto", "Enable E2EE via matrix_crypto") orelse false;
     const fuzz_rounds = b.option(usize, "fuzz-rounds", "Damaged sound files to try in the tests") orelse 300;
-    const require_decoders = b.option(bool, "require-decoders", "Fail tests that need the GStreamer of the system instead of skipping them") orelse false;
+    const require_decoders = b.option(bool, "require-decoders", "Fail tests that need the decoders of the system instead of skipping them") orelse false;
     const test_filters = b.option([]const []const u8, "test-filter", "Run only these tests") orelse &.{};
     const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize });
     const sdk = b.dependency("matrix_sdk", .{ .sqlite = true, .crypto = crypto_enabled, .target = target, .optimize = optimize });

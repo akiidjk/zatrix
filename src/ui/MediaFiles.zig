@@ -123,6 +123,13 @@ pub fn viewPanel(
             for (live_messages, 0..) |m, idx| {
                 const media = m.media orelse continue;
                 if (!isVisual(media.msgtype)) continue;
+                if (media.msgtype == .video and playback.canPlay(m)) {
+                    ui.key(c, c.print("lv:{d}", .{idx}));
+                    const item = ui.div(c).column().wFull();
+                    defer item.end();
+                    if (playback.view(c, sys, m)) action = .{ .save = .{ .source = media.source, .filename = media.filename orelse media.body } };
+                    continue;
+                }
                 var size_buf: [32]u8 = undefined;
                 const size_str = formatBytes(&size_buf, if (media.info) |info| info.size else null);
                 var key_buf: [256]u8 = undefined;
@@ -304,6 +311,14 @@ pub fn viewFull(
                 if (!isVisual(media.msgtype)) continue;
                 if (shown > 0) design.hLine(c, tk.outline_variant);
                 shown += 1;
+                if (media.msgtype == .video and playback.canPlay(m)) {
+                    ui.key(c, c.print("fv:{d}", .{idx}));
+                    const item = ui.div(c).column().wFull().px(14).py(10).gap(6);
+                    defer item.end();
+                    if (playback.view(c, sys, m)) action = .{ .save = .{ .source = media.source, .filename = media.filename orelse media.body } };
+                    ui.text(c, m.sender, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                    continue;
+                }
                 var size_buf: [32]u8 = undefined;
                 const size_str = formatBytes(&size_buf, if (media.info) |info| info.size else null);
                 var key_buf: [256]u8 = undefined;
