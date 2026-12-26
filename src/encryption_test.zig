@@ -398,6 +398,8 @@ test "a verified device notices the identity that arrives after the verification
     defer c.deinit();
     c.openSecurity();
     try c.waitText(not_held);
+    // A device that does not know the keys of the new one yet ignores its request.
+    try a.waitText("2 devices · 1 unverified");
     try c.click("Verify this device");
     try meet(&a, &c, .received);
     try step(&a, .accept_request);
