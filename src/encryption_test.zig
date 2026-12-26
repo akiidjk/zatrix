@@ -708,6 +708,16 @@ test "a member's device is blocked and unblocked" {
     try a.click("Unblock");
     try a.waitText("Block device");
     try std.testing.expect(!a.tester.hasText("Blocked"));
+
+    // A narrow window does not draw the open panel, so a failure shows in the room.
+    const ws = &a.state.workspace;
+    @memset(ws.inspected_devices.?.devices[0].device_id, 'X');
+    ws.show_room = true;
+    a.tester.resize(375, 700);
+    a.frame();
+    _ = ws.worker.submit(.{ .set_device_trust = .{ .user_id = ws.inspected_devices.?.user_id, .device_id = ws.inspected_devices.?.devices[0].device_id, .trust = .blacklisted } }) orelse return error.SubmitRefused;
+    try a.settled();
+    try std.testing.expect(a.tester.containsText("Action failed: "));
 }
 
 test "the settings list the own devices, and one of them is verified or blocked" {

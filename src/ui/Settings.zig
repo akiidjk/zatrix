@@ -65,6 +65,7 @@ pub const E2EEState = struct {
     profile: ?*Profile = null,
     avatars: ?*Avatars = null,
     notice: ?[]const u8 = null,
+    notice_failed: bool = false,
     rooms: []const Inbox.Room = &.{},
     /// Those of the user, once they are read.
     devices: ?[]const Device = null,
@@ -203,6 +204,17 @@ pub fn view(
         design.hLine(c, tk.outline_variant);
     }
 
+    // Above what scrolls, so that it is in view on a long tab.
+    if (e2ee.notice) |msg| {
+        ui.key(c, "set-notice");
+        const bar = ui.div(c).wFull().px(if (compact) 14 else 24).py(8).bg(tk.surface_low);
+        ui.text(c, msg, .{ .size = 12, .color = if (e2ee.notice_failed) tk.warning else tk.info, .wrap = true });
+        bar.end();
+        design.hLine(c, tk.outline_variant);
+    }
+
+    // The key keeps the scroll position when the notice comes and goes.
+    ui.key(c, "set-body");
     const body = ui.div(c).row().wFull().grow();
     defer body.end();
 
@@ -246,7 +258,6 @@ pub fn view(
     const inner = ui.div(c).column().wFull().maxW(760).gap(20);
     defer inner.end();
 
-    if (e2ee.notice) |msg| ui.text(c, msg, .{ .size = 12, .color = tk.info, .wrap = true });
     switch (self.tab) {
         .appearance => self.viewAppearance(c, sys, preset, custom, compact),
         .account => {

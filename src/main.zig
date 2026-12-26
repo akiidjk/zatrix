@@ -3274,6 +3274,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     try waitText(&state, &tester, "Retry");
     cap.hold_download.store(false, .release);
     try tester.clickText("Retry");
+    if (state.workspace.action_notice) |notice| try std.testing.expect(!notice.is_transfer);
 
     var saw_image = false;
     for (0..4000) |_| {
@@ -3288,6 +3289,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     }
     try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
     try std.testing.expect(saw_image);
+    try std.testing.expect(tester.hasText("Download finished"));
     try viewPicture(&state, &tester, "mxc://matrix.test/z7img", png_bytes, png_width, png_height);
 
     // 5. Save media via headless seam writes exact bytes to disk.

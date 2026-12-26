@@ -70,7 +70,7 @@ const Notice = struct {
     seen: bool = false,
     /// When it goes by itself, once that is known.
     until: ?f64 = null,
-    /// The transfers above the composer say it too.
+    /// The transfers above the composer or the sent message say it too.
     is_transfer: bool = false,
 
     /// Only what is `done` goes by itself.
@@ -241,6 +241,8 @@ room_filter: RoomFilter = .all,
 space_id: ?[]u8 = null,
 side_panel_open: bool = false,
 side_panel_tab: SideTab = .details,
+/// The last frame drew the members in the side panel.
+are_members_drawn: bool = false,
 quick_switcher_open: bool = false,
 command_palette_open: bool = false,
 attachment_notice: bool = false,
@@ -421,6 +423,11 @@ fn clearNotice(self: *Workspace) void {
     self.action_notice = null;
 }
 
+/// Forgets what the notice says of a transfer of `place`, once the user dealt with its row.
+fn clearTransferNotice(self: *Workspace, place: Notice.Place) void {
+    if (self.action_notice) |notice| if (notice.is_transfer and std.meta.eql(notice.place, place)) self.clearNotice();
+}
+
 /// The notice to draw at `place`, if it is from there.
 fn noticeAt(self: *Workspace, place: Notice.Place) ?Text {
     const notice = if (self.action_notice) |*n| n else return null;
@@ -434,9 +441,11 @@ fn roomPlace(self: *const Workspace) Notice.Place {
 }
 
 /// Where the user is, or null where no notice belongs.
-fn currentPlace(self: *const Workspace) ?Notice.Place {
+fn currentPlace(self: *const Workspace, c: *const ui.Context) ?Notice.Place {
     return switch (self.main_view) {
-        .timeline, .media_files, .moderation => self.roomPlace(),
+        // A narrow window shows the room list instead of the room.
+        .timeline => if (c.size.w < design.space.compact_breakpoint and !self.show_room) null else self.roomPlace(),
+        .media_files, .moderation => self.roomPlace(),
         .space_overview => .spaces,
         .settings => .settings,
         .search => .search,
@@ -454,15 +463,16 @@ fn placeOf(self: *const Workspace, request: Inbox.Action.Request) Notice.Place {
 }
 
 /// Where to tell what was started here. A screen without notices leaves it to the conversation.
-fn herePlace(self: *const Workspace) Notice.Place {
-    return self.currentPlace() orelse self.roomPlace();
+fn herePlace(self: *const Workspace, c: *const ui.Context) Notice.Place {
+    return self.currentPlace(c) orelse self.roomPlace();
 }
 
 /// Forgets a notice whose time is over, or whose place was left after it was read there.
 fn settleNotice(self: *Workspace, c: *ui.Context) void {
-    if (self.currentPlace()) |place| self.recallFailure(place);
+    const here = self.currentPlace(c);
+    if (here) |place| self.recallFailure(place);
     const notice = if (self.action_notice) |*n| n else return;
-    if (notice.seen and !std.meta.eql(@as(?Notice.Place, notice.place), self.currentPlace())) return self.clearNotice();
+    if (notice.seen and !std.meta.eql(@as(?Notice.Place, notice.place), here)) return self.clearNotice();
     if (notice.kind != .done) return;
     const until = notice.until orelse c.time + Notice.seconds;
     notice.until = until;
@@ -1646,7 +1656,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                         }
                     }
                 }
-                if (!is_silent) self.putNotice(place, .done, "Download finished", true);
+                if (!is_silent) self.setNotice(place, .done, "Download finished");
             },
             .sent => {
                 if (transfer_idx) |ti| {
@@ -1702,7 +1712,7 @@ fn trustChanged(self: *Workspace, user_id: Text, device_id: Text, done: bool, pl
         const is_open = if (place == .settings)
             self.main_view == .settings and self.settings.tab == .account
         else
-            self.main_view == .timeline and self.side_panel_open and self.side_panel_tab == .members and std.meta.eql(place, self.roomPlace());
+            self.are_members_drawn and std.meta.eql(place, self.roomPlace());
         for (inspected.devices) |*device| if (std.mem.eql(u8, device.device_id, device_id)) {
             device.failed = true;
             return is_open;
@@ -1868,11 +1878,11 @@ fn openRoomMenu(self: *Workspace, c: *ui.Context, id: Text) void {
     self.room_menu.open(c, id);
 }
 
-fn setFavourite(self: *Workspace, id: Text, on: bool) void {
-    if (self.submitFrom(self.herePlace(), .{ .set_favourite = .{ .room_id = id, .on = on } })) |action_id|
+fn setFavourite(self: *Workspace, c: *const ui.Context, id: Text, on: bool) void {
+    if (self.submitFrom(self.herePlace(c), .{ .set_favourite = .{ .room_id = id, .on = on } })) |action_id|
         self.echoes.setFavourite(id, on, action_id)
     else
-        self.setNotice(self.herePlace(), .failed, "Could not change the favourites.");
+        self.setNotice(self.herePlace(c), .failed, "Could not change the favourites.");
 }
 
 fn viewRoomMenu(self: *Workspace, c: *ui.Context, sys: design.System, me: Text) void {
@@ -1890,9 +1900,9 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, sys: design.System, me: Text) 
     const is_space = findSpace(spaces, id) != null;
     switch (choice) {
         .open => if (is_space) self.showSpace(id) else self.goToRoom(id),
-        .favourite => |on| self.setFavourite(id, on),
-        .notify => |mode| self.setNotifyMode(id, mode, self.herePlace()),
-        .link => |link| if (self.submitFrom(self.herePlace(), .{ .link_child = .{ .space_id = link.space, .room_id = id, .linked = link.linked } }) == null) self.setNotice(self.herePlace(), .failed, "Could not change the Space."),
+        .favourite => |on| self.setFavourite(c, id, on),
+        .notify => |mode| self.setNotifyMode(id, mode, self.herePlace(c)),
+        .link => |link| if (self.submitFrom(self.herePlace(c), .{ .link_child = .{ .space_id = link.space, .room_id = id, .linked = link.linked } }) == null) self.setNotice(self.herePlace(c), .failed, "Could not change the Space."),
         .create_room, .add_room => {
             self.showSpace(id);
             self.spaces.openPanel(id, if (choice == .create_room) .create else .add);
@@ -1900,9 +1910,9 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, sys: design.System, me: Text) 
         .invite, .settings => self.manage(id, is_space, if (choice == .invite) .invite else .general),
         .copy_link => c.clipboard.write(c.clipboard.ctx, MessageActions.roomLink(c, id, me)),
         .copy_id => c.clipboard.write(c.clipboard.ctx, id),
-        .leave => if (self.submitFrom(self.herePlace(), .{ .leave_room = .{ .room_id = id } })) |action_id| {
+        .leave => if (self.submitFrom(self.herePlace(c), .{ .leave_room = .{ .room_id = id } })) |action_id| {
             if (!is_space) self.echoes.leave(id, action_id);
-        } else self.setNotice(self.herePlace(), .failed, "Could not leave."),
+        } else self.setNotice(self.herePlace(c), .failed, "Could not leave."),
     }
     c.changed = true;
 }
@@ -2170,7 +2180,7 @@ fn viewSidePanel(
             const actions = design.sectionCard(c, sys);
             ui.text(c, "More", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
             if (!is_preview and ui.button(c, if (room.favourite) "Remove from favourites" else "Add to favourites", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
-                self.setFavourite(room.id, !room.favourite);
+                self.setFavourite(c, room.id, !room.favourite);
                 c.changed = true;
             }
             if (!is_preview and ui.button(c, "Members and access", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
@@ -2191,6 +2201,7 @@ fn viewSidePanel(
             self.moderation.settings(c, sys);
         },
         .members => {
+            self.are_members_drawn = true;
             ui.text(c, "Room members", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
             if (is_preview) {
                 const sample_members = [_][3][]const u8{
@@ -2669,6 +2680,7 @@ pub fn view(
         defer gpa.free(next_id);
         self.select(c, io, next_id);
     }
+    self.are_members_drawn = false;
     self.settleNotice(c);
     const compact = c.size.w < design.space.compact_breakpoint;
     const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
@@ -2831,6 +2843,7 @@ pub fn view(
             .profile = if (session != null) &self.profile else null,
             .avatars = &self.avatars,
             .notice = self.noticeAt(.settings),
+            .notice_failed = if (self.action_notice) |notice| notice.kind == .failed else false,
             .rooms = rooms,
             .devices = own_devices,
             .device_id = if (session) |s| s.device_id orelse "" else "",
@@ -3827,12 +3840,14 @@ fn renderTransferBar(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
                             t.failed_action = null;
                             t.state = .active;
                             t.failure = null;
+                            self.clearTransferNotice(t.place);
                             c.changed = true;
                         }
                     }
                 }
             }
             if (ui.button(c, "Dismiss", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                self.clearTransferNotice(t.place);
                 var removed = self.transfers.orderedRemove(i);
                 removed.deinit();
                 box.end();
