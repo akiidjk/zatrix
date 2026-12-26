@@ -2689,7 +2689,7 @@ test "the spaces rail, space overview, media files, and diagnostics views" {
     try std.testing.expect(tester.hasText("Community"));
     try std.testing.expect(tester.hasText("Request to join"));
 
-    // Back to timeline & open contextual side panel -> Threads + Files
+    // Back to timeline & open contextual side panel -> Threads + Media
     try clickRect(&tester, labelRect(&tester, "Back to timeline", main_area));
     tester.settle(0.2);
     state.workspace.side_panel_open = true;
@@ -2699,13 +2699,11 @@ test "the spaces rail, space overview, media files, and diagnostics views" {
     try std.testing.expect(tester.hasText("Thread in Zatrix design"));
     try std.testing.expect(tester.hasText("Morgan"));
 
-    try tester.clickText("Files");
+    try tester.clickText("Media");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Shared media"));
     try std.testing.expect(tester.hasText("Shared files"));
-    try tester.clickText("Show all");
-    tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Media and files in Zatrix design"));
+    try std.testing.expect(!tester.hasText("Show all"));
 
     // Diagnostics screen
     state.workspace.main_view = .diagnostics;
@@ -2922,6 +2920,62 @@ test "the compact window collapses rail and panels cleanly at 375px" {
     try std.testing.expect(!state.workspace.quick_switcher_open);
 }
 
+test "the media button of the room header opens and closes the media panel" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1120, .height = 720 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    // The rail has none.
+    const button = labelRect(&tester, "Media and files", 0) orelse return error.MissingElement;
+    try std.testing.expect(button.x > main_area);
+
+    try clickRect(&tester, button);
+    const heading = textRect(&tester, "Shared media", 0) orelse return error.MissingElement;
+    try std.testing.expect(heading.x >= 1120 - design.space.thread_panel and heading.x < 1120 - design.space.side_panel);
+    try std.testing.expect(tester.hasText("Preview mode. Sign in to send messages."));
+    // From another tab it changes the tab, and only then it closes the panel.
+    try clickRect(&tester, labelRect(&tester, "Threads", main_area));
+    try std.testing.expect(!tester.hasText("Shared media"));
+    try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+    try std.testing.expect(tester.hasText("Shared media"));
+    try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+    try std.testing.expect(!tester.hasText("Shared media") and !state.workspace.side_panel_open);
+
+    // From another screen, the command goes back to the conversation.
+    state.workspace.main_view = .notifications;
+    state.workspace.command_palette_open = true;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try tester.clickText("Media and files");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Shared media") and tester.hasText("Preview mode. Sign in to send messages."));
+}
+
+test "a compact window shows media on its own screen, which becomes the panel when it grows" {
+    var state: State = .{ .io = std.testing.io, .preview = true };
+    defer state.deinit();
+    state.workspace.show_room = true;
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 375, .height = 680 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    const settings = labelRect(&tester, "Settings", 0) orelse return error.MissingElement;
+    try std.testing.expect(settings.x + settings.w <= 375);
+    try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+    try std.testing.expect(tester.hasText("Media and files in Zatrix design") and tester.hasText("Shared media"));
+    try clickRect(&tester, labelRect(&tester, "Back", 0));
+    try std.testing.expect(tester.hasText("Preview mode. Sign in to send messages.") and !tester.hasText("Shared media"));
+
+    try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+    tester.resize(1120, 680);
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Shared media") and tester.hasText("Preview mode. Sign in to send messages."));
+    try std.testing.expect(!tester.hasText("Media and files in Zatrix design"));
+}
+
 test "live session wires media, directory, E2EE status, and never leaks preview fixtures" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -2970,10 +3024,11 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     try std.testing.expect(tester.hasText("No threads yet"));
     try std.testing.expect(!tester.hasText("Morgan"));
 
-    // Media & Files browser must show the real cached room media, not sample PDFs.
-    state.workspace.main_view = .media_files;
+    // The media panel must show the real cached room media, not sample PDFs.
+    state.workspace.side_panel_tab = .files;
     tester.ctx.changed = true;
-    try waitText(&state, &tester, "diagram.png");
+    try waitText(&state, &tester, "Shared media");
+    try std.testing.expect(textRect(&tester, "diagram.png", 1120 - design.space.thread_panel) != null);
     try std.testing.expect(!tester.hasText("q4-roadmap-summary.pdf"));
 
     // Space/Room Directory shows live joined rooms and join/create controls, not sample Zatrix Core.
@@ -3261,11 +3316,14 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     tester.settle(0.1);
     try tester.clickText("Send");
     // The notice belongs to the room, so another screen does not show it.
+    const size = tester.ctx.size;
+    tester.resize(700, size.h);
     state.workspace.main_view = .media_files;
     try waitText(&state, &tester, "File sent");
     state.workspace.main_view = .space_overview;
     tester.settle(0.05);
     try std.testing.expect(!tester.hasText("File sent"));
+    tester.resize(size.w, size.h);
     state.workspace.main_view = .timeline;
     try waitText(&state, &tester, "Load preview");
     try std.testing.expectEqual(@as(usize, 1), cap.upload_count.load(.acquire));
@@ -4366,7 +4424,7 @@ test "encrypted media in the side panel does not repeat a per-item lock" {
         messages: [1]Inbox.Message,
 
         fn view(self: *@This(), c: *ui.Context) void {
-            _ = self.files.viewPanel(c, design.presets[0], &self.messages, &self.cache, &self.playback, false);
+            _ = self.files.viewPanel(c, design.presets[0], &self.messages, .none, &self.cache, &self.playback, false);
         }
     };
     var url = "mxc://matrix.test/sealed".*;
@@ -4382,12 +4440,14 @@ test "encrypted media in the side panel does not repeat a per-item lock" {
     defer tester.deinit();
     tester.settle(0.1);
     try std.testing.expect(labelRect(&tester, "Encrypted", 0) == null);
+    try std.testing.expect(tester.hasText("Load preview"));
     var key: [256]u8 = undefined;
     try std.testing.expect(scene.cache.put(ImageCache.sourceKey(&key, source).?, png, "image/png"));
     tester.ctx.changed = true;
     tester.settle(0.1);
     try std.testing.expect(pictureRect(&tester, png, false) != null);
     try std.testing.expect(labelRect(&tester, "Encrypted", 0) == null);
+    try std.testing.expect(!tester.hasText("Load preview") and tester.hasText("Save"));
 }
 
 test "the notifications view shows invites and answers them" {

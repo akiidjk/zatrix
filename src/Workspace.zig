@@ -2010,7 +2010,7 @@ fn viewSpacesRail(
 
     {
         // Scrolls, so many Spaces cannot push the buttons below off the window.
-        const list = ui.div(c).column().maxH(@max(36, c.size.h - 396)).scrollY().itemsCenter().gap(8);
+        const list = ui.div(c).column().maxH(@max(36, c.size.h - 352)).scrollY().itemsCenter().gap(8);
         defer list.end();
         for (spaces) |space| {
             if (!space.top_level and !space.favourite) continue;
@@ -2049,9 +2049,6 @@ fn viewSpacesRail(
     if (design.railButton(c, "rail-notifications", .bell, null, self.main_view == .notifications, total_mentions, false, sys, "Notifications")) {
         self.main_view = if (self.main_view == .notifications) .timeline else .notifications;
     }
-    if (design.railButton(c, "rail-media", .folder, null, self.main_view == .media_files, 0, false, sys, "Media and files")) {
-        self.main_view = if (self.main_view == .media_files) .timeline else .media_files;
-    }
     if (design.railButton(c, "rail-add-space", .plus, null, self.space_id == null and self.main_view == .space_overview, 0, true, sys, "Join or create a room")) {
         self.selectSpace(null);
         self.main_view = .space_overview;
@@ -2077,6 +2074,46 @@ fn viewSpacesRail(
     }
 }
 
+fn showsSide(self: *const Workspace, tab: SideTab) bool {
+    return self.side_panel_open and self.side_panel_tab == tab;
+}
+
+fn toggleSide(self: *Workspace, tab: SideTab) void {
+    self.side_panel_open = !self.showsSide(tab);
+    self.side_panel_tab = tab;
+}
+
+/// Shows the media of the room beside the conversation, or on a screen of its own in a compact window.
+fn openMedia(self: *Workspace, c: *ui.Context) void {
+    c.changed = true;
+    if (c.size.w < design.space.compact_breakpoint) {
+        self.main_view = .media_files;
+        return;
+    }
+    self.main_view = .timeline;
+    self.side_panel_open = true;
+    self.side_panel_tab = .files;
+}
+
+fn olderMedia(self: *const Workspace) MediaFiles.Older {
+    if (self.selected == null) return .none;
+    const reader = &self.media_reader;
+    if (reader.loading_older or (reader.finished == 0 and !reader.failed)) return .loading;
+    return if (reader.has_older) .offered else .none;
+}
+
+fn handleMedia(self: *Workspace, c: *ui.Context, action: MediaFiles.Action) void {
+    switch (action) {
+        .none => return,
+        .back => self.main_view = .timeline,
+        .fetch => |f| _ = self.requestFetchMedia(f.source, f.content_type, f.label),
+        .save => |sv| self.openSaveDialogAndSave(sv.source, sv.filename),
+        .show => |content| self.picture_viewer.open(c, content, self.selected),
+        .load_older => _ = self.media_reader.loadOlder(),
+    }
+    c.changed = true;
+}
+
 fn viewSidePanel(
     self: *Workspace,
     c: *ui.Context,
@@ -2089,7 +2126,8 @@ fn viewSidePanel(
     const tk = sys.tokens;
     design.vLine(c, tk.outline_variant);
     ui.key(c, "ws-side-panel");
-    const panel_w = if (self.side_panel_tab == .threads and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
+    const is_wide = self.side_panel_tab == .threads or self.side_panel_tab == .files;
+    const panel_w = if (is_wide and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
     const panel = ui.div(c).column().w(panel_w).hFull().bg(tk.surface_low);
     defer panel.end();
 
@@ -2098,7 +2136,7 @@ fn viewSidePanel(
         const hdr = ui.div(c).row().wFull().h(48).px(8).itemsCenter().gap(4).bg(tk.surface_low);
         if (design.tabButton(c, "sp-details", "Details", self.side_panel_tab == .details, sys)) self.side_panel_tab = .details;
         if (design.tabButton(c, "sp-members", "Members", self.side_panel_tab == .members, sys)) self.side_panel_tab = .members;
-        if (design.tabButton(c, "sp-files", "Files", self.side_panel_tab == .files, sys)) self.side_panel_tab = .files;
+        if (design.tabButton(c, "sp-media", "Media", self.side_panel_tab == .files, sys)) self.side_panel_tab = .files;
         if (design.tabButton(c, "sp-threads", "Threads", self.side_panel_tab == .threads, sys)) self.side_panel_tab = .threads;
         if (design.tabButton(c, "sp-pinned", "Pinned", self.side_panel_tab == .pinned, sys)) self.side_panel_tab = .pinned;
         hdr.end();
@@ -2222,7 +2260,7 @@ fn viewSidePanel(
                 c.changed = true;
             }
             if (ui.button(c, "Media and files", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
-                self.main_view = .media_files;
+                self.openMedia(c);
             }
             if (ui.button(c, "Rooms and Spaces", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.main_view = .space_overview;
@@ -2327,23 +2365,8 @@ fn viewSidePanel(
             }
         },
         .files => {
-            const mf_act = self.media.viewPanel(c, sys, self.media_reader.messages.items, &self.image_cache, &self.playback, is_preview);
-            switch (mf_act) {
-                .fetch => |f| {
-                    _ = self.requestFetchMedia(f.source, f.content_type, f.label);
-                    c.changed = true;
-                },
-                .save => |sv| {
-                    self.openSaveDialogAndSave(sv.source, sv.filename);
-                    c.changed = true;
-                },
-                .show => |content| self.picture_viewer.open(c, content, self.selected),
-                .back, .none => {},
-            }
+            self.handleMedia(c, self.media.viewPanel(c, sys, self.media_reader.messages.items, self.olderMedia(), &self.image_cache, &self.playback, is_preview));
             self.renderTransferBar(c, io, sys, true);
-            if (ui.button(c, "Show all", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
-                self.main_view = .media_files;
-            }
         },
         .pinned => {
             ui.text(c, "Pinned messages", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
@@ -2517,7 +2540,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
         .{ .label = "Open settings", .hint = "Ctrl+,", .id = 0 },
         .{ .label = "Next theme", .hint = "Theme", .id = 1 },
         .{ .label = "Open rooms and Spaces", .hint = "Spaces", .id = 2 },
-        .{ .label = "Media and files", .hint = "Files", .id = 3 },
+        .{ .label = "Media and files", .hint = "Media", .id = 3 },
         .{ .label = "Open connection status", .hint = "Status", .id = 4 },
         .{ .label = "Toggle side panel", .hint = "Panel", .id = 5 },
         .{ .label = "Open threads", .hint = "Threads", .id = 6 },
@@ -2542,7 +2565,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
                 0 => self.main_view = .settings,
                 1 => design.cycleTheme(c, preset, &self.customization),
                 2 => self.main_view = .space_overview,
-                3 => self.main_view = .media_files,
+                3 => self.openMedia(c),
                 4 => self.main_view = .diagnostics,
                 5 => {
                     self.main_view = .timeline;
@@ -2717,6 +2740,8 @@ pub fn view(
     self.are_members_drawn = false;
     self.settleNotice(c);
     const compact = c.size.w < design.space.compact_breakpoint;
+    // The window grew: the media screen is only for compact ones.
+    if (!compact and self.main_view == .media_files) self.openMedia(c);
     const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
     const user_id: Text = if (session) |s| s.user_id else "@alex:example.org";
     const spaces: []const Inbox.Space = if (session == null) &sample_spaces else self.echoes.spaces(c.alloc(), self.worker.rooms.spaces);
@@ -2803,7 +2828,7 @@ pub fn view(
         }
         self.reader.crypto = &self.worker.crypto;
         self.reader.poll(io, root, s, id, self.worker.offline);
-        if (self.main_view == .media_files or (self.side_panel_open and self.side_panel_tab == .files)) {
+        if (self.main_view == .media_files or self.showsSide(.files)) {
             self.media_reader.filter = .media;
             self.media_reader.crypto = &self.worker.crypto;
             self.media_reader.poll(io, root, s, id, self.worker.offline);
@@ -3203,29 +3228,17 @@ pub fn view(
             return action;
         },
         .media_files => {
-            const mf_act = self.media.viewFull(
+            self.handleMedia(c, self.media.viewFull(
                 c,
                 system,
                 if (active) |r| r.title else "Workspace",
                 self.media_reader.messages.items,
+                self.olderMedia(),
                 &self.image_cache,
                 &self.playback,
                 session == null,
                 self.noticeAt(self.roomPlace()),
-            );
-            switch (mf_act) {
-                .back => self.main_view = .timeline,
-                .fetch => |f| {
-                    _ = self.requestFetchMedia(f.source, f.content_type, f.label);
-                    c.changed = true;
-                },
-                .save => |sv| {
-                    self.openSaveDialogAndSave(sv.source, sv.filename);
-                    c.changed = true;
-                },
-                .show => |content| self.picture_viewer.open(c, content, self.selected),
-                .none => {},
-            }
+            ));
             if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
@@ -3388,22 +3401,9 @@ pub fn view(
                 if (design.iconButton(c, "hdr-search", .search, false, system, "Search messages (Ctrl+F)")) {
                     self.openSearch(c);
                 }
-                if (design.iconButton(c, "hdr-threads", .forum, self.side_panel_open and self.side_panel_tab == .threads, system, "Threads")) {
-                    if (self.side_panel_open and self.side_panel_tab == .threads) {
-                        self.side_panel_open = false;
-                    } else {
-                        self.side_panel_open = true;
-                        self.side_panel_tab = .threads;
-                    }
-                }
-                if (design.iconButton(c, "hdr-pinned", .pin, self.side_panel_open and self.side_panel_tab == .pinned, system, "Pinned messages")) {
-                    if (self.side_panel_open and self.side_panel_tab == .pinned) {
-                        self.side_panel_open = false;
-                    } else {
-                        self.side_panel_open = true;
-                        self.side_panel_tab = .pinned;
-                    }
-                }
+                if (design.iconButton(c, "hdr-threads", .forum, self.showsSide(.threads), system, "Threads")) self.toggleSide(.threads);
+                if (design.iconButton(c, "hdr-pinned", .pin, self.showsSide(.pinned), system, "Pinned messages")) self.toggleSide(.pinned);
+                if (design.iconButton(c, "hdr-media", .folder, self.showsSide(.files), system, "Media and files")) self.toggleSide(.files);
                 if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, "Side panel")) {
                     self.side_panel_open = !self.side_panel_open;
                 }
@@ -3418,6 +3418,7 @@ pub fn view(
             if (design.iconButton(c, "hdr-search-m", .search, self.quick_switcher_open, system, "Quick switcher")) {
                 if (self.quick_switcher_open) self.quick_switcher_open = false else self.openQuickSwitcher(c);
             }
+            if (design.iconButton(c, "hdr-media-m", .folder, false, system, "Media and files")) self.openMedia(c);
             if (design.iconButton(c, "hdr-settings-m", .settings, false, system, "Settings")) {
                 self.main_view = .settings;
             }

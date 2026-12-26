@@ -542,16 +542,13 @@ test "a thread and the files of a room have the same player" {
     ws.side_panel_tab = .files;
     try app.waitText("Shared files");
     try expect(has(&app.tester, "Pause"));
-    ws.main_view = .media_files;
-    app.frame();
-    try expect(has(&app.tester, "Pause"));
     try press(&app.tester, "Pause");
     try until(&app, .paused);
     try press(&app.tester, "Play");
     try until(&app, .playing);
     // Not in the list any more once it is deleted.
     try app.hub.receive(flows.plain, flows.bob, "m.room.redaction", "{\"redacts\":\"$event1\"}");
-    try app.waitText("No shared media or files yet");
+    try app.waitText("No media or files here yet.");
     try expectEqual(null, playbackOf(&app).player.?.clip);
 }
 
@@ -563,20 +560,63 @@ test "the files of a room play its videos" {
     const ws = &app.state.workspace;
     try sendVideo(&app, "film.mp4", "");
     try app.waitText("film.mp4");
-    ws.main_view = .media_files;
-    try app.waitText("Shared media");
-    try press(&app.tester, "Play");
-    try until(&app, .playing);
-    try press(&app.tester, "Pause");
-    try until(&app, .paused);
     // Beside the conversation, with the same clip in both.
-    ws.main_view = .timeline;
     ws.side_panel_open = true;
     ws.side_panel_tab = .files;
     try app.waitText("Shared media");
     var players: usize = 0;
     for (app.tester.ctx.a11y_items.items) |item| players += @intFromBool(std.mem.eql(u8, item.label, "Play"));
     try expectEqual(2, players);
+    try pressNth(&app.tester, "Play", 1);
+    try until(&app, .playing);
+    try press(&app.tester, "Pause");
+    try until(&app, .paused);
+}
+
+test "the media panel stays open for the next room, and loads older files on request" {
+    var app: App = undefined;
+    try app.start(1240);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const a = app.hub.arena.allocator();
+    try app.hub.receiveMessage(flows.other, flows.bob, "{\"msgtype\":\"m.file\",\"body\":\"elsewhere.pdf\",\"url\":\"mxc://matrix.test/x\"}");
+    // One more than a page.
+    for (0..51) |i| try app.hub.receiveMessage(flows.plain, flows.bob, try std.fmt.allocPrint(a, "{{\"msgtype\":\"m.file\",\"body\":\"file{d}.pdf\",\"url\":\"mxc://matrix.test/f{d}\"}}", .{ i, i }));
+    try app.waitText("file50.pdf");
+
+    try press(&app.tester, "Media and files");
+    try app.waitText("Load older");
+    const list = &ws.media_reader.messages;
+    try expectEqual(50, list.items.len);
+    try expectEqualStrings("file1.pdf", list.items[0].body);
+    // The newest is at the top, so older ones appear where the button was.
+    try expect(inPanel(&app, "file50.pdf").?.y < inPanel(&app, "file1.pdf").?.y);
+    const before = inPanel(&app, "file1.pdf").?.y;
+    app.tester.ctx.focus = nth(&app.tester, "Load older", 0).?;
+    app.tester.key(.enter);
+    for (0..4000) |_| {
+        app.frame();
+        if (inPanel(&app, "file0.pdf") != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try expectEqual(51, list.items.len);
+    try expectEqual(before, inPanel(&app, "file1.pdf").?.y);
+    try app.waitGone("Load older");
+
+    try app.open(flows.other);
+    for (0..4000) |_| {
+        app.frame();
+        if (inPanel(&app, "elsewhere.pdf") != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try expect(inPanel(&app, "file50.pdf") == null);
+}
+
+fn inPanel(app: *App, text: Text) ?ui.Rect {
+    for (app.tester.ctx.nodes.items) |node| {
+        if (node.content == .text and node.rect.x > 1240 - design.space.thread_panel and std.mem.eql(u8, node.content.text.str, text)) return node.rect;
+    }
+    return null;
 }
 
 test "what cannot play here keeps its card" {
