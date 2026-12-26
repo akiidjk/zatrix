@@ -41,8 +41,10 @@ fn wait(app: *App, comptime ready: fn (*App) bool) !void {
     return error.Timeout;
 }
 
+/// A sync may come in the middle of `addSpace`. The name is the last of its state.
 fn hasSpace(app: *App) bool {
-    return app.state.workspace.worker.rooms.spaces.len > 0;
+    const spaces = app.state.workspace.worker.rooms.spaces;
+    return spaces.len > 0 and std.mem.eql(u8, spaces[0].title, "Garden");
 }
 
 fn isLinked(app: *App) bool {
