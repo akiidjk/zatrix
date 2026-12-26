@@ -571,11 +571,8 @@ pub const State = struct {
             const bar = ui.div(c).row().wFull().h(46).itemsCenter().justifyBetween().px(if (compact_bar) 12 else 20).bg(tk.surface_lowest);
             defer bar.end();
             design.brand(c);
-            const right = ui.div(c).row().itemsCenter().gap(8);
-            defer right.end();
-            _ = design.themeCycleButton(c, "auth-theme", &self.gallery.preset, &self.workspace.customization, system);
-            if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
-                self.components = !self.components;
+            if (self.components and self.pending == null and design.link(c, "Back")) {
+                self.components = false;
                 self.clearSecrets();
             }
         }
@@ -873,7 +870,7 @@ pub fn settleRequest(state: *State, tester: *ui.Tester) !void {
 }
 
 test "dark by default, components change the app theme without losing the form" {
-    var state: State = .{ .io = std.testing.io };
+    var state: State = .{ .io = std.testing.io, .components = true };
     defer state.deinit();
     state.user.set("alice");
     var tester: ui.Tester = undefined;
@@ -881,8 +878,6 @@ test "dark by default, components change the app theme without losing the form" 
     defer tester.deinit();
     tester.settle(0.2);
     try std.testing.expect(tester.ctx.theme.dark);
-    try tester.clickText("UI components");
-    tester.settle(0.2);
     try std.testing.expect(tester.hasText("Buttons"));
     try tester.clickText("Paper");
     tester.settle(0.2);
@@ -890,6 +885,7 @@ test "dark by default, components change the app theme without losing the form" 
     try tester.clickText("Back");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Sign in"));
+    try std.testing.expect(!tester.hasText("UI components"));
     try std.testing.expectEqualStrings("alice", state.user.text());
     try std.testing.expect(!tester.ctx.theme.dark);
 }
@@ -4516,7 +4512,7 @@ test "the connection page is off the rail, and shows a way to it when something 
     };
 }
 
-test "sign-in screen theme toggle, password reveal scrub, and the card of a locked keyring" {
+test "sign-in screen header stays clean, password reveal scrubs undo, and locked keyring shows card" {
     var state: State = .{ .io = std.testing.io };
     defer state.deinit();
     state.user.set("@alex:zatrix.dev");
@@ -4525,13 +4521,7 @@ test "sign-in screen theme toggle, password reveal scrub, and the card of a lock
     defer tester.deinit();
     tester.settle(0.2);
 
-    // Subtle theme cycler on sign-in switches Mono -> Paper -> Cobalt without losing input.
-    try std.testing.expect(tester.hasText("Mono"));
-    try tester.clickText("Mono");
-    tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Paper"));
-    try std.testing.expect(!tester.ctx.theme.dark);
-    try std.testing.expectEqualStrings("@alex:zatrix.dev", state.user.text());
+    try std.testing.expect(!tester.hasText("Mono") and !tester.hasText("UI components"));
 
     // Password reveal toggles masking while NanoUI keeps no undo history.
     try tester.clickText("Enter password");

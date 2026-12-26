@@ -1201,19 +1201,6 @@ pub fn cycleTheme(c: *ui.Context, preset: *usize, custom: *ThemeCustomization) v
     c.changed = true;
 }
 
-pub fn themeCycleButton(c: *ui.Context, key_str: []const u8, preset: *usize, custom: *ThemeCustomization, sys: System) bool {
-    ui.key(c, key_str);
-    const box = ui.div(c).row().px(8).py(4).gap(5).itemsCenter().rounded(radii.sm).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).hover(sys.tokens.surface_high).tooltip("Next theme", .{}).control();
-    icon(c, .contrast, 14, sys.tokens.on_surface_variant);
-    ui.text(c, sys.name, .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
-    box.end();
-    if (box.clicked()) {
-        cycleTheme(c, preset, custom);
-        return true;
-    }
-    return false;
-}
-
 pub fn skeletonRoomRow(c: *ui.Context, key_str: []const u8, sys: System, alpha: f32) void {
     ui.key(c, key_str);
     const tk = sys.tokens;
