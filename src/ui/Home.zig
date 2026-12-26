@@ -15,6 +15,8 @@ pub const Data = struct {
     is_offline: bool,
     /// No room is known yet, so nothing says that the user is up to date.
     is_loading: bool,
+    /// The storage gave no rooms.
+    has_failed: bool,
     /// The room behind this page.
     active: ?Text,
 };
@@ -94,13 +96,14 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             design.roomRow(c, sys, Workspace.initial(room.title), room.title, detail(c, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false);
             row.end();
             pick(c, row, room.id, room.title, data.is_live, &action);
+            if (room.encrypted) design.describeEncrypted(c, row);
         };
         if (waiting > max_waiting) ui.text(c, c.print("And {d} more, in the list of rooms", .{waiting - max_waiting}), .{ .size = 12, .color = tk.on_surface_variant });
         if (waiting == 0) {
             const row = ui.div(c).row().wFull().px(14).py(12).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low);
             defer row.end();
-            design.icon(c, .check_circle, 16, if (data.is_loading) tk.on_surface_variant else tk.success);
-            ui.text(c, if (data.is_loading) "Loading rooms…" else "You're all caught up", .{ .size = 13 });
+            design.icon(c, if (data.has_failed) .warning else .check_circle, 16, if (data.has_failed) tk.warning else if (data.is_loading) tk.on_surface_variant else tk.success);
+            ui.text(c, if (data.has_failed) "The rooms could not be loaded" else if (data.is_loading) "Loading rooms…" else "You're all caught up", .{ .size = 13 });
         }
     }
 

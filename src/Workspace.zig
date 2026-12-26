@@ -1699,7 +1699,10 @@ fn trustChanged(self: *Workspace, user_id: Text, device_id: Text, done: bool, pl
     const inspected = self.inspected_devices orelse return false;
     if (!std.mem.eql(u8, inspected.user_id, user_id)) return false;
     if (!done) {
-        const is_open = if (self.main_view == .settings) self.settings.tab == .account else self.main_view == .timeline and self.side_panel_open and self.side_panel_tab == .members;
+        const is_open = if (place == .settings)
+            self.main_view == .settings and self.settings.tab == .account
+        else
+            self.main_view == .timeline and self.side_panel_open and self.side_panel_tab == .members and std.meta.eql(place, self.roomPlace());
         for (inspected.devices) |*device| if (std.mem.eql(u8, device.device_id, device_id)) {
             device.failed = true;
             return is_open;
@@ -3056,6 +3059,7 @@ pub fn view(
                 .is_live = session != null,
                 .is_offline = self.worker.offline,
                 .is_loading = session != null and rooms.len == 0 and !self.worker.ready and !self.worker.offline,
+                .has_failed = rooms.len == 0 and self.worker.storage_failed,
                 .active = if (active) |r| r.title else null,
             })) {
                 .back => self.main_view = .timeline,

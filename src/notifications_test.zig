@@ -629,6 +629,11 @@ test "the notifications view does not wait for rooms that the storage cannot giv
     app.tester.settle(0.05);
     try std.testing.expect(!app.tester.hasText("Loading rooms…") and !app.tester.hasText("You're all caught up"));
     try std.testing.expect(app.tester.hasText("The rooms could not be loaded"));
+    // Nor does Home.
+    app.state.workspace.main_view = .home;
+    app.tester.ctx.changed = true;
+    app.tester.settle(0.05);
+    try std.testing.expect(!app.tester.hasText("Loading rooms…") and app.tester.hasText("The rooms could not be loaded"));
 }
 
 test "notification settings warn about full content and say when the system has none" {

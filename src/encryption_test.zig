@@ -747,7 +747,8 @@ test "the settings list the own devices, and one of them is verified or blocked"
     try step(&c, .confirm);
     try step(&a, .confirm);
     try meet(&a, &c, .done);
-    try a.waitText("Verified");
+    try a.waitText("2 devices");
+    try std.testing.expect(!a.tester.hasText("Unverified"));
 }
 
 test "a failure about devices is told once, in the room where it was asked for" {
@@ -789,6 +790,13 @@ test "a failure about devices is told once, in the room where it was asked for" 
     ws.main_view = .timeline;
     a.frame();
     try std.testing.expect(a.tester.containsText("Action failed: "));
+
+    // The panel of a room does not stand in for the settings.
+    ws.side_panel_open = true;
+    a.frame();
+    _ = ws.submitFrom(.settings, .{ .set_device_trust = .{ .user_id = ws.inspected_devices.?.user_id, .device_id = ws.inspected_devices.?.devices[0].device_id, .trust = .blacklisted } }) orelse return error.SubmitRefused;
+    try a.settled();
+    try std.testing.expectEqual(.settings, std.meta.activeTag(ws.action_notice.?.place));
 
     // An answer about somebody who is no longer asked about changes nothing.
     try std.testing.expectEqualStrings(bob, ws.inspected_devices.?.user_id);
