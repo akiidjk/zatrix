@@ -19,6 +19,8 @@ at: ui.Rect = .{},
 focus: u64 = 0,
 
 pub const Choice = union(enum) {
+    /// The page of a Space.
+    details,
     open,
     favourite: bool,
     notify: Mode,
@@ -127,7 +129,8 @@ fn fill(self: *const RoomMenu, a: std.mem.Allocator, out: *std.ArrayList(Entry),
     const favourite = if (room) |r| r.favourite else space.?.favourite;
     switch (self.page) {
         .main => {
-            try out.append(a, .{ .label = "Open", .icon = if (space != null) .spaces else .forum, .act = .{ .choose = .open } });
+            if (space != null) try out.append(a, .{ .label = "Details", .icon = .spaces, .act = .{ .choose = .details } });
+            try out.append(a, .{ .label = "Open", .icon = .forum, .act = .{ .choose = .open } });
             try out.append(a, .{ .label = if (favourite) "Remove from favourites" else "Add to favourites", .icon = .star, .act = .{ .choose = .{ .favourite = !favourite } } });
             if (room) |r| if (r.notify_mode != null) try out.append(a, .{ .label = "Notifications", .icon = .bell, .act = .{ .turn = .notify } });
             if (space) |s| if (s.can_add) {

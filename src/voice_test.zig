@@ -99,6 +99,120 @@ test "one click records, the next one finishes, and the message has its sound, l
     }
 }
 
+fn waitUpload(app: *App, count: usize) !void {
+    for (0..4000) |_| {
+        app.tester.settle(0.05);
+        if (app.hub.count("/send/m.room.message/") == count) return;
+        try io.sleep(.fromMilliseconds(2), .awake);
+    }
+    return error.Timeout;
+}
+
+test "Send sends a recording that still runs, in one step" {
+    const Way = enum { button, enter, leave };
+    for ([_]f32{ 1040, 420 }) |width| {
+        var app: App = undefined;
+        try app.start(width);
+        defer app.deinit();
+        const ws = &app.state.workspace;
+        const t = &app.tester;
+        for (std.enums.values(Way), 1..) |way, count| {
+            errdefer std.debug.print("{t} at {d}\n", .{ way, width });
+            const draft = ws.draftFor(flows.plain).?;
+            // Others would not see a text with it. Enter sends what was written, if there is any.
+            draft.set(if (way == .button) "written before" else "");
+            try press(t, "Record a voice message");
+            try waitSound(t, ws);
+            if (way == .enter) t.key(.enter) else try t.clickText("Send");
+            // Also if the user goes on at once.
+            if (way == .leave) try app.open(flows.other);
+            for (0..4000) |_| {
+                t.settle(0.05);
+                try expect(ws.staged_attachment == null);
+                if (ws.voices.recorder == null) break;
+                try io.sleep(.fromMilliseconds(2), .awake);
+            } else return error.Timeout;
+            try expect(ws.staged_attachment == null and ws.voices.kept.items.len == 0);
+            if (way == .leave) try app.open(flows.plain);
+            try std.testing.expectEqualStrings(if (way == .button) "written before" else "", ws.draftFor(flows.plain).?.text());
+            try waitUpload(&app, count);
+            try expectEqual(count, app.hub.count("/media/v3/upload"));
+            try expect(wasReceived(&app.hub, "\"org.matrix.msc3245.voice\":{}"));
+        }
+        // All in the room they were made for.
+        const messages = &ws.reader.messages;
+        for (0..4000) |_| {
+            t.settle(0.05);
+            var voices: usize = 0;
+            for (messages.items) |message| voices += @intFromBool(message.waveform != null);
+            if (voices == 3) break;
+            try io.sleep(.fromMilliseconds(2), .awake);
+        } else return error.Timeout;
+    }
+}
+
+test "a recording that could not be sent is kept to try again" {
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    try press(t, "Record a voice message");
+    try waitSound(t, ws);
+    try t.clickText("Send");
+    for (0..4000) |_| {
+        ws.worker.storage_failed = true;
+        t.settle(0.05);
+        if (ws.voices.recorder == null) break;
+        try io.sleep(.fromMilliseconds(2), .awake);
+    } else return error.Timeout;
+    ws.worker.storage_failed = false;
+    t.settle(0.05);
+    try expect(t.hasText("Could not start the upload."));
+    try expect(ws.staged_attachment.?.voice != null);
+    try expectEqual(0, app.hub.count("/media/v3/upload"));
+    try t.clickText("Send");
+    try waitUpload(&app, 1);
+}
+
+test "a text is written and sent while it records" {
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    try press(t, "Record a voice message");
+    try waitSound(t, ws);
+    t.typeText("one moment");
+    t.key(.enter);
+    try app.waitText("one moment");
+    try expect(ws.voices.recorder != null and !ws.voices.finishing);
+    try expectEqual(0, app.hub.count("/media/v3/upload"));
+}
+
+test "Send with nothing recorded says so and sends nothing" {
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    ws.voices.input = .silent;
+    try press(t, "Record a voice message");
+    try waitSound(t, ws);
+    try t.clickText("Send");
+    try waitEnd(t, ws);
+    try expect(t.hasText("The microphone gave only silence. Check that it is not muted and that Zatrix may use it."));
+    // Before the microphone is even open.
+    try press(t, "Record a voice message");
+    try waitSound(t, ws);
+    ws.voices.recorder.?.state.store(.opening, .release);
+    try t.clickText("Send");
+    try waitEnd(t, ws);
+    try expect(t.hasText("The recording was too short."));
+    try expect(ws.staged_attachment == null and ws.voices.kept.items.len == 0);
+    try expectEqual(0, app.hub.count("/media/v3/upload"));
+}
+
 test "a recording stays with its room, and Cancel or signing out drops it" {
     var app: App = undefined;
     try app.start(1040);

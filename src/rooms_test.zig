@@ -20,16 +20,29 @@ const tag_path = user_path ++ "rooms/%21other%3Amatrix.test/tags/m.favourite";
 const child_path = rooms_path ++ "%21space%3Amatrix.test/state/m.space.child/";
 
 fn addSpace(app: *App) !void {
+    try addSpaceAs(app, space, "{\"name\":\"Garden\"}");
+    try wait(app, hasSpace);
+}
+
+fn addSpaceAs(app: *App, id: Text, name: Text) !void {
     {
         app.hub.mutex.lockUncancelable(io);
         defer app.hub.mutex.unlock(io);
-        try app.hub.rooms.append(app.hub.arena.allocator(), .{ .id = space, .encrypted = false, .members = &.{alice} });
+        try app.hub.rooms.append(app.hub.arena.allocator(), .{ .id = id, .encrypted = false, .members = &.{alice} });
     }
-    try app.hub.setState(space, "m.room.create", "", alice, "{\"room_version\":\"11\",\"type\":\"m.space\"}");
-    try app.hub.setState(space, "m.room.member", alice, alice, "{\"membership\":\"join\"}");
-    try app.hub.setState(space, "m.room.power_levels", "", alice, "{\"users\":{\"" ++ alice ++ "\":100}}");
-    try app.hub.setState(space, "m.room.name", "", alice, "{\"name\":\"Garden\"}");
-    try wait(app, hasSpace);
+    try app.hub.setState(id, "m.room.create", "", alice, "{\"room_version\":\"11\",\"type\":\"m.space\"}");
+    try app.hub.setState(id, "m.room.member", alice, alice, "{\"membership\":\"join\"}");
+    try app.hub.setState(id, "m.room.power_levels", "", alice, "{\"users\":{\"" ++ alice ++ "\":100}}");
+    try app.hub.setState(id, "m.room.name", "", alice, name);
+}
+
+fn waitLabel(app: *App, label: Text) !void {
+    for (0..4000) |_| {
+        app.frame();
+        if (labelled(app, label) != null) return;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    return error.Timeout;
 }
 
 fn wait(app: *App, comptime ready: fn (*App) bool) !void {
@@ -153,6 +166,13 @@ test "the menu of a room lists it in a Space, takes it out, and asks before leav
     try addSpace(&app);
     try app.waitText("Aardvark");
     try menu(&app, "Aardvark");
+    // What there is to do with a room is here, and no row has a button for it. This server sends no
+    // push rules, so the notifications have a test of their own.
+    for ([_]Text{ "Open", "Add to favourites", "Invite people", "Spaces", "Room settings", "Copy link", "Copy ID", "Leave room" }) |entry| {
+        if (!t.hasText(entry)) std.debug.print("missing: {s}\n", .{entry});
+        try expect(t.hasText(entry));
+    }
+    try expect(labelled(&app, "Room actions") == null);
     try app.click("Spaces");
     try app.click("Add to Garden");
     try expect(!t.hasText("Copy ID"));
@@ -172,6 +192,109 @@ test "the menu of a room lists it in a Space, takes it out, and asks before leav
     try expect(t.hasText("Copy ID"));
     app.escape();
     try expect(!t.hasText("Copy ID"));
+}
+
+test "a Space on the rail opens the room that was last open in it" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    const yard = "!yard:matrix.test";
+    try app.hub.setState(room, "m.room.name", "", alice, "{\"name\":\"Zebra\"}");
+    try app.hub.setState(other, "m.room.name", "", alice, "{\"name\":\"Aardvark\"}");
+    for ([_]Text{ room, other }) |id| try app.hub.setState(space, "m.space.child", id, alice, "{\"via\":[\"matrix.test\"]}");
+    try addSpace(&app);
+    try app.waitText("Aardvark");
+    try app.waitText("Zebra");
+
+    // At first the topmost room of the list, whatever was open.
+    const is_zebra_first = t.findText("Zebra").?.y < t.findText("Aardvark").?.y;
+    const first: Text = if (is_zebra_first) room else other;
+    const second: Text = if (is_zebra_first) other else room;
+    try app.click(if (is_zebra_first) "Aardvark" else "Zebra");
+    try expectEqualStrings(second, ws.selected.?);
+    try app.clickLabel("Garden");
+    try expectEqual(.timeline, ws.main_view);
+    try expect(!t.hasText("Rooms in this Space"));
+    try expectEqualStrings(space, ws.space_id.?);
+    try expectEqualStrings(first, ws.selected.?);
+
+    // Each Space has its own.
+    try app.click(if (is_zebra_first) "Aardvark" else "Zebra");
+    try app.hub.setState(yard, "m.space.child", first, alice, "{\"via\":[\"matrix.test\"]}");
+    try addSpaceAs(&app, yard, "{\"name\":\"Yard\"}");
+    try waitLabel(&app, "Yard");
+    try app.clickLabel("Yard");
+    try expectEqualStrings(yard, ws.space_id.?);
+    try expectEqualStrings(first, ws.selected.?);
+    try app.clickLabel("Garden");
+    try expectEqualStrings(second, ws.selected.?);
+    // A room from elsewhere is not one of the Space.
+    try app.clickLabel("Yard");
+    ws.pending_select = try std.heap.c_allocator.dupe(u8, second);
+    app.frame();
+    try app.clickLabel("Garden");
+    try app.clickLabel("Yard");
+    try expectEqualStrings(first, ws.selected.?);
+
+    // One that was left is not opened again.
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        app.hub.left = second;
+    }
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            return x.state.workspace.worker.rooms.items.len == 1;
+        }
+    }.ready);
+    try app.clickLabel("Garden");
+    try expectEqual(.timeline, ws.main_view);
+    try expectEqualStrings(first, ws.selected.?);
+
+    // Without a room, there is where to find or make one.
+    try addSpaceAs(&app, "!field:matrix.test", "{\"name\":\"Field\"}");
+    try waitLabel(&app, "Field");
+    try app.clickLabel("Field");
+    try expectEqual(.space_overview, ws.main_view);
+    try app.clickLabel("Create or join a room");
+    try app.click("New room in this Space");
+    try expect(t.hasText("New room in Field"));
+}
+
+test "Details in the menu of a Space opens its page, whose head has two buttons" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    try app.hub.setState(space, "m.space.child", room, alice, "{\"via\":[\"matrix.test\"]}");
+    try addSpace(&app);
+    // It has a tab of that name.
+    ws.side_panel_open = false;
+    app.frame();
+    const button = labelled(&app, "Garden").?;
+    t.secondaryClick(button.x + 5, button.y + 5);
+    app.frame();
+    try expect(t.findText("Details").?.y < t.findText("Add to favourites").?.y);
+    try app.click("Details");
+    try expect(ws.main_view == .space_overview and t.hasText("Rooms in this Space"));
+    try expectEqualStrings(space, ws.space_id.?);
+    for ([_]f32{ 1160, 700, 375 }) |width| {
+        t.resize(width, 900);
+        app.frame();
+        for ([_]Text{ "Invite people", "Space settings" }) |label| {
+            const rect = labelled(&app, label) orelse return error.MissingButton;
+            try expect(rect.x + rect.w <= width);
+            try expect(!t.hasText(label));
+        }
+        for ([_]Text{ "Settings", "Add room", "Create room" }) |text| try expect(!t.hasText(text));
+        try expect(labelled(&app, "Space actions") == null);
+    }
+    // No list is beside it now, so this has what the list offers.
+    try app.clickLabel("Create or join");
+    for ([_]Text{ "New room in this Space", "Add an existing room" }) |entry| try expect(t.hasText(entry));
 }
 
 test "a Space has a menu too, and can be a favourite" {
@@ -204,7 +327,8 @@ test "a room is created in a Space, and existing ones are added" {
     try app.hub.setState(other, "m.room.name", "", alice, "{\"name\":\"Aardvark\"}");
     try addSpace(&app);
     try app.click("G");
-    try app.click("Create room");
+    try app.clickLabel("Create or join a room");
+    try app.click("New room in this Space");
     try app.waitText("New room in Garden");
     t.typeText("Greenhouse");
     app.frame();
@@ -226,8 +350,8 @@ test "a room is created in a Space, and existing ones are added" {
     }.ready);
     try expect(app.state.workspace.main_view == .timeline and std.mem.startsWith(u8, app.state.workspace.selected.?, "!created"));
 
-    try app.click("Garden");
-    try app.click("Add room");
+    try app.clickLabel("Create or join a room");
+    try app.click("Add an existing room");
     try app.click("Add");
     try wait(&app, struct {
         fn ready(x: *App) bool {
@@ -263,14 +387,14 @@ test "people are invited to a Space, whose settings are its own" {
     try expectEqualStrings(space, ws.space_id.?);
 
     // Escape goes back there too.
-    try app.click("Settings");
+    try app.clickLabel("Space settings");
     try app.waitText("Members and roles");
     app.escape();
     try expect(ws.main_view == .space_overview and ws.managed_space == null);
     try expectEqualStrings(space, ws.space_id.?);
 
     // Once the Space is gone, its settings do not turn into those of a room.
-    try app.click("Settings");
+    try app.clickLabel("Space settings");
     try app.waitText("Members and roles");
     {
         app.hub.mutex.lockUncancelable(io);
@@ -299,12 +423,14 @@ test "the overview of a Space tells about it and its rooms" {
     try app.hub.setState(other, "m.room.join_rules", "", alice, "{\"join_rule\":\"public\"}");
     try addSpace(&app);
     try app.click("G");
+    try app.clickLabel("Space overview");
     try app.waitText("Everything that grows");
     for ([_]Text{ "#garden:matrix.test", "Ants", "Public" }) |text| try expect(t.hasText(text));
 
     // Nothing of one Space is left in the dialog of another.
     const create = &app.state.workspace.create;
-    try app.click("Create room");
+    try app.clickLabel("Create or join a room");
+    try app.click("New room in this Space");
     create.name.set("Draft");
     create.access = .public;
     app.escape();
@@ -316,8 +442,9 @@ test "the overview of a Space tells about it and its rooms" {
     try expect(!create.is_open);
 
     // A menu that could not change the Space says so where the user is.
-    const button = labelled(&app, "Room actions").?;
-    t.click(button.x + 5, button.y + 5);
+    try expect(labelled(&app, "Room actions") == null);
+    const row = labelled(&app, "Open Aardvark").?;
+    t.secondaryClick(row.x + 5, row.y + 5);
     app.frame();
     app.hub.fault = .{ .match = child_path, .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\"}" };
     try app.click("Spaces");

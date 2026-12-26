@@ -6,6 +6,7 @@ const EncryptionSetup = @import("EncryptionSetup.zig");
 const Profile = @import("Profile.zig");
 const Avatars = @import("Avatars.zig");
 const Dialog = @import("Dialog.zig");
+const ConnectionStates = @import("ConnectionStates.zig");
 const PushRules = @import("../client/PushRules.zig");
 const Palette = design.Palette;
 const Settings = @This();
@@ -18,6 +19,7 @@ pub const Tab = enum(usize) {
     shortcuts = 4,
     privacy = 5,
     chat = 6,
+    connection = 7,
 
     fn label(self: Tab) []const u8 {
         return switch (self) {
@@ -28,6 +30,7 @@ pub const Tab = enum(usize) {
             .shortcuts => "Keyboard shortcuts",
             .privacy => "Privacy",
             .chat => "Chat",
+            .connection => "Connection",
         };
     }
 
@@ -40,6 +43,7 @@ pub const Tab = enum(usize) {
             .shortcuts => "Shortcuts",
             .privacy => "Privacy",
             .chat => "Chat",
+            .connection => "Connection",
         };
     }
 
@@ -52,6 +56,7 @@ pub const Tab = enum(usize) {
             .shortcuts => .keyboard,
             .privacy => .eye_off,
             .chat => .forum,
+            .connection => .link,
         };
     }
 };
@@ -71,6 +76,7 @@ pub const E2EEState = struct {
     /// Those of the user, once they are read.
     devices: ?[]const Device = null,
     device_id: []const u8 = "",
+    connection: ConnectionStates.Status = .{},
 };
 
 pub const Device = @import("../Workspace.zig").InspectedDevices.DeviceEntry;
@@ -79,8 +85,8 @@ pub const Action = union(enum) {
     none,
     close,
     sign_out,
-    open_connection,
     retry_crypto,
+    retry_connection,
     verification_step: struct {
         user_id: []const u8,
         flow_id: []const u8,
@@ -120,7 +126,7 @@ saved_notice: bool = false,
 /// The choices could not be written to disk.
 save_failed: bool = false,
 
-const all_tabs = [_]Tab{ .appearance, .chat, .account, .notifications, .accessibility, .shortcuts, .privacy };
+const all_tabs = [_]Tab{ .appearance, .chat, .account, .notifications, .accessibility, .shortcuts, .privacy, .connection };
 
 /// What outlives the session and the program.
 pub const Choices = struct {
@@ -270,6 +276,9 @@ pub fn view(
         .shortcuts => self.viewShortcuts(c, sys),
         .privacy => self.viewPrivacy(c, sys),
         .chat => viewChat(c, sys, &custom.chat, compact),
+        .connection => if (ConnectionStates.view(c, sys, e2ee.connection)) {
+            action = .retry_connection;
+        },
     }
     inner.end();
     scroll.end();
@@ -732,16 +741,6 @@ fn viewAccount(
     sec_card.end();
 
     if (e2ee.devices) |devices| if (e2ee.status == .ready) viewDevices(c, sys, devices, e2ee.device_id, &action);
-    const con_card = design.sectionCard(c, sys);
-    const con_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
-    const con_col = ui.div(c).column().grow().gap(2);
-    ui.text(c, "Connection", .{ .size = 13, .weight = .semibold });
-    ui.text(c, "Sync, encryption keys and messages that wait to be sent.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
-    con_col.end();
-    if (ui.button(c, "Connection details", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action = .open_connection;
-    con_row.end();
-    con_card.end();
-
     const out_card = design.sectionCard(c, sys);
     const out_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
     const out_col = ui.div(c).column().grow().gap(2);

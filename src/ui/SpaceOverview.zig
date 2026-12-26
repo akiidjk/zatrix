@@ -243,16 +243,12 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             if (!compact and ui.button(c, "Join a room", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action = .{ .create = .join };
             if (ui.button(c, "Create", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) action = .create_menu;
         }
-        if (data.space) |space| if (data.is_live) {
-            if (!compact and ui.button(c, "Settings", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action = .settings;
-            if (!compact and ui.button(c, "Invite people", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action = .invite;
-            if (space.can_add) {
-                if (!compact and ui.button(c, "Add room", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action = .{ .create = .add_rooms };
-                if (ui.button(c, "Create room", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) action = .{ .create = .room };
-            }
-            // The menu has what a narrow header has no room for.
-            if (compact and design.iconButton(c, "sp-menu", .more, false, sys, "Space actions")) action = .{ .menu = space.id };
-        };
+        if (data.space != null and data.is_live) {
+            // The room list has it in a wide window.
+            if (compact and design.iconButton(c, "sp-create", .plus, false, sys, "Create or join")) action = .create_menu;
+            if (design.iconButton(c, "sp-invite", .users, false, sys, "Invite people")) action = .invite;
+            if (design.iconButton(c, "sp-settings", .settings, false, sys, "Space settings")) action = .settings;
+        }
         header.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -499,10 +495,7 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             }
             row.main.end();
             const end = (if (is_wide) ui.div(c).row().w(action_w) else ui.div(c).row()).itemsCenter().justifyEnd().gap(4);
-            if (joined) |id| {
-                ui.text(c, "Joined", .{ .size = 12, .color = tk.on_surface_variant });
-                if (data.is_live and design.iconButton(c, "row-menu", .more, false, sys, if (room.is_space) "Space actions" else "Room actions")) action.* = .{ .menu = id };
-            } else self.viewRoomAction(c, sys, room, action);
+            if (joined != null) ui.text(c, "Joined", .{ .size = 12, .color = tk.on_surface_variant }) else self.viewRoomAction(c, sys, room, action);
             end.end();
             if (joined) |id| row.end(data, id, room.is_space, action) else row.box.end();
         }

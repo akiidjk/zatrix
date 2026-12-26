@@ -2694,7 +2694,7 @@ test "sidebar omits room filter pills, filters direct messages, and Clear filter
     try std.testing.expect(tester.hasText("Engineering"));
 }
 
-test "the spaces rail, space overview, media files, and diagnostics views" {
+test "the spaces rail, space overview, media files, and connection views" {
     var state: State = .{ .io = std.testing.io, .preview = true };
     defer state.deinit();
     var tester: ui.Tester = undefined;
@@ -2702,8 +2702,12 @@ test "the spaces rail, space overview, media files, and diagnostics views" {
     defer tester.deinit();
     tester.settle(0.2);
 
-    // Space Overview via rail monogram
+    // The rail goes to a room of the Space, and its name above the rooms to its page.
     try tester.clickText("ZC");
+    tester.settle(0.2);
+    try std.testing.expectEqual(.timeline, state.workspace.main_view);
+    try std.testing.expect(!tester.hasText("Rooms in this Space"));
+    try clickRect(&tester, labelRect(&tester, "Space overview", 0));
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Zatrix Core"));
     try std.testing.expect(tester.hasText("Rooms in this Space"));
@@ -2713,6 +2717,7 @@ test "the spaces rail, space overview, media files, and diagnostics views" {
     // Back to timeline & open contextual side panel -> Threads + Media
     try clickRect(&tester, labelRect(&tester, "Back to timeline", main_area));
     tester.settle(0.2);
+    try tester.clickText("Zatrix design");
     state.workspace.side_panel_open = true;
     state.workspace.side_panel_tab = .threads;
     tester.ctx.changed = true;
@@ -2726,13 +2731,15 @@ test "the spaces rail, space overview, media files, and diagnostics views" {
     try std.testing.expect(tester.hasText("Shared files"));
     try std.testing.expect(!tester.hasText("Show all"));
 
-    // Diagnostics screen
-    state.workspace.main_view = .diagnostics;
+    // The connection is a tab of the settings
+    state.workspace.settings.is_open = true;
+    state.workspace.settings.tab = .connection;
     tester.ctx.changed = true;
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Connection"));
     try std.testing.expect(tester.hasText("Updating conversations"));
     try std.testing.expect(tester.hasText("Messages waiting to be sent (0)"));
+    state.workspace.settings.is_open = false;
 
     // Home welcome view
     state.workspace.main_view = .home;
@@ -4135,6 +4142,13 @@ const SpaceUi = struct {
         self.tester.settle(0.05);
     }
 
+    /// The page of the Space.
+    fn details(self: *SpaceUi) !void {
+        try self.click("A");
+        try self.wait("Show all");
+        try self.clickLabel("Space overview");
+    }
+
     fn explore(self: *SpaceUi) void {
         self.state.workspace.main_view = .space_overview;
         self.tester.ctx.changed = true;
@@ -4185,16 +4199,14 @@ test "no Space looks selected once it was left, in whichever way" {
     try s.start();
     defer s.deinit();
     const accent = s.tester.ctx.theme.accent;
-    const Way = enum { home, again, back, escape, direct };
+    const Way = enum { home, back, escape, direct };
     for (std.enums.values(Way)) |way| {
-        try s.click("A");
-        try s.wait("Show all");
+        try s.details();
         s.tester.moveTo(600, 5);
         s.tester.settle(0.3);
         try std.testing.expectApproxEqAbs(accent.r, (try s.railStyle("Acme")).background.?.r, 0.01);
         switch (way) {
             .home => s.home(),
-            .again => try s.click("A"),
             .back => try s.clickLabel("Back to timeline"),
             .escape => _ = s.tester.shortcut(.{ .key = ui.Shortcut.escape }),
             .direct => {
@@ -4217,7 +4229,7 @@ test "a Space lists unjoined rooms, joins through their via servers, knocks, and
     var s: SpaceUi = .{};
     try s.start();
     defer s.deinit();
-    try s.click("A");
+    try s.details();
     try s.wait("Open lab");
     try std.testing.expect(s.has("Knock room") and s.has("Closed room") and s.has("Invite only"));
     try std.testing.expect(s.has("first line") and !s.has("first line\nsecond line"));
@@ -4246,7 +4258,7 @@ test "a failed Space listing can be retried, and a late one is ignored" {
     try s.start();
     defer s.deinit();
     s.hub.fail.store(true, .release);
-    try s.click("A");
+    try s.details();
     try s.wait("Could not load rooms: server error");
     s.hub.fail.store(false, .release);
     try s.click("Retry");
@@ -4255,7 +4267,7 @@ test "a failed Space listing can be retried, and a late one is ignored" {
     s.home();
     s.hub.hold.store(true, .release);
     const before = s.hub.listings.load(.acquire);
-    try s.click("A");
+    try s.details();
     try waitCount(&s.state, &s.tester, &s.hub.listings, before + 1);
     try s.wait("Loading rooms…");
     s.home();
@@ -4292,8 +4304,7 @@ test "a Space is created without encryption, and sign-out forgets the selected o
     var s: SpaceUi = .{};
     try s.start();
     defer s.deinit();
-    try s.clickLabel("Create or join");
-    try s.click("New Space");
+    try s.clickLabel("New Space");
     s.tester.typeText("Guild");
     try s.click("Create Space");
     try s.waitRequest("\"creation_content\":{\"type\":\"m.space\"}");
@@ -4316,7 +4327,7 @@ test "a notice of success goes by itself, and one of a failure stays until its s
     var s: SpaceUi = .{};
     try s.start();
     defer s.deinit();
-    try s.click("A");
+    try s.details();
     try s.click("Join");
     try s.wait("Joined room");
     s.tester.time += 3;
@@ -4620,6 +4631,8 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
 
     // Selected Space view shows the identity banner with monogram and room count.
     try tester.clickText("ZC");
+    tester.settle(0.2);
+    try clickRect(&tester, labelRect(&tester, "Space overview", 0));
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Rooms in this Space"));
     try std.testing.expect(tester.hasText("Rooms"));

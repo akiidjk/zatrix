@@ -25,7 +25,6 @@ const LinkPreviews = @import("ui/LinkPreviews.zig");
 const NewMessage = @import("ui/NewMessage.zig");
 const RoomMenu = @import("ui/RoomMenu.zig");
 const Profile = @import("ui/Profile.zig");
-const ConnectionStates = @import("ui/ConnectionStates.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Home = @import("ui/Home.zig");
 const Settings = @import("ui/Settings.zig");
@@ -138,7 +137,6 @@ pub const MainView = enum {
     notifications,
     space_overview,
     media_files,
-    diagnostics,
     search,
     moderation,
 };
@@ -229,6 +227,8 @@ main_view: MainView = .timeline,
 room_filter: RoomFilter = .all,
 /// The Space that filters the room list. Null is Home.
 space_id: ?[]u8 = null,
+/// The room that was last open in each Space.
+last_space_room: std.StringHashMapUnmanaged([]u8) = .empty,
 side_panel_open: bool = false,
 side_panel_tab: SideTab = .details,
 /// The last frame drew the members in the side panel.
@@ -445,7 +445,7 @@ fn currentPlace(self: *const Workspace, c: *const ui.Context) ?Notice.Place {
         .media_files, .moderation => self.roomPlace(),
         .space_overview => .spaces,
         .search => .search,
-        .home, .notifications, .diagnostics => null,
+        .home, .notifications => null,
     };
 }
 
@@ -531,8 +531,9 @@ fn leaveCaption(self: *Workspace) void {
 }
 
 /// Takes over a voice message that was recorded in this room, now or before the user left it.
-fn settleVoice(self: *Workspace, c: *ui.Context, room: ?Text) void {
+fn settleVoice(self: *Workspace, c: *ui.Context, rooms: []const Inbox.Room, room: ?Text) void {
     if (self.voices.poll(c, room)) |text| self.setStagedNotice(text);
+    while (self.voices.takeSent()) |kept| self.sendVoice(rooms, kept);
     if (self.isSending()) return;
     const voice = self.voices.takeKept(room orelse return) orelse return;
     self.clearStagedAttachment();
@@ -540,6 +541,23 @@ fn settleVoice(self: *Workspace, c: *ui.Context, room: ?Text) void {
     self.staged_attachment.?.id = self.staged_count;
     self.staged_count += 1;
     c.changed = true;
+}
+
+/// Sends a voice message to its room, whichever is open by now. If that does not work it is kept there.
+fn sendVoice(self: *Workspace, rooms: []const Inbox.Room, taken: VoiceRecording.Kept) void {
+    var kept = taken;
+    const is_here = std.mem.eql(u8, self.selected orelse "", kept.room);
+    const refusal: ?Text = for (rooms) |room| {
+        if (!std.mem.eql(u8, room.id, kept.room)) continue;
+        break self.uploadRefusal(room) orelse if (self.upload(room, kept.attachment, null) == null) upload_failed else {
+            VoiceRecording.free(&kept);
+            if (is_here) self.setStagedNotice(null);
+            return;
+        };
+    } else null;
+    if (refusal) |text| if (is_here) self.setStagedNotice(text) else self.setNotice(.ofRoom(kept.room), .failed, text);
+    kept.is_sent = false;
+    self.voices.kept.append(gpa, kept) catch VoiceRecording.free(&kept);
 }
 
 fn toggleVoice(self: *Workspace, room: Text) void {
@@ -649,7 +667,7 @@ fn takePaste(self: *Workspace, c: *ui.Context, io: std.Io) void {
     } else if (c.input.paste_no_text) self.setStagedNotice(std.fmt.comptimePrint("Nothing to paste, or the picture is over {d} MiB.", .{Media.max_fetch_bytes >> 20}));
 }
 
-fn trackTransfer(self: *Workspace, id: u64, kind: Transfer.Kind, label: Text, cache_key: ?Text) void {
+fn trackTransfer(self: *Workspace, id: u64, kind: Transfer.Kind, label: Text, cache_key: ?Text, place: Notice.Place) void {
     const label_copy = gpa.dupe(u8, label) catch return;
     const key_copy: ?[]u8 = if (cache_key) |k| (gpa.dupe(u8, k) catch {
         gpa.free(label_copy);
@@ -660,7 +678,7 @@ fn trackTransfer(self: *Workspace, id: u64, kind: Transfer.Kind, label: Text, ca
         .kind = kind,
         .label = label_copy,
         .cache_key = key_copy,
-        .place = self.roomPlace(),
+        .place = place,
     }) catch {
         gpa.free(label_copy);
         if (key_copy) |k| gpa.free(k);
@@ -698,7 +716,7 @@ pub fn requestFetchMedia(self: *Workspace, source: matrix.media_events.Source, c
         self.setNotice(self.roomPlace(), .failed, "Could not start the download.");
         return null;
     };
-    self.trackTransfer(id, .download, label, cache_key);
+    self.trackTransfer(id, .download, label, cache_key, self.roomPlace());
     self.putNotice(self.roomPlace(), .progress, "Downloading…", true);
     return id;
 }
@@ -721,7 +739,7 @@ fn autoFetch(self: *Workspace, source: matrix.media_events.Source, content_type:
         return;
     };
     self.submitSilentAction(id);
-    self.trackTransfer(id, .thumbnail, label, cache_key);
+    self.trackTransfer(id, .thumbnail, label, cache_key, self.roomPlace());
     if (self.findTransferIndex(id)) |index| self.transfers.items[index].quiet = true;
 }
 
@@ -735,7 +753,7 @@ pub fn requestSaveMedia(self: *Workspace, source: matrix.media_events.Source, pa
         self.setNotice(self.roomPlace(), .failed, "Could not save the file.");
         return null;
     };
-    self.trackTransfer(id, .save, label, null);
+    self.trackTransfer(id, .save, label, null, self.roomPlace());
     self.putNotice(self.roomPlace(), .progress, "Saving…", true);
     return id;
 }
@@ -772,26 +790,39 @@ fn openAttachDialog(self: *Workspace, io: std.Io) void {
 /// loads has no size yet, so `settleAttachment` sends it later, with a copy of `caption`.
 pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) ?u64 {
     const att = self.staged_attachment orelse return null;
-    if (room.encrypted) {
-        const status = self.worker.crypto.getStatus();
-        if (!Inbox.Crypto.enabled) {
-            self.setStagedNotice("This build has no encryption, so the file was not sent.");
-            return null;
-        }
-        if (status == .locked) {
-            self.setStagedNotice("The system keyring is locked, so the file was not sent.");
-            return null;
-        }
-        if (status != .ready) {
-            self.setStagedNotice("The encryption is not ready, so the file was not sent.");
-            return null;
-        }
+    if (self.uploadRefusal(room)) |text| {
+        self.setStagedNotice(text);
+        return null;
     }
     if (att.loading != null) {
         self.setHeldCaption(session_mod.zeroing_gpa.dupe(u8, caption orelse "") catch return null);
         self.staged_attachment.?.is_sent = true;
         return null;
     }
+    const id = self.upload(room, att, caption) orelse {
+        self.setStagedNotice(upload_failed);
+        return null;
+    };
+    self.clearStagedAttachment();
+    self.setStagedNotice(null);
+    return id;
+}
+
+const upload_failed = "Could not start the upload.";
+
+/// Why no file can go to the room now.
+fn uploadRefusal(self: *Workspace, room: Inbox.Room) ?Text {
+    if (!room.encrypted) return null;
+    if (!Inbox.Crypto.enabled) return "This build has no encryption, so the file was not sent.";
+    return switch (self.worker.crypto.getStatus()) {
+        .ready => null,
+        .locked => "The system keyring is locked, so the file was not sent.",
+        else => "The encryption is not ready, so the file was not sent.",
+    };
+}
+
+/// Gives the worker a copy of an attachment that has loaded.
+fn upload(self: *Workspace, room: Inbox.Room, att: ImageCache.StagedAttachment, caption: ?Text) ?u64 {
     const clean_caption: ?Text = if (caption) |cap| blk: {
         const trimmed = std.mem.trim(u8, cap, " \t\r\n");
         break :blk if (trimmed.len > 0) trimmed else null;
@@ -807,13 +838,8 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
         .height = att.height,
         .duration_ms = if (att.voice) |voice| voice.duration_ms else null,
         .waveform = if (att.voice) |voice| voice.waveform else null,
-    } }) orelse {
-        self.setStagedNotice("Could not start the upload.");
-        return null;
-    };
-    self.trackTransfer(id, .upload, att.filename, null);
-    self.clearStagedAttachment();
-    self.setStagedNotice(null);
+    } }) orelse return null;
+    self.trackTransfer(id, .upload, att.filename, null, .ofRoom(room.id));
     return id;
 }
 
@@ -946,6 +972,12 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     if (self.pending_select) |id| gpa.free(id);
     if (self.selected) |id| gpa.free(id);
     if (self.space_id) |id| gpa.free(id);
+    var last_iter = self.last_space_room.iterator();
+    while (last_iter.next()) |entry| {
+        gpa.free(entry.key_ptr.*);
+        gpa.free(entry.value_ptr.*);
+    }
+    self.last_space_room.deinit(gpa);
     self.clearNotice();
     for (self.waiting_failures.items) |notice| gpa.free(notice.text);
     self.waiting_failures.deinit(gpa);
@@ -1020,7 +1052,7 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     if (!std.mem.eql(u8, self.selected orelse "", id orelse "")) {
         self.voices.finish();
         if (self.staged_attachment) |att| if (att.voice != null) if (self.selected) |old| {
-            self.voices.keep(old, att);
+            self.voices.keep(old, att, false);
             self.staged_attachment = null;
         };
         self.clearStagedAttachment();
@@ -1948,7 +1980,7 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
     switch (section) {
         .favourites => {},
         .direct => if (design.iconButton(c, "sb-new-message", .message_plus, false, sys, "New message")) self.new_message.open(c, ""),
-        .rooms => if (design.iconButton(c, "sb-new-room", .plus, self.create_menu.at != null, sys, create_label)) self.create_menu.open(c),
+        .rooms => if (design.iconButton(c, "sb-new-room", .plus, self.create_menu.at != null, sys, "Create or join a room")) self.create_menu.open(c, .rooms),
     }
 }
 
@@ -1969,16 +2001,19 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, sys: design.System, me: Text) 
     // Gone with whatever took the window.
     if (self.quick_switcher_open or self.command_palette_open or self.hasDialog()) return self.room_menu.close(c);
     const spaces = self.echoes.spaces(c.alloc(), self.worker.rooms.spaces);
+    const rooms = self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
     const choice = self.room_menu.view(c, sys, .{
-        .rooms = self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs),
+        .rooms = rooms,
         .spaces = spaces,
     }) orelse return;
     // Closing frees it.
     const id = c.print("{s}", .{self.room_menu.id.?});
     self.room_menu.close(c);
-    const is_space = findSpace(spaces, id) != null;
+    const space = findSpace(spaces, id);
+    const is_space = space != null;
     switch (choice) {
-        .open => if (is_space) self.showSpace(id) else self.goToRoom(id),
+        .details => self.showSpace(id),
+        .open => if (space) |s| self.openSpace(rooms, s) else self.goToRoom(id),
         .favourite => |on| self.setFavourite(c, id, on),
         .notify => |mode| self.setNotifyMode(id, mode, self.herePlace(c)),
         .link => |link| if (self.submitFrom(self.herePlace(c), .{ .link_child = .{ .space_id = link.space, .room_id = id, .linked = link.linked } }) == null) self.setNotice(self.herePlace(c), .failed, "Could not change the Space."),
@@ -2040,6 +2075,39 @@ fn goToRoom(self: *Workspace, id: Text) void {
     self.main_view = .timeline;
 }
 
+/// Goes to the room that was last open in the Space, or to the topmost one of the list. Without any, the
+/// page of the Space is where to find one.
+fn openSpace(self: *Workspace, rooms: []const Inbox.Room, space: Inbox.Space) void {
+    if (!std.mem.eql(u8, self.space_id orelse "", space.id)) self.selectSpace(space.id);
+    self.room_filter = .all;
+    const last = self.last_space_room.get(space.id) orelse "";
+    var first: ?Inbox.Room = null;
+    for (rooms) |room| {
+        if (!space.contains(room.id)) continue;
+        if (std.mem.eql(u8, room.id, last)) return self.goToRoom(room.id);
+        if (first == null or @backingInt(Section.of(room)) < @backingInt(Section.of(first.?))) first = room;
+    }
+    if (first) |room| self.goToRoom(room.id) else self.main_view = .space_overview;
+}
+
+/// Notes the open room, for when the user is back in the Space.
+fn rememberRoom(self: *Workspace, space: Inbox.Space, room_id: Text) void {
+    if (!space.contains(room_id)) return;
+    if (self.last_space_room.getPtr(space.id)) |last| {
+        if (std.mem.eql(u8, last.*, room_id)) return;
+        const copy = gpa.dupe(u8, room_id) catch return;
+        gpa.free(last.*);
+        last.* = copy;
+        return;
+    }
+    const key = gpa.dupe(u8, space.id) catch return;
+    const copy = gpa.dupe(u8, room_id) catch return gpa.free(key);
+    self.last_space_room.put(gpa, key, copy) catch {
+        gpa.free(key);
+        gpa.free(copy);
+    };
+}
+
 fn showSpace(self: *Workspace, id: Text) void {
     if (!std.mem.eql(u8, self.space_id orelse "", id)) self.selectSpace(id);
     self.main_view = .space_overview;
@@ -2050,6 +2118,7 @@ fn viewSpacesRail(
     c: *ui.Context,
     sys: design.System,
     total_mentions: u64,
+    rooms: []const Inbox.Room,
     spaces: []const Inbox.Space,
 ) void {
     const tk = sys.tokens;
@@ -2080,23 +2149,14 @@ fn viewSpacesRail(
             // One item of the rail is lit: a screen that has its own is not the Space.
             const lit = current and switch (self.main_view) {
                 .timeline, .space_overview, .search, .moderation => true,
-                .home, .notifications, .media_files, .diagnostics => false,
+                .home, .notifications, .media_files => false,
             };
             ui.key(c, c.print("rail-box:{s}", .{space.id}));
             const box = ui.div(c);
             const clicked = design.railButton(c, key, null, monogram(c, space.title), lit, 0, false, sys, c.print("{s}", .{design.clip(space.title)}));
             box.end();
             if (box.secondaryClicked()) self.openRoomMenu(c, space.id);
-            if (clicked) {
-                // A second click leaves it.
-                if (current and self.main_view == .space_overview) {
-                    self.leaveSpace(c);
-                } else {
-                    if (!current) self.selectSpace(space.id);
-                    self.room_filter = .all;
-                    self.main_view = .space_overview;
-                }
-            }
+            if (clicked) self.openSpace(rooms, space);
         }
     }
     ui.div(c).w(24).h(1).bg(tk.surface_highest).end();
@@ -2110,7 +2170,7 @@ fn viewSpacesRail(
     if (design.railButton(c, "rail-notifications", .bell, null, self.main_view == .notifications, total_mentions, false, sys, "Notifications")) {
         self.main_view = if (self.main_view == .notifications) .timeline else .notifications;
     }
-    if (design.railButton(c, "rail-add-space", .plus, null, self.create_menu.at != null or self.space_id == null and self.main_view == .space_overview, 0, true, sys, create_label)) self.create_menu.open(c);
+    if (design.railButton(c, "rail-add-space", .plus, null, self.create.is_open and self.create.kind == .space, 0, true, sys, "New Space")) self.create.open(c, .space, null);
 }
 
 fn showsSide(self: *const Workspace, tab: SideTab) bool {
@@ -2311,7 +2371,7 @@ fn viewSidePanel(
                 self.main_view = .space_overview;
             }
             if (ui.button(c, "Connection", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
-                self.main_view = .diagnostics;
+                self.openSettings(c, .connection);
             }
             actions.end();
             // Last, because it appears late and would move what is below it under the pointer.
@@ -2611,7 +2671,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
                 1 => design.cycleTheme(c, preset, &self.customization),
                 2 => self.main_view = .space_overview,
                 3 => self.openMedia(c),
-                4 => self.main_view = .diagnostics,
+                4 => self.openSettings(c, .connection),
                 5 => {
                     self.main_view = .timeline;
                     self.side_panel_open = !self.side_panel_open;
@@ -2777,6 +2837,22 @@ fn viewSettings(
         .rooms = rooms,
         .devices = own_devices,
         .device_id = if (session) |s| s.device_id orelse "" else "",
+        .connection = .{
+            .offline = self.worker.offline,
+            .storage_failed = self.worker.storage_failed,
+            .syncing = self.worker.isBusy(),
+            .ready = self.worker.ready,
+            .reader_failed = self.reader.failed,
+            .loading_older = self.reader.loading_older or self.backfill_action_id != null,
+            .room_count = rooms.len,
+            .is_preview = session == null,
+            .messages = if (session != null) self.reader.messages.items else &.{},
+            .room_title = for (rooms) |room| {
+                if (std.mem.eql(u8, room.id, self.selected orelse "")) break room.title;
+            } else null,
+            .crypto_status = self.worker.crypto.getStatus(),
+            .outbox_failure = self.worker.outbox_failure,
+        },
     })) {
         .refresh_devices => self.own_devices_at = null,
         .verify_device => |id| {
@@ -2788,9 +2864,10 @@ fn viewSettings(
         .trust_device => |t| _ = self.submitFrom(.settings, .{ .set_device_trust = .{ .user_id = user_id, .device_id = t.device_id, .trust = t.trust } }),
         .close => self.closeSettings(c),
         .sign_out => return .sign_out,
-        .open_connection => {
-            self.closeSettings(c);
-            self.main_view = .diagnostics;
+        .retry_connection => {
+            self.worker.retry();
+            self.reader.dirty = true;
+            c.changed = true;
         },
         .retry_crypto => {
             self.worker.retry();
@@ -2877,8 +2954,9 @@ pub fn view(
     if (active) |room| {
         if (!std.mem.eql(u8, self.selected orelse "", room.id)) self.select(c, io, room.id);
     } else if (self.selected != null) self.select(c, io, null);
+    if (space) |s| if (active) |room| if (self.main_view == .timeline and (!compact or self.show_room)) self.rememberRoom(s, room.id);
     if (session != null) {
-        self.settleVoice(c, if (active) |room| room.id else null);
+        self.settleVoice(c, rooms, if (active) |room| room.id else null);
         if (active) |room| self.settleAttachment(c, room);
     }
     self.playback.posters = &self.image_cache;
@@ -3058,7 +3136,7 @@ fn viewPages(
 
     // A. Spaces Rail (desktop only; collapses automatically on <780px)
     if (!compact) {
-        self.viewSpacesRail(c, system, shown_now.mentions, spaces);
+        self.viewSpacesRail(c, system, shown_now.mentions, rooms, spaces);
         design.vLine(c, tk.outline_variant);
     }
 
@@ -3081,8 +3159,8 @@ fn viewPages(
             if (!compact and design.kbdButton(c, "sb-qs", "Ctrl+K", system, "Quick switcher (Ctrl+K)")) {
                 self.openQuickSwitcher(c);
             }
-            // The rail has it in a wide window.
-            if (compact and design.iconButton(c, "sb-create-m", .plus, self.create_menu.at != null, system, create_label)) self.create_menu.open(c);
+            // It has what the rail offers in a wide window too.
+            if (compact and design.iconButton(c, "sb-create-m", .plus, self.create_menu.at != null, system, create_label)) self.create_menu.open(c, .all);
             heading.end();
         }
         design.hLine(c, tk.outline_variant);
@@ -3124,12 +3202,14 @@ fn viewPages(
         if (self.invites.view(c, system, self.worker.rooms.invites)) |choice| self.answerInvite(c, choice);
         const shown = self.listed(c.alloc(), rooms, space);
         // Where something new starts, those sections are there without a room too.
-        const is_whole = session != null and self.worker.ready and space == null and self.room_filter == .all and self.query.text().len == 0;
+        const is_whole = session != null and self.worker.ready and self.room_filter == .all and self.query.text().len == 0;
         var next: usize = 0;
         for (std.enums.values(Section)) |section| {
             const first = next;
             while (next < shown.len and Section.of(shown[next]) == section) next += 1;
-            if (next == first and !(is_whole and section != .favourites)) continue;
+            // A Space has only rooms to add.
+            const starts = section == .rooms or section == .direct and space == null;
+            if (next == first and !(is_whole and starts)) continue;
             self.viewSection(c, system, section, next - first, session != null);
             for (shown[first..next]) |room| {
                 const current = std.mem.eql(u8, self.selected orelse "", room.id);
@@ -3209,7 +3289,7 @@ fn viewPages(
             design.hLine(c, tk.outline_variant);
             const strip = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(6).bg(tk.surface_lowest);
             design.icon(c, if (self.worker.offline) .wifi_off else .warning, 13, sync_dot);
-            if (design.textLink(c, "Connection details", 11)) self.main_view = .diagnostics;
+            if (design.textLink(c, "Connection details", 11)) self.openSettings(c, .connection);
             strip.end();
         }
         design.hLine(c, tk.outline_variant);
@@ -3272,7 +3352,7 @@ fn viewPages(
                 .back => self.main_view = .timeline,
                 .find => self.openQuickSwitcher(c),
                 .new_message => self.new_message.open(c, ""),
-                .create => self.create_menu.open(c),
+                .create => self.create_menu.open(c, .all),
                 .open => |id| {
                     if (findSpace(spaces, id) != null) self.showSpace(id) else self.goToRoom(id);
                     c.changed = true;
@@ -3320,7 +3400,7 @@ fn viewPages(
                 },
                 .menu => |id| self.openRoomMenu(c, id),
                 .create => |kind| self.create.open(c, kind, if (space) |s| s.id else null),
-                .create_menu => self.create_menu.open(c),
+                .create_menu => self.create_menu.open(c, .all),
                 .back_to_timeline => self.leaveSpace(c),
                 .open_room => |id| {
                     for (rooms) |r| {
@@ -3361,32 +3441,6 @@ fn viewPages(
                 session == null,
                 self.noticeAt(self.roomPlace()),
             ));
-            return;
-        },
-        .diagnostics => {
-            const d_act = ConnectionStates.view(c, system, .{
-                .offline = self.worker.offline,
-                .storage_failed = self.worker.storage_failed,
-                .syncing = self.worker.isBusy(),
-                .ready = self.worker.ready,
-                .reader_failed = self.reader.failed,
-                .loading_older = self.reader.loading_older or self.backfill_action_id != null,
-                .room_count = rooms.len,
-                .is_preview = session == null,
-                .messages = if (session != null) self.reader.messages.items else &.{},
-                .room_title = if (active) |r| r.title else null,
-                .crypto_status = self.worker.crypto.getStatus(),
-                .outbox_failure = self.worker.outbox_failure,
-            });
-            switch (d_act) {
-                .retry => {
-                    self.worker.retry();
-                    self.reader.dirty = true;
-                    c.changed = true;
-                },
-                .back_to_timeline => self.main_view = .timeline,
-                .none => {},
-            }
             return;
         },
         .search => {
@@ -3734,7 +3788,10 @@ fn viewPages(
             ui.text(c, c.print("Not sent, comes back when this field is empty: {s}", .{caption}), .{ .size = 11, .color = tk.warning, .truncate = .ellipsis });
         };
         const captioned = self.staged_attachment != null and self.held_caption == null;
-        const hint = if (!captioned or self.message_actions.active())
+        const is_recording = self.voices.isIn(room.id);
+        const hint = if (is_recording and !self.message_actions.active())
+            "Send the recording, or write a message"
+        else if (!captioned or self.message_actions.active())
             "Write a message"
         else if (self.staged_attachment.?.voice != null)
             "Send the voice message, or remove it"
@@ -3764,7 +3821,11 @@ fn viewPages(
                 field_text.focus();
                 c.changed = true;
             }
-            if (self.voices.button(c, system, room.id)) self.toggleVoice(room.id);
+            if (self.voices.button(c, system, room.id)) {
+                self.toggleVoice(room.id);
+                // Enter sends what is recorded.
+                field_text.focus();
+            }
             self.message_actions.emojiButton(c, system);
             ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
             field = design.composer(c, system, field_text, hint, system.control);
@@ -3788,7 +3849,10 @@ fn viewPages(
                     field_text.focus();
                     c.changed = true;
                 }
-                if (self.voices.button(c, system, room.id)) self.toggleVoice(room.id);
+                if (self.voices.button(c, system, room.id)) {
+                    self.toggleVoice(room.id);
+                    field_text.focus();
+                }
                 self.message_actions.emojiButton(c, system);
                 if (design.iconButton(c, "cmp-code", .code, false, system, "Insert code block")) {
                     const existing = field_text.text();
@@ -3820,10 +3884,11 @@ fn viewPages(
         self.updateLocalTyping(io, room.id, draft.buffer.text());
         if (field.submitted or clicked) {
             const text = field_text.text();
+            const is_empty = std.mem.trim(u8, text, " \t\r\n").len == 0;
             // `moded` is from before the field, which can start an edit.
             if (moded) {
-                if (captioned) {
-                    self.setStagedNotice(if (self.staged_attachment.?.voice != null) "Cancel the reply or edit to send the voice message." else "Remove the attachment to send a reply or an edit.");
+                if (captioned or is_recording and is_empty) {
+                    self.setStagedNotice(if (is_recording or self.staged_attachment.?.voice != null) "Cancel the reply or edit to send the voice message." else "Remove the attachment to send a reply or an edit.");
                 } else {
                     self.message_actions.submit(&draft.buffer);
                     self.follow_sent = !editing;
@@ -3833,7 +3898,11 @@ fn viewPages(
             } else if (captioned) {
                 self.sendWithDraft(room, draft);
                 c.changed = true;
-            } else if (std.mem.trim(u8, text, " \t\r\n").len > 0) {
+            } else if (is_recording and (clicked or is_empty)) {
+                // As with one that is finished, the text stays. Enter sends a text that was written.
+                if (!self.voices.send()) self.setStagedNotice("The recording was too short.");
+                c.changed = true;
+            } else if (!is_empty) {
                 self.send_error = !self.echoes.send(io, &self.worker, room.id, text);
                 if (!self.send_error) {
                     draft.buffer.set("");

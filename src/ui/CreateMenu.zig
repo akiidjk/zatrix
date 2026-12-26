@@ -7,8 +7,13 @@ const CreateMenu = @This();
 
 /// Where it is open.
 at: ?ui.Rect = null,
+offers: Offers = .all,
 /// What had the keyboard before.
 focus: u64 = 0,
+
+/// Beside the rooms of the list it is only about rooms, as Spaces and chats have a button of their own
+/// there. Where nothing else offers those, it has it all.
+pub const Offers = enum { all, rooms };
 
 pub const Choice = enum { message, room, space, join, explore, add_room, invite };
 
@@ -20,8 +25,8 @@ pub const Data = struct {
 };
 
 /// Opens it at the button that was just used.
-pub fn open(self: *CreateMenu, c: *ui.Context) void {
-    self.* = .{ .at = c.rects.get(c.focus) orelse .{ .x = c.input.mouse.x, .y = c.input.mouse.y }, .focus = c.focus };
+pub fn open(self: *CreateMenu, c: *ui.Context, offers: Offers) void {
+    self.* = .{ .offers = offers, .at = c.rects.get(c.focus) orelse .{ .x = c.input.mouse.x, .y = c.input.mouse.y }, .focus = c.focus };
     // Its keys are not for the composer.
     c.focus = 0;
     c.changed = true;
@@ -38,15 +43,16 @@ pub fn close(self: *CreateMenu, c: *ui.Context) void {
 pub fn view(self: *CreateMenu, c: *ui.Context, sys: design.System, data: Data) ?Choice {
     const at = self.at orelse return null;
     const can_add = if (data.space) |space| space.can_add else false;
-    // Preview Spaces cannot be changed, so fall back to the general options rather than an empty menu.
-    const general = data.space == null or (!data.is_live and !can_add);
+    const all = self.offers == .all;
+    // A Space that cannot be changed gets the general options rather than an empty menu.
+    const general = data.space == null or (!can_add and (!all or !data.is_live));
     const offers = [_]struct { bool, Choice, design.MenuEntry }{
         .{ can_add, .room, .{ .label = "New room in this Space", .icon = .plus } },
         .{ can_add, .add_room, .{ .label = "Add an existing room", .icon = .link } },
-        .{ data.space != null and data.is_live, .invite, .{ .label = "Invite people", .icon = .users } },
-        .{ data.is_live, .message, .{ .label = "Direct message", .icon = .message_plus, .apart = data.space != null } },
+        .{ all and data.space != null and data.is_live, .invite, .{ .label = "Invite people", .icon = .users } },
+        .{ all and data.is_live, .message, .{ .label = "Direct message", .icon = .message_plus, .apart = data.space != null } },
         .{ general, .room, .{ .label = "New room", .icon = .tag } },
-        .{ general, .space, .{ .label = "New Space", .icon = .spaces } },
+        .{ all and general, .space, .{ .label = "New Space", .icon = .spaces } },
         .{ general, .join, .{ .label = "Join a room by address", .icon = .link, .apart = true } },
         .{ general, .explore, .{ .label = "Explore public rooms", .icon = .search } },
     };

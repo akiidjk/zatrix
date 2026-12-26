@@ -10,7 +10,7 @@ const VoiceRecording = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
 
-const Kept = struct { room: []u8, attachment: ImageCache.StagedAttachment };
+pub const Kept = struct { room: []u8, attachment: ImageCache.StagedAttachment, is_sent: bool = false };
 
 // No test may open a microphone.
 input: Recorder.Input = if (builtin.is_test) .tone else .system,
@@ -18,6 +18,8 @@ recorder: ?*Recorder = null,
 /// Where the recording was started.
 room: []u8 = "",
 finishing: bool = false,
+/// The user sent it while it ran, so it goes out as soon as it is done.
+is_sent: bool = false,
 /// The last frame showed that the microphone is on.
 is_shown: bool = false,
 kept: std.ArrayList(Kept) = .empty,
@@ -29,7 +31,7 @@ pub fn deinit(self: *VoiceRecording) void {
     self.* = .{ .input = self.input };
 }
 
-fn free(kept: *Kept) void {
+pub fn free(kept: *Kept) void {
     gpa.free(kept.room);
     kept.attachment.deinit(gpa);
 }
@@ -63,20 +65,34 @@ pub fn finish(self: *VoiceRecording) void {
     self.finishing = true;
 }
 
+/// Finishes it, and `takeSent` gives it out. False if there is nothing yet.
+pub fn send(self: *VoiceRecording) bool {
+    self.finish();
+    self.is_sent = self.recorder != null;
+    return self.is_sent;
+}
+
 pub fn cancel(self: *VoiceRecording) void {
     const recorder = self.recorder orelse return;
     recorder.leave();
     self.recorder = null;
     self.finishing = false;
+    self.is_sent = false;
     gpa.free(self.room);
     self.room = "";
 }
 
 /// Puts away what is not sent yet, for when `room` is open again. Takes the attachment.
-pub fn keep(self: *VoiceRecording, room: Text, attachment: ImageCache.StagedAttachment) void {
-    var kept: Kept = .{ .room = "", .attachment = attachment };
+pub fn keep(self: *VoiceRecording, room: Text, attachment: ImageCache.StagedAttachment, sent: bool) void {
+    var kept: Kept = .{ .room = "", .attachment = attachment, .is_sent = sent };
     kept.room = gpa.dupe(u8, room) catch return kept.attachment.deinit(gpa);
     self.kept.append(gpa, kept) catch free(&kept);
+}
+
+/// One that the user sent, of any room. The caller frees it.
+pub fn takeSent(self: *VoiceRecording) ?Kept {
+    for (self.kept.items, 0..) |kept, index| if (kept.is_sent) return self.kept.orderedRemove(index);
+    return null;
 }
 
 /// The newest one of the room.
@@ -110,7 +126,8 @@ pub fn poll(self: *VoiceRecording, c: *ui.Context, room: ?Text) ?Text {
         .opening, .recording => unreachable,
         .done => done: {
             const voice = recorder.takeVoice();
-            self.keep(self.room, staged(voice) catch break :done "Out of memory, so the recording is lost.");
+            // One that ended by itself may lack what the user meant to say, so it is not sent.
+            self.keep(self.room, staged(voice) catch break :done "Out of memory, so the recording is lost.", self.is_sent and !voice.is_cut);
             break :done if (!voice.is_cut)
                 null
             else if (voice.duration_ms >= Recorder.max_minutes * 60 * 1000)

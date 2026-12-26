@@ -532,6 +532,18 @@ test "the room details change the mode of the room" {
     try std.testing.expectEqual(1, app.script.logged("DELETE /_matrix/client/v3/pushrules/global/override/%21muted"));
 }
 
+test "the menu of a room in the list has its notification mode" {
+    var app: App = undefined;
+    try app.start(&.{initialBatch()});
+    defer app.deinit();
+    try app.waitText("muted");
+    const row = app.tester.findText("muted").?;
+    app.tester.secondaryClick(row.x + 4, row.y + 4);
+    try app.step();
+    try app.click("Notifications");
+    for ([_]Text{ "As in the account", "All messages", "Mentions only", "Muted" }) |mode| try std.testing.expect(app.tester.hasText(mode));
+}
+
 test "the open room of a focused window notifies nothing, and a background window does not read" {
     var app: App = undefined;
     try app.start(&.{ initialBatch(), joined(room("plain", said("a", "while you were away"))) });

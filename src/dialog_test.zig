@@ -178,8 +178,53 @@ test "the settings keep the page behind them, and every way there opens them" {
 
     try p.click("Account, @alex:example.org, Preview");
     try expect(ws.settings.is_open and ws.settings.tab == .account);
-    try p.click("Connection details");
-    try expect(!ws.settings.is_open and ws.main_view == .diagnostics);
+    try expect(!p.tester.hasText("Connection details"));
+}
+
+test "the connection is a tab of the settings, from wherever it is asked for" {
+    var p: Preview = undefined;
+    try p.start(1040, 720);
+    defer p.deinit();
+    const ws = &p.state.workspace;
+    const t = &p.tester;
+    ws.main_view = .notifications;
+    ws.worker.offline = true;
+    p.frame();
+    const Way = enum { tab, palette, foot, panel };
+    for ([_]f32{ 1040, 700 }) |width| for (std.enums.values(Way)) |way| {
+        errdefer std.debug.print("{t} at {d}\n", .{ way, width });
+        t.resize(width, 720);
+        // Each way brings the right tab, whichever was open before.
+        ws.settings.tab = .appearance;
+        ws.main_view = .timeline;
+        ws.show_room = false;
+        ws.side_panel_open = way == .panel;
+        ws.side_panel_tab = .details;
+        p.frame();
+        switch (way) {
+            .tab => {
+                p.shortcut(settings_key);
+                try p.click("Connection");
+            },
+            .palette => {
+                p.shortcut(.{ .key = 'p', .cmd = true, .shift = true });
+                try t.clickText("Open connection status");
+                p.frame();
+            },
+            .foot => {
+                try t.clickText("Connection details");
+                p.frame();
+            },
+            // A narrow window has no panel.
+            .panel => if (width < 780) continue else try p.click("Connection"),
+        }
+        try expect(ws.settings.is_open and ws.main_view == .timeline);
+        for ([_]Text{ "Settings / Connection", "Offline", "Updating conversations", "Messages waiting to be sent (0)", "Reconnect now" }) |text| try expect(t.hasText(text));
+        // It is no page of its own any more.
+        try expect(!isShown(t, "Back to timeline") and !isShown(t, "Back"));
+        p.shortcut(escape);
+        try expect(!ws.settings.is_open and ws.main_view == .timeline);
+    };
 }
 
 test "Tab stays in a dialog, and closing it gives the keyboard back" {
@@ -227,6 +272,24 @@ test "Escape closes the innermost thing first" {
     try expectEqual(.timeline, ws.main_view);
 }
 
+test "the + of the rail makes a Space, and the one of the rooms a room" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    try press(t, "New Space");
+    try expect(ws.create.is_open and ws.create.kind == .space and ws.create_menu.at == null);
+    try expect(isShown(t, "Create Space"));
+    app.escape();
+    try expect(!ws.create.is_open);
+
+    try press(t, "Create or join a room");
+    try expect(!ws.create.is_open);
+    for ([_]Text{ "New room", "Join a room by address", "Explore public rooms" }) |label| try expect(isShown(t, label));
+    for ([_]Text{ "New Space", "Direct message", "Invite people" }) |label| try expect(!isShown(t, label));
+}
+
 test "a menu offers what can be started here, by pointer and by keyboard" {
     var app: App = undefined;
     try app.start(alice, "{}");
@@ -235,17 +298,20 @@ test "a menu offers what can be started here, by pointer and by keyboard" {
     const t = &app.tester;
     const at_home = [_]Text{ "Direct message", "New room", "New Space", "Join a room by address", "Explore public rooms" };
     const in_space = [_]Text{ "New room in this Space", "Add an existing room" };
+    ws.main_view = .home;
+    app.frame();
     try press(t, "Create or join");
     for (at_home) |label| try expect(isShown(t, label));
     for (in_space) |label| try expect(!isShown(t, label));
     try expect(!isShown(t, "Invite people"));
     app.escape();
-    try expect(ws.create_menu.at == null and !isShown(t, "New Space"));
+    // The rail has a button of the name "New Space".
+    try expect(ws.create_menu.at == null and !isShown(t, "New room"));
     // A click beside it does nothing else.
     try press(t, "Create or join");
-    t.click(700, 600);
+    t.click(1100, 1300);
     app.frame();
-    try expect(ws.create_menu.at == null and ws.main_view == .timeline);
+    try expect(ws.create_menu.at == null and ws.main_view == .home);
 
     // Down, down, Enter.
     try press(t, "Create or join");
@@ -267,18 +333,36 @@ test "a menu offers what can be started here, by pointer and by keyboard" {
 
     try addSpace(&app, "{\"users\":{\"" ++ alice ++ "\":50}}");
     try press(t, "Garden");
+    try press(t, "Create or join a room");
+    for (in_space) |label| try expect(isShown(t, label));
+    try expect(!isShown(t, "Invite people"));
+    for (at_home) |label| try expect(!isShown(t, label));
+    try press(t, "New room in this Space");
+    try expect(t.hasText("New room in Garden"));
+    app.escape();
+    try press(t, "Create or join a room");
+    try press(t, "Add an existing room");
+    try expect(t.hasText("Add rooms to Garden") and isShown(t, "Add"));
+    app.escape();
+
+    // A narrow window has neither the rail nor the list beside the page, so one menu has it all.
+    const size = t.ctx.size;
+    t.resize(700, 900);
+    app.frame();
     try press(t, "Create or join");
     for (in_space) |label| try expect(isShown(t, label));
     try expect(isShown(t, "Invite people") and isShown(t, "Direct message"));
     for (at_home[1..]) |label| try expect(!isShown(t, label));
-    try press(t, "New room in this Space");
-    try expect(t.hasText("New room in Garden"));
     app.escape();
+    try press(t, "Back");
+    ws.show_room = false;
+    app.frame();
     try press(t, "Create or join");
-    try press(t, "Add an existing room");
-    try expect(t.hasText("Add rooms to Garden") and isShown(t, "Add"));
+    for (at_home) |label| try expect(isShown(t, label));
     app.escape();
-    try press(t, "Create or join");
+    t.resize(size.w, size.h);
+    app.frame();
+    try press(t, "Garden");
     try press(t, "Invite people");
     try app.waitText("Send invite");
     try expectEqualStrings(space, ws.managed_space.?);
@@ -291,9 +375,10 @@ test "a menu offers what can be started here, by pointer and by keyboard" {
             return !x.state.workspace.worker.rooms.spaces[0].can_add;
         }
     }.ready);
-    try press(t, "Create or join");
+    try press(t, "Create or join a room");
     for (in_space) |label| try expect(!isShown(t, label));
-    try expect(isShown(t, "Direct message"));
+    for ([_]Text{ "New room", "Join a room by address", "Explore public rooms" }) |label| try expect(isShown(t, label));
+    try expect(!isShown(t, "Direct message") and !isShown(t, "New Space"));
 }
 
 test "a Space is created in a dialog that says what is wrong, waits, and then opens it" {
@@ -303,7 +388,6 @@ test "a Space is created in a dialog that says what is wrong, waits, and then op
     const ws = &app.state.workspace;
     const t = &app.tester;
     const create = "POST /_matrix/client/v3/createRoom";
-    try press(t, "Create or join");
     try press(t, "New Space");
     // The first field has the keyboard, and Enter sends the form.
     t.key(.enter);
@@ -367,7 +451,7 @@ test "a closed form does not take the user away once its room is there" {
     const ws = &app.state.workspace;
     const before = try std.testing.allocator.dupe(u8, ws.selected.?);
     defer std.testing.allocator.free(before);
-    try press(&app.tester, "Create or join");
+    try press(&app.tester, "Create or join a room");
     try press(&app.tester, "New room");
     app.tester.typeText("Shed");
     app.frame();
@@ -386,7 +470,8 @@ test "a new room that its Space did not take says so" {
     const t = &app.tester;
     try addSpace(&app, "{\"users\":{\"" ++ alice ++ "\":100}}");
     try press(t, "Garden");
-    try press(t, "Create room");
+    try press(t, "Create or join a room");
+    try press(t, "New room in this Space");
     t.typeText("Shed");
     app.frame();
     app.hub.fault = .{ .match = "m.space.child", .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\"}" };
