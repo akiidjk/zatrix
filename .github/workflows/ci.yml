@@ -62,7 +62,7 @@ jobs:
       - name: Install the decoders
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-      - run: zig build ci -Doptimize=ReleaseSafe -Drequire-decoders=${{ runner.os != 'Windows' }}
+      - run: zig build ci -Doptimize=ReleaseSafe -Drequire-decoders=true
       - name: Exercise the Windows secret store
         if: runner.os == 'Windows'
         run: zig build test-secret-store
@@ -104,8 +104,8 @@ jobs:
       - name: Install the decoders
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-      - run: zig build ci -Dcrypto=true -Drequire-decoders=${{ runner.os != 'Windows' }}
-      - run: zig build ci -Dcrypto=true -Doptimize=ReleaseSafe -Drequire-decoders=${{ runner.os != 'Windows' }}
+      - run: zig build ci -Dcrypto=true -Drequire-decoders=true
+      - run: zig build ci -Dcrypto=true -Doptimize=ReleaseSafe -Drequire-decoders=true
 
   # The only check that main requires. It always runs, because a check that never reports blocks a merge.
   passed:

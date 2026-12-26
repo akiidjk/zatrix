@@ -15,6 +15,7 @@ const ns_per_ms = std.time.ns_per_ms;
 
 const Decoder = switch (builtin.os.tag) {
     .macos => @import("VideoToolbox.zig").Video,
+    .windows => @import("MediaFoundation.zig").Video,
     else => Fake,
 };
 

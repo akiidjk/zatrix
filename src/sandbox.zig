@@ -626,6 +626,37 @@ test "inside the sandbox there is memory and nothing else" {
     try std.testing.expectEqual(0, wrong);
 }
 
+test "the restricted token of Windows denies files, the registry, the network and other processes" {
+    if (builtin.os.tag != .windows) return;
+    const probe = @import("sandbox_probe.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "secret", .data = "secret" });
+    var folder: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    try probe.startSockets();
+    var place: probe.Place = .{ .process = GetCurrentProcessId(), .service = .{}, .folder = @splat(0) };
+    _ = try std.unicode.wtf8ToWtf16Le(place.folder[0..259], folder[0..try tmp.dir.realPath(std.testing.io, &folder)]);
+    const service_socket = try probe.listenAnywhere(&place.service);
+    defer _ = probe.closeSocket(service_socket);
+
+    var process: Process = try .start(std.testing.io, @import("build_options").sandbox_probe, "");
+    defer process.close(std.testing.io);
+    try writeAll(process.input(), std.mem.asBytes(&place));
+    var wrong: usize = 0;
+    for (probe.cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.name});
+        // Otherwise the denial would say nothing.
+        try std.testing.expect(case.act(&place));
+        var answer: [1]u8 = undefined;
+        try readAll(process.output(), &answer);
+        if (answer[0] == 'n') continue;
+        std.debug.print("the sandbox lets the helper {s}\n", .{case.name});
+        wrong += 1;
+    }
+    try std.testing.expectEqual(0, wrong);
+}
+extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
+
 /// Where the test listens.
 var service: std.c.sockaddr.un = .{ .path = @splat(0) };
 

@@ -65,6 +65,17 @@ pub fn build(b: *std.Build) void {
         break :blk run_files.addCopyFile(exe.getEmittedBin(), b.fmt("zatrix{s}", .{target.result.exeFileExt()}));
     } else exe.getEmittedBin();
     test_options.addOptionPath("helper_exe", run_bin);
+    if (target.result.os.tag == .windows) {
+        const sandbox_probe = b.addExecutable(.{ .name = "zatrix-sandbox-probe", .root_module = b.createModule(.{
+            .root_source_file = b.path("src/sandbox_probe.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }) });
+        // A console would need a second process, which the sandbox denies.
+        sandbox_probe.subsystem = .windows;
+        test_options.addOptionPath("sandbox_probe", sandbox_probe.getEmittedBin());
+    }
     const run = if (crypto_enabled) b.addRunFile(run_bin) else b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("run", "Open Zatrix").dependOn(&run.step);
