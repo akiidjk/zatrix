@@ -724,6 +724,7 @@ test {
     _ = @import("link_preview_test.zig");
     _ = @import("client/Direct.zig");
     _ = @import("direct_test.zig");
+    _ = @import("rooms_test.zig");
     _ = @import("ui/TimelineRows.zig");
     _ = @import("ui/Tray.zig");
     _ = @import("registration.zig");
@@ -944,7 +945,7 @@ test "workspace opens a selected room and filters the list" {
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
     defer tester.deinit();
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Conversations"));
+    try std.testing.expect(tester.hasText("Direct messages"));
     try tester.clickText("Engineering");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Encrypted message"));
@@ -977,7 +978,7 @@ test "compact workspace navigates between rooms and timeline" {
     try std.testing.expect(tester.hasText("Encrypted message"));
     try tester.clickText("Rooms");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Conversations"));
+    try std.testing.expect(tester.hasText("Direct messages"));
     try std.testing.expect(!tester.hasText("Encrypted message"));
 }
 
@@ -2743,7 +2744,7 @@ test "the compact window collapses rail and panels cleanly at 375px" {
     // Rail monogram & contextual side panel are collapsed below 780px
     try std.testing.expect(!tester.hasText("ZC"));
     try std.testing.expect(!tester.hasText("Details"));
-    try std.testing.expect(tester.hasText("Conversations"));
+    try std.testing.expect(tester.hasText("Direct messages"));
 
     // Settings renders cleanly at 375px with mobile category pills
     state.workspace.main_view = .settings;

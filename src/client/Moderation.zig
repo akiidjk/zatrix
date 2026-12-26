@@ -33,6 +33,25 @@ pub const Role = enum {
     }
 };
 
+/// Who can join a room.
+pub const Access = enum {
+    public,
+    /// Members of some Spaces, without an invite.
+    spaces,
+    /// Everyone can ask, and someone in the room decides.
+    knock,
+    invite,
+
+    /// Whether rooms of this version know the rule. Older ones would lock everyone out.
+    pub fn isKnown(self: Access, version: ?u8) bool {
+        return switch (self) {
+            .public, .invite => true,
+            .knock => (version orelse 0) >= 7,
+            .spaces => (version orelse 0) >= 8,
+        };
+    }
+};
+
 /// What the side panel shows. Only this is checked, never every member.
 pub const Focus = struct { room_id: Text, user_id: ?Text = null, bans: bool = false };
 
@@ -107,9 +126,14 @@ pub const State = struct {
     room_id: Text,
     name: Text = "",
     topic: Text = "",
+    address: Text = "",
+    /// Null if it is unknown.
+    version: ?u8 = null,
     join_rule: ?ce.JoinRule = null,
     set_name: Decision,
     set_topic: Decision,
+    set_address: Decision,
+    invite: Decision,
     set_join_rule: Decision,
     redact_others: Decision,
     pin: Decision,
@@ -136,12 +160,18 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
         .room_id = try keep.dupe(u8, focus.room_id),
         .set_name = try check.can(.{ .send_state = .{ .event_type = "m.room.name" } }),
         .set_topic = try check.can(.{ .send_state = .{ .event_type = "m.room.topic" } }),
+        .set_address = try check.can(.{ .send_state = .{ .event_type = "m.room.canonical_alias" } }),
+        .invite = try check.can(.{ .invite = other }),
         .set_join_rule = try check.can(.{ .send_state = .{ .event_type = "m.room.join_rules" } }),
         .redact_others = try check.can(.{ .redact = other }),
         .pin = try check.can(.{ .send_state = .{ .event_type = "m.room.pinned_events" } }),
     };
     if (try stateContent(a, room, "m.room.name")) |content| state.name = try keep.dupe(u8, Inbox.string(content, "name") orelse "");
     if (try stateContent(a, room, "m.room.topic")) |content| state.topic = try keep.dupe(u8, Inbox.string(content, "topic") orelse "");
+    if (try stateContent(a, room, "m.room.canonical_alias")) |content| state.address = try keep.dupe(u8, Inbox.string(content, "alias") orelse "");
+    if (try decode(a, room, "m.room.create", "")) |event| if (ce.Create.parse(event)) |create| {
+        if (create.room_version == .known) state.version = create.room_version.known;
+    } else |_| {};
     if (try decode(a, room, "m.room.join_rules", "")) |event| {
         if (ce.JoinRules.parse(event)) |rules| state.join_rule = rules.rule else |_| {}
     }
@@ -309,9 +339,58 @@ pub fn run(
         },
         .set_room_topic => |r| return try setTopic(ctx, r.room_id, r.topic),
         .pin_message => |r| return try pin(ctx, r.room_id, r.event_id, r.pinned),
-        .set_join_rule => |r| return try put(ctx, r.room_id, "m.room.join_rules", if (r.public) "{\"join_rule\":\"public\"}" else "{\"join_rule\":\"invite\"}"),
+        .set_join_rule => |r| return try put(ctx, r.room_id, "m.room.join_rules", try accessContent(a, r.rule, r.spaces)),
+        .set_room_address => |r| return try setAddress(ctx, r.room_id, r.address),
         else => return null,
     }
+}
+
+/// The content of `m.room.join_rules`.
+pub fn accessContent(a: std.mem.Allocator, access: Access, spaces: []const Text) error{OutOfMemory}!Text {
+    const rule: Text = switch (access) {
+        .public => "public",
+        .knock => "knock",
+        .invite => "invite",
+        .spaces => {
+            const Allowed = struct { type: Text = "m.room_membership", room_id: Text };
+            const allow = try a.alloc(Allowed, spaces.len);
+            for (allow, spaces) |*entry, id| entry.* = .{ .room_id = id };
+            return std.json.Stringify.valueAlloc(a, .{ .join_rule = "restricted", .allow = allow }, .{});
+        },
+    };
+    return std.json.Stringify.valueAlloc(a, .{ .join_rule = rule }, .{});
+}
+
+/// Registers the address on the own server if it is new, then makes it the main one of the room.
+fn setAddress(ctx: Context, room_id: Text, typed: Text) !Action.Outcome {
+    const server = @import("Rooms.zig").serverOf(ctx.session.user_id);
+    var alias: Text = "";
+    if (typed.len > 0) {
+        const name = typed[if (typed[0] == '#') 1 else 0..];
+        alias = try if (std.mem.findScalar(u8, name, ':') == null) std.fmt.allocPrint(ctx.a, "#{s}:{s}", .{ name, server }) else std.fmt.allocPrint(ctx.a, "#{s}", .{name});
+        const parsed = matrix.RoomAlias.parse(alias) catch return invalid;
+        if (!std.mem.endsWith(u8, parsed.bytes, server)) return invalid;
+        switch (try matrix.directory.createAlias(ctx.http, ctx.a, ctx.session, alias, room_id, .{})) {
+            .done => {},
+            .failed => |reason| {
+                // It can be there already, also from a try whose answer was lost.
+                const failure: Action.Failure = .from(reason, ctx.io);
+                if (failure.status != 409) return .{ .failed = failure };
+                switch (try matrix.directory.resolveAlias(ctx.http, ctx.a, ctx.session, alias, .{})) {
+                    .resolved => |found| if (!std.mem.eql(u8, found.room_id, room_id)) return .{ .failed = .{ .kind = .address_taken } },
+                    .failed => return .{ .failed = .{ .kind = .address_taken } },
+                }
+            },
+        }
+    }
+    var content: Value = switch (try read(ctx, room_id, "m.room.canonical_alias")) {
+        .content => |value| value,
+        .missing => .{ .object = .empty },
+        .failed => |failure| return .{ .failed = failure },
+    };
+    if (content != .object) return .{ .failed = .{ .kind = .invalid_response } };
+    if (alias.len > 0) try content.object.put(ctx.a, "alias", .{ .string = alias }) else _ = content.object.orderedRemove("alias");
+    return put(ctx, room_id, "m.room.canonical_alias", try std.json.Stringify.valueAlloc(ctx.a, content, .{}));
 }
 
 const invalid: Action.Outcome = .{ .failed = .{ .kind = .invalid_request } };

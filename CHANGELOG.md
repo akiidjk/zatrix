@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The room list has sections for favourites, direct messages and rooms. Right-click a room or a Space to favourite it, set its notifications, invite people, open its settings, put it in a Space or take it out, copy its link, or leave it. Favourites are the ones of your other clients too.
+- Create rooms inside a Space, add rooms you are in, invite people to the Space and change its settings from its overview, which now shows the topic, members and who can join each room.
+- **Room moderation & access** covers Spaces too, has a page to invite people, sets the address of the room, and chooses who can join: everyone, members of its Space, people who ask, or invited people.
 - Each sound and video has its own volume. That of a video opens upright from the speaker after the position bar, and a slider no longer gets a box around it when you use it.
 - Write to someone directly: **New message** beside the room list, or **Message** on the card of a user. It finds people of your rooms and of the homeserver, takes a full Matrix ID, and opens the chat you already have instead of a second one. Direct chats are named after the other person and are the same ones as in other clients.
 - Links show a card with the title, text and picture of the page. Your homeserver fetches it, never this device. In encrypted rooms this is off until you turn it on under **Settings → Privacy**.

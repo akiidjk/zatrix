@@ -976,6 +976,22 @@ fn deletePage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbo
 }
 
 /// A matrix.to link. Without a server that knows the room, others could not follow it.
+/// The address of a room for another user. It is found through the server of `me`.
+pub fn roomLink(c: *ui.Context, room: Text, me: Text) Text {
+    var out: std.Io.Writer.Allocating = .init(c.alloc());
+    writeRoomLink(&out.writer, room, me) catch return room;
+    return out.written();
+}
+
+fn writeRoomLink(w: *std.Io.Writer, room: Text, me: Text) !void {
+    try w.writeAll("https://matrix.to/#/");
+    try std.Uri.Component.percentEncode(w, room, isUnreserved);
+    if (serverOf(me)) |server| {
+        try w.writeAll("?via=");
+        try std.Uri.Component.percentEncode(w, server, isUnreserved);
+    }
+}
+
 fn permalink(c: *ui.Context, env: Env, event_id: Text) Text {
     var out: std.Io.Writer.Allocating = .init(c.alloc());
     writeLink(&out.writer, env, event_id) catch return event_id;
