@@ -28,6 +28,13 @@ const plays_webm = builtin.os.tag == .linux;
 /// Below this width the controls take two lines.
 const narrow = 380;
 
+/// What the user chose for a clip. Any other one plays as it is.
+const Level = struct { volume: f32 = 1, muted: bool = false };
+
+/// By clip, as each has its own.
+levels: std.AutoHashMapUnmanaged(u64, Level) = .empty,
+/// The button whose volume is open. A clip can be shown twice.
+volume_at: ?u64 = null,
 // Null before the first `begin`.
 sound: ?Sound = null,
 player: ?MediaPlayer = null,
@@ -70,6 +77,7 @@ const Playing = struct { source: matrix.media_events.Source, label: Text, is_vid
 pub fn deinit(self: *Playback) void {
     if (self.player) |*player| player.deinit();
     self.drawn.deinit(gpa);
+    self.levels.deinit(gpa);
     self.missing.deinit(gpa);
     self.arena.deinit();
     self.* = .{};
@@ -105,6 +113,11 @@ fn pixels(c: *const ui.Context, points: f32) u16 {
 
 /// Only the layout tells how wide a player is.
 pub fn afterFrame(self: *Playback, c: *ui.Context) void {
+    // Its player is not in view any more, so Escape is not for it.
+    if (self.volume_at) |id| if (!player_view.isInView(c, id)) {
+        self.volume_at = null;
+        c.frameIn(0);
+    };
     for (self.drawn.items) |box| if (c.rects.get(box.id)) |rect| {
         if (if (box.video_width) |w| rect.w != w else (rect.w < narrow) != box.is_narrow) return c.frameIn(0);
     };
@@ -164,6 +177,9 @@ fn start(self: *Playback, clip: u64, content: matrix.media_events.MediaContent) 
 fn fetch(self: *Playback, clip: u64) void {
     const player = &self.player.?;
     player.request(clip);
+    const level = self.levels.get(clip) orelse Level{};
+    player.setVolume(level.volume);
+    player.setMuted(level.muted);
     self.fetching = self.worker.?.submit(.{ .fetch_media = .{ .source = self.playing.?.source, .for_player = true } }) orelse return player.loadFailed(clip);
 }
 
@@ -240,7 +256,7 @@ pub fn view(self: *Playback, c: *ui.Context, sys: design.System, m: Inbox.Messag
     const content = m.media.?;
     const clip = idOf(m).?;
     const player = &self.player.?;
-    var now = player.snapshot(clip);
+    var now = self.snapshot(clip);
     const info = content.info;
     const is_video = content.msgtype == .video;
     const largest = sys.chat.pictureBox();
@@ -269,6 +285,7 @@ pub fn view(self: *Playback, c: *ui.Context, sys: design.System, m: Inbox.Messag
             .height = claimed[1],
             .max = max,
             .poster = self.posterOf(&key, content),
+            .volume_at = self.volume_at,
         });
         if (self.posterSource(content)) |source| {
             const cached = if (ImageCache.sourceKey(&key, source)) |k| if (result.visible) self.posters.?.get(k) else self.posters.?.peek(k) else "";
@@ -294,11 +311,13 @@ pub fn view(self: *Playback, c: *ui.Context, sys: design.System, m: Inbox.Messag
     };
     if (now.state != .failed and now.state != .unsupported) {
         var size: [32]u8 = undefined;
-        ui.text(c, c.print("{s} · {s}{s}", .{
+        const about = ui.div(c).row().wFull().itemsCenter().gap(4);
+        defer about.end();
+        ui.text(c, c.print("{s} · {s}", .{
             if (info) |i| i.mimetype orelse @tagName(content.msgtype) else @tagName(content.msgtype),
             MediaFiles.formatBytes(&size, if (info) |i| i.size else null),
-            if (content.source == .encrypted) " · E2EE" else "",
         }), .{ .size = 11, .line_height = 14, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+        if (content.source == .encrypted) design.lock(c, sys, 12);
     }
     if (act == .none) return false;
     c.changed = true;
@@ -306,9 +325,23 @@ pub fn view(self: *Playback, c: *ui.Context, sys: design.System, m: Inbox.Messag
     if (act == .expand) {
         // The field that had it must not get what is typed now.
         c.focus = 0;
+        self.volume_at = null;
         self.expanded = player.clip == clip;
     }
     return self.apply(clip, act);
+}
+
+fn snapshot(self: *const Playback, clip: u64) MediaPlayer.Snapshot {
+    var now = self.player.?.snapshot(clip);
+    const level = self.levels.get(clip) orelse Level{};
+    now.volume = level.volume;
+    now.muted = level.muted;
+    return now;
+}
+
+fn levelOf(self: *Playback, clip: u64) ?*Level {
+    const entry = self.levels.getOrPutValue(gpa, clip, .{}) catch return null;
+    return entry.value_ptr;
 }
 
 /// True if the user wants to save the file.
@@ -316,11 +349,18 @@ fn apply(self: *Playback, clip: u64, act: player_view.Action) bool {
     const player = &self.player.?;
     switch (act) {
         .none, .start, .expand, .save => {},
+        .show_volume => |id| self.volume_at = id,
         .stop => self.stop(),
         .toggle => player.toggle(),
         .seek => |ms| if (player.clip == clip) player.seek(ms),
-        .volume => |volume| player.setVolume(volume),
-        .mute => |muted| player.setMuted(muted),
+        .volume => |volume| if (self.levelOf(clip)) |level| {
+            level.volume = volume;
+            if (player.clip == clip) player.setVolume(volume);
+        },
+        .mute => |muted| if (self.levelOf(clip)) |level| {
+            level.muted = muted;
+            if (player.clip == clip) player.setMuted(muted);
+        },
     }
     return act == .save;
 }
@@ -352,6 +392,10 @@ fn posterOf(self: *const Playback, buffer: []u8, content: matrix.media_events.Me
 
 /// Takes the keyboard while a video fills the window. False if none does.
 pub fn keys(self: *Playback, c: *ui.Context) bool {
+    if (self.volume_at) |id| if (c.shortcut(.{ .key = ui.Shortcut.escape })) {
+        self.volume_at = null;
+        c.focusId(id);
+    };
     if (!self.expanded) return false;
     if (c.shortcut(.{ .key = ui.Shortcut.escape })) self.shrink(c);
     // Space presses a focused button.
@@ -371,7 +415,7 @@ pub fn viewExpanded(self: *Playback, c: *ui.Context, sys: design.System) bool {
     if (!self.expanded) return false;
     const player = &self.player.?;
     const clip = player.clip.?;
-    const act = player_view.fullWindow(c, sys, player.snapshot(clip), self.playing.?.label, &self.room);
+    const act = player_view.fullWindow(c, sys, self.snapshot(clip), self.playing.?.label, self.volume_at, &self.room);
     self.see(c);
     if (act == .none) return false;
     c.changed = true;

@@ -70,6 +70,23 @@ fn press(t: *ui.Tester, label: Text) !void {
     return error.MissingControl;
 }
 
+/// The control with this name that is the `n`th from the top.
+fn nth(t: *ui.Tester, label: Text, n: usize) ?u64 {
+    var left = n;
+    for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) {
+        if (left == 0) return item.id;
+        left -= 1;
+    };
+    return null;
+}
+
+fn pressNth(t: *ui.Tester, label: Text, n: usize) !void {
+    const rect = t.ctx.rects.get(nth(t, label, n) orelse return error.MissingControl).?;
+    t.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+    t.ctx.changed = true;
+    t.settle(0.05);
+}
+
 fn has(t: *ui.Tester, label: Text) bool {
     for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) return true;
     return false;
@@ -144,6 +161,39 @@ test "a sound is fetched by a click, and its controls reach the player" {
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
     } else return error.Timeout;
     try expectEqual(1, app.hub.count("/media/download/"));
+}
+
+test "each clip has its own volume, which it keeps while others play" {
+    var app: App = undefined;
+    var fake: MediaPlayer.Fake = undefined;
+    try start(&app, &fake, 1040);
+    defer app.deinit();
+    const t = &app.tester;
+    _ = try sendSound(&app, flows.plain, "one.ogg", "audio/ogg", "");
+    _ = try sendSound(&app, flows.plain, "two.ogg", "audio/ogg", "");
+    for (0..4000) |_| {
+        t.settle(0.05);
+        if (nth(t, "Volume", 1) != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try quiet(&app);
+    const player = &playbackOf(&app).player.?;
+    try pressNth(t, "Play", 0);
+    try until(&app, .playing);
+    // The second one, which does not play.
+    try pressNth(t, "Volume", 1);
+    try pressNth(t, "Mute", 1);
+    try expectEqual(1, player.volume);
+    try expect(!player.muted);
+    try expect(nth(t, "Mute", 0) != null and nth(t, "Mute", 1) == null and nth(t, "Unmute", 0) != null);
+    // It starts with its own, and the first one goes back to what it had.
+    try pressNth(t, "Play", 0);
+    try until(&app, .playing);
+    try expect(player.volume < 1 and player.muted);
+    try pressNth(t, "Play", 0);
+    try until(&app, .playing);
+    try expectEqual(1, player.volume);
+    try expect(!player.muted);
 }
 
 test "a sound plays on out of view and behind other pages, and shows where it is when its row is back" {
@@ -267,6 +317,22 @@ test "a video fills the window and goes back without starting again" {
     // Also while paused it becomes sharp.
     try press(t, "Pause");
     try until(&app, .paused);
+    // The volume goes with its player, and does not take the next Escape.
+    try press(t, "Volume");
+    try expect(has(t, "Volume level"));
+    app.state.workspace.main_view = .settings;
+    app.frame();
+    try expectEqual(null, playback.volume_at);
+    app.state.workspace.main_view = .timeline;
+    app.frame();
+    // So it does when the player only leaves the view.
+    try press(t, "Volume");
+    try expect(playback.volume_at != null);
+    t.ctx.size.h = 1;
+    playback.afterFrame(&t.ctx);
+    try expectEqual(null, playback.volume_at);
+    t.ctx.size.h = 1400;
+    app.frame();
     try press(t, "Expand video");
     try expect(has(t, "Close (Escape)"));
     for (0..4000) |_| {
@@ -278,13 +344,20 @@ test "a video fills the window and goes back without starting again" {
     for (0..10) |_| app.frame();
     try expectEqual(seeks, fake.seeks.load(.acquire));
     // All of it with the keyboard, and nothing behind it.
-    for ([_]Text{ "Close (Escape)", "Position", "Mute", "Volume" }) |label| {
+    for ([_]Text{ "Close (Escape)", "Position", "Volume" }) |label| {
         const id = for (t.ctx.a11y_items.items) |item| {
             if (std.mem.eql(u8, item.label, label) and t.ctx.wasFocusable(item.id)) break item.id;
         } else return error.NotFocusable;
         const rect = t.ctx.rects.get(id).?;
         try expect(rect.x >= 0 and rect.x + rect.w <= t.ctx.size.w and rect.y + rect.h <= t.ctx.size.h);
     }
+    // Its volume is over it, and Escape closes that first.
+    try press(t, "Volume");
+    try press(t, "Volume level");
+    try std.testing.expectApproxEqAbs(0.5, playback.player.?.volume, 0.05);
+    try expect(t.shortcut(.{ .key = ui.Shortcut.escape }));
+    app.frame();
+    try expect(playback.expanded and !has(t, "Volume level"));
     // Uploaded once, and what is typed goes nowhere.
     try expectEqual(1, t.ctx.textures.items.len);
     t.typeText("hello");
@@ -914,7 +987,7 @@ fn playEncrypted(bytes: Text, name: Text, mime: Text) !void {
     }
     _ = ws.worker.submit(.{ .send_media = .{ .room_id = encryption.room, .path = name, .bytes = bytes, .msgtype = if (std.mem.startsWith(u8, mime, "video/")) .video else .audio, .content_type = mime } }).?;
     try a.waitText(name);
-    try expect(a.tester.containsText("· E2EE"));
+    try expect(has(&a.tester, "Encrypted"));
     try press(&a.tester, "Play");
     const player = &ws.playback.player.?;
     if (!try canDecode(&a.tester, player)) return error.SkipZigTest;

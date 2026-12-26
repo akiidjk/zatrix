@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Home** shows what waits for you, your favourites and your Spaces, with a way to any room, instead of counters and shortcuts.
+- **Settings → Account** lists your devices and which are verified, to verify or block one. Separate switches choose whether a notification shows the sender and the message.
+- Change every color of the theme under **Settings → Appearance** and see it at once. Save your themes, copy one as a line of text to share it, and import those of others.
+- Videos show their picture on Linux instead of a white box.
+- The room list has sections for favourites, direct messages and rooms. Right-click a room or a Space to favourite it, set its notifications, invite people, open its settings, put it in a Space or take it out, copy its link, or leave it. Favourites are the ones of your other clients too.
+- Create rooms inside a Space, add rooms you are in, invite people to the Space and change its settings from its overview, which now shows the topic, members and who can join each room.
+- **Room moderation & access** covers Spaces too, has a page to invite people, sets the address of the room, and chooses who can join: everyone, members of its Space, people who ask, or invited people.
+- Each sound and video has its own volume. That of a video opens upright from the speaker after the position bar, and a slider no longer gets a box around it when you use it.
 - A yellow lock marks encrypted rooms and files, instead of the words "Encrypted" and "Unencrypted". What is not encrypted has no mark. Screen readers still say "Encrypted".
 - Notices such as "File sent" go away after a few seconds and show only in the room or on the screen they are about. Those of a room show above the composer, also in a narrow window. One about a failure stays until you have seen it and leave that place, or another notice replaces it.
 - Icon buttons, such as the bell and Back in a narrow window, can be reached with Tab, and screen readers say their names.

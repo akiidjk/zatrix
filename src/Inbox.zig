@@ -44,6 +44,7 @@ pub const Room = struct {
     pinned_event_ids: []const Text = &.{},
     /// The picture of each member that has one, as the member wrote it.
     avatars: std.StringHashMapUnmanaged(Text) = .empty,
+    favourite: bool = false,
 };
 /// A room that invited the user. Built from stripped state, so every field is unproven text of a stranger.
 pub const Invite = struct {
@@ -63,6 +64,18 @@ pub const Space = struct {
     reachable: []const Text = &.{},
     /// Not below another joined space. Of spaces that list each other, one is top level.
     top_level: bool = true,
+    /// Its members and counts, which it has like any room.
+    room: Room = .{ .id = "", .title = "" },
+    /// The ones that it lists itself.
+    children: []const Text = &.{},
+    favourite: bool = false,
+    /// The account may list rooms in it, as far as the synced state tells.
+    can_add: bool = false,
+
+    pub fn lists(self: Space, room_id: Text) bool {
+        for (self.children) |id| if (std.mem.eql(u8, id, room_id)) return true;
+        return false;
+    }
 
     // ponytail: linear, so filtering is rooms x reachable per frame. A set if large Spaces lag.
     pub fn contains(self: Space, room_id: Text) bool {
@@ -70,6 +83,7 @@ pub const Space = struct {
         return false;
     }
 };
+pub const serverOf = RoomActions.serverOf;
 const max_space_depth = 8;
 pub const Reaction = struct {
     key: Text,
@@ -240,6 +254,12 @@ fn isSpace(room: *const matrix.SyncStore.Room) !bool {
     defer doc.deinit();
     const content = field(doc.value, "content") orelse return false;
     return std.mem.eql(u8, string(content, "type") orelse "", "m.space");
+}
+
+fn mayAdd(room: *const matrix.SyncStore.Room, me: Text) error{OutOfMemory}!bool {
+    const own = matrix.UserId.parseHistorical(me) catch return false;
+    // The rules do not depend on the room.
+    return try matrix.permissions.check(gpa, room, own, own, .{ .send_state = .{ .event_type = "m.space.child", .state_key = "!any:invalid" } }) != .denied;
 }
 
 /// The parsed state event, or null if it is missing or malformed.
@@ -921,24 +941,13 @@ pub const Worker = struct {
             }
             if (entry.value_ptr.membership != .join) continue;
             const id = try a.dupe(u8, entry.key_ptr.*);
-            if (try isSpace(entry.value_ptr)) {
-                // ponytail: one walk per space, O(spaces x tree). Cache by sync position if accounts with many spaces lag.
-                var tree = try matrix.spaces.walk(gpa, &sync_client.store, id, .{ .max_depth = max_space_depth });
-                defer tree.deinit();
-                var below: std.array_hash_map.String(void) = .empty;
-                for (tree.nodes[1..]) |node| {
-                    if (!std.mem.eql(u8, node.room_id, id)) try below.put(a, try a.dupe(u8, node.room_id), {});
-                }
-                try spaces.append(a, .{ .id = id, .title = try title(a, entry.value_ptr, id), .reachable = below.keys() });
-                continue;
-            }
             const encrypted = Crypto.isEncrypted(entry.value_ptr);
             var avatars: std.StringHashMapUnmanaged(Text) = .empty;
             const members = try extractMembers(a, entry.value_ptr, &avatars);
             const member_count = @max(entry.value_ptr.joined_member_count, @as(u64, members.len));
             const other = direct.get(id);
             const peer: Peer = if (other) |user| try directPeer(a, entry.value_ptr, user) else .{};
-            try list.append(a, .{
+            const room: Room = .{
                 .id = id,
                 .title = try givenTitle(a, entry.value_ptr) orelse peer.name orelse try title(a, entry.value_ptr, id),
                 .direct_user = if (other) |user| try a.dupe(u8, user) else null,
@@ -951,7 +960,32 @@ pub const Worker = struct {
                 .members = members,
                 .avatars = avatars,
                 .pinned_event_ids = try extractPinnedEventIds(a, entry.value_ptr),
-            });
+                .favourite = try RoomActions.isFavourite(gpa, entry.value_ptr),
+            };
+            if (try isSpace(entry.value_ptr)) {
+                // ponytail: one walk per space, O(spaces x tree). Cache by sync position if accounts with many spaces lag.
+                var tree = try matrix.spaces.walk(gpa, &sync_client.store, id, .{ .max_depth = max_space_depth });
+                defer tree.deinit();
+                var below: std.array_hash_map.String(void) = .empty;
+                var children: std.ArrayList(Text) = .empty;
+                for (tree.nodes[1..]) |node| {
+                    if (std.mem.eql(u8, node.room_id, id)) continue;
+                    const child = try a.dupe(u8, node.room_id);
+                    try below.put(a, child, {});
+                    if (node.depth == 1) try children.append(a, child);
+                }
+                try spaces.append(a, .{
+                    .id = id,
+                    .title = room.title,
+                    .room = room,
+                    .reachable = below.keys(),
+                    .children = children.items,
+                    .favourite = room.favourite,
+                    .can_add = try mayAdd(entry.value_ptr, sync_client.session.user_id),
+                });
+                continue;
+            }
+            try list.append(a, room);
         }
         std.mem.sort(Room, list.items, {}, struct {
             fn less(_: void, x: Room, y: Room) bool {
@@ -960,6 +994,7 @@ pub const Worker = struct {
         }.less);
         std.mem.sort(Space, spaces.items, {}, struct {
             fn less(_: void, x: Space, y: Space) bool {
+                if (x.favourite != y.favourite) return x.favourite;
                 return switch (std.ascii.orderIgnoreCase(x.title, y.title)) {
                     .eq => std.mem.lessThan(u8, x.id, y.id),
                     else => |order| order == .lt,

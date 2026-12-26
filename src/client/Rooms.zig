@@ -42,8 +42,65 @@ pub fn run(
         // Any server knows an empty name as none, and only newer ones can delete.
         .set_display_name => |name| return try convert(io, try matrix.profile.set(http, a, session, .{ .display_name = name }, .{})),
         .remove_avatar => return try convert(io, try matrix.profile.delete(http, a, session, "avatar_url", .{})),
+        .set_favourite => |r| return try setFavourite(io, a, http, session, r.room_id, r.on),
+        .link_child => |r| {
+            const content = if (r.linked)
+                try std.json.Stringify.valueAlloc(a, .{ .via = &[_]Text{serverOf(session.user_id)} }, .{})
+            else
+                // A child without servers is none.
+                "{}";
+            return switch (try rooms.putState(http, a, session, .{ .room_id = r.space_id, .event_type = "m.space.child", .state_key = r.room_id, .content = content }, .{})) {
+                .sent => .done,
+                .failed => |reason| .{ .failed = .from(reason, io) },
+            };
+        },
         else => return null,
     }
+}
+
+pub fn serverOf(user_id: Text) Text {
+    return user_id[if (std.mem.findScalar(u8, user_id, ':')) |colon| colon + 1 else user_id.len..];
+}
+
+const favourite_tag = "m.favourite";
+
+/// Whether the account tagged the room as a favourite.
+pub fn isFavourite(gpa: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{OutOfMemory}!bool {
+    const raw = room.account_data.get(.{ .event_type = "m.tag" }) orelse return false;
+    const doc = matrix.parseJson(gpa, raw.bytes) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => false,
+    };
+    defer doc.deinit();
+    var value = doc.value;
+    for ([_]Text{ "content", "tags", favourite_tag }) |name| {
+        if (value != .object) return false;
+        value = value.object.get(name) orelse return false;
+    }
+    return true;
+}
+
+fn setFavourite(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: *const matrix.auth.Session, room_id: Text, on: bool) error{ Canceled, ConcurrencyUnavailable, OutOfMemory }!Action.Outcome {
+    const encoded: std.fmt.Alt(std.Uri.Component, std.Uri.Component.formatEscaped) = .{ .data = .{ .raw = session.user_id } };
+    const room: @TypeOf(encoded) = .{ .data = .{ .raw = room_id } };
+    const url = try std.fmt.allocPrint(a, "{s}/_matrix/client/v3/user/{f}/rooms/{f}/tags/{s}", .{ std.mem.trimEnd(u8, session.base_url, "/"), encoded, room, favourite_tag });
+    const options: matrix.HttpClient.PostOptions = .{
+        .content_type = if (on) matrix.HttpClient.json_content_type else null,
+        .headers = &.{.{ .name = "Authorization", .value = try std.mem.concat(a, u8, &.{ "Bearer ", session.access_token }) }},
+        .credential_policy = switch (session.scheme_policy) {
+            .https_only => .https_only,
+            .allow_loopback_http => .allow_loopback_http,
+        },
+    };
+    const response = (if (on) http.put(a, url, "{}", options) else http.delete(a, url, options)) catch |err| return switch (err) {
+        error.Canceled, error.OutOfMemory, error.ConcurrencyUnavailable => |e| e,
+        else => .{ .failed = .{ .kind = .network, .retryable = true } },
+    };
+    if (response.status == 200) return .done;
+    var failure: Action.Failure = .fromStatus(response.status, response.retry_after, io);
+    // Not worth a sign-out. The sync finds out by itself.
+    failure.session_ended = false;
+    return .{ .failed = failure };
 }
 
 /// `a` is the arena of the action, so outcomes are kept instead of freed.

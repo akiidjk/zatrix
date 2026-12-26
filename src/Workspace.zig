@@ -19,9 +19,11 @@ const Playback = @import("ui/Playback.zig");
 const Avatars = @import("ui/Avatars.zig");
 const LinkPreviews = @import("ui/LinkPreviews.zig");
 const NewMessage = @import("ui/NewMessage.zig");
+const RoomMenu = @import("ui/RoomMenu.zig");
 const Profile = @import("ui/Profile.zig");
 const ConnectionStates = @import("ui/ConnectionStates.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
+const Home = @import("ui/Home.zig");
 const Settings = @import("ui/Settings.zig");
 const EncryptionSetup = @import("ui/EncryptionSetup.zig");
 const Notifications = @import("ui/Notifications.zig");
@@ -105,6 +107,14 @@ pub const InspectedDevices = struct {
         blocked: bool,
         /// Blocking or unblocking did not work.
         failed: bool = false,
+
+        pub fn isTrusted(self: DeviceEntry) bool {
+            return self.verified or self.cross_signing_trusted;
+        }
+
+        fn isBefore(_: void, a: DeviceEntry, b: DeviceEntry) bool {
+            return std.mem.lessThan(u8, a.device_id, b.device_id);
+        }
     };
 
     fn deinit(self: *InspectedDevices) void {
@@ -270,6 +280,13 @@ playback: Playback = .{},
 avatars: Avatars = .{},
 link_previews: LinkPreviews = .{},
 new_message: NewMessage = .{},
+room_menu: RoomMenu = .{},
+/// The Space whose settings are open instead of those of the room.
+managed_space: ?[]u8 = null,
+/// Where the settings open, once the room is selected.
+manage_tab: ?Moderation.FullTab = null,
+/// What the settings are about, by the hash of its ID.
+managed: u64 = 0,
 profile: Profile = .{},
 transfers: std.ArrayList(Transfer) = .empty,
 /// Pictures that were loaded without being asked for, by the hash of their cache key.
@@ -284,8 +301,9 @@ history_failed: ?struct { sync: u64, until: std.Io.Timestamp } = null,
 invite_action_id: ?u64 = null,
 leave_action_id: ?u64 = null,
 devices_action_id: ?u64 = null,
-devices_target_user: ?[]u8 = null,
 inspected_devices: ?InspectedDevices = null,
+/// The sync after which the devices of the user were last read, while the settings are open.
+own_devices_at: ?u64 = null,
 silent_action_ids: std.AutoHashMapUnmanaged(u64, void) = .empty,
 last_receipts: std.StringHashMapUnmanaged([]u8) = .empty,
 pending_receipt_room: ?[]u8 = null,
@@ -442,6 +460,11 @@ fn placeOf(self: *const Workspace, request: Inbox.Action.Request) Notice.Place {
         .verification_action => .settings,
         inline else => |r| if (@typeInfo(@TypeOf(r)) == .@"struct" and @hasField(@TypeOf(r), "room_id") and @FieldType(@TypeOf(r), "room_id") == Text) .ofRoom(r.room_id) else self.roomPlace(),
     };
+}
+
+/// Where to tell what was started here. A screen without notices leaves it to the conversation.
+fn herePlace(self: *const Workspace, c: *const ui.Context) Notice.Place {
+    return self.currentPlace(c) orelse self.roomPlace();
 }
 
 /// Forgets a notice whose time is over, or whose place was left after it was read there.
@@ -814,6 +837,7 @@ fn submitSilentAction(self: *Workspace, id: ?u64) void {
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.playback.deinit();
     self.search.deinit();
+    self.settings.deinit();
     if (c) |ctx| ctx.selection.clear();
     // Deinitialize readers before worker so neither reader can dereference `worker.crypto` after deinit.
     self.reader.deinit(io);
@@ -880,7 +904,6 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     if (self.pending_receipt_event) |e| gpa.free(e);
     if (self.typing_sent_room) |r| gpa.free(r);
     if (self.typing_observed_room) |r| gpa.free(r);
-    if (self.devices_target_user) |u| gpa.free(u);
     if (self.inspected_devices) |*devs| devs.deinit();
     if (self.pending_select) |id| gpa.free(id);
     if (self.selected) |id| gpa.free(id);
@@ -905,6 +928,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     }
     self.pages.deinit(gpa);
     self.moderation.deinit();
+    self.room_menu.deinit();
+    if (self.managed_space) |id| gpa.free(id);
 }
 
 /// Resets workspace state for a new session, purging NanoUI composer undo history and
@@ -1008,10 +1033,9 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     self.invite_input.set("");
     self.leave_action_id = null;
     self.devices_action_id = null;
-    if (self.devices_target_user) |u| gpa.free(u);
-    self.devices_target_user = null;
     if (self.inspected_devices) |*devs| devs.deinit();
     self.inspected_devices = null;
+    self.own_devices_at = null;
     self.send_error = false;
     self.attachment_notice = false;
     self.setStagedNotice(null);
@@ -1356,6 +1380,37 @@ fn isDirectRoom(room: Inbox.Room) bool {
     return room.direct_user != null or (room.title.len > 0 and room.title[0] == '@');
 }
 
+/// The parts of the room list, in their order.
+const Section = enum {
+    favourites,
+    direct,
+    rooms,
+
+    fn of(room: Inbox.Room) Section {
+        return if (room.favourite) .favourites else if (isDirectRoom(room)) .direct else .rooms;
+    }
+
+    fn label(self: Section) Text {
+        return switch (self) {
+            .favourites => "Favourites",
+            .direct => "Direct messages",
+            .rooms => "Rooms",
+        };
+    }
+};
+
+/// The rooms that the list shows, in its order.
+fn listed(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, space: ?Inbox.Space) []const Inbox.Room {
+    var list: std.ArrayList(Inbox.Room) = .empty;
+    for (std.enums.values(Section)) |section| for (rooms) |room| {
+        if (Section.of(room) != section) continue;
+        if (space) |s| if (!s.contains(room.id)) continue;
+        if (!matchesFilter(room, self.room_filter, self.query.text())) continue;
+        list.append(a, room) catch return list.items;
+    };
+    return list.items;
+}
+
 fn matchesFilter(room: Inbox.Room, filter: RoomFilter, search: Text) bool {
     if (search.len > 0 and std.ascii.findIgnoreCase(room.title, search) == null) return false;
     return switch (filter) {
@@ -1422,7 +1477,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
-        if (self.new_message.complete(&act) or self.moderation.complete(&act) or self.profile.complete(&self.worker, &act)) {
+        if (self.new_message.complete(&act) or self.moderation.complete(&self.worker, &act) or self.profile.complete(&self.worker, &act)) {
             any = true;
             idx += 1;
             continue;
@@ -1447,7 +1502,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 continue;
             },
         }
-        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_read_markers) {
+        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_favourite) self.echoes.favouriteStored(act.id) else if (act.request == .set_read_markers) {
             self.echoes.readStored(act.request.set_read_markers.room_id, self.worker.syncs);
         }
         const is_silent = self.silent_action_ids.remove(act.id);
@@ -1472,7 +1527,17 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         }
         const completion = self.spaces.complete(&act);
         if (completion != .other) {
-            if (completion == .notice) self.setNotice(.spaces, .done, completion.notice);
+            switch (completion) {
+                .notice => |text| self.setNotice(.spaces, .done, text),
+                .link => |link| {
+                    defer gpa.free(link.space_id);
+                    defer gpa.free(link.room_id);
+                    const request: Inbox.Action.Request = .{ .link_child = .{ .space_id = link.space_id, .room_id = link.room_id, .linked = true } };
+                    self.spaces.submitted(request, self.worker.submit(request));
+                    self.setNotice(.spaces, .done, "Room created");
+                },
+                else => {},
+            }
             any = true;
             act.deinit();
             idx += 1;
@@ -1505,6 +1570,8 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 } else if (is_invite) {
                     self.invite_input.set("");
                     self.setNotice(place, .done, "Invitation sent");
+                } else if (act.request == .verification_action) {
+                    self.own_devices_at = null;
                 } else if (act.request == .pin_message) {
                     self.setNotice(place, .done, if (act.request.pin_message.pinned) "Message pinned" else "Message unpinned");
                 }
@@ -1521,10 +1588,11 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 self.queueSelect(rid);
                 self.setNotice(place, .done, "Joined room");
             },
-            .devices => |devs| {
+            // Another person may have been asked about since.
+            .devices => |devs| if (is_devices) {
                 if (self.inspected_devices) |*old| old.deinit();
                 self.inspected_devices = null;
-                const owner = self.devices_target_user orelse if (devs.len > 0) devs[0].user_id else "";
+                const owner = act.request.user_devices.user_id;
                 if (owner.len > 0) {
                     if (gpa.alloc(InspectedDevices.DeviceEntry, devs.len)) |entries| {
                         var filled: usize = 0;
@@ -1544,6 +1612,8 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                             };
                             filled += 1;
                         }
+                        // The store has no order, and rows must not move with every sync.
+                        std.mem.sort(InspectedDevices.DeviceEntry, entries[0..filled], {}, InspectedDevices.DeviceEntry.isBefore);
                         if (ok) {
                             if (gpa.dupe(u8, owner)) |uid_copy| {
                                 self.inspected_devices = .{ .user_id = uid_copy, .devices = entries };
@@ -1562,10 +1632,6 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                             gpa.free(entries);
                         }
                     } else |_| {}
-                }
-                if (self.devices_target_user) |u| {
-                    gpa.free(u);
-                    self.devices_target_user = null;
                 }
             },
             .verification => self.setNotice(place, .done, "Verification request sent"),
@@ -1643,19 +1709,28 @@ fn trustChanged(self: *Workspace, user_id: Text, device_id: Text, done: bool, pl
     const inspected = self.inspected_devices orelse return false;
     if (!std.mem.eql(u8, inspected.user_id, user_id)) return false;
     if (!done) {
+        const is_open = if (place == .settings)
+            self.main_view == .settings and self.settings.tab == .account
+        else
+            self.are_members_drawn and self.pending_select == null and std.meta.eql(place, self.roomPlace());
         for (inspected.devices) |*device| if (std.mem.eql(u8, device.device_id, device_id)) {
             device.failed = true;
-            return self.are_members_drawn;
+            return is_open;
         };
         return false;
     }
-    if (self.devices_target_user) |old| gpa.free(old);
-    self.devices_target_user = gpa.dupe(u8, user_id) catch null;
-    self.devices_action_id = self.submitFrom(place, .{ .user_devices = .{ .user_id = user_id } });
+    self.readDevices(user_id, place);
     return false;
 }
 
+fn readDevices(self: *Workspace, user_id: Text, place: Notice.Place) void {
+    self.devices_action_id = self.submitFrom(place, .{ .user_devices = .{ .user_id = user_id } });
+}
+
 pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("matrix").auth.Session, store: SecretStore, remembered: bool) ?Text {
+    // Both borrow the synced rooms, which a poll replaces.
+    self.moderation.env = null;
+    self.avatars.room = null;
     const worker_changed = self.worker.poll(io, root, session, store, remembered);
     const drafts_changed = self.applyDraftAcknowledgements();
     const actions_changed = self.applyCompletedActions(io);
@@ -1665,6 +1740,13 @@ pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("m
     }
     if (actions_changed) self.reader.dirty = true;
     return self.worker.invalid_reason;
+}
+
+fn openQuickSwitcher(self: *Workspace, c: *ui.Context) void {
+    self.quick_switcher_open = true;
+    self.overlay_query.set("");
+    self.overlay_query.focus();
+    c.changed = true;
 }
 
 fn openSearch(self: *Workspace, c: *ui.Context) void {
@@ -1687,14 +1769,14 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
         if (c.shortcut(.{ .key = ui.Shortcut.escape })) self.new_message.close(c);
         return;
     }
+    if (self.room_menu.id != null and c.shortcut(.{ .key = ui.Shortcut.escape })) {
+        _ = self.room_menu.escape(c);
+        return;
+    }
     MessageText.copyShortcut(c);
     if (c.shortcut(.{ .key = 'k', .cmd = true })) {
-        self.quick_switcher_open = !self.quick_switcher_open;
         self.command_palette_open = false;
-        if (self.quick_switcher_open) {
-            self.overlay_query.set("");
-            self.overlay_query.focus();
-        }
+        if (self.quick_switcher_open) self.quick_switcher_open = false else self.openQuickSwitcher(c);
     } else if (c.shortcut(.{ .key = 'p', .cmd = true, .shift = true })) {
         self.command_palette_open = !self.command_palette_open;
         self.quick_switcher_open = false;
@@ -1731,16 +1813,19 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.leaveSpace(c);
             // Its button would show a focus ring now that a key was pressed, and look selected.
             c.focus = 0;
+        } else if (self.main_view == .moderation and self.managed_space != null) {
+            self.showSpace(self.managed_space.?);
         } else if (self.main_view != .timeline) {
             self.main_view = .timeline;
         } else if (self.side_panel_open) {
             self.side_panel_open = false;
+            c.focus = 0;
         }
     }
 }
 
 /// Alt+Up and Alt+Down go through the rooms of the list, with Shift only through those with something new.
-fn stepRoom(self: *Workspace, c: *ui.Context, rooms: []const Inbox.Room, space: ?Inbox.Space) void {
+fn stepRoom(self: *Workspace, c: *ui.Context, all: []const Inbox.Room, space: ?Inbox.Space) void {
     const Step = struct { key: u21, back: bool, unread: bool };
     const step = for ([_]Step{
         .{ .key = ui.Shortcut.up, .back = true, .unread = false },
@@ -1750,20 +1835,119 @@ fn stepRoom(self: *Workspace, c: *ui.Context, rooms: []const Inbox.Room, space: 
     }) |step| {
         if (c.shortcut(.{ .key = step.key, .alt = true, .shift = step.unread })) break step;
     } else return;
+    const rooms = self.listed(c.alloc(), all, space);
+    if (rooms.len == 0) return;
+    // The open room may not be in the list, and then it starts at its first or last one.
     const current = for (rooms, 0..) |room, i| {
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break i;
-    } else 0;
-    if (rooms.len == 0) return;
-    for (1..rooms.len) |n| {
+    } else if (step.back) 0 else rooms.len - 1;
+    for (1..rooms.len + 1) |n| {
         const room = rooms[(current + if (step.back) rooms.len - n else n) % rooms.len];
-        if (space) |s| if (!s.contains(room.id)) continue;
-        if (!matchesFilter(room, self.room_filter, self.query.text())) continue;
+        if (std.mem.eql(u8, self.selected orelse "", room.id)) continue;
         if (step.unread and room.notification_count == 0 and room.highlight_count == 0) continue;
         self.queueSelect(room.id);
         self.show_room = true;
         self.main_view = .timeline;
         return;
     }
+}
+
+/// The heading of a part of the room list, with how to start something new in it.
+fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Section, count: usize, is_live: bool, space: ?Inbox.Space) void {
+    ui.key(c, c.print("section:{t}", .{section}));
+    const row = ui.div(c).row().wFull().h(30).px(6).itemsCenter().gap(6);
+    defer row.end();
+    ui.text(c, section.label(), .{ .size = 11, .weight = .semibold, .color = sys.tokens.on_surface_variant });
+    ui.text(c, c.print("{d}", .{count}), .{ .size = 11, .color = sys.tokens.on_surface_variant });
+    ui.spacer(c);
+    // The preview has no server.
+    if (!is_live) return;
+    switch (section) {
+        .favourites => {},
+        .direct => if (design.iconButton(c, "sb-new-message", .message_plus, false, sys, "New message")) self.new_message.open(c, ""),
+        .rooms => if (design.iconButton(c, "sb-new-room", .plus, false, sys, if (space == null) "Join or create a room" else "Rooms of this Space")) {
+            self.main_view = .space_overview;
+            if (space) |s| if (s.can_add) self.spaces.openPanel(s.id, .create);
+            c.changed = true;
+        },
+    }
+}
+
+fn openRoomMenu(self: *Workspace, c: *ui.Context, id: Text) void {
+    if (!self.worker.ready) return;
+    self.room_menu.open(c, id);
+}
+
+fn setFavourite(self: *Workspace, c: *const ui.Context, id: Text, on: bool) void {
+    if (self.submitFrom(self.herePlace(c), .{ .set_favourite = .{ .room_id = id, .on = on } })) |action_id|
+        self.echoes.setFavourite(id, on, action_id)
+    else
+        self.setNotice(self.herePlace(c), .failed, "Could not change the favourites.");
+}
+
+fn viewRoomMenu(self: *Workspace, c: *ui.Context, sys: design.System, me: Text) void {
+    if (self.room_menu.id == null) return;
+    // Gone with whatever took the window.
+    if (self.quick_switcher_open or self.command_palette_open or self.new_message.is_open) return self.room_menu.close(c);
+    const spaces = self.echoes.spaces(c.alloc(), self.worker.rooms.spaces);
+    const choice = self.room_menu.view(c, sys, .{
+        .rooms = self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs),
+        .spaces = spaces,
+    }) orelse return;
+    // Closing frees it.
+    const id = c.print("{s}", .{self.room_menu.id.?});
+    self.room_menu.close(c);
+    const is_space = findSpace(spaces, id) != null;
+    switch (choice) {
+        .open => if (is_space) self.showSpace(id) else self.goToRoom(id),
+        .favourite => |on| self.setFavourite(c, id, on),
+        .notify => |mode| self.setNotifyMode(id, mode, self.herePlace(c)),
+        .link => |link| if (self.submitFrom(self.herePlace(c), .{ .link_child = .{ .space_id = link.space, .room_id = id, .linked = link.linked } }) == null) self.setNotice(self.herePlace(c), .failed, "Could not change the Space."),
+        .create_room, .add_room => {
+            self.showSpace(id);
+            self.spaces.openPanel(id, if (choice == .create_room) .create else .add);
+        },
+        .invite, .settings => self.manage(id, is_space, if (choice == .invite) .invite else .general),
+        .copy_link => c.clipboard.write(c.clipboard.ctx, MessageActions.roomLink(c, id, me)),
+        .copy_id => c.clipboard.write(c.clipboard.ctx, id),
+        .leave => if (self.submitFrom(self.herePlace(c), .{ .leave_room = .{ .room_id = id } })) |action_id| {
+            if (!is_space) self.echoes.leave(id, action_id);
+        } else self.setNotice(self.herePlace(c), .failed, "Could not leave."),
+    }
+    c.changed = true;
+}
+
+/// What the settings and the cards of users are about.
+fn managedRoom(self: *const Workspace) ?Inbox.Room {
+    const env = self.moderation.env orelse return null;
+    for (self.worker.rooms.items) |room| if (std.mem.eql(u8, room.id, env.room)) return room;
+    return if (findSpace(self.worker.rooms.spaces, env.room)) |space| space.room else null;
+}
+
+/// Opens the settings of a room or a Space.
+fn manage(self: *Workspace, id: Text, is_space: bool, tab: Moderation.FullTab) void {
+    const space = if (is_space) gpa.dupe(u8, id) catch return else null;
+    self.forgetManagedSpace();
+    self.managed_space = space;
+    if (!is_space) self.goToRoom(id);
+    self.manage_tab = tab;
+    self.main_view = .moderation;
+}
+
+fn forgetManagedSpace(self: *Workspace) void {
+    if (self.managed_space) |id| gpa.free(id);
+    self.managed_space = null;
+}
+
+fn goToRoom(self: *Workspace, id: Text) void {
+    if (!std.mem.eql(u8, self.selected orelse "", id)) self.queueSelect(id);
+    self.show_room = true;
+    self.main_view = .timeline;
+}
+
+fn showSpace(self: *Workspace, id: Text) void {
+    if (!std.mem.eql(u8, self.space_id orelse "", id)) self.selectSpace(id);
+    self.main_view = .space_overview;
 }
 
 fn viewSpacesRail(
@@ -1796,7 +1980,7 @@ fn viewSpacesRail(
         const list = ui.div(c).column().maxH(@max(36, c.size.h - 396)).scrollY().itemsCenter().gap(8);
         defer list.end();
         for (spaces) |space| {
-            if (!space.top_level) continue;
+            if (!space.top_level and !space.favourite) continue;
             const current = std.mem.eql(u8, self.space_id orelse "", space.id);
             const key = c.print("rail-space:{s}", .{space.id});
             // One item of the rail is lit: a screen that has its own is not the Space.
@@ -1804,7 +1988,12 @@ fn viewSpacesRail(
                 .timeline, .space_overview, .search, .moderation => true,
                 .home, .notifications, .media_files, .diagnostics, .settings => false,
             };
-            if (design.railButton(c, key, null, monogram(c, space.title), lit, 0, false, sys, c.print("{s}", .{design.clip(space.title)}))) {
+            ui.key(c, c.print("rail-box:{s}", .{space.id}));
+            const box = ui.div(c);
+            const clicked = design.railButton(c, key, null, monogram(c, space.title), lit, 0, false, sys, c.print("{s}", .{design.clip(space.title)}));
+            box.end();
+            if (box.secondaryClicked()) self.openRoomMenu(c, space.id);
+            if (clicked) {
                 // A second click leaves it.
                 if (current and self.main_view == .space_overview) {
                     self.leaveSpace(c);
@@ -1838,8 +2027,7 @@ fn viewSpacesRail(
     ui.spacer(c);
 
     if (design.railButton(c, "rail-theme", .contrast, null, false, 0, false, sys, "Next theme")) {
-        preset.* = (preset.* + 1) % design.presets.len;
-        c.changed = true;
+        design.cycleTheme(c, preset, &self.customization);
     }
     if (design.railButton(c, "rail-settings", .settings, null, self.main_view == .settings, 0, false, sys, "Settings (Ctrl+,)")) {
         self.main_view = if (self.main_view == .settings) .timeline else .settings;
@@ -1991,9 +2179,12 @@ fn viewSidePanel(
 
             const actions = design.sectionCard(c, sys);
             ui.text(c, "More", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+            if (!is_preview and ui.button(c, if (room.favourite) "Remove from favourites" else "Add to favourites", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+                self.setFavourite(c, room.id, !room.favourite);
+                c.changed = true;
+            }
             if (!is_preview and ui.button(c, "Members and access", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
-                self.main_view = .moderation;
-                self.moderation.full_tab = .general;
+                self.manage(room.id, false, .general);
                 c.changed = true;
             }
             if (ui.button(c, "Media and files", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
@@ -2065,9 +2256,7 @@ fn viewSidePanel(
                             c.changed = true;
                         }
                         if (ui.button(c, "Devices", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-                            if (self.devices_target_user) |old| gpa.free(old);
-                            self.devices_target_user = gpa.dupe(u8, member.user_id) catch null;
-                            self.devices_action_id = self.submitFrom(.ofRoom(room.id), .{ .user_devices = .{ .user_id = member.user_id } });
+                            self.readDevices(member.user_id, .ofRoom(room.id));
                             c.changed = true;
                         }
                         act_row.end();
@@ -2082,7 +2271,7 @@ fn viewSidePanel(
                                     ui.key(c, c.print("dev:{s}", .{dev.device_id}));
                                     const drow = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
                                     ui.text(c, dev.display_name orelse dev.device_id, .{ .size = 11, .truncate = .ellipsis });
-                                    const trusted = dev.verified or dev.cross_signing_trusted;
+                                    const trusted = dev.isTrusted();
                                     if (dev.blocked) design.statusChip(c, sys, "Blocked", .danger) else design.statusChip(c, sys, if (trusted) "Verified" else "Unverified", if (trusted) .success else .warning);
                                     drow.end();
                                     if (ui.button(c, if (dev.blocked) "Unblock" else "Block device", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
@@ -2317,7 +2506,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
             self.command_palette_open = false;
             switch (cmd.id) {
                 0 => self.main_view = .settings,
-                1 => preset.* = (preset.* + 1) % design.presets.len,
+                1 => design.cycleTheme(c, preset, &self.customization),
                 2 => self.main_view = .space_overview,
                 3 => self.main_view = .media_files,
                 4 => self.main_view = .diagnostics,
@@ -2471,7 +2660,8 @@ pub fn view(
     // Over everything else, so after it.
     defer self.viewPicture(c, system);
     defer if (session) |s| self.viewNewMessage(c, system, io, s.user_id);
-    defer if (session) |s| if ((self.main_view == .timeline or self.main_view == .moderation) and !self.quick_switcher_open and !self.command_palette_open) self.moderation.card(c, system, self.worker.rooms.items, s.user_id);
+    defer if (session) |s| self.viewRoomMenu(c, system, s.user_id);
+    defer if (session) |s| if ((self.main_view == .timeline or self.main_view == .moderation) and !self.quick_switcher_open and !self.command_palette_open) self.moderation.card(c, system, self.worker.rooms.items, self.managedRoom(), s.user_id);
     if (session) |signed_in| self.setup.poll(&self.worker, signed_in.user_id);
     // Closed in any way, the room picker forgets the message.
     if (!self.quick_switcher_open) {
@@ -2495,7 +2685,8 @@ pub fn view(
     const compact = c.size.w < design.space.compact_breakpoint;
     const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
     const user_id: Text = if (session) |s| s.user_id else "@alex:example.org";
-    const spaces: []const Inbox.Space = if (session == null) &sample_spaces else self.worker.rooms.spaces;
+    const spaces: []const Inbox.Space = if (session == null) &sample_spaces else self.echoes.spaces(c.alloc(), self.worker.rooms.spaces);
+    if (session != null) self.echoes.forgetGone(self.worker.rooms.items, self.worker.rooms.spaces);
     // The Space was left, or its sync is not there anymore.
     if (self.space_id != null and findSpace(spaces, self.space_id) == null) self.selectSpace(null);
     const space = findSpace(spaces, self.space_id);
@@ -2530,8 +2721,29 @@ pub fn view(
     };
     if (self.main_view != .settings) self.profile.asked = false;
     self.moderation.env = null;
-    if (session != null) if (self.selected) |id| {
-        self.moderation.env = .{ .worker = &self.worker, .room = id, .generation = self.session_generation, .seen_edit_ids = &self.seen_edit_ids, .avatars = &self.avatars };
+    const managed = if (self.main_view == .moderation) findSpace(spaces, self.managed_space) else null;
+    if (self.managed_space != null and managed == null) {
+        // It was left meanwhile, and its settings are not those of the open room.
+        if (self.main_view == .moderation) self.main_view = .timeline;
+        self.forgetManagedSpace();
+    }
+    if (session != null) if (if (managed) |s| s.id else self.selected) |id| {
+        const hash = std.hash.Wyhash.hash(0, id);
+        if (self.managed != hash) self.moderation.roomChanged();
+        self.managed = hash;
+        if (self.manage_tab) |tab| self.moderation.full_tab = tab;
+        self.manage_tab = null;
+        var parents: std.ArrayList(Text) = .empty;
+        for (spaces) |s| if (s.lists(id)) parents.append(c.alloc(), s.id) catch {};
+        self.moderation.env = .{
+            .worker = &self.worker,
+            .room = id,
+            .generation = self.session_generation,
+            .seen_edit_ids = &self.seen_edit_ids,
+            .avatars = &self.avatars,
+            .parents = parents.items,
+            .is_space = managed != null,
+        };
         self.moderation.focus(&self.worker, id);
     };
     if (session) |s| if (self.selected) |id| {
@@ -2612,8 +2824,17 @@ pub fn view(
     }
 
     // The settings have a sidebar of their own
+    if (self.main_view != .settings) self.own_devices_at = null;
     if (self.main_view == .settings) {
+        for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.hex_input }) |buffer| self.trackEditId(buffer.last_id);
         self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
+        const is_ready = session != null and self.worker.crypto.getStatus() == .ready;
+        // Another device can come, go or be verified with each sync.
+        if (is_ready and self.devices_action_id == null and self.own_devices_at != self.worker.syncs) {
+            self.own_devices_at = self.worker.syncs;
+            self.readDevices(user_id, .settings);
+        }
+        const own_devices: ?[]const InspectedDevices.DeviceEntry = if (self.inspected_devices) |known| if (std.mem.eql(u8, known.user_id, user_id)) known.devices else null else null;
         const s_act = self.settings.view(c, system, preset, &self.customization, user_id, session == null, .{
             .status = self.worker.crypto.getStatus(),
             .verifications = self.worker.verifications.items,
@@ -2624,8 +2845,18 @@ pub fn view(
             .notice = self.noticeAt(.settings),
             .notice_failed = if (self.action_notice) |notice| notice.kind == .failed else false,
             .rooms = rooms,
+            .devices = own_devices,
+            .device_id = if (session) |s| s.device_id orelse "" else "",
         });
         switch (s_act) {
+            .refresh_devices => self.own_devices_at = null,
+            .verify_device => |id| {
+                if (self.submitFrom(.settings, .{ .request_verification = .{ .user_id = user_id, .device_id = id } }) != null)
+                    self.setNotice(.settings, .done, "Accept the verification on the other device.")
+                else
+                    self.setNotice(.settings, .failed, "Could not send the verification request.");
+            },
+            .trust_device => |t| _ = self.submitFrom(.settings, .{ .set_device_trust = .{ .user_id = user_id, .device_id = t.device_id, .trust = t.trust } }),
             .close => self.main_view = .timeline,
             .sign_out => action = .sign_out,
             .open_connection => self.main_view = .diagnostics,
@@ -2669,9 +2900,7 @@ pub fn view(
             design.badge(c, if (session == null) "v0.1" else c.print("{d}", .{rooms.len}), tk.surface_high, tk.on_surface_variant, null);
             ui.spacer(c);
             if (!compact and design.kbdButton(c, "sb-qs", "Ctrl+K", system, "Quick switcher (Ctrl+K)")) {
-                self.quick_switcher_open = true;
-                self.overlay_query.set("");
-                self.overlay_query.focus();
+                self.openQuickSwitcher(c);
             }
             if (compact) {
                 if (design.iconButton(c, "sb-settings-m", .settings, false, system, "Settings")) {
@@ -2683,8 +2912,13 @@ pub fn view(
         design.hLine(c, tk.outline_variant);
         if (space) |selected_space| {
             const row = ui.div(c).row().wFull().px(12).py(6).itemsCenter().gap(8);
+            const is_on = self.main_view == .space_overview;
+            const overview = ui.div(c).row().grow().px(8).py(6).gap(8).itemsCenter().rounded(system.radius).bg(if (is_on) tk.surface_high else tk.surface_low).hover(tk.surface_high).control().tooltip("Space overview", .{});
+            ui.access.describe(c, overview.index, .{ .role = .button, .label = "Space overview", .selected = is_on });
+            design.icon(c, .spaces, 14, tk.on_surface_variant);
             ui.text(c, design.clip(selected_space.title), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-            ui.spacer(c);
+            overview.end();
+            if (c.interact(overview.index, .{ .focusable = true }).clicked) self.main_view = .space_overview;
             const all = design.link(c, "Show all");
             row.end();
             if (all) self.leaveSpace(c);
@@ -2705,67 +2939,58 @@ pub fn view(
         }
         design.hLine(c, tk.outline_variant);
 
-        {
-            const sec = ui.div(c).row().wFull().px(12).pt(8).pb(4).itemsCenter().justifyBetween();
-            ui.text(c, if (self.room_filter == .direct) "Direct messages" else "Conversations", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
-            const right = ui.div(c).row().itemsCenter().gap(6);
-            var listed: usize = 0;
-            for (rooms) |room| {
-                if (space) |selected_space| if (!selected_space.contains(room.id)) continue;
-                if (matchesFilter(room, self.room_filter, self.query.text())) listed += 1;
-            }
-            ui.text(c, c.print("{d}", .{listed}), .{ .size = 11, .color = tk.on_surface_variant });
-            // The preview has no server.
-            if (session != null and design.iconButton(c, "sb-new-message", .message_plus, false, system, "New message")) self.new_message.open(c, "");
-            right.end();
-            sec.end();
-        }
-
         // Conversation list
         ui.key(c, c.print("room-list:{d}", .{self.session_generation}));
         const list = ui.div(c).column().wFull().grow().scrollY().p(6).gap(2);
         self.trackScrollId(list.c.node(list.index).id);
         if (self.invites.view(c, system, self.worker.rooms.invites)) |choice| self.answerInvite(c, choice);
-        var count: usize = 0;
-        for (rooms) |room| {
-            if (space) |selected_space| if (!selected_space.contains(room.id)) continue;
-            if (!matchesFilter(room, self.room_filter, self.query.text())) continue;
-            count += 1;
-            const current = std.mem.eql(u8, self.selected orelse "", room.id);
-            ui.key(c, room.id);
-            const row = ui.div(c).wFull().px(8).py(self.customization.density.rowPadY()).rounded(system.radius).clip().bg(if (current) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
-            const draft_sub: ?Text = if (!current) blk: {
-                const d = self.drafts.get(room.id) orelse break :blk null;
-                const txt = std.mem.trim(u8, d.buffer.text(), " \t\r\n");
-                break :blk if (txt.len > 0) c.print("[Draft] {s}", .{design.clip(txt)}) else null;
-            } else null;
-            const sub: ?Text = draft_sub orelse if (session == null) sampleSubtitle(room.id) else null;
-            const ts: ?Text = if (session == null) sampleTimestamp(room.id) else null;
-            design.roomRow(
-                c,
-                system,
-                initial(room.title),
-                room.title,
-                sub,
-                ts,
-                room.notification_count,
-                room.highlight_count,
-                room.encrypted,
-                false,
-                false,
-                current,
-            );
-            row.end();
-            if (room.encrypted) design.describeEncrypted(c, row);
-            if (row.clicked()) {
-                if (!current) self.queueSelect(room.id);
-                self.show_room = true;
-                self.main_view = .timeline;
-                c.frameIn(0);
-                c.changed = true;
+        const shown = self.listed(c.alloc(), rooms, space);
+        // Where something new starts, those sections are there without a room too.
+        const is_whole = session != null and self.worker.ready and space == null and self.room_filter == .all and self.query.text().len == 0;
+        var next: usize = 0;
+        for (std.enums.values(Section)) |section| {
+            const first = next;
+            while (next < shown.len and Section.of(shown[next]) == section) next += 1;
+            if (next == first and !(is_whole and section != .favourites)) continue;
+            self.viewSection(c, system, section, next - first, session != null, space);
+            for (shown[first..next]) |room| {
+                const current = std.mem.eql(u8, self.selected orelse "", room.id);
+                ui.key(c, room.id);
+                const row = ui.div(c).wFull().px(8).py(self.customization.density.rowPadY()).rounded(system.radius).clip().bg(if (current) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
+                const draft_sub: ?Text = if (!current) blk: {
+                    const d = self.drafts.get(room.id) orelse break :blk null;
+                    const txt = std.mem.trim(u8, d.buffer.text(), " \t\r\n");
+                    break :blk if (txt.len > 0) c.print("[Draft] {s}", .{design.clip(txt)}) else null;
+                } else null;
+                const sub: ?Text = draft_sub orelse if (session == null) sampleSubtitle(room.id) else null;
+                const ts: ?Text = if (session == null) sampleTimestamp(room.id) else null;
+                design.roomRow(
+                    c,
+                    system,
+                    initial(room.title),
+                    room.title,
+                    sub,
+                    ts,
+                    room.notification_count,
+                    room.highlight_count,
+                    room.encrypted,
+                    false,
+                    false,
+                    current,
+                );
+                row.end();
+                if (room.encrypted) design.describeEncrypted(c, row);
+                if (session != null and row.secondaryClicked()) self.openRoomMenu(c, room.id);
+                if (row.clicked()) {
+                    if (!current) self.queueSelect(room.id);
+                    self.show_room = true;
+                    self.main_view = .timeline;
+                    c.frameIn(0);
+                    c.changed = true;
+                }
             }
         }
-        if (count == 0) {
+        if (shown.len == 0) {
             if (session != null and self.room_filter == .direct and self.query.text().len == 0) {
                 const empty = ui.div(c).column().wFull().p(16).itemsCenter().gap(10);
                 ui.text(c, "No direct messages yet", .{ .size = 12, .weight = .semibold });
@@ -2824,7 +3049,7 @@ pub fn view(
             if (!compact) {
                 const hint_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().pt(2);
                 ui.text(c, "Ctrl+Shift+P · Commands", .{ .size = 10, .color = tk.on_surface_variant });
-                ui.text(c, design.presetBadge(preset.*), .{ .size = 10, .weight = .medium, .color = tk.on_surface_variant });
+                ui.text(c, system.name, .{ .size = 10, .weight = .medium, .color = tk.on_surface_variant });
                 hint_row.end();
             }
             footer.end();
@@ -2840,19 +3065,28 @@ pub fn view(
     // Screens that take the place of the timeline
     switch (self.main_view) {
         .home => {
-            const h_act = OnboardingEmpty.welcome(
-                c,
-                system,
-                user_id,
-                total_mentions,
-                rooms.len,
-                !self.worker.offline,
-                if (active) |r| r.title else null,
-            );
-            switch (h_act) {
-                .open_spaces => self.main_view = .space_overview,
-                .open_settings => self.main_view = .settings,
-                .return_to_room => self.main_view = .timeline,
+            switch (Home.view(c, system, .{
+                .user_id = user_id,
+                .rooms = rooms,
+                .spaces = spaces,
+                .is_live = session != null,
+                .is_offline = self.worker.offline,
+                .is_loading = session != null and rooms.len == 0 and !self.worker.ready and !self.worker.offline,
+                .has_failed = rooms.len == 0 and self.worker.storage_failed,
+                .active = if (active) |r| r.title else null,
+            })) {
+                .back => self.main_view = .timeline,
+                .find => self.openQuickSwitcher(c),
+                .new_message => self.new_message.open(c, ""),
+                .join_or_create => {
+                    if (self.space_id != null) self.selectSpace(null);
+                    self.main_view = .space_overview;
+                },
+                .open => |id| {
+                    if (findSpace(spaces, id) != null) self.showSpace(id) else self.goToRoom(id);
+                    c.changed = true;
+                },
+                .menu => |id| self.openRoomMenu(c, id),
                 .none => {},
             }
             if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
@@ -2890,8 +3124,15 @@ pub fn view(
                 .rooms = rooms,
                 .spaces = spaces,
                 .status_notice = self.noticeAt(.spaces),
+                .is_live = session != null,
+                .me = user_id,
             });
             switch (s_act) {
+                .invite, .settings => if (space) |s| {
+                    self.manage(s.id, true, if (s_act == .invite) .invite else .general);
+                    c.changed = true;
+                },
+                .menu => |id| self.openRoomMenu(c, id),
                 .back_to_timeline => self.leaveSpace(c),
                 .open_room => |id| {
                     for (rooms) |r| {
@@ -3009,9 +3250,12 @@ pub fn view(
             return action;
         },
         .moderation => {
-            if (active) |room| {
+            if (self.managedRoom()) |room| {
+                if (managed) |s| for (self.worker.rooms.spaces) |*synced| if (std.mem.eql(u8, synced.id, s.id)) {
+                    self.avatars.room = &synced.room.avatars;
+                };
                 if (self.moderation.viewFull(c, system, &self.avatars, room, user_id)) {
-                    self.main_view = .timeline;
+                    if (managed) |s| self.showSpace(s.id) else self.main_view = .timeline;
                     c.changed = true;
                 }
             } else {
@@ -3029,7 +3273,7 @@ pub fn view(
     ui.key(c, "ws-chat");
     const chat = ui.div(c).column().grow().hFull().clip();
     if (session != null and active != null) {
-        const covered = self.picture_viewer.shown != null or self.playback.expanded or self.new_message.is_open or self.moderation.member != null;
+        const covered = self.picture_viewer.shown != null or self.playback.expanded or self.new_message.is_open or self.room_menu.id != null or self.moderation.member != null;
         if (!covered) c.acceptDrop(chat.index);
         if (!covered and !self.quick_switcher_open and !self.command_palette_open) self.takePaste(c, io);
         if (if (covered) null else c.dropAt(chat.index)) |drop| {
@@ -3053,10 +3297,7 @@ pub fn view(
         if (!self.quick_switcher_open and !self.command_palette_open) self.message_actions.floating(c, system);
         // After the timeline, the thread panel and the menu, which all can ask for it.
         if (self.message_actions.forward != null and !self.quick_switcher_open) {
-            self.quick_switcher_open = true;
-            self.overlay_query.set("");
-            self.overlay_query.focus();
-            c.changed = true;
+            self.openQuickSwitcher(c);
         }
         if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
         if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
@@ -3133,15 +3374,10 @@ pub fn view(
             ui.spacer(c);
             const right = ui.div(c).row().itemsCenter().gap(4);
             if (design.iconButton(c, "hdr-theme-m", .contrast, false, system, "Next theme")) {
-                preset.* = (preset.* + 1) % design.presets.len;
-                c.changed = true;
+                design.cycleTheme(c, preset, &self.customization);
             }
             if (design.iconButton(c, "hdr-search-m", .search, self.quick_switcher_open, system, "Quick switcher")) {
-                self.quick_switcher_open = !self.quick_switcher_open;
-                if (self.quick_switcher_open) {
-                    self.overlay_query.set("");
-                    self.overlay_query.focus();
-                }
+                if (self.quick_switcher_open) self.quick_switcher_open = false else self.openQuickSwitcher(c);
             }
             if (design.iconButton(c, "hdr-settings-m", .settings, false, system, "Settings")) {
                 self.main_view = .settings;
@@ -3339,7 +3575,7 @@ pub fn view(
         self.message_actions.takeFocus(c, field_text);
         // Typing with nothing else in use writes to the room, from the first letter on. Space presses
         // a focused button.
-        if (field_text.last_id != 0 and !c.focus_is_text and !self.message_actions.isFloating() and !self.new_message.is_open and self.moderation.member == null and self.moderation.confirm == .none and !self.quick_switcher_open and !self.command_palette_open and
+        if (field_text.last_id != 0 and !c.focus_is_text and !self.message_actions.isFloating() and !self.new_message.is_open and self.room_menu.id == null and self.moderation.member == null and self.moderation.confirm == .none and !self.quick_switcher_open and !self.command_palette_open and
             c.input.chars.len > 0 and c.input.chars[0] > ' ' and !c.input.ctrl and !c.input.cmd and !c.input.alt)
         {
             c.focus = field_text.last_id;
@@ -3352,6 +3588,7 @@ pub fn view(
             const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
             if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, "Attach file")) {
                 self.openAttachDialog(io);
+                field_text.focus();
                 c.changed = true;
             }
             self.message_actions.emojiButton(c, system);
@@ -3374,6 +3611,7 @@ pub fn view(
                 const left_tools = ui.div(c).row().itemsCenter().gap(4);
                 if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, "Attach file")) {
                     self.openAttachDialog(io);
+                    field_text.focus();
                     c.changed = true;
                 }
                 self.message_actions.emojiButton(c, system);

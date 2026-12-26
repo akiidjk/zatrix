@@ -24,6 +24,7 @@ events: std.ArrayList(Event) = .empty,
 /// State set after the start, besides the joined members of `rooms`. The latest of a key wins.
 state: std.ArrayList(struct { room: Text, value: Value }) = .empty,
 account_data: std.StringArrayHashMapUnmanaged(Value) = .empty,
+aliases: std.StringHashMapUnmanaged(Text) = .empty,
 profiles: std.StringArrayHashMapUnmanaged(ObjectMap) = .empty,
 backups: std.ArrayList(Backup) = .empty,
 media: std.ArrayList(struct { bytes: Text, content_type: Text }) = .empty,
@@ -51,6 +52,8 @@ link_previews: std.StringHashMapUnmanaged(Text) = .empty,
 directory: Text = "{\"results\":[]}",
 /// Direct chats that `sender` invited `user` to. They end once the user joins.
 invites: std.ArrayList(struct { room: Text, sender: Text, user: Text }) = .empty,
+/// Room that everybody was removed from.
+left: ?Text = null,
 /// Delays media downloads.
 hold_media: std.atomic.Value(bool) = .init(false),
 
@@ -217,6 +220,11 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     }
 
     const body: Value = if (bytes.len == 0) .null else try parse(a, bytes);
+    if (std.mem.find(u8, target, "/hierarchy")) |end| {
+        const v1 = "/_matrix/client/v1/rooms/";
+        if (!std.mem.startsWith(u8, target, v1)) return error.UnexpectedTarget;
+        return self.hierarchy(std.Uri.percentDecodeInPlace(target[v1.len..end]));
+    }
     if (!std.mem.startsWith(u8, target, client_path)) return error.UnexpectedTarget;
     const path = target[client_path.len..];
     if (std.mem.eql(u8, path, "logout")) return empty;
@@ -231,12 +239,21 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     if (std.mem.startsWith(u8, path, "room_keys/")) return self.roomKeys(request.method, path["room_keys/".len..], body);
     if (std.mem.startsWith(u8, path, "user/")) {
         if (!is_get) {
-            try self.account_data.put(a, path, body);
+            // Null for a tag that was taken away.
+            try self.account_data.put(a, path, if (std.mem.eql(u8, request.method, "DELETE")) .null else body);
             return empty;
         }
         return reply(a, self.account_data.get(path) orelse return not_found);
     }
     if (std.mem.eql(u8, path, "user_directory/search")) return .{ .status = "200 OK", .body = self.directory };
+    if (std.mem.startsWith(u8, path, "directory/room/")) {
+        const alias = std.Uri.percentDecodeInPlace(try a.dupe(u8, path["directory/room/".len..]));
+        if (is_get) return reply(a, .{ .room_id = self.aliases.get(alias) orelse return not_found, .servers = &[_]Text{"matrix.test"} });
+        const entry = try self.aliases.getOrPut(a, alias);
+        if (entry.found_existing) return .{ .status = "409 Conflict", .body = "{\"errcode\":\"M_UNKNOWN\",\"error\":\"taken\"}" };
+        entry.value_ptr.* = body.object.get("room_id").?.string;
+        return empty;
+    }
     if (std.mem.eql(u8, path, "createRoom")) return self.createRoom(user, body);
     if (std.mem.startsWith(u8, path, "join/")) {
         const id = std.Uri.percentDecodeInPlace(try a.dupe(u8, path["join/".len..]));
@@ -262,6 +279,35 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     }
     if (std.mem.startsWith(u8, path, "rooms/")) return self.roomRequest(request.method, user, device, path["rooms/".len..], body);
     return error.UnexpectedTarget;
+}
+
+/// The Space and the rooms it lists, all on one page.
+fn hierarchy(self: *TestHomeserver, space: Text) !TestServer.Reply {
+    const a = self.arena.allocator();
+    var ids: std.ArrayList(Text) = .empty;
+    try ids.append(a, space);
+    next: for (self.state.items) |event| {
+        if (!std.mem.eql(u8, event.room, space) or !std.mem.eql(u8, event.value.object.get("type").?.string, "m.space.child")) continue;
+        const child = event.value.object.get("state_key").?.string;
+        for (ids.items) |known| if (std.mem.eql(u8, known, child)) continue :next;
+        if (self.stateContent(space, "m.space.child", child).?.object.count() > 0) try ids.append(a, child);
+    }
+    var page: std.ArrayList(Value) = .empty;
+    for (ids.items) |id| {
+        const members = for (self.rooms.items) |room| {
+            if (std.mem.eql(u8, room.id, id)) break room.members.len;
+        } else 0;
+        var entry = try toValue(a, .{ .room_id = id, .num_joined_members = members, .world_readable = false, .guest_can_join = false, .children_state = &[_]Text{} });
+        for ([_][3]Text{
+            .{ "name", "m.room.name", "name" },
+            .{ "topic", "m.room.topic", "topic" },
+            .{ "canonical_alias", "m.room.canonical_alias", "alias" },
+            .{ "join_rule", "m.room.join_rules", "join_rule" },
+            .{ "room_type", "m.room.create", "type" },
+        }) |field| if (self.stateContent(id, field[1], "")) |content| if (content.object.get(field[2])) |value| try entry.object.put(a, field[0], value);
+        try page.append(a, entry);
+    }
+    return reply(a, .{ .rooms = page.items });
 }
 
 fn stateContent(self: *TestHomeserver, room: Text, kind: Text, state_key: Text) ?Value {
@@ -304,6 +350,10 @@ fn roomRequest(self: *TestHomeserver, method: Text, user: Text, device: Text, pa
         }
         if (self.stateContent(room.id, kind, state_key)) |content| return reply(a, content);
         return not_found;
+    }
+    if (std.mem.eql(u8, action, "invite")) {
+        _ = try self.addState(room.id, "m.room.member", body.object.get("user_id").?.string, user, try toValue(a, .{ .membership = "invite" }));
+        return empty;
     }
     for ([_]struct { Text, Text }{ .{ "kick", "leave" }, .{ "ban", "ban" }, .{ "unban", "leave" } }) |moderation| {
         if (!std.mem.eql(u8, action, moderation[0])) continue;
@@ -374,7 +424,11 @@ fn createRoom(self: *TestHomeserver, user: Text, body: Value) !TestServer.Reply 
     if (body.object.get("initial_state")) |initial| for (initial.array.items) |event| {
         const kind = event.object.get("type").?.string;
         if (std.mem.eql(u8, kind, "m.room.encryption")) encrypted = true;
-        _ = try self.addState(id, kind, "", user, event.object.get("content").?);
+        const state_key = if (event.object.get("state_key")) |key| key.string else "";
+        _ = try self.addState(id, kind, state_key, user, event.object.get("content").?);
+    };
+    if (body.object.get("name")) |name| if (name == .string) {
+        _ = try self.addState(id, "m.room.name", "", user, try toValue(a, .{ .name = name.string }));
     };
     try self.rooms.append(a, .{ .id = id, .encrypted = encrypted, .members = try a.dupe(Text, &.{user}) });
     _ = try self.addState(id, "m.room.member", user, user, try toValue(a, .{ .membership = "join" }));
@@ -399,7 +453,7 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
         const is_member = for (room.members) |member| {
             if (std.mem.eql(u8, member, user)) break true;
         } else false;
-        if (!is_member) continue;
+        if (!is_member or self.left != null and std.mem.eql(u8, self.left.?, room.id)) continue;
         var state: std.ArrayList(Value) = .empty;
         if (is_first) {
             for (room.members, 0..) |member, index| try state.append(a, try toValue(a, .{
@@ -429,13 +483,20 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
             }
             try timeline.append(a, value);
         };
-        if (state.items.len == 0 and timeline.items.len == 0) continue;
+        const tag = try std.fmt.allocPrint(a, "user/{f}/rooms/{f}/tags/m.favourite", .{ std.fmt.alt(std.Uri.Component{ .raw = user }, .formatEscaped), std.fmt.alt(std.Uri.Component{ .raw = room.id }, .formatEscaped) });
+        var tags: std.ArrayList(Value) = .empty;
+        // In every sync, like `m.direct`.
+        if (self.account_data.get(tag)) |content| try tags.append(a, try toValue(a, .{
+            .type = "m.tag",
+            .content = try parse(a, if (content == .null) "{\"tags\":{}}" else "{\"tags\":{\"m.favourite\":{}}}"),
+        }));
+        if (state.items.len == 0 and timeline.items.len == 0 and tags.items.len == 0) continue;
         const left_out = if (is_first) timeline.items.len -| (self.first_sync_limit orelse timeline.items.len) else 0;
         try join.put(a, room.id, try toValue(a, .{ .state = .{ .events = state.items }, .timeline = .{
             .events = timeline.items[left_out..],
             .limited = left_out > 0,
             .prev_batch = try std.fmt.allocPrint(a, "before{d}", .{left_out}),
-        } }));
+        }, .account_data = .{ .events = tags.items } }));
     }
     var messages: std.ArrayList(Value) = .empty;
     for (self.to_device.items[since[1]..]) |message| {
@@ -456,10 +517,12 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
     for (self.invites.items) |entry| if (std.mem.eql(u8, entry.user, user)) try invite.put(a, entry.room, try toValue(a, .{ .invite_state = .{ .events = &[_]Value{
         try toValue(a, .{ .type = "m.room.member", .state_key = user, .sender = entry.sender, .content = .{ .membership = "invite", .is_direct = true } }),
     } } }));
+    var leave: ObjectMap = .empty;
+    if (self.left) |id| try leave.put(a, id, .{ .object = .empty });
     return reply(a, .{
         .next_batch = try std.fmt.allocPrint(a, "{d}_{d}_{d}_{d}", .{ self.events.items.len, self.to_device.items.len, self.key_changes, self.state.items.len }),
         .account_data = .{ .events = account.items },
-        .rooms = .{ .join = Value{ .object = join }, .invite = Value{ .object = invite } },
+        .rooms = .{ .join = Value{ .object = join }, .invite = Value{ .object = invite }, .leave = Value{ .object = leave } },
         .to_device = .{ .events = messages.items },
         .device_lists = .{ .changed = changed },
         .device_one_time_keys_count = .{ .signed_curve25519 = key_count },

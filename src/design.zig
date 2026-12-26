@@ -1,5 +1,6 @@
 const std = @import("std");
 const Clock = @import("Clock.zig");
+pub const Palette = @import("Palette.zig");
 const ui = @import("nanoui").ui;
 const Color = ui.Color;
 
@@ -275,9 +276,11 @@ pub const ThemeCustomization = struct {
     reduced_motion: bool = false,
     rtl: bool = false,
     chat: Chat = .{},
+    /// Instead of those of the preset.
+    palette: ?Palette = null,
 
     pub fn isCustom(self: ThemeCustomization) bool {
-        return self.accent_swatch != 0 or
+        return self.palette != null or self.accent_swatch != 0 or
             self.density != .default or
             self.radius_mode != .default or
             @abs(self.font_scale - 1.0) > 0.01 or
@@ -339,12 +342,64 @@ pub const System = struct {
                 next.theme.accent_hover = accent.mix(ink, 0.14);
             }
         }
+        if (cust.palette) |colors| next.paint(colors);
         if (cust.high_contrast) {
             const strong: Color = if (next.theme.dark) .hex(0x6e747e) else .hex(0x52555e);
             next.theme.border = strong;
             next.tokens.outline_variant = strong;
         }
         return next;
+    }
+
+    /// Its colors, for the user to change.
+    pub fn palette(self: System) Palette {
+        const t = self.theme;
+        var colors: [7]u24 = undefined;
+        for (&colors, [_]Color{ t.background, self.tokens.surface_low, self.tokens.surface, t.accent, t.text, t.muted, t.border }) |*to, color| to.* = Palette.toHex(color);
+        return .{ .colors = colors };
+    }
+
+    /// Derives the colors that nobody chooses.
+    fn paint(self: *System, colors: Palette) void {
+        const background = colors.get(.background);
+        const sidebar = colors.get(.sidebar);
+        const card = colors.get(.card);
+        const accent = colors.get(.accent);
+        const ink = Palette.inkOn(accent);
+        const text = colors.get(.text);
+        const muted = colors.get(.muted);
+        const border = colors.get(.border);
+        // Statuses need the shades for a dark or a light theme.
+        const base = if (Palette.luminance(background) < Palette.luminance(text)) makeMono() else makePaper();
+        self.name = "Custom";
+        self.theme = base.theme;
+        self.tokens = base.tokens;
+        const t = &self.theme;
+        const k = &self.tokens;
+        k.surface_lowest = background.mix(sidebar, 0.5);
+        k.surface_low = sidebar;
+        k.surface = card;
+        k.surface_high = card.mix(text, 0.05);
+        k.surface_highest = card.mix(text, 0.1);
+        k.outline = muted;
+        k.outline_variant = border;
+        k.primary_container = card.mix(accent, 0.2);
+        k.on_primary_container = text;
+        k.primary_tint = accent;
+        k.on_primary_tint = ink;
+        k.secondary = muted;
+        k.on_surface_variant = muted;
+        t.background = background;
+        t.surface = card;
+        t.surface_hover = k.surface_high;
+        t.border = border;
+        t.muted = muted;
+        t.text = text;
+        t.accent = accent;
+        t.accent_text = ink;
+        t.accent_hover = accent.mix(ink, 0.14);
+        t.track = k.surface_highest;
+        t.knob = if (t.dark) text else .white;
     }
 
     pub fn scaleFont(self: System, base: f32) f32 {
@@ -1058,10 +1113,14 @@ const max_text = 255;
 
 /// The first line of untrusted `text`, at most `max_text` bytes.
 pub fn clip(text: []const u8) []const u8 {
+    return clipTo(text, max_text);
+}
+
+pub fn clipTo(text: []const u8, max: usize) []const u8 {
     var end: usize = 0;
-    while (end < text.len and end <= max_text and !std.ascii.isControl(text[end])) end += 1;
-    if (end > max_text) {
-        end = max_text;
+    while (end < text.len and end <= max and !std.ascii.isControl(text[end])) end += 1;
+    if (end > max) {
+        end = max;
         while (end > 0 and text[end] & 0xc0 == 0x80) end -= 1;
     }
     return text[0..end];
@@ -1075,7 +1134,10 @@ pub fn filterPill(c: *ui.Context, key_str: []const u8, label: []const u8, active
     if (!active) box = box.border(sys.tokens.outline_variant).borderW(1);
     ui.text(c, label, .{ .size = 11, .weight = .medium, .color = fg });
     box.end();
-    return box.clicked();
+    ui.access.describe(c, box.index, .{ .role = .button, .label = label, .selected = active });
+    const clicked = c.interact(box.index, .{ .focusable = true }).clicked;
+    if (clicked) c.changed = true;
+    return clicked;
 }
 
 /// A reaction and its count, over whatever is behind it. The own reaction has the stronger border.
@@ -1095,23 +1157,21 @@ pub fn sectionCard(c: *ui.Context, sys: System) ui.Div {
     return ui.div(c).column().wFull().p(space.lg).gap(space.sm).rounded(sys.radius).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1);
 }
 
-pub fn presetBadge(idx: usize) []const u8 {
-    return switch (idx) {
-        1 => "Paper",
-        2 => "Cobalt",
-        else => "Mono",
-    };
+/// The next preset, instead of the colors of the user too.
+pub fn cycleTheme(c: *ui.Context, preset: *usize, custom: *ThemeCustomization) void {
+    if (custom.palette == null) preset.* = (preset.* + 1) % presets.len;
+    custom.palette = null;
+    c.changed = true;
 }
 
-pub fn themeCycleButton(c: *ui.Context, key_str: []const u8, preset: *usize, sys: System) bool {
+pub fn themeCycleButton(c: *ui.Context, key_str: []const u8, preset: *usize, custom: *ThemeCustomization, sys: System) bool {
     ui.key(c, key_str);
     const box = ui.div(c).row().px(8).py(4).gap(5).itemsCenter().rounded(radii.sm).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).hover(sys.tokens.surface_high).tooltip("Next theme", .{}).control();
     icon(c, .contrast, 14, sys.tokens.on_surface_variant);
-    ui.text(c, presetBadge(preset.*), .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
+    ui.text(c, sys.name, .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
     box.end();
     if (box.clicked()) {
-        preset.* = (preset.* + 1) % presets.len;
-        c.changed = true;
+        cycleTheme(c, preset, custom);
         return true;
     }
     return false;

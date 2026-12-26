@@ -224,9 +224,9 @@ test "name, topic and join rule: one write each, and the topic keeps unknown fie
         "{\"topic\":\"new\",\"m.topic\":{\"m.text\":[{\"body\":\"new\"}],\"org.example.lang\":\"en\"},\"org.example.pinned\":true}",
         try lastBody(&party.hub, path ++ "m.room.topic"),
     );
-    try party.expect(.{ .set_join_rule = .{ .room_id = room, .public = true } }, null);
+    try party.expect(.{ .set_join_rule = .{ .room_id = room, .rule = .public } }, null);
     try std.testing.expectEqualStrings("{\"join_rule\":\"public\"}", try lastBody(&party.hub, path ++ "m.room.join_rules"));
-    try party.expect(.{ .set_join_rule = .{ .room_id = room, .public = false } }, null);
+    try party.expect(.{ .set_join_rule = .{ .room_id = room, .rule = .invite } }, null);
     try std.testing.expectEqualStrings("{\"join_rule\":\"invite\"}", try lastBody(&party.hub, path ++ "m.room.join_rules"));
     try std.testing.expectEqual(4, party.hub.count("PUT "));
 }
@@ -623,12 +623,12 @@ test "Escape in the full view first withdraws the open question" {
     app.frame();
     try app.waitText("Members and access");
     try app.click("Members and access");
-    try app.waitText("Make public");
-    try app.click("Make public");
-    try std.testing.expect(app.tester.hasText("Confirm public"));
+    try app.waitText("Invite only");
+    try app.click("Public");
+    try std.testing.expect(app.tester.hasText("Save who can join"));
     _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
     app.frame();
-    try std.testing.expect(!app.tester.hasText("Confirm public"));
+    try std.testing.expect(!app.tester.hasText("Save who can join"));
     try std.testing.expectEqual(.moderation, app.state.workspace.main_view);
     _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
     app.frame();
@@ -649,8 +649,10 @@ test "the full view names a restricted join rule and never calls an unloaded ban
     app.state.workspace.main_view = .moderation;
     app.frame();
     try std.testing.expect(app.tester.hasText("Who can join"));
-    try std.testing.expect(app.tester.hasText("Join rule: Restricted"));
-    try std.testing.expect(!app.tester.hasText("Active"));
+    // The card of that rule is the active one, and no other.
+    const active = app.tester.findText("Active").?;
+    const card = app.tester.findText("Space members").?;
+    try std.testing.expect(active.x > card.x and active.x < app.tester.findText("Invite only").?.x);
     try app.click("Banned users");
     try std.testing.expect(!app.tester.hasText("No banned users in this room."));
     try app.waitText("Unban");

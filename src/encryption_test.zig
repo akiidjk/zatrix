@@ -409,6 +409,8 @@ test "a verified device notices the identity that arrives after the verification
     defer c.deinit();
     c.openSecurity();
     try c.waitText(not_held);
+    // A device that does not know the keys of the new one yet ignores its request.
+    try a.waitText("2 devices · 1 unverified");
     try c.click("Verify this device");
     try meet(&a, &c, .received);
     try step(&a, .accept_request);
@@ -670,6 +672,8 @@ test "room keys are exported to a file and imported on another device" {
     try second.start(&hub, 2);
     defer second.deinit();
     second.openSecurity();
+    // Once the state is known, nothing above the form moves it anymore.
+    try second.waitText("Set up encryption");
     second.setup().dialog_path = path;
     try second.click("Import room keys…");
     second.setup().import_passphrase.set("wrong passphrase");
@@ -718,6 +722,47 @@ test "a member's device is blocked and unblocked" {
     try std.testing.expect(a.tester.containsText("Action failed: "));
 }
 
+test "the settings list the own devices, and one of them is verified or blocked" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var c: Device = undefined;
+    try c.start(&hub, 2);
+    defer c.deinit();
+    c.openSecurity();
+    try c.waitText("Set up encryption");
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    a.openSecurity();
+    try a.waitText("Your devices");
+    try a.waitText("A · This device");
+    try a.waitText("2 devices · 1 unverified");
+    try a.click("Block");
+    try a.waitText("Unblock");
+    try a.click("Unblock");
+    // The button comes back with the answer of the store.
+    try a.waitText("Unverified");
+    // A device that does not know the keys of the other one yet ignores its request.
+    try c.waitText("2 devices · 1 unverified");
+    try a.click("Verify");
+    try meet(&c, &a, .received);
+    try c.waitText(comptime "Verification with " ++ alice);
+    try step(&c, .accept_request);
+    try meet(&a, &c, .ready);
+    try step(&a, .start_sas);
+    try meet(&c, &a, .start_received);
+    try step(&c, .accept_sas);
+    try meet(&c, &a, .keys_exchanged);
+    try meet(&a, &c, .keys_exchanged);
+    try step(&c, .confirm);
+    try step(&a, .confirm);
+    try meet(&a, &c, .done);
+    try a.waitText("2 devices");
+    try std.testing.expect(!a.tester.hasText("Unverified"));
+}
+
 test "a failure about devices is told once, in the room where it was asked for" {
     try skipWithoutCrypto();
     var hub: TestHomeserver = undefined;
@@ -757,4 +802,17 @@ test "a failure about devices is told once, in the room where it was asked for" 
     ws.main_view = .timeline;
     a.frame();
     try std.testing.expect(a.tester.containsText("Action failed: "));
+
+    // The panel of a room does not stand in for the settings.
+    ws.side_panel_open = true;
+    a.frame();
+    _ = ws.submitFrom(.settings, .{ .set_device_trust = .{ .user_id = ws.inspected_devices.?.user_id, .device_id = ws.inspected_devices.?.devices[0].device_id, .trust = .blacklisted } }) orelse return error.SubmitRefused;
+    try a.settled();
+    try std.testing.expectEqual(.settings, std.meta.activeTag(ws.action_notice.?.place));
+
+    // An answer about somebody who is no longer asked about changes nothing.
+    try std.testing.expectEqualStrings(bob, ws.inspected_devices.?.user_id);
+    _ = ws.worker.submit(.{ .user_devices = .{ .user_id = alice } }) orelse return error.SubmitRefused;
+    try a.settled();
+    try std.testing.expectEqualStrings(bob, ws.inspected_devices.?.user_id);
 }

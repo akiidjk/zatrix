@@ -43,6 +43,10 @@ pub const Request = union(enum) {
     /// One page of the published room list of `server`, or of the homeserver.
     public_rooms: PublicRooms,
     set_room_notifications: struct { room_id: Text, mode: PushRules.Mode },
+    /// The tag that other clients show as a favourite too. Also for a Space.
+    set_favourite: struct { room_id: Text, on: bool },
+    /// Lists a room in a Space, or takes it out. The room itself does not change.
+    link_child: struct { space_id: Text, room_id: Text, linked: bool },
     /// What the moderation panel shows. Only changes the next room snapshot.
     focus_moderation: Moderation.Focus,
     /// Counts what a user wrote, in the history on this device.
@@ -55,8 +59,14 @@ pub const Request = union(enum) {
     set_room_topic: struct { room_id: Text, topic: Text },
     /// Adds the event to the pinned messages of the room, or takes it away.
     pin_message: struct { room_id: Text, event_id: Text, pinned: bool },
-    /// Public, or invite only.
-    set_join_rule: struct { room_id: Text, public: bool },
+    set_join_rule: struct {
+        room_id: Text,
+        rule: Moderation.Access,
+        /// Whose members may join, for `.spaces`.
+        spaces: []const Text = &.{},
+    },
+    /// The main address, whole or only its name. Empty for none. The server must be the own one.
+    set_room_address: struct { room_id: Text, address: Text },
     /// One page of the server search.
     search_server: Search.Server,
     /// One page of the search of cached encrypted history.
@@ -297,6 +307,7 @@ pub const Failure = struct {
         hash_mismatch,
         file,
         file_exists,
+        address_taken,
         no_thumbnail,
         internal,
 
@@ -315,6 +326,7 @@ pub const Failure = struct {
                 .invalid_response => "the server sent an unusable answer",
                 .too_large => "too large",
                 .storage => "storage error",
+                .address_taken => "another room has this address",
                 .crypto_disabled => "this build has no encryption",
                 .crypto_unavailable => "the encryption keys are not open",
                 .crypto => "encryption error",

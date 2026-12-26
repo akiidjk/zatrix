@@ -20,6 +20,13 @@ const Sent = struct {
     in_read: ?u64 = null,
 };
 const Mode = struct { action_id: u64, room: []u8, mode: Inbox.PushRules.Mode };
+const Favourite = struct {
+    action_id: u64,
+    room: []u8,
+    on: bool,
+    /// The server took it. Until then a sync can still show an earlier change.
+    is_stored: bool = false,
+};
 const Leave = struct { action_id: u64, room: []u8 };
 const Read = struct {
     room: []u8,
@@ -31,13 +38,14 @@ const Read = struct {
 
 sent: std.ArrayList(Sent) = .empty,
 modes: std.ArrayList(Mode) = .empty,
+favourites: std.ArrayList(Favourite) = .empty,
 leaves: std.ArrayList(Leave) = .empty,
 read: std.ArrayList(Read) = .empty,
 
 pub fn deinit(self: *Echoes) void {
     for (self.sent.items) |s| freeSent(s);
     self.sent.deinit(gpa);
-    inline for (.{ &self.modes, &self.leaves, &self.read }) |list| {
+    inline for (.{ &self.modes, &self.favourites, &self.leaves, &self.read }) |list| {
         for (list.items) |item| gpa.free(item.room);
         list.deinit(gpa);
     }
@@ -171,6 +179,50 @@ pub fn setMode(self: *Echoes, room: Text, mode: Inbox.PushRules.Mode, action_id:
     self.modes.append(gpa, .{ .action_id = action_id, .room = copy, .mode = mode }) catch gpa.free(copy);
 }
 
+pub fn setFavourite(self: *Echoes, room: Text, on: bool, action_id: u64) void {
+    drop(Favourite, &self.favourites, room);
+    const copy = gpa.dupe(u8, room) catch return;
+    self.favourites.append(gpa, .{ .action_id = action_id, .room = copy, .on = on }) catch gpa.free(copy);
+}
+
+pub fn favouriteStored(self: *Echoes, action_id: u64) void {
+    for (self.favourites.items) |*f| if (f.action_id == action_id) {
+        f.is_stored = true;
+    };
+}
+
+/// Forgets the favourites that were left, so that they do not come back with the room.
+pub fn forgetGone(self: *Echoes, joined: []const Inbox.Room, joined_spaces: []const Inbox.Space) void {
+    var index = self.favourites.items.len;
+    next: while (index > 0) {
+        index -= 1;
+        const room = self.favourites.items[index].room;
+        for (joined) |r| if (same(r.id, room)) continue :next;
+        for (joined_spaces) |s| if (same(s.id, room)) continue :next;
+        drop(Favourite, &self.favourites, room);
+    }
+}
+
+fn isFavourite(self: *Echoes, room: Text, synced: bool) bool {
+    for (self.favourites.items) |f| if (same(f.room, room)) {
+        if (f.is_stored and f.on == synced) drop(Favourite, &self.favourites, room);
+        return f.on;
+    };
+    return synced;
+}
+
+/// The synced Spaces with what is on its way.
+pub fn spaces(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Space) []const Inbox.Space {
+    if (self.favourites.items.len == 0) return raw;
+    var list: std.ArrayList(Inbox.Space) = .empty;
+    for (raw) |space| {
+        var shown = space;
+        shown.favourite = self.isFavourite(space.id, space.favourite);
+        list.append(a, shown) catch return raw;
+    }
+    return list.items;
+}
+
 /// The user has the end of the room in view, so its counts are read. True if that is new.
 pub fn markRead(self: *Echoes, room: Inbox.Room) bool {
     if (room.notification_count == 0 and room.highlight_count == 0) return false;
@@ -204,7 +256,7 @@ fn drop(comptime T: type, list: *std.ArrayList(T), room: Text) void {
 
 /// A room request failed, so what it changed is shown as it was.
 pub fn failed(self: *Echoes, action_id: u64) void {
-    inline for (.{ &self.modes, &self.leaves }) |list| {
+    inline for (.{ &self.modes, &self.favourites, &self.leaves }) |list| {
         for (list.items, 0..) |item, index| if (item.action_id == action_id) {
             gpa.free(item.room);
             _ = list.orderedRemove(index);
@@ -215,7 +267,7 @@ pub fn failed(self: *Echoes, action_id: u64) void {
 
 /// The synced `raw` rooms with what is on its way. Forgets what the sync already shows.
 pub fn rooms(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Room, syncs: u64) []const Inbox.Room {
-    if (self.modes.items.len + self.leaves.items.len + self.read.items.len == 0) return raw;
+    if (self.modes.items.len + self.favourites.items.len + self.leaves.items.len + self.read.items.len == 0) return raw;
     var index: usize = 0;
     while (index < self.leaves.items.len) {
         const joined = for (raw) |room| {
@@ -227,6 +279,7 @@ pub fn rooms(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Room, syncs
     next: for (raw) |room| {
         for (self.leaves.items) |l| if (same(l.room, room.id)) continue :next;
         var shown = room;
+        shown.favourite = self.isFavourite(room.id, room.favourite);
         for (self.modes.items) |m| if (same(m.room, room.id)) {
             if (room.notify_mode != null and room.notify_mode.? == m.mode) drop(Mode, &self.modes, room.id) else shown.notify_mode = m.mode;
             break;
@@ -288,4 +341,30 @@ test "a left room and a changed mode come back when their request fails" {
     self.leave("!a", 3);
     _ = self.rooms(a, &.{}, 0);
     try std.testing.expectEqual(1, self.rooms(a, &raw, 0).len);
+}
+
+test "a favourite waits for its own request, and goes with its room" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var self: Echoes = .{};
+    defer self.deinit();
+    var raw = [_]Inbox.Room{.{ .id = "!a", .title = "A" }};
+    self.setFavourite("!a", true, 1);
+    self.setFavourite("!a", false, 2);
+    try std.testing.expect(!self.rooms(a, &raw, 0)[0].favourite);
+    // The sync of the first change comes before the server took the second.
+    raw[0].favourite = true;
+    self.favouriteStored(1);
+    try std.testing.expect(!self.rooms(a, &raw, 0)[0].favourite);
+    self.favouriteStored(2);
+    raw[0].favourite = false;
+    try std.testing.expect(!self.rooms(a, &raw, 0)[0].favourite);
+    try std.testing.expectEqual(0, self.favourites.items.len);
+
+    self.setFavourite("!a", true, 3);
+    self.forgetGone(&raw, &.{});
+    try std.testing.expect(self.rooms(a, &raw, 0)[0].favourite);
+    self.forgetGone(&.{}, &.{});
+    try std.testing.expect(!self.rooms(a, &raw, 0)[0].favourite);
 }

@@ -60,12 +60,12 @@ pub fn view(self: *Mentions, c: *ui.Context, sys: design.System, members: []cons
         const h: f32 = @as(f32, @floatFromInt(count)) * row_h + 10;
         ui.key(c, "mentions");
         const list = ui.div(c).fixed().offset(box.x, @max(0, box.y - h - 8)).w(@min(320, box.w)).h(h).layer(6).column().p(4)
-            .rounded(design.radii.md).bg(sys.tokens.surface_highest).border(sys.tokens.outline_variant).borderW(1).occlude();
+            .rounded(design.radii.md).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).occlude();
         defer list.end();
         for (found[0..count], 0..) |member, i| {
             ui.key(c, member.user_id);
             const row = ui.div(c).row().wFull().h(row_h).px(8).gap(8).itemsCenter().rounded(sys.radius)
-                .bg(if (i == self.index) sys.tokens.primary_tint else sys.tokens.surface_highest).hover(sys.tokens.primary_tint).control();
+                .bg(if (i == self.index) sys.tokens.primary_container else sys.tokens.surface_low).hover(sys.tokens.primary_container).control();
             if (member.display_name) |name| ui.text(c, design.clip(name), .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
             ui.text(c, design.clip(member.user_id), .{ .size = 11, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
             row.end();

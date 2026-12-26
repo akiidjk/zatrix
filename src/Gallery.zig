@@ -12,8 +12,7 @@ filter: usize = 0,
 tab_idx: usize = 0,
 saved: bool = false,
 
-pub fn view(self: *Gallery, c: *ui.Context) void {
-    const system = design.presets[self.preset];
+pub fn view(self: *Gallery, c: *ui.Context, system: design.System, custom: *design.ThemeCustomization) void {
     const tk = system.tokens;
     const page = ui.div(c).column().wFull().grow().scrollY().itemsCenter().p(if (c.size.w < 600) 16 else 28);
     defer page.end();
@@ -31,7 +30,10 @@ pub fn view(self: *Gallery, c: *ui.Context) void {
         const choices = ui.div(c).row().gap(4);
         defer choices.end();
         for (design.presets, 0..) |preset, i| {
-            if (ui.button(c, preset.name, .{ .variant = if (self.preset == i) .primary else .ghost, .focusable = true, .size = 13 }).clicked) self.preset = i;
+            if (ui.button(c, preset.name, .{ .variant = if (self.preset == i and custom.palette == null) .primary else .ghost, .focusable = true, .size = 13 }).clicked) {
+                self.preset = i;
+                custom.palette = null;
+            }
         }
     }
     design.hLine(c, tk.outline_variant);

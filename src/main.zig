@@ -72,7 +72,10 @@ pub fn main(init: nanoui.Init) !void {
         with_tray = builtin.os.tag != .linux or has_session_bus;
     }
     state.workspace.settings.save_failed = state.preferences.unreadable;
-    if (state.forced_theme) |theme| state.gallery.preset = theme;
+    if (state.forced_theme) |theme| {
+        state.gallery.preset = theme;
+        state.workspace.customization.palette = null;
+    }
     defer state.deinit();
     _ = try app.newWindow(.{
         .title = "Zatrix",
@@ -328,11 +331,16 @@ pub const State = struct {
 
     fn currentChoices(self: *const State) Preferences.Choices {
         const theme = if (self.forced_theme == self.gallery.preset) self.preferences.stored.theme else self.gallery.preset;
-        return .{ .theme = theme, .look = self.workspace.customization, .app = self.workspace.settings.choices() };
+        var look = self.workspace.customization;
+        // `--paper` hides the own colors, and does not forget them.
+        if (self.forced_theme == self.gallery.preset and look.palette == null) look.palette = self.preferences.stored.look.palette;
+        return .{ .theme = theme, .look = look, .app = self.workspace.settings.choices() };
     }
 
     fn afterFrame(self: *State, c: *ui.Context) void {
-        if (self.forced_theme != self.gallery.preset) self.forced_theme = null;
+        const look = &self.workspace.customization;
+        // Any choice of a look replaces the one that `--paper` forced.
+        if (self.forced_theme != self.gallery.preset or look.palette != null or look.accent_swatch != self.preferences.stored.look.accent_swatch) self.forced_theme = null;
         switch (self.preferences.step(self.io, self.data_root, self.currentChoices())) {
             .unchanged => {},
             .waiting => c.frameIn(0.2),
@@ -565,14 +573,14 @@ pub const State = struct {
             design.brand(c);
             const right = ui.div(c).row().itemsCenter().gap(8);
             defer right.end();
-            _ = design.themeCycleButton(c, "auth-theme", &self.gallery.preset, system);
+            _ = design.themeCycleButton(c, "auth-theme", &self.gallery.preset, &self.workspace.customization, system);
             if (self.pending == null and design.link(c, if (self.components) "Back" else "UI components")) {
                 self.components = !self.components;
                 self.clearSecrets();
             }
         }
         if (!in_workspace) design.hLine(c, tk.outline_variant);
-        if (self.components) return self.gallery.view(c);
+        if (self.components) return self.gallery.view(c, system, &self.workspace.customization);
         if (in_workspace) {
             if (self.message != null or self.logout_offline_failed) {
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(6).bg(tk.warning_container);
@@ -718,12 +726,15 @@ test {
     _ = @import("Mp4.zig");
     _ = @import("Mp4Video.zig");
     _ = @import("Mp4Sound.zig");
+    _ = @import("ui/Home.zig");
     _ = @import("ui/Highlight.zig");
     _ = @import("ui/MessageText.zig");
     _ = @import("client/LinkPreview.zig");
     _ = @import("link_preview_test.zig");
     _ = @import("client/Direct.zig");
     _ = @import("direct_test.zig");
+    _ = @import("rooms_test.zig");
+    _ = @import("Palette.zig");
     _ = @import("ui/TimelineRows.zig");
     _ = @import("ui/Tray.zig");
     _ = @import("registration.zig");
@@ -944,7 +955,7 @@ test "workspace opens a selected room and filters the list" {
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
     defer tester.deinit();
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Conversations"));
+    try std.testing.expect(tester.hasText("Direct messages"));
     try tester.clickText("Engineering");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Encrypted message"));
@@ -977,7 +988,7 @@ test "compact workspace navigates between rooms and timeline" {
     try std.testing.expect(tester.hasText("Encrypted message"));
     try tester.clickText("Rooms");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Conversations"));
+    try std.testing.expect(tester.hasText("Direct messages"));
     try std.testing.expect(!tester.hasText("Encrypted message"));
 }
 
@@ -1845,7 +1856,9 @@ test "UI send enqueues, sends, reconciles without duplicates, and handles failed
     try tester.clickText("Sign in");
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Chat");
-    try std.testing.expect(!tester.hasText("Unencrypted") and labelRect(&tester, "Encrypted", 0) == null);
+    try std.testing.expect(!tester.hasText("Unencrypted") and labelRect(&tester, "Encrypted", main_area) == null);
+    // The filter of the room list has that name, and no row may.
+    for (tester.ctx.a11y_items.items) |item| try std.testing.expect(!std.mem.endsWith(u8, item.label, ", Encrypted"));
 
     // Send via composer + Send button -> reconciles with zero duplicate echoes.
     try tester.clickText("Write a message");
@@ -2701,15 +2714,28 @@ test "the spaces rail, space overview, media files, and diagnostics views" {
     state.workspace.main_view = .home;
     tester.ctx.changed = true;
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Welcome to Zatrix"));
-    try std.testing.expect(tester.hasText("Keyboard shortcuts"));
+    // What names the user is first, and the counts of a Space are those of its rooms.
+    try std.testing.expect(tester.hasText("Hi, alex") and tester.hasText("Waiting for you"));
+    try std.testing.expect(tester.hasText("5 rooms of yours") and tester.hasText("@1"));
+
+    state.workspace.overlay_query.set("left over");
+    try tester.clickText("Go to a room or a person");
+    tester.settle(0.2);
+    try std.testing.expect(state.workspace.quick_switcher_open);
+    try std.testing.expectEqualStrings("", state.workspace.overlay_query.text());
+    state.workspace.quick_switcher_open = false;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try tester.clickText("5 rooms of yours");
+    tester.settle(0.2);
+    try std.testing.expectEqual(.space_overview, state.workspace.main_view);
 }
 
 test "the settings switches presets, customizes density and accent, and resets cleanly" {
     var state: State = .{ .io = std.testing.io, .preview = true };
     defer state.deinit();
     var tester: ui.Tester = undefined;
-    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 1000 });
     defer tester.deinit();
     tester.settle(0.2);
 
@@ -2758,6 +2784,105 @@ test "the settings switches presets, customizes density and accent, and resets c
     try std.testing.expectEqual(@import("Workspace.zig").MainView.timeline, state.workspace.main_view);
 }
 
+test "the colors of a theme can be changed, saved, shared and imported" {
+    var state: State = .{ .io = std.testing.io };
+    defer state.deinit();
+    state.preview = true;
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1200, .height = 1600 });
+    defer tester.deinit();
+    const Copied = struct {
+        var bytes: [256]u8 = undefined;
+        var len: usize = 0;
+        fn write(_: ?*anyopaque, text: []const u8) void {
+            len = @min(text.len, bytes.len);
+            @memcpy(bytes[0..len], text[0..len]);
+        }
+    };
+    tester.ctx.clipboard.write = Copied.write;
+    state.workspace.main_view = .settings;
+    tester.settle(0.2);
+    const custom = &state.workspace.customization;
+    const settings = &state.workspace.settings;
+    const before = design.presets[0].palette();
+
+    try tester.clickText("Accent");
+    tester.settle(0.2);
+    settings.hex_input.set("#2e9e6");
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("Six hex digits, like #0B100E.") and custom.palette == null);
+    settings.hex_input.set("2e9e6b");
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    var expected = before;
+    expected.colors[@backingInt(design.Palette.Part.accent)] = 0x2e9e6b;
+    try std.testing.expectEqual(expected, custom.palette.?);
+    try std.testing.expectEqual(0x2e9e6b, design.Palette.toHex(tester.ctx.theme.accent));
+
+    // Another theme does not take the color that is open, and the next one comes.
+    const own = custom.palette.?;
+    design.cycleTheme(&tester.ctx, &state.gallery.preset, custom);
+    design.cycleTheme(&tester.ctx, &state.gallery.preset, custom);
+    tester.settle(0.2);
+    try std.testing.expect(custom.palette == null and state.gallery.preset == 1);
+    try std.testing.expectEqual(design.Palette.toHex(design.presets[1].theme.accent), design.Palette.parseColor(settings.hex_input.text()).?);
+    try tester.clickText("Emerald");
+    tester.settle(0.2);
+    try std.testing.expect(custom.palette == null and custom.accent_swatch != 0);
+    state.gallery.preset = 0;
+    custom.* = .{ .palette = own };
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+
+    try tester.clickText("Save theme");
+    tester.settle(0.2);
+    try tester.clickText("Save");
+    tester.settle(0.2);
+    try std.testing.expect(settings.themes.len == 0);
+    settings.theme_input.set("Midnight");
+    try tester.clickText("Save");
+    tester.settle(0.2);
+    try std.testing.expectEqual(1, settings.themes.len);
+
+    // The defaults are back, and the saved one stays.
+    try tester.clickText("Reset defaults");
+    tester.settle(0.2);
+    try std.testing.expect(custom.palette == null and settings.themes.len == 1);
+    try tester.clickText("Midnight");
+    tester.settle(0.2);
+    try std.testing.expectEqual(expected, custom.palette.?);
+    // The next theme is a preset again, starting with the one it was made from.
+    for (tester.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, "Next theme")) {
+        const box = tester.ctx.rects.get(item.id).?;
+        tester.click(box.x + box.w / 2, box.y + box.h / 2);
+        break;
+    };
+    tester.settle(0.2);
+    try std.testing.expect(custom.palette == null and state.gallery.preset == 0);
+
+    for ([_][]const u8{ "Copy Midnight to share it", "Delete Midnight" }) |label| {
+        const id = for (tester.ctx.a11y_items.items) |item| {
+            if (std.mem.eql(u8, item.label, label)) break item.id;
+        } else return error.NotFound;
+        const box = tester.ctx.rects.get(id).?;
+        tester.click(box.x + box.w / 2, box.y + box.h / 2);
+        tester.settle(0.2);
+    }
+    try std.testing.expectEqual(0, settings.themes.len);
+    try tester.clickText("Import theme");
+    tester.settle(0.2);
+    settings.theme_input.set("what?");
+    try tester.clickText("Import");
+    tester.settle(0.2);
+    try std.testing.expect(tester.hasText("This is not a theme. It has a name and seven colors."));
+    settings.theme_input.set(Copied.bytes[0..Copied.len]);
+    try tester.clickText("Import");
+    tester.settle(0.2);
+    try std.testing.expectEqualStrings("Midnight", settings.themes.slice()[0].title());
+    try std.testing.expectEqual(expected, custom.palette.?);
+}
+
 test "the compact window collapses rail and panels cleanly at 375px" {
     var state: State = .{ .io = std.testing.io, .preview = true };
     defer state.deinit();
@@ -2770,7 +2895,7 @@ test "the compact window collapses rail and panels cleanly at 375px" {
     // Rail monogram & contextual side panel are collapsed below 780px
     try std.testing.expect(!tester.hasText("ZC"));
     try std.testing.expect(!tester.hasText("Details"));
-    try std.testing.expect(tester.hasText("Conversations"));
+    try std.testing.expect(tester.hasText("Direct messages"));
 
     // Settings renders cleanly at 375px with mobile category pills
     state.workspace.main_view = .settings;
@@ -4216,9 +4341,9 @@ test "the icon buttons of the narrow layout have names and work by keyboard" {
     defer tester.deinit();
     tester.settle(0.2);
     try pressLabel(&tester, "Notifications");
-    try std.testing.expect(tester.hasText("Mentions") and !tester.hasText("Conversations"));
+    try std.testing.expect(tester.hasText("Mentions") and !tester.hasText("Direct messages"));
     try pressLabel(&tester, "Back");
-    try std.testing.expect(tester.hasText("Conversations"));
+    try std.testing.expect(tester.hasText("Direct messages"));
 }
 
 test "an encrypted picture in the side panel keeps its lock once it is loaded" {

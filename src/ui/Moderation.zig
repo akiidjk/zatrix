@@ -19,10 +19,13 @@ pub const Env = struct {
     generation: u64,
     seen_edit_ids: *std.AutoHashMapUnmanaged(u64, void),
     avatars: *Avatars,
+    /// The Spaces that list the room.
+    parents: []const Text = &.{},
+    is_space: bool = false,
 };
 
 /// Where a request was started, which is where its failure shows.
-const Control = enum { member, bans, name, topic, join_rule };
+const Control = enum { member, bans, name, topic, address, join_rule, invite };
 
 const Op = struct {
     id: u64,
@@ -36,7 +39,7 @@ const Op = struct {
 };
 
 const Confirm = enum { none, kick, ban, user, moderator, admin, public };
-pub const FullTab = enum { general, members, banned };
+pub const FullTab = enum { general, members, invite, banned };
 
 env: ?Env = null,
 /// The user whose card is open.
@@ -54,6 +57,10 @@ editing: ?Control = null,
 reason: ui.TextBuffer = .{},
 name: ui.TextBuffer = .{},
 topic: ui.TextBuffer = .{},
+address: ui.TextBuffer = .{},
+invitee: ui.TextBuffer = .{},
+/// Who can join, as chosen and not yet saved.
+access: ?Client.Access = null,
 /// At most one request runs, and every button is off while it does.
 op: ?Op = null,
 /// Hash of the focus the worker was told last.
@@ -75,6 +82,8 @@ pub fn deinit(self: *Moderation) void {
     self.reason.deinit();
     self.name.deinit();
     self.topic.deinit();
+    self.address.deinit();
+    self.invitee.deinit();
 }
 
 /// Forgets everything about the room that was shown, so that a late answer is ignored.
@@ -86,6 +95,9 @@ pub fn roomChanged(self: *Moderation) void {
     self.editing = null;
     self.name.set("");
     self.topic.set("");
+    self.address.set("");
+    self.invitee.set("");
+    self.access = null;
     self.drop();
     self.focused = 0;
 }
@@ -104,12 +116,11 @@ fn select(self: *Moderation, user_id: ?Text) void {
     self.reason.set("");
     self.activity = .{};
     self.counting = null;
-    if (next) |id| self.count(id);
+    if (next) |id| if (self.env) |env| self.count(env.worker, env.room, id);
 }
 
-fn count(self: *Moderation, user_id: Text) void {
-    const env = self.env orelse return;
-    self.counting = env.worker.submit(.{ .count_messages = .{ .room_id = env.room, .user_id = user_id, .so_far = self.activity } });
+fn count(self: *Moderation, worker: *Inbox.Worker, room: Text, user_id: Text) void {
+    self.counting = worker.submit(.{ .count_messages = .{ .room_id = room, .user_id = user_id, .so_far = self.activity } });
 }
 
 /// Opens the card of a user of the room.
@@ -122,7 +133,7 @@ pub fn open(self: *Moderation, c: *ui.Context, user_id: Text) void {
 
 /// Closes the innermost layer. False if there was none.
 pub fn escape(self: *Moderation) bool {
-    if (self.confirm != .none) self.confirm = .none else if (self.member != null) self.select(null) else if (self.editing != null) self.editing = null else return false;
+    if (self.confirm != .none) self.confirm = .none else if (self.access != null) self.access = null else if (self.member != null) self.select(null) else if (self.editing != null) self.editing = null else return false;
     return true;
 }
 
@@ -145,25 +156,32 @@ pub fn state(self: *const Moderation) ?*const Client.State {
 }
 
 /// Takes a completed moderation action. False for any other, which the caller keeps.
-pub fn complete(self: *Moderation, action: *Inbox.Action) bool {
+pub fn complete(self: *Moderation, worker: *Inbox.Worker, action: *Inbox.Action) bool {
     switch (action.request) {
         .focus_moderation => {},
-        .count_messages => if (self.counting == action.id) {
+        .count_messages => |request| if (self.counting == action.id) {
             self.counting = null;
             if (action.outcome.? == .activity) {
                 self.activity = action.outcome.?.activity;
-                if (!self.activity.done) self.count(self.member.?);
+                if (!self.activity.done) self.count(worker, request.room_id, self.member.?);
             }
         },
-        .kick_user, .ban_user, .unban_user, .set_role, .set_room_name, .set_room_topic, .set_join_rule => {
+        .kick_user, .ban_user, .unban_user, .set_role, .set_room_name, .set_room_topic, .set_room_address, .set_join_rule, .invite_user => {
             const outcome = action.outcome.?;
+            // The side panel invites too.
+            if (action.request == .invite_user and (self.op == null or self.op.?.id != action.id)) return false;
             if (self.op) |*op| if (op.id == action.id) {
                 if (outcome == .failed) {
                     op.failure = outcome.failed.kind;
                     op.action = action.*;
                     return true;
                 }
-                if (op.control == .name or op.control == .topic) self.editing = null;
+                switch (op.control) {
+                    .name, .topic, .address => self.editing = null,
+                    .join_rule => self.access = null,
+                    .invite => self.invitee.set(""),
+                    else => {},
+                }
                 if (op.control == .member) self.reason.set("");
                 // The user is gone, and so are their details.
                 if (action.request == .kick_user or action.request == .ban_user) if (self.member) |id| if (op.target == hashOf(id)) self.select(null);
@@ -237,7 +255,7 @@ fn field(self: *Moderation, c: *ui.Context, buffer: *ui.TextBuffer, key: Text, p
 
 /// The card of the selected user, over the whole window. Only what was synced to this device, so
 /// opening it tells no server anything.
-pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, me: Text) void {
+pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, here: ?Inbox.Room, me: Text) void {
     const user_id = self.member orelse return;
     const env = self.env orelse return;
     const tk = sys.tokens;
@@ -256,11 +274,11 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
     for (rooms) |room| for (room.members) |member| {
         if (!std.mem.eql(u8, member.user_id, user_id)) continue;
         shared += 1;
-        if (std.mem.eql(u8, room.id, env.room)) {
-            in_room = true;
-            name = member.display_name;
-        }
         break;
+    };
+    if (here) |room| for (room.members) |member| if (std.mem.eql(u8, member.user_id, user_id)) {
+        in_room = true;
+        name = member.display_name;
     };
     {
         const top = ui.div(c).row().wFull().gap(12).itemsCenter();
@@ -467,15 +485,108 @@ pub fn settings(self: *Moderation, c: *ui.Context, sys: design.System) void {
     if (found.set_join_rule != .denied and (rule == .public or rule == .invite)) {
         if (self.confirm == .public) {
             ui.text(c, "Anyone will be able to join this room. Make it public?", .{ .size = 11, .wrap = true });
-            if (self.button(c, "Confirm public", .danger, true)) self.submit(.join_rule, "", "change the join rule", .{ .set_join_rule = .{ .room_id = env.room, .public = true } });
+            if (self.button(c, "Confirm public", .danger, true)) self.submit(.join_rule, "", "change the join rule", .{ .set_join_rule = .{ .room_id = env.room, .rule = .public } });
             if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
         } else if (rule == .invite) {
             if (self.button(c, "Make public", .secondary, true)) self.confirm = .public;
         } else if (self.button(c, "Make invite only", .secondary, true)) {
-            self.submit(.join_rule, "", "change the join rule", .{ .set_join_rule = .{ .room_id = env.room, .public = false } });
+            self.submit(.join_rule, "", "change the join rule", .{ .set_join_rule = .{ .room_id = env.room, .rule = .invite } });
         }
     }
     self.status(c, sys, .join_rule, "");
+}
+
+/// The rules that the room can have. A click only chooses one, and Save sends it.
+fn accessCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, compact: bool) void {
+    const tk = sys.tokens;
+    const env = self.env.?;
+    const now: ?Client.Access = switch (st.join_rule orelse .unknown) {
+        .public => .public,
+        .restricted => .spaces,
+        .knock => .knock,
+        .invite => .invite,
+        else => null,
+    };
+    const may = st.set_join_rule != .denied;
+    // A sync can take away what was chosen.
+    if (self.access) |access| if (!may or access == now or !access.isKnown(st.version) or access == .spaces and env.parents.len == 0) {
+        self.access = null;
+    };
+    const grid = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().itemsStretch().gap(10);
+    for (std.enums.values(Client.Access)) |access| {
+        const is_now = access == now;
+        // Without a Space that lists the room there is nobody to admit.
+        if (!is_now and (!access.isKnown(st.version) or access == .spaces and env.parents.len == 0)) continue;
+        const title: Text, const about: Text = switch (access) {
+            .public => .{ "Public", "Anyone can join" },
+            .spaces => .{ "Space members", "Members of its Space join without an invite" },
+            .knock => .{ "Ask to join", "People ask, and someone in the room decides" },
+            .invite => .{ "Invite only", "People need an invite" },
+        };
+        const is_chosen = access == (self.access orelse now);
+        ui.key(c, c.print("access:{t}", .{access}));
+        var panel = ui.div(c).column().wFull().p(12).gap(4).rounded(sys.radius).bg(if (is_chosen) tk.surface_high else tk.surface_low).border(if (is_chosen) sys.theme.accent else tk.outline_variant).borderW(if (is_chosen) 2 else 1);
+        if (may) panel = panel.hover(tk.surface_high).control();
+        ui.text(c, title, .{ .size = 13, .weight = .semibold });
+        ui.text(c, about, .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+        if (is_now) design.statusChip(c, sys, "Active", .info);
+        panel.end();
+        if (!may) continue;
+        ui.access.describe(c, panel.index, .{ .role = .button, .label = title, .selected = is_chosen });
+        if (c.interact(panel.index, .{ .focusable = true }).clicked and !self.busy()) {
+            self.access = if (is_now) null else access;
+            c.changed = true;
+        }
+    }
+    grid.end();
+    // The other rules admit people that no card describes.
+    if (now == null) joinRuleNote(c, sys, st.join_rule orelse .unknown);
+    if (self.access) |access| {
+        if (access == .public) ui.text(c, "Anyone will be able to join, and to read what the history shows to new members.", .{ .size = 12, .color = tk.warning, .wrap = true });
+        if (now == null or now == .spaces) ui.text(c, "This replaces who can join now, with its list of Spaces.", .{ .size = 12, .color = tk.warning, .wrap = true });
+        const row = ui.div(c).row().gap(8);
+        defer row.end();
+        if (self.button(c, "Save who can join", if (access == .public) .danger else .primary, true)) {
+            self.submit(.join_rule, "", "change who can join", .{ .set_join_rule = .{ .room_id = env.room, .rule = access, .spaces = if (access == .spaces) env.parents else &.{} } });
+        }
+        if (self.button(c, "Cancel", .ghost, true)) self.access = null;
+    }
+    self.status(c, sys, .join_rule, "");
+}
+
+fn invitePage(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *Avatars, room: Inbox.Room, found: ?*const Client.State) void {
+    const tk = sys.tokens;
+    const env = self.env orelse return;
+    ui.text(c, "Invite people", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    const st = found orelse return note(c, sys, "Loading room permissions…");
+    const panel = design.sectionCard(c, sys);
+    if (st.invite == .denied) {
+        note(c, sys, "You are not allowed to invite people here.");
+    } else {
+        self.field(c, &self.invitee, "invite-field", "@user:server", false);
+        const user = std.mem.trim(u8, self.invitee.text(), " \t\r\n");
+        const is_valid = if (@import("matrix").UserId.parseHistorical(user)) |id| id.localpart.len > 0 else |_| false;
+        const is_here = for (room.members) |member| {
+            if (std.mem.eql(u8, member.user_id, user)) break true;
+        } else false;
+        if (is_here) note(c, sys, "They are here already.") else if (user.len > 0 and !is_valid) note(c, sys, "Enter a full Matrix ID, like @user:server.");
+        if (self.button(c, "Send invite", .primary, is_valid and !is_here)) {
+            self.submit(.invite, "", "invite them", .{ .invite_user = .{ .room_id = env.room, .user_id = user } });
+        }
+        self.status(c, sys, .invite, "");
+    }
+    panel.end();
+    if (st.invited.len == 0) return;
+    ui.text(c, "Invited", .{ .size = sys.scaleFont(14), .weight = .semibold });
+    const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
+    defer table.end();
+    for (st.invited, 0..) |member, index| {
+        if (index > 0) design.hLine(c, tk.outline_variant);
+        ui.key(c, c.print("finv:{s}", .{member.user_id}));
+        const row = ui.div(c).column().wFull().p(12);
+        if (person(c, sys, avatars, member.user_id, member.display_name)) self.open(c, member.user_id);
+        row.end();
+    }
 }
 
 fn joinRuleNote(c: *ui.Context, sys: design.System, rule: @import("matrix").community_events.JoinRule) void {
@@ -490,32 +601,37 @@ fn joinRuleNote(c: *ui.Context, sys: design.System, rule: @import("matrix").comm
 }
 
 fn textSetting(self: *Moderation, c: *ui.Context, sys: design.System, control: Control, current: Text, allowed: @import("matrix").permissions.Decision) void {
-    const is_name = control == .name;
-    ui.key(c, if (is_name) "set-name" else "set-topic");
+    ui.key(c, c.print("set-{t}", .{control}));
     const box = ui.div(c).column().wFull().gap(6);
     defer box.end();
-    const label: Text = if (is_name) "Name" else "Topic";
+    const label: Text, const buffer, const limit: usize, const what: Text = switch (control) {
+        .name => .{ "Name", &self.name, Client.max_name, "rename the room" },
+        .topic => .{ "Topic", &self.topic, Client.max_topic, "set the topic" },
+        .address => .{ "Address", &self.address, Client.max_name, "set the address" },
+        else => unreachable,
+    };
+    const lower = c.print("{t}", .{control});
     note(c, sys, c.print("{s}: {s}", .{ label, if (current.len == 0) "none" else design.clip(current) }));
     if (allowed == .denied) return;
-    const buffer = if (is_name) &self.name else &self.topic;
     if (self.editing != control) {
-        if (self.button(c, if (is_name) "Edit name" else "Edit topic", .ghost, true)) {
+        if (self.button(c, c.print("Edit {s}", .{lower}), .ghost, true)) {
             self.editing = control;
             buffer.set(current);
         }
     } else {
-        self.field(c, buffer, if (is_name) "name-field" else "topic-field", label, !is_name);
-        const limit: usize = if (is_name) Client.max_name else Client.max_topic;
+        self.field(c, buffer, c.print("{s}-field", .{lower}), if (control == .address) "#name:server" else label, control == .topic);
+        if (control == .address) note(c, sys, "People can find and join the room by it. It is on your homeserver.");
         const short = buffer.text().len <= limit;
         if (!short) note(c, sys, "This is too long.");
         const row = ui.div(c).row().gap(6);
         defer row.end();
-        if (self.button(c, if (is_name) "Save name" else "Save topic", .primary, short)) {
+        if (self.button(c, c.print("Save {s}", .{lower}), .primary, short)) {
             const room = self.env.?.room;
-            self.submit(control, "", if (is_name) "rename the room" else "set the topic", if (is_name)
-                .{ .set_room_name = .{ .room_id = room, .name = buffer.text() } }
-            else
-                .{ .set_room_topic = .{ .room_id = room, .topic = buffer.text() } });
+            self.submit(control, "", what, switch (control) {
+                .name => .{ .set_room_name = .{ .room_id = room, .name = buffer.text() } },
+                .topic => .{ .set_room_topic = .{ .room_id = room, .topic = buffer.text() } },
+                else => .{ .set_room_address = .{ .room_id = room, .address = std.mem.trim(u8, buffer.text(), " ") } },
+            });
         }
         if (self.button(c, "Cancel", .ghost, true)) self.editing = null;
     }
@@ -538,7 +654,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
         design.icon(c, .shield, 16, tk.on_surface_variant);
         ui.text(c, c.print("Members and access in {s}", .{design.clip(room.title)}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
         ui.spacer(c);
-        if (!compact and ui.button(c, "Back to timeline", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) back = true;
+        if (!compact and ui.button(c, if (self.env != null and self.env.?.is_space) "Back to the Space" else "Back to timeline", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) back = true;
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -547,6 +663,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
         const tabs_bar = ui.div(c).row().wFull().px(10).py(8).gap(6).wrapRows(6).bg(tk.surface_low);
         if (design.filterPill(c, "mod-m-gen", "Name, topic and access", self.full_tab == .general, sys)) self.full_tab = .general;
         if (design.filterPill(c, "mod-m-mem", "Members and roles", self.full_tab == .members, sys)) self.full_tab = .members;
+        if (design.filterPill(c, "mod-m-inv", "Invite people", self.full_tab == .invite, sys)) self.full_tab = .invite;
         if (design.filterPill(c, "mod-m-ban", "Banned users", self.full_tab == .banned, sys)) {
             self.full_tab = .banned;
             self.bans_open = true;
@@ -580,6 +697,10 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
             }
         }
         ui.spacer(c);
+        if (ui.button(c, "Invite people", .{ .variant = if (self.full_tab == .invite) .secondary else .primary, .width = .fill, .size = 12, .focusable = true }).clicked) {
+            self.full_tab = .invite;
+            c.changed = true;
+        }
         design.hLine(c, tk.outline_variant);
         const foot = ui.div(c).column().wFull().pt(8).gap(2);
         ui.text(c, design.clip(room.title), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
@@ -603,48 +724,12 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
                 self.textSetting(c, sys, .name, st.name, st.set_name);
                 design.hLine(c, tk.outline_variant);
                 self.textSetting(c, sys, .topic, st.topic, st.set_topic);
+                design.hLine(c, tk.outline_variant);
+                self.textSetting(c, sys, .address, st.address, st.set_address);
                 id_card.end();
 
                 ui.text(c, "Who can join", .{ .size = sys.scaleFont(16), .weight = .semibold });
-                const rule_grid = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().gap(10);
-                const active_rule = st.join_rule orelse .unknown;
-                const cards = [_]struct { title: Text, desc: Text, active: bool }{
-                    .{ .title = "Public", .desc = "Anyone can join this room", .active = active_rule == .public },
-                    .{ .title = "Ask to join", .desc = "People ask, and someone in the room decides", .active = active_rule == .knock },
-                    .{ .title = "Invite only", .desc = "People need an invite", .active = active_rule == .invite },
-                };
-                for (cards) |rc| {
-                    const panel = ui.div(c).column().grow().p(12).gap(4).rounded(sys.radius).bg(if (rc.active) tk.surface_high else tk.surface_low).border(if (rc.active) sys.theme.accent else tk.outline_variant).borderW(if (rc.active) 2 else 1);
-                    const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
-                    ui.text(c, rc.title, .{ .size = 13, .weight = .semibold });
-                    if (rc.active) design.statusChip(c, sys, "Active", .info);
-                    top.end();
-                    ui.text(c, rc.desc, .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
-                    panel.end();
-                }
-                rule_grid.end();
-                // The other rules, such as restricted, admit people that no card describes.
-                switch (active_rule) {
-                    .public, .knock, .invite => {},
-                    else => joinRuleNote(c, sys, active_rule),
-                }
-
-                if (st.set_join_rule != .denied and (active_rule == .public or active_rule == .invite)) {
-                    const act_card = design.sectionCard(c, sys);
-                    if (self.confirm == .public) {
-                        ui.text(c, "Anyone will be able to join this room. Make it public?", .{ .size = 12, .color = tk.warning, .wrap = true });
-                        const row = ui.div(c).row().gap(8);
-                        if (self.button(c, "Confirm public", .danger, true)) self.submit(.join_rule, "", "change the join rule", .{ .set_join_rule = .{ .room_id = self.env.?.room, .public = true } });
-                        if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
-                        row.end();
-                    } else if (active_rule == .invite) {
-                        if (self.button(c, "Make public", .secondary, true)) self.confirm = .public;
-                    } else if (self.button(c, "Make invite only", .secondary, true)) {
-                        self.submit(.join_rule, "", "change the join rule", .{ .set_join_rule = .{ .room_id = self.env.?.room, .public = false } });
-                    }
-                    self.status(c, sys, .join_rule, "");
-                    act_card.end();
-                }
+                self.accessCards(c, sys, st, compact);
             } else {
                 const panel = design.sectionCard(c, sys);
                 ui.text(c, "Loading room permissions…", .{ .size = 12, .color = tk.on_surface_variant });
@@ -673,6 +758,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
             }
             table.end();
         },
+        .invite => self.invitePage(c, sys, avatars, room, found),
         .banned => {
             ui.text(c, "Banned users", .{ .size = sys.scaleFont(16), .weight = .semibold });
             if (found) |st| {
