@@ -630,16 +630,20 @@ test "the notifications view does not wait for rooms that the storage cannot giv
     var app: App = undefined;
     try app.start(&.{});
     defer app.deinit();
-    app.state.workspace.worker.storage_failed = true;
+    // A file where the directory should be, so that opening the storage fails.
+    try app.tmp.dir.writeFile(io, .{ .sub_path = "file", .data = "" });
+    const root = try std.fs.path.joinZ(gpa, &.{ app.root, "file" });
+    defer gpa.free(root);
+    app.state.data_root = root;
+    defer app.state.data_root = app.root;
     app.state.workspace.main_view = .notifications;
-    app.tester.settle(0.05);
+    try app.waitText("The rooms could not be loaded");
     try std.testing.expect(!app.tester.hasText("Loading rooms…") and !app.tester.hasText("You're all caught up"));
-    try std.testing.expect(app.tester.hasText("The rooms could not be loaded"));
     // Nor does Home.
     app.state.workspace.main_view = .home;
     app.tester.ctx.changed = true;
-    app.tester.settle(0.05);
-    try std.testing.expect(!app.tester.hasText("Loading rooms…") and app.tester.hasText("The rooms could not be loaded"));
+    try app.waitText("The rooms could not be loaded");
+    try std.testing.expect(!app.tester.hasText("Loading rooms…"));
 }
 
 test "notification settings warn about full content and say when the system has none" {
