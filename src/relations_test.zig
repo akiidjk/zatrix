@@ -981,7 +981,7 @@ test "Enter can start a new line, and the chat settings change the messages" {
     try app.start(1160);
     defer app.deinit();
     const chat = &app.state.workspace.customization.chat;
-    app.state.workspace.main_view = .settings;
+    app.state.workspace.settings.is_open = true;
     app.frame();
     try app.click("Chat");
     try app.click("Enter sends the message");
@@ -1637,7 +1637,7 @@ test "a picture that still loads is sent once it has, with its size, and only on
             },
             .sent => {
                 // Also behind another page.
-                workspace.main_view = .settings;
+                workspace.main_view = .notifications;
                 app.frame();
                 done.store(true, .release);
                 const content = try app.sent(2);

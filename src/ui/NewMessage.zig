@@ -5,6 +5,7 @@ const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Avatars = @import("Avatars.zig");
+const Dialog = @import("Dialog.zig");
 const NewMessage = @This();
 const Person = @import("../client/Direct.zig").Person;
 const Text = []const u8;
@@ -133,14 +134,9 @@ fn validId(text: Text) bool {
 /// Returns the chosen user. The slice lives as long as the frame.
 pub fn view(self: *NewMessage, c: *ui.Context, sys: design.System, env: Env) ?Text {
     const tk = sys.tokens;
-    // What is behind cannot be reached with Tab.
-    c.focusable_ids.clearRetainingCapacity();
-    ui.key(c, "new-message");
-    const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
-    defer backdrop.end();
-    const beside = c.interact(backdrop.index, .{}).clicked;
-    const modal = ui.div(c).column().w(@min(460, c.size.w - 32)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
-    defer modal.end();
+    const dialog = Dialog.begin(c, sys, .{ .key = "new-message", .title = "New message", .busy = self.starting != null, .scroll = false });
+    defer dialog.end();
+    if (dialog.closed) self.close(c);
 
     // Copied, as the field can move its text.
     const q = c.print("{s}", .{std.mem.trim(u8, self.query.text(), " \t")});
@@ -148,12 +144,6 @@ pub fn view(self: *NewMessage, c: *ui.Context, sys: design.System, env: Env) ?Te
     {
         const top = ui.div(c).column().wFull().p(14).gap(10);
         defer top.end();
-        const bar = ui.div(c).row().wFull().itemsCenter();
-        ui.text(c, "New message", .{ .size = sys.scaleFont(15), .weight = .semibold });
-        ui.spacer(c);
-        const closed = design.iconButton(c, "nm-close", .close, false, sys, "Close (Escape)");
-        bar.end();
-        if (closed or beside) self.close(c);
         submitted = ui.textField(c, &self.query, .{ .placeholder = "Name or @user:server", .width = .fill, .size = 13 }).submitted;
         if (!env.can_encrypt) ui.text(c, "End-to-end encryption is not available here, so the server can read a new chat.", .{ .size = 11, .color = tk.warning, .wrap = true });
         if (self.failure) |kind| ui.text(c, switch (kind) {

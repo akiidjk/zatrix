@@ -212,7 +212,7 @@ test "a sound plays on out of view and behind other pages, and shows where it is
     app.tester.ctx.focus = 0;
     app.frame();
     try expect(!app.tester.hasText("tune.ogg"));
-    app.state.workspace.main_view = .settings;
+    app.state.workspace.main_view = .notifications;
     app.tester.ctx.input.window_active = false;
     app.frame();
     fake.audio_ms.store(4000, .release);
@@ -320,7 +320,7 @@ test "a video fills the window and goes back without starting again" {
     // The volume goes with its player, and does not take the next Escape.
     try press(t, "Volume");
     try expect(has(t, "Volume level"));
-    app.state.workspace.main_view = .settings;
+    app.state.workspace.main_view = .notifications;
     app.frame();
     try expectEqual(null, playback.volume_at);
     app.state.workspace.main_view = .timeline;
@@ -388,7 +388,7 @@ test "a video behind another page is heard, and makes no pictures until it is ba
     try app.waitText("film.mp4");
     try press(&app.tester, "Play");
     try until(&app, .playing);
-    app.state.workspace.main_view = .settings;
+    app.state.workspace.main_view = .notifications;
     for (0..5) |_| app.frame();
     const player = &playbackOf(&app).player.?;
     fake.audio_ms.store(500, .release);

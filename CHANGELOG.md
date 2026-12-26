@@ -2,10 +2,15 @@
 
 ## Unreleased
 
+- **Settings** open in a dialog over what you were doing, and closing them brings you back there.
+- A Space on the rail opens the room you last had open in it, or its first one. **Details** in its right-click menu shows the page of the Space, with icons for inviting people and settings.
+- **+** on the rail creates a Space, and **+** beside **Rooms** creates, adds or joins a room. In a narrow window one **+** has it all. Each has a dialog of its own that says what is missing or went wrong, and the new room or Space opens when it is ready.
+- Rooms you are in open with a click anywhere on their row, instead of an **Open** button. A right-click has everything else, without three dots.
+- The connection status is a tab of the settings.
 - The sidebar drops the room filter pills (Direct messages stays on the rail with a clear bar when active) and replaces its footer with a Discord-style user dock showing your avatar, status dot, name, theme toggle and Settings; Sign out moved to the foot of the Settings navigation.
 - Room media opens in the right side panel from the room header instead of a left-rail page, newest first with **Load older** (below 860px it uses a screen of its own).
 - Secondary pages use a top-left back arrow icon instead of "Back to timeline", and the empty Notifications view (along with other empty states) centers its wrapped text cleanly.
-- Record voice messages: one click on the microphone beside the text field starts, the next one finishes. Then listen to it, send it or remove it. It lasts up to 30 minutes, stays with its room until you send it, and is never written to disk. In encrypted rooms it is encrypted like every file. Other clients show it as a voice message with its waveform, or as a sound file if they do not know these.
+- Record voice messages: one click on the microphone beside the text field starts, the next one finishes. Then listen to it, send it or remove it, or click **Send** while it still records to send it at once. It lasts up to 30 minutes, stays with its room until you send it, and is never written to disk. In encrypted rooms it is encrypted like every file. Other clients show it as a voice message with its waveform, or as a sound file if they do not know these.
 - **Home** shows what waits for you, your favourites and your Spaces, with a way to any room, instead of counters and shortcuts.
 - **Settings → Account** lists your devices and which are verified, to verify or block one. Separate switches choose whether a notification shows the sender and the message.
 - Change every color of the theme under **Settings → Appearance** and see it at once. Save your themes, copy one as a line of text to share it, and import those of others.

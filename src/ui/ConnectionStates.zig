@@ -17,47 +17,28 @@ pub const Status = struct {
     outbox_failure: ?Inbox.Action.Failure = null,
 };
 
-pub const Action = enum { none, retry, back_to_timeline };
-
-/// The screen about the connection, the encryption keys and what waits to be sent.
-pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
+/// A tab of the settings about the connection, the encryption keys and what waits to be sent. True to
+/// try again.
+pub fn view(c: *ui.Context, sys: design.System, st: Status) bool {
     const tk = sys.tokens;
-    const compact = c.size.w < design.space.compact_breakpoint;
-    var action: Action = .none;
-
-    const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
-    defer root.end();
+    var retry = false;
 
     {
-        const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
-        if (design.backButton(c, sys, "diag-back", compact, "Back to timeline")) {
-            action = .back_to_timeline;
-        }
-        design.icon(c, if (st.offline or st.storage_failed) .cloud_off else .check_circle, 16, if (st.offline or st.storage_failed) tk.@"error" else tk.success);
-        ui.text(c, "Connection", .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
-        ui.spacer(c);
+        const top = ui.div(c).row().wFull().itemsCenter().gap(12);
+        defer top.end();
+        const about = ui.div(c).column().grow().minW(0);
+        ui.text(c, "Whether this device reaches your homeserver, can open its encryption keys and has sent your messages.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        about.end();
         const chip_label = if (st.storage_failed) "Storage error" else if (st.offline) "Offline" else if (st.is_preview) "Preview" else if (st.syncing) "Syncing" else "Connected";
         const chip_tone: design.Tone = if (st.storage_failed or st.offline) .danger else if (st.syncing) .info else .success;
         design.statusChip(c, sys, chip_label, chip_tone);
-        hdr.end();
     }
-    design.hLine(c, tk.outline_variant);
 
     if (st.offline) {
-        if (design.statusBanner(c, sys, .wifi_off, "The homeserver cannot be reached. You can still read what is stored on this device.", "Reconnect now", .danger)) {
-            action = .retry;
-        }
+        if (design.statusBanner(c, sys, .wifi_off, "The homeserver cannot be reached. You can still read what is stored on this device.", "Reconnect now", .danger)) retry = true;
     } else if (st.storage_failed) {
-        if (design.statusBanner(c, sys, .warning, "The local storage cannot be opened, so nothing is sent.", "Retry now", .danger)) {
-            action = .retry;
-        }
+        if (design.statusBanner(c, sys, .warning, "The local storage cannot be opened, so nothing is sent.", "Retry now", .danger)) retry = true;
     }
-
-    const scroll = ui.div(c).column().wFull().grow().scrollY().p(if (compact) 14 else 24).gap(16);
-    defer scroll.end();
-    const inner = ui.div(c).column().wFull().maxW(720).gap(16);
-    defer inner.end();
-    ui.text(c, "Whether this device reaches your homeserver, can open its encryption keys and has sent your messages.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
 
     {
         const card = design.sectionCard(c, sys);
@@ -103,7 +84,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
         ui.text(c, crypto_desc, .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
         if (st.crypto_status == .locked or st.crypto_status == .failed) {
             if (ui.button(c, "Retry unlock", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
-                action = .retry;
+                retry = true;
             }
         }
     }
@@ -118,7 +99,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
         ui.text(c, if (st.loading_older) "Reading older messages from this device." else "The messages already loaded stay visible.", .{ .size = 12, .color = tc.fg, .wrap = true });
         col.end();
         if (st.reader_failed and ui.button(c, "Retry now", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
-            action = .retry;
+            retry = true;
         }
         card.end();
     }
@@ -134,7 +115,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
         const hdr = ui.div(c).row().wFull().itemsCenter().justifyBetween();
         ui.text(c, c.print("Messages waiting to be sent ({d})", .{queued_count}), .{ .size = sys.scaleFont(14), .weight = .semibold });
         if (queued_count > 0 and ui.button(c, "Retry all", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
-            action = .retry;
+            retry = true;
         }
         hdr.end();
         if (st.outbox_failure) |fail| {
@@ -171,5 +152,5 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) Action {
         }
     }
 
-    return action;
+    return retry;
 }

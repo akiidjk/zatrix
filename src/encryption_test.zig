@@ -119,7 +119,7 @@ pub const Device = struct {
     }
 
     pub fn openSecurity(self: *Device) void {
-        self.state.workspace.main_view = .settings;
+        self.state.workspace.settings.is_open = true;
         self.state.workspace.settings.tab = .account;
         self.frame();
     }
@@ -191,7 +191,7 @@ test "a first device sets up encryption, and the recovery key is shown once and 
     try a.tester.clickText("Sign out");
     a.frame();
     try std.testing.expect(a.state.session != null);
-    try std.testing.expectEqual(.settings, a.state.workspace.main_view);
+    try std.testing.expect(a.state.workspace.settings.is_open);
     try std.testing.expectEqual(.account, a.state.workspace.settings.tab);
     try std.testing.expect(!a.state.workspace.quick_switcher_open);
     try std.testing.expect(a.tester.hasText(key));
