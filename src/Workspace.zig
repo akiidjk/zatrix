@@ -3367,26 +3367,31 @@ pub fn view(
 
     // Room header
     {
+        const tight_header = !compact and self.side_panel_open and c.size.w < 1200;
         const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact) 8 else 12).px(if (compact) 12 else 16).bg(tk.surface_lowest);
         if (compact and design.link(c, "Rooms")) self.show_room = false;
-        {
-            const title_grp = ui.div(c).row().itemsCenter().gap(8);
-            design.lockOr(c, system, room.encrypted, .tag, 16);
-            ui.text(c, room.title, .{ .weight = .semibold, .size = sysFont(system, 14), .truncate = if (compact) .ellipsis else .none });
-            title_grp.end();
-        }
         const crypto_status = self.worker.crypto.getStatus();
         const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
         const room_status = if (session == null) (sampleTopic(room.id) orelse "Preview") else if (room.encrypted and !can_send_encrypted) "Read only" else "";
         if (!compact) {
-            if (room_status.len > 0) ui.div(c).w(1).h(16).bg(tk.surface_highest).end();
-            const topic_wrap = ui.div(c).row().grow().itemsCenter().clip();
-            ui.text(c, room_status, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
-            topic_wrap.end();
+            const left = ui.div(c).row().grow().minW(0).itemsCenter().gap(10).clip();
+            {
+                const title_grp = ui.div(c).row().minW(0).itemsCenter().gap(8);
+                design.lockOr(c, system, room.encrypted, .tag, 16);
+                ui.text(c, room.title, .{ .weight = .semibold, .size = sysFont(system, 14), .truncate = .ellipsis });
+                title_grp.end();
+            }
+            if (!tight_header and room_status.len > 0) {
+                ui.div(c).w(1).h(16).bg(tk.surface_highest).end();
+                const topic_wrap = ui.div(c).row().grow().minW(0).itemsCenter().clip();
+                ui.text(c, room_status, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                topic_wrap.end();
+            }
+            left.end();
 
             {
                 const right = ui.div(c).row().itemsCenter().gap(4);
-                {
+                if (!tight_header) {
                     const status_grp = ui.div(c).row().px(8).py(4).itemsCenter().gap(6);
                     const dot_col = if (self.worker.offline or self.worker.storage_failed) tk.warning else tk.success;
                     ui.div(c).size(6, 6).roundedFull().bg(dot_col).end();
@@ -3413,7 +3418,10 @@ pub fn view(
                 right.end();
             }
         } else {
-            ui.spacer(c);
+            const title_grp = ui.div(c).row().grow().minW(0).itemsCenter().gap(8).clip();
+            design.lockOr(c, system, room.encrypted, .tag, 16);
+            ui.text(c, room.title, .{ .weight = .semibold, .size = sysFont(system, 14), .truncate = .ellipsis });
+            title_grp.end();
             const right = ui.div(c).row().itemsCenter().gap(4);
             if (design.iconButton(c, "hdr-theme-m", .contrast, false, system, "Next theme")) {
                 design.cycleTheme(c, preset, &self.customization);
