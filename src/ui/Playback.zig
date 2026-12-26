@@ -91,7 +91,7 @@ pub fn begin(self: *Playback, c: *ui.Context, io: std.Io, worker: *Inbox.Worker)
     self.missing.clearRetainingCapacity();
     if (self.player == null) {
         // No test may open a sound device, and only the real program is a helper.
-        self.sound = .{ .io = io, .output = if (builtin.is_test) .silent else .system, .exe = if (builtin.is_test) @import("build_options").helper_exe else null };
+        self.sound = .{ .io = io, .output = if (builtin.is_test) .silent else .system, .exe = if (builtin.is_test) Sound.test_helper orelse "" else null };
         self.player = .{ .io = io, .backend = self.sound.?.backend() };
         self.video = .{ .sound = &self.sound.?, .exe = self.sound.?.exe };
         self.videos = self.video.?.backend();
