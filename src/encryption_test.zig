@@ -114,6 +114,21 @@ pub const Device = struct {
     pub fn click(self: *Device, label: Text) !void {
         try self.waitText(label);
         try self.idle();
+        // Wait for any in-flight job layout shift (e.g. encryption banner appearing) to stabilize.
+        var at = self.tester.findText(label);
+        var still: usize = 0;
+        for (0..200) |_| {
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+            self.tester.settle(0.05);
+            const now = self.tester.findText(label);
+            if (now != null and std.meta.eql(now, at)) {
+                still += 1;
+                if (still >= 5) break;
+            } else {
+                still = 0;
+                at = now;
+            }
+        }
         // The Settings dialog is at most 820 tall, so scroll its content into view when open.
         if (self.state.workspace.settings.is_open and !self.state.workspace.verification.is_open and self.state.workspace.sign_out.scope == null) {
             const middle = self.tester.ctx.size.h / 2;
