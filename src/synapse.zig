@@ -47,7 +47,7 @@ pub fn main(init: std.process.Init) !void {
         tester.settle(0.2);
         try tester.clickText("Sign in");
         try desktop.settleRequest(&state, &tester);
-        if (!tester.hasText("@alice:matrix.test") or state.password.text().len != 0) return error.ExpectedSession;
+        if (!desktop.hasAccount(&tester, "@alice:matrix.test") or state.password.text().len != 0) return error.ExpectedSession;
         if (!state.remembered or !fake.hasSaved(init.io)) return error.ExpectedSavedCredentials;
         try waitFor(&state, &tester, "Synced");
 
@@ -119,7 +119,7 @@ pub fn main(init: std.process.Init) !void {
         try waitFor(&state, &tester, &marker);
         try waitFor(&state, &tester, "Synced");
 
-        try tester.clickText("Sign out");
+        try desktop.clickSignOut(&tester);
         try desktop.settleRequest(&state, &tester);
         if (!tester.hasText("Sign in") or state.session != null) return error.ExpectedSignOut;
         if (fake.hasSaved(init.io)) return error.ExpectedCredentialsCleared;
@@ -143,9 +143,9 @@ pub fn main(init: std.process.Init) !void {
         tester.settle(0.2);
         try tester.clickText("Create account");
         try desktop.settleRequest(&state, &tester);
-        if (!tester.hasText("@charlie:matrix.test") or state.password.text().len != 0) return error.ExpectedNewAccount;
+        if (!desktop.hasAccount(&tester, "@charlie:matrix.test") or state.password.text().len != 0) return error.ExpectedNewAccount;
         if (fake.hasSaved(init.io)) return error.UnexpectedSavedCredentials;
-        try tester.clickText("Sign out");
+        try desktop.clickSignOut(&tester);
         try desktop.settleRequest(&state, &tester);
         try tester.clickText("Create account");
         tester.settle(0.2);

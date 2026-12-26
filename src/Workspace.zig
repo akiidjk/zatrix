@@ -1986,9 +1986,7 @@ fn viewSpacesRail(
     self: *Workspace,
     c: *ui.Context,
     sys: design.System,
-    preset: *usize,
     total_mentions: u64,
-    user_id: Text,
     spaces: []const Inbox.Space,
 ) void {
     const tk = sys.tokens;
@@ -2010,7 +2008,7 @@ fn viewSpacesRail(
 
     {
         // Scrolls, so many Spaces cannot push the buttons below off the window.
-        const list = ui.div(c).column().maxH(@max(36, c.size.h - 352)).scrollY().itemsCenter().gap(8);
+        const list = ui.div(c).column().maxH(@max(36, c.size.h - 220)).scrollY().itemsCenter().gap(8);
         defer list.end();
         for (spaces) |space| {
             if (!space.top_level and !space.favourite) continue;
@@ -2053,24 +2051,6 @@ fn viewSpacesRail(
         self.selectSpace(null);
         self.main_view = .space_overview;
         c.changed = true;
-    }
-
-    ui.spacer(c);
-
-    if (design.railButton(c, "rail-theme", .contrast, null, false, 0, false, sys, "Next theme")) {
-        design.cycleTheme(c, preset, &self.customization);
-    }
-    if (design.railButton(c, "rail-settings", .settings, null, self.main_view == .settings, 0, false, sys, "Settings (Ctrl+,)")) {
-        self.main_view = if (self.main_view == .settings) .timeline else .settings;
-    }
-    const avatar_btn = ui.div(c).size(32, 32).roundedFull().bg(tk.surface_high).border(tk.outline_variant).borderW(1).center().tooltip(user_id, .{}).control();
-    self.avatars.view(c, avatar_btn, user_id, initial(user_id), 32, 16, 11);
-    const status_dot = ui.div(c).absolute().offset(22, 22).size(9, 9).roundedFull().bg(if (self.worker.offline) tk.warning else tk.success).border(tk.surface_lowest).borderW(1.5);
-    status_dot.end();
-    avatar_btn.end();
-    if (avatar_btn.clicked()) {
-        self.main_view = .settings;
-        self.settings.tab = .account;
     }
 }
 
@@ -2881,7 +2861,7 @@ pub fn view(
 
     // A. Spaces Rail (desktop only; collapses automatically on <780px)
     if (!compact) {
-        self.viewSpacesRail(c, system, preset, total_mentions, user_id, spaces);
+        self.viewSpacesRail(c, system, total_mentions, spaces);
         design.vLine(c, tk.outline_variant);
     }
 
@@ -2963,11 +2943,6 @@ pub fn view(
             ui.spacer(c);
             if (!compact and design.kbdButton(c, "sb-qs", "Ctrl+K", system, "Quick switcher (Ctrl+K)")) {
                 self.openQuickSwitcher(c);
-            }
-            if (compact) {
-                if (design.iconButton(c, "sb-settings-m", .settings, false, system, "Settings")) {
-                    self.main_view = .settings;
-                }
             }
             heading.end();
         }
@@ -3084,39 +3059,63 @@ pub fn view(
         }
         list.end();
 
+        const keys_closed = switch (self.worker.crypto.getStatus()) {
+            .locked, .failed => true,
+            .ready, .closed, .disabled => false,
+        };
+        const is_degraded = self.reader.failed or keys_closed or self.worker.outbox_failure != null;
+        const sync_dot = if (self.worker.storage_failed or self.worker.offline) tk.@"error" else if (is_degraded) tk.warning else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
+        const sync_label = if (session == null) "Preview" else if (self.worker.storage_failed) "Storage unavailable" else if (self.worker.offline) "Offline" else if (self.reader.failed) "Showing cached messages" else if (keys_closed) "Keys not open" else if (self.worker.outbox_failure != null) "Messages waiting" else if (self.worker.ready) "Synced" else "Syncing…";
+        if (self.worker.storage_failed or self.worker.offline or is_degraded) {
+            design.hLine(c, tk.outline_variant);
+            const strip = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(6).bg(tk.surface_lowest);
+            design.icon(c, if (self.worker.offline) .wifi_off else .warning, 13, sync_dot);
+            if (design.textLink(c, "Connection details", 11)) self.main_view = .diagnostics;
+            strip.end();
+        }
         design.hLine(c, tk.outline_variant);
         {
-            const footer = ui.div(c).column().wFull().px(12).py(8).gap(4).bg(tk.surface_lowest);
+            const dock = ui.div(c).row().wFull().px(8).py(8).itemsCenter().gap(4).bg(tk.surface_lowest);
+            defer dock.end();
             {
-                const top_row = ui.div(c).row().wFull().itemsCenter().gap(8);
-                const keys_closed = switch (self.worker.crypto.getStatus()) {
-                    .locked, .failed => true,
-                    .ready, .closed, .disabled => false,
-                };
-                const is_degraded = self.reader.failed or keys_closed or self.worker.outbox_failure != null;
-                const sync_dot = if (self.worker.storage_failed or self.worker.offline) tk.@"error" else if (is_degraded) tk.warning else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
-                ui.div(c).size(7, 7).roundedFull().bg(sync_dot).end();
-                const sync_label = if (session == null) "Preview" else if (self.worker.storage_failed) "Storage unavailable" else if (self.worker.offline) "Offline" else if (self.reader.failed) "Showing cached messages" else if (keys_closed) "Keys not open" else if (self.worker.outbox_failure != null) "Messages waiting" else if (self.worker.ready) "Synced" else "Syncing…";
-                ui.text(c, sync_label, .{ .color = c.theme.muted, .size = 12, .truncate = .ellipsis });
-                ui.spacer(c);
-                if (compact) {
-                    if (design.iconButton(c, "sb-spaces-m", .spaces, false, system, "Spaces")) self.main_view = .space_overview;
-                    if (design.iconButton(c, "sb-notifications-m", .bell, false, system, "Notifications")) self.main_view = .notifications;
+                ui.key(c, "dock-account");
+                const account = ui.div(c).row().grow().minW(0).px(6).py(4).itemsCenter().gap(8).rounded(system.radius).hover(tk.surface_high).tooltip(user_id, .{}).control();
+                ui.access.describe(c, account.index, .{ .role = .button, .label = c.print("Account, {s}, {s}", .{ user_id, sync_label }) });
+                const hit = c.interact(account.index, .{ .focusable = true });
+                {
+                    const av = ui.div(c).size(32, 32).roundedFull().bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
+                    self.avatars.view(c, av, user_id, initial(user_id), 32, 16, 11);
+                    const dot = ui.div(c).absolute().offset(22, 22).size(10, 10).roundedFull().bg(sync_dot).border(tk.surface_lowest).borderW(2);
+                    dot.end();
+                    av.end();
                 }
-                if (design.link(c, if (session == null) "Exit preview" else "Sign out")) {
-                    if (self.setup.blocksSignOut()) self.setStagedNotice("Wait until the key backup is set up.") else action = .sign_out;
+                {
+                    const info = ui.div(c).column().grow().minW(0).gap(1);
+                    ui.text(c, design.clip(design.localpart(user_id)), .{ .size = 13, .weight = .semibold, .color = system.theme.text, .truncate = .ellipsis });
+                    ui.text(c, sync_label, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                    info.end();
                 }
-                top_row.end();
-                if ((self.worker.storage_failed or self.worker.offline or is_degraded) and design.textLink(c, "Connection details", 12)) self.main_view = .diagnostics;
+                account.end();
+                if (hit.clicked) {
+                    self.main_view = .settings;
+                    self.settings.tab = .account;
+                    c.changed = true;
+                }
             }
-            ui.text(c, user_id, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
-            if (!compact) {
-                const hint_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().pt(2);
-                ui.text(c, "Ctrl+Shift+P · Commands", .{ .size = 10, .color = tk.on_surface_variant });
-                ui.text(c, system.name, .{ .size = 10, .weight = .medium, .color = tk.on_surface_variant });
-                hint_row.end();
+            const actions = ui.div(c).row().itemsCenter().gap(2);
+            if (compact) {
+                if (design.iconButton(c, "sb-spaces-m", .spaces, false, system, "Spaces")) self.main_view = .space_overview;
+                if (design.iconButton(c, "sb-notifications-m", .bell, false, system, "Notifications")) self.main_view = .notifications;
+                if (design.iconButton(c, "sb-settings-m", .settings, false, system, "Settings")) self.main_view = .settings;
+            } else {
+                if (design.iconButton(c, "dock-theme", .contrast, false, system, "Next theme")) {
+                    design.cycleTheme(c, preset, &self.customization);
+                }
+                if (design.iconButton(c, "dock-settings", .settings, false, system, "Settings (Ctrl+,)")) {
+                    self.main_view = .settings;
+                }
             }
-            footer.end();
+            actions.end();
         }
         if (compact) {
             if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
@@ -3318,7 +3317,11 @@ pub fn view(
             return action;
         },
         .timeline => {},
-        .settings => unreachable,
+        // Opened from the sidebar dock on this build pass; pass 2 draws Settings above.
+        .settings => {
+            c.changed = true;
+            return action;
+        },
     }
 
     // C. Main Timeline Region (keyed identically across compact/desktop resize for scroll ID stability)

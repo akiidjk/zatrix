@@ -235,6 +235,27 @@ pub fn view(
         }
         ui.spacer(c);
         design.hLine(c, tk.outline_variant);
+        {
+            const blocked = if (e2ee.setup) |setup| setup.blocksSignOut() else false;
+            const out_label: []const u8 = if (is_preview) "Exit preview" else "Sign out";
+            ui.key(c, "stab-signout");
+            var item = ui.div(c).row().wFull().px(10).py(8).gap(9).itemsCenter().rounded(sys.radius).opacity(if (blocked) 0.45 else 1);
+            if (blocked) {
+                item = item.tooltip("Wait until the key backup is set up.", .{});
+            } else {
+                item = item.hover(tk.error_container).control();
+            }
+            ui.access.describe(c, item.index, .{ .role = .button, .label = out_label, .enabled = !blocked });
+            const hit = if (!blocked) c.interact(item.index, .{ .focusable = true }) else null;
+            design.icon(c, .log_out, 15, tk.@"error");
+            ui.text(c, out_label, .{ .size = 13, .weight = .medium, .color = tk.@"error" });
+            item.end();
+            if (hit) |h| if (h.clicked) {
+                action = .sign_out;
+                c.changed = true;
+            };
+        }
+        design.hLine(c, tk.outline_variant);
         const foot = ui.div(c).column().wFull().pt(8).gap(2);
         ui.text(c, user_id, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
         const unverified = count: {

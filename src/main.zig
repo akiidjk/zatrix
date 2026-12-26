@@ -842,6 +842,23 @@ test "insecure remote URL is rejected and the password is cleared" {
     try std.testing.expect(state.password.text().len == 0);
 }
 
+/// Opens Settings from the user dock when needed and clicks Sign out.
+pub fn clickSignOut(tester: *ui.Tester) !void {
+    if (!tester.hasText("Sign out")) {
+        const rect = labelRect(tester, "Settings (Ctrl+,)", 0) orelse labelRect(tester, "Settings", 0) orelse return error.MissingButton;
+        tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        tester.settle(0.1);
+    }
+    try tester.clickText("Sign out");
+}
+
+pub fn hasAccount(tester: *ui.Tester, user_id: []const u8) bool {
+    for (tester.ctx.a11y_items.items) |item| {
+        if (std.mem.startsWith(u8, item.label, "Account, ") and std.mem.find(u8, item.label, user_id) != null) return true;
+    }
+    return false;
+}
+
 pub fn settleRequest(state: *State, tester: *ui.Tester) !void {
     for (0..1600) |_| {
         tester.settle(0.05);
@@ -1161,7 +1178,7 @@ test "remembered sign-in restores cached rooms offline without sending, verifies
         try waitText(&state, &tester, "Synced");
         try std.testing.expect(server.sync_calls.load(.acquire) > sync_before_offline);
 
-        try tester.clickText("Sign out");
+        try clickSignOut(&tester);
         try settleRequest(&state, &tester);
         try std.testing.expect(state.session == null);
         try std.testing.expect(!fake.hasSaved(io));
@@ -1237,7 +1254,7 @@ test "unchecked Remember this device keeps session memory-only and offline sign-
         try settleRequest(&state, &tester);
         try std.testing.expect(fake.hasSaved(io));
 
-        try tester.clickText("Sign out");
+        try clickSignOut(&tester);
         try settleRequest(&state, &tester);
         try std.testing.expect(state.session != null);
         try std.testing.expect(fake.hasSaved(io));
@@ -1301,7 +1318,8 @@ test "locked keyring preserves saved credentials and Retry keyring restores once
     try tester.clickText("Retry keyring");
     try settleRequest(&state, &tester);
     try std.testing.expect(state.session != null);
-    try std.testing.expect(tester.hasText("@alice:matrix.test"));
+    try std.testing.expect(tester.hasText("alice"));
+    try std.testing.expect(hasAccount(&tester, "@alice:matrix.test"));
 }
 
 test "invalid saved session clears credentials and returns to sign-in" {
@@ -1427,7 +1445,7 @@ test "failed logout and task-start failure preserve offline unverified state and
     }.fail;
     const failing_io: std.Io = .{ .userdata = io.userdata, .vtable = &failing_vtable };
     state.io = failing_io;
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     tester.settle(0.1);
     try std.testing.expect(state.pending == null);
     try std.testing.expect(state.session != null);
@@ -1437,7 +1455,7 @@ test "failed logout and task-start failure preserve offline unverified state and
     try std.testing.expectEqual(@as(usize, 0), server.sync_calls.load(.acquire));
 
     // 2. Transient server logout failure must also preserve offline/unverified state and never start /sync.
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     try settleRequest(&state, &tester);
     try std.testing.expect(state.session != null);
     try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
@@ -1514,7 +1532,7 @@ test "remembered local logout retains session when keyring clear fails and succe
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
 
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     try settleRequest(&state, &tester);
     try std.testing.expect(tester.hasText("Sign out on this device"));
 
@@ -1698,7 +1716,7 @@ test "per-room drafts survive switching rooms and are cleared on sign-out" {
     try std.testing.expect(alpha_edit_id != 0);
     try std.testing.expect(tester.ctx.edits.contains(alpha_edit_id));
 
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     try settleRequest(&state, &tester);
     try std.testing.expectEqual(@as(usize, 0), state.workspace.drafts.count());
     try std.testing.expect(!tester.ctx.edits.contains(alpha_edit_id));
@@ -2194,7 +2212,7 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
     try std.testing.expect(!tester.hasText("Jump to latest"));
 
     // Sign-out clears per-room timeline state and NanoUI scroll maps.
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     try settleRequest(&state, &tester);
     try std.testing.expectEqual(@as(usize, 0), state.workspace.room_states.count());
     try std.testing.expect(!tester.ctx.scroll.contains(scroll_id));
@@ -2356,7 +2374,7 @@ test "timeline preserves scroll and unread across room switches, compact resize,
     while (states.next()) |visited| try tracked_ids.append(gpa, visited.scroll_id);
     try std.testing.expect(tracked_ids.items.len >= 3);
     for (tracked_ids.items) |id| try tester.ctx.overscroll.put(tester.ctx.gpa, id, -12.0);
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     try settleRequest(&state, &tester);
     for (tracked_ids.items) |id| {
         try std.testing.expect(!tester.ctx.scroll.contains(id));
@@ -2855,14 +2873,12 @@ test "the colors of a theme can be changed, saved, shared and imported" {
     try tester.clickText("Midnight");
     tester.settle(0.2);
     try std.testing.expectEqual(expected, custom.palette.?);
-    // The next theme is a preset again, starting with the one it was made from.
-    for (tester.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, "Next theme")) {
-        const box = tester.ctx.rects.get(item.id).?;
-        tester.click(box.x + box.w / 2, box.y + box.h / 2);
-        break;
-    };
+    // The next theme is a preset again, starting with the one it was made from (via the user dock).
+    try tester.clickText("Done");
     tester.settle(0.2);
+    try clickRect(&tester, labelRect(&tester, "Next theme", 0));
     try std.testing.expect(custom.palette == null and state.gallery.preset == 0);
+    try clickRect(&tester, labelRect(&tester, "Settings (Ctrl+,)", 0));
 
     for ([_][]const u8{ "Copy Midnight to share it", "Delete Midnight" }) |label| {
         const id = for (tester.ctx.a11y_items.items) |item| {
@@ -3403,7 +3419,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
 
     // 6. Sign out wipes image cache and transfer list.
-    try tester.clickText("Sign out");
+    try clickSignOut(&tester);
     try settleRequest(&state, &tester);
     try std.testing.expectEqual(@as(usize, 0), state.workspace.image_cache.entries.count());
     try std.testing.expectEqual(@as(usize, 0), state.workspace.transfers.items.len);
@@ -4279,7 +4295,7 @@ test "a Space is created without encryption, and sign-out forgets the selected o
 
     try s.click("A");
     try std.testing.expect(s.state.workspace.space_id != null);
-    try s.click("Sign out");
+    try clickSignOut(&s.tester);
     try s.wait("Sign in");
     try std.testing.expectEqual(null, s.state.workspace.space_id);
 }
@@ -4575,9 +4591,24 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
     defer tester.deinit();
     tester.settle(0.2);
 
-    // Sidebar footer exposes command palette hint and the theme.
-    try std.testing.expect(tester.hasText("Ctrl+Shift+P · Commands"));
-    try std.testing.expect(tester.hasText("Mono"));
+    // Sidebar user dock shows localpart, status, and actions without footer clutter.
+    try std.testing.expect(tester.hasText("alex") and tester.hasText("Preview"));
+    try std.testing.expect(hasAccount(&tester, "@alex:example.org"));
+    try std.testing.expect(!tester.hasText("Ctrl+Shift+P · Commands"));
+    try std.testing.expect(labelRect(&tester, "Next theme", 56) != null);
+    try std.testing.expect(labelRect(&tester, "Settings (Ctrl+,)", 56) != null);
+    // Rail bottom has no duplicated theme or settings buttons.
+    const theme_rect = labelRect(&tester, "Next theme", 0).?;
+    try std.testing.expect(theme_rect.x >= design.space.rail);
+    // Clicking the account dock opens Settings → Account, and Settings nav has Exit preview.
+    try clickRect(&tester, labelRect(&tester, "Account, @alex:example.org, Preview", 56));
+    try std.testing.expectEqual(@import("Workspace.zig").MainView.settings, state.workspace.main_view);
+    try std.testing.expectEqual(@import("ui/Settings.zig").Tab.account, state.workspace.settings.tab);
+    try std.testing.expect(tester.hasText("Exit preview"));
+    try tester.clickText("Appearance");
+    tester.settle(0.2);
+    try tester.clickText("Done");
+    tester.settle(0.2);
 
     // Selected Space view shows the identity banner with monogram and room count.
     try tester.clickText("ZC");

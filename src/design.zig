@@ -762,6 +762,7 @@ pub const Icon = enum {
     id,
     chevron_right,
     message_plus,
+    log_out,
 
     fn svgBytes(self: Icon) []const u8 {
         return switch (self) {
@@ -902,6 +903,9 @@ pub const Icon = enum {
             ,
             .message_plus =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="12" y1="7" x2="12" y2="13"/><line x1="9" y1="10" x2="15" y2="10"/></svg>
+            ,
+            .log_out =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
             ,
         };
     }
@@ -1122,6 +1126,13 @@ pub fn railButton(
     box.end();
     if (it.clicked) c.changed = true;
     return it.clicked;
+}
+
+/// The localpart of a Matrix ID (`@alice:example.org` → `alice`), or the input as-is.
+pub fn localpart(user_id: []const u8) []const u8 {
+    const start: usize = @intFromBool(user_id.len > 0 and user_id[0] == '@');
+    const end = std.mem.findScalar(u8, user_id, ':') orelse user_id.len;
+    return if (end > start) user_id[start..end] else user_id;
 }
 
 /// The longest Matrix identifier.
