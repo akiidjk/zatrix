@@ -114,6 +114,16 @@ pub const Device = struct {
     pub fn click(self: *Device, label: Text) !void {
         try self.waitText(label);
         try self.idle();
+        // The Settings dialog is at most 820 tall, so scroll its content into view when open.
+        if (self.state.workspace.settings.is_open and !self.state.workspace.verification.is_open and self.state.workspace.sign_out.scope == null) {
+            const middle = self.tester.ctx.size.h / 2;
+            for (0..8) |_| {
+                const rect = self.tester.findText(label) orelse break;
+                if (@abs(rect.y - middle) <= 300) break;
+                self.tester.scroll(self.tester.ctx.size.w / 2, middle, middle - rect.y);
+                self.tester.settle(0.05);
+            }
+        }
         try self.tester.clickText(label);
         self.frame();
     }
