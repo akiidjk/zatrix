@@ -144,20 +144,7 @@ pub const MainView = enum {
 
 pub const RoomFilter = enum {
     all,
-    unread,
-    mentions,
     direct,
-    encrypted,
-
-    pub fn label(self: RoomFilter) []const u8 {
-        return switch (self) {
-            .all => "All",
-            .unread => "Unread",
-            .mentions => "Mentions",
-            .direct => "Direct",
-            .encrypted => "Encrypted",
-        };
-    }
 };
 
 pub const SideTab = enum(usize) {
@@ -1463,10 +1450,7 @@ fn matchesFilter(room: Inbox.Room, filter: RoomFilter, search: Text) bool {
     if (search.len > 0 and std.ascii.findIgnoreCase(room.title, search) == null) return false;
     return switch (filter) {
         .all => true,
-        .unread => room.notification_count > 0 or room.highlight_count > 0,
-        .mentions => room.highlight_count > 0,
         .direct => isDirectRoom(room),
-        .encrypted => room.encrypted,
     };
 }
 
@@ -2013,8 +1997,9 @@ fn viewSpacesRail(
     defer rail.end();
 
     if (design.railButton(c, "rail-home", .home, null, self.main_view == .home or (self.main_view == .timeline and self.space_id == null and self.room_filter != .direct), 0, false, sys, "Home")) {
-        if (self.space_id != null) {
+        if (self.space_id != null or self.room_filter != .all) {
             self.selectSpace(null);
+            self.room_filter = .all;
             self.main_view = .timeline;
         } else {
             self.main_view = if (self.main_view == .home) .timeline else .home;
@@ -2047,6 +2032,7 @@ fn viewSpacesRail(
                     self.leaveSpace(c);
                 } else {
                     if (!current) self.selectSpace(space.id);
+                    self.room_filter = .all;
                     self.main_view = .space_overview;
                 }
             }
@@ -2979,13 +2965,15 @@ pub fn view(
             const controls = ui.div(c).column().wFull().p(10).gap(8);
             _ = ui.textField(c, &self.query, .{ .placeholder = "Filter rooms…", .width = .fill, .size = system.control });
             self.trackEditId(self.query.last_id);
-            const pills = ui.div(c).row().wFull().gap(4).wrapRows(4);
-            for ([_]RoomFilter{ .all, .unread, .mentions, .direct, .encrypted }) |f| {
-                if (design.filterPill(c, c.print("rf:{s}", .{@tagName(f)}), f.label(), self.room_filter == f, system)) {
-                    self.room_filter = f;
+            if (self.room_filter == .direct) {
+                const bar = ui.div(c).row().wFull().px(8).py(4).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+                ui.text(c, "Direct messages only", .{ .size = 11, .weight = .medium, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.spacer(c);
+                if (design.iconButton(c, "rf-clear", .close, false, system, "Show all rooms")) {
+                    self.room_filter = .all;
                 }
+                bar.end();
             }
-            pills.end();
             controls.end();
         }
         design.hLine(c, tk.outline_variant);
@@ -3065,7 +3053,7 @@ pub fn view(
                 const empty = ui.div(c).column().wFull().p(16).itemsCenter().gap(6);
                 design.icon(c, .inbox, 20, tk.on_surface_variant);
                 ui.text(c, "No rooms yet", .{ .size = 12, .weight = .semibold, .color = system.theme.text });
-                ui.text(c, "Join a room or write to someone, and it shows here.", .{ .size = 11, .color = c.theme.muted, .wrap = true });
+                ui.text(c, "Join a room or write to someone, and it shows here.", .{ .size = 11, .color = c.theme.muted, .wrap = true, .text_align = .center });
                 empty.end();
             }
         }
@@ -4027,7 +4015,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
                 if (picture.clicked()) self.picture_viewer.open(c, content, self.selected);
             } else {
                 const fallback = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).p(6).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
-                ui.text(c, "Cannot show this picture. Save it to open it elsewhere.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                ui.text(c, "Cannot show this picture. Save it to open it elsewhere.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
                 fallback.end();
             }
         } else {
@@ -4059,7 +4047,6 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         const foot = ui.div(c).row().wFull().itemsCenter().gap(8);
         ui.text(c, c.print("{s} · {s} · {s}", .{ label, mime, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.spacer(c);
-        if (content.source == .encrypted) design.lock(c, sys, 14);
         if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
             self.openSaveDialogAndSave(content.source, label);
             c.changed = true;
@@ -4078,7 +4065,6 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
     ui.text(c, label, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
     ui.text(c, c.print("{s} · {s}", .{ mime, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
     meta.end();
-    if (content.source == .encrypted) design.lock(c, sys, 14);
     if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
         self.openSaveDialogAndSave(content.source, label);
         c.changed = true;

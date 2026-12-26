@@ -166,7 +166,7 @@ pub fn view(
 
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
-        if (design.iconButton(c, "settings-back", .chevron_left, false, sys, "Back to workspace")) {
+        if (design.backButton(c, sys, "settings-back", compact, "Back to workspace")) {
             action = .close;
         }
         ui.text(c, c.print("Settings / {s}", .{self.tab.label()}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });

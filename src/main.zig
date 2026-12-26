@@ -2643,7 +2643,7 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
     try std.testing.expect(tester.hasText("Jump to latest (110 new)"));
 }
 
-test "the filter pills filter rooms and Clear filters restores list" {
+test "sidebar omits room filter pills, filters direct messages, and Clear filters restores list" {
     var state: State = .{ .io = std.testing.io, .preview = true };
     defer state.deinit();
     var tester: ui.Tester = undefined;
@@ -2651,15 +2651,18 @@ test "the filter pills filter rooms and Clear filters restores list" {
     defer tester.deinit();
     tester.settle(0.2);
 
-    try tester.clickText("Encrypted");
-    tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Engineering"));
+    try std.testing.expect(!tester.hasText("Unread"));
+    try std.testing.expect(!tester.hasText("Mentions"));
+    try std.testing.expect(!tester.hasText("Encrypted"));
+
+    try clickRect(&tester, labelRect(&tester, "Direct messages", 0));
+    try std.testing.expect(tester.hasText("Direct messages only"));
+    try std.testing.expect(tester.hasText("Morgan"));
     try std.testing.expect(!tester.hasText("General"));
 
-    try tester.clickText("Mentions");
-    tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Zatrix design"));
-    try std.testing.expect(!tester.hasText("Engineering"));
+    try clickRect(&tester, labelRect(&tester, "Show all rooms", 0));
+    try std.testing.expect(!tester.hasText("Direct messages only"));
+    try std.testing.expect(tester.hasText("General"));
 
     state.workspace.query.set("nonexistent-room");
     tester.settle(0.2);
@@ -2687,7 +2690,7 @@ test "the spaces rail, space overview, media files, and diagnostics views" {
     try std.testing.expect(tester.hasText("Request to join"));
 
     // Back to timeline & open contextual side panel -> Threads + Files
-    try tester.clickText("Back to timeline");
+    try clickRect(&tester, labelRect(&tester, "Back to timeline", main_area));
     tester.settle(0.2);
     state.workspace.side_panel_open = true;
     state.workspace.side_panel_tab = .threads;
@@ -4013,6 +4016,12 @@ const SpaceUi = struct {
         self.tester.settle(0.05);
     }
 
+    fn clickLabel(self: *SpaceUi, label: []const u8) !void {
+        const rect = labelRect(&self.tester, label, 0) orelse return error.MissingButton;
+        self.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        self.tester.settle(0.05);
+    }
+
     fn has(self: *SpaceUi, text: []const u8) bool {
         return self.tester.hasText(text);
     }
@@ -4107,7 +4116,7 @@ test "no Space looks selected once it was left, in whichever way" {
         switch (way) {
             .home => s.home(),
             .again => try s.click("A"),
-            .back => try s.click("Back to timeline"),
+            .back => try s.clickLabel("Back to timeline"),
             .escape => _ = s.tester.shortcut(.{ .key = ui.Shortcut.escape }),
             .direct => {
                 const rect = s.railRect("Direct messages").?;
@@ -4239,7 +4248,7 @@ test "a notice of success goes by itself, and one of a failure stays until its s
     s.tester.time += 600;
     s.tester.settle(0.05);
     try std.testing.expect(s.has("Action failed: not allowed"));
-    try s.click("Back to timeline");
+    try s.clickLabel("Back to timeline");
     s.explore();
     try std.testing.expect(!s.has("Action failed: not allowed"));
 }
@@ -4303,9 +4312,9 @@ test "the bell opens what is new in all rooms, mentions first, and an entry open
     try std.testing.expectEqual(.timeline, state.workspace.main_view);
     try std.testing.expectEqualStrings("m", state.workspace.selected.?);
 
-    // By keyboard too: from "Back to timeline" to the first entry.
+    // By keyboard too: from the back arrow to the first entry.
     try clickRect(&tester, labelRect(&tester, "Notifications", 0));
-    const back = tester.findText("Back to timeline").?;
+    const back = labelRect(&tester, "Back to timeline", main_area).?;
     tester.down(back.x + 5, back.y + 5);
     tester.move(600, 700);
     tester.up();
@@ -4348,7 +4357,7 @@ test "the icon buttons of the narrow layout have names and work by keyboard" {
     try std.testing.expect(tester.hasText("Direct messages"));
 }
 
-test "an encrypted picture in the side panel keeps its lock once it is loaded" {
+test "encrypted media in the side panel does not repeat a per-item lock" {
     const ImageCache = @import("ui/ImageCache.zig");
     const Scene = struct {
         files: @import("ui/MediaFiles.zig") = .{},
@@ -4372,13 +4381,13 @@ test "an encrypted picture in the side panel keeps its lock once it is loaded" {
     try tester.init(std.testing.allocator, .init(&scene, Scene.view), .{ .width = 400, .height = 400 });
     defer tester.deinit();
     tester.settle(0.1);
-    try std.testing.expect(labelRect(&tester, "Encrypted", 0) != null);
+    try std.testing.expect(labelRect(&tester, "Encrypted", 0) == null);
     var key: [256]u8 = undefined;
     try std.testing.expect(scene.cache.put(ImageCache.sourceKey(&key, source).?, png, "image/png"));
     tester.ctx.changed = true;
     tester.settle(0.1);
     try std.testing.expect(pictureRect(&tester, png, false) != null);
-    try std.testing.expect(labelRect(&tester, "Encrypted", 0) != null);
+    try std.testing.expect(labelRect(&tester, "Encrypted", 0) == null);
 }
 
 test "the notifications view shows invites and answers them" {

@@ -8,7 +8,7 @@ pub fn emptyFilter(c: *ui.Context, sys: design.System, heading: []const u8, deta
     defer box.end();
     design.icon(c, .search, 22, tk.on_surface_variant);
     ui.text(c, heading, .{ .size = sys.scaleFont(14), .weight = .semibold, .color = sys.theme.text });
-    ui.text(c, detail, .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true });
+    ui.text(c, detail, .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
     return ui.button(c, action_label, .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
 }
 
@@ -26,6 +26,6 @@ pub fn noMessages(c: *ui.Context, sys: design.System, room_title: []const u8, en
             "This room is encrypted. Messages show once this device has their keys."
         else
             "No recent messages",
-        .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true },
+        .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true, .text_align = .center },
     );
 }

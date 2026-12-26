@@ -271,7 +271,7 @@ fn viewLive(
         const empty = ui.div(c).column().wFull().grow().p(20).itemsCenter().justifyCenter().gap(8);
         design.icon(c, .forum, 22, tk.on_surface_variant);
         ui.text(c, "No threads yet", .{ .size = sys.scaleFont(14), .weight = .semibold });
-        ui.text(c, "Threads of the loaded messages show here.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, "Threads of the loaded messages show here.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
         empty.end();
         return action;
     }

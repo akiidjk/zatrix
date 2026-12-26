@@ -746,6 +746,7 @@ pub const Icon = enum {
     file_text,
     users,
     chevron_left,
+    arrow_left,
     palette,
     shield,
     keyboard,
@@ -853,6 +854,9 @@ pub const Icon = enum {
             ,
             .chevron_left =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            ,
+            .arrow_left =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
             ,
             .palette =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r="0.8" fill="currentColor"/><circle cx="17.5" cy="10.5" r="0.8" fill="currentColor"/><circle cx="8.5" cy="7.5" r="0.8" fill="currentColor"/><circle cx="6.5" cy="12.5" r="0.8" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.75 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9z"/></svg>
@@ -1075,6 +1079,10 @@ pub fn iconButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool,
     return it.clicked;
 }
 
+pub fn backButton(c: *ui.Context, sys: System, key_str: []const u8, compact: bool, label: []const u8) bool {
+    return iconButton(c, key_str, .arrow_left, false, sys, if (compact) "Back" else label);
+}
+
 pub fn railButton(
     c: *ui.Context,
     key_str: []const u8,
@@ -1163,6 +1171,16 @@ pub fn reactionPill(c: *ui.Context, sys: System, label: []const u8, own: bool, e
 
 pub fn sectionCard(c: *ui.Context, sys: System) ui.Div {
     return ui.div(c).column().wFull().p(space.lg).gap(space.sm).rounded(sys.radius).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1);
+}
+
+/// Centered empty state with explicitly centered wrapped text (NanoUI gives wrapped text `fill` width).
+pub fn emptyState(c: *ui.Context, sys: System, icon_kind: ?Icon, icon_color: ?Color, heading: ?[]const u8, detail: ?[]const u8) void {
+    const tk = sys.tokens;
+    const box = ui.div(c).column().wFull().maxW(360).itemsCenter().gap(8);
+    defer box.end();
+    if (icon_kind) |k| icon(c, k, 22, icon_color orelse tk.on_surface_variant);
+    if (heading) |h| ui.text(c, h, .{ .size = sys.scaleFont(14), .weight = .semibold, .color = sys.theme.text, .wrap = true, .text_align = .center });
+    if (detail) |d| ui.text(c, d, .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
 }
 
 /// The next preset, instead of the colors of the user too.

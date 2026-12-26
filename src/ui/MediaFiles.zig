@@ -155,7 +155,6 @@ pub fn viewPanel(
                 ui.text(c, label, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
                 ui.text(c, c.print("{s} · {s} · {s}", .{ m.sender, size_str, sys.chat.clock.time(c, m) }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 meta.end();
-                if (media.source == .encrypted) design.lock(c, sys, 14);
                 const btns = ui.div(c).row().gap(4);
                 if (ui.button(c, "Fetch", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
@@ -191,7 +190,6 @@ pub fn viewPanel(
                 ui.text(c, label, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
                 ui.text(c, c.print("{s} · {s}", .{ size_str, kindLabel(media) }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 meta.end();
-                if (media.source == .encrypted) design.lock(c, sys, 14);
                 const btns = ui.div(c).row().gap(4);
                 if (ui.button(c, "Fetch", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
@@ -263,13 +261,9 @@ pub fn viewFull(
 
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
-        if (compact and design.iconButton(c, "mf-back", .chevron_left, false, sys, "Back")) action = .back;
+        if (design.backButton(c, sys, "mf-back", compact, "Back to timeline")) action = .back;
         design.icon(c, .folder, 16, tk.on_surface_variant);
         ui.text(c, c.print("Media and files in {s}", .{room_title}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
-        ui.spacer(c);
-        if (!compact) {
-            if (ui.button(c, "Back to timeline", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action = .back;
-        }
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -342,7 +336,6 @@ pub fn viewFull(
                 ui.text(c, label, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
                 ui.text(c, m.sender, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 name_col.end();
-                if (media.source == .encrypted) design.lock(c, sys, 14);
                 ui.text(c, c.print("{s}", .{size_str}), .{ .size = 12, .color = sys.theme.text });
                 const btns = ui.div(c).row().gap(6);
                 if (ui.button(c, "Download", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
@@ -392,7 +385,6 @@ pub fn viewFull(
                 ui.text(c, m.sender, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 name_col.end();
                 if (!compact) ui.text(c, kindLabel(media), .{ .size = 12, .color = tk.on_surface_variant });
-                if (media.source == .encrypted) design.lock(c, sys, 14);
                 ui.text(c, c.print("{s}", .{size_str}), .{ .size = 12, .color = sys.theme.text });
                 const btns = ui.div(c).row().gap(6);
                 if (ui.button(c, "Download", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {

@@ -330,6 +330,14 @@ pub const App = struct {
         self.frame();
     }
 
+    pub fn clickLabel(self: *App, label: Text) !void {
+        const rect = for (self.tester.ctx.a11y_items.items) |item| {
+            if (std.mem.eql(u8, item.label, label)) break self.tester.ctx.rects.get(item.id) orelse continue;
+        } else return error.MissingButton;
+        self.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        self.frame();
+    }
+
     pub fn escape(self: *App) void {
         _ = self.tester.shortcut(.{ .key = ui.Shortcut.escape });
         self.frame();
@@ -611,7 +619,7 @@ test "Room Moderation & Access full screen switches tabs and edits real room sta
     try app.click("Banned users");
     try app.waitText("No banned users in this room.");
 
-    try app.click("Back to timeline");
+    try app.clickLabel("Back to timeline");
     try std.testing.expectEqual(.timeline, app.state.workspace.main_view);
 }
 

@@ -252,7 +252,7 @@ test "people are invited to a Space, whose settings are its own" {
     try app.waitText("Invited");
     try expectEqual(1, app.hub.count("POST " ++ rooms_path ++ "%21space%3Amatrix.test/invite"));
     const ws = &app.state.workspace;
-    try app.click("Back to the Space");
+    try app.clickLabel("Back to the Space");
     try expect(ws.main_view == .space_overview);
     try expectEqualStrings(space, ws.space_id.?);
 

@@ -49,7 +49,7 @@ test "a direct chat starts from the list, is marked for other clients, and opens
     try app.hub.account_data.put(a, "user/%40alice%3Amatrix.test" ++ marks, try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"@carol:matrix.test\":[\"!old:matrix.test\"]}", .{}));
     app.hub.directory = "{\"results\":[{\"user_id\":\"" ++ dave ++ "\",\"display_name\":\"David\"},{\"user_id\":\"no id\"}]}";
 
-    try app.click("Direct");
+    try app.clickLabel("Direct messages");
     try app.waitText("No direct messages yet");
     try app.click("Start one");
     try app.waitText("Name or @user:server");
