@@ -4516,27 +4516,32 @@ test "the connection page is off the rail, and shows a way to it when something 
     state.workspace.settings.tab = .account;
     tester.ctx.changed = true;
     tester.settle(0.2);
-    try tester.clickText("Connection details");
+    try tester.clickText("Connection");
     tester.settle(0.2);
+    try std.testing.expectEqual(.connection, state.workspace.settings.tab);
     try std.testing.expect(tester.hasText(purpose));
 
+    state.workspace.settings.is_open = false;
+    state.workspace.settings.tab = .appearance;
     _ = tester.shortcut(.{ .key = 'p', .cmd = true, .shift = true });
     tester.settle(0.2);
-    state.workspace.main_view = .timeline;
     try tester.clickText("Open connection status");
     tester.settle(0.2);
+    try std.testing.expect(state.workspace.settings.is_open and state.workspace.settings.tab == .connection);
     try std.testing.expect(tester.hasText(purpose));
 
-    state.workspace.main_view = .timeline;
     for ([_]f32{ 1040, 375 }) |width| for ([_]bool{ true, false }) |offline| {
         tester.resize(width, 720);
         state.workspace.worker.offline = offline;
         state.workspace.worker.outbox_failure = if (offline) null else .{ .kind = .server };
+        state.workspace.settings.is_open = false;
+        state.workspace.settings.tab = .appearance;
         state.workspace.main_view = .timeline;
         tester.ctx.changed = true;
         tester.settle(0.2);
         try tester.clickText("Connection details");
         tester.settle(0.2);
+        try std.testing.expect(state.workspace.settings.is_open and state.workspace.settings.tab == .connection);
         try std.testing.expect(tester.hasText(purpose));
     };
 }
