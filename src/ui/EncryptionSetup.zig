@@ -607,7 +607,7 @@ fn viewKeyFile(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worke
 fn pickSave(self: *EncryptionSetup, name: Text) ?[]u8 {
     if (self.dialog_path) |path| return gpa.dupe(u8, path) catch null;
     return nanoui.dialog.save(gpa, .{ .title = "Save", .name = name }) catch {
-        self.note = "File save dialog unavailable.";
+        self.note = "The dialog to save files is not available on this system.";
         return null;
     };
 }
@@ -615,7 +615,7 @@ fn pickSave(self: *EncryptionSetup, name: Text) ?[]u8 {
 fn pickOpen(self: *EncryptionSetup) ?[]u8 {
     if (self.dialog_path) |path| return gpa.dupe(u8, path) catch null;
     const picked = nanoui.dialog.open(gpa, .{ .title = "Import room keys", .files = true, .multiple = false }) catch {
-        self.note = "File picker unavailable on this system.";
+        self.note = "The dialog to open files is not available on this system.";
         return null;
     };
     const paths = picked orelse return null;

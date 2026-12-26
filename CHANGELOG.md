@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Write to someone directly: **New message** beside the room list, or **Message** on the card of a user. It finds people of your rooms and of the homeserver, takes a full Matrix ID, and opens the chat you already have instead of a second one. Direct chats are named after the other person and are the same ones as in other clients.
+- Links show a card with the title, text and picture of the page. Your homeserver fetches it, never this device. In encrypted rooms this is off until you turn it on under **Settings → Privacy**.
+- Pinning shows in the timeline who did it, with a way to the message, and a pinned message says so.
+- The three dots of a message open a menu beside it, with icons, all actions, and copying the text, link or ID.
+- Every emoji is there, with search, categories and skin tones, for reactions and in the composer. Reactions no longer have a background.
+- Leaving a Space no longer leaves it marked on the rail.
+- The texts of the app are shorter and say what went wrong in words instead of codes.
 - Play voice messages and sound files (Ogg Opus, MP3, WAV and FLAC) in the conversation, in threads and in the file lists. They load when you press play and go on while you scroll or hide the window. `.m4a` files play too on macOS, and on Linux if GStreamer and its AAC decoder are installed.
 - Play videos up to 50 MiB in the conversation, in threads and in the file lists: MP4 and MOV on macOS, and also WebM on Linux, as far as the GStreamer of the system decodes them. The arrows beside the time show one over the whole window, and Escape goes back. HDR videos, and all videos on Windows, can still only be saved.
 - Paste a picture or a file into the composer to attach it. A pasted picture is never written to disk. A notice says when there is nothing to paste or the picture is over 50 MiB.

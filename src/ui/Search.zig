@@ -204,7 +204,6 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
         visible_count += 1;
     }
 
-    // 48px Stitch Search Header Bar
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
         design.icon(c, .search, 16, tk.on_surface_variant);
@@ -230,12 +229,11 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
     const body = ui.div(c).row().wFull().grow();
     defer body.end();
 
-    // Optional Stitch Search Scope & Filters Sidebar on wide desktop windows
     if (wide) {
         const sb = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(12).gap(14);
         {
             const sec = ui.div(c).column().wFull().gap(6);
-            ui.text(c, "SCOPE", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, "Search in", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             for ([_]bool{ false, true }) |all| {
                 const label: Text = if (all) "All rooms" else "This room";
                 const active = self.all_rooms == all;
@@ -268,10 +266,9 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
     const pane = ui.div(c).column().grow().hFull().p(if (compact) 12 else 18).gap(10);
     defer pane.end();
 
-    // Stitch Search Input Bar
     {
         const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
-        const field = ui.textField(c, &self.query, .{ .placeholder = "Search messages...", .width = .fill, .size = sys.control });
+        const field = ui.textField(c, &self.query, .{ .placeholder = "Search messages…", .width = .fill, .size = sys.control });
         const clicked = ui.button(c, "Search", .{ .variant = .primary, .size = sys.control, .focusable = true }).clicked;
         bar.end();
         if (field.submitted or clicked) {
@@ -280,7 +277,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
         }
     }
 
-    // Inline scope pills when sidebar is collapsed
+    // Without room for the sidebar
     if (!wide) {
         const scopes = ui.div(c).row().wFull().gap(6).itemsCenter().wrapRows(4);
         for ([_]bool{ false, true }) |all| {
@@ -320,14 +317,14 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
     if (pending) note(c, tk.on_surface_variant, "Searching…");
     if (self.server.failure) |kind| {
         const row = ui.div(c).row().wFull().px(10).py(7).itemsCenter().gap(8).rounded(sys.radius).bg(tk.error_container).border(tk.@"error").borderW(1);
-        note(c, tk.on_error_container, c.print("Server search failed: {s}", .{@tagName(kind)}));
+        note(c, tk.on_error_container, c.print("Server search failed: {s}", .{kind.text()}));
         ui.spacer(c);
         if (design.link(c, "Retry")) self.run(env.worker, &self.server, .search_server);
         row.end();
     }
     if (self.history.failure) |kind| {
         const row = ui.div(c).row().wFull().px(10).py(7).itemsCenter().gap(8).rounded(sys.radius).bg(tk.error_container).border(tk.@"error").borderW(1);
-        note(c, tk.on_error_container, c.print("Search on this device failed: {s}", .{@tagName(kind)}));
+        note(c, tk.on_error_container, c.print("Search on this device failed: {s}", .{kind.text()}));
         ui.spacer(c);
         ui.key(c, "history-retry");
         if (design.link(c, "Retry")) self.run(env.worker, &self.history, .search_history);
@@ -402,7 +399,7 @@ fn viewSenderFilters(self: *View, c: *ui.Context, sys: design.System, vertical: 
     if (unique_len <= 1 and self.sender_filter == null) return;
     const wrap = if (vertical) ui.div(c).column().wFull().gap(6) else ui.div(c).row().wFull().gap(4).itemsCenter().wrapRows(4);
     defer wrap.end();
-    ui.text(c, if (vertical) "SENDER" else "Sender:", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+    ui.text(c, if (vertical) "Sender" else "Sender:", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
     if (design.filterPill(c, "sf:any", "Anyone", self.sender_filter == null, sys)) {
         self.clearSenderFilter();
         c.changed = true;

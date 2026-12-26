@@ -343,7 +343,7 @@ fn urlLength(s: Text) usize {
 
 /// Whether a character starts here that shows nothing or turns the direction of the text, U+200B to
 /// U+200F, U+202A to U+202E, U+2060 to U+206F and U+FEFF.
-fn hidden(s: Text) bool {
+pub fn hidden(s: Text) bool {
     if (s.len < 3) return false;
     return switch (std.mem.readInt(u24, s[0..3], .big)) {
         0xe2808b...0xe2808f, 0xe280aa...0xe280ae, 0xe281a0...0xe281af, 0xefbbbf => true,
