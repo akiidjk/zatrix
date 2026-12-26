@@ -25,6 +25,7 @@ const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Settings = @import("ui/Settings.zig");
 const EncryptionSetup = @import("ui/EncryptionSetup.zig");
 const Notifications = @import("ui/Notifications.zig");
+const NotificationsPage = @import("ui/NotificationsPage.zig");
 const MessageActions = @import("ui/MessageActions.zig");
 const Tray = @import("ui/Tray.zig");
 const MessageText = @import("ui/MessageText.zig");
@@ -39,6 +40,8 @@ pub const Transfer = struct {
     kind: Kind,
     label: []u8,
     cache_key: ?[]u8 = null,
+    /// Where it was started, for its notice.
+    place: Notice.Place,
     state: State = .active,
     failure: ?Inbox.Action.Failure.Kind = null,
     failed_action: ?Inbox.Action = null,
@@ -54,6 +57,34 @@ pub const Transfer = struct {
         if (self.failed_action) |*act| act.deinit();
         self.* = undefined;
     }
+};
+
+/// What became of an action, in words. It shows only where it belongs.
+const Notice = struct {
+    text: []u8,
+    kind: Kind,
+    place: Place,
+    /// It was drawn, so leaving its place forgets it.
+    seen: bool = false,
+    /// When it goes by itself, once that is known.
+    until: ?f64 = null,
+
+    /// Only what is `done` goes by itself.
+    const Kind = enum { progress, done, failed };
+
+    const Place = union(enum) {
+        /// The hash of its ID.
+        room: u64,
+        spaces,
+        settings,
+        search,
+
+        fn ofRoom(id: Text) Place {
+            return .{ .room = std.hash.Wyhash.hash(0, id) };
+        }
+    };
+
+    const seconds = 5;
 };
 
 pub const InspectedDevices = struct {
@@ -84,6 +115,7 @@ pub const InspectedDevices = struct {
 pub const MainView = enum {
     timeline,
     home,
+    notifications,
     space_overview,
     media_files,
     diagnostics,
@@ -258,7 +290,7 @@ typing_last_edit_ms: i64 = 0,
 typing_last_sent_ms: i64 = 0,
 typing_last_hash: u64 = 0,
 setup: EncryptionSetup = .{},
-action_notice: ?[]u8 = null,
+action_notice: ?Notice = null,
 
 fn draftEntryAlloc(self: *Workspace, room_id: Text) !*Draft {
     if (self.drafts.getPtr(room_id)) |entry| return entry;
@@ -320,9 +352,61 @@ fn trackScrollId(self: *Workspace, id: u64) void {
     self.seen_scroll_ids.put(gpa, id, {}) catch {};
 }
 
-fn setNotice(self: *Workspace, msg: Text) void {
-    if (self.action_notice) |old| gpa.free(old);
-    self.action_notice = gpa.dupe(u8, msg) catch null;
+fn setNotice(self: *Workspace, place: Notice.Place, kind: Notice.Kind, msg: Text) void {
+    // There is one at a time, and a failure waits until it was read.
+    if (self.action_notice) |old| if (old.kind == .failed and !old.seen and kind != .failed) return;
+    const text = gpa.dupe(u8, msg) catch return;
+    self.clearNotice();
+    self.action_notice = .{ .text = text, .kind = kind, .place = place };
+}
+
+fn clearNotice(self: *Workspace) void {
+    if (self.action_notice) |old| gpa.free(old.text);
+    self.action_notice = null;
+}
+
+/// The notice to draw at `place`, if it is from there.
+fn noticeAt(self: *Workspace, place: Notice.Place) ?Text {
+    const notice = if (self.action_notice) |*n| n else return null;
+    if (!std.meta.eql(notice.place, place)) return null;
+    notice.seen = true;
+    return notice.text;
+}
+
+fn roomPlace(self: *const Workspace) Notice.Place {
+    return .ofRoom(self.selected orelse "");
+}
+
+/// Where the user is, or null where no notice belongs.
+fn currentPlace(self: *const Workspace) ?Notice.Place {
+    return switch (self.main_view) {
+        .timeline, .media_files, .moderation => self.roomPlace(),
+        .space_overview => .spaces,
+        .settings => .settings,
+        .search => .search,
+        .home, .notifications, .diagnostics => null,
+    };
+}
+
+/// Where the outcome of a request belongs, whatever is open by now.
+fn placeOf(self: *const Workspace, request: Inbox.Action.Request) Notice.Place {
+    return switch (request) {
+        .join_room, .knock_room, .create_room => .spaces,
+        .verification_action => .settings,
+        inline else => |r| if (@typeInfo(@TypeOf(r)) == .@"struct" and @hasField(@TypeOf(r), "room_id") and @FieldType(@TypeOf(r), "room_id") == Text) .ofRoom(r.room_id) else self.roomPlace(),
+    };
+}
+
+/// Forgets a notice whose time is over, or whose place was left after it was read there.
+fn settleNotice(self: *Workspace, c: *ui.Context) void {
+    const notice = if (self.action_notice) |*n| n else return;
+    if (notice.seen and !std.meta.eql(@as(?Notice.Place, notice.place), self.currentPlace())) return self.clearNotice();
+    if (notice.kind != .done) return;
+    const until = notice.until orelse c.time + Notice.seconds;
+    notice.until = until;
+    if (c.time >= until) return self.clearNotice();
+    // Nothing else draws a frame while the window is idle.
+    c.frameIn(@floatCast(until - c.time));
 }
 
 fn setStagedNotice(self: *Workspace, msg: ?Text) void {
@@ -476,6 +560,7 @@ fn trackTransfer(self: *Workspace, id: u64, kind: Transfer.Kind, label: Text, ca
         .kind = kind,
         .label = label_copy,
         .cache_key = key_copy,
+        .place = self.roomPlace(),
     }) catch {
         gpa.free(label_copy);
         if (key_copy) |k| gpa.free(k);
@@ -510,11 +595,11 @@ pub fn requestFetchMedia(self: *Workspace, source: matrix.media_events.Source, c
         .source = source,
         .content_type = content_type,
     } }) orelse {
-        self.setNotice("Could not start the download.");
+        self.setNotice(self.roomPlace(), .failed, "Could not start the download.");
         return null;
     };
     self.trackTransfer(id, .download, label, cache_key);
-    self.setNotice("Downloading…");
+    self.setNotice(self.roomPlace(), .progress, "Downloading…");
     return id;
 }
 
@@ -547,11 +632,11 @@ pub fn requestSaveMedia(self: *Workspace, source: matrix.media_events.Source, pa
         .path = path,
         .overwrite = overwrite,
     } }) orelse {
-        self.setNotice("Could not save the file.");
+        self.setNotice(self.roomPlace(), .failed, "Could not save the file.");
         return null;
     };
     self.trackTransfer(id, .save, label, null);
-    self.setNotice("Saving…");
+    self.setNotice(self.roomPlace(), .progress, "Saving…");
     return id;
 }
 
@@ -560,7 +645,7 @@ fn openSaveDialogAndSave(self: *Workspace, source: matrix.media_events.Source, f
         .title = "Save file",
         .name = filename,
     }) catch {
-        self.setNotice("The dialog to save files is not available on this system.");
+        self.setNotice(self.roomPlace(), .failed, "The dialog to save files is not available on this system.");
         return;
     };
     const path = picked orelse return;
@@ -662,7 +747,7 @@ fn stagedKey(c: *ui.Context, id: u64) Text {
 
 fn setNotifyMode(self: *Workspace, room: Text, mode: Inbox.PushRules.Mode) void {
     const id = self.worker.submit(.{ .set_room_notifications = .{ .room_id = room, .mode = mode } }) orelse
-        return self.setNotice("Could not change notifications.");
+        return self.setNotice(.ofRoom(room), .failed, "Could not change notifications.");
     self.echoes.setMode(room, mode, id);
 }
 
@@ -744,7 +829,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     if (self.pending_select) |id| gpa.free(id);
     if (self.selected) |id| gpa.free(id);
     if (self.space_id) |id| gpa.free(id);
-    if (self.action_notice) |n| gpa.free(n);
+    self.clearNotice();
     self.query.deinit();
     self.overlay_query.deinit();
     self.command_query.deinit();
@@ -882,6 +967,7 @@ fn selectSpace(self: *Workspace, id: ?Text) void {
     if (self.space_id) |old| gpa.free(old);
     self.space_id = next;
     self.spaces.leave();
+    if (self.action_notice) |notice| if (notice.seen and notice.place == .spaces) self.clearNotice();
 }
 
 /// Leaves the Space and its overview for the conversation. The room list shows all rooms again.
@@ -1316,8 +1402,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         }
         const is_invite = self.invite_action_id != null and self.invite_action_id.? == act.id;
         if (is_invite) self.invite_action_id = null;
-        const is_leave = self.leave_action_id != null and self.leave_action_id.? == act.id;
-        if (is_leave) self.leave_action_id = null;
+        if (self.leave_action_id == act.id) self.leave_action_id = null;
         const is_devices = self.devices_action_id != null and self.devices_action_id.? == act.id;
         if (is_devices) self.devices_action_id = null;
         if (self.search.complete(&act)) {
@@ -1328,7 +1413,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         }
         const completion = self.spaces.complete(&act);
         if (completion != .other) {
-            if (completion == .notice) self.setNotice(completion.notice);
+            if (completion == .notice) self.setNotice(.spaces, .done, completion.notice);
             any = true;
             act.deinit();
             idx += 1;
@@ -1342,6 +1427,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             continue;
         }
         const transfer_idx = self.findTransferIndex(act.id);
+        const place = if (transfer_idx) |ti| self.transfers.items[ti].place else self.placeOf(act.request);
         var moved_action = false;
         if (!is_silent) any = true;
         if (act.request == .set_device_trust) self.trustChanged(act.request.set_device_trust.user_id, act.request.set_device_trust.device_id, outcome == .done);
@@ -1352,15 +1438,13 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                     var removed = self.transfers.orderedRemove(ti);
                     removed.deinit();
                     if (kind == .save) {
-                        self.setNotice("File saved");
+                        self.setNotice(place, .done, "File saved");
                     }
                 } else if (is_invite) {
                     self.invite_input.set("");
-                    self.setNotice("Invitation sent");
-                } else if (is_leave) {
-                    self.setNotice("Left room");
+                    self.setNotice(place, .done, "Invitation sent");
                 } else if (act.request == .pin_message) {
-                    self.setNotice(if (act.request.pin_message.pinned) "Message pinned" else "Message unpinned");
+                    self.setNotice(place, .done, if (act.request.pin_message.pinned) "Message pinned" else "Message unpinned");
                 }
             },
             .backfilled => |b| {
@@ -1373,7 +1457,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 self.spaces.join_input.set("");
                 self.spaces.create_input.set("");
                 self.queueSelect(rid);
-                self.setNotice("Joined room");
+                self.setNotice(place, .done, "Joined room");
             },
             .devices => |devs| {
                 if (self.inspected_devices) |*old| old.deinit();
@@ -1422,7 +1506,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                     self.devices_target_user = null;
                 }
             },
-            .verification => self.setNotice("Verification request sent"),
+            .verification => self.setNotice(place, .done, "Verification request sent"),
             .media => |m| {
                 if (transfer_idx) |ti| {
                     var removed = self.transfers.orderedRemove(ti);
@@ -1444,7 +1528,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                         }
                     }
                 }
-                if (!is_silent) self.setNotice("Download finished");
+                if (!is_silent) self.setNotice(place, .done, "Download finished");
             },
             .sent => {
                 if (transfer_idx) |ti| {
@@ -1453,7 +1537,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 }
                 self.reader.dirty = true;
                 self.media_reader.dirty = true;
-                self.setNotice("File sent");
+                self.setNotice(place, .done, "File sent");
             },
             .failed => |fail| {
                 if (transfer_idx) |ti| {
@@ -1477,7 +1561,13 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 if (!is_silent) {
                     var msg_buf: [96]u8 = undefined;
                     const txt = std.fmt.bufPrint(&msg_buf, "Action failed: {s}", .{fail.kind.text()}) catch "Action failed";
-                    self.setNotice(txt);
+                    // The user canceled it, so it is no news.
+                    const is_canceled = fail.kind == .canceled;
+                    self.setNotice(place, if (is_canceled) .done else .failed, txt);
+                    // Its row among the transfers keeps saying it, and a retry there would leave this behind.
+                    if (transfer_idx != null and !is_canceled) if (self.action_notice) |*notice| {
+                        notice.seen = true;
+                    };
                 }
             },
             else => {},
@@ -1629,7 +1719,7 @@ fn viewSpacesRail(
     const rail = ui.div(c).column().w(design.space.rail).hFull().bg(tk.surface_lowest).py(12).itemsCenter().gap(8);
     defer rail.end();
 
-    if (design.railButton(c, "rail-home", .home, null, self.main_view == .home or (self.main_view == .timeline and self.space_id == null and self.room_filter != .direct and self.room_filter != .mentions), 0, false, sys, "Home")) {
+    if (design.railButton(c, "rail-home", .home, null, self.main_view == .home or (self.main_view == .timeline and self.space_id == null and self.room_filter != .direct), 0, false, sys, "Home")) {
         if (self.space_id != null) {
             self.selectSpace(null);
             self.main_view = .timeline;
@@ -1642,7 +1732,7 @@ fn viewSpacesRail(
 
     {
         // Scrolls, so many Spaces cannot push the buttons below off the window.
-        const list = ui.div(c).column().maxH(@max(36, c.size.h - 440)).scrollY().itemsCenter().gap(8);
+        const list = ui.div(c).column().maxH(@max(36, c.size.h - 396)).scrollY().itemsCenter().gap(8);
         defer list.end();
         for (spaces) |space| {
             if (!space.top_level) continue;
@@ -1651,7 +1741,7 @@ fn viewSpacesRail(
             // One item of the rail is lit: a screen that has its own is not the Space.
             const lit = current and switch (self.main_view) {
                 .timeline, .space_overview, .search, .moderation => true,
-                .home, .media_files, .diagnostics, .settings => false,
+                .home, .notifications, .media_files, .diagnostics, .settings => false,
             };
             if (design.railButton(c, key, null, monogram(c, space.title), lit, 0, false, sys, c.print("{s}", .{design.clip(space.title)}))) {
                 // A second click leaves it.
@@ -1672,17 +1762,11 @@ fn viewSpacesRail(
         self.room_filter = if (on) .all else .direct;
         self.main_view = .timeline;
     }
-    if (design.railButton(c, "rail-mentions", .bell, null, self.main_view == .timeline and self.space_id == null and self.room_filter == .mentions, total_mentions, false, sys, "Mentions")) {
-        const on = self.main_view == .timeline and self.space_id == null and self.room_filter == .mentions;
-        self.leaveSpace(c);
-        self.room_filter = if (on) .all else .mentions;
-        self.main_view = .timeline;
+    if (design.railButton(c, "rail-notifications", .bell, null, self.main_view == .notifications, total_mentions, false, sys, "Notifications")) {
+        self.main_view = if (self.main_view == .notifications) .timeline else .notifications;
     }
     if (design.railButton(c, "rail-media", .folder, null, self.main_view == .media_files, 0, false, sys, "Media and files")) {
         self.main_view = if (self.main_view == .media_files) .timeline else .media_files;
-    }
-    if (design.railButton(c, "rail-diag", if (self.worker.offline or self.worker.storage_failed) .cloud_off else .check_circle, null, self.main_view == .diagnostics, 0, false, sys, "Connection")) {
-        self.main_view = if (self.main_view == .diagnostics) .timeline else .diagnostics;
     }
     if (design.railButton(c, "rail-add-space", .plus, null, self.space_id == null and self.main_view == .space_overview, 0, true, sys, "Join or create a room")) {
         self.selectSpace(null);
@@ -1781,12 +1865,11 @@ fn viewSidePanel(
             ui.text(c, "Room", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             const card = design.sectionCard(c, sys);
             const t_row = ui.div(c).row().wFull().itemsCenter().gap(8);
-            design.icon(c, if (room.encrypted) .lock else .tag, 16, if (room.encrypted) tk.success else tk.on_surface_variant);
+            design.lockOr(c, sys, room.encrypted, .tag, 16);
             ui.text(c, room.title, .{ .size = 15, .weight = .bold, .truncate = .ellipsis });
             t_row.end();
             ui.text(c, room.id, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
             const chip_row = ui.div(c).row().wFull().gap(6).wrapRows(4);
-            design.statusChip(c, sys, if (room.encrypted) "Encrypted" else "Unencrypted", if (room.encrypted) .success else .warning);
             if (!is_preview and room.joined_member_count > 0) {
                 const mc = room.joined_member_count;
                 design.statusChip(c, sys, c.print("{d} {s}", .{ mc, if (mc == 1) "member" else "members" }), .neutral);
@@ -1798,7 +1881,7 @@ fn viewSidePanel(
             if (!is_preview) {
                 const mgmt = design.sectionCard(c, sys);
                 ui.text(c, "Room management", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
-                if (self.action_notice) |msg| {
+                if (self.noticeAt(.ofRoom(room.id))) |msg| {
                     ui.text(c, msg, .{ .size = 11, .color = tk.info, .wrap = true });
                 }
                 const inv_submitted = ui.textField(c, &self.invite_input, .{
@@ -1818,9 +1901,9 @@ fn viewSidePanel(
                     if (target.len > 0) {
                         if (self.worker.inviteUser(room.id, target)) |aid| {
                             self.invite_action_id = aid;
-                            self.setNotice("Sending invitation…");
+                            self.setNotice(.ofRoom(room.id), .progress, "Sending invitation…");
                         } else {
-                            self.setNotice("Could not send invitation.");
+                            self.setNotice(.ofRoom(room.id), .failed, "Could not send invitation.");
                         }
                         c.changed = true;
                     }
@@ -1836,7 +1919,7 @@ fn viewSidePanel(
                         self.leave_action_id = aid;
                         self.echoes.leave(room.id, aid);
                     } else {
-                        self.setNotice("Could not leave room.");
+                        self.setNotice(.ofRoom(room.id), .failed, "Could not leave room.");
                     }
                     c.changed = true;
                 }
@@ -1916,8 +1999,10 @@ fn viewSidePanel(
                     if (crypto_ready) {
                         const act_row = ui.div(c).row().wFull().gap(6);
                         if (ui.button(c, "Verify", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-                            _ = self.worker.submit(.{ .request_room_verification = .{ .user_id = member.user_id, .room_id = room.id } });
-                            self.setNotice("Verification request sent");
+                            if (self.worker.submit(.{ .request_room_verification = .{ .user_id = member.user_id, .room_id = room.id } }) != null)
+                                self.setNotice(.ofRoom(room.id), .done, "Verification request sent")
+                            else
+                                self.setNotice(.ofRoom(room.id), .failed, "Could not send the verification request.");
                             c.changed = true;
                         }
                         if (ui.button(c, "Devices", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
@@ -2090,13 +2175,13 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
         if (moved and current) self.overlay_room = std.hash.Wyhash.hash(0, room.id);
         count += 1;
         ui.key(c, c.print("qs:{s}", .{room.id}));
-        const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).bg(if (current) tk.primary_tint else tk.surface_low).hover(tk.surface_high).control();
+        const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).bg(if (current) tk.surface_highest else tk.surface_low).hover(tk.surface_high).control();
         if (moved and current) if (c.rects.get(c.node(row.index).id)) |r| if (c.rects.get(list_id)) |box| {
             const scroll = c.scroll.get(list_id) orelse 0;
             if (r.y < box.y) ui.setScrollOffset(c, list_id, .y, @max(0, scroll - (box.y - r.y) - 6));
             if (r.y + r.h > box.y + box.h) ui.setScrollOffset(c, list_id, .y, scroll + (r.y + r.h - box.y - box.h) + 6);
         };
-        design.icon(c, if (room.encrypted) .lock else .tag, 14, if (room.encrypted) tk.success else tk.on_surface_variant);
+        design.icon(c, if (room.encrypted) .lock else .tag, 14, if (room.encrypted) tk.lock else tk.on_surface_variant);
         ui.text(c, room.title, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
         ui.spacer(c);
         if (room.highlight_count > 0) {
@@ -2105,6 +2190,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
             design.badge(c, c.print("{d}", .{room.notification_count}), tk.surface_high, sys.theme.text, tk.outline_variant);
         }
         row.end();
+        if (room.encrypted) design.describeEncrypted(c, row);
         // Enter never sends a message to a room nobody named.
         if (row.clicked() or (field.submitted and current and (forward == null or q.len > 0 or index != null))) {
             if (forward) |f| {
@@ -2156,6 +2242,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
         .{ .label = "Clear room filters", .hint = "Filter", .id = 7 },
         .{ .label = "Search messages", .hint = "Ctrl+F", .id = 8 },
         .{ .label = "New message", .hint = "Direct", .id = 9 },
+        .{ .label = "Notifications", .hint = "Unread", .id = 10 },
     };
 
     const list = ui.div(c).column().wFull().maxH(300).scrollY().p(6).gap(2);
@@ -2190,6 +2277,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
                 },
                 8 => self.openSearch(c),
                 9 => if (self.worker.ready) self.new_message.open(c, ""),
+                10 => self.main_view = .notifications,
                 else => {},
             }
             c.changed = true;
@@ -2237,6 +2325,11 @@ fn acceptInvite(self: *Workspace, room_id: Text) ?u64 {
         if (invite.inviter) |user_id| return self.worker.submit(.{ .join_direct = .{ .room_id = room_id, .user_id = user_id } });
     };
     return self.worker.joinRoom(.{ .room = room_id });
+}
+
+fn answerInvite(self: *Workspace, c: *ui.Context, choice: Invites.Choice) void {
+    self.invites.answered(choice, if (choice.accept) self.acceptInvite(choice.room_id) else self.worker.leaveRoom(choice.room_id));
+    c.changed = true;
 }
 
 /// Goes to the chat with the user, or accepts their invite to one. False if there is neither.
@@ -2338,6 +2431,7 @@ pub fn view(
         defer gpa.free(next_id);
         self.select(c, io, next_id);
     }
+    self.settleNotice(c);
     const compact = c.size.w < design.space.compact_breakpoint;
     const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
     const user_id: Text = if (session) |s| s.user_id else "@alex:example.org";
@@ -2467,12 +2561,13 @@ pub fn view(
             .worker = &self.worker,
             .profile = if (session != null) &self.profile else null,
             .avatars = &self.avatars,
-            .notice = self.action_notice,
+            .notice = if (self.settings.tab == .account) self.noticeAt(.settings) else null,
             .rooms = rooms,
         });
         switch (s_act) {
             .close => self.main_view = .timeline,
             .sign_out => action = .sign_out,
+            .open_connection => self.main_view = .diagnostics,
             .retry_crypto => {
                 self.worker.retry();
                 c.changed = true;
@@ -2569,13 +2664,7 @@ pub fn view(
         ui.key(c, c.print("room-list:{d}", .{self.session_generation}));
         const list = ui.div(c).column().wFull().grow().scrollY().p(6).gap(2);
         self.trackScrollId(list.c.node(list.index).id);
-        if (self.invites.view(c, system, self.worker.rooms.invites)) |choice| {
-            self.invites.answered(choice, if (choice.accept)
-                self.acceptInvite(choice.room_id)
-            else
-                self.worker.leaveRoom(choice.room_id));
-            c.changed = true;
-        }
+        if (self.invites.view(c, system, self.worker.rooms.invites)) |choice| self.answerInvite(c, choice);
         var count: usize = 0;
         for (rooms) |room| {
             if (space) |selected_space| if (!selected_space.contains(room.id)) continue;
@@ -2606,6 +2695,7 @@ pub fn view(
                 current,
             );
             row.end();
+            if (room.encrypted) design.describeEncrypted(c, row);
             if (row.clicked()) {
                 if (!current) self.queueSelect(room.id);
                 self.show_room = true;
@@ -2649,20 +2739,25 @@ pub fn view(
             const footer = ui.div(c).column().wFull().px(12).py(8).gap(4).bg(tk.surface_lowest);
             {
                 const top_row = ui.div(c).row().wFull().itemsCenter().gap(8);
-                const sync_dot = if (self.worker.storage_failed or self.worker.offline) tk.@"error" else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
+                const keys_closed = switch (self.worker.crypto.getStatus()) {
+                    .locked, .failed => true,
+                    .ready, .closed, .disabled => false,
+                };
+                const is_degraded = self.reader.failed or keys_closed or self.worker.outbox_failure != null;
+                const sync_dot = if (self.worker.storage_failed or self.worker.offline) tk.@"error" else if (is_degraded) tk.warning else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
                 ui.div(c).size(7, 7).roundedFull().bg(sync_dot).end();
-                const sync_label = if (session == null) "Preview" else if (self.worker.storage_failed) "Storage unavailable" else if (self.worker.offline) "Offline" else if (self.reader.failed) "Showing cached messages" else if (self.worker.ready) "Synced" else "Syncing…";
+                const sync_label = if (session == null) "Preview" else if (self.worker.storage_failed) "Storage unavailable" else if (self.worker.offline) "Offline" else if (self.reader.failed) "Showing cached messages" else if (keys_closed) "Keys not open" else if (self.worker.outbox_failure != null) "Messages waiting" else if (self.worker.ready) "Synced" else "Syncing…";
                 ui.text(c, sync_label, .{ .color = c.theme.muted, .size = 12, .truncate = .ellipsis });
                 ui.spacer(c);
                 if (compact) {
                     if (design.iconButton(c, "sb-spaces-m", .spaces, false, system, "Spaces")) self.main_view = .space_overview;
-                    const diag_icon: design.Icon = if (self.worker.offline or self.worker.storage_failed) .cloud_off else .check_circle;
-                    if (design.iconButton(c, "sb-diag-m", diag_icon, false, system, "Connection")) self.main_view = .diagnostics;
+                    if (design.iconButton(c, "sb-notifications-m", .bell, false, system, "Notifications")) self.main_view = .notifications;
                 }
                 if (design.link(c, if (session == null) "Exit preview" else "Sign out")) {
                     if (self.setup.blocksSignOut()) self.setStagedNotice("Wait until the key backup is set up.") else action = .sign_out;
                 }
                 top_row.end();
+                if ((self.worker.storage_failed or self.worker.offline or is_degraded) and design.textLink(c, "Connection details", 12)) self.main_view = .diagnostics;
             }
             ui.text(c, user_id, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
             if (!compact) {
@@ -2703,13 +2798,35 @@ pub fn view(
             if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
             return action;
         },
+        .notifications => {
+            switch (NotificationsPage.view(c, system, .{
+                .rooms = rooms,
+                .invites = self.worker.rooms.invites,
+                .answers = &self.invites,
+                .loading = rooms.len == 0 and !self.worker.ready and !self.worker.offline,
+            })) {
+                .none => {},
+                .back => self.main_view = .timeline,
+                .open => |id| {
+                    self.queueSelect(id);
+                    self.show_room = true;
+                    self.main_view = .timeline;
+                    c.frameIn(0);
+                    c.changed = true;
+                },
+                .answer => |choice| self.answerInvite(c, choice),
+            }
+            if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
+            if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
+            return action;
+        },
         .space_overview => {
             if (session == null and space != null) self.spaces.showPreview(space.?.id, &SpaceOverview.sample_directory);
             const s_act = self.spaces.view(c, system, .{
                 .space = space,
                 .rooms = rooms,
                 .spaces = spaces,
-                .status_notice = self.action_notice,
+                .status_notice = self.noticeAt(.spaces),
             });
             switch (s_act) {
                 .back_to_timeline => self.leaveSpace(c),
@@ -2729,11 +2846,10 @@ pub fn view(
                 },
                 // The preview has no server.
                 .submit => |request| if (session != null) {
-                    self.spaces.submitted(request, self.worker.submit(request));
-                    switch (request) {
-                        .join_room => self.setNotice("Joining room…"),
-                        .create_room => self.setNotice("Creating…"),
-                        else => {},
+                    const id = self.worker.submit(request);
+                    self.spaces.submitted(request, id);
+                    if (request == .join_room or request == .create_room) {
+                        if (id == null) self.setNotice(.spaces, .failed, "Could not send the request.") else self.setNotice(.spaces, .progress, if (request == .join_room) "Joining room…" else "Creating…");
                     }
                     c.changed = true;
                 },
@@ -2752,7 +2868,7 @@ pub fn view(
                 &self.image_cache,
                 &self.playback,
                 session == null,
-                self.action_notice,
+                self.noticeAt(self.roomPlace()),
             );
             switch (mf_act) {
                 .back => self.main_view = .timeline,
@@ -2806,6 +2922,7 @@ pub fn view(
                 .rooms = rooms,
                 .room = active,
                 .signed_in = session != null,
+                .notice = self.noticeAt(.search),
             });
             self.trackEditId(self.search.query.last_id);
             switch (found) {
@@ -2820,7 +2937,7 @@ pub fn view(
                         self.main_view = .timeline;
                         c.frameIn(0);
                         break;
-                    } else self.setNotice("You are no longer in that room.");
+                    } else self.setNotice(.search, .failed, "You are no longer in that room.");
                     c.changed = true;
                 },
             }
@@ -2895,17 +3012,17 @@ pub fn view(
         if (compact and design.link(c, "Rooms")) self.show_room = false;
         {
             const title_grp = ui.div(c).row().itemsCenter().gap(8);
-            design.icon(c, if (room.encrypted) .lock else .tag, 16, if (room.encrypted) tk.success else tk.on_surface_variant);
+            design.lockOr(c, system, room.encrypted, .tag, 16);
             ui.text(c, room.title, .{ .weight = .semibold, .size = sysFont(system, 14), .truncate = if (compact) .ellipsis else .none });
             title_grp.end();
         }
         const crypto_status = self.worker.crypto.getStatus();
         const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
-        const room_status = if (session == null) (sampleTopic(room.id) orelse "Preview") else if (room.encrypted) (if (can_send_encrypted) "Encrypted" else "Encrypted, read only") else "Unencrypted";
+        const room_status = if (session == null) (sampleTopic(room.id) orelse "Preview") else if (room.encrypted and !can_send_encrypted) "Read only" else "";
         if (!compact) {
-            ui.div(c).w(1).h(16).bg(tk.surface_highest).end();
+            if (room_status.len > 0) ui.div(c).w(1).h(16).bg(tk.surface_highest).end();
             const topic_wrap = ui.div(c).row().grow().itemsCenter().clip();
-            ui.text(c, room_status, .{ .size = 12, .color = if (session != null and room.encrypted) tk.success else tk.on_surface_variant, .truncate = .ellipsis });
+            ui.text(c, room_status, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
             topic_wrap.end();
 
             {
@@ -3545,7 +3662,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
             if (!in_view) self.forgetFetched(cache_key.?) else if (sys.chat.auto_pictures and active_id == null) {
                 self.autoFetch(content.source, if (content.info) |info| info.mimetype else null, if (content.info) |info| info.size else null, cache_key.?, label);
             }
-            design.icon(c, if (content.source == .encrypted) .lock else .image, 20, if (content.source == .encrypted) tk.success else tk.on_surface_variant);
+            design.icon(c, .image, 20, tk.on_surface_variant);
             if (active_id) |tid| {
                 if (self.worker.media.progress(tid)) |prog| {
                     var p_buf: [32]u8 = undefined;
@@ -3568,7 +3685,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         const foot = ui.div(c).row().wFull().itemsCenter().gap(8);
         ui.text(c, c.print("{s} · {s} · {s}", .{ label, mime, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.spacer(c);
-        if (content.source == .encrypted) design.statusChip(c, sys, "E2EE", .success);
+        if (content.source == .encrypted) design.lock(c, sys, 14);
         if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
             self.openSaveDialogAndSave(content.source, label);
             c.changed = true;
@@ -3578,16 +3695,16 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         return;
     }
 
-    const kind_icon: design.Icon = if (content.source == .encrypted) .lock else if (content.msgtype == .image or content.msgtype == .video) .image else .file_text;
+    const kind_icon: design.Icon = if (content.msgtype == .image or content.msgtype == .video) .image else .file_text;
     const card = ui.div(c).row().wFull().maxW(380).p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
     const ico = ui.div(c).size(30, 30).rounded(design.radii.sm).bg(tk.surface_high).center();
-    design.icon(c, kind_icon, 15, if (content.source == .encrypted) tk.success else tk.on_surface_variant);
+    design.icon(c, kind_icon, 15, tk.on_surface_variant);
     ico.end();
     const meta = ui.div(c).column().grow().gap(2);
     ui.text(c, label, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
     ui.text(c, c.print("{s} · {s}", .{ mime, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
     meta.end();
-    if (content.source == .encrypted) design.statusChip(c, sys, "E2EE", .success);
+    if (content.source == .encrypted) design.lock(c, sys, 14);
     if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
         self.openSaveDialogAndSave(content.source, label);
         c.changed = true;
@@ -3610,7 +3727,7 @@ fn sampleTopic(id: Text) ?Text {
 
 fn sampleSubtitle(id: Text) ?Text {
     if (std.mem.eql(u8, id, "design")) return "Compare both versions at review";
-    if (std.mem.eql(u8, id, "dev")) return "Encrypted, read only";
+    if (std.mem.eql(u8, id, "dev")) return "Read only";
     if (std.mem.eql(u8, id, "m")) return "Sent the layout spec";
     if (std.mem.eql(u8, id, "general")) return "The new plan is up";
     if (std.mem.eql(u8, id, "docs")) return "Release notes draft ready";
@@ -3647,6 +3764,20 @@ const sample_messages = [_]Inbox.Message{
 
 test {
     _ = ImageCache;
+}
+
+test "an unread failure waits in its room, and no success takes its place" {
+    var ws: Workspace = .{};
+    defer ws.deinit(std.testing.io);
+    ws.selected = try gpa.dupe(u8, "!b:test");
+    ws.setNotice(.ofRoom("!a:test"), .failed, "Could not send invitation.");
+    ws.setNotice(ws.roomPlace(), .done, "File sent");
+    try std.testing.expectEqual(null, ws.noticeAt(ws.roomPlace()));
+    try std.testing.expectEqualStrings("Could not send invitation.", ws.noticeAt(.ofRoom("!a:test")).?);
+    // It was read.
+    ws.setNotice(ws.roomPlace(), .done, "File sent");
+    try std.testing.expectEqualStrings("File sent", ws.noticeAt(ws.roomPlace()).?);
+    try std.testing.expectEqual(null, ws.noticeAt(.spaces));
 }
 
 test "timeline keeps anchored message steady when an above-viewport message expands" {

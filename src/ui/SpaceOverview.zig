@@ -392,12 +392,11 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             ui.key(c, room.id);
             const row = ui.div(c).row().wFull().px(14).py(10).itemsCenter().gap(12).hover(tk.surface_high);
             defer row.end();
-            design.icon(c, if (room.encrypted) .lock else .tag, 14, if (room.encrypted) tk.success else tk.on_surface_variant);
+            design.lockOr(c, sys, room.encrypted, .tag, 14);
             const col = ui.div(c).column().grow().gap(2);
             ui.text(c, design.clip(room.title), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
             ui.text(c, room.id, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
             col.end();
-            if (!compact) design.statusChip(c, sys, if (room.encrypted) "Encrypted" else "Unencrypted", if (room.encrypted) .success else .neutral);
             if (ui.button(c, "Open", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
                 action = .{ .open_room = room.id };
             }
@@ -445,14 +444,13 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             ui.key(c, c.print("dir:{s}", .{room.id}));
             const row = ui.div(c).row().wFull().px(14).py(10).itemsCenter().gap(12);
             defer row.end();
-            design.icon(c, if (room.is_space) .spaces else if (room.encrypted) .lock else .tag, 14, tk.on_surface_variant);
+            design.lockOr(c, sys, room.encrypted and !room.is_space, if (room.is_space) .spaces else .tag, 14);
             {
                 const col = ui.div(c).column().grow().gap(2);
                 defer col.end();
                 const title_row = ui.div(c).row().itemsCenter().gap(6).wrapRows(2);
                 ui.text(c, name, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
                 if (room.is_space) design.badge(c, "Space", tk.surface_high, tk.on_surface_variant, tk.outline_variant);
-                if (room.encrypted) design.badge(c, "Encrypted", tk.surface_high, tk.success, tk.outline_variant);
                 title_row.end();
                 if (topic.len > 0) ui.text(c, topic, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 if (room.alias) |alias| ui.text(c, design.clip(alias), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });

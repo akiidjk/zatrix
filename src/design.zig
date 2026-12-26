@@ -235,6 +235,8 @@ pub const Tokens = struct {
     on_info: Color,
     mention: Color,
     on_mention: Color,
+    /// The lock of what is encrypted. Yellow, while `warning` is orange.
+    lock: Color,
 };
 
 pub const Tone = enum { neutral, info, success, warning, danger };
@@ -422,6 +424,7 @@ fn semanticTokens(dark: bool) struct {
     on_info: Color,
     mention: Color,
     on_mention: Color,
+    lock: Color,
 } {
     if (dark) return .{
         .success = .hex(0x2e9e6b),
@@ -440,6 +443,7 @@ fn semanticTokens(dark: bool) struct {
         .on_info = .hex(0x091733),
         .mention = .hex(0xe05252),
         .on_mention = .hex(0x1b1b1b),
+        .lock = .hex(0xe5b93c),
     };
     return .{
         .success = .hex(0x1e7f52),
@@ -458,6 +462,7 @@ fn semanticTokens(dark: bool) struct {
         .on_info = .white,
         .mention = .hex(0xd14343),
         .on_mention = .white,
+        .lock = .hex(0x9c7400),
     };
 }
 
@@ -493,6 +498,7 @@ fn makeMono() System {
         .on_info = s.on_info,
         .mention = s.mention,
         .on_mention = s.on_mention,
+        .lock = s.lock,
     };
     return .{
         .name = "Mono",
@@ -554,6 +560,7 @@ fn makePaper() System {
         .on_info = s.on_info,
         .mention = s.mention,
         .on_mention = s.on_mention,
+        .lock = s.lock,
     };
     return .{
         .name = "Paper",
@@ -616,6 +623,7 @@ fn makeCobalt() System {
         .on_info = s.on_info,
         .mention = s.mention,
         .on_mention = s.on_mention,
+        .lock = s.lock,
     };
     return .{
         .name = "Cobalt",
@@ -839,6 +847,26 @@ pub fn icon(c: *ui.Context, kind: Icon, size: f32, color: Color) void {
         .size = size,
         .color = color,
     });
+}
+
+/// Marks something encrypted, without the word. What is not encrypted has no mark.
+pub fn lock(c: *ui.Context, sys: System, size: f32) void {
+    const box = ui.div(c);
+    defer box.end();
+    ui.access.describe(c, box.index, .{ .role = .image, .label = "Encrypted" });
+    icon(c, .lock, size, sys.tokens.lock);
+}
+
+/// The `lock`, or `other` for what is not encrypted.
+pub fn lockOr(c: *ui.Context, sys: System, encrypted: bool, other: Icon, size: f32) void {
+    if (encrypted) lock(c, sys, size) else icon(c, other, size, sys.tokens.on_surface_variant);
+}
+
+/// For a finished `row` that is one button and has a plain lock icon in it: a `lock` would be an
+/// element of its own, and the row no button anymore for screen readers.
+pub fn describeEncrypted(c: *ui.Context, row: ui.Div) void {
+    const label = ui.access.textOf(c, c.alloc(), row.index) catch return;
+    ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, Encrypted", .{label}) });
 }
 
 pub fn hLine(c: *ui.Context, color: Color) void {
@@ -1144,7 +1172,7 @@ pub fn roomRow(
     const meta = ui.div(c).column().grow().gap(2);
     {
         const top = ui.div(c).row().wFull().itemsCenter().gap(6);
-        if (encrypted) icon(c, .lock, 11, tk.success);
+        if (encrypted) icon(c, .lock, 11, tk.lock);
         ui.text(c, title, .{
             .size = sys.scaleFont(13),
             .weight = if (unread > 0 or highlight > 0 or selected) .semibold else .medium,

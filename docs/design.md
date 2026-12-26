@@ -12,6 +12,12 @@ Add a preset to `presets` in [design.zig](../src/design.zig). Each entry supplie
 
 Use a Spaces rail, resizable conversation list and left-aligned timeline. Open details, members, media and threads in an optional side panel. Collapse secondary panels on narrow windows. Keep Home useful without Spaces. Filter by favorites, direct messages, unread, mentions, invites and muted rooms. Distinguish unread activity from mentions without relying on color alone.
 
+The bell of the rail opens the notifications view: rooms with mentions, other unread rooms, then invites. It shows names and counts, never message text. The rail holds places to go to, not diagnostics: the connection page is reached from the settings, the command palette and, while something is wrong, the foot of the room list.
+
+Mark encryption with a yellow lock (`design.lock`, token `lock`) and no word, and leave out the mark where there is no encryption. The lock carries the label "Encrypted" for screen readers. In a row that is one button, use `design.describeEncrypted` on the row instead. Keep text that explains or warns.
+
+A notice about an action belongs to the room or screen of that action and shows nowhere else. Success goes by itself after five seconds. A failure stays until it was shown and its place is left, or another notice replaces it.
+
 Group adjacent messages by author. Preserve the reading anchor when history or media arrives. Show unread boundaries, pending sends, retry and jump to latest. Offer compact density and optional bubbles later. Keep drafts per room. Start with reliable multiline text, then add mentions, commands, Markdown, code, emoji, stickers, replies, editing, paste, drop and upload progress.
 
 ## Input and accessibility

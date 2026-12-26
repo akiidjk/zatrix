@@ -71,6 +71,7 @@ pub const Action = union(enum) {
     none,
     close,
     sign_out,
+    open_connection,
     retry_crypto,
     verification_step: struct {
         user_id: []const u8,
@@ -498,6 +499,16 @@ fn viewAccount(
         }
     }
     sec_card.end();
+
+    const con_card = design.sectionCard(c, sys);
+    const con_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
+    const con_col = ui.div(c).column().grow().gap(2);
+    ui.text(c, "Connection", .{ .size = 13, .weight = .semibold });
+    ui.text(c, "Sync, encryption keys and messages that wait to be sent.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+    con_col.end();
+    if (ui.button(c, "Connection details", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action = .open_connection;
+    con_row.end();
+    con_card.end();
 
     const out_card = design.sectionCard(c, sys);
     const out_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);

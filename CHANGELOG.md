@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A yellow lock marks encrypted rooms and files, instead of the words "Encrypted" and "Unencrypted". What is not encrypted has no mark. Screen readers still say "Encrypted".
+- Notices such as "File sent" go away after a few seconds and show only in the room or on the screen they are about. One about a failure stays until you leave that place or another notice replaces it.
+- The bell opens **Notifications**: rooms with mentions, other unread rooms and invites, instead of filtering the room list.
+- **Connection** left the rail. It is in **Settings → Account** and the command palette, and the foot of the room list links to it while you are offline, messages wait or the encryption keys are not open. The page says what it is for.
+- The chosen room in the quick switcher is readable in every theme.
 - Write to someone directly: **New message** beside the room list, or **Message** on the card of a user. It finds people of your rooms and of the homeserver, takes a full Matrix ID, and opens the chat you already have instead of a second one. Direct chats are named after the other person and are the same ones as in other clients.
 - Links show a card with the title, text and picture of the page. Your homeserver fetches it, never this device. In encrypted rooms this is off until you turn it on under **Settings → Privacy**.
 - Pinning shows in the timeline who did it, with a way to the message, and a pinned message says so.

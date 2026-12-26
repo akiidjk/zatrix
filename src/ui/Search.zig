@@ -37,6 +37,7 @@ pub const Env = struct {
     /// The open room, for the scope "This room".
     room: ?Inbox.Room,
     signed_in: bool,
+    notice: ?Text = null,
 };
 
 pub const Output = union(enum) {
@@ -313,6 +314,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
         info_box.end();
     }
 
+    if (env.notice) |text| note(c, tk.warning, text);
     const pending = self.server.pending != null or self.history.pending != null;
     if (pending) note(c, tk.on_surface_variant, "Searching…");
     if (self.server.failure) |kind| {
