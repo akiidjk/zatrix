@@ -104,6 +104,12 @@ test "private chats, rooms and favourites have a section each" {
     try expect(t.hasText("Favourites") and t.findText("Aardvark").?.y < t.findText("Direct messages").?.y);
     try wait(&app, isFavourite);
     try expectEqual(1, app.hub.count("PUT " ++ tag_path));
+    // So does Home, where it opens with a click.
+    app.state.workspace.main_view = .home;
+    app.frame();
+    try expect(!t.hasText("Right-click a room and choose Add to favourites to keep it here."));
+    app.state.workspace.main_view = .timeline;
+    app.frame();
     // Alt+Down goes through the list as it is drawn.
     app.state.workspace.pending_select = try std.heap.c_allocator.dupe(u8, other);
     app.frame();

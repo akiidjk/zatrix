@@ -23,6 +23,7 @@ const RoomMenu = @import("ui/RoomMenu.zig");
 const Profile = @import("ui/Profile.zig");
 const ConnectionStates = @import("ui/ConnectionStates.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
+const Home = @import("ui/Home.zig");
 const Settings = @import("ui/Settings.zig");
 const EncryptionSetup = @import("ui/EncryptionSetup.zig");
 const Notifications = @import("ui/Notifications.zig");
@@ -69,6 +70,14 @@ pub const InspectedDevices = struct {
         blocked: bool,
         /// Blocking or unblocking did not work.
         failed: bool = false,
+
+        pub fn isTrusted(self: DeviceEntry) bool {
+            return self.verified or self.cross_signing_trusted;
+        }
+
+        fn isBefore(_: void, a: DeviceEntry, b: DeviceEntry) bool {
+            return std.mem.lessThan(u8, a.device_id, b.device_id);
+        }
     };
 
     fn deinit(self: *InspectedDevices) void {
@@ -254,6 +263,8 @@ leave_action_id: ?u64 = null,
 devices_action_id: ?u64 = null,
 devices_target_user: ?[]u8 = null,
 inspected_devices: ?InspectedDevices = null,
+/// The sync after which the devices of the user were last read, while the settings are open.
+own_devices_at: ?u64 = null,
 silent_action_ids: std.AutoHashMapUnmanaged(u64, void) = .empty,
 last_receipts: std.StringHashMapUnmanaged([]u8) = .empty,
 pending_receipt_room: ?[]u8 = null,
@@ -879,6 +890,7 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     self.devices_target_user = null;
     if (self.inspected_devices) |*devs| devs.deinit();
     self.inspected_devices = null;
+    self.own_devices_at = null;
     self.send_error = false;
     self.attachment_notice = false;
     self.setStagedNotice(null);
@@ -1450,6 +1462,8 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                             };
                             filled += 1;
                         }
+                        // The store has no order, and rows must not move with every sync.
+                        std.mem.sort(InspectedDevices.DeviceEntry, entries[0..filled], {}, InspectedDevices.DeviceEntry.isBefore);
                         if (ok) {
                             if (gpa.dupe(u8, owner)) |uid_copy| {
                                 self.inspected_devices = .{ .user_id = uid_copy, .devices = entries };
@@ -1551,6 +1565,10 @@ fn trustChanged(self: *Workspace, user_id: Text, device_id: Text, done: bool) vo
         }
         return;
     }
+    self.readDevices(user_id);
+}
+
+fn readDevices(self: *Workspace, user_id: Text) void {
     if (self.devices_target_user) |old| gpa.free(old);
     self.devices_target_user = gpa.dupe(u8, user_id) catch null;
     self.devices_action_id = self.worker.submit(.{ .user_devices = .{ .user_id = user_id } });
@@ -2078,9 +2096,7 @@ fn viewSidePanel(
                             c.changed = true;
                         }
                         if (ui.button(c, "Devices", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-                            if (self.devices_target_user) |old| gpa.free(old);
-                            self.devices_target_user = gpa.dupe(u8, member.user_id) catch null;
-                            self.devices_action_id = self.worker.submit(.{ .user_devices = .{ .user_id = member.user_id } });
+                            self.readDevices(member.user_id);
                             c.changed = true;
                         }
                         act_row.end();
@@ -2095,7 +2111,7 @@ fn viewSidePanel(
                                     ui.key(c, c.print("dev:{s}", .{dev.device_id}));
                                     const drow = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
                                     ui.text(c, dev.display_name orelse dev.device_id, .{ .size = 11, .truncate = .ellipsis });
-                                    const trusted = dev.verified or dev.cross_signing_trusted;
+                                    const trusted = dev.isTrusted();
                                     if (dev.blocked) design.statusChip(c, sys, "Blocked", .danger) else design.statusChip(c, sys, if (trusted) "Verified" else "Unverified", if (trusted) .success else .warning);
                                     drow.end();
                                     if (ui.button(c, if (dev.blocked) "Unblock" else "Block device", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
@@ -2632,8 +2648,16 @@ pub fn view(
     }
 
     // The settings have a sidebar of their own
+    if (self.main_view != .settings) self.own_devices_at = null;
     if (self.main_view == .settings) {
         self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
+        const is_ready = session != null and self.worker.crypto.getStatus() == .ready;
+        // Another device can come, go or be verified with each sync.
+        if (is_ready and self.devices_action_id == null and self.own_devices_at != self.worker.syncs) {
+            self.own_devices_at = self.worker.syncs;
+            self.readDevices(user_id);
+        }
+        const own_devices: ?[]const InspectedDevices.DeviceEntry = if (self.inspected_devices) |known| if (std.mem.eql(u8, known.user_id, user_id)) known.devices else null else null;
         const s_act = self.settings.view(c, system, preset, &self.customization, user_id, session == null, .{
             .status = self.worker.crypto.getStatus(),
             .verifications = self.worker.verifications.items,
@@ -2643,8 +2667,16 @@ pub fn view(
             .avatars = &self.avatars,
             .notice = self.action_notice,
             .rooms = rooms,
+            .devices = own_devices,
+            .device_id = if (session) |s| s.device_id orelse "" else "",
         });
         switch (s_act) {
+            .refresh_devices => self.own_devices_at = null,
+            .verify_device => |id| {
+                _ = self.worker.submit(.{ .request_verification = .{ .user_id = user_id, .device_id = id } });
+                self.setNotice("Accept the verification on the other device.");
+            },
+            .trust_device => |t| _ = self.worker.submit(.{ .set_device_trust = .{ .user_id = user_id, .device_id = t.device_id, .trust = t.trust } }),
             .close => self.main_view = .timeline,
             .sign_out => action = .sign_out,
             .retry_crypto => {
@@ -2854,19 +2886,27 @@ pub fn view(
     // Screens that take the place of the timeline
     switch (self.main_view) {
         .home => {
-            const h_act = OnboardingEmpty.welcome(
-                c,
-                system,
-                user_id,
-                total_mentions,
-                rooms.len,
-                !self.worker.offline,
-                if (active) |r| r.title else null,
-            );
-            switch (h_act) {
-                .open_spaces => self.main_view = .space_overview,
-                .open_settings => self.main_view = .settings,
-                .return_to_room => self.main_view = .timeline,
+            switch (Home.view(c, system, .{
+                .user_id = user_id,
+                .rooms = rooms,
+                .spaces = spaces,
+                .is_live = session != null,
+                .is_offline = self.worker.offline,
+                .is_loading = session != null and rooms.len == 0 and self.worker.isBusy(),
+                .active = if (active) |r| r.title else null,
+            })) {
+                .back => self.main_view = .timeline,
+                .find => self.quick_switcher_open = true,
+                .new_message => self.new_message.open(c, ""),
+                .join_or_create => {
+                    if (self.space_id != null) self.selectSpace(null);
+                    self.main_view = .space_overview;
+                },
+                .open => |id| {
+                    if (findSpace(spaces, id) != null) self.showSpace(id) else self.goToRoom(id);
+                    c.changed = true;
+                },
+                .menu => |id| self.openRoomMenu(c, id),
                 .none => {},
             }
             if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);

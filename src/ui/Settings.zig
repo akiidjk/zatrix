@@ -66,7 +66,12 @@ pub const E2EEState = struct {
     avatars: ?*Avatars = null,
     notice: ?[]const u8 = null,
     rooms: []const Inbox.Room = &.{},
+    /// Those of the user, once they are read.
+    devices: ?[]const Device = null,
+    device_id: []const u8 = "",
 };
+
+pub const Device = @import("../Workspace.zig").InspectedDevices.DeviceEntry;
 
 pub const Action = union(enum) {
     none,
@@ -78,6 +83,9 @@ pub const Action = union(enum) {
         flow_id: []const u8,
         step: Inbox.Crypto.VerificationAction,
     },
+    refresh_devices,
+    verify_device: []const u8,
+    trust_device: struct { device_id: []const u8, trust: Inbox.Crypto.LocalTrust },
     set_room_notifications: struct {
         room_id: []const u8,
         mode: PushRules.Mode,
@@ -214,7 +222,16 @@ pub fn view(
         design.hLine(c, tk.outline_variant);
         const foot = ui.div(c).column().wFull().pt(8).gap(2);
         ui.text(c, user_id, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
-        ui.text(c, if (is_preview) "Preview session" else "Active session", .{ .size = 11, .color = tk.on_surface_variant });
+        const unverified = count: {
+            var n: usize = 0;
+            for (e2ee.devices orelse &.{}) |device| n += @intFromBool(!device.isTrusted());
+            break :count n;
+        };
+        ui.text(c, if (is_preview) "Preview session" else if (e2ee.devices) |devices| c.print("{d} {s}{s}", .{
+            devices.len,
+            if (devices.len == 1) "device" else "devices",
+            if (unverified > 0) c.print(" · {d} unverified", .{unverified}) else "",
+        }) else "Active session", .{ .size = 11, .color = tk.on_surface_variant });
         foot.end();
         nav.end();
         design.vLine(c, tk.outline_variant);
@@ -677,6 +694,8 @@ fn viewAccount(
     }
     sec_card.end();
 
+    if (e2ee.devices) |devices| if (e2ee.status == .ready) viewDevices(c, sys, devices, e2ee.device_id, &action);
+
     const out_card = design.sectionCard(c, sys);
     const out_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
     const out_col = ui.div(c).column().grow().gap(2);
@@ -691,6 +710,35 @@ fn viewAccount(
     out_card.end();
 
     return action;
+}
+
+fn viewDevices(c: *ui.Context, sys: design.System, devices: []const Device, own_id: []const u8, action: *Action) void {
+    const tk = sys.tokens;
+    const card = design.sectionCard(c, sys);
+    defer card.end();
+    const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
+    ui.text(c, "Your devices", .{ .size = sys.scaleFont(14), .weight = .semibold });
+    if (ui.button(c, "Refresh", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action.* = .refresh_devices;
+    top.end();
+    for (devices) |device| {
+        design.hLine(c, tk.outline_variant);
+        ui.key(c, c.print("own-device:{s}", .{device.device_id}));
+        const is_this = std.mem.eql(u8, device.device_id, own_id);
+        const row = ui.div(c).row().wFull().py(4).itemsCenter().gap(8).wrapRows(6);
+        defer row.end();
+        const info = ui.div(c).column().grow().gap(2);
+        ui.text(c, design.clip(device.display_name orelse device.device_id), .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
+        ui.text(c, if (is_this) c.print("{s} · This device", .{device.device_id}) else device.device_id, .{ .size = 11, .color = tk.on_surface_variant });
+        if (device.failed) ui.text(c, "That did not work. Try again.", .{ .size = 11, .color = tk.warning, .wrap = true });
+        info.end();
+        if (device.blocked) design.statusChip(c, sys, "Blocked", .danger) else design.statusChip(c, sys, if (device.isTrusted()) "Verified" else "Unverified", if (device.isTrusted()) .success else .warning);
+        if (is_this) continue;
+        if (!device.isTrusted() and !device.blocked and ui.button(c, "Verify", .{ .variant = .secondary, .size = 11, .focusable = true }).clicked) action.* = .{ .verify_device = device.device_id };
+        if (ui.button(c, if (device.blocked) "Unblock" else "Block", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            action.* = .{ .trust_device = .{ .device_id = device.device_id, .trust = if (device.blocked) .unset else .blacklisted } };
+        }
+    }
+    ui.text(c, "Verify a device that is yours, and block one you do not know. Signing a device out needs another client.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
 }
 
 fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, existing: Action) Action {
@@ -713,7 +761,11 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
         _ = ui.toggle(c, "Notification sounds", &self.notification_sounds);
         design.hLine(c, tk.outline_variant);
         ui.text(c, "What a notification shows", .{ .size = 13, .weight = .medium });
-        _ = ui.segmented(c, &.{ "Only that there is one", "Sender and room", "Message text" }, &self.notification_mode);
+        var shows_sender = self.notification_mode >= 1;
+        var shows_text = self.notification_mode == 2;
+        // The text says little without who wrote it.
+        if (ui.toggle(c, "Show sender name", &shows_sender)) self.notification_mode = @intFromBool(shows_sender);
+        if (ui.toggle(c, "Show message preview", &shows_text)) self.notification_mode = if (shows_text) 2 else 1;
         if (self.notification_mode == 2) {
             ui.text(c, "The system may store notification text, including text of encrypted messages.", .{ .size = 12, .color = tk.warning, .wrap = true });
         }

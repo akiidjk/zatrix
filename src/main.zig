@@ -2676,8 +2676,19 @@ test "the spaces rail, space overview, media files, and diagnostics views" {
     state.workspace.main_view = .home;
     tester.ctx.changed = true;
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Welcome to Zatrix"));
-    try std.testing.expect(tester.hasText("Keyboard shortcuts"));
+    // What names the user is first, and the counts of a Space are those of its rooms.
+    try std.testing.expect(tester.hasText("Hi, alex") and tester.hasText("Waiting for you"));
+    try std.testing.expect(tester.hasText("5 rooms of yours") and tester.hasText("@1"));
+
+    try tester.clickText("Go to a room or a person");
+    tester.settle(0.2);
+    try std.testing.expect(state.workspace.quick_switcher_open);
+    state.workspace.quick_switcher_open = false;
+    tester.ctx.changed = true;
+    tester.settle(0.2);
+    try tester.clickText("5 rooms of yours");
+    tester.settle(0.2);
+    try std.testing.expectEqual(.space_overview, state.workspace.main_view);
 }
 
 test "the settings switches presets, customizes density and accent, and resets cleanly" {

@@ -696,3 +696,32 @@ test "a member's device is blocked and unblocked" {
     try a.waitText("Block device");
     try std.testing.expect(!a.tester.hasText("Blocked"));
 }
+
+test "the settings list the own devices, and one of them is verified or blocked" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var c: Device = undefined;
+    try c.start(&hub, 2);
+    defer c.deinit();
+    c.openSecurity();
+    try c.waitText("Set up encryption");
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    a.openSecurity();
+    try a.waitText("Your devices");
+    try a.waitText("A · This device");
+    try a.waitText("2 devices · 1 unverified");
+    try a.click("Block");
+    try a.waitText("Unblock");
+    try a.click("Unblock");
+    // The button comes back with the answer of the store.
+    try a.waitText("Unverified");
+    // A device that does not know the keys of the other one yet ignores its request.
+    try c.waitText("2 devices · 1 unverified");
+    try a.click("Verify");
+    try meet(&c, &a, .received);
+    try c.waitText(comptime "Verification with " ++ alice);
+}

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Home** shows what waits for you, your favourites and your Spaces, with a way to any room, instead of counters and shortcuts.
+- **Settings → Account** lists your devices and which are verified, to verify or block one. Separate switches choose whether a notification shows the sender and the message.
 - Change every color of the theme under **Settings → Appearance** and see it at once. Save your themes, copy one as a line of text to share it, and import those of others.
 - Buttons that are only an icon can be reached with Tab and have a name for screen readers.
 - Videos show their picture on Linux instead of a white box.

@@ -1,0 +1,191 @@
+//! The start of the app: what waits for the user, what they keep at hand, and where to go next.
+const std = @import("std");
+const ui = @import("nanoui").ui;
+const design = @import("../design.zig");
+const Inbox = @import("../Inbox.zig");
+const Workspace = @import("../Workspace.zig");
+const Text = []const u8;
+
+pub const Data = struct {
+    user_id: Text,
+    rooms: []const Inbox.Room,
+    spaces: []const Inbox.Space,
+    /// There is a server, so rooms can be added and changed.
+    is_live: bool,
+    is_offline: bool,
+    /// No room is known yet, so nothing says that the user is up to date.
+    is_loading: bool,
+    /// The room behind this page.
+    active: ?Text,
+};
+
+pub const Action = union(enum) {
+    none,
+    back,
+    find,
+    new_message,
+    join_or_create,
+    /// A room or a Space, and its menu.
+    open: Text,
+    menu: Text,
+};
+
+/// More are in the list of rooms.
+const max_waiting = 6;
+
+pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
+    const tk = sys.tokens;
+    const compact = c.size.w < design.space.compact_breakpoint;
+    var action: Action = .none;
+
+    const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
+    defer root.end();
+    {
+        const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
+        defer hdr.end();
+        if (compact and design.iconButton(c, "home-back", .chevron_left, false, sys, "Back")) action = .back;
+        design.icon(c, .home, 16, tk.on_surface_variant);
+        ui.text(c, "Home", .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.spacer(c);
+        if (!compact) if (data.active) |title| {
+            if (ui.button(c, c.print("Back to {s}", .{design.clip(title)}), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action = .back;
+        };
+    }
+    design.hLine(c, tk.outline_variant);
+
+    const scroll = ui.div(c).column().wFull().grow().scrollY().p(if (compact) 16 else 28);
+    defer scroll.end();
+    const inner = ui.div(c).column().wFull().maxW(860).gap(26);
+    defer inner.end();
+
+    {
+        const top = ui.div(c).column().wFull().gap(14);
+        defer top.end();
+        const name = data.user_id[@intFromBool(data.user_id.len > 0 and data.user_id[0] == '@') .. std.mem.findScalar(u8, data.user_id, ':') orelse data.user_id.len];
+        ui.text(c, if (name.len > 0) c.print("Hi, {s}", .{design.clip(name)}) else "Hi", .{ .size = sys.scaleFont(24), .weight = .bold });
+        if (data.is_offline) ui.text(c, "You are offline. This is what is stored on this device.", .{ .size = 12, .color = tk.warning, .wrap = true });
+        const find = ui.div(c).row().wFull().px(14).py(11).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
+        design.icon(c, .search, 16, tk.on_surface_variant);
+        ui.text(c, "Go to a room or a person", .{ .size = 13, .color = tk.on_surface_variant });
+        ui.spacer(c);
+        design.kbdTag(c, sys, "Ctrl+K");
+        find.end();
+        ui.access.describe(c, find.index, .{ .role = .button, .label = "Go to a room or a person" });
+        if (c.interact(find.index, .{ .focusable = true }).clicked) action = .find;
+        if (data.is_live) {
+            const row = ui.div(c).row().wFull().gap(8).wrapRows(8);
+            defer row.end();
+            if (ui.button(c, "New message", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) action = .new_message;
+            if (ui.button(c, "Join or create a room", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action = .join_or_create;
+        }
+    }
+
+    {
+        const sec = section(c, sys, "Waiting for you");
+        defer sec.end();
+        var waiting: usize = 0;
+        // Those that name the user come first.
+        for ([_]bool{ true, false }) |mentions| for (data.rooms) |room| {
+            if ((room.highlight_count > 0) != mentions or !mentions and room.notification_count == 0) continue;
+            waiting += 1;
+            if (waiting > max_waiting) continue;
+            ui.key(c, c.print("home-new:{s}", .{room.id}));
+            const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();
+            design.roomRow(c, sys, Workspace.initial(room.title), room.title, detail(c, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false);
+            row.end();
+            pick(c, row, room.id, data.is_live, &action);
+        };
+        if (waiting > max_waiting) ui.text(c, c.print("And {d} more, in the list of rooms", .{waiting - max_waiting}), .{ .size = 12, .color = tk.on_surface_variant });
+        if (waiting == 0) {
+            const row = ui.div(c).row().wFull().px(14).py(12).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low);
+            defer row.end();
+            design.icon(c, .check_circle, 16, if (data.is_loading) tk.on_surface_variant else tk.success);
+            ui.text(c, if (data.is_loading) "Loading rooms…" else "You're all caught up", .{ .size = 13 });
+        }
+    }
+
+    {
+        const sec = section(c, sys, "Favourites");
+        defer sec.end();
+        const grid = ui.div(c).row().wFull().gap(10).wrapRows(10);
+        defer grid.end();
+        var count: usize = 0;
+        for (data.rooms) |room| if (room.favourite) {
+            count += 1;
+            card(c, sys, compact, .{
+                .id = room.id,
+                .title = room.title,
+                .about = detail(c, room),
+                .unread = room.notification_count,
+                .mentions = room.highlight_count,
+            }, data.is_live, &action);
+        };
+        if (count == 0) ui.text(c, "Right-click a room and choose Add to favourites to keep it here.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+    }
+
+    if (data.spaces.len > 0) {
+        const sec = section(c, sys, "Spaces");
+        defer sec.end();
+        const grid = ui.div(c).row().wFull().gap(10).wrapRows(10);
+        defer grid.end();
+        for (data.spaces) |space| {
+            if (!space.top_level and !space.favourite) continue;
+            var joined: usize = 0;
+            var unread: u64 = 0;
+            var mentions: u64 = 0;
+            for (data.rooms) |room| if (space.contains(room.id)) {
+                joined += 1;
+                unread += room.notification_count;
+                mentions += room.highlight_count;
+            };
+            card(c, sys, compact, .{
+                .id = space.id,
+                .title = space.title,
+                .about = if (joined == 1) "1 room of yours" else c.print("{d} rooms of yours", .{joined}),
+                .unread = unread,
+                .mentions = mentions,
+            }, data.is_live, &action);
+        }
+    }
+    return action;
+}
+
+fn section(c: *ui.Context, sys: design.System, title: Text) ui.Div {
+    ui.key(c, title);
+    const box = ui.div(c).column().wFull().gap(8);
+    ui.text(c, title, .{ .size = sys.scaleFont(14), .weight = .semibold });
+    return box;
+}
+
+fn detail(c: *ui.Context, room: Inbox.Room) Text {
+    if (room.direct_user != null) return "Direct message";
+    return switch (room.joined_member_count) {
+        0 => "Room",
+        1 => "1 member",
+        else => |count| c.print("{d} members", .{count}),
+    };
+}
+
+fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64 }, is_live: bool, action: *Action) void {
+    const tk = sys.tokens;
+    ui.key(c, c.print("home-card:{s}", .{of.id}));
+    var box = ui.div(c).row().p(12).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
+    box = if (compact) box.wFull() else box.w(260);
+    const mark = ui.div(c).size(34, 34).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
+    ui.text(c, Workspace.initial(of.title), .{ .size = 13, .weight = .bold });
+    mark.end();
+    const col = ui.div(c).column().grow().gap(2);
+    ui.text(c, design.clip(of.title), .{ .size = 13, .weight = .semibold, .truncate = .ellipsis });
+    ui.text(c, of.about, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+    col.end();
+    const count = if (of.mentions > 0) of.mentions else of.unread;
+    if (count > 0) design.badge(c, c.print("{s}{d}", .{ if (of.mentions > 0) "@" else "", count }), if (of.mentions > 0) tk.mention else tk.surface_highest, if (of.mentions > 0) tk.on_mention else sys.theme.text, null);
+    box.end();
+    pick(c, box, of.id, is_live, action);
+}
+
+fn pick(c: *ui.Context, box: ui.Div, id: Text, is_live: bool, action: *Action) void {
+    const it = c.interact(box.index, .{ .focusable = true });
+    if (it.clicked) action.* = .{ .open = id };
+    if (it.secondary_clicked and is_live) action.* = .{ .menu = id };
+}

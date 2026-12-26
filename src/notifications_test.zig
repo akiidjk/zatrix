@@ -586,7 +586,7 @@ test "notification settings warn about full content and say when the system has 
     try std.testing.expect(!tester.hasText("Unread badge counters"));
     try std.testing.expectEqual(0, state.workspace.settings.notification_mode);
     try std.testing.expect(!tester.hasText("The system may store notification text, including text of encrypted messages."));
-    try tester.clickText("Message text");
+    try tester.clickText("Show message preview");
     tester.settle(0.2);
     try std.testing.expectEqual(2, state.workspace.settings.notification_mode);
     try std.testing.expect(tester.hasText("The system may store notification text, including text of encrypted messages."));
@@ -611,13 +611,17 @@ test "notification settings show live privacy preview and per-room mode override
     try std.testing.expect(tester.hasText("Live preview"));
     try std.testing.expect(tester.hasText("New message"));
 
-    try tester.clickText("Sender and room");
+    try tester.clickText("Show sender name");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("New message from Morgan"));
 
-    try tester.clickText("Message text");
+    try tester.clickText("Show message preview");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Morgan: The new plan is in the design room."));
+    // Without the sender there is no text either.
+    try tester.clickText("Show sender name");
+    tester.settle(0.2);
+    try std.testing.expectEqual(0, state.workspace.settings.notification_mode);
 }
 
 test "settings change the mode of a room even where the system shows no notifications" {
