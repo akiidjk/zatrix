@@ -425,7 +425,7 @@ test "the overview of a Space tells about it and its rooms" {
     try app.click("G");
     try app.clickLabel("Space overview");
     try app.waitText("Everything that grows");
-    for ([_]Text{ "#garden:matrix.test", "Ants", "Public" }) |text| try expect(t.hasText(text));
+    for ([_]Text{ "#garden:matrix.test", "Ants", "Public" }) |text| try app.waitText(text);
 
     // Nothing of one Space is left in the dialog of another.
     const create = &app.state.workspace.create;
