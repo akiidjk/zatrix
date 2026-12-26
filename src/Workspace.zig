@@ -1712,7 +1712,7 @@ fn trustChanged(self: *Workspace, user_id: Text, device_id: Text, done: bool, pl
         const is_open = if (place == .settings)
             self.main_view == .settings and self.settings.tab == .account
         else
-            self.are_members_drawn and std.meta.eql(place, self.roomPlace());
+            self.are_members_drawn and self.pending_select == null and std.meta.eql(place, self.roomPlace());
         for (inspected.devices) |*device| if (std.mem.eql(u8, device.device_id, device_id)) {
             device.failed = true;
             return is_open;

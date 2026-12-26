@@ -726,6 +726,7 @@ test {
     _ = @import("Mp4.zig");
     _ = @import("Mp4Video.zig");
     _ = @import("Mp4Sound.zig");
+    _ = @import("ui/Home.zig");
     _ = @import("ui/Highlight.zig");
     _ = @import("ui/MessageText.zig");
     _ = @import("client/LinkPreview.zig");
@@ -2734,7 +2735,7 @@ test "the settings switches presets, customizes density and accent, and resets c
     var state: State = .{ .io = std.testing.io, .preview = true };
     defer state.deinit();
     var tester: ui.Tester = undefined;
-    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 720 });
+    try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 1040, .height = 1000 });
     defer tester.deinit();
     tester.settle(0.2);
 

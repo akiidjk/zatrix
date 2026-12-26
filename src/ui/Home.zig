@@ -95,7 +95,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();
             design.roomRow(c, sys, Workspace.initial(room.title), room.title, detail(c, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false);
             row.end();
-            pick(c, row, room.id, room.title, data.is_live, &action);
+            pick(c, row, room.id, data.is_live, &action);
             if (room.encrypted) design.describeEncrypted(c, row);
         };
         if (waiting > max_waiting) ui.text(c, c.print("And {d} more, in the list of rooms", .{waiting - max_waiting}), .{ .size = 12, .color = tk.on_surface_variant });
@@ -184,12 +184,48 @@ fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text
     const count = if (of.mentions > 0) of.mentions else of.unread;
     if (count > 0) design.badge(c, c.print("{s}{d}", .{ if (of.mentions > 0) "@" else "", count }), if (of.mentions > 0) tk.mention else tk.surface_highest, if (of.mentions > 0) tk.on_mention else sys.theme.text, null);
     box.end();
-    pick(c, box, of.id, of.title, is_live, action);
+    ui.access.describe(c, box.index, .{ .role = .button, .label = design.clip(of.title) });
+    pick(c, box, of.id, is_live, action);
 }
 
-fn pick(c: *ui.Context, box: ui.Div, id: Text, title: Text, is_live: bool, action: *Action) void {
-    ui.access.describe(c, box.index, .{ .role = .button, .label = design.clip(title) });
+fn pick(c: *ui.Context, box: ui.Div, id: Text, is_live: bool, action: *Action) void {
     const it = c.interact(box.index, .{ .focusable = true });
     if (it.clicked) action.* = .{ .open = id };
     if (it.secondary_clicked and is_live) action.* = .{ .menu = id };
+}
+
+test "a screen reader is told that a room that waits is encrypted" {
+    const Page = struct {
+        fn draw(_: *@This(), c: *ui.Context) void {
+            _ = view(c, design.presets[0], .{
+                .user_id = "@alice:matrix.test",
+                .rooms = &.{
+                    .{ .id = "!a:matrix.test", .title = "Aardvark", .encrypted = true, .notification_count = 1 },
+                    .{ .id = "!z:matrix.test", .title = "Zebra", .notification_count = 1 },
+                },
+                .spaces = &.{},
+                .is_live = true,
+                .is_offline = false,
+                .is_loading = false,
+                .has_failed = false,
+                .active = null,
+            });
+        }
+    };
+    var page: Page = .{};
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&page, Page.draw), .{ .width = 900, .height = 700 });
+    defer tester.deinit();
+    tester.settle(0.2);
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var all: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&tester.ctx, arena.allocator(), &all);
+    var seen: usize = 0;
+    for (all.items) |element| for ([_]Text{ "Aardvark", "Zebra" }, [_]bool{ true, false }) |title, encrypted| {
+        if (element.role != .button or std.mem.find(u8, element.label, title) == null) continue;
+        seen += 1;
+        try std.testing.expectEqual(encrypted, std.mem.endsWith(u8, element.label, ", Encrypted"));
+    };
+    try std.testing.expectEqual(2, seen);
 }
