@@ -487,6 +487,31 @@ test "a thread and the files of a room have the same player" {
     try expectEqual(null, playbackOf(&app).player.?.clip);
 }
 
+test "the files of a room play its videos" {
+    if (!plays_video) return;
+    var app: App = undefined;
+    var fake: MediaPlayer.Fake = undefined;
+    try startVideo(&app, &fake, 1240);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    try sendVideo(&app, "film.mp4", "");
+    try app.waitText("film.mp4");
+    ws.main_view = .media_files;
+    try app.waitText("Shared media");
+    try press(&app.tester, "Play");
+    try until(&app, .playing);
+    try press(&app.tester, "Pause");
+    try until(&app, .paused);
+    // Beside the conversation, with the same clip in both.
+    ws.main_view = .timeline;
+    ws.side_panel_open = true;
+    ws.side_panel_tab = .files;
+    try app.waitText("Shared media");
+    var players: usize = 0;
+    for (app.tester.ctx.a11y_items.items) |item| players += @intFromBool(std.mem.eql(u8, item.label, "Play"));
+    try expectEqual(2, players);
+}
+
 test "what cannot play here keeps its card" {
     var app: App = undefined;
     var fake: MediaPlayer.Fake = undefined;
