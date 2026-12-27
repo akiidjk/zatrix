@@ -35,10 +35,10 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | In-timeline find (`Ctrl+F`) | Done | Inline find bar inside the active conversation with match highlighting, next/previous stepping and escalation to full search. |
 | Export chat | Done | Export room history as HTML, plain text or JSON with selectable message range and decrypted E2EE messages (local cache only, without attachments). |
 | Slash commands | Done | Composer commands (`/me`, `/shrug`, `/tableflip`, `/unflip`, `/plain`, `/spoiler`, `/nick`, `/topic`, `/join`, `/part`, `/leave`, `/invite`, `/kick`, `/ban`, `/unban`, `/help`) with autocomplete and `//` escaping. |
-| Poll support | In progress | Create, vote in, edit and end disclosed or undisclosed polls (MSC3381 `m.poll.*`) in plain and encrypted rooms. |
-| Read receipt avatars | In progress | Per-message "seen by" member avatars in the timeline. |
-| Spoilers | In progress | Render and reveal spoiler spans (`data-mx-spoiler`) inline alongside `/spoiler` composition. |
-| Event source & reporting | In progress | Inspect raw event JSON ("View Source") and report abusive messages or users to the homeserver. |
+| Poll support | Done | Create, vote in, edit and end disclosed or undisclosed polls (MSC3381 `m.poll.*`) in plain and encrypted rooms. |
+| Read receipt avatars | Done | Per-message "seen by" member avatars in the timeline. |
+| Spoilers | Done | Render and reveal spoiler spans (`data-mx-spoiler`) inline alongside `/spoiler` composition. |
+| Event source & reporting | Done | Inspect raw event JSON ("View Source") and report abusive messages or users to the homeserver. |
 | Mark room as unread | Done | Toggle unread state per room (`m.marked_unread`, MSC2867) synced across clients. |
 | LaTeX math | Planned | Render and compose LaTeX math expressions. |
 | Stickers & custom emoji | Planned | Send and display stickers (`m.sticker`) and custom emoji packs (MSC2545). |

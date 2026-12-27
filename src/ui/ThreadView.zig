@@ -5,6 +5,7 @@ const Inbox = @import("../Inbox.zig");
 const MessageActions = @import("MessageActions.zig");
 const Avatars = @import("Avatars.zig");
 const MessageText = @import("MessageText.zig");
+const Polls = @import("Polls.zig");
 const Playback = @import("Playback.zig");
 const LinkPreviews = @import("LinkPreviews.zig");
 const MediaContent = @import("matrix").media_events.MediaContent;
@@ -21,6 +22,8 @@ pub const Reply = struct {
     name: []const u8 = "",
     msgtype: ?[]const u8 = null,
     literal: bool = false,
+    spoilers: MessageText.Spoilers = .{},
+    poll: ?struct { message: Inbox.Message, actions: ?*MessageActions } = null,
 };
 
 /// What a signed-in thread panel can do.
@@ -291,7 +294,7 @@ fn viewLive(
         ui.text(c, m.sender, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
         ui.text(c, sys.chat.clock.time(c, m), .{ .size = 11, .color = tk.on_surface_variant });
         top.end();
-        ui.text(c, m.body, .{ .size = 12, .color = if (m.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
+        ui.text(c, m.preview(c.alloc()), .{ .size = 12, .color = if (m.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
         const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
         design.statusChip(c, sys, c.print("{d} {s}", .{ m.thread_reply_count, if (m.thread_reply_count == 1) "reply" else "replies" }), .neutral);
         if (ui.button(c, "Open thread", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
@@ -335,6 +338,8 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
         },
         .msgtype = m.msgtype,
         .literal = m.literal,
+        .spoilers = .{ .segments = m.segments, .message = m.event_id orelse m.transaction_id orelse "", .revealed = if (actions) |a| &a.revealed else null },
+        .poll = if (m.poll != null) .{ .message = m, .actions = actions } else null,
     }, if (actions) |a| (if (a.env) |env| env.avatars else null) else null);
     if (live) |l| l.previews.view(c, sys, m, l.encrypted);
     if (live) |l| if (l.playback.canPlay(m)) {
@@ -388,8 +393,10 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         meta.end();
         if (rep.redacted)
             ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true })
+        else if (rep.poll) |poll|
+            Polls.card(c, sys, poll.message, poll.message.poll.?, poll.actions)
         else
-            MessageText.message(c, sys, .{ .body = rep.body, .name = rep.name, .msgtype = rep.msgtype, .literal = rep.literal }, .{ .size = sys.scaleFont(12), .color = sys.theme.text }, 2);
+            MessageText.message(c, sys, .{ .body = rep.body, .name = rep.name, .msgtype = rep.msgtype, .literal = rep.literal, .spoilers = rep.spoilers }, .{ .size = sys.scaleFont(12), .color = sys.theme.text }, 2);
         col.end();
     }
     row.end();

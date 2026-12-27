@@ -11,6 +11,7 @@ const Echoes = @import("Echoes.zig");
 const session_mod = @import("../session.zig");
 const Relations = Inbox.Action.Relations;
 const Emoji = @import("Emoji.zig");
+const MessageText = @import("MessageText.zig");
 const EmojiPicker = @import("EmojiPicker.zig");
 const MessageActions = @This();
 const Text = []const u8;
@@ -61,7 +62,7 @@ const Op = struct {
     target: []u8,
     /// Reaction key.
     key: []u8,
-    /// The text of a reply, an edit or a thread message.
+    /// The text of a reply, an edit or a thread message, or the chosen answers of a vote as JSON.
     body: []u8,
     /// The thread that the text belongs to.
     root: ?[]u8 = null,
@@ -80,7 +81,7 @@ const Op = struct {
     failure: Inbox.Action.Failure.Kind = .internal,
     action: ?Inbox.Action = null,
 
-    const Kind = enum { reply, edit, thread, reaction, unreact, redact };
+    const Kind = enum { reply, edit, thread, reaction, unreact, redact, vote };
 
     /// It adds a row to the timeline, which shows its failure.
     fn isMessage(self: Op) bool {
@@ -99,6 +100,7 @@ const Op = struct {
             .reaction => "add reaction",
             .unreact => "remove reaction",
             .redact => "delete message",
+            .vote => "save your vote",
         };
     }
 
@@ -117,6 +119,8 @@ const Op = struct {
 const MenuPage = enum { actions, react, delete };
 
 const Pane = enum { room, thread };
+
+pub const Wish = enum { source, report, edit_poll, end_poll };
 
 pub const Forward = struct {
     body: []u8,
@@ -150,6 +154,10 @@ ops: std.ArrayList(Op) = .empty,
 forward: ?Forward = null,
 /// Set for the owner to show this thread.
 open_thread: ?[]u8 = null,
+/// Set for the owner to open a dialog about this message.
+wants: ?struct { kind: Wish, event_id: []u8 } = null,
+/// The spoilers that the user opened.
+revealed: MessageText.Revealed = .empty,
 /// Set for the owner to show the card of this user.
 open_user: ?[]u8 = null,
 focus_composer: bool = false,
@@ -163,6 +171,8 @@ pub fn deinit(self: *MessageActions) void {
     self.ops.deinit(gpa);
     if (self.open_thread) |root| gpa.free(root);
     if (self.open_user) |user| gpa.free(user);
+    if (self.wants) |wanted| gpa.free(wanted.event_id);
+    self.revealed.deinit(gpa);
     self.arena.deinit();
     self.edit_buffer.deinit();
     self.picker.deinit();
@@ -181,7 +191,22 @@ pub fn cancel(self: *MessageActions) void {
 pub fn roomChanged(self: *MessageActions) void {
     self.cancel();
     self.closeMenu();
+    self.revealed.clearRetainingCapacity();
     self.notice = null;
+}
+
+pub fn ask(self: *MessageActions, kind: Wish, m: Inbox.Message) void {
+    if (self.wants) |old| gpa.free(old.event_id);
+    self.wants = null;
+    self.wants = .{ .kind = kind, .event_id = gpa.dupe(u8, m.event_id orelse return) catch return };
+}
+
+/// Sends the own vote in an open poll. No answer takes it back.
+pub fn vote(self: *MessageActions, m: Inbox.Message, selections: []const Text) void {
+    const event_id = m.event_id.?;
+    const body = std.json.Stringify.valueAlloc(gpa, selections, .{}) catch return;
+    defer gpa.free(body);
+    _ = self.send(.vote, event_id, "", .{ .poll_response = .{ .event_id = event_id, .selections = selections, .unstable = m.poll.?.unstable } }, body);
 }
 
 /// Closes the innermost layer. False if there was none.
@@ -209,11 +234,11 @@ pub fn update(self: *MessageActions) void {
         self.notice = "The message was deleted.";
     };
     const now = Echoes.nowMs(env.io);
-    // The sync shows only the last of several edits.
+    // The sync shows only the last of several edits or votes.
     for (self.ops.items, 0..) |op, index| {
-        if (op.kind != .edit or op.state == .sending or !std.mem.eql(u8, op.room, env.room) or !visible(env.messages, op)) continue;
+        if ((op.kind != .edit and op.kind != .vote) or op.state == .sending or !std.mem.eql(u8, op.room, env.room) or !visible(env.messages, op)) continue;
         for (self.ops.items[0..index]) |*older| {
-            if (older.kind == .edit and std.mem.eql(u8, older.target, op.target) and std.mem.eql(u8, older.room, op.room)) older.sent_at_ms = 0;
+            if (older.kind == op.kind and std.mem.eql(u8, older.target, op.target) and std.mem.eql(u8, older.room, op.room)) older.sent_at_ms = 0;
         }
     }
     var index: usize = 0;
@@ -249,6 +274,14 @@ fn visible(messages: []const Inbox.Message, op: Op) bool {
         .unreact => !reacted(m, op.key),
         .redact => m.redacted,
         .edit => m.redacted or (m.edited and std.mem.eql(u8, m.body, op.body)),
+        // Nobody can vote once it ended.
+        .vote => voted: {
+            const poll = m.poll orelse break :voted true;
+            if (poll.ended) break :voted true;
+            const chosen = std.json.parseFromSlice([]const Text, gpa, op.body, .{}) catch break :voted false;
+            defer chosen.deinit();
+            break :voted Inbox.Polls.isVote(poll, chosen.value);
+        },
         .reply, .thread => unreachable,
     };
 }
@@ -275,6 +308,10 @@ pub fn project(self: *const MessageActions, a: std.mem.Allocator) []const Inbox.
                 m.edited = true;
                 m.literal = false;
             },
+            .vote => if (m.poll) |poll| if (!poll.ended) {
+                const chosen = std.json.parseFromSliceLeaky([]const Text, a, op.body, .{ .allocate = .alloc_always }) catch return raw;
+                m.poll = Inbox.Polls.withVote(a, poll, chosen) catch return raw;
+            },
             .redact => m.* = .{
                 .sender = m.sender,
                 .body = "Message deleted",
@@ -286,6 +323,7 @@ pub fn project(self: *const MessageActions, a: std.mem.Allocator) []const Inbox.
                 .redacted = true,
                 .thread_root_id = m.thread_root_id,
                 .thread_reply_count = m.thread_reply_count,
+                .covers = m.covers,
             },
             .reply, .thread => unreachable,
         }
@@ -314,7 +352,7 @@ fn addMessage(self: *const MessageActions, a: std.mem.Allocator, list: *std.Arra
         .reply_to = if (op.kind == .reply) .{
             .event_id = try a.dupe(u8, op.target),
             .sender = if (quoted) |m| m.sender else null,
-            .body = if (quoted) |m| m.body else null,
+            .body = if (quoted) |m| m.preview(a) else null,
         } else null,
         .thread_root_id = if (op.root) |root| try a.dupe(u8, root) else null,
     });
@@ -413,9 +451,9 @@ fn startForward(self: *MessageActions, m: Inbox.Message) void {
     self.forward = .{ .body = gpa.dupe(u8, m.body) catch return, .encrypted = m.encrypted };
 }
 
-/// Only texts: other messages would need their file sent again.
+/// Only texts: other messages would need their file sent again. The copy would show what a spoiler hides.
 fn forwardable(m: Inbox.Message) bool {
-    return actionable(m) and m.media == null and isText(m) and (!m.encrypted or m.decrypted);
+    return actionable(m) and m.segments.len == 0 and m.media == null and isText(m) and (!m.encrypted or m.decrypted);
 }
 
 fn closeMenu(self: *MessageActions) void {
@@ -449,7 +487,8 @@ fn actionable(m: Inbox.Message) bool {
 }
 
 fn editable(env: Env, m: Inbox.Message) bool {
-    if (!env.can_send or !actionable(m) or !std.mem.eql(u8, m.sender, env.me)) return false;
+    // The composer has no way to write a part of a text as hidden, so an edit would show it.
+    if (!env.can_send or !actionable(m) or m.segments.len > 0 or !std.mem.eql(u8, m.sender, env.me)) return false;
     return isText(m);
 }
 
@@ -500,7 +539,7 @@ fn startReply(self: *MessageActions, m: Inbox.Message) void {
     const a = self.arena.allocator();
     const root = m.thread_root_id orelse env.panel_root;
     const to = Inbox.Action.clone(a, Relations.Target{ .event_id = m.event_id.?, .sender = m.sender }) catch return;
-    const preview = a.dupe(u8, m.body) catch return;
+    const preview = a.dupe(u8, m.preview(a)) catch return;
     const thread: ?Text = if (root) |id| a.dupe(u8, id) catch return else null;
     self.mode = .{ .reply = .{ .to = to, .preview = preview, .root = thread } };
     self.enter(env);
@@ -777,7 +816,7 @@ fn canStartThread(env: Env, m: Inbox.Message) bool {
     return env.panel_root == null and (m.thread_root_id != null or !m.has_rel_type);
 }
 
-const Choice = enum { react, edit, reply, forward, thread, copy_text, pin, copy_link, delete, copy_id };
+const Choice = enum { react, edit, reply, forward, thread, copy_text, pin, copy_link, report, delete, view_source, copy_id };
 const Entry = struct { choice: Choice, label: Text, icon: design.Icon };
 
 const menu_w = 236;
@@ -864,7 +903,9 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
     // The state event of the room names the message by its ID, also in an encrypted room.
     if (env.can_pin) Groups.add(&groups, &lens, 1, .pin, if (isPinned(env, eid)) "Unpin" else "Pin", .pin);
     Groups.add(&groups, &lens, 1, .copy_link, "Copy message link", .link);
+    if (!std.mem.eql(u8, m.sender, env.me)) Groups.add(&groups, &lens, 2, .report, "Report…", .warning);
     if (env.can_redact_others or std.mem.eql(u8, m.sender, env.me)) Groups.add(&groups, &lens, 2, .delete, "Delete", .trash);
+    if (m.position != null) Groups.add(&groups, &lens, 3, .view_source, "View source", .code);
     Groups.add(&groups, &lens, 3, .copy_id, "Copy message ID", .id);
 
     var h: f32 = 12;
@@ -939,7 +980,9 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
         .reply => self.startReply(m),
         .forward => self.startForward(m),
         .thread => self.startThread(m.thread_root_id orelse eid),
-        .copy_text => c.clipboard.write(c.clipboard.ctx, m.body),
+        .copy_text => c.clipboard.write(c.clipboard.ctx, m.preview(c.alloc())),
+        .report => self.ask(.report, m),
+        .view_source => self.ask(.source, m),
         .pin => _ = env.worker.submit(.{ .pin_message = .{ .room_id = env.room, .event_id = eid, .pinned = !isPinned(env, eid) } }),
         .copy_link => c.clipboard.write(c.clipboard.ctx, permalink(c, env, eid)),
         .copy_id => c.clipboard.write(c.clipboard.ctx, eid),

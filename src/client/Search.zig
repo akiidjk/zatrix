@@ -160,7 +160,7 @@ pub fn server(
         if ((try seen.getOrPut(a, target)).found_existing) continue;
         const content = view.content(target) orelse
             if (relation == .edit) relation.edit.new_content else view.content(id) orelse continue;
-        const body = Inbox.string(content, "body") orelse continue;
+        const body = try Inbox.contentPreview(a, content) orelse continue;
         // The server can match by another word form, and then the start of the message is shown.
         const text = try snippet(a, body, request.term) orelse try excerpt(a, body, 0);
         try hits.append(a, try hit(a, event, Inbox.string(event, "room_id") orelse continue, target, text) orelse continue);
@@ -222,7 +222,7 @@ pub fn history(io: std.Io, a: std.mem.Allocator, crypto: *Crypto, db: *Store, re
             if (!std.mem.eql(u8, Inbox.string(event, "type") orelse continue, "m.room.message")) continue;
             const id = Inbox.string(event, "event_id") orelse continue;
             const content = view.content(id) orelse continue;
-            const text = try snippet(a, Inbox.string(content, "body") orelse continue, request.term) orelse continue;
+            const text = try snippet(a, try Inbox.contentPreview(wa, content) orelse continue, request.term) orelse continue;
             try hits.append(a, try hit(a, event, room_id, id, text) orelse continue);
         }
 

@@ -2,6 +2,7 @@
 const std = @import("std");
 const matrix = @import("matrix");
 const Markdown = @import("Markdown.zig");
+const Polls = @import("Polls.zig");
 const Text = []const u8;
 
 /// The event that is replied to.
@@ -12,6 +13,10 @@ pub const Kind = union(enum) {
     edit: Edit,
     reaction: struct { event_id: Text, key: Text },
     thread: Thread,
+    poll_start: Polls.Draft,
+    poll_edit: Polls.Edit,
+    poll_response: Polls.Response,
+    poll_end: Polls.End,
 
     pub const Edit = struct {
         /// The original event, never one of its edits.
@@ -31,18 +36,32 @@ pub const Kind = union(enum) {
     };
 
     pub fn eventType(self: Kind) Text {
-        return if (self == .reaction) "m.reaction" else "m.room.message";
+        return switch (self) {
+            .reply, .edit, .thread => "m.room.message",
+            .reaction => "m.reaction",
+            .poll_start => |draft| Polls.eventType(.start, draft.unstable),
+            .poll_edit => |edit| Polls.eventType(.start, edit.draft.unstable),
+            .poll_response => |response| Polls.eventType(.response, response.unstable),
+            .poll_end => |end| Polls.eventType(.end, end.unstable),
+        };
     }
 };
 
 const InReplyTo = struct { event_id: Text };
 const Mentions = matrix.send.Mentions;
 
-/// Content JSON of `kind`. `body` is ignored for a reaction, and `me` is never added to the mentions. Pass an arena.
+/// Content JSON of `kind`. `body` is ignored for reactions and polls, and `me` is never added to the mentions. Pass an arena.
 pub fn content(a: std.mem.Allocator, kind: Kind, body: Text, me: Text) error{OutOfMemory}![]u8 {
-    if (kind == .reaction) return stringify(a, .{
-        .@"m.relates_to" = .{ .rel_type = "m.annotation", .event_id = kind.reaction.event_id, .key = kind.reaction.key },
-    });
+    switch (kind) {
+        .reaction => |reaction| return stringify(a, .{
+            .@"m.relates_to" = .{ .rel_type = "m.annotation", .event_id = reaction.event_id, .key = reaction.key },
+        }),
+        .poll_start => |draft| return Polls.startJson(a, draft),
+        .poll_edit => |edit| return Polls.editJson(a, edit),
+        .poll_response => |response| return Polls.responseJson(a, response),
+        .poll_end => |end| return Polls.endJson(a, end),
+        .reply, .edit, .thread => {},
+    }
     const document = try Markdown.parse(a, body);
     const html = try Markdown.html(a, document, body);
     const format: ?Text = if (html == null) null else "org.matrix.custom.html";
@@ -91,7 +110,7 @@ pub fn content(a: std.mem.Allocator, kind: Kind, body: Text, me: Text) error{Out
                 .@"m.relates_to" = .{ .rel_type = "m.replace", .event_id = edit.event_id },
             });
         },
-        .reaction => unreachable,
+        .reaction, .poll_start, .poll_edit, .poll_response, .poll_end => unreachable,
     };
 }
 

@@ -847,6 +847,12 @@ test {
     _ = @import("ui/Tray.zig");
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
+    _ = Inbox.Polls;
+    _ = Inbox.Spoilers;
+    _ = Inbox.Receipts;
+    _ = Inbox.EventSource;
+    _ = @import("polls_test.zig");
+    _ = @import("receipts_spoilers_report_test.zig");
     _ = @import("encryption_test.zig");
     _ = @import("client/BrowserAuth.zig");
     _ = @import("oauth_test.zig");

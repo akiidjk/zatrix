@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Polls: **Create poll** beside the text field, or in the command palette, asks a question with 2 to 20 options. The votes show while it is open or only once it ends. Click an option to vote and another to change your vote; click the chosen one again to take it back. Whoever made a poll can edit it while it is open and end it, and moderators can end it too. Works in encrypted rooms, where the server sees neither the question nor the votes.
+- Small pictures under a message show who read up to it, with the names in a tooltip. They start with what the server reports after you start Zatrix.
+- Spoilers are hidden until you click them, also those of `/spoiler`, and hidden again with another click. Quotes, notifications, search results and **Copy text** leave the hidden text out.
+- **View source** in the menu of a message shows its JSON, for an encrypted one before and after decryption, and copies it. Keys and tokens are left out.
+- **Report…** in the menu of a message and **Report user…** on the card of a person tell the administrators of your homeserver, with a reason if you like.
 - **History and encryption** in the settings of a room chooses who can read its history and whether guests can join, and enables encryption, which cannot be turned off again.
 - **Permissions** in the settings of a room or Space sets the level that sending, inviting, removing, banning, deleting, notifying everyone and changing settings need. What other clients set there stays.
 - People who ask to join a room show under **Join requests** in its settings, with their reason, and as a number above the conversation. Approve or reject them, if you are allowed to.

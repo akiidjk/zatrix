@@ -21,6 +21,8 @@ const Sent = struct {
     typed: ?[]u8,
     is_emote: bool,
     literal: bool,
+    /// Its HTML, if the user hides a part of the text.
+    html: ?[]u8 = null,
     at_ms: u64,
     /// The outbox holds it, so the reader finds it from this read on.
     in_read: ?u64 = null,
@@ -76,6 +78,7 @@ fn freeSent(s: Sent) void {
     gpa.free(s.room);
     wipe(s.body);
     if (s.typed) |typed| wipe(typed);
+    if (s.html) |html| wipe(html);
 }
 
 fn wipe(text: []u8) void {
@@ -107,11 +110,18 @@ pub fn send(self: *Echoes, io: std.Io, worker: *Inbox.Worker, room: Text, messag
         wipe(body_copy);
         return false;
     } else null;
+    const html_copy = if (message.style.html) |html| if (Markdown.isLiteral(html)) null else gpa.dupe(u8, html) catch {
+        gpa.free(room_copy);
+        wipe(body_copy);
+        if (typed_copy) |typed| wipe(typed);
+        return false;
+    } else null;
     const transaction_id = matrix.send.newTransactionId(io);
     const request_id = worker.enqueueTextAs(room, message.body, transaction_id, message.style) orelse {
         gpa.free(room_copy);
         wipe(body_copy);
         if (typed_copy) |typed| wipe(typed);
+        if (html_copy) |html| wipe(html);
         return false;
     };
     self.sent.appendAssumeCapacity(.{
@@ -122,6 +132,7 @@ pub fn send(self: *Echoes, io: std.Io, worker: *Inbox.Worker, room: Text, messag
         .typed = typed_copy,
         .is_emote = message.style.msgtype == .emote,
         .literal = if (message.style.html) |html| Markdown.isLiteral(html) else false,
+        .html = html_copy,
         .at_ms = nowMs(io),
     });
     return true;
@@ -154,6 +165,7 @@ pub fn refused(self: *Echoes, request_id: ?u64) ?Refused {
         _ = self.sent.orderedRemove(index);
         const typed = s.typed orelse return .{ .room = s.room, .body = s.body };
         wipe(s.body);
+        if (s.html) |html| wipe(html);
         return .{ .room = s.room, .body = typed };
     }
     return null;
@@ -202,6 +214,7 @@ pub fn messages(self: *Echoes, a: std.mem.Allocator, room: Text, me: Text, offli
             .transaction_id = a.dupe(u8, &s.transaction_id) catch return raw,
             .msgtype = if (s.is_emote) "m.emote" else null,
             .literal = s.literal,
+            .segments = if (s.html) |html| Inbox.Spoilers.parse(a, html) catch return raw else &.{},
         }) catch return raw;
         index += 1;
     }

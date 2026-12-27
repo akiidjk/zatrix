@@ -5,6 +5,7 @@ const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Markdown = @import("../client/Markdown.zig");
 const Highlight = @import("Highlight.zig");
+const Segment = @import("../client/Spoilers.zig").Segment;
 const Block = Markdown.Block;
 const Text = []const u8;
 
@@ -13,6 +14,12 @@ pub const Style = struct { size: f32, color: ?ui.Color = null };
 /// A text is shown as written if it is longer than `Markdown.max_shown`, as it is parsed in every
 /// frame, and also with more pieces than any person writes.
 const max_pieces = 400;
+
+/// The spoilers that show their text, by the hash of their message and their place in it.
+pub const Revealed = std.AutoHashMapUnmanaged(u64, void);
+
+/// Of a message with hidden parts. Without `revealed` they stay hidden.
+pub const Spoilers = struct { segments: []const Segment = &.{}, message: Text = "", revealed: ?*Revealed = null };
 
 /// Tests put another function here.
 pub var open_url: *const fn (Text) bool = &nanoui.shell.openUrl;
@@ -26,10 +33,10 @@ pub fn selectable(c: *ui.Context, sys: design.System, body: Text, style: Style, 
 }
 
 /// The text of a message by `name`, which a line like "* Alice waves" (`m.emote`) starts with.
-pub fn message(c: *ui.Context, sys: design.System, m: struct { body: Text, name: Text, msgtype: ?Text, literal: bool }, style: Style, gap: f32) void {
+pub fn message(c: *ui.Context, sys: design.System, m: struct { body: Text, name: Text, msgtype: ?Text, literal: bool, spoilers: Spoilers = .{} }, style: Style, gap: f32) void {
     var chosen = sys;
     chosen.chat.markdown = sys.chat.markdown and !m.literal;
-    if (!std.mem.eql(u8, m.msgtype orelse "", "m.emote")) return selectable(c, chosen, m.body, style, gap);
+    if (!std.mem.eql(u8, m.msgtype orelse "", "m.emote")) return parts(c, chosen, m.body, m.spoilers, style, gap);
     // Apart from the body, as a name must not become Markdown.
     const row = ui.div(c).row().wFull().gap(5);
     defer row.end();
@@ -38,7 +45,51 @@ pub fn message(c: *ui.Context, sys: design.System, m: struct { body: Text, name:
     who.end();
     const words = ui.div(c).column().grow().minW(0);
     defer words.end();
-    selectable(c, chosen, m.body, style, gap);
+    parts(c, chosen, m.body, m.spoilers, style, gap);
+}
+
+fn parts(c: *ui.Context, sys: design.System, body: Text, spoilers: Spoilers, style: Style, gap: f32) void {
+    if (spoilers.segments.len == 0) return selectable(c, sys, body, style, gap);
+    const box = ui.div(c).column().wFull();
+    defer box.end();
+    c.node(box.index).style.selectable = true;
+    // Never the body, which has the hidden text too.
+    withSpoilers(c, sys, spoilers, style) catch ui.text(c, "This message cannot be shown.", .{ .size = style.size, .color = style.color });
+}
+
+fn withSpoilers(c: *ui.Context, sys: design.System, spoilers: Spoilers, style: Style) error{OutOfMemory}!void {
+    const a = c.alloc();
+    var text: std.ArrayList(u8) = .empty;
+    var spans: std.ArrayList(ui.Span) = .empty;
+    var keys: std.ArrayList(u64) = .empty;
+    for (spoilers.segments) |segment| {
+        const why = segment.spoiler orelse {
+            try text.appendSlice(a, segment.text);
+            continue;
+        };
+        const key = std.hash.Wyhash.hash(keys.items.len, spoilers.message);
+        try keys.append(a, key);
+        const is_shown = if (spoilers.revealed) |revealed| revealed.contains(key) else false;
+        const start = text.items.len;
+        if (is_shown) {
+            try text.appendSlice(a, segment.text);
+        } else if (why.len == 0) {
+            try text.appendSlice(a, "\u{a0}Spoiler\u{a0}");
+        } else try text.print(a, "\u{a0}Spoiler: {s}\u{a0}", .{design.clip(why)});
+        try spans.append(a, .{
+            .start = @intCast(start),
+            .end = @intCast(text.items.len),
+            .weight = if (is_shown) null else .medium,
+            .color = if (is_shown) null else sys.theme.background,
+            .background = if (is_shown) sys.tokens.surface_highest else sys.theme.text,
+            // Each another one, as NanoUI joins neighbors with the same link.
+            .link = if (spoilers.revealed == null) null else try std.fmt.allocPrint(a, "{s} spoiler {d}", .{ if (is_shown) "Hide" else "Show", keys.items.len }),
+        });
+    }
+    const clicked = ui.richTextInteractive(c, text.items, spans.items, .{ .size = style.size, .color = style.color, .wrap = true }, .{ .tooltip = .{} }).clicked orelse return;
+    const revealed = spoilers.revealed.?;
+    if (!revealed.remove(keys.items[clicked])) try revealed.put(std.heap.c_allocator, keys.items[clicked], {});
+    c.changed = true;
 }
 
 /// Ctrl+C where no text field takes it.

@@ -136,7 +136,7 @@ pub fn collect(io: std.Io, update: *const matrix.SyncClient.Update, store: *cons
         const sender = Inbox.string(latest, "sender") orelse "";
         found.sender = try plain(try displayName(a, room, sender) orelse sender, max_name_bytes);
         if (Inbox.field(latest, "content")) |content| {
-            found.body = try plain(Inbox.string(content, "body") orelse "", max_body_bytes);
+            found.body = try plain(try Inbox.contentPreview(a, content) orelse "", max_body_bytes);
         }
         try list.append(gpa, found);
     }
