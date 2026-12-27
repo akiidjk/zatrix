@@ -91,7 +91,10 @@ pub const Device = struct {
         for (0..20000) |_| {
             self.tester.settle(0.02);
             const s = self.setup();
-            if (s.running == null and s.identity_id == null and s.keys_id == null and s.backup_id == null and !self.state.workspace.worker.hasPendingActions()) {
+            const d = &self.state.workspace.own_devices;
+            if (s.running == null and s.identity_id == null and s.keys_id == null and s.backup_id == null and
+                d.listed_id == null and d.account_id == null and !self.state.workspace.worker.hasPendingActions())
+            {
                 self.frame();
                 return;
             }
@@ -841,6 +844,7 @@ test "signing out asks about the keys of the device, and leads to what keeps the
     defer a.deinit();
     const ws = &a.state.workspace;
     a.openDevices();
+    try a.waitText("Set up encryption…");
     try a.click("Sign out…");
     try a.waitText("You may lose your encrypted history");
     try a.click("Set up key backup");
