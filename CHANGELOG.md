@@ -7,6 +7,11 @@
 - The card of a person has **Favourite** for your direct chat with them.
 - Mark a room as a direct chat, or take that back, from its right-click menu.
 - Ignore a person from their card. Their messages, reactions, invites and notifications no longer show. **Settings → Privacy** lists who you ignore and ends it.
+- Ctrl+F in a conversation finds text and senders in the messages loaded there, marks them and steps through them with Enter and Shift+Enter. **All rooms** takes the text to the full search, which Ctrl+F still opens elsewhere.
+- **Export chat…** in the right-click menu of a room and in the command palette writes its messages to an HTML, text or JSON file, with or without IDs and times. Only messages stored on this device are exported, without attached files. The file of an encrypted room is not encrypted.
+- Slash commands in the composer: `/me`, `/shrug`, `/tableflip`, `/unflip`, `/plain`, `/spoiler`, `/nick`, `/topic`, `/join`, `/part`, `/leave`, `/invite`, `/kick`, `/ban`, `/unban` and `/help`, with suggestions while you type. Start with `//` to send a slash. An unknown command is not sent.
+- Messages sent with `/me`, also from other clients, show as "* Alice waves".
+- The timeline uses the colors of the chosen theme for its marks and notes, instead of always those of Mono.
 - Spaces show their picture on the rail, at Home and on their page, and a letter without one. Change or remove it in the settings of the Space if you are allowed to. They load only while **Load pictures automatically** is on.
 - Rooms show their picture in the room list, above the conversation, at Home and in Spaces. Change or remove it in the settings of the room if you are allowed to. Encrypted rooms get no new one, because it would not be encrypted.
 - Choose a picture while you create a Space.

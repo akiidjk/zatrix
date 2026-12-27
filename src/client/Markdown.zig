@@ -411,11 +411,54 @@ pub fn html(a: std.mem.Allocator, document: Document, body: Text) error{OutOfMem
     if (body.len > max_shown or isPlain(document.blocks, body)) return null;
     var out: std.Io.Writer.Allocating = .init(a);
     writeHtml(&out.writer, document.blocks) catch return error.OutOfMemory;
-    // An event has at most 64 KiB, encryption adds a third, and an edit holds the body and the
-    // mentions twice.
-    var size = 2 * jsonSize(body) + jsonSize(out.written());
-    for (document.user_ids) |user| size += 2 * (user.len + 3);
-    return if (size > 44 * 1024) null else out.written();
+    return if (fits(body, out.written(), document.user_ids)) out.written() else null;
+}
+
+/// An event has at most 64 KiB, encryption adds a third, and an edit holds the body and the
+/// mentions twice.
+fn fits(body: Text, formatted: Text, user_ids: []const Text) bool {
+    var size = 2 * jsonSize(body) + jsonSize(formatted);
+    for (user_ids) |user| size += 2 * (user.len + 3);
+    return size <= 44 * 1024;
+}
+
+/// HTML that shows the text exactly as it was typed, or null if it is too long.
+pub fn literalHtml(a: std.mem.Allocator, body: Text) error{OutOfMemory}!?Text {
+    var out: std.Io.Writer.Allocating = .init(a);
+    escape(&out.writer, body, true) catch return error.OutOfMemory;
+    return if (body.len <= max_shown and fits(body, out.written(), &.{})) out.written() else null;
+}
+
+/// HTML that hides the text until the reader asks for it, or null if it is too long.
+pub fn spoilerHtml(a: std.mem.Allocator, reason: Text, text: Text) error{OutOfMemory}!?Text {
+    var out: std.Io.Writer.Allocating = .init(a);
+    writeSpoiler(&out.writer, reason, text) catch return error.OutOfMemory;
+    return if (fits(text, out.written(), &.{})) out.written() else null;
+}
+
+fn writeSpoiler(w: *std.Io.Writer, reason: Text, text: Text) std.Io.Writer.Error!void {
+    try w.writeAll("<span data-mx-spoiler");
+    if (reason.len > 0) {
+        try w.writeAll("=\"");
+        try escape(w, reason, false);
+        try w.writeAll("\"");
+    }
+    try w.writeAll(">");
+    try escape(w, text, true);
+    try w.writeAll("</span>");
+}
+
+/// Whether HTML has no more than text and line breaks, so its author wanted no formatting.
+pub fn isLiteral(formatted: Text) bool {
+    var rest = formatted;
+    while (std.mem.findScalar(u8, rest, '<')) |at| {
+        rest = rest[at..];
+        const len = for ([_]Text{ "<br>", "<br/>", "<br />" }) |tag| {
+            if (std.mem.startsWith(u8, rest, tag)) break tag.len;
+        } else return false;
+        rest = rest[len..];
+    }
+    return true;
 }
 
 fn jsonSize(text: Text) usize {
@@ -501,6 +544,21 @@ fn escape(w: *std.Io.Writer, text: Text, flowing: bool) std.Io.Writer.Error!void
         ' ' => try w.writeAll(if (flowing and i > 0 and (text[i - 1] == ' ' or text[i - 1] == '\n')) "&nbsp;" else " "),
         else => try w.writeByte(ch),
     };
+}
+
+test "literal and spoiler HTML escape everything, and only literal HTML counts as unformatted" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const literal = (try literalHtml(a, "*a* <b>&\n  \"x\"")).?;
+    try std.testing.expectEqualStrings("*a* &lt;b&gt;&amp;<br>&nbsp;&nbsp;&quot;x&quot;", literal);
+    try std.testing.expect(isLiteral(literal) and isLiteral("a<br/>b<br />") and !isLiteral("a <em>b</em>") and !isLiteral("a <"));
+    const spoiler = (try spoilerHtml(a, "\"><script>", "<img>")).?;
+    try std.testing.expectEqualStrings("<span data-mx-spoiler=\"&quot;&gt;&lt;script&gt;\">&lt;img&gt;</span>", spoiler);
+    try std.testing.expect(!isLiteral(spoiler));
+    const long: [max_shown + 1]u8 = @splat('<');
+    try std.testing.expectEqual(null, try literalHtml(a, &long));
+    try std.testing.expectEqual(null, try spoilerHtml(a, "", &long));
 }
 
 fn expectBlocks(body: Text, expected: Text) !void {

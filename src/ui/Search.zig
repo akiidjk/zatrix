@@ -66,6 +66,13 @@ pub fn open(self: *View, focus: u64) void {
     self.query.focus();
 }
 
+/// Takes over a query for all rooms. It is sent only once the user searches.
+pub fn prepare(self: *View, io: std.Io, worker: *Inbox.Worker, term: Text) void {
+    self.reset(io, worker);
+    self.all_rooms = true;
+    self.query.set(term);
+}
+
 /// Forgets the query, the results and the jump.
 pub fn deinit(self: *View) void {
     self.endJump();
