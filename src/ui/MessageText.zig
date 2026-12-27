@@ -25,6 +25,22 @@ pub fn selectable(c: *ui.Context, sys: design.System, body: Text, style: Style, 
     if (sys.chat.markdown) view(c, sys, body, style) else ui.text(c, body, .{ .size = style.size, .color = style.color, .wrap = true });
 }
 
+/// The text of a message by `name`, which a line like "* Alice waves" (`m.emote`) starts with.
+pub fn message(c: *ui.Context, sys: design.System, m: struct { body: Text, name: Text, msgtype: ?Text, literal: bool }, style: Style, gap: f32) void {
+    var chosen = sys;
+    chosen.chat.markdown = sys.chat.markdown and !m.literal;
+    if (!std.mem.eql(u8, m.msgtype orelse "", "m.emote")) return selectable(c, chosen, m.body, style, gap);
+    // Apart from the body, as a name must not become Markdown.
+    const row = ui.div(c).row().wFull().gap(5);
+    defer row.end();
+    const who = ui.div(c).maxW(240);
+    ui.text(c, c.print("* {s}", .{design.clip(m.name)}), .{ .size = style.size, .color = style.color, .weight = .semibold, .truncate = .ellipsis });
+    who.end();
+    const words = ui.div(c).column().grow().minW(0);
+    defer words.end();
+    selectable(c, chosen, m.body, style, gap);
+}
+
 /// Ctrl+C where no text field takes it.
 pub fn copyShortcut(c: *ui.Context) void {
     const text = c.selection.text.items;

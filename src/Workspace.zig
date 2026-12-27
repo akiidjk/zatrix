@@ -11,6 +11,9 @@ const SpaceOverview = @import("ui/SpaceOverview.zig");
 const Create = @import("ui/Create.zig");
 const CreateMenu = @import("ui/CreateMenu.zig");
 const Search = @import("ui/Search.zig");
+const TimelineFind = @import("ui/TimelineFind.zig");
+const ExportChat = @import("ui/ExportChat.zig");
+const SlashCommands = @import("ui/SlashCommands.zig");
 const Invites = @import("ui/Invites.zig");
 const ThreadView = @import("ui/ThreadView.zig");
 const Media = @import("client/Media.zig");
@@ -365,6 +368,13 @@ command_palette_open: bool = false,
 attachment_notice: bool = false,
 spaces: SpaceOverview = .{},
 search: Search = .{},
+find: TimelineFind = .{},
+/// The theme that `view` draws with.
+system: ?design.System = null,
+export_chat: ExportChat = .{},
+slash: SlashCommands = .{},
+/// Requests of slash commands, which nothing else tells the end of.
+commands: std.AutoHashMapUnmanaged(u64, void) = .empty,
 invites: Invites = .{},
 threads: ThreadView = .{},
 message_actions: MessageActions = .{},
@@ -986,6 +996,40 @@ fn sendWithDraft(self: *Workspace, room: Inbox.Room, draft: *Draft) void {
     self.send_error = false;
 }
 
+/// Sends what was typed, or does what it says if it is a slash command.
+fn sendTyped(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, draft: *Draft) void {
+    self.send_error = false;
+    const text = draft.buffer.text();
+    const parsed = SlashCommands.parse(c.alloc(), room.id, text) catch {
+        self.send_error = true;
+        return;
+    };
+    switch (parsed) {
+        .message => |message| {
+            self.send_error = !self.echoes.send(io, &self.worker, room.id, message);
+            if (self.send_error) return;
+            self.follow_sent = true;
+        },
+        .request => |request| {
+            const id = self.submitFrom(.ofRoom(room.id), request) orelse return self.setStagedNotice("Could not start the command.");
+            // Joining goes on like from anywhere else, and opens the room.
+            if (request != .join_room) self.commands.put(gpa, id, {}) catch {};
+        },
+        .leave => {
+            if (!self.worker.ready) return self.setStagedNotice("You cannot leave the room while you are offline.");
+            self.room_menu.askLeave(c, room.id, c.rects.get(draft.buffer.last_id));
+        },
+        .help => self.slash.help = true,
+        .usage => |command| return self.setStagedNotice(c.print("Usage: {s}", .{command.usage()})),
+        .unknown => |name| return self.setStagedNotice(c.print("Unknown command /{s}. Type /help or start with // to send a slash.", .{design.clipTo(name, 40)})),
+        .too_long => return self.setStagedNotice("This text is too long for that command."),
+    }
+    if (parsed != .help) self.slash.help = false;
+    draft.buffer.set("");
+    self.clearLocalTyping(room.id);
+    self.setStagedNotice(null);
+}
+
 /// Takes over the picture of the attachment once it is read, also behind another page.
 fn settleAttachment(self: *Workspace, c: *ui.Context, room: Inbox.Room) void {
     self.returnCaption(c, room.id);
@@ -1028,6 +1072,12 @@ fn submitSilentAction(self: *Workspace, id: ?u64) void {
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.playback.deinit();
     self.search.deinit();
+    if (c) |ctx| purgeEditId(ctx, self.find.query.last_id);
+    self.find.deinit();
+    // Its job reads with the crypto of the worker.
+    self.export_chat.close(io);
+    self.commands.deinit(gpa);
+    self.commands = .empty;
     self.settings.deinit();
     if (c) |ctx| ctx.selection.clear();
     // Deinitialize readers before worker so neither reader can dereference `worker.crypto` after deinit.
@@ -1194,6 +1244,8 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
         self.leaveCaption();
         self.setStagedNotice(null);
         self.playback.stop();
+        self.find.roomChanged();
+        self.slash = .{};
     }
     self.keepPage();
     self.reader.deinit(io);
@@ -1331,8 +1383,26 @@ fn loadHistory(self: *Workspace, c: *ui.Context, room_id: Text) void {
     c.changed = true;
 }
 
+/// The bar over the timeline, if it is open, and the rows that match.
+fn viewFind(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System, rows: *const TimelineRows, messages: []const Inbox.Message, top: ?usize) TimelineFind.Found {
+    if (!self.find.is_open) return .{};
+    const found = self.find.update(c.alloc(), rows, messages, top);
+    const chosen = self.find.view(c, sys, rows, found);
+    self.trackEditId(self.find.query.last_id);
+    switch (chosen) {
+        .none => {},
+        .close => self.closeFind(c),
+        .all_rooms => {
+            self.search.prepare(io, &self.worker, self.find.query.text());
+            self.closeFind(c);
+            self.openSearch(c);
+        },
+    }
+    return found;
+}
+
 pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, messages: []const Inbox.Message, allow_load_older: bool, current_user: ?Text) void {
-    const sys = design.presets[0].withCustomization(self.customization);
+    const sys = self.system orelse design.presets[0].withCustomization(self.customization);
     const mention_color = if (c.theme.dark) ui.Color.hex(0xe05252) else ui.Color.hex(0xd14343);
     // While switching rooms, doing an initial load, or recovering from a failed initial read,
     // keep the placeholder outside the room's `scrollBox` so NanoUI never clamps the room's
@@ -1342,6 +1412,8 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
     // Before the first read, a text on its way does not count as the content of the room.
     const nothing_read = messages.len == 0 or (self.reader.finished == 0 and self.reader.messages.items.len == 0);
     if (allow_load_older and nothing_read and (is_reading or self.reader.failed)) {
+        // The bar keeps the keyboard meanwhile.
+        _ = self.viewFind(c, io, sys, &.{}, &.{}, null);
         const loading = ui.div(c).column().wFull().grow().p(22);
         if (!self.reader.failed) {
             ui.text(c, "Loading messages…", .{ .color = c.theme.muted });
@@ -1392,6 +1464,9 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
         rs.list.scrollToKey(c, rs.rows.keys.items[index], 60);
         jump.done = true;
     };
+    const found = self.viewFind(c, io, sys, &rs.rows, messages, rs.list.top());
+    if (self.find.jump) |key| rs.list.scrollToKey(c, key, 60);
+    self.find.jump = null;
 
     ui.key(c, c.print("timeline:{d}:{s}", .{ self.session_generation, room.id }));
     var rows = ui.virtualList(c, &rs.list, .{
@@ -1438,6 +1513,12 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
         const top_pad: f32 = if (first or planned.day != null or planned.unread) 0 else if (planned.grouped) grp_gap else msg_gap;
         var item = ui.div(c).column().wFull().pt(top_pad);
         if (self.search.isTarget(m.event_id)) item = item.bg(c.theme.surface_hover);
+        // The border tells the chosen one apart without its color.
+        switch (found.mark(row_index)) {
+            .none => {},
+            .match => item = item.bg(sys.tokens.warning.alpha(0.10)),
+            .active => item = item.bg(sys.tokens.warning.alpha(0.22)).border(sys.tokens.warning).borderW(2).rounded(design.radii.sm),
+        }
         if (m.pin) |pin| {
             self.viewPin(c, sys, room.id, messages, m, pin);
             item.end();
@@ -1698,6 +1779,13 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
+        if (self.commands.remove(act.id)) {
+            self.commandDone(&act);
+            any = true;
+            act.deinit();
+            idx += 1;
+            continue;
+        }
         if (self.new_message.complete(&act) or self.moderation.complete(&self.worker, &act) or self.profile.complete(&self.worker, &act)) {
             any = true;
             idx += 1;
@@ -1893,6 +1981,18 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
     return any;
 }
 
+/// Tells how a slash command went, in the room where it was typed.
+fn commandDone(self: *Workspace, act: *const Inbox.Action) void {
+    const place = if (self.action_places.fetchRemove(act.id)) |entry| entry.value else self.placeOf(act.request);
+    const words = SlashCommands.outcome(act.request);
+    // The profile page reads the new name when it is shown.
+    if (act.request == .set_display_name) self.profile.asked = false;
+    if (act.outcome.? != .failed) return self.setNotice(place, .done, words.done);
+    var buffer: [128]u8 = undefined;
+    const kind = act.outcome.?.failed.kind;
+    self.setNotice(place, .failed, std.fmt.bufPrint(&buffer, "Could not {s}: {s}", .{ words.failed, kind.text() }) catch "The command failed");
+}
+
 fn failNotice(self: *Workspace, place: Notice.Place, kind: Inbox.Action.Failure.Kind) void {
     var buffer: [96]u8 = undefined;
     self.setNotice(place, .failed, std.fmt.bufPrint(&buffer, "Action failed: {s}", .{kind.text()}) catch "Action failed");
@@ -1977,7 +2077,7 @@ pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("m
 /// Whether a dialog covers the workspace.
 fn hasDialog(self: *const Workspace) bool {
     return self.settings.is_open or self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or
-        self.remove_devices.isOpen() or self.managed_id != null;
+        self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null;
 }
 
 /// Whether anything does that takes the keyboard and the pointer from the conversation.
@@ -2024,6 +2124,8 @@ fn openQuickSwitcher(self: *Workspace, c: *ui.Context) void {
 }
 
 fn openSearch(self: *Workspace, c: *ui.Context) void {
+    // The field of the palette is gone once the search closes.
+    if (self.command_palette_open) c.focus = self.composerField();
     self.quick_switcher_open = false;
     self.command_palette_open = false;
     self.closeSettings(c);
@@ -2038,10 +2140,34 @@ fn closeSearch(self: *Workspace, c: *ui.Context) void {
     c.changed = true;
 }
 
+/// Looks in the open conversation, or in all of them where none is shown.
+fn openFind(self: *Workspace, c: *ui.Context) void {
+    const is_shown = self.main_view == .timeline and self.selected != null and (c.size.w >= design.space.compact_breakpoint or self.show_room);
+    if (!is_shown) return self.openSearch(c);
+    self.quick_switcher_open = false;
+    self.command_palette_open = false;
+    self.closeSettings(c);
+    self.find.open();
+    c.changed = true;
+}
+
+/// The composer gets the keyboard, whatever had it before.
+fn closeFind(self: *Workspace, c: *ui.Context) void {
+    self.find.close();
+    c.focus = self.composerField();
+    c.changed = true;
+}
+
+fn composerField(self: *Workspace) u64 {
+    if (self.message_actions.mode == .edit and self.message_actions.panel_root == null) return self.message_actions.edit_buffer.last_id;
+    const draft = self.drafts.getPtr(self.selected orelse return 0) orelse return 0;
+    return draft.buffer.last_id;
+}
+
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
     // The dialog takes Escape itself, and what was typed there is not lost to another shortcut.
-    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen() or self.managed_id != null) return;
+    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null) return;
     if (self.create_menu.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.create_menu.close(c);
     if (self.room_menu.id != null and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         _ = self.room_menu.escape(c);
@@ -2072,7 +2198,7 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
         }
         self.query.focus();
     } else if (c.shortcut(.{ .key = 'f', .cmd = true })) {
-        self.openSearch(c);
+        self.openFind(c);
     } else if (!self.settings.is_open and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         if (self.quick_switcher_open) {
             self.quick_switcher_open = false;
@@ -2080,6 +2206,10 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.command_palette_open = false;
         } else if (self.main_view == .timeline and self.moderation.escape()) {
             c.changed = true;
+        } else if (self.main_view == .timeline and (self.slash.open or !self.find.is_open) and self.slash.escape()) {
+            return;
+        } else if (self.main_view == .timeline and self.find.is_open and !self.message_actions.isFloating() and !self.message_actions.mentions.open) {
+            self.closeFind(c);
         } else if (self.main_view == .timeline and self.message_actions.escape(c)) {
             return;
         } else if (self.main_view == .search) {
@@ -2147,6 +2277,10 @@ fn openRoomMenu(self: *Workspace, c: *ui.Context, id: Text) void {
     self.room_menu.open(c, id);
 }
 
+fn openExport(self: *Workspace, c: *ui.Context, io: std.Io, id: Text) void {
+    self.export_chat.open(io, c, id, std.mem.eql(u8, id, self.selected orelse ""));
+}
+
 fn setFavourite(self: *Workspace, c: *const ui.Context, id: Text, on: bool) void {
     if (self.submitFrom(self.herePlace(c), .{ .set_favourite = .{ .room_id = id, .on = on } })) |action_id|
         self.echoes.setFavourite(id, on, action_id)
@@ -2154,7 +2288,7 @@ fn setFavourite(self: *Workspace, c: *const ui.Context, id: Text, on: bool) void
         self.setNotice(self.herePlace(c), .failed, "Could not change the favourites.");
 }
 
-fn viewRoomMenu(self: *Workspace, c: *ui.Context, sys: design.System, me: Text) void {
+fn viewRoomMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System, me: Text) void {
     if (self.room_menu.id == null) return;
     // Gone with whatever took the window.
     if (self.quick_switcher_open or self.command_palette_open or self.hasDialog()) return self.room_menu.close(c);
@@ -2177,6 +2311,7 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, sys: design.System, me: Text) 
         .link => |link| if (self.submitFrom(self.herePlace(c), .{ .link_child = .{ .space_id = link.space, .room_id = id, .linked = link.linked } }) == null) self.setNotice(self.herePlace(c), .failed, "Could not change the Space."),
         .create_room, .add_room => self.create.open(c, if (choice == .create_room) .room else .add_rooms, id),
         .invite, .settings => self.manage(id, if (choice == .invite) .invite else .general),
+        .export_chat => self.openExport(c, io, id),
         .copy_link => c.clipboard.write(c.clipboard.ctx, MessageActions.roomLink(c, id, me)),
         .copy_id => c.clipboard.write(c.clipboard.ctx, id),
         .leave => if (self.submitFrom(self.herePlace(c), .{ .leave_room = .{ .room_id = id } })) |action_id| {
@@ -2763,7 +2898,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
         // Enter never sends a message to a room nobody named.
         if (row.clicked() or (field.submitted and current and (forward == null or q.len > 0 or index != null))) {
             if (forward) |f| {
-                if (self.echoes.send(io, &self.worker, room.id, f.body))
+                if (self.echoes.send(io, &self.worker, room.id, .{ .body = f.body }))
                     self.setStagedNotice(c.print("Forwarded to {s}", .{room.title}))
                 else
                     self.setStagedNotice("Could not forward the message.");
@@ -2782,7 +2917,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     list.end();
 }
 
-fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, preset: *usize) void {
+fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System, preset: *usize) void {
     const tk = sys.tokens;
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
     defer backdrop.end();
@@ -2809,7 +2944,9 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
         .{ .label = "Toggle side panel", .hint = "Panel", .id = 5 },
         .{ .label = "Open threads", .hint = "Threads", .id = 6 },
         .{ .label = "Clear room filters", .hint = "Filter", .id = 7 },
-        .{ .label = "Search messages", .hint = "Ctrl+F", .id = 8 },
+        .{ .label = "Search messages", .hint = "All rooms", .id = 8 },
+        .{ .label = "Find in this room", .hint = "Ctrl+F", .id = 11 },
+        .{ .label = "Export chat…", .hint = "File", .id = 12 },
         .{ .label = "New message", .hint = "Direct", .id = 9 },
         .{ .label = "Notifications", .hint = "Unread", .id = 10 },
     };
@@ -2817,6 +2954,8 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
     const list = ui.div(c).column().wFull().maxH(300).scrollY().p(6).gap(2);
     const q = self.command_query.text();
     for (cmds) |cmd| {
+        if (cmd.id == 11 and self.selected == null) continue;
+        if (cmd.id == 12 and (self.selected == null or !self.worker.loaded)) continue;
         if (q.len > 0 and std.ascii.findIgnoreCase(cmd.label, q) == null) continue;
         ui.key(c, c.print("cmd:{d}", .{cmd.id}));
         const row = ui.div(c).row().wFull().px(10).py(8).itemsCenter().justifyBetween().rounded(sys.radius).hover(tk.surface_high).control();
@@ -2847,6 +2986,12 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
                 8 => self.openSearch(c),
                 9 => if (self.worker.ready) self.new_message.open(c, ""),
                 10 => self.main_view = .notifications,
+                11 => {
+                    self.main_view = .timeline;
+                    self.show_room = true;
+                    self.openFind(c);
+                },
+                12 => self.openExport(c, io, self.selected.?),
                 else => {},
             }
             c.changed = true;
@@ -2856,12 +3001,13 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, sys: design.System, pres
 }
 
 /// A new recovery key is lost once its panel goes, so nothing in the app navigates away from it.
-fn holdRecoveryKey(self: *Workspace, c: *ui.Context) void {
+fn holdRecoveryKey(self: *Workspace, c: *ui.Context, io: std.Io) void {
     if (!self.setup.holdsKey()) return;
     self.picture_viewer.close(c);
     if (self.new_message.is_open) self.new_message.close(c);
     if (self.create.is_open) self.create.close(c);
     self.closeManaged(c);
+    if (self.export_chat.isOpen()) self.export_chat.close(io);
     self.sign_out.scope = null;
     if (self.remove_devices.isOpen()) self.remove_devices.close();
     self.playback.shrink(c);
@@ -2965,8 +3111,8 @@ fn forgetFetched(self: *Workspace, cache_key: Text) void {
 }
 
 /// Runs after the frame was built, so that it sees where its clicks led.
-fn settleSetup(self: *Workspace, c: *ui.Context) void {
-    self.holdRecoveryKey(c);
+fn settleSetup(self: *Workspace, c: *ui.Context, io: std.Io) void {
+    self.holdRecoveryKey(c, io);
     if (self.setup.visible and !(self.settings.is_open and self.settings.tab == .encryption)) self.setup.leave(c);
 }
 
@@ -3095,10 +3241,11 @@ pub fn view(
     preset: *usize,
 ) Action {
     // Borrows the frame's room and messages, so it never outlives the frame.
+    self.system = system;
     self.message_actions.env = null;
     self.shown_messages = &.{};
     self.handleShortcuts(c);
-    self.holdRecoveryKey(c);
+    self.holdRecoveryKey(c, io);
     self.settleFocus(c);
     if (session) |signed_in| self.setup.poll(&self.worker, signed_in.user_id);
     // Closed in any way, the room picker forgets the message.
@@ -3108,6 +3255,7 @@ pub fn view(
     }
     // Whichever composer shows suggestions says so again.
     self.message_actions.mentions.open = false;
+    self.slash.open = false;
     // Apply deferred room selection between build passes so the previous room's state is never
     // rendered against a freshly cleared reader in the same frame.
     if (self.pending_select) |next_id| {
@@ -3272,12 +3420,12 @@ pub fn view(
     if (session) |s| {
         if (self.main_view == .timeline and !self.quick_switcher_open and !self.command_palette_open and !self.hasDialog())
             self.moderation.card(c, system, self.worker.rooms.items, active, s.user_id);
-        self.viewRoomMenu(c, system, s.user_id);
+        self.viewRoomMenu(c, io, system, s.user_id);
     }
     self.viewCreateMenu(c, system, space, session != null);
     if (session != null) self.messagePerson(c);
     if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
-    if (self.command_palette_open) self.viewCommandPalette(c, system, preset);
+    if (self.command_palette_open) self.viewCommandPalette(c, io, system, preset);
     self.settleFocus(c);
     var action: Action = .none;
     // One at a time, and the settings wait below.
@@ -3291,6 +3439,10 @@ pub fn view(
         self.viewNewMessage(c, system, io, user_id);
     } else if (self.create.is_open) {
         self.create.view(c, system, .{ .worker = &self.worker, .rooms = rooms, .spaces = spaces, .me = user_id, .is_live = session != null });
+    } else if (self.export_chat.isOpen() and session != null) {
+        const id = self.export_chat.room.?;
+        const loaded: ?usize = if (std.mem.eql(u8, id, self.selected orelse "")) self.reader.limit else null;
+        self.export_chat.view(c, system, .{ .io = io, .root = root, .session = session.?, .worker = &self.worker, .rooms = rooms, .loaded = loaded });
     } else if (self.settings.is_open) {
         action = self.viewSettings(c, system, session, preset, rooms, user_id, std.Io.Clock.real.now(io).toMilliseconds());
     } else if (managed) |m| if (self.managed_id != null) {
@@ -3301,7 +3453,7 @@ pub fn view(
     // It is not for screen readers either.
     if (self.hasDialog() or self.create_menu.at != null or self.room_menu.id != null) ui.access.hide(c, body.index);
     self.viewPicture(c, system);
-    self.settleSetup(c);
+    self.settleSetup(c, io);
     return action;
 }
 
@@ -3757,8 +3909,8 @@ fn viewPages(
                     ui.text(c, metric, .{ .size = 11, .color = tk.on_surface_variant });
                     status_grp.end();
                 }
-                if (design.iconButton(c, "hdr-search", .search, false, system, "Search messages (Ctrl+F)")) {
-                    self.openSearch(c);
+                if (design.iconButton(c, "hdr-search", .search, self.find.is_open, system, "Find in this room (Ctrl+F)")) {
+                    if (self.find.is_open) self.closeFind(c) else self.openFind(c);
                 }
                 if (design.iconButton(c, "hdr-threads", .forum, self.showsSide(.threads), system, "Threads")) self.toggleSide(.threads);
                 if (design.iconButton(c, "hdr-pinned", .pin, self.showsSide(.pinned), system, "Pinned messages")) self.toggleSide(.pinned);
@@ -4000,6 +4152,10 @@ fn viewPages(
             c.focus = field_text.last_id;
         }
         self.message_actions.mentions.view(c, system, room.members, session.?.user_id, field_text);
+        if (!moded and !captioned) {
+            self.slash.viewHelp(c, system);
+            self.slash.view(c, system, field_text);
+        }
         var field: ui.TextFieldResult = undefined;
         var clicked = false;
         if (compact) {
@@ -4076,7 +4232,9 @@ fn viewPages(
             const is_empty = std.mem.trim(u8, text, " \t\r\n").len == 0;
             // `moded` is from before the field, which can start an edit.
             if (moded) {
-                if (captioned or is_recording and is_empty) {
+                if (!editing and SlashCommands.isCommand(text)) {
+                    self.setStagedNotice("Commands do not work in a reply. Cancel the reply first.");
+                } else if (captioned or is_recording and is_empty) {
                     self.setStagedNotice(if (is_recording or self.staged_attachment.?.voice != null) "Cancel the reply or edit to send the voice message." else "Remove the attachment to send a reply or an edit.");
                 } else {
                     self.message_actions.submit(&draft.buffer);
@@ -4092,13 +4250,7 @@ fn viewPages(
                 if (!self.voices.send()) self.setStagedNotice("The recording was too short.");
                 c.changed = true;
             } else if (!is_empty) {
-                self.send_error = !self.echoes.send(io, &self.worker, room.id, text);
-                if (!self.send_error) {
-                    draft.buffer.set("");
-                    self.clearLocalTyping(room.id);
-                    self.follow_sent = true;
-                    self.setStagedNotice(null);
-                }
+                self.sendTyped(c, io, room, draft);
                 c.changed = true;
             }
         }
@@ -4322,7 +4474,13 @@ fn renderMessageContent(
         ui.text(c, m.body, .{ .size = body_size, .color = tk.on_surface_variant, .wrap = true });
     } else {
         // Muted until the server has it.
-        MessageText.selectable(c, sys, m.body, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null }, 4);
+        const members = if (self.message_actions.env) |env| env.members else &.{};
+        MessageText.message(c, sys, .{
+            .body = m.body,
+            .name = Inbox.nameOf(members, m.sender) orelse design.localpart(m.sender),
+            .msgtype = m.msgtype,
+            .literal = m.literal,
+        }, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null }, 4);
         if (grouped and m.edited) {
             ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });
         }

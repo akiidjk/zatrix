@@ -348,8 +348,13 @@ const Ui = struct {
         self.tester.settle(0.05);
     }
 
-    fn open(self: *Ui) void {
-        _ = self.tester.shortcut(.{ .key = 'f', .cmd = true });
+    fn open(self: *Ui) !void {
+        // In a conversation, Ctrl+F looks in the messages loaded there.
+        _ = self.tester.shortcut(.{ .key = 'p', .cmd = true, .shift = true });
+        self.tester.settle(0.1);
+        self.tester.typeText("search mess");
+        self.tester.settle(0.1);
+        try self.tester.clickText("Search messages");
         self.tester.settle(0.1);
     }
 
@@ -360,14 +365,14 @@ const Ui = struct {
     }
 };
 
-test "Ctrl+F searches, a result jumps to the message, and Escape restores the focus" {
+test "the palette opens the search, a result jumps to the message, and Escape restores the focus" {
     var s: Ui = .{};
     try s.start();
     defer s.deinit();
     // The room list is sorted by name, so the unencrypted room is open.
     try std.testing.expect(!s.tester.hasText("Needle from long ago"));
     const focus = s.tester.ctx.focus;
-    s.open();
+    try s.open();
     try std.testing.expectEqual(.search, s.state.workspace.main_view);
     try std.testing.expect(s.tester.hasText("The search term is sent to your homeserver."));
     s.submit("needle");
@@ -382,7 +387,7 @@ test "Ctrl+F searches, a result jumps to the message, and Escape restores the fo
     try std.testing.expectEqual(focus, s.tester.ctx.focus);
 
     // The results stay, and the old message is loaded and scrolled into view.
-    s.open();
+    try s.open();
     try s.click("Needle from long ago");
     try std.testing.expectEqual(.timeline, s.state.workspace.main_view);
     try s.wait("Needle from long ago");
@@ -394,7 +399,7 @@ test "Ctrl+F searches, a result jumps to the message, and Escape restores the fo
     } else return error.NotScrolled;
 
     // A message that is in no cache is reported, not guessed.
-    s.open();
+    try s.open();
     try s.click("needle on an older page");
     try s.wait("This message is too old to jump to.");
 }
@@ -403,7 +408,7 @@ test "search shows loading, errors with Retry, empty results, offline, and ignor
     var s: Ui = .{};
     try s.start();
     defer s.deinit();
-    s.open();
+    try s.open();
     s.hub.hold.store(true, .release);
     s.submit("needle");
     try s.wait("Searching…");
@@ -447,7 +452,7 @@ test "an encrypted room is searched on this device only, and Ctrl+Shift+F still 
     try s.start();
     defer s.deinit();
     try s.click("Secret");
-    s.open();
+    try s.open();
     if (Crypto.enabled) {
         try s.wait("This room is encrypted. Only messages on this device are searched, and the term is not sent.");
         s.submit("topsecretterm");
@@ -481,7 +486,7 @@ test "the search shows its header, the sidebar on wide windows, result count and
     s.tester.resize(1200, 720);
     s.tester.settle(0.2);
 
-    s.open();
+    try s.open();
     try s.wait("Search in");
     try s.wait("Ctrl+F");
     s.submit("needle");
