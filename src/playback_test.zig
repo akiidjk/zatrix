@@ -6,6 +6,7 @@ const design = @import("design.zig");
 const Inbox = @import("Inbox.zig");
 const MediaPlayer = @import("MediaPlayer.zig");
 const Playback = @import("ui/Playback.zig");
+const Sound = @import("Sound.zig");
 const TestHomeserver = @import("client/TestHomeserver.zig");
 const flows = @import("relations_test.zig");
 const encryption = @import("encryption_test.zig");
@@ -913,6 +914,7 @@ test "a clip stays with its message while that is sent and edited, but not with 
 }
 
 test "a voice message plays through the real helper, with its waveform" {
+    _ = try Sound.testSound();
     var app: App = undefined;
     try app.start(1040);
     defer app.deinit();
@@ -934,6 +936,7 @@ test "a voice message plays through the real helper, with its waveform" {
 const m4a = @embedFile("testdata/tone.m4a");
 
 test "an M4A file plays, seeks and ends through the real helper, or can be saved" {
+    _ = try Sound.testSound();
     var app: App = undefined;
     try app.start(1040);
     defer app.deinit();
@@ -974,6 +977,7 @@ fn canDecode(t: *ui.Tester, player: *MediaPlayer) !bool {
 }
 
 test "a video plays through the real helpers, jumps and ends, or can be saved" {
+    _ = try Sound.testSound();
     var app: App = undefined;
     try app.start(1040);
     defer app.deinit();
@@ -1011,6 +1015,7 @@ test "an M4A file of an encrypted room plays, and only its ciphertext leaves mem
 }
 
 fn playEncrypted(bytes: Text, name: Text, mime: Text) !void {
+    _ = try Sound.testSound();
     if (!Inbox.Crypto.enabled) return error.SkipZigTest;
     var hub: TestHomeserver = undefined;
     try encryption.startHub(&hub);

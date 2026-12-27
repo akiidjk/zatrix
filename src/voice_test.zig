@@ -48,6 +48,7 @@ fn record(t: *ui.Tester, ws: *Workspace) !void {
 }
 
 test "one click records, the next one finishes, and the message has its sound, length and waveform" {
+    _ = try @import("Sound.zig").testSound();
     for ([_]f32{ 1040, 420 }) |width| {
         errdefer std.debug.print("at {d}\n", .{width});
         var app: App = undefined;

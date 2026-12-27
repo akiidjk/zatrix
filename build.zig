@@ -15,17 +15,21 @@ pub fn build(b: *std.Build) void {
     const build_options = b.addOptions();
     build_options.addOption(bool, "crypto_enabled", crypto_enabled);
     const build_options_mod = build_options.createModule();
-    // The tests start the program, so they are a module of their own.
+    // The tests start the program, so they are a module of their own. The fast ones do without it.
     const test_options = b.addOptions();
-    test_options.addOption(bool, "crypto_enabled", crypto_enabled);
-    test_options.addOption(usize, "fuzz_rounds", fuzz_rounds);
-    test_options.addOption(bool, "require_decoders", require_decoders);
+    const fast_options = b.addOptions();
+    for ([_]*std.Build.Step.Options{ test_options, fast_options }) |options| {
+        options.addOption(bool, "crypto_enabled", crypto_enabled);
+        options.addOption(usize, "fuzz_rounds", fuzz_rounds);
+        options.addOption(bool, "require_decoders", require_decoders);
+    }
+    fast_options.addOption(?[]const u8, "helper_exe", null);
     // The names and keywords of the emojis are part of the binary.
     b.getInstallStep().dependOn(&b.addInstallFile(b.path("src/ui/emoji-LICENSE.txt"), "share/licenses/unicode/LICENSE.txt").step);
     const webp = buildWebp(b, target, optimize);
     const sound = buildSound(b, target, optimize);
-    var modules: [2]*std.Build.Module = undefined;
-    for (&modules, [_]*std.Build.Module{ build_options_mod, test_options.createModule() }) |*module, options| {
+    var modules: [3]*std.Build.Module = undefined;
+    for (&modules, [_]*std.Build.Module{ build_options_mod, test_options.createModule(), fast_options.createModule() }) |*module, options| {
         module.* = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
@@ -74,7 +78,7 @@ pub fn build(b: *std.Build) void {
         }) });
         // A console would need a second process, which the sandbox denies.
         sandbox_probe.subsystem = .windows;
-        test_options.addOptionPath("sandbox_probe", sandbox_probe.getEmittedBin());
+        for ([_]*std.Build.Step.Options{ test_options, fast_options }) |options| options.addOptionPath("sandbox_probe", sandbox_probe.getEmittedBin());
     }
     const run = if (crypto_enabled) b.addRunFile(run_bin) else b.addRunArtifact(exe);
     run.addPassthruArgs();
@@ -85,6 +89,20 @@ pub fn build(b: *std.Build) void {
     check.dependOn(&exe.step);
     const tests = b.addTest(.{ .root_module = modules[1], .filters = test_filters });
     const test_step = b.step("test", "Run headless interaction tests");
+    const fast_tests = b.addTest(.{
+        .name = "test-fast",
+        .root_module = modules[2],
+        .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .simple },
+    });
+    const run_fast = if (crypto_lib) |lib| blk: {
+        const fast_files = b.addWriteFiles();
+        _ = fast_files.addCopyFile(lib, crypto_lib_name);
+        break :blk b.addRunFile(fast_files.addCopyFile(fast_tests.getEmittedBin(), b.fmt("zatrix-test{s}", .{target.result.exeFileExt()})));
+    } else b.addRunArtifact(fast_tests);
+    run_fast.has_side_effects = true;
+    run_fast.addArgs(test_filters);
+    run_fast.addPassthruArgs();
+    b.step("test-fast", "Run the tests that need no helper program, filtered by the arguments after --").dependOn(&run_fast.step);
     if (crypto_lib) |lib| {
         const test_files = b.addWriteFiles();
         _ = test_files.addCopyFile(lib, crypto_lib_name);

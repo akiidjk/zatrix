@@ -222,7 +222,7 @@ const TestClip = struct {
     opened: MediaBackend.Clip,
 
     fn init(self: *TestClip, bytes: Text) !void {
-        self.sound = Sound.testSound();
+        self.sound = try Sound.testSound();
         try self.start(bytes);
     }
 
@@ -483,13 +483,13 @@ test "a picture that is late makes room for one that is not" {
 
 test "colours that would come out wrong are refused" {
     for ([_]Text{ @embedFile("testdata/ten.mp4"), @embedFile("testdata/pq.mp4") }) |bytes| {
-        var sound = Sound.testSound();
+        var sound = try Sound.testSound();
         var video: Video = .{ .sound = &sound, .exe = sound.exe };
         try testing.expectError(error.Unsupported, open(&video, bytes, &never));
     }
     // It has no picture, or is no clip.
     for ([_]Text{ @embedFile("testdata/tone.m4a"), @embedFile("testdata/mono.ogg"), "clip", "\x1a\x45\xdf\xa3" }) |bytes| {
-        var sound = Sound.testSound();
+        var sound = try Sound.testSound();
         var video: Video = .{ .sound = &sound, .exe = sound.exe };
         try testing.expectError(error.Unsupported, open(&video, bytes, &never));
     }
@@ -521,7 +521,7 @@ const Player = struct {
     player: MediaPlayer,
 
     fn start(self: *Player, bytes: Text) !void {
-        self.sound = Sound.testSound();
+        self.sound = try Sound.testSound();
         self.video = .{ .sound = &self.sound, .exe = self.sound.exe };
         self.player = .{ .io = testing.io, .backend = self.video.backend() };
         errdefer self.player.deinit();
@@ -635,7 +635,7 @@ test "a bad helper for pictures costs the clip and little time" {
         // Its sound fails, which is no reason not to show the pictures.
         try tmp.dir.writeFile(testing.io, .{ .sub_path = file, .data = try std.fmt.bufPrint(&script, "#!/bin/sh\n[ $1 = --decode-system-video ] || exit\n{s}\n", .{case.script}), .flags = .{ .permissions = .executable_file } });
         var path: [128]u8 = undefined;
-        var sound = Sound.testSound();
+        var sound = try Sound.testSound();
         sound.exe = try std.fmt.bufPrint(&path, ".zig-cache/tmp/{s}/{s}", .{ &tmp.sub_path, file });
         sound.open_ms = if (case.opens) 1000 else 100;
         sound.answer_ms = 100;
@@ -661,7 +661,7 @@ test "a video that is no longer wanted does not wait for its helper" {
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "helper", .data = "#!/bin/sh\ntrap '' TERM\nexec sleep 60\n", .flags = .{ .permissions = .executable_file } });
     var path: [128]u8 = undefined;
-    var sound = Sound.testSound();
+    var sound = try Sound.testSound();
     sound.exe = try std.fmt.bufPrint(&path, ".zig-cache/tmp/{s}/helper", .{&tmp.sub_path});
     var video: Video = .{ .sound = &sound, .exe = sound.exe };
     const canceled: MediaBackend.Cancel = .init(true);
@@ -696,7 +696,7 @@ test "a damaged video ends no helper before its time" {
             }
             const bytes = file[0..if (r.uintLessThan(u8, 4) > 0) file.len else r.intRangeAtMost(usize, 12, file.len)];
             var t: TestClip = undefined;
-            t.sound = Sound.testSound();
+            t.sound = try Sound.testSound();
             t.video = .{ .sound = &t.sound, .exe = t.sound.exe };
             t.opened = open(&t.video, bytes, &never) catch |err| {
                 try expectEqual(error.Unsupported, err);
