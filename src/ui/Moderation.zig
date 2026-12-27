@@ -31,7 +31,7 @@ pub const Env = struct {
 };
 
 /// Where a request was started, which is where its failure shows.
-const Control = enum { member, ignore, bans, name, topic, address, avatar, join_rule, invite };
+const Control = enum { member, ignore, bans, name, topic, address, avatar, join_rule, invite, knock, history, guests, encryption, levels, upgrade };
 
 const Op = struct {
     id: u64,
@@ -44,8 +44,9 @@ const Op = struct {
     action: ?Inbox.Action = null,
 };
 
-const Confirm = enum { none, ignore, kick, ban, user, moderator, admin, public };
-pub const FullTab = enum { general, members, invite, banned };
+const Confirm = enum { none, ignore, kick, ban, user, moderator, admin, public, encrypt, upgrade };
+pub const FullTab = enum { general, advanced, members, permissions, requests, invite, banned };
+const thresholds = std.enums.values(Client.Threshold);
 
 env: ?Env = null,
 /// The user whose card is open.
@@ -69,6 +70,17 @@ address: ui.TextBuffer = .{},
 invitee: ui.TextBuffer = .{},
 /// Who can join, as chosen and not yet saved.
 access: ?Client.Access = null,
+/// Who can read older messages, as chosen and not yet saved.
+history: ?Client.History = null,
+/// Why the next request to join is rejected.
+knock_reason: ui.TextBuffer = .{},
+version: ui.TextBuffer = .{},
+/// The levels as they were when the user began to change them. Only what differs from these is sent, so
+/// that a change from elsewhere stays.
+levels: ?Client.Levels = null,
+level_fields: [thresholds.len]ui.TextBuffer = @splat(.{}),
+/// The room that an upgrade made, for the caller to open and to free.
+replacement: ?[]u8 = null,
 /// At most one request runs, and every button is off while it does.
 op: ?Op = null,
 /// Hash of the focus the worker was told last.
@@ -103,6 +115,10 @@ pub fn deinit(self: *Moderation) void {
     self.topic.deinit();
     self.address.deinit();
     self.invitee.deinit();
+    self.knock_reason.deinit();
+    self.version.deinit();
+    for (&self.level_fields) |*buffer| buffer.deinit();
+    if (self.replacement) |id| gpa.free(id);
 }
 
 /// Forgets everything about the room that was shown, so that a late answer is ignored.
@@ -116,7 +132,12 @@ pub fn roomChanged(self: *Moderation) void {
     self.topic.set("");
     self.address.set("");
     self.invitee.set("");
+    self.knock_reason.set("");
+    self.version.set("");
+    for (&self.level_fields) |*buffer| buffer.set("");
     self.access = null;
+    self.history = null;
+    self.levels = null;
     self.drop();
     self.focused = 0;
 }
@@ -152,7 +173,7 @@ pub fn open(self: *Moderation, c: *ui.Context, user_id: Text) void {
 
 /// Closes the innermost layer. False if there was none.
 pub fn escape(self: *Moderation) bool {
-    if (self.confirm != .none) self.confirm = .none else if (self.access != null) self.access = null else if (self.member != null) self.select(null) else if (self.editing != null) self.editing = null else return false;
+    if (self.confirm != .none) self.confirm = .none else if (self.access != null) self.access = null else if (self.history != null) self.history = null else if (self.levels != null) self.levels = null else if (self.member != null) self.select(null) else if (self.editing != null) self.editing = null else return false;
     return true;
 }
 
@@ -190,7 +211,7 @@ pub fn complete(self: *Moderation, worker: *Inbox.Worker, action: *Inbox.Action)
                 if (!self.activity.done) self.count(worker, request.room_id, self.member.?);
             }
         },
-        .kick_user, .ban_user, .unban_user, .set_role, .set_room_name, .set_room_topic, .set_room_address, .set_room_avatar, .remove_room_avatar, .set_join_rule, .invite_user, .set_ignored_user => {
+        .kick_user, .ban_user, .unban_user, .set_role, .set_room_name, .set_room_topic, .set_room_address, .set_room_avatar, .remove_room_avatar, .set_join_rule, .invite_user, .set_ignored_user, .set_history_visibility, .set_guest_access, .enable_encryption, .set_power_levels, .upgrade_room => {
             const outcome = action.outcome.?;
             // The side panel invites too, and the settings end an ignore.
             if ((action.request == .invite_user or action.request == .set_ignored_user) and (self.op == null or self.op.?.id != action.id)) return false;
@@ -204,6 +225,13 @@ pub fn complete(self: *Moderation, worker: *Inbox.Worker, action: *Inbox.Action)
                     .name, .topic, .address => self.editing = null,
                     .join_rule => self.access = null,
                     .invite => self.invitee.set(""),
+                    .knock => self.knock_reason.set(""),
+                    .history => self.history = null,
+                    .levels => self.levels = null,
+                    .upgrade => {
+                        if (self.replacement) |old| gpa.free(old);
+                        self.replacement = gpa.dupe(u8, outcome.room_id) catch null;
+                    },
                     else => {},
                 }
                 if (op.control == .member) self.reason.set("");
@@ -252,7 +280,9 @@ fn status(self: *Moderation, c: *ui.Context, sys: design.System, control: Contro
     if (op.control != control or op.target != hashOf(target)) return;
     const failure = op.failure orelse return note(c, sys, "Working…");
     const message = if (failure == .unusable_power_levels)
-        "The room's power levels are missing or unreadable, so no role was changed."
+        "The room's power levels are missing or unreadable, so nothing was changed."
+    else if (control == .upgrade and failure == .invalid_request)
+        "The server cannot make a room of this version."
     else if (control == .avatar and failure == .file)
         "This file cannot be read, or is no picture that can be used."
     else
@@ -426,7 +456,7 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
     // Sync can withdraw a permission while the question is open.
     if ((self.confirm == .kick and member.kick == .denied) or (self.confirm == .ban and member.ban == .denied)) self.confirm = .none;
     switch (self.confirm) {
-        .none, .public, .ignore => {
+        .none, .public, .ignore, .encrypt, .upgrade => {
             if (member.kick != .denied or member.ban != .denied) {
                 self.field(c, &self.reason, "mod-reason", "Reason (optional)", false);
                 note(c, sys, "Everyone in the room can see the reason.");
@@ -663,6 +693,289 @@ fn invitePage(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *A
     }
 }
 
+/// Who asks to join, with what they wrote.
+fn requestsPage(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *Avatars, found: ?*const Client.State) void {
+    const tk = sys.tokens;
+    const env = self.env.?;
+    const st = found orelse return note(c, sys, "Loading room permissions…");
+    ui.text(c, c.print("Join requests ({d})", .{st.knocks.len}), .{ .size = sys.scaleFont(16), .weight = .semibold });
+    if (st.knocks.len == 0) return note(c, sys, "Nobody asks to join.");
+    const may_reject = for (st.knocks) |knock| {
+        if (knock.reject != .denied) break true;
+    } else false;
+    if (st.invite == .denied and !may_reject) note(c, sys, "You are not allowed to answer these requests.");
+    const short = self.knock_reason.text().len <= Client.max_reason;
+    if (may_reject) {
+        self.field(c, &self.knock_reason, "knock-reason", "Reason if you reject (optional)", false);
+        note(c, sys, if (short) "Everyone in the room can see the reason." else "The reason is too long.");
+    }
+    for (st.knocks) |knock| {
+        ui.key(c, c.print("knock:{s}", .{knock.user_id}));
+        const box = ui.div(c).column().wFull().p(12).gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+        defer box.end();
+        if (person(c, sys, avatars, knock.user_id, knock.display_name)) self.open(c, knock.user_id);
+        if (knock.reason) |reason| if (reason.len > 0) ui.text(c, design.clipTo(reason, Client.max_reason), .{ .size = 12, .wrap = true });
+        const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
+        if (st.invite != .denied and self.button(c, "Approve", .primary, true)) {
+            self.submit(.knock, knock.user_id, "approve the request", .{ .invite_user = .{ .room_id = env.room, .user_id = knock.user_id } });
+        }
+        if (knock.reject != .denied and self.button(c, "Reject", .secondary, short)) {
+            const reason = std.mem.trim(u8, self.knock_reason.text(), " \t\r\n");
+            self.submit(.knock, knock.user_id, "reject the request", .{ .kick_user = .{ .room_id = env.room, .user_id = knock.user_id, .reason = if (reason.len == 0) null else reason } });
+        }
+        row.end();
+        self.status(c, sys, .knock, knock.user_id);
+    }
+}
+
+/// What a Space has no use for is left out there.
+fn advancedPage(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.Room, found: ?*const Client.State, compact: bool) void {
+    const st = found orelse return note(c, sys, "Loading room permissions…");
+    if (!self.env.?.is_space) {
+        self.historyCards(c, sys, st, compact);
+        self.guestSetting(c, sys, st);
+        self.encryptionSetting(c, sys, st, room);
+    }
+    self.versionSetting(c, sys, st, room);
+}
+
+fn historyCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, compact: bool) void {
+    const tk = sys.tokens;
+    ui.text(c, "Who can read the history", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    const may = st.set_history != .denied;
+    // A sync can take away what was chosen.
+    if (self.history) |chosen| if (!may or chosen == st.history) {
+        self.history = null;
+    };
+    ui.key(c, "history");
+    const grid = ui.div(c).column().wFull().gap(6);
+    for (std.enums.values(Client.History)) |value| {
+        const is_now = value == st.history;
+        // Read only, the current one says it all.
+        if (!may and !is_now) continue;
+        const title: Text, const about: Text = switch (value) {
+            .world_readable => .{ "Anyone", "Also people who are not in the room" },
+            .shared => .{ "All members", "New members can read what was written before they joined" },
+            .invited => .{ "Members since they were invited", "Nothing from before their invite" },
+            .joined => .{ "Members since they joined", "Nothing from before they joined" },
+        };
+        const is_chosen = value == (self.history orelse st.history);
+        ui.key(c, c.print("history:{t}", .{value}));
+        var panel = ui.div(c).row().wFull().p(10).gap(8).itemsCenter().rounded(sys.radius).bg(if (is_chosen) tk.surface_high else tk.surface_low).border(if (is_chosen) sys.theme.accent else tk.outline_variant).borderW(if (is_chosen) 2 else 1);
+        if (may) panel = panel.hover(tk.surface_high).control();
+        const words = ui.div(c).column().grow().minW(0).gap(2);
+        ui.text(c, title, .{ .size = 13, .weight = .semibold, .wrap = true });
+        ui.text(c, about, .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+        words.end();
+        if (is_now) design.statusChip(c, sys, if (compact) "Now" else "Active", .info);
+        panel.end();
+        if (!may) continue;
+        ui.access.describe(c, panel.index, .{ .role = .button, .label = title, .selected = is_chosen });
+        if (c.interact(panel.index, .{ .focusable = true }).clicked and !self.busy()) {
+            self.history = if (is_now) null else value;
+            c.changed = true;
+        }
+    }
+    grid.end();
+    if (st.history == null) note(c, sys, "The room has a setting that Zatrix does not know.");
+    if (self.history) |value| {
+        if (value == .world_readable) ui.text(c, "Anyone will be able to read new messages, without an account and without joining.", .{ .size = 12, .color = tk.warning, .wrap = true });
+        note(c, sys, "This is for new messages. What was written before stays as readable as it was.");
+        const row = ui.div(c).row().gap(8);
+        defer row.end();
+        if (self.button(c, "Save who can read", if (value == .world_readable) .danger else .primary, true)) {
+            self.submit(.history, "", "change who can read the history", .{ .set_history_visibility = .{ .room_id = self.env.?.room, .visibility = value } });
+        }
+        if (self.button(c, "Cancel", .ghost, true)) self.history = null;
+    }
+    self.status(c, sys, .history, "");
+}
+
+fn guestSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State) void {
+    ui.text(c, "Guests", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    ui.key(c, "guests");
+    const panel = design.sectionCard(c, sys);
+    defer panel.end();
+    note(c, sys, if (st.guests_can_join) "Guest access: people without an account can join, if the room is public." else "Guest access: only people with an account can join.");
+    if (st.set_guests != .denied and self.button(c, if (st.guests_can_join) "Forbid guests" else "Allow guests", .secondary, true)) {
+        self.submit(.guests, "", "change the guest access", .{ .set_guest_access = .{ .room_id = self.env.?.room, .can_join = !st.guests_can_join } });
+    }
+    self.status(c, sys, .guests, "");
+}
+
+fn encryptionSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, room: Inbox.Room) void {
+    ui.text(c, "Encryption", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    ui.key(c, "encryption");
+    const panel = design.sectionCard(c, sys);
+    defer panel.end();
+    if (room.encrypted) {
+        if (self.confirm == .encrypt) self.confirm = .none;
+        return note(c, sys, "Encrypted (cannot be disabled)");
+    }
+    note(c, sys, "Not encrypted. The servers of the members can read the messages.");
+    const may = st.encrypt != .denied and room.tombstone == null;
+    if (!may and self.confirm == .encrypt) self.confirm = .none;
+    if (self.confirm == .encrypt) {
+        const alert = self.warningBox(c, sys);
+        defer alert.end();
+        warningText(c, sys, "Once enabled, encryption cannot be turned off in this room.");
+        warningText(c, sys, "Messages from before stay readable for the servers.");
+        if (!Inbox.Crypto.enabled) warningText(c, sys, "This build of Zatrix has no encryption, so you could no longer read or write here.");
+        const row = ui.div(c).row().gap(6).wrapRows(6);
+        defer row.end();
+        if (self.button(c, "Confirm encryption", .danger, true)) self.submit(.encryption, "", "enable encryption", .{ .enable_encryption = .{ .room_id = self.env.?.room } });
+        if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
+    } else if (may and self.button(c, "Enable encryption", .secondary, true)) self.confirm = .encrypt;
+    self.status(c, sys, .encryption, "");
+}
+
+fn warningBox(_: *const Moderation, c: *ui.Context, sys: design.System) ui.Div {
+    return ui.div(c).column().wFull().p(10).gap(6).rounded(sys.radius).bg(sys.tokens.warning_container).border(sys.tokens.warning).borderW(1);
+}
+
+fn warningText(c: *ui.Context, sys: design.System, text: Text) void {
+    ui.text(c, text, .{ .size = 12, .color = sys.tokens.on_warning_container, .wrap = true });
+}
+
+/// The version to offer: the next one, but none that is older than what new rooms commonly have.
+fn nextVersion(current: ?u8) u8 {
+    return @min(12, @max(11, (current orelse 0) + 1));
+}
+
+fn isVersion(text: Text) bool {
+    if (text.len == 0 or text.len > 32) return false;
+    for (text) |byte| if (!std.ascii.isAlphanumeric(byte) and byte != '.' and byte != '-') return false;
+    return true;
+}
+
+fn versionSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, room: Inbox.Room) void {
+    const env = self.env.?;
+    ui.text(c, "Version", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    ui.key(c, "version");
+    const panel = design.sectionCard(c, sys);
+    defer panel.end();
+    note(c, sys, if (st.version_name) |name| c.print("Room version {s}", .{design.clip(name)}) else "Room version unknown");
+    if (room.tombstone != null) note(c, sys, "This room has been replaced by a newer one.");
+    const may = st.upgrade != .denied and room.tombstone == null and !env.is_space;
+    if (!may and self.confirm == .upgrade) self.confirm = .none;
+    if (self.confirm == .upgrade) {
+        const alert = self.warningBox(c, sys);
+        defer alert.end();
+        warningText(c, sys, "Upgrading archives this room and creates a replacement room with the new version.");
+        warningText(c, sys, "This cannot be undone. The other members have to join the new room.");
+        self.field(c, &self.version, "version-field", "New version", false);
+        const version = std.mem.trim(u8, self.version.text(), " \t\r\n");
+        const is_valid = isVersion(version);
+        if (!is_valid) warningText(c, sys, "Enter a room version, like 11.");
+        const row = ui.div(c).row().gap(6).wrapRows(6);
+        defer row.end();
+        if (self.button(c, "Confirm upgrade", .danger, is_valid)) self.submit(.upgrade, "", "upgrade the room", .{ .upgrade_room = .{ .room_id = env.room, .version = version } });
+        if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
+    } else if (may and self.button(c, "Upgrade room…", .secondary, true)) {
+        self.confirm = .upgrade;
+        self.version.set(c.print("{d}", .{nextVersion(st.version)}));
+    }
+    self.status(c, sys, .upgrade, "");
+}
+
+fn thresholdLabel(threshold: Client.Threshold) struct { Text, Text } {
+    return switch (threshold) {
+        .users_default => .{ "Default user role", "The level of everyone without a role of their own" },
+        .events_default => .{ "Send messages", "" },
+        .state_default => .{ "Change room settings", "Settings that have a level of their own keep it" },
+        .invite => .{ "Invite people", "" },
+        .kick => .{ "Remove people", "" },
+        .ban => .{ "Ban people", "" },
+        .redact => .{ "Delete messages of others", "" },
+        .notify_room => .{ "Notify everyone with @room", "" },
+    };
+}
+
+fn levelText(c: *ui.Context, level: i64) Text {
+    return switch (level) {
+        0 => "0 · User",
+        50 => "50 · Moderator",
+        100 => "100 · Admin",
+        else => c.print("{d}", .{level}),
+    };
+}
+
+/// A whole number that canonical JSON can hold, or null.
+fn parseLevel(text: Text) ?i64 {
+    const trimmed = std.mem.trim(u8, text, " \t\r\n");
+    const digits = trimmed[@intFromBool(std.mem.startsWith(u8, trimmed, "-"))..];
+    if (digits.len == 0) return null;
+    for (digits) |byte| if (!std.ascii.isDigit(byte)) return null;
+    const level = std.fmt.parseInt(i64, trimmed, 10) catch return null;
+    return if (level <= Client.max_level and level >= -Client.max_level) level else null;
+}
+
+/// The level that each action needs.
+fn permissionsPage(self: *Moderation, c: *ui.Context, sys: design.System, found: ?*const Client.State) void {
+    const tk = sys.tokens;
+    ui.text(c, "Permissions", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    const st = found orelse return note(c, sys, "Loading room permissions…");
+    const now = st.levels orelse {
+        self.levels = null;
+        return note(c, sys, "The room's power levels are missing or unreadable, so they cannot be changed.");
+    };
+    const may = st.set_levels != .denied;
+    if (!may) self.levels = null;
+    note(c, sys, "The level that someone needs for each of these. Users have 0, moderators 50 and admins 100.");
+    const panel = design.sectionCard(c, sys);
+    defer panel.end();
+    var changes: [thresholds.len]Client.LevelChange = undefined;
+    var changed: usize = 0;
+    var is_valid = true;
+    for (thresholds, 0..) |threshold, i| {
+        if (i > 0) design.hLine(c, tk.outline_variant);
+        const label, const about = thresholdLabel(threshold);
+        ui.key(c, c.print("level:{t}", .{threshold}));
+        const row = ui.div(c).row().wFull().itemsCenter().gap(10);
+        defer row.end();
+        const words = ui.div(c).column().grow().minW(0).gap(2);
+        ui.text(c, label, .{ .size = 13, .weight = .medium, .wrap = true });
+        if (about.len > 0) note(c, sys, about);
+        const base = self.levels orelse {
+            words.end();
+            ui.text(c, levelText(c, now.values[i]), .{ .size = 12, .weight = .semibold });
+            continue;
+        };
+        const old = base.values[i];
+        // Nobody changes what is above them.
+        if (old > now.own) {
+            words.end();
+            ui.text(c, levelText(c, old), .{ .size = 12, .weight = .semibold });
+            continue;
+        }
+        const typed = parseLevel(self.level_fields[i].text());
+        const problem: ?Text = if (typed == null) "Enter a whole number." else if (typed.? != old and typed.? > now.own) c.print("Your own level is {d}, so you cannot go higher.", .{now.own}) else null;
+        if (problem) |text| {
+            is_valid = false;
+            ui.text(c, text, .{ .size = 11, .color = tk.@"error", .wrap = true });
+        } else if (typed.? != old) {
+            changes[changed] = .{ .threshold = threshold, .level = typed.? };
+            changed += 1;
+        }
+        words.end();
+        const box = ui.div(c).w(110);
+        self.field(c, &self.level_fields[i], @tagName(threshold), label, false);
+        box.end();
+    }
+    if (self.levels != null) {
+        const row = ui.div(c).row().gap(8);
+        if (self.button(c, "Save permissions", .primary, is_valid and changed > 0)) {
+            self.submit(.levels, "", "change the permissions", .{ .set_power_levels = .{ .room_id = self.env.?.room, .changes = changes[0..changed] } });
+        }
+        if (self.button(c, "Cancel", .ghost, true)) self.levels = null;
+        row.end();
+    } else if (may and self.button(c, "Edit permissions", .secondary, true)) {
+        self.levels = now;
+        for (&self.level_fields, now.values) |*buffer, value| buffer.set(c.print("{d}", .{value}));
+    }
+    self.status(c, sys, .levels, "");
+}
+
 fn joinRuleNote(c: *ui.Context, sys: design.System, rule: @import("matrix").community_events.JoinRule) void {
     note(c, sys, c.print("Join rule: {s}", .{switch (rule) {
         .public => "Public",
@@ -758,6 +1071,8 @@ pub fn setPicture(self: *Moderation, path: Text) void {
 pub fn leave(self: *Moderation) void {
     self.select(null);
     self.access = null;
+    self.history = null;
+    self.levels = null;
     self.editing = null;
 }
 
@@ -770,7 +1085,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     const compact = c.size.w < design.space.compact_breakpoint;
 
     // What is open over or in the pages goes first.
-    const is_layered = self.confirm != .none or self.access != null or self.member != null or self.editing != null;
+    const is_layered = self.confirm != .none or self.access != null or self.history != null or self.levels != null or self.member != null or self.editing != null;
     if (is_layered and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         _ = self.escape();
         c.changed = true;
@@ -787,10 +1102,19 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     // The card of a user is over it.
     if (self.member != null) ui.access.hide(c, dialog.backdrop.index);
 
+    const found = self.state();
+    const waiting = if (found) |st| st.knocks.len else 0;
+    // The page stays while the user is on it.
+    const has_requests = waiting > 0 or self.full_tab == .requests;
+    const requests_label = if (waiting > 0) c.print("Join requests ({d})", .{waiting}) else "Join requests";
+    const advanced_label: Text = if (env.is_space) "Version" else "History and encryption";
     if (compact) {
         const tabs_bar = ui.div(c).row().wFull().px(10).py(8).gap(6).wrapRows(6).bg(tk.surface_low);
         if (design.filterPill(c, "mod-m-gen", "Name, topic and access", self.full_tab == .general, sys)) self.full_tab = .general;
+        if (design.filterPill(c, "mod-m-adv", advanced_label, self.full_tab == .advanced, sys)) self.full_tab = .advanced;
         if (design.filterPill(c, "mod-m-mem", "Members and roles", self.full_tab == .members, sys)) self.full_tab = .members;
+        if (design.filterPill(c, "mod-m-perm", "Permissions", self.full_tab == .permissions, sys)) self.full_tab = .permissions;
+        if (has_requests and design.filterPill(c, "mod-m-req", requests_label, self.full_tab == .requests, sys)) self.full_tab = .requests;
         if (design.filterPill(c, "mod-m-inv", "Invite people", self.full_tab == .invite, sys)) self.full_tab = .invite;
         if (design.filterPill(c, "mod-m-ban", "Banned users", self.full_tab == .banned, sys)) {
             self.full_tab = .banned;
@@ -807,10 +1131,14 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
         const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
         const tab_items = [_]struct { tab: FullTab, label: Text, icon: design.Icon }{
             .{ .tab = .general, .label = "Name, topic and access", .icon = .shield },
+            .{ .tab = .advanced, .label = advanced_label, .icon = .lock },
             .{ .tab = .members, .label = "Members and roles", .icon = .users },
+            .{ .tab = .permissions, .label = "Permissions", .icon = .settings },
+            .{ .tab = .requests, .label = requests_label, .icon = .inbox },
             .{ .tab = .banned, .label = "Banned users", .icon = .eye_off },
         };
         for (tab_items) |it| {
+            if (it.tab == .requests and !has_requests) continue;
             ui.key(c, c.print("mod-nav:{s}", .{@tagName(it.tab)}));
             const active = self.full_tab == it.tab;
             var item = ui.div(c).row().wFull().px(10).py(8).gap(9).itemsCenter().rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
@@ -842,7 +1170,6 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     const scroll = ui.div(c).column().grow().hFull().scrollY().p(if (compact) 14 else 24).gap(20);
     const inner = ui.div(c).column().wFull().maxW(780).gap(20);
 
-    const found = self.state();
     switch (self.full_tab) {
         .general => {
             ui.text(c, "Name and topic", .{ .size = sys.scaleFont(16), .weight = .semibold });
@@ -887,6 +1214,9 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
             }
             table.end();
         },
+        .advanced => self.advancedPage(c, sys, room, found, compact),
+        .permissions => self.permissionsPage(c, sys, found),
+        .requests => self.requestsPage(c, sys, avatars, found),
         .invite => self.invitePage(c, sys, avatars, room, found),
         .banned => {
             ui.text(c, "Banned users", .{ .size = sys.scaleFont(16), .weight = .semibold });

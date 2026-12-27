@@ -7,6 +7,11 @@
 - Spoilers are hidden until you click them, also those of `/spoiler`, and hidden again with another click. Quotes, notifications, search results and **Copy text** leave the hidden text out.
 - **View source** in the menu of a message shows its JSON, for an encrypted one before and after decryption, and copies it. Keys and tokens are left out.
 - **Report…** in the menu of a message and **Report user…** on the card of a person tell the administrators of your homeserver, with a reason if you like.
+- **History and encryption** in the settings of a room chooses who can read its history and whether guests can join, and enables encryption, which cannot be turned off again.
+- **Permissions** in the settings of a room or Space sets the level that sending, inviting, removing, banning, deleting, notifying everyone and changing settings need. What other clients set there stays.
+- People who ask to join a room show under **Join requests** in its settings, with their reason, and as a number above the conversation. Approve or reject them, if you are allowed to.
+- **Mark as unread** in the right-click menu of a room puts a dot on it in the room list, at Home and in Notifications, also in your other clients. It goes away when you open the room, write in it or choose **Mark as read**.
+- Upgrade a room to a newer version from its settings, which show the version. A replaced room says so instead of taking messages and leads to the new one, which links back to the older messages.
 - Sort rooms into sections: **Section** in the right-click menu of a room moves it to **Low priority** or to a section of your own. Your other clients see the same tags. Click the heading of a section to fold it, and it then says how many messages are new. Choose the order under **Settings → Chat**.
 - Favourite Spaces come first on the rail, at Home and in its favourites. Right-click one to move it up or down.
 - The card of a person has **Favourite** for your direct chat with them.

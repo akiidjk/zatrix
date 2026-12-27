@@ -1,0 +1,340 @@
+//! History visibility, guests, encryption, permissions and requests to join in the settings of a room,
+//! against the loopback homeserver.
+const std = @import("std");
+const ui = @import("nanoui").ui;
+const design = @import("design.zig");
+const Inbox = @import("Inbox.zig");
+const moderation_test = @import("moderation_test.zig");
+const App = moderation_test.App;
+const Party = moderation_test.Party;
+const lastBody = moderation_test.lastBody;
+const io = std.testing.io;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
+const Text = []const u8;
+
+const alice = "@alice:matrix.test";
+const bob = "@bob:matrix.test";
+const eve = "@eve:matrix.test";
+const room = "!room:matrix.test";
+const space = "!space:matrix.test";
+const rooms_path = "/_matrix/client/v3/rooms/%21room%3Amatrix.test/";
+const put_state = "PUT " ++ rooms_path ++ "state/";
+const admin = "{\"users\":{\"" ++ alice ++ "\":100}}";
+const guest = "{\"users\":{\"" ++ bob ++ "\":100}}";
+
+fn manage(app: *App, id: Text, tab: @FieldType(@import("ui/Moderation.zig"), "full_tab")) void {
+    app.state.workspace.side_panel_open = false;
+    app.state.workspace.manage(id, tab);
+    app.frame();
+}
+
+fn addSpace(app: *App) !void {
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        try app.hub.rooms.append(app.hub.arena.allocator(), .{ .id = space, .encrypted = false, .members = &.{alice} });
+    }
+    try app.hub.setState(space, "m.room.create", "", alice, "{\"room_version\":\"11\",\"type\":\"m.space\"}");
+    try app.hub.setState(space, "m.room.member", alice, alice, "{\"membership\":\"join\"}");
+    try app.hub.setState(space, "m.room.power_levels", "", alice, admin);
+    try app.hub.setState(space, "m.room.name", "", alice, "{\"name\":\"Garden\"}");
+    for (0..4000) |_| {
+        app.frame();
+        for (app.state.workspace.worker.rooms.spaces) |s| if (std.mem.eql(u8, s.title, "Garden")) return;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    return error.Timeout;
+}
+
+test "who can read the history is chosen, saved, and shown once the sync has it" {
+    var app: App = undefined;
+    try app.start(alice, admin);
+    defer app.deinit();
+    const path = put_state ++ "m.room.history_visibility";
+    manage(&app, room, .advanced);
+    // Without the event, rooms share their history.
+    try app.waitText("All members");
+    try expectEqual(.shared, app.state.workspace.moderation.state().?.history.?);
+
+    try app.click("Members since they joined");
+    try expectEqual(0, app.hub.count(path));
+    app.escape();
+    try expect(!app.tester.hasText("Save who can read") and app.state.workspace.managed_id != null);
+    try app.click("Members since they joined");
+    try app.click("Save who can read");
+    try app.waitGone("Save who can read");
+    try expectEqualStrings("{\"history_visibility\":\"joined\"}", try lastBody(&app.hub, path));
+    for (0..4000) |_| {
+        app.frame();
+        if (app.state.workspace.moderation.state().?.history == .joined) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+
+    try app.click("Anyone");
+    try expect(app.tester.hasText("Anyone will be able to read new messages, without an account and without joining."));
+    app.hub.fault = .{ .match = path, .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"synthetic\"}" };
+    try app.click("Save who can read");
+    try app.waitText("Could not change who can read the history: not allowed");
+    try expectEqual(2, app.hub.count(path));
+}
+
+test "guests are allowed and forbidden again" {
+    var app: App = undefined;
+    try app.start(alice, admin);
+    defer app.deinit();
+    const path = put_state ++ "m.room.guest_access";
+    manage(&app, room, .advanced);
+    try app.waitText("Allow guests");
+    try app.click("Allow guests");
+    try app.waitText("Forbid guests");
+    try expectEqualStrings("{\"guest_access\":\"can_join\"}", try lastBody(&app.hub, path));
+    try app.click("Forbid guests");
+    try app.waitText("Allow guests");
+    try expectEqualStrings("{\"guest_access\":\"forbidden\"}", try lastBody(&app.hub, path));
+}
+
+test "without the power for it, the settings only say how things are" {
+    var app: App = undefined;
+    try app.start(bob, guest);
+    defer app.deinit();
+    try app.hub.setState(room, "m.room.history_visibility", "", bob, "{\"history_visibility\":\"invited\"}");
+    try app.hub.setState(room, "m.room.guest_access", "", bob, "{\"guest_access\":\"can_join\"}");
+    try app.hub.setState(room, "m.room.member", eve, eve, "{\"membership\":\"knock\"}");
+    manage(&app, room, .advanced);
+    try app.waitText("Members since they were invited");
+    try app.waitText("Guest access: people without an account can join, if the room is public.");
+    try expect(app.tester.hasText("Room version 11"));
+    for ([_]Text{ "All members", "Anyone", "Allow guests", "Forbid guests", "Enable encryption", "Upgrade room…" }) |label| try expect(!app.tester.hasText(label));
+    try app.click("Permissions");
+    try expect(app.tester.hasText("Ban people") and !app.tester.hasText("Edit permissions"));
+    // Everyone may invite here, and only bob may remove.
+    try app.waitText("Join requests (1)");
+    try app.click("Join requests (1)");
+    try expect(app.tester.hasText("Approve") and !app.tester.hasText("Reject"));
+    try app.hub.setState(room, "m.room.power_levels", "", bob, "{\"invite\":50,\"users\":{\"" ++ bob ++ "\":100}}");
+    try app.waitText("You are not allowed to answer these requests.");
+    try expect(!app.tester.hasText("Approve"));
+    app.escape();
+    try expect(app.state.workspace.managed_id == null);
+    for (app.tester.ctx.a11y_items.items) |item| try expect(!std.mem.eql(u8, item.label, "Join requests (1)"));
+}
+
+test "encryption is enabled after a question, and then cannot be turned off" {
+    var app: App = undefined;
+    try app.start(alice, admin);
+    defer app.deinit();
+    const path = put_state ++ "m.room.encryption";
+    manage(&app, room, .advanced);
+    try app.waitText("Enable encryption");
+    try app.click("Enable encryption");
+    try expect(app.tester.hasText("Once enabled, encryption cannot be turned off in this room."));
+    try app.click("Cancel");
+    try expectEqual(0, app.hub.count(path));
+    try app.click("Enable encryption");
+    try app.click("Confirm encryption");
+    try app.waitText("Encrypted (cannot be disabled)");
+    try expectEqual(1, app.hub.count(path));
+    try expectEqualStrings("{\"algorithm\":\"m.megolm.v1.aes-sha2\"}", try lastBody(&app.hub, path));
+    try expect(!app.tester.hasText("Enable encryption") and !app.tester.hasText("Confirm encryption"));
+}
+
+test "a Space has no history, guests or encryption to set, and the worker refuses to encrypt it" {
+    var app: App = undefined;
+    try app.start(alice, admin);
+    defer app.deinit();
+    try addSpace(&app);
+    manage(&app, space, .advanced);
+    try app.waitText("Room version 11");
+    for ([_]Text{ "Who can read the history", "Guests", "Encryption", "Enable encryption", "Upgrade room…" }) |label| try expect(!app.tester.hasText(label));
+
+    const ws = &app.state.workspace;
+    const id = ws.worker.submit(.{ .enable_encryption = .{ .room_id = space } }).?;
+    var done = false;
+    for (0..4000) |_| {
+        app.frame();
+        done = !ws.worker.hasPendingActions() and ws.worker.next_request_id > id and ws.worker.isSyncWaiting();
+        if (done) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try expect(done);
+    try expectEqual(0, app.hub.count("m.room.encryption"));
+}
+
+test "the worker never replaces the encryption that a room already has" {
+    var party: Party = undefined;
+    try party.start();
+    defer party.deinit();
+    try moderation_test.govern(&party.hub, alice, admin);
+    try party.synced(alice);
+    // Set elsewhere, and not synced yet.
+    try party.hub.setState(room, "m.room.encryption", "", bob, "{\"algorithm\":\"m.megolm.v1.aes-sha2\",\"rotation_period_ms\":1000}");
+    try party.expect(.{ .enable_encryption = .{ .room_id = room } }, null);
+    try expectEqual(0, party.hub.count("PUT "));
+}
+
+const rich_levels = "{\"users\":{\"" ++ alice ++ "\":100,\"" ++ bob ++ "\":25},\"events\":{\"m.room.name\":60,\"org.example.vote\":7},\"ban\":50,\"notifications\":{\"room\":50,\"org.example.loud\":3},\"org.example.big\":123456789012345678901234567890,\"org.example.note\":{\"keep\":[true,null]}}";
+
+test "new levels go into what the server has, and everything else stays as it is" {
+    var party: Party = undefined;
+    try party.start();
+    defer party.deinit();
+    try moderation_test.govern(&party.hub, alice, rich_levels);
+    try party.synced(alice);
+    const path = put_state ++ "m.room.power_levels";
+    try party.expect(.{ .set_power_levels = .{ .room_id = room, .changes = &.{
+        .{ .threshold = .ban, .level = 75 },
+        .{ .threshold = .events_default, .level = -5 },
+        .{ .threshold = .notify_room, .level = 20 },
+    } } }, null);
+    const expected = "{\"users\":{\"" ++ alice ++ "\":100,\"" ++ bob ++ "\":25},\"events\":{\"m.room.name\":60,\"org.example.vote\":7},\"ban\":75,\"notifications\":{\"room\":20,\"org.example.loud\":3},\"org.example.big\":123456789012345678901234567890,\"org.example.note\":{\"keep\":[true,null]},\"events_default\":-5}";
+    try expectEqualStrings(expected, try lastBody(&party.hub, path));
+
+    // What is there already is not sent again.
+    try party.expect(.{ .set_power_levels = .{ .room_id = room, .changes = &.{.{ .threshold = .ban, .level = 75 }} } }, null);
+    try expectEqual(1, party.hub.count(path));
+    try party.expect(.{ .set_power_levels = .{ .room_id = room, .changes = &.{.{ .threshold = .ban, .level = 101 }} } }, .forbidden);
+    try party.expect(.{ .set_power_levels = .{ .room_id = room, .changes = &.{.{ .threshold = .ban, .level = 1 << 53 }} } }, .invalid_request);
+    try party.hub.setState(room, "m.room.power_levels", "", bob, "{\"kick\":\"everyone\"}");
+    try party.expect(.{ .set_power_levels = .{ .room_id = room, .changes = &.{.{ .threshold = .ban, .level = 10 }} } }, .unusable_power_levels);
+    try expectEqual(1, party.hub.count(path));
+}
+
+test "a level above the own one stays, whatever the room version checks" {
+    var party: Party = undefined;
+    try party.start();
+    defer party.deinit();
+    const levels = "{\"users\":{\"" ++ alice ++ "\":60},\"state_default\":50,\"ban\":90,\"notifications\":{\"room\":80}}";
+    try party.hub.setState(room, "m.room.create", "", bob, "{\"room_version\":\"5\",\"creator\":\"" ++ bob ++ "\"}");
+    try party.hub.setState(room, "m.room.power_levels", "", bob, levels);
+    try party.synced(alice);
+    for ([_]Inbox.Moderation.LevelChange{
+        .{ .threshold = .ban, .level = 50 },
+        .{ .threshold = .notify_room, .level = 50 },
+        .{ .threshold = .invite, .level = 61 },
+    }) |change| try party.expect(.{ .set_power_levels = .{ .room_id = room, .changes = &.{change} } }, .forbidden);
+    try expectEqual(0, party.hub.count("PUT "));
+    try party.expect(.{ .set_power_levels = .{ .room_id = room, .changes = &.{.{ .threshold = .invite, .level = 60 }} } }, null);
+}
+
+test "the permissions are edited, checked while typing, and keep changes from elsewhere" {
+    var app: App = undefined;
+    try app.start(alice, "{\"users\":{\"" ++ alice ++ "\":60},\"redact\":90,\"events\":{\"org.example.vote\":7}}");
+    defer app.deinit();
+    const moderation = &app.state.workspace.moderation;
+    const fields = &moderation.level_fields;
+    const at = struct {
+        fn of(threshold: Inbox.Moderation.Threshold) usize {
+            return @backingInt(threshold);
+        }
+    }.of;
+    const path = put_state ++ "m.room.power_levels";
+    manage(&app, room, .permissions);
+    try app.waitText("Edit permissions");
+    for ([_]Text{ "Send messages", "Default user role", "Change room settings", "Invite people", "Remove people", "Ban people", "Delete messages of others", "Notify everyone with @room", "50 · Moderator" }) |label| try expect(app.tester.hasText(label));
+    try app.click("Edit permissions");
+    // Out of reach, so it has no field.
+    try expect(app.tester.hasText("90") and fields[at(.redact)].last_id == 0);
+
+    for ([_]Text{ "", "ten", "1.5", "+5", "99999999999999999999", "9007199254740992" }) |wrong| {
+        fields[at(.invite)].set(wrong);
+        app.frame();
+        try expect(app.tester.hasText("Enter a whole number."));
+        try app.click("Save permissions");
+    }
+    fields[at(.invite)].set("61");
+    app.frame();
+    try expect(app.tester.hasText("Your own level is 60, so you cannot go higher."));
+    try app.click("Save permissions");
+    try expectEqual(0, app.hub.count(path));
+
+    // Meanwhile someone else changes another level.
+    try app.hub.setState(room, "m.room.power_levels", "", bob, "{\"users\":{\"" ++ alice ++ "\":60},\"redact\":90,\"events\":{\"org.example.vote\":7},\"kick\":40}");
+    for (0..4000) |_| {
+        app.frame();
+        if (moderation.state().?.levels.?.values[at(.kick)] == 40) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    fields[at(.invite)].set(" 50 ");
+    app.frame();
+    try app.click("Save permissions");
+    try app.waitText("Edit permissions");
+    try expectEqualStrings("{\"users\":{\"" ++ alice ++ "\":60},\"redact\":90,\"events\":{\"org.example.vote\":7},\"kick\":40,\"invite\":50}", try lastBody(&app.hub, path));
+
+    try app.click("Edit permissions");
+    app.escape();
+    try expect(app.tester.hasText("Edit permissions") and app.state.workspace.managed_id != null);
+}
+
+test "a request to join shows who asks and why, and is approved or rejected" {
+    var app: App = undefined;
+    try app.start(alice, admin);
+    defer app.deinit();
+    app.state.workspace.side_panel_open = false;
+    try app.hub.setState(room, "m.room.member", eve, eve, "{\"membership\":\"knock\",\"displayname\":\"Eve\",\"reason\":\"We met at the fair\"}");
+    try app.hub.setState(room, "m.room.member", "@mallory:matrix.test", "@mallory:matrix.test", "{\"membership\":\"knock\"}");
+    // The header of the room leads there.
+    for (0..4000) |_| {
+        app.frame();
+        if (app.clickLabel("Join requests (2)")) |_| break else |_| {}
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try expect(app.state.workspace.managed_id != null);
+    for ([_]Text{ "Eve", eve, "We met at the fair", "@mallory:matrix.test" }) |text| try app.waitText(text);
+
+    // The first is the one of eve.
+    const first = app.tester.findText("Eve").?.y < app.tester.findText("@mallory:matrix.test").?.y;
+    try expect(first);
+    try app.click("Approve");
+    try app.waitText("Join requests (1)");
+    try expectEqualStrings("{\"user_id\":\"" ++ eve ++ "\"}", try lastBody(&app.hub, "POST " ++ rooms_path ++ "invite"));
+
+    app.state.workspace.moderation.knock_reason.set("Members only");
+    app.frame();
+    app.hub.fault = .{ .match = "/kick", .status = "500 Internal Server Error" };
+    try app.click("Reject");
+    try app.waitText("Could not reject the request: server error");
+    try app.click("Retry");
+    try app.waitText("Nobody asks to join.");
+    try expectEqualStrings("{\"user_id\":\"@mallory:matrix.test\",\"reason\":\"Members only\"}", try lastBody(&app.hub, "POST " ++ rooms_path ++ "kick"));
+    try expectEqual(1, app.hub.count(rooms_path ++ "invite"));
+}
+
+test "the new pages of the room settings fit every theme and width" {
+    var app: App = undefined;
+    try app.start(alice, admin);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    try app.hub.setState(room, "m.room.member", eve, eve, "{\"membership\":\"knock\",\"displayname\":\"Eve\",\"reason\":\"We met at the fair\"}");
+    const Page = struct { @FieldType(@import("ui/Moderation.zig"), "full_tab"), Text, []const Text };
+    for (0..design.presets.len) |preset| for ([_][2]f32{ .{ 1440, 900 }, .{ 1040, 720 }, .{ 700, 700 }, .{ 375, 700 } }) |size| {
+        app.state.gallery.preset = preset;
+        t.resize(size[0], size[1]);
+        ws.show_room = true;
+        for ([_]Page{
+            .{ .advanced, "Who can read the history", &.{ "Anyone", "Members since they were invited", "Allow guests", "Enable encryption", "Upgrade room…" } },
+            .{ .permissions, "Edit permissions", &.{ "Edit permissions", "Notify everyone with @room" } },
+            .{ .requests, "Approve", &.{ "Approve", "Reject", "We met at the fair" } },
+        }) |page| {
+            manage(&app, room, page[0]);
+            try app.waitText(page[1]);
+            const margin: f32 = if (size[0] < 780) 8 else 24;
+            for (page[2]) |label| {
+                const rect = t.findText(label) orelse return error.Missing;
+                try expect(rect.w > 0 and rect.x >= margin and rect.x + rect.w <= size[0] - margin);
+            }
+            if (page[0] == .permissions) {
+                try app.click("Edit permissions");
+                for (ws.moderation.level_fields) |field| {
+                    const rect = t.ctx.rects.get(field.last_id) orelse return error.Missing;
+                    try expect(rect.w >= 60 and rect.x + rect.w <= size[0] - margin);
+                }
+                app.escape();
+            }
+            app.escape();
+            try expect(ws.managed_id == null);
+        }
+    };
+}

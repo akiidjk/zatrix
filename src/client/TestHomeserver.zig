@@ -352,7 +352,7 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     }
     if (std.mem.eql(u8, path, "createRoom")) return self.createRoom(user, body);
     if (std.mem.startsWith(u8, path, "join/")) {
-        const id = std.Uri.percentDecodeInPlace(try a.dupe(u8, path["join/".len..]));
+        const id = std.Uri.percentDecodeInPlace(try a.dupe(u8, std.mem.sliceTo(path["join/".len..], '?')));
         for (self.invites.items, 0..) |entry, index| if (std.mem.eql(u8, entry.room, id) and std.mem.eql(u8, entry.user, user)) {
             _ = self.invites.orderedRemove(index);
             try self.rooms.append(a, .{ .id = entry.room, .encrypted = false, .members = try a.dupe(Text, &.{ entry.sender, user }) });
@@ -466,9 +466,10 @@ fn roomRequest(self: *TestHomeserver, method: Text, user: Text, device: Text, pa
         if (std.mem.eql(u8, room.id, id)) break room;
     } else return not_found;
     const action = path[slash + 1 ..];
-    if (std.mem.startsWith(u8, action, "state/m.room.encryption")) {
-        return if (room.encrypted) .{ .status = "200 OK", .body = "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}" } else not_found;
+    if (std.mem.startsWith(u8, action, "state/m.room.encryption") and std.mem.eql(u8, method, "GET") and room.encrypted) {
+        return .{ .status = "200 OK", .body = "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}" };
     }
+    if (std.mem.eql(u8, action, "upgrade")) return self.upgrade(room, user, body);
     if (std.mem.startsWith(u8, action, "state/")) {
         var parts = std.mem.splitScalar(u8, action["state/".len..], '/');
         const kind = std.Uri.percentDecodeInPlace(try a.dupe(u8, parts.next().?));
@@ -558,6 +559,20 @@ fn roomRequest(self: *TestHomeserver, method: Text, user: Text, device: Text, pa
     return reply(a, .{ .event_id = event_id });
 }
 
+/// Only the user is in the new room, as the others have to join it.
+fn upgrade(self: *TestHomeserver, old: Room, user: Text, body: Value) !TestServer.Reply {
+    const a = self.arena.allocator();
+    const id = try std.fmt.allocPrint(a, "!upgraded{d}:matrix.test", .{self.rooms.items.len});
+    try self.rooms.append(a, .{ .id = id, .encrypted = old.encrypted, .members = try a.dupe(Text, &.{user}) });
+    _ = try self.addState(id, "m.room.create", "", user, try toValue(a, .{ .room_version = body.object.get("new_version").?, .predecessor = .{ .room_id = old.id } }));
+    _ = try self.addState(id, "m.room.member", user, user, try toValue(a, .{ .membership = "join" }));
+    for ([_]Text{ "m.room.power_levels", "m.room.name" }) |kind| {
+        if (self.stateContent(old.id, kind, "")) |content| _ = try self.addState(id, kind, "", user, content);
+    }
+    _ = try self.addState(old.id, "m.room.tombstone", "", user, try toValue(a, .{ .body = "This room has been replaced", .replacement_room = id }));
+    return reply(a, .{ .replacement_room = id });
+}
+
 fn createRoom(self: *TestHomeserver, user: Text, body: Value) !TestServer.Reply {
     const a = self.arena.allocator();
     const id = try std.fmt.allocPrint(a, "!created{d}:matrix.test", .{self.rooms.items.len});
@@ -638,6 +653,10 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
         }
         // In every sync, like `m.direct`.
         if (was_tagged) try tags.append(a, try toValue(a, .{ .type = "m.tag", .content = .{ .tags = Value{ .object = tagged } } }));
+        const data_prefix = try std.fmt.allocPrint(a, "user/{f}/rooms/{f}/account_data/", .{ std.fmt.alt(std.Uri.Component{ .raw = user }, .formatEscaped), std.fmt.alt(std.Uri.Component{ .raw = room.id }, .formatEscaped) });
+        for (self.account_data.keys(), self.account_data.values()) |key, content| {
+            if (std.mem.cutPrefix(u8, key, data_prefix)) |kind| try tags.append(a, try toValue(a, .{ .type = kind, .content = content }));
+        }
         var ephemeral: std.ArrayList(Value) = .empty;
         for (self.receipts.items[since[4]..]) |receipt| if (std.mem.eql(u8, receipt.room, room.id)) try ephemeral.append(a, try toValue(a, .{ .type = "m.receipt", .content = receipt.content }));
         const unread = if (self.unread) |unread| (if (std.mem.eql(u8, unread.room, room.id)) unread.count else 0) else 0;

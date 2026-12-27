@@ -91,15 +91,15 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
         var waiting: usize = 0;
         // Those that name the user come first.
         for ([_]bool{ true, false }) |mentions| for (data.rooms) |room| {
-            if ((room.highlight_count > 0) != mentions or !mentions and room.notification_count == 0) continue;
+            if ((room.highlight_count > 0) != mentions or !mentions and !room.isUnread()) continue;
             waiting += 1;
             if (waiting > max_waiting) continue;
             ui.key(c, c.print("home-new:{s}", .{room.id}));
             const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();
-            design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, detail(c, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false);
+            design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, detail(c, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread);
             row.end();
             pick(c, row, room.id, data.is_live, &action);
-            if (room.encrypted) design.describeEncrypted(c, row);
+            design.describeRoom(c, row, room.encrypted, room.marked_unread);
         };
         if (waiting > max_waiting) ui.text(c, c.print("And {d} more, in the list of rooms", .{waiting - max_waiting}), .{ .size = 12, .color = tk.on_surface_variant });
         if (waiting == 0) {
@@ -128,6 +128,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
                 .about = detail(c, room),
                 .unread = room.notification_count,
                 .mentions = room.highlight_count,
+                .marked = room.marked_unread,
                 .avatar_url = room.avatar_url,
             }, data, &action);
         };
@@ -148,10 +149,12 @@ fn spaceCard(c: *ui.Context, sys: design.System, compact: bool, space: Inbox.Spa
     var joined: usize = 0;
     var unread: u64 = 0;
     var mentions: u64 = 0;
+    var marked = false;
     for (data.rooms) |room| if (space.contains(room.id)) {
         joined += 1;
         unread += room.notification_count;
         mentions += room.highlight_count;
+        marked = marked or room.marked_unread;
     };
     card(c, sys, compact, .{
         .id = space.id,
@@ -159,6 +162,7 @@ fn spaceCard(c: *ui.Context, sys: design.System, compact: bool, space: Inbox.Spa
         .about = if (joined == 1) "1 room of yours" else c.print("{d} rooms of yours", .{joined}),
         .unread = unread,
         .mentions = mentions,
+        .marked = marked,
         .avatar_url = space.avatar_url,
     }, data, action);
 }
@@ -179,7 +183,7 @@ fn detail(c: *ui.Context, room: Inbox.Room) Text {
     };
 }
 
-fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64, avatar_url: ?Text = null }, data: Data, action: *Action) void {
+fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64, marked: bool, avatar_url: ?Text = null }, data: Data, action: *Action) void {
     const tk = sys.tokens;
     ui.key(c, c.print("home-card:{s}", .{of.id}));
     var box = ui.div(c).row().p(12).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
@@ -192,9 +196,9 @@ fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text
     ui.text(c, of.about, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
     col.end();
     const count = if (of.mentions > 0) of.mentions else of.unread;
-    if (count > 0) design.badge(c, c.print("{s}{d}", .{ if (of.mentions > 0) "@" else "", count }), if (of.mentions > 0) tk.mention else tk.surface_highest, if (of.mentions > 0) tk.on_mention else sys.theme.text, null);
+    if (count > 0) design.badge(c, c.print("{s}{d}", .{ if (of.mentions > 0) "@" else "", count }), if (of.mentions > 0) tk.mention else tk.surface_highest, if (of.mentions > 0) tk.on_mention else sys.theme.text, null) else if (of.marked) design.unreadDot(c, sys);
     box.end();
-    ui.access.describe(c, box.index, .{ .role = .button, .label = design.clip(of.title) });
+    ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("{s}{s}", .{ design.clip(of.title), if (of.marked) ", " ++ design.marked_label else "" }) });
     pick(c, box, of.id, data.is_live, action);
 }
 

@@ -51,6 +51,10 @@ pub const Request = union(enum) {
     set_tag: SetTag,
     /// Lists the room as a direct chat with the user, or as none if that is null.
     mark_direct: Direct.Mark,
+    /// Marks the room as unread for the user on all devices, or takes that back.
+    set_marked_unread: struct { room_id: Text, unread: bool },
+    /// Replaces the room with a new one of another version. The answer is its ID.
+    upgrade_room: struct { room_id: Text, version: Text },
     /// Hides what a user writes, on all devices of the account.
     set_ignored_user: Ignored.Change,
     /// Lists a room in a Space, or takes it out. The room itself does not change.
@@ -76,6 +80,12 @@ pub const Request = union(enum) {
         /// Whose members may join, for `.spaces`.
         spaces: []const Text = &.{},
     },
+    set_history_visibility: struct { room_id: Text, visibility: Moderation.History },
+    set_guest_access: struct { room_id: Text, can_join: bool },
+    /// Cannot be undone. Does nothing in a room that is encrypted already.
+    enable_encryption: struct { room_id: Text },
+    /// Changes only these levels, and keeps the rest of what the server has.
+    set_power_levels: struct { room_id: Text, changes: []const Moderation.LevelChange },
     /// The main address, whole or only its name. Empty for none. The server must be the own one.
     set_room_address: struct { room_id: Text, address: Text },
     /// One page of the server search.

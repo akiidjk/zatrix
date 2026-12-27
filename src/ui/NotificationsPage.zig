@@ -37,7 +37,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
 
     var total = data.invites.len;
     for (data.rooms) |room| {
-        if (room.highlight_count > 0 or room.notification_count > 0) total += 1;
+        if (room.isUnread()) total += 1;
     }
 
     if (total == 0) {
@@ -61,15 +61,15 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
     for ([_]Text{ "Mentions", "Unread" }, [_]bool{ true, false }) |heading, mentions| {
         var first = true;
         for (data.rooms) |room| {
-            if ((room.highlight_count > 0) != mentions or (!mentions and room.notification_count == 0)) continue;
+            if ((room.highlight_count > 0) != mentions or (!mentions and !room.isUnread())) continue;
             if (first) ui.text(c, heading, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             first = false;
             ui.key(c, c.print("np:{s}", .{room.id}));
             const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();
-            design.roomRow(c, sys, Workspace.initial(room.title), null, null, room.title, null, null, room.notification_count, room.highlight_count, room.encrypted, false, false, false);
+            design.roomRow(c, sys, Workspace.initial(room.title), null, null, room.title, null, null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread);
             const clicked = c.interact(row.index, .{ .focusable = true }).clicked;
             row.end();
-            if (room.encrypted) design.describeEncrypted(c, row);
+            design.describeRoom(c, row, room.encrypted, room.marked_unread);
             if (clicked) action = .{ .open = room.id };
         }
     }

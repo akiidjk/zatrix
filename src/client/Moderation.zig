@@ -52,6 +52,47 @@ pub const Access = enum {
     }
 };
 
+/// Who can read what was written before they joined, as in `m.room.history_visibility`.
+pub const History = enum { world_readable, shared, invited, joined };
+
+/// The levels that the settings change, each needed for something or given to someone.
+pub const Threshold = enum {
+    users_default,
+    events_default,
+    state_default,
+    invite,
+    kick,
+    ban,
+    redact,
+    /// `notifications.room`, for `@room`.
+    notify_room,
+
+    fn of(self: Threshold, levels: ce.PowerLevels) i64 {
+        return switch (self) {
+            .users_default => levels.users_default orelse 0,
+            .events_default => levels.events_default orelse 0,
+            .state_default => levels.state_default orelse 50,
+            .invite => levels.inviteLevel(),
+            .kick => levels.kickLevel(),
+            .ban => levels.banLevel(),
+            .redact => levels.redactLevel(),
+            .notify_room => levels.notificationLevel("room").?,
+        };
+    }
+};
+
+pub const LevelChange = struct { threshold: Threshold, level: i64 };
+
+/// What canonical JSON can hold.
+pub const max_level = (1 << 53) - 1;
+
+pub const Levels = struct {
+    /// Indexed by `Threshold`.
+    values: [std.enums.values(Threshold).len]i64,
+    /// Of the account. The most there is for a creator of a version 12 room.
+    own: i64,
+};
+
 /// What the side panel shows. Only this is checked, never every member.
 pub const Focus = struct { room_id: Text, user_id: ?Text = null, bans: bool = false };
 
@@ -122,6 +163,9 @@ pub const Member = struct {
 
 pub const Ban = struct { user_id: Text, display_name: ?Text = null, unban: Decision };
 
+/// Someone who asks to join.
+pub const Knock = struct { user_id: Text, display_name: ?Text = null, reason: ?Text = null, reject: Decision };
+
 pub const State = struct {
     room_id: Text,
     name: Text = "",
@@ -131,6 +175,18 @@ pub const State = struct {
     avatar_url: ?Text = null,
     /// Null if it is unknown.
     version: ?u8 = null,
+    /// The version as the room names it. Null without a readable `m.room.create`.
+    version_name: ?Text = null,
+    /// Null for a value that no specification has.
+    history: ?History = .shared,
+    guests_can_join: bool = false,
+    /// Null when the power levels are missing or malformed.
+    levels: ?Levels = null,
+    set_history: Decision,
+    set_guests: Decision,
+    encrypt: Decision,
+    set_levels: Decision,
+    upgrade: Decision,
     join_rule: ?ce.JoinRule = null,
     set_name: Decision,
     set_topic: Decision,
@@ -141,6 +197,7 @@ pub const State = struct {
     redact_others: Decision,
     pin: Decision,
     invited: []const Inbox.RoomMember = &.{},
+    knocks: []const Knock = &.{},
     banned_count: usize = 0,
     /// Filled while `Focus.bans`.
     banned: []const Ban = &.{},
@@ -170,23 +227,52 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
         .redact_others = try check.can(.{ .redact = other }),
         .pin = try check.can(.{ .send_state = .{ .event_type = "m.room.pinned_events" } }),
         .avatar_url = try Inbox.avatarUrl(keep, room),
+        .set_history = try check.can(.{ .send_state = .{ .event_type = "m.room.history_visibility" } }),
+        .set_guests = try check.can(.{ .send_state = .{ .event_type = "m.room.guest_access" } }),
+        .encrypt = try check.can(.{ .send_state = .{ .event_type = "m.room.encryption" } }),
+        .set_levels = try check.can(.{ .send_state = .{ .event_type = "m.room.power_levels" } }),
+        .upgrade = try check.can(.{ .send_state = .{ .event_type = "m.room.tombstone" } }),
     };
     if (try stateContent(a, room, "m.room.name")) |content| state.name = try keep.dupe(u8, Inbox.string(content, "name") orelse "");
     if (try stateContent(a, room, "m.room.topic")) |content| state.topic = try keep.dupe(u8, Inbox.string(content, "topic") orelse "");
     if (try stateContent(a, room, "m.room.canonical_alias")) |content| state.address = try keep.dupe(u8, Inbox.string(content, "alias") orelse "");
     if (try decode(a, room, "m.room.create", "")) |event| if (ce.Create.parse(event)) |create| {
-        if (create.room_version == .known) state.version = create.room_version.known;
+        switch (create.room_version) {
+            .known => |number| {
+                state.version = number;
+                state.version_name = try std.fmt.allocPrint(keep, "{d}", .{number});
+            },
+            .unknown => |name| state.version_name = try keep.dupe(u8, name),
+        }
+        if (try decode(a, room, "m.room.power_levels", "")) |levels_event| if (ce.PowerLevels.parse(levels_event, create.room_version)) |levels| {
+            var found: Levels = .{ .values = undefined, .own = if (create.room_version.hasAdditionalCreators() and create.isCreator(me)) max_level else levels.userLevel(me) };
+            for (&found.values, std.enums.values(Threshold)) |*value, threshold| value.* = threshold.of(levels);
+            state.levels = found;
+        } else |_| {};
     } else |_| {};
+    if (try stateContent(a, room, "m.room.history_visibility")) |content| {
+        state.history = std.meta.stringToEnum(History, Inbox.string(content, "history_visibility") orelse "");
+    }
+    if (try stateContent(a, room, "m.room.guest_access")) |content| {
+        state.guests_can_join = std.mem.eql(u8, Inbox.string(content, "guest_access") orelse "", "can_join");
+    }
     if (try decode(a, room, "m.room.join_rules", "")) |event| {
         if (ce.JoinRules.parse(event)) |rules| state.join_rule = rules.rule else |_| {}
     }
 
     var invited: std.ArrayList(Inbox.RoomMember) = .empty;
     var banned: std.ArrayList(Ban) = .empty;
+    var knocks: std.ArrayList(Knock) = .empty;
     for (room.state.keys(), room.state.values()) |key, raw| {
         if (!std.mem.eql(u8, key.event_type, "m.room.member")) continue;
         const member = try parseMember(a, raw) orelse continue;
         if (member.membership == .ban) state.banned_count += 1;
+        if (member.membership == .knock) try knocks.append(keep, .{
+            .user_id = try keep.dupe(u8, member.user_id.bytes),
+            .display_name = if (member.displayname) |text| try keep.dupe(u8, text) else null,
+            .reason = if (member.reason) |text| try keep.dupe(u8, text) else null,
+            .reject = try check.can(.{ .kick = member.user_id }),
+        });
         if (member.membership != .invite and !(member.membership == .ban and focus.bans)) continue;
         const user_id = try keep.dupe(u8, member.user_id.bytes);
         const name: ?Text = if (member.displayname) |text| try keep.dupe(u8, text) else null;
@@ -196,6 +282,7 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
     }
     state.invited = invited.items;
     state.banned = banned.items;
+    state.knocks = knocks.items;
     if (focus.user_id) |user_id| if (try selected(check, user_id)) |found| {
         state.member = found;
         state.member.?.user_id = try keep.dupe(u8, found.user_id);
@@ -347,6 +434,10 @@ pub fn run(
         .pin_message => |r| return try pin(ctx, r.room_id, r.event_id, r.pinned),
         // An empty list would admit nobody.
         .set_join_rule => |r| return if (r.rule == .spaces and r.spaces.len == 0) invalid else try put(ctx, r.room_id, "m.room.join_rules", try accessContent(a, r.rule, r.spaces)),
+        .set_history_visibility => |r| return try put(ctx, r.room_id, "m.room.history_visibility", try std.json.Stringify.valueAlloc(a, .{ .history_visibility = r.visibility }, .{})),
+        .set_guest_access => |r| return try put(ctx, r.room_id, "m.room.guest_access", if (r.can_join) "{\"guest_access\":\"can_join\"}" else "{\"guest_access\":\"forbidden\"}"),
+        .enable_encryption => |r| return try encrypt(ctx, r.room_id),
+        .set_power_levels => |r| return try setLevels(ctx, r.room_id, r.changes),
         .set_room_address => |r| return try setAddress(ctx, r.room_id, r.address),
         else => return null,
     }
@@ -431,11 +522,32 @@ fn read(ctx: Context, room_id: Text, event_type: Text) !Current {
     }
 }
 
-/// Reads the levels right before the change and alters only one entry. Never builds them from
-/// defaults, which would hand out or take away rights.
-fn setRole(ctx: Context, room_id: Text, user_id: Text, role: Role) !Action.Outcome {
-    const unusable: Action.Outcome = .{ .failed = .{ .kind = .unusable_power_levels } };
-    var content = switch (try read(ctx, room_id, "m.room.power_levels")) {
+/// A Space has no messages to encrypt. Settings that another client chose since the last sync stay.
+fn encrypt(ctx: Context, room_id: Text) !Action.Outcome {
+    const room = ctx.rooms.rooms.getPtr(room_id) orelse return .{ .failed = .{ .kind = .forbidden } };
+    // The type of a room never changes, so the synced one is enough. Without it nothing is certain.
+    const event = try decode(ctx.a, room, "m.room.create", "") orelse return invalid;
+    const create = ce.Create.parse(event) catch return invalid;
+    if (create.isSpace()) return invalid;
+    switch (try read(ctx, room_id, "m.room.encryption")) {
+        .content => return .done,
+        .missing => {},
+        .failed => |failure| return .{ .failed = failure },
+    }
+    return put(ctx, room_id, "m.room.encryption", "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}");
+}
+
+const CurrentLevels = union(enum) {
+    /// `content` is what the server has, and `levels` borrows it.
+    found: struct { room: *const SyncStore.Room, content: Value, levels: ce.PowerLevels, own: i64 },
+    failed: Action.Failure,
+};
+
+/// Reads the levels right before a change. Never builds them from defaults, which would hand out or take
+/// away rights.
+fn readLevels(ctx: Context, room_id: Text) !CurrentLevels {
+    const unusable: CurrentLevels = .{ .failed = .{ .kind = .unusable_power_levels } };
+    const content = switch (try read(ctx, room_id, "m.room.power_levels")) {
         .content => |value| value,
         .missing => return unusable,
         .failed => |failure| return if (failure.kind == .invalid_response) unusable else .{ .failed = failure },
@@ -449,17 +561,59 @@ fn setRole(ctx: Context, room_id: Text, user_id: Text, role: Role) !Action.Outco
     try raw.put(ctx.a, "content", content);
     const event = matrix.Event.fromValue(.{ .object = raw }) catch return unusable;
     const levels = ce.PowerLevels.parse(event, version) catch return unusable;
-    // A retry after a lost answer finds the change already made.
-    const current = levels.users.get(user_id);
-    if (switch (role) {
-        .user => current == null,
-        .moderator => current == 50,
-        .admin => current == 100,
-    }) return .done;
-    if (!try withRole(ctx.a, &content, user_id, role)) return unusable;
+    const me = ctx.session.user_id;
+    const is_creator = version.hasAdditionalCreators() and create.?.isCreator(me);
+    return .{ .found = .{ .room = room, .content = content, .levels = levels, .own = if (is_creator) max_level else levels.userLevel(me) } };
+}
+
+fn putLevels(ctx: Context, room_id: Text, room: *const SyncStore.Room, content: Value) !Action.Outcome {
     const own = UserId.parseHistorical(ctx.session.user_id) catch return invalid;
     if (try permissions.check(ctx.a, room, own, own, .{ .set_power_levels = content }) == .denied) return .{ .failed = .{ .kind = .forbidden } };
     return put(ctx, room_id, "m.room.power_levels", try std.json.Stringify.valueAlloc(ctx.a, content, .{}));
+}
+
+/// Alters only the levels that are new, inside the content that the server has.
+fn setLevels(ctx: Context, room_id: Text, changes: []const LevelChange) !Action.Outcome {
+    for (changes) |change| if (change.level > max_level or change.level < -max_level) return invalid;
+    var current = switch (try readLevels(ctx, room_id)) {
+        .found => |found| found,
+        .failed => |failure| return .{ .failed = failure },
+    };
+    var is_new = false;
+    for (changes) |change| {
+        const old = change.threshold.of(current.levels);
+        if (old == change.level) continue;
+        // The rules of older rooms do not check all of them.
+        if (old > current.own or change.level > current.own) return .{ .failed = .{ .kind = .forbidden } };
+        is_new = true;
+        const level: Value = .{ .number_string = try std.fmt.allocPrint(ctx.a, "{d}", .{change.level}) };
+        if (change.threshold != .notify_room) {
+            try current.content.object.put(ctx.a, @tagName(change.threshold), level);
+            continue;
+        }
+        const entry = try current.content.object.getOrPutValue(ctx.a, "notifications", .{ .object = .empty });
+        if (entry.value_ptr.* != .object) return .{ .failed = .{ .kind = .unusable_power_levels } };
+        try entry.value_ptr.object.put(ctx.a, "room", level);
+    }
+    if (!is_new) return .done;
+    return putLevels(ctx, room_id, current.room, current.content);
+}
+
+/// Alters only the entry of the user.
+fn setRole(ctx: Context, room_id: Text, user_id: Text, role: Role) !Action.Outcome {
+    var current = switch (try readLevels(ctx, room_id)) {
+        .found => |found| found,
+        .failed => |failure| return .{ .failed = failure },
+    };
+    // A retry after a lost answer finds the change already made.
+    const level = current.levels.users.get(user_id);
+    if (switch (role) {
+        .user => level == null,
+        .moderator => level == 50,
+        .admin => level == 100,
+    }) return .done;
+    if (!try withRole(ctx.a, &current.content, user_id, role)) return .{ .failed = .{ .kind = .unusable_power_levels } };
+    return putLevels(ctx, room_id, current.room, current.content);
 }
 
 /// Reads the list right before the change, so that pins of others since the last sync stay.

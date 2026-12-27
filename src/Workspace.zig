@@ -426,6 +426,12 @@ sections: Sections = .{},
 create_menu: CreateMenu = .{},
 /// What had the keyboard before a dialog opened, while one is.
 dialog_focus: ?u64 = null,
+/// The open room was marked as unread while the user looks at it, so it stays so until they come back.
+marked_here: bool = false,
+/// Joins the room that replaced another one.
+follow_action_id: ?u64 = null,
+/// That room, opened once a sync has it.
+awaited: ?[]u8 = null,
 /// The room or Space whose settings are open in a dialog.
 managed_id: ?[]u8 = null,
 /// The page they open with.
@@ -965,6 +971,7 @@ const upload_failed = "Could not start the upload.";
 
 /// Why no file can go to the room now.
 fn uploadRefusal(self: *Workspace, room: Inbox.Room) ?Text {
+    if (room.tombstone != null) return "This room has been replaced, so the file was not sent.";
     if (!room.encrypted) return null;
     if (!Inbox.Crypto.enabled) return "This build has no encryption, so the file was not sent.";
     return switch (self.worker.crypto.getStatus()) {
@@ -993,6 +1000,7 @@ fn upload(self: *Workspace, room: Inbox.Room, att: ImageCache.StagedAttachment, 
         .waveform = if (att.voice) |voice| voice.waveform else null,
     } }) orelse return null;
     self.trackTransfer(id, .upload, att.filename, null, .ofRoom(room.id));
+    self.unmark(room.id);
     return id;
 }
 
@@ -1022,6 +1030,7 @@ fn sendTyped(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, dra
             self.send_error = !self.echoes.send(io, &self.worker, room.id, message);
             if (self.send_error) return;
             self.follow_sent = true;
+            self.unmark(room.id);
         },
         .request => |request| {
             const id = self.submitFrom(.ofRoom(room.id), request) orelse return self.setStagedNotice("Could not start the command.");
@@ -1069,6 +1078,45 @@ fn setNotifyMode(self: *Workspace, room: Text, mode: Inbox.PushRules.Mode, place
     const id = self.submitFrom(place, .{ .set_room_notifications = .{ .room_id = room, .mode = mode } }) orelse
         return self.setNotice(place, .failed, "Could not change notifications.");
     self.echoes.setMode(room, mode, id);
+}
+
+/// `place` is where a failure is told, or null to keep quiet.
+fn setMarked(self: *Workspace, room: Text, unread: bool, place: ?Notice.Place) void {
+    const request: Inbox.Action.Request = .{ .set_marked_unread = .{ .room_id = room, .unread = unread } };
+    const id = (if (place) |p| self.submitFrom(p, request) else self.worker.submit(request)) orelse {
+        if (place) |p| self.setNotice(p, .failed, "Could not mark the room.");
+        return;
+    };
+    if (place == null) self.submitSilentAction(id);
+    self.echoes.setMarked(room, unread, id);
+}
+
+/// The user opened the room or wrote in it, so it is not unread any more.
+fn unmark(self: *Workspace, id: Text) void {
+    for (self.worker.rooms.items) |room| {
+        if (std.mem.eql(u8, room.id, id) and self.echoes.isMarked(room)) return self.setMarked(id, false, null);
+    }
+}
+
+/// As `unmark`, except for the room that the user marked while looking at it.
+fn opened(self: *Workspace, id: Text) void {
+    if (!self.marked_here or !std.mem.eql(u8, self.selected orelse "", id)) self.unmark(id);
+}
+
+/// Goes to the room that replaced another one, and joins it first if need be.
+fn followTo(self: *Workspace, rooms: []const Inbox.Room, room: Inbox.Room) void {
+    const next = room.tombstone.?.replacement.?;
+    if (findRoom(rooms, next) != null) return self.goToRoom(next);
+    if (self.follow_action_id != null) return;
+    const via: []const Text = if (room.tombstone.?.server) |server| &.{server} else &.{};
+    self.follow_action_id = self.submitFrom(.ofRoom(room.id), .{ .join_room = .{ .room = next, .via = via } });
+    if (self.follow_action_id == null) self.setNotice(.ofRoom(room.id), .failed, "Could not join the new room.");
+}
+
+fn awaitRoom(self: *Workspace, id: Text) void {
+    const copy = gpa.dupe(u8, id) catch return;
+    if (self.awaited) |old| gpa.free(old);
+    self.awaited = copy;
 }
 
 /// Tells a failure of `request` at `place`, whatever is open by then.
@@ -1174,6 +1222,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.remove_devices.deinit();
     self.verification.deinit();
     if (self.pending_select) |id| gpa.free(id);
+    if (self.awaited) |id| gpa.free(id);
     if (self.selected) |id| gpa.free(id);
     if (self.space_id) |id| gpa.free(id);
     var last_iter = self.last_space_room.iterator();
@@ -1263,6 +1312,9 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
         self.playback.stop();
         self.find.roomChanged();
         self.slash = .{};
+        self.marked_here = false;
+        if (self.awaited) |old| gpa.free(old);
+        self.awaited = null;
     }
     self.keepPage();
     self.reader.deinit(io);
@@ -1823,7 +1875,10 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             .poll_start, .poll_edit, .poll_end => {
                 const place = self.placeOf(act.request);
                 if (!self.polls.complete(&act) and outcome == .failed) self.failNotice(place, outcome.failed.kind);
-                if (outcome != .failed and act.request.send_relation.kind == .poll_start and std.meta.eql(place, self.roomPlace())) self.follow_sent = true;
+                if (outcome != .failed and act.request.send_relation.kind == .poll_start) {
+                    self.unmark(act.request.send_relation.room_id);
+                    if (std.meta.eql(place, self.roomPlace())) self.follow_sent = true;
+                }
                 self.reader.dirty = true;
                 any = true;
                 act.deinit();
@@ -1833,6 +1888,10 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             else => {},
         };
         if (act.request == .send_relation or act.request == .redact_event) {
+            if (act.request == .send_relation and outcome == .sent) switch (act.request.send_relation.kind) {
+                .reply, .thread => self.unmark(act.request.send_relation.room_id),
+                .edit, .reaction, .poll_start, .poll_edit, .poll_response, .poll_end => {},
+            };
             if (!self.message_actions.complete(io, &self.worker, act)) act.deinit();
             self.reader.dirty = true;
             any = true;
@@ -1874,7 +1933,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 continue;
             },
         }
-        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_tag) self.echoes.tagStored(act.id) else if (act.request == .set_read_markers) {
+        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_tag) self.echoes.tagStored(act.id) else if (act.request == .set_marked_unread) self.echoes.markStored(act.id, self.worker.syncs) else if (act.request == .set_read_markers) {
             self.echoes.readStored(act.request.set_read_markers.room_id, self.worker.syncs);
         }
         const is_silent = self.silent_action_ids.remove(act.id);
@@ -1889,6 +1948,8 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         const is_invite = self.invite_action_id != null and self.invite_action_id.? == act.id;
         if (is_invite) self.invite_action_id = null;
         if (self.leave_action_id == act.id) self.leave_action_id = null;
+        const is_follow = self.follow_action_id == act.id;
+        if (is_follow) self.follow_action_id = null;
         const is_devices = self.devices_action_id == act.id;
         if (is_devices) self.devices_action_id = null;
         if (self.search.complete(&act)) {
@@ -1942,7 +2003,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                     self.media_reader.dirty = true;
                 }
             },
-            .room_id => |rid| {
+            .room_id => |rid| if (is_follow) self.awaitRoom(rid) else {
                 self.queueSelect(rid);
                 self.setNotice(place, .done, "Joined room");
             },
@@ -2312,7 +2373,7 @@ fn stepRoom(self: *Workspace, c: *ui.Context, all: []const Inbox.Room, space: ?I
     for (1..rooms.len + 1) |n| {
         const room = rooms[(current + if (step.back) rooms.len - n else n) % rooms.len];
         if (std.mem.eql(u8, self.selected orelse "", room.id)) continue;
-        if (step.unread and room.notification_count == 0 and room.highlight_count == 0) continue;
+        if (step.unread and !room.isUnread()) continue;
         // What is new is worth going to where the list does not show it.
         if (!step.unread and self.isFolded(.of(room))) continue;
         self.queueSelect(room.id);
@@ -2339,11 +2400,13 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
         if (is_folded) {
             var unread: u64 = 0;
             var mentions: u64 = 0;
+            var marked = false;
             for (rooms) |room| {
+                marked = marked or room.marked_unread;
                 unread += room.notification_count;
                 mentions += room.highlight_count;
             }
-            if (mentions > 0) design.badge(c, c.print("@{d}", .{mentions}), tk.mention, tk.on_mention, null) else if (unread > 0) design.badge(c, c.print("{d} new", .{unread}), tk.surface_highest, sys.theme.text, null);
+            if (mentions > 0) design.badge(c, c.print("@{d}", .{mentions}), tk.mention, tk.on_mention, null) else if (unread > 0) design.badge(c, c.print("{d} new", .{unread}), tk.surface_highest, sys.theme.text, null) else if (marked) design.unreadDot(c, sys);
         }
         if (c.interact(heading.index, .{ .focusable = true }).clicked) {
             // A filter shows what is folded, so nothing would happen now.
@@ -2444,6 +2507,11 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System
         .low_priority => |on| self.setPriority(c, id, room, .low, on),
         .tag => |tag| self.setTag(c, .{ .room_id = id, .tag = tag.name, .on = tag.on }),
         .new_section => self.sections.open(c, id),
+        .marked_unread => |unread| {
+            self.setMarked(id, unread, self.herePlace(c));
+            // The next frame takes it back where the room is out of sight.
+            if (std.mem.eql(u8, self.selected orelse "", id)) self.marked_here = unread;
+        },
         .move => |way| self.moveSpace(c, spaces, id, way == .up),
         .direct => |on| if (room) |r| self.markDirect(c, r, me, on),
         .notify => |mode| self.setNotifyMode(id, mode, self.herePlace(c)),
@@ -2506,7 +2574,7 @@ fn closeManaged(self: *Workspace, c: *ui.Context) void {
 }
 
 fn goToRoom(self: *Workspace, id: Text) void {
-    if (!std.mem.eql(u8, self.selected orelse "", id)) self.queueSelect(id);
+    if (!std.mem.eql(u8, self.selected orelse "", id)) self.queueSelect(id) else self.opened(id);
     self.show_room = true;
     self.main_view = .timeline;
 }
@@ -2693,7 +2761,7 @@ fn viewSidePanel(
 
     if (self.side_panel_tab == .threads) {
         const crypto_ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
-        const read_only = is_preview or (room.encrypted and !crypto_ready);
+        const read_only = is_preview or room.tombstone != null or (room.encrypted and !crypto_ready);
         const live: ?ThreadView.Live = if (is_preview or self.message_actions.env == null) null else blk: {
             const root = self.active_thread_root orelse break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted };
             const entry = self.threadDraft(room.id, root) catch break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted };
@@ -2971,7 +3039,7 @@ fn viewSidePanel(
 /// Whether the quick switcher lists the room.
 fn switches(room: Inbox.Room, q: Text, forwarding: bool, ready: bool) bool {
     if (q.len > 0 and std.ascii.findIgnoreCase(room.title, q) == null) return false;
-    return !forwarding or !room.encrypted or ready;
+    return !forwarding or room.tombstone == null and (!room.encrypted or ready);
 }
 
 /// Picks a room to open, or the one that gets the message to forward.
@@ -3038,9 +3106,9 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
             design.badge(c, c.print("@ {d}", .{room.highlight_count}), tk.mention, tk.on_mention, null);
         } else if (room.notification_count > 0) {
             design.badge(c, c.print("{d}", .{room.notification_count}), tk.surface_high, sys.theme.text, tk.outline_variant);
-        }
+        } else if (room.marked_unread) design.unreadDot(c, sys);
         row.end();
-        if (room.encrypted) design.describeEncrypted(c, row);
+        design.describeRoom(c, row, room.encrypted, room.marked_unread);
         // Enter never sends a message to a room nobody named.
         if (row.clicked() or (field.submitted and current and (forward == null or q.len > 0 or index != null))) {
             if (forward) |f| {
@@ -3152,7 +3220,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
 /// Whether the user can send a poll to the selected room.
 fn canPoll(self: *Workspace) bool {
     const room = findRoom(self.worker.rooms.items, self.selected orelse return false) orelse return false;
-    return self.worker.loaded and (!room.encrypted or self.canEncrypt());
+    return self.worker.loaded and room.tombstone == null and (!room.encrypted or self.canEncrypt());
 }
 
 /// Opens the dialog that a message was asked for.
@@ -3214,6 +3282,7 @@ fn viewPicture(self: *Workspace, c: *ui.Context, sys: design.System) void {
 
 fn showRoom(self: *Workspace, c: *ui.Context, io: std.Io, id: Text) void {
     self.select(c, io, id);
+    self.opened(id);
     self.show_room = true;
     self.main_view = .timeline;
     c.changed = true;
@@ -3455,10 +3524,12 @@ pub fn view(
         self.pending_select = null;
         defer gpa.free(next_id);
         self.select(c, io, next_id);
+        self.opened(next_id);
     }
     self.are_members_drawn = false;
     self.settleNotice(c);
     const compact = c.size.w < design.space.compact_breakpoint;
+    if (self.main_view != .timeline or compact and !self.show_room) self.marked_here = false;
     // The window grew: the media screen is only for narrow ones.
     if (c.size.w >= media_panel_min_w and self.main_view == .media_files) self.openMedia(c);
     const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
@@ -3483,6 +3554,17 @@ pub fn view(
         if (made.is_space) self.showSpace(made.id) else self.showRoom(c, io, made.id);
         c.changed = true;
     }
+    if (self.moderation.replacement) |id| {
+        self.moderation.replacement = null;
+        defer gpa.free(id);
+        self.closeManaged(c);
+        self.awaitRoom(id);
+    }
+    if (self.awaited) |id| if (findRoom(rooms, id) != null) {
+        self.awaited = null;
+        defer gpa.free(id);
+        self.showRoom(c, io, id);
+    };
     if (!self.hasDialog() and !self.quick_switcher_open and !self.command_palette_open and self.main_view != .search) self.stepRoom(c, rooms, space);
     const active: ?Inbox.Room = for (rooms) |room| {
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break room;
@@ -3804,12 +3886,13 @@ fn viewPages(
                     false,
                     false,
                     current,
+                    room.marked_unread,
                 );
                 row.end();
-                if (room.encrypted) design.describeEncrypted(c, row);
+                design.describeRoom(c, row, room.encrypted, room.marked_unread);
                 if (session != null and row.secondaryClicked()) self.openRoomMenu(c, room.id);
                 if (row.clicked()) {
-                    if (!current) self.queueSelect(room.id);
+                    if (!current) self.queueSelect(room.id) else self.opened(room.id);
                     self.show_room = true;
                     self.main_view = .timeline;
                     c.frameIn(0);
@@ -3944,7 +4027,7 @@ fn viewPages(
                 .back => self.main_view = .timeline,
                 .open => |id| {
                     // Selecting it again would close its thread and its reply.
-                    if (!std.mem.eql(u8, id, self.selected orelse "")) self.queueSelect(id);
+                    if (!std.mem.eql(u8, id, self.selected orelse "")) self.queueSelect(id) else self.opened(id);
                     self.show_room = true;
                     self.main_view = .timeline;
                     c.frameIn(0);
@@ -4049,7 +4132,8 @@ fn viewPages(
     ui.key(c, "ws-chat");
     const chat = ui.div(c).column().grow().hFull().clip();
     if (session != null and active != null) {
-        const covered = self.isCovered();
+        // Nothing goes to a room that was replaced.
+        const covered = self.isCovered() or active.?.tombstone != null;
         if (!covered) c.acceptDrop(chat.index);
         if (!covered) self.takePaste(c, io);
         if (if (covered) null else c.dropAt(chat.index)) |drop| {
@@ -4125,6 +4209,7 @@ fn viewPages(
                     ui.text(c, metric, .{ .size = 11, .color = tk.on_surface_variant });
                     status_grp.end();
                 }
+                if (session != null) self.viewKnockBadge(c, system, room.id);
                 if (design.iconButton(c, "hdr-search", .search, self.find.is_open, system, "Find in this room (Ctrl+F)")) {
                     if (self.find.is_open) self.closeFind(c) else self.openFind(c);
                 }
@@ -4144,6 +4229,7 @@ fn viewPages(
             ui.text(c, room.title, .{ .weight = .semibold, .size = sysFont(system, 14), .truncate = .ellipsis });
             title_grp.end();
             const right = ui.div(c).row().itemsCenter().gap(4);
+            if (session != null) self.viewKnockBadge(c, system, room.id);
             if (design.iconButton(c, "hdr-theme-m", .contrast, false, system, "Next theme")) {
                 design.cycleTheme(c, preset, &self.customization);
             }
@@ -4174,7 +4260,7 @@ fn viewPages(
             .worker = &self.worker,
             .room = room.id,
             .me = s.user_id,
-            .can_send = !room.encrypted or ready,
+            .can_send = room.tombstone == null and (!room.encrypted or ready),
             .members = room.members,
             .avatars = &self.avatars,
             .messages = messages,
@@ -4212,6 +4298,7 @@ fn viewPages(
         },
         .too_old => self.setStagedNotice("This message is too old to jump to."),
     };
+    self.viewPredecessor(c, system, rooms, room);
     self.viewTimeline(c, io, room, messages, session != null, if (session) |s| s.user_id else null);
 
     if (self.message_actions.open_user) |user| {
@@ -4275,6 +4362,8 @@ fn viewPages(
 
     if (session == null) {
         ui.text(c, if (room.encrypted) "Encrypted rooms are read only until encryption is ready." else "Preview mode. Sign in to send messages.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
+    } else if (room.tombstone) |stone| {
+        self.viewReplaced(c, system, shown_now.rooms, room, stone);
     } else if (room.encrypted and !can_send_encrypted) {
         if (self.staged_attachment) |att| {
             var size_buf: [32]u8 = undefined;
@@ -4483,6 +4572,69 @@ fn viewPages(
 
 fn pollButton(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text) void {
     if (design.iconButton(c, "cmp-poll", .chart, false, sys, "Create poll")) self.polls.create(c, room_id);
+}
+
+/// Where the composer of a room that is still in use would be.
+fn viewReplaced(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, room: Inbox.Room, stone: Inbox.Tombstone) void {
+    const tk = sys.tokens;
+    ui.key(c, "ws-replaced");
+    const box = ui.div(c).column().wFull().p(12).gap(8).rounded(sys.radius).bg(tk.warning_container).border(tk.warning).borderW(1);
+    defer box.end();
+    {
+        const row = ui.div(c).row().wFull().itemsCenter().gap(8);
+        defer row.end();
+        design.icon(c, .warning, 15, tk.on_warning_container);
+        const words = ui.div(c).column().grow().minW(0);
+        ui.text(c, "This room has been replaced and takes no new messages.", .{ .size = 13, .weight = .semibold, .color = tk.on_warning_container, .wrap = true });
+        words.end();
+    }
+    if (stone.body.len > 0) ui.text(c, design.clipTo(stone.body, 500), .{ .size = 12, .color = tk.on_warning_container, .wrap = true });
+    if (stone.replacement == null) return;
+    const busy = self.follow_action_id != null or self.awaited != null;
+    if (ui.button(c, if (busy) "Joining the new room…" else "Open new room", .{ .variant = .primary, .size = 12, .focusable = true, .disabled = busy }).clicked and !busy) {
+        self.followTo(rooms, room);
+        c.changed = true;
+    }
+}
+
+/// Leads to the messages from before the room was replaced, once its own beginning is loaded.
+fn viewPredecessor(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, room: Inbox.Room) void {
+    const old = findRoom(rooms, room.predecessor orelse return) orelse return;
+    if (self.reader.finished == 0 or self.reader.has_older or self.reader.loading_older or self.reader.has_server_gap) return;
+    ui.key(c, "ws-predecessor");
+    const bar = ui.div(c).row().wFull().h(34).px(12).itemsCenter().justifyCenter().gap(6).bg(sys.tokens.surface_low);
+    defer bar.end();
+    if (c.size.w >= design.space.compact_breakpoint) ui.text(c, "This room goes on from an older one.", .{ .size = 12, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+    if (ui.button(c, "View older messages", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+        self.goToRoom(old.id);
+        c.changed = true;
+    }
+}
+
+/// How many ask to join the open room, as far as the user can answer them.
+fn pendingKnocks(self: *const Workspace) usize {
+    const found = self.moderation.state() orelse return 0;
+    if (found.invite == .denied) for (found.knocks) |knock| {
+        if (knock.reject != .denied) break;
+    } else return 0;
+    return found.knocks.len;
+}
+
+fn viewKnockBadge(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text) void {
+    // The settings may show another room.
+    const count = if (self.managed_id == null) self.pendingKnocks() else 0;
+    if (count == 0) return;
+    const label = c.print("Join requests ({d})", .{count});
+    ui.key(c, "hdr-knocks");
+    const box = ui.div(c).row().h(28).px(7).gap(4).itemsCenter().rounded(sys.radius).bg(sys.tokens.surface_high).border(sys.tokens.outline_variant).borderW(1).control().tooltip(label, .{});
+    design.icon(c, .users, 14, sys.theme.text);
+    ui.text(c, c.print("{d}", .{count}), .{ .size = 11, .weight = .semibold });
+    box.end();
+    ui.access.describe(c, box.index, .{ .role = .button, .label = label });
+    if (c.interact(box.index, .{ .focusable = true }).clicked) {
+        self.manage(room_id, .requests);
+        c.changed = true;
+    }
 }
 
 fn maybeSendReadReceipt(self: *Workspace, c: *ui.Context, io: std.Io, room_id: Text, messages: []const Inbox.Message) void {
