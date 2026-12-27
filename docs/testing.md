@@ -65,6 +65,16 @@ Tests that decode them need, on Linux, the packages in [release](release.md#opti
 
 Windows has no `fork`, so `src/sandbox_probe.zig` is a small program for one test of `src/sandbox.zig`. The test does each forbidden thing itself, where it has to work, and then has the probe try it inside the sandbox. It listens on 127.0.0.1 only. The tests for a missing library and a missing decoder always run: they start the helper with a library folder of their own.
 
+## Calls
+
+No test opens a socket for media, a microphone, a camera or a window. `src/calls/FakeEngine.zig` takes the place of WebRTC: its clock only moves by hand, it is as strict about the order of descriptions and candidates, and two of them can be peers.
+
+- `zig build test-fast -- calls_test.` runs the rules of a call with two and more devices, and the signaling against the loopback homeserver. Run it with `-Dcrypto=true` too, for encrypted rooms.
+- `zig build test-fast -- calls_transport_test.` runs the frame mailbox, the messages to the helper, and a helper that crashes, lies or hangs. The last part is for Linux only.
+- `zig build test-fast -- calls_ui_test.` runs the interface headlessly.
+
+A green run says nothing about real media. Before calls lose the label Experimental, check on real computers of each system: sound in both directions, echo, camera and screen, the permissions of the system, a call through TURN only, a change of the network, and calls with Element on the web and on a phone.
+
 ## Appearance
 
 Headless tests cover the dark default, switching presets, keeping the username across navigation, filtering sample rooms and returning to sign-in at 375 points wide. Capture the catalog on Linux with `zig build run -- --components --nanoui-snapshot=zig-out/components.png`.

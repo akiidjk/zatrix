@@ -119,6 +119,8 @@ pub fn collect(io: std.Io, update: *const matrix.SyncClient.Update, store: *cons
                     .failed => {},
                 }
             }
+            // A call rings, or is missed, but is no message.
+            if (std.mem.startsWith(u8, Inbox.string(value, "type") orelse "", "m.call.")) continue;
             const event = matrix.Event.fromValue(value) catch continue;
             const match = matrix.push_rules.evaluate(ruleset, event, context.context) orelse continue;
             if (!match.actions.notify()) continue;

@@ -121,7 +121,7 @@ pub const Party = struct {
     }
 
     /// Free the result with `Reader.deinit`.
-    fn read(self: *Party, room: Text, filter: Inbox.Reader.Filter) !Inbox.Reader {
+    pub fn read(self: *Party, room: Text, filter: Inbox.Reader.Filter) !Inbox.Reader {
         var reader: Inbox.Reader = .{ .crypto = &self.worker.crypto, .filter = filter, .dirty = true };
         for (0..4000) |_| {
             reader.poll(io, self.root, &self.session, room, self.worker.offline);

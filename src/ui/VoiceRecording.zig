@@ -23,6 +23,8 @@ is_sent: bool = false,
 /// The last frame showed that the microphone is on.
 is_shown: bool = false,
 kept: std.ArrayList(Kept) = .empty,
+/// A call has the microphone.
+is_blocked: bool = false,
 
 pub fn deinit(self: *VoiceRecording) void {
     self.cancel();
@@ -42,6 +44,7 @@ pub fn toggle(self: *VoiceRecording, room: Text) bool {
         self.finish();
         return true;
     }
+    if (self.is_blocked) return false;
     const copy = gpa.dupe(u8, room) catch return false;
     self.recorder = Recorder.start(self.input) catch {
         gpa.free(copy);

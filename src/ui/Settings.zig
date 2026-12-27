@@ -14,6 +14,8 @@ const OwnDevices = @import("OwnDevices.zig");
 const Verification = @import("Verification.zig");
 const PushRules = @import("../client/PushRules.zig");
 const Sections = @import("Sections.zig");
+const CallSettings = @import("CallSettings.zig");
+const Controller = @import("../calls/Controller.zig");
 const Palette = design.Palette;
 const Settings = @This();
 
@@ -28,6 +30,7 @@ pub const Tab = enum(usize) {
     connection = 7,
     encryption = 8,
     devices = 9,
+    calls = 10,
 
     fn label(self: Tab) []const u8 {
         return switch (self) {
@@ -35,6 +38,7 @@ pub const Tab = enum(usize) {
             .account => "Account",
             .encryption => "Encryption",
             .devices => "Devices",
+            .calls => "Audio & Video",
             .notifications => "Notifications",
             .accessibility => "Accessibility",
             .shortcuts => "Keyboard shortcuts",
@@ -50,6 +54,7 @@ pub const Tab = enum(usize) {
             .account => "Account",
             .encryption => "Encryption",
             .devices => "Devices",
+            .calls => "Audio & Video",
             .notifications => "Notifications",
             .accessibility => "Accessibility",
             .shortcuts => "Shortcuts",
@@ -65,6 +70,7 @@ pub const Tab = enum(usize) {
             .account => .users,
             .encryption => .shield,
             .devices => .monitor,
+            .calls => .video,
             .notifications => .bell,
             .accessibility => .contrast,
             .shortcuts => .keyboard,
@@ -97,6 +103,8 @@ pub const E2EEState = struct {
     devices_failure: ?Inbox.Action.Failure.Kind = null,
     now_ms: i64 = 0,
     connection: ConnectionStates.Status = .{},
+    /// Set for a signed-in session.
+    calls: ?*Controller = null,
 };
 
 const Device = Devices.Device;
@@ -132,6 +140,7 @@ encrypted_link_previews: bool = false,
 show_breadcrumbs: bool = true,
 sections: Sections.Choices = .{},
 themes: Palette.Saved = .{},
+calls: CallSettings.Choices = .{},
 /// What is open over the themes.
 theme_form: enum { none, save, import } = .none,
 theme_input: ui.TextBuffer = .{},
@@ -145,7 +154,7 @@ saved_notice: bool = false,
 /// The choices could not be written to disk.
 save_failed: bool = false,
 
-const all_tabs = [_]Tab{ .appearance, .chat, .account, .encryption, .devices, .notifications, .accessibility, .shortcuts, .privacy, .connection };
+const all_tabs = [_]Tab{ .appearance, .chat, .account, .encryption, .devices, .notifications, .calls, .accessibility, .shortcuts, .privacy, .connection };
 
 /// What outlives the session and the program.
 pub const Choices = struct {
@@ -159,6 +168,7 @@ pub const Choices = struct {
     show_breadcrumbs: bool = true,
     sections: Sections.Choices = .{},
     themes: Palette.Saved = .{},
+    calls: CallSettings.Choices = .{},
 };
 
 pub fn deinit(self: *Settings) void {
@@ -316,6 +326,7 @@ pub fn view(
         .notifications => {
             action = self.viewNotifications(c, sys, e2ee.rooms, action);
         },
+        .calls => CallSettings.view(c, sys, &self.calls, e2ee.calls),
         .accessibility => self.viewAccessibility(c, sys, custom),
         .shortcuts => self.viewShortcuts(c, sys),
         .privacy => {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Experimental groundwork for voice and video calls in direct chats: signaling, the interface and settings under **Audio & Video**. No build can carry sound or video yet, so the call buttons stay hidden. Calls that others start show as one line in the timeline.
 - Click a desktop notification to bring Zatrix to the front and open its room. The summary of messages in many rooms opens **Notifications**.
 - Desktop notifications on Windows, and on macOS where Zatrix runs from an app bundle, which the published archives do not have yet.
 - See who is online: your direct chats, the members of a room and the card of a person show whether they are active, online, unavailable or offline, and an open direct chat shows their status message too. This needs a homeserver that shares it.

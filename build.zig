@@ -6,6 +6,8 @@ pub fn build(b: *std.Build) void {
     const crypto_enabled = b.option(bool, "crypto", "Enable E2EE via matrix_crypto") orelse false;
     const fuzz_rounds = b.option(usize, "fuzz-rounds", "Damaged sound files to try in the tests") orelse 300;
     const require_decoders = b.option(bool, "require-decoders", "Fail tests that need the decoders of the system instead of skipping them") orelse false;
+    const calls = b.option(enum { off, native }, "calls", "Voice and video calls: off, or native with the media helper of -Drtc-prefix") orelse .off;
+    const rtc_prefix = b.option([]const u8, "rtc-prefix", "Where native/rtc was installed, for -Dcalls=native");
     const test_filters = b.option([]const []const u8, "test-filter", "Run only these tests") orelse &.{};
     const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize });
     const sdk = b.dependency("matrix_sdk", .{ .sqlite = true, .crypto = crypto_enabled, .target = target, .optimize = optimize });
@@ -14,12 +16,14 @@ pub fn build(b: *std.Build) void {
     if (b.graph.needed_lazy_dependencies.count() != 0) return;
     const build_options = b.addOptions();
     build_options.addOption(bool, "crypto_enabled", crypto_enabled);
+    build_options.addOption(bool, "calls_native", calls == .native);
     const build_options_mod = build_options.createModule();
     // The tests start the program, so they are a module of their own. The fast ones do without it.
     const test_options = b.addOptions();
     const fast_options = b.addOptions();
     for ([_]*std.Build.Step.Options{ test_options, fast_options }) |options| {
         options.addOption(bool, "crypto_enabled", crypto_enabled);
+        options.addOption(bool, "calls_native", calls == .native);
         options.addOption(usize, "fuzz_rounds", fuzz_rounds);
         options.addOption(bool, "require_decoders", require_decoders);
     }
@@ -63,6 +67,13 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "zatrix", .root_module = modules[0] });
     if (target.result.os.tag == .windows) exe.subsystem = .windows;
     b.installArtifact(exe);
+    if (calls == .native) {
+        // The app looks for the helper beside itself, and has no calls without it.
+        const helper = b.fmt("zatrix-rtc-peer{s}", .{target.result.exeFileExt()});
+        if (rtc_prefix) |prefix| {
+            b.getInstallStep().dependOn(&b.addInstallBinFile(.{ .cwd_relative = b.pathJoin(&.{ prefix, "bin", helper }) }, helper).step);
+        } else b.getInstallStep().dependOn(&b.addFail("-Dcalls=native needs -Drtc-prefix, see native/rtc/CMakeLists.txt").step);
+    }
     const run_bin = if (crypto_lib) |lib| blk: {
         const run_files = b.addWriteFiles();
         _ = run_files.addCopyFile(lib, crypto_lib_name);

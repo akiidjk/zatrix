@@ -69,6 +69,10 @@ drawn: std.ArrayList(struct { id: u64, is_narrow: bool = false, video_width: ?f3
 posters: ?*ImageCache = null,
 /// The videos of this frame without theirs, for the owner to fetch. Borrowed for the frame.
 missing: std.ArrayList(Missing) = .empty,
+/// A call has the speaker.
+is_blocked: bool = false,
+/// The user wanted to play something meanwhile.
+was_refused: bool = false,
 
 pub const Missing = struct { content: matrix.media_events.MediaContent, in_view: bool };
 const Playing = struct { source: matrix.media_events.Source, label: Text, is_video: bool };
@@ -162,6 +166,10 @@ pub fn stop(self: *Playback) void {
 }
 
 fn start(self: *Playback, clip: u64, content: matrix.media_events.MediaContent) void {
+    if (self.is_blocked) {
+        self.was_refused = true;
+        return;
+    }
     self.stop();
     const a = self.arena.allocator();
     self.playing = .{

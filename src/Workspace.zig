@@ -23,6 +23,11 @@ const PictureViewer = @import("ui/PictureViewer.zig");
 const Playback = @import("ui/Playback.zig");
 const player_view = @import("ui/MediaPlayer.zig");
 const VoiceRecording = @import("ui/VoiceRecording.zig");
+const CallController = @import("calls/Controller.zig");
+const CallView = @import("ui/CallView.zig");
+const CallBanner = @import("ui/CallBanner.zig");
+const CallOverlay = @import("ui/CallOverlay.zig");
+const CallCard = @import("ui/CallCard.zig");
 const Avatars = @import("ui/Avatars.zig");
 const Breadcrumbs = @import("ui/Breadcrumbs.zig");
 const LinkPreviews = @import("ui/LinkPreviews.zig");
@@ -420,6 +425,15 @@ staged_notice: ?[]u8 = null,
 link: DeepLink.Pending = .{},
 breadcrumbs: Breadcrumbs = .{},
 voices: VoiceRecording = .{},
+/// Goes on in every room and page, but not after the session.
+calls: CallController = .{},
+call_view: CallView = .{},
+call_overlay: CallOverlay = .{},
+/// The call that the system was told about.
+rung: u64 = 0,
+/// The composer and what is over it, as of the last frame with one. The small picture stays between.
+chat_id: u64 = 0,
+composer_id: u64 = 0,
 image_cache: ImageCache = .{},
 picture_viewer: PictureViewer = .{},
 playback: Playback = .{},
@@ -728,7 +742,10 @@ fn sendVoice(self: *Workspace, rooms: []const Inbox.Room, taken: VoiceRecording.
     self.voices.kept.append(gpa, kept) catch VoiceRecording.free(&kept);
 }
 
+const not_in_call = "Not possible during a call.";
+
 fn toggleVoice(self: *Workspace, room: Text) void {
+    if (self.calls.isBusy()) return self.setStagedNotice(not_in_call);
     if (self.voices.recorder == null) {
         if (self.staged_attachment != null) return self.setStagedNotice(self.attachRefusal() orelse "Send or remove the attachment first.");
         if (self.message_actions.active()) return self.setStagedNotice("Send or cancel the reply or edit first.");
@@ -1140,6 +1157,11 @@ fn submitSilentAction(self: *Workspace, id: ?u64) void {
 }
 
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
+    // First of all: nothing captures from here on. A frame that was built already may have its pictures.
+    if (c) |ctx| if (self.calls.tracks.items.len > 0) {
+        ctx.changed = true;
+    };
+    self.calls.deinit(io);
     self.playback.deinit();
     self.search.deinit();
     if (c) |ctx| purgeEditId(ctx, self.find.query.last_id);
@@ -1280,11 +1302,13 @@ pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     // Outlives the session, so that its notifications can still be closed.
     self.notifications.signOut(io);
     const kept = self.notifications;
+    const calls = self.calls;
     self.* = .{
         .session_generation = next_gen,
         .customization = saved_cust,
         .staged_count = staged,
         .notifications = kept,
+        .calls = calls,
     };
     // They belong to the user of this computer, not to the account.
     self.settings.choose(choices);
@@ -1316,6 +1340,8 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     c.selection.clear();
     // It was meant for the room it was attached in.
     if (!std.mem.eql(u8, self.selected orelse "", id orelse "")) {
+        // The call goes on beside the other room.
+        self.calls.is_full = false;
         self.voices.finish();
         if (self.staged_attachment) |att| if (att.voice != null) if (self.selected) |old| {
             self.voices.keep(old, att, false);
@@ -1445,6 +1471,10 @@ fn queueSelect(self: *Workspace, id: Text) void {
 /// Layout can take the timeline to its end or away from it, after "Jump to latest" was drawn or not.
 pub fn afterFrame(self: *Workspace, c: *ui.Context) void {
     self.playback.afterFrame(c);
+    // The composer grew under the picture of a call.
+    if (self.calls.isShown() and !self.calls.is_full) if (c.rects.get(self.composer_id)) |rect| {
+        if (self.main_view == .timeline and self.call_overlay.covers(c, rect)) c.frameIn(0);
+    };
     if (self.main_view != .timeline) return;
     const rs = self.room_states.getPtr(self.selected orelse return) orelse return;
     if (rs.list.following() != rs.following) c.frameIn(0);
@@ -1613,6 +1643,12 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
         }
         if (m.pin) |pin| {
             self.viewPin(c, sys, room.id, messages, m, pin);
+            if (readers.get(row_index)) |users| SeenBy.view(c, sys, &self.avatars, members, users);
+            item.end();
+            continue;
+        }
+        if (m.call) |card| {
+            if (CallCard.view(c, sys, card, m.sender, sys.chat.clock.time(c, m), self.callee(room) != null and !self.calls.call.isLive())) self.calls.place(room.id, self.callee(room).?, card.video);
             if (readers.get(row_index)) |users| SeenBy.view(c, sys, &self.avatars, members, users);
             item.end();
             continue;
@@ -1855,6 +1891,11 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         };
+        if (self.calls.complete(&act)) {
+            act.deinit();
+            idx += 1;
+            continue;
+        }
         // Nothing that the timeline would have to be read again for.
         if (self.avatars.complete(&act) or self.link_previews.complete(&act) or self.playback.complete(&act)) {
             idx += 1;
@@ -2261,7 +2302,7 @@ fn hasDialog(self: *const Workspace) bool {
 /// Whether anything does that takes the keyboard and the pointer from the conversation.
 fn isCovered(self: *const Workspace) bool {
     return self.hasDialog() or self.quick_switcher_open or self.command_palette_open or self.room_menu.id != null or self.create_menu.at != null or
-        self.picture_viewer.shown != null or self.playback.expanded or self.moderation.member != null;
+        self.calls.is_full or self.picture_viewer.shown != null or self.playback.expanded or self.moderation.member != null;
 }
 
 fn openSettings(self: *Workspace, c: *ui.Context, tab: ?Settings.Tab) void {
@@ -2343,6 +2384,7 @@ fn composerField(self: *Workspace) u64 {
 }
 
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
+    if (!self.hasDialog() and self.call_view.keys(c, &self.calls)) return;
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
     // The dialog takes Escape itself, and what was typed there is not lost to another shortcut.
     if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
@@ -3554,6 +3596,7 @@ fn viewSettings(
         .worker = &self.worker,
         .profile = if (session != null) &self.profile else null,
         .avatars = &self.avatars,
+        .calls = if (session != null) &self.calls else null,
         .presence = if (session != null) &self.presence else null,
         .notice = self.noticeAt(.settings),
         .notice_failed = if (self.action_notice) |notice| notice.kind == .failed else false,
@@ -3737,6 +3780,7 @@ pub fn view(
         self.settleVoice(c, rooms, if (active) |room| room.id else null);
         if (active) |room| self.settleAttachment(c, room);
     }
+    if (session != null) self.settleCall(c, io, user_id);
     self.playback.posters = &self.image_cache;
     if (session != null) self.playback.begin(c, io, &self.worker);
     self.avatars.worker = if (session != null) &self.worker else null;
@@ -3846,6 +3890,10 @@ pub fn view(
     // The settings have it too, as nothing under a dialog can be clicked.
     if (session != null and !self.hasDialog()) self.verification.banner(c, system, .{ .worker = &self.worker, .devices = self.own_devices.checked() });
 
+    const call_area = self.callArea(c, compact);
+    const has_picture = CallOverlay.fits(c, &self.calls, call_area);
+    if (self.calls.isShown() and !self.calls.is_full and !has_picture) CallOverlay.bar(c, system, &self.calls);
+
     // Explicit keys on body and chat keep timeline scroll IDs stable across compact toggles and banners.
     ui.key(c, "ws-body");
     const body = ui.div(c).row().wFull().grow();
@@ -3860,6 +3908,8 @@ pub fn view(
     body.end();
 
     // Over the pages, the last one on top.
+    if (self.calls.isShown() and !self.calls.is_full and has_picture) self.call_overlay.view(c, system, &self.calls, call_area.?);
+    if (self.calls.isShown() and self.calls.is_full) self.call_view.view(c, system, &self.calls, &self.settings.calls) else self.call_view.devices_at = null;
     if (session) |s| {
         if (self.main_view == .timeline and !self.quick_switcher_open and !self.command_palette_open and !self.hasDialog())
             self.viewUserCard(c, system, rooms, active, s.user_id);
@@ -3911,10 +3961,69 @@ pub fn view(
         if (self.moderation.view(c, system, m.room.*, user_id)) self.closeManaged(c) else self.viewUserCard(c, system, rooms, m.room.*, user_id);
     };
     // It is not for screen readers either.
-    if (self.hasDialog() or self.create_menu.at != null or self.room_menu.id != null) ui.access.hide(c, body.index);
+    if (self.hasDialog() or self.calls.is_full or self.create_menu.at != null or self.room_menu.id != null) ui.access.hide(c, body.index);
     self.viewPicture(c, system);
+    if (session != null) CallBanner.view(c, system, &self.calls);
     self.settleSetup(c, io);
     return action;
+}
+
+/// Lets the call go on, and keeps apart what cannot run beside it.
+fn settleCall(self: *Workspace, c: *ui.Context, io: std.Io, me: Text) void {
+    const calls = &self.calls;
+    calls.begin(c, io, &self.worker, me, self.settings.calls);
+    const is_busy = calls.isBusy();
+    self.voices.is_blocked = is_busy;
+    self.playback.is_blocked = is_busy;
+    if (is_busy) {
+        self.voices.finish();
+        self.playback.stop();
+    }
+    if (self.playback.was_refused) {
+        self.playback.was_refused = false;
+        self.setStagedNotice(not_in_call);
+    }
+    // Only while the user looks at it.
+    if (calls.is_previewing and !(self.settings.is_open and self.settings.tab == .calls)) calls.setPreview(false);
+    if (!calls.call.isRinging()) return self.notifications.stopRinging();
+    if (self.rung == calls.call.session or c.input.window_active or calls.ringtone.is_silenced) return;
+    self.rung = calls.call.session;
+    self.notifications.ring(&self.settings, .{
+        .room_id = calls.call.room_id,
+        .room = calls.title(),
+        .caller = calls.call.peer,
+        .is_video = calls.call.video,
+        .sound = calls.ringtone.isAudible() and self.settings.notification_sounds,
+    });
+}
+
+/// Who a call in the room would reach. Null if there is not exactly one, or a call cannot be sent.
+fn callee(self: *const Workspace, room: Inbox.Room) ?Text {
+    if (!self.calls.isAvailable() or room.tombstone != null) return null;
+    if (room.encrypted and !(Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready)) return null;
+    return Presence.partner(room);
+}
+
+/// False if there are none.
+fn viewCallButtons(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox.Room, is_live: bool) bool {
+    if (!is_live) return false;
+    const peer = self.callee(room) orelse return false;
+    // One call at a time. The other rooms have the picture or the bar for it.
+    if (self.calls.call.isLive()) return false;
+    if (design.iconButton(c, "hdr-call", .phone, false, sys, "Start a voice call")) self.calls.place(room.id, peer, false);
+    if (!self.calls.call.isLive() and design.iconButton(c, "hdr-video", .video, false, sys, "Start a video call")) self.calls.place(room.id, peer, true);
+    return true;
+}
+
+/// Where the small picture of a call may be: over the timeline and not the composer, or over a page
+/// that has none. As of the last frame.
+fn callArea(self: *const Workspace, c: *const ui.Context, compact: bool) ?ui.Rect {
+    const has_composer = self.main_view == .timeline and (!compact or self.show_room) and self.selected != null;
+    if (!has_composer) return .{ .x = 0, .y = 48, .w = c.size.w, .h = @max(0, c.size.h - 48) };
+    const chat = c.rects.get(self.chat_id) orelse return null;
+    const composer = c.rects.get(self.composer_id) orelse return null;
+    const top = chat.y + 49;
+    return .{ .x = chat.x, .y = top, .w = chat.w, .h = composer.y - top };
 }
 
 /// What the pages of a frame are about.
@@ -4318,6 +4427,7 @@ fn viewPages(
     // C. Main Timeline Region (keyed identically across compact/desktop resize for scroll ID stability)
     ui.key(c, "ws-chat");
     const chat = ui.div(c).column().grow().hFull().clip();
+    self.chat_id = c.node(chat.index).id;
     if (session != null and active != null) {
         // Nothing goes to a room that was replaced.
         const covered = self.isCovered() or active.?.tombstone != null;
@@ -4399,6 +4509,7 @@ fn viewPages(
                     status_grp.end();
                 }
                 if (session != null) self.viewKnockBadge(c, system, room.id);
+                _ = self.viewCallButtons(c, system, room, session != null);
                 if (design.iconButton(c, "hdr-search", .search, self.find.is_open, system, "Find in this room (Ctrl+F)")) {
                     if (self.find.is_open) self.closeFind(c) else self.openFind(c);
                 }
@@ -4419,7 +4530,8 @@ fn viewPages(
             title_grp.end();
             const right = ui.div(c).row().itemsCenter().gap(4);
             if (session != null) self.viewKnockBadge(c, system, room.id);
-            if (design.iconButton(c, "hdr-theme-m", .contrast, false, system, "Next theme")) {
+            // There is no room for all, and the settings have the themes too.
+            if (!self.viewCallButtons(c, system, room, session != null) and design.iconButton(c, "hdr-theme-m", .contrast, false, system, "Next theme")) {
                 design.cycleTheme(c, preset, &self.customization);
             }
             if (design.iconButton(c, "hdr-search-m", .search, self.quick_switcher_open, system, "Quick switcher")) {
@@ -4522,6 +4634,7 @@ fn viewPages(
     // Composer
     ui.key(c, "ws-composer");
     const composer = ui.div(c).column().wFull().px(if (compact) 12 else 18).py(10).gap(6).bg(tk.surface_low);
+    self.composer_id = c.node(composer.index).id;
     defer composer.end();
     const crypto_status = self.worker.crypto.getStatus();
     const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;

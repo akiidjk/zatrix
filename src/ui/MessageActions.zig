@@ -483,7 +483,7 @@ fn reacted(m: Inbox.Message, key: Text) bool {
 }
 
 fn actionable(m: Inbox.Message) bool {
-    return m.delivery == .synced and m.event_id != null and !m.redacted and m.pin == null;
+    return m.delivery == .synced and m.event_id != null and !m.redacted and m.pin == null and m.call == null;
 }
 
 fn editable(env: Env, m: Inbox.Message) bool {

@@ -74,6 +74,11 @@ pub fn main(init: nanoui.Init) !void {
         state.secret_store = SecretStore.platform(has_session_bus, &state.data_root);
         Notify.events.listen(.{ .ctx = &state, .call = State.wakeForNotification });
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
+        if (NativeEngine.findHelper(app.io, gpa)) |path| {
+            state.native = .{ .io = app.io, .path = path };
+            state.workspace.calls.opener = .{ .ctx = &state.native, .open = NativeEngine.open };
+            state.workspace.calls.wake = .{ .ctx = &state, .func = State.wakeForMedia };
+        }
         with_tray = builtin.os.tag != .linux or has_session_bus;
     }
     state.workspace.settings.save_failed = state.preferences.unreadable;
@@ -81,7 +86,11 @@ pub fn main(init: nanoui.Init) !void {
         state.gallery.preset = theme;
         state.workspace.customization.palette = null;
     }
-    defer state.deinit();
+    defer {
+        state.deinit();
+        state.native.deinit();
+        if (state.native.path) |path| gpa.free(path);
+    }
     defer Notify.events.listen(null);
     _ = try app.newWindow(.{
         .title = "Zatrix",
@@ -103,6 +112,8 @@ const BrowserAuth = @import("client/BrowserAuth.zig");
 const MessageText = @import("ui/MessageText.zig");
 const DeepLink = @import("client/DeepLink.zig");
 const SoundHelper = @import("SoundHelper.zig");
+const NativeEngine = @import("calls/NativeEngine.zig");
+const CallController = @import("calls/Controller.zig");
 const auth = matrix.auth;
 const gpa = std.heap.c_allocator;
 
@@ -353,6 +364,13 @@ pub const State = struct {
     done: std.atomic.Value(bool) = .init(false),
     /// Null in tests.
     tray: ?*Tray = null,
+    /// Of calls, in a build and on a system that has them.
+    native: NativeEngine = .{ .io = undefined },
+    /// `mediaReady` is on its way.
+    media_waits: std.atomic.Value(bool) = .init(false),
+    window: ?*ui.Context = null,
+    /// Signs out once the peer of a call knows, or at this time.
+    leaving: ?struct { kind: PendingKind, until_ms: u64 } = null,
     /// A timer for `notified` runs.
     is_asking_again: bool = false,
 
@@ -456,6 +474,52 @@ pub const State = struct {
         } else if (self.workspace_offline) {
             self.workspace.worker.offline = true;
         }
+    }
+
+    /// Signing out. A running call stops here and now, before anything waits for the network.
+    fn leave(self: *State, c: *ui.Context, kind: PendingKind) void {
+        // This frame was built with its pictures.
+        c.changed = true;
+        if (!self.workspace.calls.leave()) return self.logOut(c, kind);
+        self.message = null;
+        self.pending_kind = kind;
+        self.leaving = .{ .kind = kind, .until_ms = self.workspace.calls.nowMs() + CallController.leave_ms };
+    }
+
+    fn settleLeaving(self: *State, c: *ui.Context) void {
+        const leaving = self.leaving orelse return;
+        const calls = &self.workspace.calls;
+        if (self.session != null and calls.isSending() and calls.nowMs() < leaving.until_ms) return c.frameIn(0.02);
+        self.leaving = null;
+        self.pending_kind = .none;
+        if (self.session != null) self.logOut(c, leaving.kind);
+    }
+
+    fn logOut(self: *State, c: *ui.Context, kind: PendingKind) void {
+        self.beginLogout(c, if (kind == .local_logout) .{ .local_logout = .{
+            .store = self.secret_store,
+            .remembered = self.remembered,
+        } } else .{ .logout = .{
+            .session = &self.session.?,
+            .oauth = self.oauth,
+            .store = self.secret_store,
+            .remembered = self.remembered,
+        } }, kind);
+    }
+
+    /// From any thread. Many events make one call.
+    fn wakeForMedia(ctx: ?*anyopaque) void {
+        const self: *State = @ptrCast(@alignCast(ctx.?));
+        if (self.media_waits.swap(true, .acq_rel)) return;
+        if (!nanoui.App.onMain(ctx, mediaReady)) self.media_waits.store(false, .release);
+    }
+
+    /// The engine of a call has news. A hidden window may draw no frame, and the call goes on there too.
+    fn mediaReady(ctx: ?*anyopaque) callconv(.c) void {
+        const self: *State = @ptrCast(@alignCast(ctx.?));
+        self.media_waits.store(false, .release);
+        self.workspace.calls.poll();
+        if (self.window) |c| c.requestFrameFromAnyThread();
     }
 
     fn beginLogout(self: *State, c: ?*ui.Context, req: Request, kind: PendingKind) void {
@@ -664,6 +728,7 @@ pub const State = struct {
     }
 
     pub fn view(self: *State, c: *ui.Context) void {
+        self.window = c;
         // Nobody reads in a hidden window, and not every system says at once that it is not active.
         const window_active = c.input.window_active;
         defer c.input.window_active = window_active;
@@ -699,6 +764,8 @@ pub const State = struct {
             }
         };
 
+        self.settleLeaving(c);
+
         // Here, so that signing out still closes what is shown.
         self.workspace.notifications.pump(self.io);
         if (self.workspace.notifications.isBusy()) c.frameIn(0.05);
@@ -708,7 +775,7 @@ pub const State = struct {
         const tk = system.tokens;
         const root = ui.div(c).column().sizeFull().bg(c.theme.background);
         defer root.end();
-        const in_workspace = !self.components and self.pending == null and (self.preview or self.session != null);
+        const in_workspace = !self.components and self.pending == null and self.leaving == null and (self.preview or self.session != null);
         if (!in_workspace) {
             const compact_bar = c.size.w < design.space.compact_breakpoint;
             const bar = ui.div(c).row().wFull().h(46).itemsCenter().justifyBetween().px(if (compact_bar) 12 else 20).bg(tk.surface_lowest);
@@ -731,15 +798,10 @@ pub const State = struct {
             }
             const ws_action = self.workspace.view(c, system, self.io, self.data_root, if (self.session) |*s| s else null, &self.gallery.preset);
             if (ws_action == .local_sign_out) {
-                self.beginLogout(c, .{ .local_logout = .{ .store = self.secret_store, .remembered = self.remembered } }, .local_logout);
+                self.leave(c, .local_logout);
             } else if (ws_action == .sign_out) {
                 if (self.session != null) {
-                    self.beginLogout(c, .{ .logout = .{
-                        .session = &self.session.?,
-                        .oauth = self.oauth,
-                        .store = self.secret_store,
-                        .remembered = self.remembered,
-                    } }, .logout);
+                    self.leave(c, .logout);
                 } else if (self.preview) {
                     self.workspace.resetSession(self.io, c);
                     self.preview = false;
@@ -763,7 +825,7 @@ pub const State = struct {
             form.end();
             ui.spacer(c);
         }
-        if (self.pending != null) {
+        if (self.pending != null or self.leaving != null) {
             c.animating = true;
             if (self.pending_kind == .browser) return self.waitingView(c, system);
             const status = switch (self.pending_kind) {
@@ -877,6 +939,9 @@ test {
     _ = Inbox;
     _ = @import("Workspace.zig");
     _ = @import("Mp4.zig");
+    _ = @import("calls_transport_test.zig");
+    _ = @import("calls_test.zig");
+    _ = @import("calls_ui_test.zig");
     _ = @import("Mp4Video.zig");
     _ = @import("Mp4Sound.zig");
     _ = @import("ui/Home.zig");

@@ -21,6 +21,8 @@ pub const Polls = @import("client/Polls.zig");
 pub const Spoilers = @import("client/Spoilers.zig");
 pub const Receipts = @import("client/Receipts.zig");
 pub const EventSource = @import("client/EventSource.zig");
+pub const CallSignaling = @import("client/CallSignaling.zig");
+pub const CallHistory = @import("client/CallHistory.zig");
 const player_view = @import("ui/MediaPlayer.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
@@ -222,10 +224,12 @@ pub const Message = struct {
     covers: []const Text = &.{},
     /// It is no message: `sender` pinned one here.
     pin: ?Pin = null,
+    /// It is no message: `sender` called here. `body` says how that went.
+    call: ?CallHistory.Card = null,
 
-    /// A message that the server has, not one on its way or a line about pins.
+    /// A message that the server has, not one on its way or a line about pins or a call.
     pub fn isStored(self: Message) bool {
-        return self.delivery == .synced and self.event_id != null and self.pin == null;
+        return self.delivery == .synced and self.event_id != null and self.pin == null and self.call == null;
     }
 
     /// The text without what it hides, in the memory of `a`.
@@ -726,9 +730,11 @@ pub const Worker = struct {
         presence: Presence = .{},
         outbox_report: OutboxReport = .unchanged,
         notices: Notices.List = .empty,
+        calls: CallSignaling.Batch = .{},
 
         fn deinit(self: *WorkResult) void {
             Notices.free(&self.notices);
+            self.calls.deinit();
             if (self.kind == .rooms) self.kind.rooms.snapshot.deinit();
             freeCommandList(&self.completed_commands);
             freeActionList(&self.completed_actions);
@@ -810,7 +816,10 @@ pub const Worker = struct {
     has_presence: bool = true,
     /// What to notify since the UI last took it. Free with `Notices.free`.
     notices: Notices.List = .empty,
-    /// The first sync of a worker brings what happened while it did not run, so it notifies nothing.
+    /// Call events since the UI last took them, by sync.
+    calls: std.ArrayList(CallSignaling.Batch) = .empty,
+    /// The first sync of a worker brings what happened while it did not run, so it notifies nothing, and no
+    /// call rings.
     notify_armed: bool = false,
     /// A `focus_moderation` action that owns its request. Used by work steps only.
     moderation_focus: ?Action = null,
@@ -870,7 +879,8 @@ pub const Worker = struct {
     }
 
     fn enqueueAction(self: *Worker, action: Action) !void {
-        if (action.request.isTransfer()) try self.media.submit(action) else try self.actions.append(gpa, action);
+        if (action.request.isTransfer()) return self.media.submit(action);
+        try self.actions.insert(gpa, if (CallSignaling.isUrgent(action.request)) CallSignaling.placeIn(self.actions.items) else self.actions.items.len, action);
     }
 
     /// Queues a failed action again. An uploaded file is not uploaded twice, and its event keeps its
@@ -1527,6 +1537,8 @@ pub const Worker = struct {
         switch (action.request) {
             .send_relation => |*request| return self.sendRelation(io, a, ctx, request),
             .redact_event => |*request| return self.redactEvent(io, a, ctx, request),
+            .send_call => |*request| return CallSignaling.send(io, a, &self.client.?, &self.crypto, http, ctx.session, request),
+            .get_turn => return CallSignaling.fetchTurn(io, a, http, ctx.session),
             .set_room_notifications => |r| return PushRules.set(io, a, http, ctx.session, &self.client.?.store, r.room_id, r.mode),
             .focus_moderation => |focus| return self.focusModeration(action.id, focus),
             .count_messages => |request| return Moderation.countMessages(io, db, request),
@@ -1797,7 +1809,12 @@ pub const Worker = struct {
                     .outbox_dirty_update = outbox_dirty_update,
                 };
             };
-            // An initial sync only holds history.
+            // An initial sync only holds history. A call that is lost for want of memory rings again
+            // on no device, so the caller hears that nobody answers.
+            var call_events: CallSignaling.Batch = if (self.notify_armed and update.changes.since != null)
+                CallSignaling.collect(io, update, &self.client.?.store, &self.crypto, ctx.session.user_id) catch .{}
+            else
+                .{};
             const notices: Notices.List = if (self.notify_armed and update.changes.since != null)
                 Notices.collect(io, update, &self.client.?.store, &self.crypto, ctx.session.user_id) catch .empty
             else
@@ -1809,6 +1826,7 @@ pub const Worker = struct {
                 owned_tu.deinit(gpa);
                 var owned_notices = notices;
                 Notices.free(&owned_notices);
+                call_events.deinit();
                 self.dropClient();
                 return .{
                     .kind = .storage_failed,
@@ -1826,6 +1844,7 @@ pub const Worker = struct {
                 .receipts = .collect(update, ctx.session.user_id),
                 .presence = .collect(update, std.Io.Clock.real.now(io).toMilliseconds()),
                 .notices = notices,
+                .calls = call_events,
             };
         }
 
@@ -2021,6 +2040,9 @@ pub const Worker = struct {
         if (self.notices.appendSlice(session_mod.zeroing_gpa, result.notices.items)) |_| {
             result.notices.deinit(session_mod.zeroing_gpa);
         } else |_| Notices.free(&result.notices);
+        if (result.calls.items.len == 0) {
+            result.calls.deinit();
+        } else self.calls.append(gpa, result.calls) catch result.calls.deinit();
         for (result.completed_actions.items) |*action| {
             self.notePresence(action, now_ms);
             self.completeAction(action.*);
@@ -2328,6 +2350,8 @@ pub const Worker = struct {
         if (self.moderation_focus) |*action| action.deinit();
         self.verifications.deinit();
         Notices.free(&self.notices);
+        for (self.calls.items) |*batch| batch.deinit();
+        self.calls.deinit(gpa);
         var typing_iter = self.typing_rooms.iterator();
         while (typing_iter.next()) |entry| {
             gpa.free(entry.key_ptr.*);
@@ -2702,6 +2726,12 @@ pub const Reader = struct {
         for (loaded.items, 0..) |row, index| {
             if (!rel_view.redacted.contains(row.event_id)) try replies.add(wa, row.value, loaded.items.len - index);
         }
+        var history: CallHistory = .{};
+        for (0..loaded.items.len) |index| {
+            const row = loaded.items[loaded.items.len - 1 - index];
+            if (options.filter == .all and !row.hidden) try history.add(wa, row.value);
+        }
+        const now_ms: u64 = @intCast(@max(0, std.Io.Clock.real.now(io).toMilliseconds()));
         var covers: std.ArrayList(Text) = .empty;
         // Iterate oldest -> newest (loaded was queried newest -> oldest).
         var idx = loaded.items.len;
@@ -2729,6 +2759,16 @@ pub const Reader = struct {
                 try list.append(a, pin);
                 continue;
             }
+            if (options.filter == .all and !row.hidden) if (history.card(row.value, key.user_id, now_ms)) |card| {
+                var env = try messageEnvelope(a, row.value, try card.line(a)) orelse continue;
+                env.call = card;
+                env.position = row.position;
+                env.event_id = row.event_id;
+                env.encrypted = row.encrypted;
+                env.decrypted = row.decrypted;
+                try list.append(a, env);
+                continue;
+            };
             const is_message = std.mem.eql(u8, kind, "m.room.message");
             const is_undecrypted = row.encrypted and !row.decrypted;
             const is_poll = Polls.typeOf(kind) == .start;

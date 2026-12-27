@@ -1,0 +1,40 @@
+//! Someone calls. It shows over everything, also over dialogs, as it is gone within two minutes. The
+//! system notification beside it says no more than the settings allow (`Notifications.ring`).
+const ui = @import("nanoui").ui;
+const design = @import("../design.zig");
+const Controller = @import("../calls/Controller.zig");
+
+pub fn view(c: *ui.Context, sys: design.System, calls: *Controller) void {
+    if (!calls.call.isRinging()) return;
+    const tk = sys.tokens;
+    const call = &calls.call;
+    const kind = if (call.video) "Incoming video call" else "Incoming voice call";
+    const w = @min(440, c.size.w - 16);
+    ui.key(c, "call-banner");
+    const card = ui.div(c).fixed().offset((c.size.w - w) / 2, 8).w(w).layer(30).column().p(14).gap(12).rounded(design.radii.md)
+        .bg(tk.surface_low).border(sys.theme.accent).borderW(2).shadowLg().occlude();
+    defer card.end();
+    ui.access.describe(c, card.index, .{ .role = .group, .label = c.print("{s}, {s}", .{ kind, design.clip(calls.title()) }), .expose_controls = true });
+    {
+        const top = ui.div(c).row().wFull().gap(12).itemsCenter();
+        defer top.end();
+        const mark = ui.div(c).size(36, 36).roundedFull().bg(tk.surface_highest).center();
+        design.icon(c, if (call.video) .video else .phone, 18, sys.theme.text);
+        mark.end();
+        const words = ui.div(c).column().grow().minW(0).gap(2);
+        ui.text(c, design.clip(calls.title()), .{ .size = 14, .weight = .semibold, .truncate = .ellipsis });
+        // A room can have any name, but nobody else has this ID.
+        ui.text(c, design.clip(call.peer), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, kind, .{ .size = 12, .color = tk.on_surface_variant });
+        words.end();
+    }
+    const buttons = ui.div(c).row().wFull().gap(8).wrapRows(8);
+    defer buttons.end();
+    if (ui.button(c, "Accept audio", .{ .variant = .primary, .size = 13, .focusable = true }).clicked) calls.accept(false);
+    if (call.isRinging() and ui.button(c, "Accept video", .{ .variant = if (call.video) .primary else .secondary, .size = 13, .focusable = true }).clicked) calls.accept(true);
+    if (call.isRinging() and ui.button(c, "Decline", .{ .variant = .danger, .size = 13, .focusable = true }).clicked) calls.hangup();
+    if (calls.ringtone.isAudible() and ui.button(c, "Silence", .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) {
+        calls.ringtone.silence();
+        c.changed = true;
+    }
+}

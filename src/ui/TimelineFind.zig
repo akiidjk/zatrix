@@ -88,7 +88,7 @@ pub fn update(self: *TimelineFind, a: std.mem.Allocator, rows: *const TimelineRo
 /// the query is about a whole Matrix ID, or its name would find everyone there.
 // ponytail: folds ASCII case only, as `client/Search.zig` does.
 fn matches(m: Inbox.Message, query: Text) bool {
-    if (m.pin != null) return false;
+    if (m.pin != null or m.call != null) return false;
     const is_readable = !m.redacted and (!m.encrypted or m.decrypted);
     // A match would give away what a spoiler hides.
     if (is_readable and m.segments.len == 0 and std.ascii.findIgnoreCase(m.body, query) != null) return true;
