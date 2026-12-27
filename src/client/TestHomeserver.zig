@@ -81,6 +81,8 @@ presence_events: std.ArrayList(Value) = .empty,
 browser_done: bool = false,
 /// The answer of `/auth_metadata`. Null for a server without OAuth 2.0.
 auth_metadata: ?Text = null,
+/// What `/voip/turnServer` answers. An empty object for a server without a relay.
+turn_server: Text = "{}",
 /// What `GET /login` lists.
 login_flows: Text = "[{\"type\":\"m.login.password\"}]",
 /// The sign-in that the user allowed in the browser, whose code the token endpoint takes once.
@@ -330,6 +332,7 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
         try self.media.append(a, .{ .bytes = bytes, .content_type = "image/png" });
         return reply(a, .{ .content_uri = try std.fmt.allocPrint(a, "mxc://matrix.test/media{d}", .{self.media.items.len - 1}) });
     }
+    if (std.mem.endsWith(u8, target, "/voip/turnServer")) return .{ .status = "200 OK", .body = self.turn_server };
     if (std.mem.eql(u8, target, "/_matrix/client/v1/media/config")) return reply(a, .{ .@"m.upload.size" = self.max_upload });
     for ([_]Text{ "/_matrix/client/v1/media/download/matrix.test/media", "/_matrix/client/v1/media/thumbnail/matrix.test/media" }) |path| {
         if (!std.mem.startsWith(u8, target, path)) continue;

@@ -1,0 +1,15 @@
+{
+  "status": "scaffold",
+  "protocol_version": 1,
+  "binary": "zatrix-rtc-peer",
+  "webrtc": {
+    "revision": null,
+    "license": "BSD-3-Clause",
+    "note": "Not chosen yet. Pin a commit and the SHA-256 of each archive here before any build downloads or links it."
+  },
+  "platforms": {
+    "linux": { "shared_memory": true, "devices": false, "media": false },
+    "macos": { "shared_memory": false, "devices": false, "media": false },
+    "windows": { "shared_memory": false, "devices": false, "media": false }
+  }
+}

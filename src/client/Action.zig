@@ -18,6 +18,7 @@ const Ignored = @import("Ignored.zig");
 const Devices = @import("Devices.zig");
 const Account = @import("Account.zig");
 const Presence = @import("Presence.zig");
+const CallSignaling = @import("CallSignaling.zig");
 const Action = @This();
 const Text = []const u8;
 
@@ -150,6 +151,10 @@ pub const Request = union(enum) {
     send_media: SendMedia,
     send_relation: SendRelation,
     redact_event: RedactEvent,
+    /// An event of a call. Goes before everything that waits.
+    send_call: CallSignaling.Send,
+    /// Credentials for a relay of calls.
+    get_turn,
     /// The stored JSON of an event, without keys.
     event_source: struct { room_id: Text, event_id: Text, position: i64 },
     /// Tells the administrators of the homeserver about a message or a user.
@@ -334,6 +339,7 @@ pub const Outcome = union(enum) {
     /// Null if the server knows nothing about the page.
     link_preview: ?LinkPreview.Preview,
     source: EventSource,
+    turn: CallSignaling.Turn,
     sent: struct { event_id: Text },
     failed: Failure,
 };
