@@ -1,6 +1,7 @@
 //! Commands that the composer takes instead of a message, such as `/me`: what a text asks for, the
 //! suggestions while one is typed, and the list of them all. The workspace carries them out.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
 const Inbox = @import("../Inbox.zig");
@@ -54,21 +55,21 @@ pub const Command = enum {
 
     pub fn about(self: Command) Text {
         return switch (self) {
-            .me => "Say what you do",
-            .shrug => "Add " ++ shrug,
-            .tableflip => "Add " ++ tableflip,
-            .unflip => "Add " ++ unflip,
-            .plain => "Send without formatting",
-            .spoiler => "Mark a text as a spoiler",
-            .nick => "Change your display name everywhere",
-            .topic => "Change the topic of this room",
-            .join => "Join a room",
-            .part, .leave => "Leave this room",
-            .invite => "Invite someone to this room",
-            .kick => "Remove someone from this room",
-            .ban => "Ban someone from this room",
-            .unban => "Let someone come back",
-            .help => "Show all commands",
+            .me => i18n.mark("Say what you do"),
+            .shrug => i18n.mark("Add ¯\\_(ツ)_/¯"),
+            .tableflip => i18n.mark("Add (╯°□°)╯︵ ┻━┻"),
+            .unflip => i18n.mark("Add ┬─┬ノ( º _ ºノ)"),
+            .plain => i18n.mark("Send without formatting"),
+            .spoiler => i18n.mark("Mark a text as a spoiler"),
+            .nick => i18n.mark("Change your display name everywhere"),
+            .topic => i18n.mark("Change the topic of this room"),
+            .join => i18n.mark("Join a room"),
+            .part, .leave => i18n.mark("Leave this room"),
+            .invite => i18n.mark("Invite someone to this room"),
+            .kick => i18n.mark("Remove someone from this room"),
+            .ban => i18n.mark("Ban someone from this room"),
+            .unban => i18n.mark("Let someone come back"),
+            .help => i18n.mark("Show all commands"),
         };
     }
 };
@@ -176,13 +177,13 @@ fn literal(a: std.mem.Allocator, typed: Text, body: Text) !Parsed {
 /// What to say once a request from here is done, and what it did not do if it failed.
 pub fn outcome(request: Inbox.Action.Request) struct { done: Text, failed: Text } {
     return switch (request) {
-        .set_display_name => .{ .done = "Your display name was changed", .failed = "change your display name" },
-        .set_room_topic => .{ .done = "The topic was changed", .failed = "change the topic" },
-        .invite_user => .{ .done = "Invitation sent", .failed = "send the invitation" },
-        .kick_user => .{ .done = "Removed from the room", .failed = "remove them from the room" },
-        .ban_user => .{ .done = "Banned from the room", .failed = "ban them from the room" },
-        .unban_user => .{ .done = "The ban was lifted", .failed = "lift the ban" },
-        else => .{ .done = "Done", .failed = "do that" },
+        .set_display_name => .{ .done = i18n.mark("Your display name was changed"), .failed = i18n.mark("change your display name") },
+        .set_room_topic => .{ .done = i18n.mark("The topic was changed"), .failed = i18n.mark("change the topic") },
+        .invite_user => .{ .done = i18n.mark("Invitation sent"), .failed = i18n.mark("send the invitation") },
+        .kick_user => .{ .done = i18n.mark("Removed from the room"), .failed = i18n.mark("remove them from the room") },
+        .ban_user => .{ .done = i18n.mark("Banned from the room"), .failed = i18n.mark("ban them from the room") },
+        .unban_user => .{ .done = i18n.mark("The ban was lifted"), .failed = i18n.mark("lift the ban") },
+        else => .{ .done = i18n.mark("Done"), .failed = i18n.mark("do that") },
     };
 }
 
@@ -279,9 +280,9 @@ pub fn viewHelp(self: *SlashCommands, c: *ui.Context, sys: design.System) void {
     {
         const head = ui.div(c).row().wFull().px(10).py(4).itemsCenter();
         defer head.end();
-        ui.text(c, "Commands", .{ .size = 12, .weight = .semibold });
+        ui.text(c, sys.t("Commands"), .{ .size = 12, .weight = .semibold });
         ui.spacer(c);
-        if (design.iconButton(c, "slash-help-close", .close, false, sys, "Close the list of commands (Escape)")) self.help = false;
+        if (design.iconButton(c, "slash-help-close", .close, false, sys, sys.t("Close the list of commands (Escape)"))) self.help = false;
     }
     design.hLine(c, sys.tokens.outline_variant);
     const list = ui.div(c).column().wFull().maxH(@min(260, c.size.h / 3)).scrollY().px(10).py(6).gap(6);
@@ -291,11 +292,11 @@ pub fn viewHelp(self: *SlashCommands, c: *ui.Context, sys: design.System) void {
         describe(c, sys, command);
         row.end();
     }
-    ui.text(c, "Start with // to send a text that begins with a slash.", .{ .size = 11, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, sys.t("Start with // to send a text that begins with a slash."), .{ .size = 11, .color = sys.tokens.on_surface_variant, .wrap = true });
 }
 
 fn describe(c: *ui.Context, sys: design.System, command: Command) void {
     ui.text(c, command.usage(), .{ .size = 13, .weight = .medium });
     ui.spacer(c);
-    ui.text(c, command.about(), .{ .size = 11, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+    ui.text(c, sys.tr(command.about()), .{ .size = 11, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
 }

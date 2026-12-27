@@ -1,5 +1,6 @@
 //! The dialog that starts a direct chat, with people of the shared rooms and of the homeserver.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
@@ -134,7 +135,7 @@ fn validId(text: Text) bool {
 /// Returns the chosen user. The slice lives as long as the frame.
 pub fn view(self: *NewMessage, c: *ui.Context, sys: design.System, env: Env) ?Text {
     const tk = sys.tokens;
-    const dialog = Dialog.begin(c, sys, .{ .key = "new-message", .title = "New message", .busy = self.starting != null, .scroll = false });
+    const dialog = Dialog.begin(c, sys, .{ .key = "new-message", .title = sys.t("New message"), .busy = self.starting != null, .scroll = false });
     defer dialog.end();
     if (dialog.closed) self.close(c);
 
@@ -144,13 +145,13 @@ pub fn view(self: *NewMessage, c: *ui.Context, sys: design.System, env: Env) ?Te
     {
         const top = ui.div(c).column().wFull().p(14).gap(10);
         defer top.end();
-        submitted = ui.textField(c, &self.query, .{ .placeholder = "Name or @user:server", .width = .fill, .size = 13 }).submitted;
-        if (!env.can_encrypt) ui.text(c, "End-to-end encryption is not available here, so the server can read a new chat.", .{ .size = 11, .color = tk.warning, .wrap = true });
+        submitted = ui.textField(c, &self.query, .{ .placeholder = sys.t("Name or @user:server"), .width = .fill, .size = 13 }).submitted;
+        if (!env.can_encrypt) ui.text(c, sys.t("End-to-end encryption is not available here, so the server can read a new chat."), .{ .size = 11, .color = tk.warning, .wrap = true });
         if (self.failure) |kind| ui.text(c, switch (kind) {
-            .forbidden => "The homeserver does not allow this chat.",
-            .offline, .network => "Could not start the chat. Check the connection and try again.",
-            .rate_limited => "Too many requests. Wait a moment and try again.",
-            else => "Could not start the chat. Check the ID and try again.",
+            .forbidden => sys.t("The homeserver does not allow this chat."),
+            .offline, .network => sys.t("Could not start the chat. Check the connection and try again."),
+            .rate_limited => sys.t("Too many requests. Wait a moment and try again."),
+            else => sys.t("Could not start the chat. Check the ID and try again."),
         }, .{ .size = 12, .color = tk.@"error", .wrap = true });
     }
     design.hLine(c, tk.outline_variant);
@@ -191,17 +192,17 @@ pub fn view(self: *NewMessage, c: *ui.Context, sys: design.System, env: Env) ?Te
         if (self.starting == null and (picked or (submitted and meant))) chosen = c.print("{s}", .{person.user_id});
     }
     const status: ?Text = if (self.starting != null)
-        "Starting the chat…"
+        sys.t("Starting the chat…")
     else if (people.items.len > 0)
         null
     else if (exact)
-        "This is your own account."
+        sys.t("This is your own account.")
     else if (q.len == 0)
-        "People from your rooms appear here. For anyone else, enter a full ID such as @alice:example.org."
+        sys.t("People from your rooms appear here. For anyone else, enter a full ID such as @alice:example.org.")
     else if (self.searching != null)
-        "Searching…"
+        sys.t("Searching…")
     else
-        "Nobody found. Enter a full ID such as @alice:example.org.";
+        sys.t("Nobody found. Enter a full ID such as @alice:example.org.");
     if (status) |text| {
         const box = ui.div(c).wFull().p(10);
         ui.text(c, text, .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
@@ -239,7 +240,7 @@ fn row(c: *ui.Context, sys: design.System, env: Env, person: Person) bool {
     const box = ui.div(c).row().wFull().px(10).py(6).gap(10).itemsCenter().rounded(sys.radius).hover(tk.surface_high).control();
     defer box.end();
     const hit = c.interact(box.index, .{ .focusable = true });
-    c.addA11y(box.index, .button, c.print("Message {s}", .{label}), "", false, true);
+    c.addA11y(box.index, .button, sys.fmt(c, "Message {s}", .{label}), "", false, true);
     const picture = ui.div(c).size(32, 32).rounded(sys.radius).bg(tk.surface_high).center();
     if (!env.avatars.picture(c, picture, person.avatar_url, 32, sys.radius)) ui.text(c, @import("../Workspace.zig").initial(label), .{ .size = 12, .weight = .bold });
     picture.end();

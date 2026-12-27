@@ -1,6 +1,7 @@
 //! Draws a sound or a video of the timeline. It keeps no playback state: that is in the snapshot of
 //! the player, and what the user does comes back as an action.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const ImageCache = @import("ImageCache.zig");
@@ -120,7 +121,7 @@ pub fn video(c: *ui.Context, sys: design.System, clip: Player.Snapshot, info: Vi
     var result: Result = .{ .visible = isVisible(c, card.id()) };
     const has_picture = clip.frame != null or info.poster != null;
     const stage = ui.div(c).size(box.w, box.h).rounded(sys.radius).bg(if (has_picture) .{ .r = 0, .g = 0, .b = 0 } else sys.tokens.surface_high).center().clip();
-    ui.access.describe(c, stage.index, .{ .role = .group, .label = c.print("Video {s}", .{info.label}) });
+    ui.access.describe(c, stage.index, .{ .role = .group, .label = sys.fmt(c, "Video {s}", .{info.label}) });
     if (clip.frame) |frame| texture(c, frame, box) else if (info.poster) |poster| if (ui.imageSize(c, poster.key, poster.bytes)) |picture| {
         _ = ui.image(c, .{ .key = poster.key, .bytes = poster.bytes, .box = within(picture.w, picture.h, box), .radius = 0 });
     };
@@ -146,11 +147,11 @@ pub fn fullWindow(c: *ui.Context, sys: design.System, clip: Player.Snapshot, lab
     const bar = ui.div(c).row().wFull().h(bar_height).px(12).itemsCenter().gap(8);
     ui.text(c, label, .{ .size = 13, .weight = .semibold, .truncate = .ellipsis });
     ui.spacer(c);
-    if (button(c, sys, "close", .close, "Close (Escape)")) action = .expand;
+    if (button(c, sys, "close", .close, sys.t("Close (Escape)"))) action = .expand;
     bar.end();
     room.* = .{ .w = @max(1, c.size.w), .h = @max(1, c.size.h - bar_height - controls_height) };
     const stage = ui.div(c).size(room.w, room.h).center().clip();
-    ui.access.describe(c, stage.index, .{ .role = .group, .label = c.print("Video {s}", .{label}) });
+    ui.access.describe(c, stage.index, .{ .role = .group, .label = sys.fmt(c, "Video {s}", .{label}) });
     if (clip.frame) |frame| texture(c, frame, room.*);
     stage.end();
     const below = ui.div(c).column().wFull().h(controls_height).px(12).justifyCenter();
@@ -201,7 +202,7 @@ fn isVisible(c: *ui.Context, id: u64) bool {
 fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_ms: ?u64, waveform: ?Waveform, kind: enum { wide, narrow, video, window }, volume_at: ?u64, can_save: bool, action: *Action) void {
     const muted_text = sys.tokens.on_surface_variant;
     const broken = clip.state == .unsupported or clip.state == .failed;
-    const reason = if (clip.state == .unsupported) "This format cannot be played here. Save it to open it in another app." else "Could not play this file.";
+    const reason = if (clip.state == .unsupported) sys.t("This format cannot be played here. Save it to open it in another app.") else sys.t("Could not play this file.");
     const reason_style: ui.TextStyle = .{ .size = 12, .line_height = 16, .color = muted_text, .wrap = true, .max_lines = 3 };
     const has_one_line = kind == .wide or kind == .window;
     if (broken and !has_one_line) {
@@ -219,11 +220,11 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
             else => .toggle,
         };
         const label = switch (clip.state) {
-            .loading => "Stop loading",
-            .playing => "Pause",
-            .ended => "Play again",
-            .failed => "Try again",
-            else => "Play",
+            .loading => sys.t("Stop loading"),
+            .playing => sys.t("Pause"),
+            .ended => sys.t("Play again"),
+            .failed => sys.t("Try again"),
+            else => sys.t("Play"),
         };
         if (button(c, sys, "play", switch (clip.state) {
             .loading => .stop,
@@ -245,7 +246,7 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
         const time = c.print("{s} / {s}", .{ formatTime(c, at), if (total) |ms| formatTime(c, ms) else "--:--" });
         if (slider(c, sys, .{
             .key = "seek",
-            .label = "Position",
+            .label = sys.t("Position"),
             .text = time,
             .value = if (total == null) 0 else @as(f32, @floatFromInt(at)) / length,
             .step = @min(1, 5000 / length),
@@ -254,11 +255,11 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
         })) |part| action.* = .{ .seek = @intFromFloat(part * length) };
         if (kind == .video) {
             uprightVolume(c, sys, clip, volume_at, action);
-            if (button(c, sys, "expand", .expand, "Expand video")) action.* = .expand;
+            if (button(c, sys, "expand", .expand, sys.t("Expand video"))) action.* = .expand;
             row.end();
             row = line(c, 28);
         }
-        ui.text(c, if (clip.state == .loading) "Loading…" else time, .{ .size = 11, .line_height = 14, .color = muted_text, .truncate = .ellipsis });
+        ui.text(c, if (clip.state == .loading) sys.t("Loading…") else time, .{ .size = 11, .line_height = 14, .color = muted_text, .truncate = .ellipsis });
         switch (kind) {
             .video => ui.spacer(c),
             .window => uprightVolume(c, sys, clip, volume_at, action),
@@ -272,11 +273,11 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
             },
         }
     }
-    if (can_save and ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) action.* = .save;
+    if (can_save and ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) action.* = .save;
 }
 
 fn muteButton(c: *ui.Context, sys: design.System, clip: Player.Snapshot, action: *Action) void {
-    if (button(c, sys, "mute", if (clip.muted) .muted else .volume, if (clip.muted) "Unmute" else "Mute")) action.* = .{ .mute = !clip.muted };
+    if (button(c, sys, "mute", if (clip.muted) .muted else .volume, if (clip.muted) sys.t("Unmute") else sys.t("Mute"))) action.* = .{ .mute = !clip.muted };
 }
 
 fn volumeSlider(c: *ui.Context, sys: design.System, clip: Player.Snapshot, shape: struct { label: Text = "Volume", width: ?f32 = null, height: ?f32 = null }, action: *Action) void {
@@ -297,7 +298,7 @@ fn uprightVolume(c: *ui.Context, sys: design.System, clip: Player.Snapshot, volu
     const w = 40;
     const h = 8 + track + 4 + 28 + 6;
     ui.key(c, "volume-button");
-    const box = iconBox(c, sys, if (clip.muted or clip.volume == 0) .muted else .volume, "Volume");
+    const box = iconBox(c, sys, if (clip.muted or clip.volume == 0) .muted else .volume, sys.t("Volume"));
     const id = box.id();
     const it = c.interact(box.index, .{ .focusable = true });
     box.end();
@@ -320,7 +321,7 @@ fn uprightVolume(c: *ui.Context, sys: design.System, clip: Player.Snapshot, volu
     _ = pop.backdrop.layer(21);
     _ = pop.panel.layer(21).h(h).pt(8).itemsCenter().gap(4);
     const first = c.focusable_ids.items.len;
-    volumeSlider(c, sys, clip, .{ .label = "Volume level", .height = track }, action);
+    volumeSlider(c, sys, clip, .{ .label = sys.t("Volume level"), .height = track }, action);
     muteButton(c, sys, clip, action);
     const inside = c.focusable_ids.items[first..];
     // From the button that opened it. Shift+Tab leads back there.
@@ -492,7 +493,7 @@ fn takeArrow(c: *ui.Context) ?Arrow {
 /// Shows one clip and remembers what the user did.
 const Stage = struct {
     clip: Player.Snapshot = .{},
-    sound: ?Sound = .{ .key = "a", .label = "Voice message" },
+    sound: ?Sound = .{ .key = "a", .label = i18n.mark("Voice message") },
     video: Video = .{ .key = "v", .label = "clip.mp4", .max = .{ .w = 400, .h = 300 } },
     above: f32 = 0,
     /// Height of the list that scrolls.

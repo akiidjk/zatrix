@@ -13,7 +13,7 @@ Release numbers are independent targets. Each stage requires the [workflow](work
 | Z6 · 0.4 | Done | Verify devices and restore encrypted conversations. |
 | Z7 · Media | Done | Send attachments and browse edits, replies, reactions and threads. |
 | Z8 · 0.5+ | Done | Navigate Spaces, search and configure private notifications. |
-| Z9 · Desktop | Planned | Verify accessibility, localization and native OS behavior on each target. |
+| Z9 · Desktop | In progress | Verify accessibility, localization and native OS behavior on each target. English and Italian, the accessibility audit, right-to-left layout, shortcut labels and following the system theme are verified headlessly. Open: the [checks on real desktops](testing.md#languages-native-behavior-and-accessibility) on Linux, macOS and Windows. |
 | Z10 · 1.0 | Planned | Verify installation, upgrades, performance and release evidence. |
 
 ## Feature roadmap (post-Z8)
@@ -24,8 +24,8 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 
 | Feature | Status | Scope |
 | --- | --- | --- |
-| Voice calls (1:1) | Planned | 1:1 audio calls using SDK VoIP signaling (`m.call.*`, TURN) with media transport, microphone/speaker selection, mute and hold. |
-| Video calls (1:1) | Planned | 1:1 video calls on top of voice calls with camera capture, video toggle, screen sharing and full-window or PiP layout. |
+| Voice calls (1:1) | Experimental | Signaling and interface are there and tested with a fake media engine. No build has working media yet, see [ADR 3](adr/003-realtime-media.md). 1:1 audio calls using SDK VoIP signaling (`m.call.*`, TURN) with media transport, microphone/speaker selection, mute and hold. |
+| Video calls (1:1) | Experimental | The same state as voice calls. 1:1 video calls on top of voice calls with camera capture, video toggle, screen sharing and full-window or PiP layout. |
 | Video rooms | Planned | Persistent group voice/video rooms (MatrixRTC / Element Call: MSC3401, MSC4143 `m.call.member`) with participant grid and screen sharing. |
 
 ### Messaging & timeline

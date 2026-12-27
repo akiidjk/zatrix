@@ -88,7 +88,7 @@ pub fn update(self: *TimelineFind, a: std.mem.Allocator, rows: *const TimelineRo
 /// the query is about a whole Matrix ID, or its name would find everyone there.
 // ponytail: folds ASCII case only, as `client/Search.zig` does.
 fn matches(m: Inbox.Message, query: Text) bool {
-    if (m.pin != null) return false;
+    if (m.pin != null or m.call != null) return false;
     const is_readable = !m.redacted and (!m.encrypted or m.decrypted);
     // A match would give away what a spoiler hides.
     if (is_readable and m.segments.len == 0 and std.ascii.findIgnoreCase(m.body, query) != null) return true;
@@ -111,15 +111,15 @@ pub fn view(self: *TimelineFind, c: *ui.Context, sys: design.System, rows: *cons
     ui.key(c, "timeline-find");
     const bar = ui.div(c).row().wFull().h(44).px(if (c.size.w < design.space.compact_breakpoint) 8 else 16).itemsCenter().gap(6).bg(tk.surface_low);
     design.icon(c, .search, 15, tk.on_surface_variant);
-    const field = ui.textField(c, &self.query, .{ .placeholder = "Find in this room…", .width = .fill, .size = sys.control });
+    const field = ui.textField(c, &self.query, .{ .placeholder = sys.t("Find in this room…"), .width = .fill, .size = sys.control });
     const has_query = std.mem.trim(u8, self.query.text(), " \t").len > 0;
-    if (has_query and !field.changed) ui.text(c, if (found.rows.len == 0) "No matches" else c.print("{d} / {d}", .{ found.active + 1, found.rows.len }), .{ .size = 12, .color = tk.on_surface_variant });
+    if (has_query and !field.changed) ui.text(c, if (found.rows.len == 0) sys.t("No matches") else c.print("{d} / {d}", .{ found.active + 1, found.rows.len }), .{ .size = 12, .color = tk.on_surface_variant });
     var forward: ?bool = if (field.submitted) !c.input.shift else null;
-    if (design.iconButton(c, "find-previous", .chevron_up, false, sys, "Previous match (Shift+Enter)")) forward = false;
-    if (design.iconButton(c, "find-next", .chevron_down, false, sys, "Next match (Enter)")) forward = true;
+    if (design.iconButton(c, "find-previous", .chevron_up, false, sys, sys.t("Previous match (Shift+Enter)"))) forward = false;
+    if (design.iconButton(c, "find-next", .chevron_down, false, sys, sys.t("Next match (Enter)"))) forward = true;
     if (forward) |on| self.step(rows.keys.items, found, on);
-    if (ui.button(c, "All rooms", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) out = .all_rooms;
-    if (design.iconButton(c, "find-close", .close, false, sys, "Close find (Escape)")) out = .close;
+    if (ui.button(c, sys.t("All rooms"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) out = .all_rooms;
+    if (design.iconButton(c, "find-close", .close, false, sys, sys.t("Close find (Escape)"))) out = .close;
     bar.end();
     design.hLine(c, tk.outline_variant);
     if (field.changed or forward != null or out != .none) c.changed = true;

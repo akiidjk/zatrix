@@ -1,6 +1,7 @@
 //! Reply, edit, react, delete and thread actions on messages, and the composer mode they set.
 //! A request shows as done at once (`project`), until a sync delivers the result or it fails.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const nanoui = @import("nanoui");
 const matrix = @import("matrix");
 const ui = nanoui.ui;
@@ -94,13 +95,13 @@ const Op = struct {
 
     fn label(self: Op) Text {
         return switch (self.kind) {
-            .reply => "send reply",
-            .edit => "save edit",
-            .thread => "send to thread",
-            .reaction => "add reaction",
-            .unreact => "remove reaction",
-            .redact => "delete message",
-            .vote => "save your vote",
+            .reply => i18n.mark("send reply"),
+            .edit => i18n.mark("save edit"),
+            .thread => i18n.mark("send to thread"),
+            .reaction => i18n.mark("add reaction"),
+            .unreact => i18n.mark("remove reaction"),
+            .redact => i18n.mark("delete message"),
+            .vote => i18n.mark("save your vote"),
         };
     }
 
@@ -231,7 +232,7 @@ pub fn update(self: *MessageActions) void {
     };
     if (target) |id| if (find(env.messages, id)) |m| if (m.redacted) {
         self.cancel();
-        self.notice = "The message was deleted.";
+        self.notice = i18n.mark("The message was deleted.");
     };
     const now = Echoes.nowMs(env.io);
     // The sync shows only the last of several edits or votes.
@@ -314,7 +315,7 @@ pub fn project(self: *const MessageActions, a: std.mem.Allocator) []const Inbox.
             },
             .redact => m.* = .{
                 .sender = m.sender,
-                .body = "Message deleted",
+                .body = i18n.mark("Message deleted"),
                 .time = m.time,
                 .timestamp_ms = m.timestamp_ms,
                 .position = m.position,
@@ -423,7 +424,7 @@ fn flip(self: *MessageActions, io: std.Io, worker: *Inbox.Worker, index: usize) 
     const id = if (request) |r| worker.submit(r) else null;
     op.id = id orelse {
         self.remove(index);
-        self.notice = "Could not queue the request.";
+        self.notice = i18n.mark("Could not queue the request.");
         return;
     };
     op.kind = if (op.kind == .unreact) .reaction else .unreact;
@@ -483,7 +484,7 @@ fn reacted(m: Inbox.Message, key: Text) bool {
 }
 
 fn actionable(m: Inbox.Message) bool {
-    return m.delivery == .synced and m.event_id != null and !m.redacted and m.pin == null;
+    return m.delivery == .synced and m.event_id != null and !m.redacted and m.pin == null and m.call == null;
 }
 
 fn editable(env: Env, m: Inbox.Message) bool {
@@ -621,7 +622,7 @@ fn send(self: *MessageActions, kind: Op.Kind, target: Text, key: Text, relation:
     }
     self.notice = null;
     self.queue(kind, target, key, relation, body) catch {
-        self.notice = "Could not queue the request.";
+        self.notice = i18n.mark("Could not queue the request.");
         return false;
     };
     return true;
@@ -671,7 +672,7 @@ fn ownReaction(env: Env, target: Text, key: Text) ?Text {
 fn retry(self: *MessageActions, index: usize) void {
     const op = &self.ops.items[index];
     if (!self.env.?.worker.retryAction(op.action.?)) {
-        self.notice = "Could not queue the request.";
+        self.notice = i18n.mark("Could not queue the request.");
         return;
     }
     op.action = null;
@@ -706,7 +707,7 @@ fn menuShows(self: *const MessageActions, event_id: Text) bool {
 
 /// The button that opens the menu of a message, for the keyboard: it only appears with the focus.
 /// The pointer has the buttons of `hover`.
-pub fn trigger(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
+pub fn trigger(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbox.Message) void {
     if (self.env == null or !actionable(m)) return;
     ui.key(c, c.print("more:{s}", .{m.event_id.?}));
     const line = ui.div(c).absolute().offset(0, 0).wFull().row().justifyEnd();
@@ -714,7 +715,7 @@ pub fn trigger(self: *MessageActions, c: *ui.Context, m: Inbox.Message) void {
     const box = ui.div(c).rounded(design.radii.sm).control();
     defer box.end();
     const interaction = c.interact(box.index, .{ .focusable = true });
-    c.addA11y(box.index, .button, "Message actions", "", false, true);
+    c.addA11y(box.index, .button, sys.t("Message actions"), "", false, true);
     if (c.focus == box.id()) {
         _ = box.px(6).bg(c.theme.surface);
         ui.text(c, "···", .{ .size = 10, .color = c.theme.muted });
@@ -742,7 +743,7 @@ fn float(self: *MessageActions, c: *ui.Context, at: ?ui.Rect) void {
 /// The button of a composer that inserts an emoji. `env.panel_root` tells which composer.
 pub fn emojiButton(self: *MessageActions, c: *ui.Context, sys: design.System) void {
     ui.key(c, "insert-emoji");
-    const at = toolIn(c, sys, .smile, "Insert emoji", true) orelse return;
+    const at = toolIn(c, sys, .smile, sys.t("Insert emoji"), true) orelse return;
     self.closeMenu();
     self.picker_for = if (self.env.?.panel_root == null) .room else .thread;
     self.float(c, at);
@@ -753,6 +754,9 @@ pub fn emojiButton(self: *MessageActions, c: *ui.Context, sys: design.System) vo
 /// right-click opens the menu. The keyboard has the button of `trigger`. Call last in `row`.
 /// `top` is where the scroll box starts, below which the actions stay.
 pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.Div, m: Inbox.Message, top: ?f32) void {
+    // Without the button of `trigger`, a screen reader would take the whole row for one.
+    const env = self.env orelse return;
+    if (!actionable(m)) return;
     // A message is no button, so it keeps the arrow.
     const hand = c.hand_cursor;
     c.hand_cursor = false;
@@ -760,11 +764,9 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
     c.hand_cursor = hand;
     const tk = sys.tokens;
     // The menu shows which message it is for.
-    const chosen = self.env != null and m.event_id != null and self.menuShows(m.event_id.?);
+    const chosen = m.event_id != null and self.menuShows(m.event_id.?);
     if (it.hovered or chosen) _ = row.bg(tk.surface_low);
     if (!it.hovered) return;
-    const env = self.env orelse return;
-    if (!actionable(m)) return;
     if (it.secondary_clicked) self.openMenu(c, m, .actions, null);
     if (!sys.chat.hover_actions) return;
 
@@ -781,34 +783,35 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
     _ = box.interaction();
     c.hand_cursor = hand;
     if (env.can_send) {
-        if (tool(c, sys, .smile, "Add reaction")) |at| self.openMenu(c, m, .react, at);
-        if (tool(c, sys, .reply, "Reply to message") != null) {
+        if (tool(c, sys, .smile, sys.t("Add reaction"))) |at| self.openMenu(c, m, .react, at);
+        if (tool(c, sys, .reply, sys.t("Reply to message")) != null) {
             self.startReply(m);
         }
-        if (canStartThread(env, m) and tool(c, sys, .forum, "Open thread") != null) {
+        if (canStartThread(env, m) and tool(c, sys, .forum, sys.t("Open thread")) != null) {
             self.startThread(m.thread_root_id orelse m.event_id.?);
         }
     }
-    if (editable(env, m) and tool(c, sys, .edit, "Edit message") != null) {
+    if (editable(env, m) and tool(c, sys, .edit, sys.t("Edit message")) != null) {
         self.startEdit(m);
     }
-    if (forwardable(m) and tool(c, sys, .forward, "Forward message") != null) {
+    if (forwardable(m) and tool(c, sys, .forward, sys.t("Forward message")) != null) {
         self.startForward(m);
     }
-    if (tool(c, sys, .more, "More actions")) |at| self.openMenu(c, m, .actions, at);
+    if (tool(c, sys, .more, sys.t("More actions"))) |at| self.openMenu(c, m, .actions, at);
 }
 
 fn tool(c: *ui.Context, sys: design.System, kind: design.Icon, label: Text) ?ui.Rect {
     return toolIn(c, sys, kind, label, false);
 }
 
-fn toolIn(c: *ui.Context, sys: design.System, kind: design.Icon, label: Text, faint: bool) ?ui.Rect {
+fn toolIn(c: *ui.Context, sys: design.System, kind: design.Icon, label: Text, in_composer: bool) ?ui.Rect {
     ui.key(c, label);
     const box = ui.div(c).size(32, 32).rounded(sys.radius).bg(sys.tokens.surface).center().hover(sys.tokens.surface_highest).control().tooltip(label, .{});
     ui.access.describe(c, box.index, .{ .role = .button, .label = label });
-    design.icon(c, kind, 18, if (faint) sys.tokens.on_surface_variant else sys.theme.text);
+    design.icon(c, kind, 18, if (in_composer) sys.tokens.on_surface_variant else sys.theme.text);
     box.end();
-    const it = box.interaction();
+    // Those over a message come with the pointer, and the keyboard has the menu instead.
+    const it = c.interact(box.index, .{ .focusable = in_composer });
     return if (it.clicked) it.rect else null;
 }
 
@@ -895,18 +898,18 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
             l[group] += 1;
         }
     };
-    if (editable(env, m)) Groups.add(&groups, &lens, 0, .edit, "Edit", .edit);
-    if (env.can_send) Groups.add(&groups, &lens, 0, .reply, "Reply", .reply);
-    if (forwardable(m)) Groups.add(&groups, &lens, 0, .forward, "Forward", .forward);
-    if (env.can_send and canStartThread(env, m)) Groups.add(&groups, &lens, 0, .thread, "Reply in thread", .forum);
-    if (isText(m) and (!m.encrypted or m.decrypted)) Groups.add(&groups, &lens, 1, .copy_text, "Copy text", .copy);
+    if (editable(env, m)) Groups.add(&groups, &lens, 0, .edit, sys.t("Edit"), .edit);
+    if (env.can_send) Groups.add(&groups, &lens, 0, .reply, sys.t("Reply"), .reply);
+    if (forwardable(m)) Groups.add(&groups, &lens, 0, .forward, sys.t("Forward"), .forward);
+    if (env.can_send and canStartThread(env, m)) Groups.add(&groups, &lens, 0, .thread, sys.t("Reply in thread"), .forum);
+    if (isText(m) and (!m.encrypted or m.decrypted)) Groups.add(&groups, &lens, 1, .copy_text, sys.t("Copy text"), .copy);
     // The state event of the room names the message by its ID, also in an encrypted room.
-    if (env.can_pin) Groups.add(&groups, &lens, 1, .pin, if (isPinned(env, eid)) "Unpin" else "Pin", .pin);
-    Groups.add(&groups, &lens, 1, .copy_link, "Copy message link", .link);
-    if (!std.mem.eql(u8, m.sender, env.me)) Groups.add(&groups, &lens, 2, .report, "Report…", .warning);
-    if (env.can_redact_others or std.mem.eql(u8, m.sender, env.me)) Groups.add(&groups, &lens, 2, .delete, "Delete", .trash);
-    if (m.position != null) Groups.add(&groups, &lens, 3, .view_source, "View source", .code);
-    Groups.add(&groups, &lens, 3, .copy_id, "Copy message ID", .id);
+    if (env.can_pin) Groups.add(&groups, &lens, 1, .pin, if (isPinned(env, eid)) sys.t("Unpin") else sys.t("Pin"), .pin);
+    Groups.add(&groups, &lens, 1, .copy_link, sys.t("Copy message link"), .link);
+    if (!std.mem.eql(u8, m.sender, env.me)) Groups.add(&groups, &lens, 2, .report, sys.t("Report…"), .warning);
+    if (env.can_redact_others or std.mem.eql(u8, m.sender, env.me)) Groups.add(&groups, &lens, 2, .delete, sys.t("Delete"), .trash);
+    if (m.position != null) Groups.add(&groups, &lens, 3, .view_source, sys.t("View source"), .code);
+    Groups.add(&groups, &lens, 3, .copy_id, sys.t("Copy message ID"), .id);
 
     var h: f32 = 12;
     for (lens) |len| if (len > 0) {
@@ -918,7 +921,8 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
     const pop = design.popover(c, sys, "message-menu", self.menu_at, menu_w, h);
     defer pop.end();
     _ = pop.panel.p(6);
-    ui.access.describe(c, pop.panel.index, .{ .role = .popover, .label = "Message actions" });
+    // A list keeps what is in it for screen readers, which a popover does not.
+    ui.access.describe(c, pop.panel.index, .{ .role = .list, .label = sys.t("Message actions") });
 
     var ids: [16]u64 = undefined;
     var count: usize = 0;
@@ -941,7 +945,7 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
             }
         }
         row.end();
-        const it = entryRow(c, sys, .{ .choice = .react, .label = "Add reaction", .icon = .smile }, false, true);
+        const it = entryRow(c, sys, .{ .choice = .react, .label = sys.t("Add reaction"), .icon = .smile }, false, true);
         ids[count] = it.id;
         count += 1;
         if (it.clicked) chosen = .react;
@@ -1010,11 +1014,11 @@ fn deletePage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbo
     defer pop.end();
     _ = pop.panel.p(12).gap(12);
     // Display names can be faked, so another sender is named by ID.
-    ui.text(c, if (mine) "Delete this message?" else c.print("Delete the message of {s}?", .{design.clip(m.sender)}), .{ .size = 13, .weight = .medium, .wrap = true });
+    ui.text(c, if (mine) sys.t("Delete this message?") else sys.fmt(c, "Delete the message of {s}?", .{design.clip(m.sender)}), .{ .size = 13, .weight = .medium, .wrap = true });
     const row = ui.div(c).row().wFull().justifyEnd().gap(8);
     defer row.end();
-    const keep = ui.button(c, "Keep", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
-    const delete = ui.button(c, "Delete message", .{ .variant = .danger, .size = 12, .focusable = true }).clicked;
+    const keep = ui.button(c, sys.t("Keep"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
+    const delete = ui.button(c, sys.t("Delete message"), .{ .variant = .danger, .size = 12, .focusable = true }).clicked;
     if (delete) _ = self.send(.redact, m.event_id.?, "", null, "");
     return keep or delete or pop.beside;
 }
@@ -1115,16 +1119,16 @@ pub fn banner(self: *MessageActions, c: *ui.Context, sys: design.System) void {
     defer row.end();
     const label = switch (self.mode) {
         .none => unreachable,
-        .reply => |reply| c.print("Replying to {s}", .{reply.to.sender}),
-        .edit => "Editing message",
-        .thread => "Replying in thread",
+        .reply => |reply| sys.fmt(c, "Replying to {s}", .{reply.to.sender}),
+        .edit => sys.t("Editing message"),
+        .thread => sys.t("Replying in thread"),
     };
     ui.text(c, label, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
     // The quoted text gets only the space that is left, on one line.
     const quote = ui.div(c).row().w(0).grow().clip();
     if (self.mode == .reply) ui.text(c, std.mem.sliceTo(self.mode.reply.preview, '\n'), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
     quote.end();
-    if (small(c, "Cancel")) {
+    if (small(c, sys.t("Cancel"))) {
         self.cancel();
         c.changed = true;
     }
@@ -1140,7 +1144,7 @@ fn hiddenInThread(env: Env, op: Op) bool {
 /// Failed requests of the room, each with Retry under its original transaction ID.
 pub fn failures(self: *MessageActions, c: *ui.Context, sys: design.System) void {
     const env = self.env orelse return;
-    if (self.notice) |text| ui.text(c, text, .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
+    if (self.notice) |text| ui.text(c, sys.tr(text), .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
     var index: usize = 0;
     while (index < self.ops.items.len) {
         const op = self.ops.items[index];
@@ -1151,11 +1155,11 @@ pub fn failures(self: *MessageActions, c: *ui.Context, sys: design.System) void 
         ui.key(c, c.print("failed:{d}", .{op.id}));
         const row = ui.div(c).row().wFull().itemsCenter().gap(8);
         defer row.end();
-        ui.text(c, c.print("Could not {s}: {s}", .{ op.label(), op.failure.text() }), .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
-        if (small(c, "Retry")) {
+        ui.text(c, sys.fmt(c, "Could not {s}: {s}", .{ sys.tr(op.label()), sys.tr(op.failure.text()) }), .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
+        if (small(c, sys.t("Retry"))) {
             self.retry(index);
             c.changed = true;
-        } else if (small(c, "Dismiss")) {
+        } else if (small(c, sys.t("Dismiss"))) {
             self.remove(index);
             c.changed = true;
             continue;
@@ -1165,15 +1169,15 @@ pub fn failures(self: *MessageActions, c: *ui.Context, sys: design.System) void 
 }
 
 /// Retry and Dismiss of a failed reply or thread message. False if `m` is not one.
-pub fn failedMessage(self: *MessageActions, c: *ui.Context, m: Inbox.Message) bool {
+pub fn failedMessage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbox.Message) bool {
     const id = m.transaction_id orelse return false;
     for (self.ops.items, 0..) |op, index| {
         if (!op.isMessage() or op.state != .failed or !std.mem.eql(u8, &op.transaction_id, id)) continue;
-        ui.text(c, c.print("Could not {s}: {s}", .{ op.label(), op.failure.text() }), .{ .size = 11, .color = c.theme.muted });
-        if (small(c, "Retry")) {
+        ui.text(c, sys.fmt(c, "Could not {s}: {s}", .{ sys.tr(op.label()), sys.tr(op.failure.text()) }), .{ .size = 11, .color = c.theme.muted });
+        if (small(c, sys.t("Retry"))) {
             self.retry(index);
             c.changed = true;
-        } else if (small(c, "Dismiss")) {
+        } else if (small(c, sys.t("Dismiss"))) {
             self.remove(index);
             c.changed = true;
         }
@@ -1231,7 +1235,7 @@ pub fn threadComposer(self: *MessageActions, c: *ui.Context, sys: design.System,
     const wrap = ui.div(c).column().wFull().p(10).gap(6).bg(tk.surface);
     defer wrap.end();
     if (!env.can_send) {
-        ui.text(c, "Thread replies need encryption in this room.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, sys.t("Thread replies need encryption in this room."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
         return;
     }
     self.banner(c, sys);
@@ -1242,14 +1246,14 @@ pub fn threadComposer(self: *MessageActions, c: *ui.Context, sys: design.System,
     self.mentions.view(c, sys, env.members, env.me, text);
     const editing = text == &self.edit_buffer;
     ui.key(c, c.print("thread-composer:{d}:{s}:{s}", .{ env.generation, draft_key, if (editing) self.mode.edit.edit.event_id else "" }));
-    const field = design.composer(c, sys, text, "Reply in thread…", sys.scaleFont(12));
+    const field = design.composer(c, sys, text, sys.t("Reply in thread…"), sys.scaleFont(12));
     self.afterField(c, field, text);
     design.hLine(c, tk.outline_variant);
     const foot = ui.div(c).row().wFull().itemsCenter().gap(8);
-    ui.text(c, if (editing) "Editing reply" else "In thread", .{ .size = 11, .color = tk.on_surface_variant });
+    ui.text(c, if (editing) sys.t("Editing reply") else sys.t("In thread"), .{ .size = 11, .color = tk.on_surface_variant });
     ui.spacer(c);
     self.emojiButton(c, sys);
-    const clicked = ui.button(c, if (editing) "Save" else "Reply", .{ .variant = .primary, .size = 12, .focusable = true }).clicked;
+    const clicked = ui.button(c, if (editing) sys.t("Save") else sys.t("Reply"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked;
     foot.end();
     if (field.submitted or clicked) {
         self.submit(draft);

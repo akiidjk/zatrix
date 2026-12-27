@@ -1,14 +1,15 @@
 const std = @import("std");
+const i18n = @import("i18n.zig");
 const matrix = @import("matrix");
 const auth = matrix.auth;
 const SecretStore = @import("SecretStore.zig");
 
 pub const scheme_policy: auth.SchemePolicy = .allow_loopback_http;
 
-pub const invalid_session_message = "Your saved session expired or was signed out. Sign in again.";
-pub const mismatched_session_message = "Saved session no longer matches this device. Sign in again.";
-pub const corrupt_session_message = "Saved session data was invalid. Sign in again.";
-pub const save_warning_message = "Could not update saved session in the system keyring.";
+pub const invalid_session_message = i18n.mark("Your saved session expired or was signed out. Sign in again.");
+pub const mismatched_session_message = i18n.mark("Saved session no longer matches this device. Sign in again.");
+pub const corrupt_session_message = i18n.mark("Saved session data was invalid. Sign in again.");
+pub const save_warning_message = i18n.mark("Could not update saved session in the system keyring.");
 
 pub fn freeSecret(allocator: std.mem.Allocator, bytes: []u8) void {
     std.crypto.secureZero(u8, bytes);

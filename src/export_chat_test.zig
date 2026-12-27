@@ -198,6 +198,9 @@ test "the palette exports the stored messages with their last edit, and without 
     try app.hub.receiveMessage(room_id, bob, "{\"msgtype\":\"m.text\",\"body\":\"regretted\"}");
     try app.hub.receiveMessage(room_id, bob, "{\"msgtype\":\"m.text\",\"body\":\"* fixed\",\"m.new_content\":{\"msgtype\":\"m.text\",\"body\":\"fixed\"},\"m.relates_to\":{\"rel_type\":\"m.replace\",\"event_id\":\"$event0\"}}");
     try app.hub.receive(room_id, bob, "m.room.redaction", "{\"redacts\":\"$event1\"}");
+    // A call is no message, and its description has network addresses.
+    try app.hub.receive(room_id, bob, "m.call.invite", "{\"call_id\":\"c\",\"party_id\":\"p\",\"version\":\"1\",\"lifetime\":90000,\"offer\":{\"type\":\"offer\",\"sdp\":\"v=0 192.0.2.1\"}}");
+    try app.hub.receive(room_id, bob, "m.call.candidates", "{\"call_id\":\"c\",\"party_id\":\"p\",\"version\":\"1\",\"candidates\":[{\"candidate\":\"candidate:1 192.0.2.1\",\"sdpMid\":\"0\"}]}");
     try app.hub.receiveMessage(room_id, carol, "{\"msgtype\":\"m.text\",\"body\":\"the end\"}");
     try app.waitText("the end");
 

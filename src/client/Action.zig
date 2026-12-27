@@ -1,6 +1,7 @@
 //! One request of the UI to `Inbox.Worker` beyond queued text messages. It runs off the UI thread
 //! and returns through `Worker.takeCompletedActions` with its outcome.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const matrix = @import("matrix");
 const session_mod = @import("../session.zig");
 const Crypto = @import("Crypto.zig");
@@ -17,6 +18,7 @@ const Ignored = @import("Ignored.zig");
 const Devices = @import("Devices.zig");
 const Account = @import("Account.zig");
 const Presence = @import("Presence.zig");
+const CallSignaling = @import("CallSignaling.zig");
 const Action = @This();
 const Text = []const u8;
 
@@ -149,6 +151,10 @@ pub const Request = union(enum) {
     send_media: SendMedia,
     send_relation: SendRelation,
     redact_event: RedactEvent,
+    /// An event of a call. Goes before everything that waits.
+    send_call: CallSignaling.Send,
+    /// Credentials for a relay of calls.
+    get_turn,
     /// The stored JSON of an event, without keys.
     event_source: struct { room_id: Text, event_id: Text, position: i64 },
     /// Tells the administrators of the homeserver about a message or a user.
@@ -333,6 +339,7 @@ pub const Outcome = union(enum) {
     /// Null if the server knows nothing about the page.
     link_preview: ?LinkPreview.Preview,
     source: EventSource,
+    turn: CallSignaling.Turn,
     sent: struct { event_id: Text },
     failed: Failure,
 };
@@ -389,33 +396,33 @@ pub const Failure = struct {
         /// The rest of a sentence like "Could not rename the room: ".
         pub fn text(self: Kind) Text {
             return switch (self) {
-                .invalid_request => "the server did not understand it",
-                .offline => "you are offline",
+                .invalid_request => i18n.mark("the server did not understand it"),
+                .offline => i18n.mark("you are offline"),
                 .canceled => "canceled",
-                .network => "no connection",
-                .unauthorized => "you are not signed in",
-                .forbidden => "not allowed",
-                .not_found => "not found",
-                .rate_limited => "too many requests",
-                .server => "server error",
-                .invalid_response => "the server sent an unusable answer",
-                .too_large => "too large",
-                .storage => "storage error",
-                .address_taken => "another room has this address",
-                .weak_password => "the password is too weak",
-                .crypto_disabled => "this build has no encryption",
-                .crypto_unavailable => "the encryption keys are not open",
-                .crypto => "encryption error",
-                .encrypted_room => "the room is encrypted",
-                .encryption_unknown => "the server did not say if the room is encrypted",
-                .invalid_state => "not possible right now",
-                .unusable_power_levels => "the permissions of the room cannot be read",
-                .wrong_recovery_key => "wrong recovery key",
-                .hash_mismatch => "the file is damaged",
-                .file => "the file cannot be read or written",
-                .file_exists => "the file is there already",
-                .no_thumbnail => "no preview",
-                .internal => "internal error",
+                .network => i18n.mark("no connection"),
+                .unauthorized => i18n.mark("you are not signed in"),
+                .forbidden => i18n.mark("not allowed"),
+                .not_found => i18n.mark("not found"),
+                .rate_limited => i18n.mark("too many requests"),
+                .server => i18n.mark("server error"),
+                .invalid_response => i18n.mark("the server sent an unusable answer"),
+                .too_large => i18n.mark("too large"),
+                .storage => i18n.mark("storage error"),
+                .address_taken => i18n.mark("another room has this address"),
+                .weak_password => i18n.mark("the password is too weak"),
+                .crypto_disabled => i18n.mark("this build has no encryption"),
+                .crypto_unavailable => i18n.mark("the encryption keys are not open"),
+                .crypto => i18n.mark("encryption error"),
+                .encrypted_room => i18n.mark("the room is encrypted"),
+                .encryption_unknown => i18n.mark("the server did not say if the room is encrypted"),
+                .invalid_state => i18n.mark("not possible right now"),
+                .unusable_power_levels => i18n.mark("the permissions of the room cannot be read"),
+                .wrong_recovery_key => i18n.mark("wrong recovery key"),
+                .hash_mismatch => i18n.mark("the file is damaged"),
+                .file => i18n.mark("the file cannot be read or written"),
+                .file_exists => i18n.mark("the file is there already"),
+                .no_thumbnail => i18n.mark("no preview"),
+                .internal => i18n.mark("internal error"),
             };
         }
     };

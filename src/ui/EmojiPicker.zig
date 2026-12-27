@@ -1,5 +1,6 @@
 //! Chooses one of all emojis, by category, by name or with the arrow keys. It floats over the window.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Emoji = @import("Emoji.zig");
@@ -109,12 +110,12 @@ fn collect(self: *const EmojiPicker, a: std.mem.Allocator, query: Text) !Shown {
         for (0..3) |wanted| for (entries, 0..) |entry, i| {
             if (Emoji.rank(entry, query) == @as(u8, @intCast(wanted))) out.ids.appendAssumeCapacity(@intCast(i));
         };
-        try out.section(a, "Results", null, 0);
+        try out.section(a, i18n.mark("Results"), null, 0);
         return out;
     }
     var buf: [max_recent]u16 = undefined;
     out.ids.appendSliceAssumeCapacity(self.frequent(&buf));
-    try out.section(a, "Frequently used", null, 0);
+    try out.section(a, i18n.mark("Frequently used"), null, 0);
     for (Emoji.categories, 0..) |category, n| {
         const from = out.ids.items.len;
         for (entries, 0..) |entry, i| if (entry.category == n) out.ids.appendAssumeCapacity(@intCast(i));
@@ -170,7 +171,7 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
     {
         const bar = ui.div(c).row().wFull().h(44).px(8).itemsCenter().gap(6);
         defer bar.end();
-        _ = ui.textField(c, &self.query, .{ .placeholder = "Search emojis", .width = .fill, .size = 13 });
+        _ = ui.textField(c, &self.query, .{ .placeholder = sys.t("Search emojis"), .width = .fill, .size = 13 });
     }
     const query = c.print("{s}", .{std.mem.trim(u8, self.query.text(), " :")});
     const hash = std.hash.Wyhash.hash(0, query);
@@ -217,11 +218,11 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
         };
         for (Emoji.categories, 0..) |category, i| {
             ui.key(c, category.name);
-            const tab = ui.div(c).size(34, 32).center().rounded(sys.radius).bg(if (current == i) tk.surface_highest else tk.surface_highest.alpha(0)).hover(tk.surface_high).control().tooltip(category.name, .{});
+            const tab = ui.div(c).size(34, 32).center().rounded(sys.radius).bg(if (current == i) tk.surface_highest else tk.surface_highest.alpha(0)).hover(tk.surface_high).control().tooltip(sys.tr(category.name), .{});
             defer tab.end();
-            ui.access.describe(c, tab.index, .{ .role = .button, .label = category.name, .selected = current == i });
+            ui.access.describe(c, tab.index, .{ .role = .button, .label = sys.tr(category.name), .selected = current == i });
             ui.text(c, category.icon, .{ .size = 16 });
-            if (!tab.clicked()) continue;
+            if (!c.interact(tab.index, .{ .focusable = true }).clicked) continue;
             self.query.set("");
             self.query_hash = std.hash.Wyhash.hash(0, "");
             const all = self.collect(c.alloc(), "") catch continue;
@@ -245,7 +246,7 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
         self.grid = grid.id();
         if (ids.len == 0) {
             const none = ui.div(c).wFull().h(80).center();
-            ui.text(c, "No emoji found", .{ .size = 12, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("No emoji found"), .{ .size = 12, .color = tk.on_surface_variant });
             none.end();
         }
         // Only what is in view is built.
@@ -259,7 +260,7 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
             if (line.header) |name| {
                 ui.key(c, name);
                 const head = ui.div(c).row().wFull().h(header_h).px(4).itemsCenter();
-                ui.text(c, name, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+                ui.text(c, sys.tr(name), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
                 head.end();
                 continue;
             }
@@ -272,7 +273,8 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
                 const on = i == self.index;
                 const box = ui.div(c).size(cell, cell).center().rounded(sys.radius).bg(if (on) tk.surface_highest else tk.surface_highest.alpha(0)).hover(tk.surface_high).control();
                 defer box.end();
-                ui.access.describe(c, box.index, .{ .role = .button, .label = entry.name, .selected = on });
+                // The arrow keys choose, from the field, and Tab goes past.
+                ui.access.describe(c, box.index, .{ .role = .option, .label = entry.name, .selected = on });
                 ui.text(c, c.print("{s}", .{Emoji.withTone(entry, self.tone, &buf)}), .{ .size = 22 });
                 const it = box.interaction();
                 if (it.hovered) named = id;
@@ -289,7 +291,7 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
         if (self.tones_open) {
             for (0..6) |tone| {
                 ui.key(c, c.print("tone:{d}", .{tone}));
-                if (toneButton(c, sys, hand, @intCast(tone), self.tone == tone, tone_names[tone])) {
+                if (toneButton(c, sys, hand, @intCast(tone), self.tone == tone, sys.tr(tone_names[tone]))) {
                     self.tone = @intCast(tone);
                     self.tones_open = false;
                     c.changed = true;
@@ -302,7 +304,7 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
             }
             ui.spacer(c);
             ui.key(c, "tone");
-            if (toneButton(c, sys, hand, self.tone, false, "Skin tone")) {
+            if (toneButton(c, sys, hand, self.tone, false, sys.t("Skin tone"))) {
                 self.tones_open = true;
                 c.changed = true;
             }
@@ -317,7 +319,7 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
     return result;
 }
 
-const tone_names = [_]Text{ "Default skin tone", "Light skin tone", "Medium-light skin tone", "Medium skin tone", "Medium-dark skin tone", "Dark skin tone" };
+const tone_names = [_]Text{ i18n.mark("Default skin tone"), i18n.mark("Light skin tone"), i18n.mark("Medium-light skin tone"), i18n.mark("Medium skin tone"), i18n.mark("Medium-dark skin tone"), i18n.mark("Dark skin tone") };
 
 fn toneButton(c: *ui.Context, sys: design.System, hand: Emoji.Entry, tone: u3, on: bool, label: Text) bool {
     var buf: [Emoji.max_len]u8 = undefined;

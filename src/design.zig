@@ -1,7 +1,9 @@
 const std = @import("std");
+const i18n = @import("i18n.zig");
 const Clock = @import("Clock.zig");
 pub const Palette = @import("Palette.zig");
 const Avatars = @import("ui/Avatars.zig");
+const shortcuts = @import("shortcuts.zig");
 const Presence = @import("ui/Presence.zig");
 const DeepLink = @import("client/DeepLink.zig");
 const ui = @import("nanoui").ui;
@@ -53,9 +55,9 @@ pub const Density = enum {
 
     pub fn label(self: Density) []const u8 {
         return switch (self) {
-            .compact => "Compact",
-            .default => "Default",
-            .spacious => "Spacious",
+            .compact => i18n.mark("Compact"),
+            .default => i18n.mark("Default"),
+            .spacious => i18n.mark("Spacious"),
         };
     }
 
@@ -121,12 +123,12 @@ pub const AccentSwatch = struct {
 };
 
 pub const accent_swatches = [_]AccentSwatch{
-    .{ .name = "Preset", .color = null, .ink = .white },
-    .{ .name = "Cobalt", .color = .hex(0x2f6fed), .ink = .white },
-    .{ .name = "Emerald", .color = .hex(0x2e9e6b), .ink = .hex(0x0b100e) },
-    .{ .name = "Amber", .color = .hex(0xd9822b), .ink = .hex(0x1a1207) },
-    .{ .name = "Rose", .color = .hex(0xe05252), .ink = .hex(0x1b1b1b) },
-    .{ .name = "Slate", .color = .hex(0x767982), .ink = .white },
+    .{ .name = i18n.mark("Preset"), .color = null, .ink = .white },
+    .{ .name = i18n.mark("Cobalt"), .color = .hex(0x2f6fed), .ink = .white },
+    .{ .name = i18n.mark("Emerald"), .color = .hex(0x2e9e6b), .ink = .hex(0x0b100e) },
+    .{ .name = i18n.mark("Amber"), .color = .hex(0xd9822b), .ink = .hex(0x1a1207) },
+    .{ .name = i18n.mark("Rose"), .color = .hex(0xe05252), .ink = .hex(0x1b1b1b) },
+    .{ .name = i18n.mark("Slate"), .color = .hex(0x70737c), .ink = .white },
 };
 
 /// A panel that floats over the window at `anchor`: under it, or over it where that has no room.
@@ -335,6 +337,8 @@ pub const ThemeCustomization = struct {
     high_contrast: bool = false,
     reduced_motion: bool = false,
     rtl: bool = false,
+    /// Mono or Paper, whichever goes with the system. Ends once the user chooses another theme.
+    follow_system_theme: bool = false,
     chat: Chat = .{},
     /// Instead of those of the preset.
     palette: ?Palette = null,
@@ -367,15 +371,44 @@ pub const System = struct {
     high_contrast: bool = false,
     reduced_motion: bool = false,
     rtl: bool = false,
+    follows_system_theme: bool = false,
     chat: Chat = .{},
     /// Takes a clicked link to a room or a person, which opens here. Without it, the browser does.
     matrix_links: ?*DeepLink.Pending = null,
+    locale: i18n.Locale = .en,
+    /// Whose keys the hints name.
+    os: shortcuts.Os = shortcuts.native,
+
+    /// The text in the language of the user.
+    pub fn t(self: System, comptime source: []const u8) []const u8 {
+        return self.locale.t(source);
+    }
+
+    pub fn fmt(self: System, c: *ui.Context, comptime source: []const u8, args: anytype) []const u8 {
+        return self.locale.fmt(c, source, args);
+    }
+
+    /// Of a text that `i18n.mark` kept.
+    pub fn tr(self: System, marked: []const u8) []const u8 {
+        return self.locale.tr(marked);
+    }
+
+    /// A number with its noun, as "1 reply" or "2 replies".
+    pub fn count(self: System, c: *ui.Context, n: u64, comptime one: []const u8, comptime many: []const u8) []const u8 {
+        return if (n == 1) self.t(one) else self.fmt(c, many, .{n});
+    }
+
+    /// Whose keys these are depends on the system.
+    pub fn keys(self: System, comptime combination: []const u8) []const u8 {
+        return shortcuts.label(self.os, combination);
+    }
 
     pub fn apply(self: System, c: *ui.Context) void {
         // The other one is what macOS asks for.
         c.reduced_motion = self.reduced_motion or c.reduce_motion;
         c.theme = self.theme;
-        c.theme_chosen = self.theme;
+        // Without a choice, macOS says when it turns light or dark, and the title bar goes along.
+        c.theme_chosen = if (self.follows_system_theme) null else self.theme;
         c.focus_ring = .{ .color = self.theme.text };
     }
 
@@ -387,6 +420,7 @@ pub const System = struct {
         next.high_contrast = cust.high_contrast;
         next.reduced_motion = cust.reduced_motion;
         next.rtl = cust.rtl;
+        next.follows_system_theme = cust.follow_system_theme;
         next.chat = cust.chat;
         next.gap = switch (cust.density) {
             .compact => 12,
@@ -406,18 +440,44 @@ pub const System = struct {
         }
         if (cust.palette) |colors| next.paint(colors);
         if (cust.high_contrast) {
-            const strong: Color = if (next.theme.dark) .hex(0x6e747e) else .hex(0x52555e);
-            next.theme.border = strong;
-            next.tokens.outline_variant = strong;
+            next.strengthen();
         }
         return next;
     }
 
+    /// Lines get the contrast that WCAG asks of controls, and texts that of its level AAA.
+    fn strengthen(self: *System) void {
+        const tk = &self.tokens;
+        tk.outline_variant = self.against(if (self.theme.dark) .hex(0x6e747e) else .hex(0x52555e), 3);
+        tk.outline = self.against(tk.outline, 4.5);
+        for ([_]*Color{ &tk.on_surface_variant, &tk.secondary, &tk.success, &tk.warning, &tk.@"error", &tk.info, &tk.mention, &tk.lock }) |color| color.* = self.against(color.*, 7);
+        const theme = &self.theme;
+        theme.border = tk.outline_variant;
+        theme.muted = tk.on_surface_variant;
+        theme.danger = tk.@"error";
+        theme.success = tk.success;
+        theme.warning = tk.warning;
+        theme.info = tk.info;
+    }
+
+    /// `color`, moved towards the text until it has the contrast `wanted` on every surface.
+    fn against(self: System, color: Color, wanted: f32) Color {
+        const tk = self.tokens;
+        var step: f32 = 0;
+        while (step < 1) : (step += 0.05) {
+            const next = color.mix(self.theme.text, step);
+            for ([_]Color{ self.theme.background, tk.surface_lowest, tk.surface_low, tk.surface, tk.surface_high }) |under| {
+                if (Palette.contrast(next, under) < wanted) break;
+            } else return next;
+        }
+        return self.theme.text;
+    }
+
     /// Its colors, for the user to change.
     pub fn palette(self: System) Palette {
-        const t = self.theme;
+        const theme = self.theme;
         var colors: [7]u24 = undefined;
-        for (&colors, [_]Color{ t.background, self.tokens.surface_low, self.tokens.surface, t.accent, t.text, t.muted, t.border }) |*to, color| to.* = Palette.toHex(color);
+        for (&colors, [_]Color{ theme.background, self.tokens.surface_low, self.tokens.surface, theme.accent, theme.text, theme.muted, theme.border }) |*to, color| to.* = Palette.toHex(color);
         return .{ .colors = colors };
     }
 
@@ -436,7 +496,7 @@ pub const System = struct {
         self.name = "Custom";
         self.theme = base.theme;
         self.tokens = base.tokens;
-        const t = &self.theme;
+        const theme = &self.theme;
         const k = &self.tokens;
         k.surface_lowest = background.mix(sidebar, 0.5);
         k.surface_low = sidebar;
@@ -451,17 +511,17 @@ pub const System = struct {
         k.on_primary_tint = ink;
         k.secondary = muted;
         k.on_surface_variant = muted;
-        t.background = background;
-        t.surface = card;
-        t.surface_hover = k.surface_high;
-        t.border = border;
-        t.muted = muted;
-        t.text = text;
-        t.accent = accent;
-        t.accent_text = ink;
-        t.accent_hover = accent.mix(ink, 0.14);
-        t.track = k.surface_highest;
-        t.knob = if (t.dark) text else .white;
+        theme.background = background;
+        theme.surface = card;
+        theme.surface_hover = k.surface_high;
+        theme.border = border;
+        theme.muted = muted;
+        theme.text = text;
+        theme.accent = accent;
+        theme.accent_text = ink;
+        theme.accent_hover = accent.mix(ink, 0.14);
+        theme.track = k.surface_highest;
+        theme.knob = if (theme.dark) text else .white;
     }
 
     pub fn scaleFont(self: System, base: f32) f32 {
@@ -469,7 +529,7 @@ pub const System = struct {
     }
 
     pub fn heading(self: System, c: *ui.Context, title: []const u8) void {
-        ui.text(c, title, .{ .size = self.title, .weight = .bold });
+        ui.text(c, title, .{ .size = self.title, .weight = .bold, .wrap = true });
     }
 
     pub fn primary(self: System, c: *ui.Context, label: []const u8) bool {
@@ -495,6 +555,7 @@ pub const System = struct {
         ui.text(c, label, .{ .size = self.scaleFont(12), .weight = .medium, .color = c.theme.text });
         const result = ui.textField(c, buf, .{
             .size = @max(self.control, 13),
+            .label = label,
             .placeholder = hint,
             .password = secret,
             .width = .fill,
@@ -512,11 +573,11 @@ pub const System = struct {
             defer top.end();
             ui.text(c, label, .{ .size = self.scaleFont(12), .weight = .medium, .color = c.theme.text });
             ui.key(c, "secret-toggle");
-            const toggle = ui.div(c).px(5).py(1).rounded(radii.sm).hover(self.tokens.surface_high).control();
-            const hit = c.interact(toggle.index, .{ .focusable = true });
-            c.addA11y(toggle.index, .button, if (revealed.*) "Hide password" else "Show password", "", false, true);
-            ui.text(c, if (revealed.*) "Hide" else "Show", .{ .size = 11, .weight = .medium, .color = self.tokens.on_surface_variant });
-            toggle.end();
+            const reveal = ui.div(c).px(5).py(1).rounded(radii.sm).hover(self.tokens.surface_high).control();
+            const hit = c.interact(reveal.index, .{ .focusable = true });
+            c.addA11y(reveal.index, .button, if (revealed.*) self.t("Hide password") else self.t("Show password"), "", false, true);
+            ui.text(c, if (revealed.*) self.t("Hide") else self.t("Show"), .{ .size = 11, .weight = .medium, .color = self.tokens.on_surface_variant });
+            reveal.end();
             if (hit.clicked) {
                 revealed.* = !revealed.*;
                 c.changed = true;
@@ -524,6 +585,7 @@ pub const System = struct {
         }
         const result = ui.textField(c, buf, .{
             .size = @max(self.control, 13),
+            .label = label,
             .placeholder = hint,
             .password = !revealed.*,
             .width = .fill,
@@ -560,34 +622,34 @@ fn semanticTokens(dark: bool) struct {
         .on_warning = .hex(0x1a1207),
         .warning_container = .hex(0x3d260a),
         .on_warning_container = .hex(0xffd29d),
-        .@"error" = .hex(0xd94848),
+        .@"error" = .hex(0xe66161),
         .on_error = .hex(0x101010),
         .error_container = .hex(0x421515),
         .on_error_container = .hex(0xffb4ab),
         .info = .hex(0x4d8bff),
         .on_info = .hex(0x091733),
-        .mention = .hex(0xe05252),
+        .mention = .hex(0xe36363),
         .on_mention = .hex(0x1b1b1b),
         .lock = .hex(0xe5b93c),
     };
     return .{
-        .success = .hex(0x1e7f52),
+        .success = .hex(0x197147),
         .on_success = .white,
         .success_container = .hex(0xdff4e8),
         .on_success_container = .hex(0x124d31),
-        .warning = .hex(0xb86614),
+        .warning = .hex(0x96510f),
         .on_warning = .white,
         .warning_container = .hex(0xfaecd9),
         .on_warning_container = .hex(0x5c3408),
-        .@"error" = .hex(0xc13535),
+        .@"error" = .hex(0xb53232),
         .on_error = .white,
         .error_container = .hex(0xfbe3e3),
         .on_error_container = .hex(0x6e1a1a),
-        .info = .hex(0x2563eb),
+        .info = .hex(0x1f57d6),
         .on_info = .white,
-        .mention = .hex(0xd14343),
+        .mention = .hex(0xb33535),
         .on_mention = .white,
-        .lock = .hex(0x9c7400),
+        .lock = .hex(0x8a6600),
     };
 }
 
@@ -837,6 +899,16 @@ pub const Icon = enum {
     log_out,
     monitor,
     chart,
+    phone,
+    phone_off,
+    video,
+    video_off,
+    microphone_off,
+    pause,
+    play,
+    expand,
+    speaker,
+    bell_off,
 
     fn svgBytes(self: Icon) []const u8 {
         return switch (self) {
@@ -990,6 +1062,36 @@ pub const Icon = enum {
             .chart =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20v-6"/><path d="M12 20V4"/><path d="M19 20V10"/></svg>
             ,
+            .phone =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></svg>
+            ,
+            .phone_off =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 15.5c-1-1-1.500-2.500-1-4C6 7 18 7 21.500 11.500c.5 1.500 0 3-1 4l-3.500-1.500v-3a14 14 0 0 0-10 0v3z"/></svg>
+            ,
+            .video =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="13" height="12" rx="2"/><path d="M15 11l7-4v10l-7-4z"/></svg>
+            ,
+            .video_off =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="13" height="12" rx="2"/><path d="M15 11l7-4v10l-7-4z"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+            ,
+            .microphone_off =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+            ,
+            .pause =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+            ,
+            .play =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            ,
+            .expand =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            ,
+            .speaker =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.500 8.500a5 5 0 0 1 0 7"/><path d="M18.500 5.500a9 9 0 0 1 0 13"/></svg>
+            ,
+            .bell_off =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+            ,
             .monitor =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/><path d="M12 16v4"/></svg>
             ,
@@ -1010,7 +1112,7 @@ pub fn icon(c: *ui.Context, kind: Icon, size: f32, color: Color) void {
 pub fn lock(c: *ui.Context, sys: System, size: f32) void {
     const box = ui.div(c);
     defer box.end();
-    ui.access.describe(c, box.index, .{ .role = .image, .label = "Encrypted" });
+    ui.access.describe(c, box.index, .{ .role = .image, .label = sys.t("Encrypted") });
     icon(c, .lock, size, sys.tokens.lock);
 }
 
@@ -1029,10 +1131,10 @@ pub fn unreadDot(c: *ui.Context, sys: System) void {
 
 /// For a finished `row` that is one button and has a plain lock icon in it: a `lock` would be an
 /// element of its own, and the row no button anymore for screen readers. The same goes for the dots.
-pub fn describeRoom(c: *ui.Context, row: ui.Div, encrypted: bool, marked: bool, presence: ?[]const u8) void {
-    if (!encrypted and !marked and presence == null) return;
+pub fn describeRoom(c: *ui.Context, sys: System, row: ui.Div, encrypted: bool, marked: bool, selected: bool, presence: ?[]const u8) void {
+    if (!encrypted and !marked and !selected and presence == null) return;
     const label = ui.access.textOf(c, c.alloc(), row.index) catch return;
-    ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}{s}{s}{s}{s}", .{ label, if (presence != null) ", " else "", presence orelse "", if (marked) ", " ++ marked_label else "", if (encrypted) ", Encrypted" else "" }) });
+    ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}{s}{s}{s}{s}", .{ label, if (presence != null) ", " else "", presence orelse "", if (marked) sys.t(", " ++ marked_label) else "", if (encrypted) sys.t(", Encrypted") else "" }), .selected = selected });
 }
 
 pub fn hLine(c: *ui.Context, color: Color) void {
@@ -1130,7 +1232,7 @@ pub fn statusBanner(
         const btn = ui.div(c).px(10).py(4).rounded(radii.sm).bg(tc.solid).center().hover(tc.solid.mix(tc.on_solid, 0.14)).control();
         ui.text(c, lbl, .{ .size = 11, .weight = .semibold, .color = tc.on_solid });
         btn.end();
-        if (btn.clicked()) acted = true;
+        if (c.interact(btn.index, .{ .focusable = true }).clicked) acted = true;
     }
     bar.end();
     hLine(c, tc.border);
@@ -1146,10 +1248,13 @@ pub fn kbdTag(c: *ui.Context, sys: System, shortcut: []const u8) void {
 pub fn kbdButton(c: *ui.Context, key_str: []const u8, shortcut: []const u8, sys: System, help_text: ?[]const u8) bool {
     ui.key(c, key_str);
     var box = ui.div(c).px(6).py(3).rounded(radii.sm).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1).center().hover(sys.tokens.surface_high).control();
-    if (help_text) |tip| box = box.tooltip(tip, .{});
+    if (help_text) |tip| {
+        box = box.tooltip(tip, .{});
+        ui.access.describe(c, box.index, .{ .role = .button, .label = tip });
+    }
     ui.text(c, shortcut, .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
     box.end();
-    return box.clicked();
+    return c.interact(box.index, .{ .focusable = true }).clicked;
 }
 
 pub fn tabButton(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sys: System) bool {
@@ -1159,7 +1264,8 @@ pub fn tabButton(c: *ui.Context, key_str: []const u8, label: []const u8, active:
     const box = ui.div(c).px(7).py(5).rounded(radii.sm).bg(bg).center().hover(sys.tokens.surface_high).control();
     ui.text(c, label, .{ .size = 12, .weight = if (active) .medium else .regular, .color = fg });
     box.end();
-    return box.clicked();
+    ui.access.describe(c, box.index, .{ .role = .tab, .label = label, .selected = active });
+    return c.interact(box.index, .{ .focusable = true }).clicked;
 }
 
 pub fn iconButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool, sys: System, help_text: ?[]const u8) bool {
@@ -1179,7 +1285,7 @@ pub fn iconButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool,
 }
 
 pub fn backButton(c: *ui.Context, sys: System, key_str: []const u8, compact: bool, label: []const u8) bool {
-    return iconButton(c, key_str, .arrow_left, false, sys, if (compact) "Back" else label);
+    return iconButton(c, key_str, if (sys.rtl) .chevron_right else .arrow_left, false, sys, if (compact) sys.t("Back") else label);
 }
 
 pub fn railButton(
@@ -1270,6 +1376,15 @@ pub fn clipTo(text: []const u8, max: usize) []const u8 {
 }
 
 pub fn filterPill(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sys: System) bool {
+    return pill(c, key_str, label, active, sys, .button);
+}
+
+/// The tab of a narrow window, where the ones beside the page have no room.
+pub fn tabPill(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sys: System) bool {
+    return pill(c, key_str, label, active, sys, .tab);
+}
+
+fn pill(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sys: System, role: ui.access.Role) bool {
     ui.key(c, key_str);
     const bg = if (active) sys.theme.accent else sys.tokens.surface;
     const fg = if (active) sys.theme.accent_text else sys.tokens.on_surface_variant;
@@ -1277,10 +1392,61 @@ pub fn filterPill(c: *ui.Context, key_str: []const u8, label: []const u8, active
     if (!active) box = box.border(sys.tokens.outline_variant).borderW(1);
     ui.text(c, label, .{ .size = 11, .weight = .medium, .color = fg });
     box.end();
-    ui.access.describe(c, box.index, .{ .role = .button, .label = label, .selected = active });
+    ui.access.describe(c, box.index, .{ .role = role, .label = label, .selected = active });
     const clicked = c.interact(box.index, .{ .focusable = true }).clicked;
     if (clicked) c.changed = true;
     return clicked;
+}
+
+/// Scrolls to what has the keyboard, which NanoUI does not do by itself. For after a layout.
+pub fn revealFocus(c: *ui.Context) void {
+    if (!c.keyboard_modality) return;
+    const index: u32 = for (c.nodes.items, 0..) |node, i| {
+        if (node.id == c.focus) break @intCast(i);
+    } else return;
+    const rect = c.node(index).rect;
+    const margin = 8;
+    var at = index;
+    while (at != 0 and !c.node(at).style.fixed) {
+        at = c.node(at).parent;
+        const box = c.node(at);
+        if (!box.style.scroll) continue;
+        const above = box.rect.y + margin - rect.y;
+        const below = rect.y + rect.h + margin - box.rect.y - box.rect.h;
+        // Of what is higher than the box, the top.
+        const by = if (above > 0 or rect.h + 2 * margin > box.rect.h) -above else if (below > 0) below else return;
+        ui.setScrollOffset(c, box.id, .y, @max(0, ui.scrollOffset(c, box.id, .y) + by));
+        return c.frameIn(0);
+    }
+}
+
+/// NanoUI's choice of one, which the keyboard does not reach by itself.
+/// A toggle whose label wraps when the window is narrow, instead of running past its card.
+pub fn toggle(c: *ui.Context, title: []const u8, value: *bool) bool {
+    const box: u32 = @intCast(c.nodes.items.len);
+    const changed = ui.toggle(c, title, value);
+    c.node(box).style.width = .fill;
+    const label_idx = c.node(c.node(box).first_child).next;
+    c.node(label_idx).style.grow = 1;
+    c.node(label_idx).style.min_width = 0;
+    c.node(label_idx).content.text.style.wrap = true;
+    return changed;
+}
+
+pub fn segmented(c: *ui.Context, options: []const []const u8, selected: *usize) bool {
+    const box: u32 = @intCast(c.nodes.items.len);
+    var changed = ui.segmented(c, options, selected);
+    c.node(box).style.wrap_rows = 4;
+    var part = c.node(box).first_child;
+    for (0..options.len) |index| {
+        if (c.interact(part, .{ .focusable = true }).clicked and selected.* != index) {
+            selected.* = index;
+            changed = true;
+            c.changed = true;
+        }
+        part = c.node(part).next;
+    }
+    return changed;
 }
 
 /// A reaction and its count, over whatever is behind it. The own reaction has the stronger border.
@@ -1311,9 +1477,16 @@ pub fn emptyState(c: *ui.Context, sys: System, icon_kind: ?Icon, icon_color: ?Co
 }
 
 /// The next preset, instead of the colors of the user too.
+/// Mono while the system is dark and Paper while it is light. Colors that the user chose end it.
+pub fn followSystem(is_dark: bool, preset: *usize, custom: *ThemeCustomization) void {
+    if (!custom.follow_system_theme) return;
+    if (custom.palette != null) custom.follow_system_theme = false else preset.* = if (is_dark) 0 else 1;
+}
+
 pub fn cycleTheme(c: *ui.Context, preset: *usize, custom: *ThemeCustomization) void {
     if (custom.palette == null) preset.* = (preset.* + 1) % presets.len;
     custom.palette = null;
+    custom.follow_system_theme = false;
     c.changed = true;
 }
 
@@ -1406,9 +1579,9 @@ pub fn roomRow(
         }
         ui.spacer(c);
         if (invite) {
-            badge(c, "Invite", tk.warning_container, tk.on_warning_container, tk.warning);
+            badge(c, sys.t("Invite"), tk.warning_container, tk.on_warning_container, tk.warning);
         } else if (muted) {
-            ui.text(c, "Muted", .{ .size = 10, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("Muted"), .{ .size = 10, .color = tk.on_surface_variant });
         }
         if (highlight > 0) {
             const count = @max(unread, highlight);

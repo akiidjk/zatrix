@@ -19,13 +19,13 @@ pub fn noMessages(c: *ui.Context, sys: design.System, room_title: []const u8, en
     const box = ui.div(c).column().wFull().p(20).itemsCenter().gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
     defer box.end();
     design.lockOr(c, sys, encrypted, .forum, 22);
-    ui.text(c, if (has_earlier) room_title else c.print("Beginning of {s}", .{room_title}), .{ .size = sys.scaleFont(15), .weight = .semibold, .color = sys.theme.text });
+    ui.text(c, if (has_earlier) room_title else sys.fmt(c, "Beginning of {s}", .{room_title}), .{ .size = sys.scaleFont(15), .weight = .semibold, .color = sys.theme.text });
     ui.text(
         c,
         if (encrypted)
-            "This room is encrypted. Messages show once this device has their keys."
+            sys.t("This room is encrypted. Messages show once this device has their keys.")
         else
-            "No recent messages",
+            sys.t("No recent messages"),
         .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true, .text_align = .center },
     );
 }

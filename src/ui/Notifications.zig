@@ -54,6 +54,8 @@ done: std.atomic.Value(bool) = .init(false),
 ids: std.StringHashMapUnmanaged(Shown) = .empty,
 /// The click that nobody followed yet. The latest one counts.
 target: ?Target = null,
+/// The room with a call that is notified now. Null once a message took its place.
+ringing: ?[]u8 = null,
 /// A click asks for the window.
 wants_window: bool = false,
 
@@ -82,6 +84,7 @@ pub fn deinit(self: *Notifications, io: std.Io) void {
     var keys = self.ids.keyIterator();
     while (keys.next()) |key| gpa.free(key.*);
     self.ids.deinit(gpa);
+    if (self.ringing) |old| gpa.free(old);
     self.* = .{ .adapter = self.adapter };
 }
 
@@ -141,6 +144,7 @@ fn push(self: *Notifications, room_id: Text, summary: error{OutOfMemory}![]u8, b
     }
     const title = try summary;
     const line = try body;
+    if (std.mem.eql(u8, self.ringing orelse "", room_id)) self.forgetRinging();
     // Only the newest text of a room counts.
     self.unqueue(room_id);
     if (self.queue.items.len == max_queued) {
@@ -161,6 +165,31 @@ fn unqueue(self: *Notifications, room_id: Text) void {
     }
 }
 
+pub const Call = struct { room_id: Text, room: Text, caller: Text, is_video: bool, sound: bool };
+
+/// Call it once when a call starts to ring behind the window, and `stopRinging` once it is over. Like a
+/// message, it names nobody unless the user chose so.
+pub fn ring(self: *Notifications, settings: *const Settings, call: Call) void {
+    self.stopRinging();
+    if (!settings.desktop_notifications or self.adapter.isAlwaysUnavailable()) return;
+    const is_generic = settings.notification_mode == 0;
+    const kind: Text = if (call.is_video) "video call" else "voice call";
+    const body = if (is_generic) gpa.dupe(u8, "Incoming call") else std.fmt.allocPrint(gpa, "Incoming {s} from {s}", .{ kind, call.caller });
+    self.push(call.room_id, gpa.dupe(u8, if (is_generic) "Zatrix" else call.room), body, call.sound) catch return;
+    self.ringing = gpa.dupe(u8, call.room_id) catch null;
+}
+
+pub fn stopRinging(self: *Notifications) void {
+    const room_id = self.ringing orelse return;
+    self.close(room_id);
+    self.forgetRinging();
+}
+
+fn forgetRinging(self: *Notifications) void {
+    if (self.ringing) |old| gpa.free(old);
+    self.ringing = null;
+}
+
 /// Closes the notification of a room that was read.
 fn close(self: *Notifications, room_id: Text) void {
     self.unqueue(room_id);
@@ -177,6 +206,7 @@ pub fn signOut(self: *Notifications, io: std.Io) void {
     while (self.adapter.poll()) |_| {}
     self.forgetTarget();
     self.wants_window = false;
+    self.forgetRinging();
     for (self.queue.items) |*job| job.deinit();
     self.queue.clearRetainingCapacity();
     var entries = self.ids.iterator();
@@ -283,13 +313,13 @@ pub fn roomModeView(c: *ui.Context, sys: design.System, current: PushRules.Mode)
     var picked: ?PushRules.Mode = null;
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, "Notifications", .{ .size = 12, .weight = .semibold, .color = sys.tokens.on_surface_variant });
+    ui.text(c, sys.t("Notifications"), .{ .size = 12, .weight = .semibold, .color = sys.tokens.on_surface_variant });
     for (std.enums.values(PushRules.Mode)) |mode| {
         const label = switch (mode) {
-            .default => "Account default",
-            .all => "All messages",
-            .mentions => "Mentions only",
-            .mute => "Mute",
+            .default => sys.t("Account default"),
+            .all => sys.t("All messages"),
+            .mentions => sys.t("Mentions only"),
+            .mute => sys.t("Mute"),
         };
         const selected = mode == current;
         // A mark beside the color names the current mode.

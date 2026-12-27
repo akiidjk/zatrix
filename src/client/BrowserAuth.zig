@@ -2,6 +2,7 @@
 //! SSO of servers without it. The browser comes back to a listener on 127.0.0.1 (RFC 8252). All of it
 //! runs off the UI thread, which only opens the address in the `Handoff`.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const matrix = @import("matrix");
 const session_mod = @import("../session.zig");
 const auth = matrix.auth;
@@ -19,8 +20,8 @@ pub const default_timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromSecond
 const client_uri = "https://github.com/akiidjk/zatrix";
 const loopback = "http://127.0.0.1";
 const callback_path = "/callback";
-const unfinished = "The server did not finish the sign-in. Try again.";
-const mismatched = "The answer from the browser did not belong to this sign-in. Try again.";
+const unfinished = i18n.mark("The server did not finish the sign-in. Try again.");
+const mismatched = i18n.mark("The answer from the browser did not belong to this sign-in. Try again.");
 
 pub const Error = error{ Canceled, ConcurrencyUnavailable, OutOfMemory };
 
@@ -94,7 +95,7 @@ pub fn run(client: *HttpClient, io: std.Io, a: Allocator, server: Text, method: 
     var flows = try auth.getLoginFlows(client, a, server, .{ .scheme_policy = scheme_policy });
     defer flows.deinit(a);
     switch (flows) {
-        .flows => |f| if (f.ssoFlow() == null) return .{ .failure = "This server has no sign-in in the browser. Use your password." },
+        .flows => |f| if (f.ssoFlow() == null) return .{ .failure = i18n.mark("This server has no sign-in in the browser. Use your password.") },
         .failed => |reason| return .{ .failure = flowsFailure(reason) },
     }
     return .{ .offer = try .init(a, server, &flows) };
@@ -102,14 +103,14 @@ pub fn run(client: *HttpClient, io: std.Io, a: Allocator, server: Text, method: 
 
 pub fn flowsFailure(reason: auth.ErrorReason) Text {
     return switch (reason) {
-        .invalid_base_url, .insecure_base_url => "Enter a valid HTTPS homeserver URL.",
-        else => "Could not load sign-in methods.",
+        .invalid_base_url, .insecure_base_url => i18n.mark("Enter a valid HTTPS homeserver URL."),
+        else => i18n.mark("Could not load sign-in methods."),
     };
 }
 
 fn runOAuth(client: *HttpClient, io: std.Io, a: Allocator, server: Text, metadata: oauth.AuthMetadata, handoff: *Handoff, timeout: std.Io.Timeout) Error!Outcome {
     const registration_endpoint = metadata.registration_endpoint orelse
-        return .{ .failure = "This server does not let new apps sign in." };
+        return .{ .failure = i18n.mark("This server does not let new apps sign in.") };
     var listener = Listener.open(io, callback_path) catch return .{ .failure = Listener.failure };
     defer listener.deinit(io, a);
 
@@ -121,7 +122,7 @@ fn runOAuth(client: *HttpClient, io: std.Io, a: Allocator, server: Text, metadat
         .redirect_uris = &.{loopback ++ callback_path},
     }, .{ .scheme_policy = scheme_policy });
     defer registered.deinit(a);
-    if (registered == .failed) return .{ .failure = "The server did not accept Zatrix as an app." };
+    if (registered == .failed) return .{ .failure = i18n.mark("The server did not accept Zatrix as an app.") };
     const client_id = registered.registration.client_id;
 
     var pkce: oauth.Pkce = .generate(io);
@@ -154,9 +155,9 @@ fn runOAuth(client: *HttpClient, io: std.Io, a: Allocator, server: Text, metadat
         return if (err == error.OutOfMemory) error.OutOfMemory else .{ .failure = mismatched };
     defer callback.deinit(a);
     if (callback == .oauth_error) return .{ .failure = if (std.mem.eql(u8, callback.oauth_error.err, "access_denied"))
-        "The sign-in was declined in the browser."
+        i18n.mark("The sign-in was declined in the browser.")
     else
-        "The server refused the sign-in. Try again." };
+        i18n.mark("The server refused the sign-in. Try again.") };
 
     var exchanged = try oauth.exchangeAuthorizationCode(client, a, metadata.token_endpoint, .{
         .client_id = client_id,
@@ -195,7 +196,7 @@ fn identify(client: *HttpClient, a: Allocator, server: Text, tokens: oauth.OAuth
     defer who.deinit(a);
     if (who == .failed) return .{ .failure = unfinished };
     const info = who.authenticated;
-    if (!std.mem.eql(u8, info.device_id orelse "", device_id)) return .{ .failure = "The server signed in another device than this one. Try again." };
+    if (!std.mem.eql(u8, info.device_id orelse "", device_id)) return .{ .failure = i18n.mark("The server signed in another device than this one. Try again.") };
     return sessionOutcome(auth.Session.init(a, .{
         .base_url = server,
         .scheme_policy = scheme_policy,
@@ -256,7 +257,7 @@ fn nonce(io: std.Io) [32]u8 {
 
 fn waitFailure(err: Listener.WaitError) Error!Outcome {
     return switch (err) {
-        error.Timeout => .{ .failure = "The browser took too long. Try again." },
+        error.Timeout => .{ .failure = i18n.mark("The browser took too long. Try again.") },
         error.ListenerFailed => .{ .failure = Listener.failure },
         error.Canceled, error.ConcurrencyUnavailable, error.OutOfMemory => |e| e,
     };
@@ -264,7 +265,7 @@ fn waitFailure(err: Listener.WaitError) Error!Outcome {
 
 /// Waits on a port of 127.0.0.1 for one request to `path`, and takes the rest for noise.
 const Listener = struct {
-    const failure = "Zatrix could not listen for the answer of the browser.";
+    const failure = i18n.mark("Zatrix could not listen for the answer of the browser.");
     const WaitError = Error || error{ Timeout, ListenerFailed };
     /// Browsers open spare connections and keep them idle, so one must not hold up the next. They end
     /// with the wait, and have no timeout of their own.

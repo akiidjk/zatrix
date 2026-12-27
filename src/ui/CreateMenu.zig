@@ -47,14 +47,14 @@ pub fn view(self: *CreateMenu, c: *ui.Context, sys: design.System, data: Data) ?
     // A Space that cannot be changed gets the general options rather than an empty menu.
     const general = data.space == null or (!can_add and (!all or !data.is_live));
     const offers = [_]struct { bool, Choice, design.MenuEntry }{
-        .{ can_add, .room, .{ .label = "New room in this Space", .icon = .plus } },
-        .{ can_add, .add_room, .{ .label = "Add an existing room", .icon = .link } },
-        .{ all and data.space != null and data.is_live, .invite, .{ .label = "Invite people", .icon = .users } },
-        .{ all and data.is_live, .message, .{ .label = "Direct message", .icon = .message_plus, .apart = data.space != null } },
-        .{ general, .room, .{ .label = "New room", .icon = .tag } },
-        .{ all and general, .space, .{ .label = "New Space", .icon = .spaces } },
-        .{ general, .join, .{ .label = "Join a room by address", .icon = .link, .apart = true } },
-        .{ general, .explore, .{ .label = "Explore public rooms", .icon = .search } },
+        .{ can_add, .room, .{ .label = sys.t("New room in this Space"), .icon = .plus } },
+        .{ can_add, .add_room, .{ .label = sys.t("Add an existing room"), .icon = .link } },
+        .{ all and data.space != null and data.is_live, .invite, .{ .label = sys.t("Invite people"), .icon = .users } },
+        .{ all and data.is_live, .message, .{ .label = sys.t("Direct message"), .icon = .message_plus, .apart = data.space != null } },
+        .{ general, .room, .{ .label = sys.t("New room"), .icon = .tag } },
+        .{ all and general, .space, .{ .label = sys.t("New Space"), .icon = .spaces } },
+        .{ general, .join, .{ .label = sys.t("Join a room by address"), .icon = .link, .apart = true } },
+        .{ general, .explore, .{ .label = sys.t("Explore public rooms"), .icon = .search } },
     };
     var entries: [offers.len]design.MenuEntry = undefined;
     var choices: [offers.len]Choice = undefined;
@@ -64,7 +64,7 @@ pub fn view(self: *CreateMenu, c: *ui.Context, sys: design.System, data: Data) ?
         entries[n] = offer[2];
         n += 1;
     };
-    const it = design.menu(c, sys, "create-menu", at, if (data.space) |space| design.clip(space.title) else "Create or join", null, entries[0..n]);
+    const it = design.menu(c, sys, "create-menu", at, if (data.space) |space| design.clip(space.title) else sys.t("Create or join"), null, entries[0..n]);
     if (it.chosen == null and !it.beside) return null;
     self.close(c);
     return if (it.chosen) |index| choices[index] else null;

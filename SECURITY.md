@@ -12,6 +12,16 @@ A new recovery key is shown once and stored nowhere by Zatrix. It leaves the app
 
 Saved sessions and crypto store passphrases are protected by the OS for the current user, not against other programs that run as that user. This applies to DPAPI on Windows in particular. See [architecture](ARCHITECTURE.md#read-only-workspace-and-session-restoration).
 
+## Calls
+
+Session descriptions and candidates have the network addresses of both sides. They are never logged, left out of **View source**, exports and notifications, and wiped from the memory of a call when it ends. The events themselves are in the database like all others, as the server sent them: in an encrypted room that is ciphertext.
+
+In an encrypted room a call event is encrypted or not sent. If that fails, or nobody can say whether the room is encrypted, the call ends. Call events that arrive unencrypted in such a room are ignored.
+
+A direct connection shows the other person the address of this device. **Always use a relay** under **Settings → Audio & Video** prevents that, and a call then fails if the homeserver offers no relay. Nothing contacts the other side before the user accepts a call, and the microphone and the camera stay off until then.
+
+The media helper runs outside of the app and gets TURN credentials and session descriptions, but no Matrix access token. The app checks all it answers and trusts no size in the shared memory. The helper has no sandbox yet. It needs one before it takes media from other people.
+
 ## Links from other people
 
 For a card below a message, Zatrix asks the homeserver about the linked page with `GET /_matrix/client/v1/media/preview_url`. It never connects to the page, so the page does not learn the IP address of the reader, and a link cannot reach the network of the reader. The picture also comes from the homeserver: an `og:image` that is no `mxc://` address is ignored.

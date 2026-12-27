@@ -60,6 +60,10 @@ invites: std.ArrayList(struct { room: Text, sender: Text, user: Text }) = .empty
 left: ?Text = null,
 /// Delays media downloads.
 hold_media: std.atomic.Value(bool) = .init(false),
+/// Delays requests matching `hold_method` (if set) and `hold_target` while `hold_request` is true.
+hold_request: std.atomic.Value(bool) = .init(false),
+hold_method: ?Text = null,
+hold_target: Text = "",
 /// JSON objects that `/devices` merges into its entries, by device.
 device_info: std.StringArrayHashMapUnmanaged(Text) = .empty,
 /// The stage that a removal of devices, a new password and the end of an account ask for. Null for none.
@@ -77,6 +81,8 @@ presence_events: std.ArrayList(Value) = .empty,
 browser_done: bool = false,
 /// The answer of `/auth_metadata`. Null for a server without OAuth 2.0.
 auth_metadata: ?Text = null,
+/// What `/voip/turnServer` answers. An empty object for a server without a relay.
+turn_server: Text = "{}",
 /// What `GET /login` lists.
 login_flows: Text = "[{\"type\":\"m.login.password\"}]",
 /// The sign-in that the user allowed in the browser, whose code the token endpoint takes once.
@@ -267,6 +273,12 @@ fn handle(server: *TestServer, request: TestServer.Request) TestServer.Reply {
     while (self.hold_media.load(.acquire) and std.mem.find(u8, request.target, "/media/download/") != null) {
         std.Io.sleep(server.io, .fromMilliseconds(1), .awake) catch break;
     }
+    while (self.hold_request.load(.acquire) and self.hold_target.len > 0 and
+        (self.hold_method == null or std.mem.eql(u8, request.method, self.hold_method.?)) and
+        std.mem.find(u8, request.target, self.hold_target) != null)
+    {
+        std.Io.sleep(server.io, .fromMilliseconds(1), .awake) catch break;
+    }
     self.mutex.lockUncancelable(server.io);
     defer self.mutex.unlock(server.io);
     return self.answer(request) catch |err| {
@@ -320,6 +332,7 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
         try self.media.append(a, .{ .bytes = bytes, .content_type = "image/png" });
         return reply(a, .{ .content_uri = try std.fmt.allocPrint(a, "mxc://matrix.test/media{d}", .{self.media.items.len - 1}) });
     }
+    if (std.mem.endsWith(u8, target, "/voip/turnServer")) return .{ .status = "200 OK", .body = self.turn_server };
     if (std.mem.eql(u8, target, "/_matrix/client/v1/media/config")) return reply(a, .{ .@"m.upload.size" = self.max_upload });
     for ([_]Text{ "/_matrix/client/v1/media/download/matrix.test/media", "/_matrix/client/v1/media/thumbnail/matrix.test/media" }) |path| {
         if (!std.mem.startsWith(u8, target, path)) continue;

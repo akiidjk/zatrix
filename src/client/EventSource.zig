@@ -63,7 +63,8 @@ fn withoutSecrets(a: std.mem.Allocator, value: Value) error{OutOfMemory}!Value {
 }
 
 fn isSecret(name: Text) bool {
-    return for ([_]Text{ "access_token", "refresh_token", "login_token", "session_key", "session_data", "private_key", "secret", "passphrase", "password", "recovery_key", "chain_key" }) |secret| {
+    // A session description and its candidates have network addresses and the fingerprints of a call.
+    return for ([_]Text{ "sdp", "candidate", "candidates", "access_token", "refresh_token", "login_token", "session_key", "session_data", "private_key", "secret", "passphrase", "password", "recovery_key", "chain_key" }) |secret| {
         if (std.ascii.eqlIgnoreCase(name, secret)) break true;
     } else false;
 }
@@ -73,7 +74,7 @@ test "the source of an event keeps its numbers and has neither file keys nor tok
     defer arena.deinit();
     const a = arena.allocator();
     const event =
-        \\{"origin_server_ts":12345678901234567890,"content":{"k":"kept","file":{"key":{"kty":"oct","k":"SECRETKEY"}},"list":[{"access_token":"SECRETTOKEN"}],"session_key":{"x":"SECRETSESSION"},"session_id":"public"}}
+        \\{"origin_server_ts":12345678901234567890,"content":{"k":"kept","file":{"key":{"kty":"oct","k":"SECRETKEY"}},"list":[{"access_token":"SECRETTOKEN"}],"session_key":{"x":"SECRETSESSION"},"offer":{"type":"offer","sdp":"SECRETSDP"},"candidates":[{"candidate":"SECRETICE"}],"session_id":"public"}}
     ;
     const shown = try print(a, (try matrix.parseJson(a, event)).value);
     try std.testing.expect(std.mem.find(u8, shown, "SECRET") == null);

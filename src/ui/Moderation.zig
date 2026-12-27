@@ -2,6 +2,7 @@
 //! or Space, in the side panel and in a dialog. Nothing is echoed locally: the next sync delivers a change.
 //! Names, topics and reasons are server text of strangers, drawn as bounded plain text.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const design = @import("../design.zig");
@@ -16,7 +17,7 @@ const Text = []const u8;
 const gpa = std.heap.c_allocator;
 
 /// Said wherever a picture of a room or Space is chosen.
-pub const picture_note = "It is never encrypted. A photo is sent as it is, also with the place if the camera saved it.";
+pub const picture_note = i18n.mark("It is never encrypted. A photo is sent as it is, also with the place if the camera saved it.");
 
 /// What the current frame shows. Set before anything is drawn.
 pub const Env = struct {
@@ -256,7 +257,7 @@ fn submit(self: *Moderation, control: Control, target: Text, label: Text, reques
     self.drop();
     self.confirm = .none;
     const id = self.env.?.worker.submit(request) orelse {
-        self.notice = .{ .control = control, .text = "Could not queue the request." };
+        self.notice = .{ .control = control, .text = i18n.mark("Could not queue the request.") };
         return;
     };
     self.op = .{ .id = id, .control = control, .target = hashOf(target), .label = label };
@@ -276,28 +277,28 @@ fn note(c: *ui.Context, sys: design.System, text: Text) void {
 
 /// Progress or failure of the request that `control` started.
 fn status(self: *Moderation, c: *ui.Context, sys: design.System, control: Control, target: Text) void {
-    if (self.notice) |notice| if (notice.control == control) ui.text(c, notice.text, .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
+    if (self.notice) |notice| if (notice.control == control) ui.text(c, sys.tr(notice.text), .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
     const op = if (self.op) |*found| found else return;
     if (op.control != control or op.target != hashOf(target)) return;
-    const failure = op.failure orelse return note(c, sys, "Working…");
+    const failure = op.failure orelse return note(c, sys, sys.t("Working…"));
     const message = if (failure == .unusable_power_levels)
-        "The room's power levels are missing or unreadable, so nothing was changed."
+        sys.t("The room's power levels are missing or unreadable, so nothing was changed.")
     else if (control == .upgrade and failure == .invalid_request)
-        "The server cannot make a room of this version."
+        sys.t("The server cannot make a room of this version.")
     else if (control == .avatar and failure == .file)
-        "This file cannot be read, or is no picture that can be used."
+        sys.t("This file cannot be read, or is no picture that can be used.")
     else
-        c.print("Could not {s}: {s}", .{ op.label, failure.text() });
+        sys.fmt(c, "Could not {s}: {s}", .{ sys.tr(op.label), sys.tr(failure.text()) });
     ui.text(c, message, .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
     const row = ui.div(c).row().gap(6);
     defer row.end();
-    if (ui.button(c, "Retry", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+    if (ui.button(c, sys.t("Retry"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
         if (self.env.?.worker.retryAction(op.action.?)) {
             op.action = null;
             op.failure = null;
-        } else self.notice = .{ .control = control, .text = "Could not queue the request." };
+        } else self.notice = .{ .control = control, .text = sys.t("Could not queue the request.") };
         c.changed = true;
-    } else if (ui.button(c, "Dismiss", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+    } else if (ui.button(c, sys.t("Dismiss"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
         self.drop();
         c.changed = true;
     }
@@ -350,27 +351,27 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
         const column = ui.div(c).column().grow().gap(2);
         defer column.end();
         ui.text(c, design.clip(name orelse user_id), .{ .size = sys.scaleFont(15), .weight = .semibold, .truncate = .ellipsis });
-        note(c, sys, if (std.mem.eql(u8, user_id, me)) "You" else if (in_room) "In this room" else "Not in this room");
+        note(c, sys, if (std.mem.eql(u8, user_id, me)) sys.t("You") else if (in_room) sys.t("In this room") else sys.t("Not in this room"));
         if (env.worker.presenceOf(user_id)) |entry| Presence.line(c, sys, entry, 12);
     }
     const id_row = ui.div(c).row().wFull().gap(8).itemsCenter();
     const id_text = ui.div(c).grow();
     ui.text(c, design.clip(user_id), .{ .size = 12, .wrap = true });
     id_text.end();
-    if (ui.button(c, "Copy ID", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) c.clipboard.write(c.clipboard.ctx, user_id);
+    if (ui.button(c, sys.t("Copy ID"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) c.clipboard.write(c.clipboard.ctx, user_id);
     id_row.end();
-    if (!std.mem.eql(u8, user_id, me) and ui.button(c, "Message", .{ .variant = .primary, .size = 12, .width = .fill, .focusable = true }).clicked) {
+    if (!std.mem.eql(u8, user_id, me) and ui.button(c, sys.t("Message"), .{ .variant = .primary, .size = 12, .width = .fill, .focusable = true }).clicked) {
         self.wants_message = true;
         c.changed = true;
     }
-    if (!std.mem.eql(u8, user_id, me) and ui.button(c, "Report user…", .{ .variant = .ghost, .size = 12, .width = .fill, .focusable = true }).clicked) {
+    if (!std.mem.eql(u8, user_id, me) and ui.button(c, sys.t("Report user…"), .{ .variant = .ghost, .size = 12, .width = .fill, .focusable = true }).clicked) {
         self.wants_report = true;
         c.changed = true;
     }
     if (!std.mem.eql(u8, user_id, me)) {
         // The person is a favourite by the chat with them, as other clients know it.
         if (NewMessage.existing(rooms, user_id)) |chat| {
-            if (ui.button(c, if (chat.favourite) "Unfavourite" else "Favourite", .{ .variant = .secondary, .size = 12, .width = .fill, .focusable = true }).clicked) {
+            if (ui.button(c, if (chat.favourite) sys.t("Unfavourite") else sys.t("Favourite"), .{ .variant = .secondary, .size = 12, .width = .fill, .focusable = true }).clicked) {
                 asked = .{ .room_id = chat.id, .on = !chat.favourite };
                 c.changed = true;
             }
@@ -381,13 +382,13 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
 
     const activity = self.activity;
     const failed = !activity.done and self.counting == null;
-    fact(c, sys, "Messages here", if (failed) "Unknown" else c.print("{d}{s}", .{ activity.messages, if (activity.done) "" else "…" }));
-    if (activity.first_ms) |ms| fact(c, sys, "First message", sys.chat.clock.date(c, sys.chat.clock.day(ms)));
-    if (activity.last_ms) |ms| fact(c, sys, "Last message", sys.chat.clock.date(c, sys.chat.clock.day(ms)));
-    if (!std.mem.eql(u8, user_id, me)) fact(c, sys, "Rooms you share", c.print("{d}", .{shared}));
-    note(c, sys, "Counted in the history on this device. Scroll up in the room to load more.");
+    fact(c, sys, sys.t("Messages here"), if (failed) sys.t("Unknown") else c.print("{d}{s}", .{ activity.messages, if (activity.done) "" else "…" }));
+    if (activity.first_ms) |ms| fact(c, sys, sys.t("First message"), sys.chat.clock.date(c, sys.chat.clock.day(ms)));
+    if (activity.last_ms) |ms| fact(c, sys, sys.t("Last message"), sys.chat.clock.date(c, sys.chat.clock.day(ms)));
+    if (!std.mem.eql(u8, user_id, me)) fact(c, sys, sys.t("Rooms you share"), c.print("{d}", .{shared}));
+    note(c, sys, sys.t("Counted in the history on this device. Scroll up in the room to load more."));
     self.details(c, sys, user_id);
-    if (ui.button(c, "Close", .{ .variant = .ghost, .size = 12, .width = .fill, .focusable = true }).clicked or beside.clicked) {
+    if (ui.button(c, sys.t("Close"), .{ .variant = .ghost, .size = 12, .width = .fill, .focusable = true }).clicked or beside.clicked) {
         self.select(null);
         c.changed = true;
     }
@@ -402,21 +403,21 @@ fn ignoring(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text
     const shown = design.clip(user_id);
     if (Inbox.Ignored.has(self.env.?.worker.rooms.ignored, user_id)) {
         if (self.confirm == .ignore) self.confirm = .none;
-        note(c, sys, "You ignore this user, so their messages and invites are hidden.");
-        if (self.button(c, "Unignore user", .secondary, true)) {
-            self.submit(.ignore, user_id, "unignore them", .{ .set_ignored_user = .{ .user_id = user_id, .ignored = false } });
+        note(c, sys, sys.t("You ignore this user, so their messages and invites are hidden."));
+        if (self.button(c, sys.t("Unignore user"), .secondary, true)) {
+            self.submit(.ignore, user_id, sys.t("unignore them"), .{ .set_ignored_user = .{ .user_id = user_id, .ignored = false } });
         }
     } else if (self.confirm == .ignore) {
         const alert = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(sys.tokens.warning_container).border(sys.tokens.warning).borderW(1);
         defer alert.end();
-        ui.text(c, c.print("Ignore {s}? You no longer see their messages and invites in any room, and get no notifications of them. They are not told. You can end it here or in the privacy settings.", .{shown}), .{ .size = 11, .color = sys.tokens.on_warning_container, .wrap = true });
+        ui.text(c, sys.fmt(c, "Ignore {s}? You no longer see their messages and invites in any room, and get no notifications of them. They are not told. You can end it here or in the privacy settings.", .{shown}), .{ .size = 11, .color = sys.tokens.on_warning_container, .wrap = true });
         const row = ui.div(c).row().gap(6);
         defer row.end();
-        if (self.button(c, "Confirm ignore", .danger, true)) {
-            self.submit(.ignore, user_id, "ignore them", .{ .set_ignored_user = .{ .user_id = user_id, .ignored = true } });
+        if (self.button(c, sys.t("Confirm ignore"), .danger, true)) {
+            self.submit(.ignore, user_id, sys.t("ignore them"), .{ .set_ignored_user = .{ .user_id = user_id, .ignored = true } });
         }
-        if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
-    } else if (self.button(c, "Ignore user", .ghost, true)) self.confirm = .ignore;
+        if (self.button(c, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
+    } else if (self.button(c, sys.t("Ignore user"), .ghost, true)) self.confirm = .ignore;
     self.status(c, sys, .ignore, user_id);
 }
 
@@ -439,16 +440,16 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
     defer box.end();
     design.hLine(c, sys.tokens.outline_variant);
     const role = if (member.creator)
-        "Creator"
+        sys.t("Creator")
     else if (member.level) |level| switch (level) {
-        100 => "Admin",
-        50 => "Moderator",
-        0 => "User",
+        100 => sys.t("Admin"),
+        50 => sys.t("Moderator"),
+        0 => sys.t("User"),
         else => c.print("{d}", .{level}),
-    } else "Unknown";
-    note(c, sys, c.print("Role: {s}", .{role}));
+    } else sys.t("Unknown");
+    note(c, sys, sys.fmt(c, "Role: {s}", .{role}));
 
-    const remove: Text = if (member.membership == .invite) "Remove invite" else "Remove from room";
+    const remove: Text = if (member.membership == .invite) sys.t("Remove invite") else sys.t("Remove from room");
     const request: @import("matrix").rooms.ModerationRequest = .{
         .room_id = env.room,
         .user_id = member.user_id,
@@ -460,19 +461,19 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
     switch (self.confirm) {
         .none, .public, .ignore, .encrypt, .upgrade => {
             if (member.kick != .denied or member.ban != .denied) {
-                self.field(c, &self.reason, "mod-reason", "Reason (optional)", false);
-                note(c, sys, "Everyone in the room can see the reason.");
-                if (!short) note(c, sys, "The reason is too long.");
+                self.field(c, &self.reason, "mod-reason", sys.t("Reason (optional)"), false);
+                note(c, sys, sys.t("Everyone in the room can see the reason."));
+                if (!short) note(c, sys, sys.t("The reason is too long."));
                 const row = ui.div(c).row().wFull().gap(6).wrapRows(4);
                 defer row.end();
                 if (member.kick != .denied and self.button(c, remove, .secondary, short)) self.confirm = .kick;
-                if (member.ban != .denied and self.button(c, "Ban", .danger, short)) self.confirm = .ban;
+                if (member.ban != .denied and self.button(c, sys.t("Ban"), .danger, short)) self.confirm = .ban;
             }
             const row = ui.div(c).row().wFull().gap(6).wrapRows(4);
             defer row.end();
             for (std.enums.values(Client.Role)) |value| {
                 if (member.roles[@backingInt(value)] == null) continue;
-                if (self.button(c, c.print("Make {s}", .{value.label()}), .ghost, true)) self.confirm = switch (value) {
+                if (self.button(c, sys.fmt(c, "Make {s}", .{sys.tr(value.label())}), .ghost, true)) self.confirm = switch (value) {
                     .user => .user,
                     .moderator => .moderator,
                     .admin => .admin,
@@ -482,21 +483,21 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
         .kick => {
             const alert = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(sys.tokens.error_container).border(sys.tokens.@"error").borderW(1);
             ui.text(c, if (member.membership == .invite)
-                c.print("Remove the invite of {s}?", .{shown})
+                sys.fmt(c, "Remove the invite of {s}?", .{shown})
             else
-                c.print("Remove {s} from the room?", .{shown}), .{ .size = 11, .color = sys.tokens.on_error_container, .wrap = true });
+                sys.fmt(c, "Remove {s} from the room?", .{shown}), .{ .size = 11, .color = sys.tokens.on_error_container, .wrap = true });
             const brow = ui.div(c).row().gap(6);
-            if (self.button(c, "Confirm removal", .danger, short)) self.submit(.member, user_id, "remove", .{ .kick_user = request });
-            if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
+            if (self.button(c, sys.t("Confirm removal"), .danger, short)) self.submit(.member, user_id, sys.t("remove"), .{ .kick_user = request });
+            if (self.button(c, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
             brow.end();
             alert.end();
         },
         .ban => {
             const alert = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(sys.tokens.error_container).border(sys.tokens.@"error").borderW(1);
-            ui.text(c, c.print("Ban {s}?", .{shown}), .{ .size = 11, .color = sys.tokens.on_error_container, .wrap = true });
+            ui.text(c, sys.fmt(c, "Ban {s}?", .{shown}), .{ .size = 11, .color = sys.tokens.on_error_container, .wrap = true });
             const brow = ui.div(c).row().gap(6);
-            if (self.button(c, "Confirm ban", .danger, short)) self.submit(.member, user_id, "ban", .{ .ban_user = request });
-            if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
+            if (self.button(c, sys.t("Confirm ban"), .danger, short)) self.submit(.member, user_id, sys.t("ban"), .{ .ban_user = request });
+            if (self.button(c, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
             brow.end();
             alert.end();
         },
@@ -512,11 +513,11 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
                 return;
             };
             const alert = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(sys.tokens.warning_container).border(sys.tokens.warning).borderW(1);
-            ui.text(c, c.print("Change {s} to {s}?", .{ shown, value.label() }), .{ .size = 11, .color = sys.tokens.on_warning_container, .wrap = true });
-            if (offer.irreversible) ui.text(c, "You cannot undo this.", .{ .size = 11, .color = sys.tokens.on_warning_container, .weight = .semibold, .wrap = true });
+            ui.text(c, sys.fmt(c, "Change {s} to {s}?", .{ shown, sys.tr(value.label()) }), .{ .size = 11, .color = sys.tokens.on_warning_container, .wrap = true });
+            if (offer.irreversible) ui.text(c, sys.t("You cannot undo this."), .{ .size = 11, .color = sys.tokens.on_warning_container, .weight = .semibold, .wrap = true });
             const brow = ui.div(c).row().gap(6);
-            if (self.button(c, "Confirm role", .primary, true)) self.submit(.member, user_id, "change the role", .{ .set_role = .{ .room_id = env.room, .user_id = member.user_id, .role = value } });
-            if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
+            if (self.button(c, sys.t("Confirm role"), .primary, true)) self.submit(.member, user_id, sys.t("change the role"), .{ .set_role = .{ .room_id = env.room, .user_id = member.user_id, .role = value } });
+            if (self.button(c, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
             brow.end();
             alert.end();
         },
@@ -528,7 +529,7 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
 pub fn others(self: *Moderation, c: *ui.Context, sys: design.System) void {
     const found = self.state() orelse return;
     const tk = sys.tokens;
-    if (found.invited.len > 0) ui.text(c, "Invited", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+    if (found.invited.len > 0) ui.text(c, sys.t("Invited"), .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
     for (found.invited) |invited| {
         ui.key(c, c.print("invited:{s}", .{invited.user_id}));
         const box = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
@@ -539,7 +540,7 @@ pub fn others(self: *Moderation, c: *ui.Context, sys: design.System) void {
     ui.key(c, "banned");
     const box = ui.div(c).column().wFull().gap(6);
     defer box.end();
-    if (ui.button(c, c.print("Banned users ({d})", .{found.banned_count}), .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+    if (ui.button(c, sys.fmt(c, "Banned users ({d})", .{found.banned_count}), .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
         self.bans_open = !self.bans_open;
         c.changed = true;
     }
@@ -549,7 +550,7 @@ pub fn others(self: *Moderation, c: *ui.Context, sys: design.System) void {
         const panel = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
         defer panel.end();
         ui.text(c, design.clip(banned.user_id), .{ .size = 11, .wrap = true });
-        if (banned.unban != .denied and self.button(c, "Unban", .secondary, true)) {
+        if (banned.unban != .denied and self.button(c, sys.t("Unban"), .secondary, true)) {
             self.submit(.bans, banned.user_id, "unban", .{ .unban_user = .{ .room_id = self.env.?.room, .user_id = banned.user_id } });
         }
         self.status(c, sys, .bans, banned.user_id);
@@ -563,7 +564,7 @@ pub fn person(c: *ui.Context, sys: design.System, avatars: *Avatars, user_id: Te
     const row = ui.div(c).row().wFull().gap(10).itemsCenter().control();
     const interaction = c.interact(row.index, .{ .focusable = true });
     const presence = if (avatars.worker) |worker| worker.presenceOf(user_id) else null;
-    c.addA11y(row.index, .button, if (presence) |entry| c.print("{s}, {s}", .{ label, Presence.label(entry) }) else label, "", false, true);
+    c.addA11y(row.index, .button, if (presence) |entry| c.print("{s}, {s}", .{ label, sys.tr(Presence.label(entry)) }) else label, "", false, true);
     const avatar = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
     avatars.view(c, avatar, user_id, @import("../Workspace.zig").initial(label), 28, sys.radius, 10);
     if (presence) |entry| Presence.mark(c, sys, entry.presence, 28);
@@ -583,7 +584,7 @@ pub fn settings(self: *Moderation, c: *ui.Context, sys: design.System) void {
     const env = self.env.?;
     const panel = design.sectionCard(c, sys);
     defer panel.end();
-    ui.text(c, "Room settings", .{ .size = 12, .weight = .semibold, .color = sys.tokens.on_surface_variant });
+    ui.text(c, sys.t("Room settings"), .{ .size = 12, .weight = .semibold, .color = sys.tokens.on_surface_variant });
     self.textSetting(c, sys, .name, found.name, found.set_name);
     self.textSetting(c, sys, .topic, found.topic, found.set_topic);
 
@@ -592,13 +593,13 @@ pub fn settings(self: *Moderation, c: *ui.Context, sys: design.System) void {
     // Other rules carry conditions that switching would lose for good.
     if (found.set_join_rule != .denied and (rule == .public or rule == .invite)) {
         if (self.confirm == .public) {
-            ui.text(c, "Anyone will be able to join this room. Make it public?", .{ .size = 11, .wrap = true });
-            if (self.button(c, "Confirm public", .danger, true)) self.submit(.join_rule, "", "change the join rule", .{ .set_join_rule = .{ .room_id = env.room, .rule = .public } });
-            if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
+            ui.text(c, sys.t("Anyone will be able to join this room. Make it public?"), .{ .size = 11, .wrap = true });
+            if (self.button(c, sys.t("Confirm public"), .danger, true)) self.submit(.join_rule, "", sys.t("change the join rule"), .{ .set_join_rule = .{ .room_id = env.room, .rule = .public } });
+            if (self.button(c, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
         } else if (rule == .invite) {
-            if (self.button(c, "Make public", .secondary, true)) self.confirm = .public;
-        } else if (self.button(c, "Make invite only", .secondary, true)) {
-            self.submit(.join_rule, "", "change the join rule", .{ .set_join_rule = .{ .room_id = env.room, .rule = .invite } });
+            if (self.button(c, sys.t("Make public"), .secondary, true)) self.confirm = .public;
+        } else if (self.button(c, sys.t("Make invite only"), .secondary, true)) {
+            self.submit(.join_rule, "", sys.t("change the join rule"), .{ .set_join_rule = .{ .room_id = env.room, .rule = .invite } });
         }
     }
     self.status(c, sys, .join_rule, "");
@@ -626,10 +627,10 @@ fn accessCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *const
         // Without a Space that lists the room there is nobody to admit.
         if (!is_now and (!access.isKnown(st.version) or access == .spaces and env.parents.len == 0)) continue;
         const title: Text, const about: Text = switch (access) {
-            .public => .{ "Public", "Anyone can join" },
-            .spaces => .{ "Space members", "Members of its Space join without an invite" },
-            .knock => .{ "Ask to join", "People ask, and someone in the room decides" },
-            .invite => .{ "Invite only", "People need an invite" },
+            .public => .{ sys.t("Public"), sys.t("Anyone can join") },
+            .spaces => .{ sys.t("Space members"), sys.t("Members of its Space join without an invite") },
+            .knock => .{ sys.t("Ask to join"), sys.t("People ask, and someone in the room decides") },
+            .invite => .{ sys.t("Invite only"), sys.t("People need an invite") },
         };
         const is_chosen = access == (self.access orelse now);
         ui.key(c, c.print("access:{t}", .{access}));
@@ -637,7 +638,7 @@ fn accessCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *const
         if (may) panel = panel.hover(tk.surface_high).control();
         ui.text(c, title, .{ .size = 13, .weight = .semibold });
         ui.text(c, about, .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
-        if (is_now) design.statusChip(c, sys, "Active", .info);
+        if (is_now) design.statusChip(c, sys, sys.t("Active"), .info);
         panel.end();
         if (!may) continue;
         ui.access.describe(c, panel.index, .{ .role = .button, .label = title, .selected = is_chosen });
@@ -650,14 +651,14 @@ fn accessCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *const
     // The other rules admit people that no card describes.
     if (now == null) joinRuleNote(c, sys, st.join_rule orelse .unknown);
     if (self.access) |access| {
-        if (access == .public) ui.text(c, "Anyone will be able to join, and to read what the history shows to new members.", .{ .size = 12, .color = tk.warning, .wrap = true });
-        if (now == null or now == .spaces) ui.text(c, "This replaces who can join now, with its list of Spaces.", .{ .size = 12, .color = tk.warning, .wrap = true });
+        if (access == .public) ui.text(c, sys.t("Anyone will be able to join, and to read what the history shows to new members."), .{ .size = 12, .color = tk.warning, .wrap = true });
+        if (now == null or now == .spaces) ui.text(c, sys.t("This replaces who can join now, with its list of Spaces."), .{ .size = 12, .color = tk.warning, .wrap = true });
         const row = ui.div(c).row().gap(8);
         defer row.end();
-        if (self.button(c, "Save who can join", if (access == .public) .danger else .primary, true)) {
-            self.submit(.join_rule, "", "change who can join", .{ .set_join_rule = .{ .room_id = env.room, .rule = access, .spaces = if (access == .spaces) env.parents else &.{} } });
+        if (self.button(c, sys.t("Save who can join"), if (access == .public) .danger else .primary, true)) {
+            self.submit(.join_rule, "", sys.t("change who can join"), .{ .set_join_rule = .{ .room_id = env.room, .rule = access, .spaces = if (access == .spaces) env.parents else &.{} } });
         }
-        if (self.button(c, "Cancel", .ghost, true)) self.access = null;
+        if (self.button(c, sys.t("Cancel"), .ghost, true)) self.access = null;
     }
     self.status(c, sys, .join_rule, "");
 }
@@ -665,11 +666,11 @@ fn accessCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *const
 fn invitePage(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *Avatars, room: Inbox.Room, found: ?*const Client.State) void {
     const tk = sys.tokens;
     const env = self.env orelse return;
-    ui.text(c, "Invite people", .{ .size = sys.scaleFont(16), .weight = .semibold });
-    const st = found orelse return note(c, sys, "Loading room permissions…");
+    ui.text(c, sys.t("Invite people"), .{ .size = sys.scaleFont(16), .weight = .semibold });
+    const st = found orelse return note(c, sys, sys.t("Loading room permissions…"));
     const panel = design.sectionCard(c, sys);
     if (st.invite == .denied) {
-        note(c, sys, "You are not allowed to invite people here.");
+        note(c, sys, sys.t("You are not allowed to invite people here."));
     } else {
         self.field(c, &self.invitee, "invite-field", "@user:server", false);
         const user = std.mem.trim(u8, self.invitee.text(), " \t\r\n");
@@ -677,15 +678,15 @@ fn invitePage(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *A
         const is_here = for (room.members) |member| {
             if (std.mem.eql(u8, member.user_id, user)) break true;
         } else false;
-        if (is_here) note(c, sys, "They are here already.") else if (user.len > 0 and !is_valid) note(c, sys, "Enter a full Matrix ID, like @user:server.");
-        if (self.button(c, "Send invite", .primary, is_valid and !is_here)) {
-            self.submit(.invite, "", "invite them", .{ .invite_user = .{ .room_id = env.room, .user_id = user } });
+        if (is_here) note(c, sys, sys.t("They are here already.")) else if (user.len > 0 and !is_valid) note(c, sys, sys.t("Enter a full Matrix ID, like @user:server."));
+        if (self.button(c, sys.t("Send invite"), .primary, is_valid and !is_here)) {
+            self.submit(.invite, "", sys.t("invite them"), .{ .invite_user = .{ .room_id = env.room, .user_id = user } });
         }
         self.status(c, sys, .invite, "");
     }
     panel.end();
     if (st.invited.len == 0) return;
-    ui.text(c, "Invited", .{ .size = sys.scaleFont(14), .weight = .semibold });
+    ui.text(c, sys.t("Invited"), .{ .size = sys.scaleFont(14), .weight = .semibold });
     const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
     defer table.end();
     for (st.invited, 0..) |member, index| {
@@ -701,17 +702,17 @@ fn invitePage(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *A
 fn requestsPage(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *Avatars, found: ?*const Client.State) void {
     const tk = sys.tokens;
     const env = self.env.?;
-    const st = found orelse return note(c, sys, "Loading room permissions…");
-    ui.text(c, c.print("Join requests ({d})", .{st.knocks.len}), .{ .size = sys.scaleFont(16), .weight = .semibold });
-    if (st.knocks.len == 0) return note(c, sys, "Nobody asks to join.");
+    const st = found orelse return note(c, sys, sys.t("Loading room permissions…"));
+    ui.text(c, sys.fmt(c, "Join requests ({d})", .{st.knocks.len}), .{ .size = sys.scaleFont(16), .weight = .semibold });
+    if (st.knocks.len == 0) return note(c, sys, sys.t("Nobody asks to join."));
     const may_reject = for (st.knocks) |knock| {
         if (knock.reject != .denied) break true;
     } else false;
-    if (st.invite == .denied and !may_reject) note(c, sys, "You are not allowed to answer these requests.");
+    if (st.invite == .denied and !may_reject) note(c, sys, sys.t("You are not allowed to answer these requests."));
     const short = self.knock_reason.text().len <= Client.max_reason;
     if (may_reject) {
-        self.field(c, &self.knock_reason, "knock-reason", "Reason if you reject (optional)", false);
-        note(c, sys, if (short) "Everyone in the room can see the reason." else "The reason is too long.");
+        self.field(c, &self.knock_reason, "knock-reason", sys.t("Reason if you reject (optional)"), false);
+        note(c, sys, if (short) sys.t("Everyone in the room can see the reason.") else sys.t("The reason is too long."));
     }
     for (st.knocks) |knock| {
         ui.key(c, c.print("knock:{s}", .{knock.user_id}));
@@ -720,12 +721,12 @@ fn requestsPage(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
         if (person(c, sys, avatars, knock.user_id, knock.display_name)) self.open(c, knock.user_id);
         if (knock.reason) |reason| if (reason.len > 0) ui.text(c, design.clipTo(reason, Client.max_reason), .{ .size = 12, .wrap = true });
         const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
-        if (st.invite != .denied and self.button(c, "Approve", .primary, true)) {
-            self.submit(.knock, knock.user_id, "approve the request", .{ .invite_user = .{ .room_id = env.room, .user_id = knock.user_id } });
+        if (st.invite != .denied and self.button(c, sys.t("Approve"), .primary, true)) {
+            self.submit(.knock, knock.user_id, sys.t("approve the request"), .{ .invite_user = .{ .room_id = env.room, .user_id = knock.user_id } });
         }
-        if (knock.reject != .denied and self.button(c, "Reject", .secondary, short)) {
+        if (knock.reject != .denied and self.button(c, sys.t("Reject"), .secondary, short)) {
             const reason = std.mem.trim(u8, self.knock_reason.text(), " \t\r\n");
-            self.submit(.knock, knock.user_id, "reject the request", .{ .kick_user = .{ .room_id = env.room, .user_id = knock.user_id, .reason = if (reason.len == 0) null else reason } });
+            self.submit(.knock, knock.user_id, sys.t("reject the request"), .{ .kick_user = .{ .room_id = env.room, .user_id = knock.user_id, .reason = if (reason.len == 0) null else reason } });
         }
         row.end();
         self.status(c, sys, .knock, knock.user_id);
@@ -734,7 +735,7 @@ fn requestsPage(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
 
 /// What a Space has no use for is left out there.
 fn advancedPage(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.Room, found: ?*const Client.State, compact: bool) void {
-    const st = found orelse return note(c, sys, "Loading room permissions…");
+    const st = found orelse return note(c, sys, sys.t("Loading room permissions…"));
     if (!self.env.?.is_space) {
         self.historyCards(c, sys, st, compact);
         self.guestSetting(c, sys, st);
@@ -745,7 +746,7 @@ fn advancedPage(self: *Moderation, c: *ui.Context, sys: design.System, room: Inb
 
 fn historyCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, compact: bool) void {
     const tk = sys.tokens;
-    ui.text(c, "Who can read the history", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    ui.text(c, sys.t("Who can read the history"), .{ .size = sys.scaleFont(16), .weight = .semibold });
     const may = st.set_history != .denied;
     // A sync can take away what was chosen.
     if (self.history) |chosen| if (!may or chosen == st.history) {
@@ -758,10 +759,10 @@ fn historyCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *cons
         // Read only, the current one says it all.
         if (!may and !is_now) continue;
         const title: Text, const about: Text = switch (value) {
-            .world_readable => .{ "Anyone", "Also people who are not in the room" },
-            .shared => .{ "All members", "New members can read what was written before they joined" },
-            .invited => .{ "Members since they were invited", "Nothing from before their invite" },
-            .joined => .{ "Members since they joined", "Nothing from before they joined" },
+            .world_readable => .{ sys.t("Anyone"), sys.t("Also people who are not in the room") },
+            .shared => .{ sys.t("All members"), sys.t("New members can read what was written before they joined") },
+            .invited => .{ sys.t("Members since they were invited"), sys.t("Nothing from before their invite") },
+            .joined => .{ sys.t("Members since they joined"), sys.t("Nothing from before they joined") },
         };
         const is_chosen = value == (self.history orelse st.history);
         ui.key(c, c.print("history:{t}", .{value}));
@@ -771,7 +772,7 @@ fn historyCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *cons
         ui.text(c, title, .{ .size = 13, .weight = .semibold, .wrap = true });
         ui.text(c, about, .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
         words.end();
-        if (is_now) design.statusChip(c, sys, if (compact) "Now" else "Active", .info);
+        if (is_now) design.statusChip(c, sys, if (compact) sys.t("Now") else sys.t("Active"), .info);
         panel.end();
         if (!may) continue;
         ui.access.describe(c, panel.index, .{ .role = .button, .label = title, .selected = is_chosen });
@@ -781,55 +782,55 @@ fn historyCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *cons
         }
     }
     grid.end();
-    if (st.history == null) note(c, sys, "The room has a setting that Zatrix does not know.");
+    if (st.history == null) note(c, sys, sys.t("The room has a setting that Zatrix does not know."));
     if (self.history) |value| {
-        if (value == .world_readable) ui.text(c, "Anyone will be able to read new messages, without an account and without joining.", .{ .size = 12, .color = tk.warning, .wrap = true });
-        note(c, sys, "This is for new messages. What was written before stays as readable as it was.");
+        if (value == .world_readable) ui.text(c, sys.t("Anyone will be able to read new messages, without an account and without joining."), .{ .size = 12, .color = tk.warning, .wrap = true });
+        note(c, sys, sys.t("This is for new messages. What was written before stays as readable as it was."));
         const row = ui.div(c).row().gap(8);
         defer row.end();
-        if (self.button(c, "Save who can read", if (value == .world_readable) .danger else .primary, true)) {
-            self.submit(.history, "", "change who can read the history", .{ .set_history_visibility = .{ .room_id = self.env.?.room, .visibility = value } });
+        if (self.button(c, sys.t("Save who can read"), if (value == .world_readable) .danger else .primary, true)) {
+            self.submit(.history, "", sys.t("change who can read the history"), .{ .set_history_visibility = .{ .room_id = self.env.?.room, .visibility = value } });
         }
-        if (self.button(c, "Cancel", .ghost, true)) self.history = null;
+        if (self.button(c, sys.t("Cancel"), .ghost, true)) self.history = null;
     }
     self.status(c, sys, .history, "");
 }
 
 fn guestSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State) void {
-    ui.text(c, "Guests", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    ui.text(c, sys.t("Guests"), .{ .size = sys.scaleFont(16), .weight = .semibold });
     ui.key(c, "guests");
     const panel = design.sectionCard(c, sys);
     defer panel.end();
-    note(c, sys, if (st.guests_can_join) "Guest access: people without an account can join, if the room is public." else "Guest access: only people with an account can join.");
-    if (st.set_guests != .denied and self.button(c, if (st.guests_can_join) "Forbid guests" else "Allow guests", .secondary, true)) {
-        self.submit(.guests, "", "change the guest access", .{ .set_guest_access = .{ .room_id = self.env.?.room, .can_join = !st.guests_can_join } });
+    note(c, sys, if (st.guests_can_join) sys.t("Guest access: people without an account can join, if the room is public.") else sys.t("Guest access: only people with an account can join."));
+    if (st.set_guests != .denied and self.button(c, if (st.guests_can_join) sys.t("Forbid guests") else sys.t("Allow guests"), .secondary, true)) {
+        self.submit(.guests, "", sys.t("change the guest access"), .{ .set_guest_access = .{ .room_id = self.env.?.room, .can_join = !st.guests_can_join } });
     }
     self.status(c, sys, .guests, "");
 }
 
 fn encryptionSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, room: Inbox.Room) void {
-    ui.text(c, "Encryption", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    ui.text(c, sys.t("Encryption"), .{ .size = sys.scaleFont(16), .weight = .semibold });
     ui.key(c, "encryption");
     const panel = design.sectionCard(c, sys);
     defer panel.end();
     if (room.encrypted) {
         if (self.confirm == .encrypt) self.confirm = .none;
-        return note(c, sys, "Encrypted (cannot be disabled)");
+        return note(c, sys, sys.t("Encrypted (cannot be disabled)"));
     }
-    note(c, sys, "Not encrypted. The servers of the members can read the messages.");
+    note(c, sys, sys.t("Not encrypted. The servers of the members can read the messages."));
     const may = st.encrypt != .denied and room.tombstone == null;
     if (!may and self.confirm == .encrypt) self.confirm = .none;
     if (self.confirm == .encrypt) {
         const alert = self.warningBox(c, sys);
         defer alert.end();
-        warningText(c, sys, "Once enabled, encryption cannot be turned off in this room.");
-        warningText(c, sys, "Messages from before stay readable for the servers.");
-        if (!Inbox.Crypto.enabled) warningText(c, sys, "This build of Zatrix has no encryption, so you could no longer read or write here.");
+        warningText(c, sys, sys.t("Once enabled, encryption cannot be turned off in this room."));
+        warningText(c, sys, sys.t("Messages from before stay readable for the servers."));
+        if (!Inbox.Crypto.enabled) warningText(c, sys, sys.t("This build of Zatrix has no encryption, so you could no longer read or write here."));
         const row = ui.div(c).row().gap(6).wrapRows(6);
         defer row.end();
-        if (self.button(c, "Confirm encryption", .danger, true)) self.submit(.encryption, "", "enable encryption", .{ .enable_encryption = .{ .room_id = self.env.?.room } });
-        if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
-    } else if (may and self.button(c, "Enable encryption", .secondary, true)) self.confirm = .encrypt;
+        if (self.button(c, sys.t("Confirm encryption"), .danger, true)) self.submit(.encryption, "", sys.t("enable encryption"), .{ .enable_encryption = .{ .room_id = self.env.?.room } });
+        if (self.button(c, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
+    } else if (may and self.button(c, sys.t("Enable encryption"), .secondary, true)) self.confirm = .encrypt;
     self.status(c, sys, .encryption, "");
 }
 
@@ -854,52 +855,52 @@ fn isVersion(text: Text) bool {
 
 fn versionSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, room: Inbox.Room) void {
     const env = self.env.?;
-    ui.text(c, "Version", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    ui.text(c, sys.t("Version"), .{ .size = sys.scaleFont(16), .weight = .semibold });
     ui.key(c, "version");
     const panel = design.sectionCard(c, sys);
     defer panel.end();
-    note(c, sys, if (st.version_name) |name| c.print("Room version {s}", .{design.clip(name)}) else "Room version unknown");
-    if (room.tombstone != null) note(c, sys, "This room has been replaced by a newer one.");
+    note(c, sys, if (st.version_name) |name| sys.fmt(c, "Room version {s}", .{design.clip(name)}) else sys.t("Room version unknown"));
+    if (room.tombstone != null) note(c, sys, sys.t("This room has been replaced by a newer one."));
     const may = st.upgrade != .denied and room.tombstone == null and !env.is_space;
     if (!may and self.confirm == .upgrade) self.confirm = .none;
     if (self.confirm == .upgrade) {
         const alert = self.warningBox(c, sys);
         defer alert.end();
-        warningText(c, sys, "Upgrading archives this room and creates a replacement room with the new version.");
-        warningText(c, sys, "This cannot be undone. The other members have to join the new room.");
-        self.field(c, &self.version, "version-field", "New version", false);
+        warningText(c, sys, sys.t("Upgrading archives this room and creates a replacement room with the new version."));
+        warningText(c, sys, sys.t("This cannot be undone. The other members have to join the new room."));
+        self.field(c, &self.version, "version-field", sys.t("New version"), false);
         const version = std.mem.trim(u8, self.version.text(), " \t\r\n");
         const is_valid = isVersion(version);
-        if (!is_valid) warningText(c, sys, "Enter a room version, like 11.");
+        if (!is_valid) warningText(c, sys, sys.t("Enter a room version, like 11."));
         const row = ui.div(c).row().gap(6).wrapRows(6);
         defer row.end();
-        if (self.button(c, "Confirm upgrade", .danger, is_valid)) self.submit(.upgrade, "", "upgrade the room", .{ .upgrade_room = .{ .room_id = env.room, .version = version } });
-        if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
-    } else if (may and self.button(c, "Upgrade room…", .secondary, true)) {
+        if (self.button(c, sys.t("Confirm upgrade"), .danger, is_valid)) self.submit(.upgrade, "", sys.t("upgrade the room"), .{ .upgrade_room = .{ .room_id = env.room, .version = version } });
+        if (self.button(c, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
+    } else if (may and self.button(c, sys.t("Upgrade room…"), .secondary, true)) {
         self.confirm = .upgrade;
         self.version.set(c.print("{d}", .{nextVersion(st.version)}));
     }
     self.status(c, sys, .upgrade, "");
 }
 
-fn thresholdLabel(threshold: Client.Threshold) struct { Text, Text } {
+fn thresholdLabel(sys: design.System, threshold: Client.Threshold) struct { Text, Text } {
     return switch (threshold) {
-        .users_default => .{ "Default user role", "The level of everyone without a role of their own" },
-        .events_default => .{ "Send messages", "" },
-        .state_default => .{ "Change room settings", "Settings that have a level of their own keep it" },
-        .invite => .{ "Invite people", "" },
-        .kick => .{ "Remove people", "" },
-        .ban => .{ "Ban people", "" },
-        .redact => .{ "Delete messages of others", "" },
-        .notify_room => .{ "Notify everyone with @room", "" },
+        .users_default => .{ sys.t("Default user role"), sys.t("The level of everyone without a role of their own") },
+        .events_default => .{ sys.t("Send messages"), "" },
+        .state_default => .{ sys.t("Change room settings"), sys.t("Settings that have a level of their own keep it") },
+        .invite => .{ sys.t("Invite people"), "" },
+        .kick => .{ sys.t("Remove people"), "" },
+        .ban => .{ sys.t("Ban people"), "" },
+        .redact => .{ sys.t("Delete messages of others"), "" },
+        .notify_room => .{ sys.t("Notify everyone with @room"), "" },
     };
 }
 
-fn levelText(c: *ui.Context, level: i64) Text {
+fn levelText(c: *ui.Context, sys: design.System, level: i64) Text {
     return switch (level) {
-        0 => "0 · User",
-        50 => "50 · Moderator",
-        100 => "100 · Admin",
+        0 => sys.t("0 · User"),
+        50 => sys.t("50 · Moderator"),
+        100 => sys.t("100 · Admin"),
         else => c.print("{d}", .{level}),
     };
 }
@@ -917,15 +918,15 @@ fn parseLevel(text: Text) ?i64 {
 /// The level that each action needs.
 fn permissionsPage(self: *Moderation, c: *ui.Context, sys: design.System, found: ?*const Client.State) void {
     const tk = sys.tokens;
-    ui.text(c, "Permissions", .{ .size = sys.scaleFont(16), .weight = .semibold });
-    const st = found orelse return note(c, sys, "Loading room permissions…");
+    ui.text(c, sys.t("Permissions"), .{ .size = sys.scaleFont(16), .weight = .semibold });
+    const st = found orelse return note(c, sys, sys.t("Loading room permissions…"));
     const now = st.levels orelse {
         self.levels = null;
-        return note(c, sys, "The room's power levels are missing or unreadable, so they cannot be changed.");
+        return note(c, sys, sys.t("The room's power levels are missing or unreadable, so they cannot be changed."));
     };
     const may = st.set_levels != .denied;
     if (!may) self.levels = null;
-    note(c, sys, "The level that someone needs for each of these. Users have 0, moderators 50 and admins 100.");
+    note(c, sys, sys.t("The level that someone needs for each of these. Users have 0, moderators 50 and admins 100."));
     const panel = design.sectionCard(c, sys);
     defer panel.end();
     var changes: [thresholds.len]Client.LevelChange = undefined;
@@ -933,7 +934,7 @@ fn permissionsPage(self: *Moderation, c: *ui.Context, sys: design.System, found:
     var is_valid = true;
     for (thresholds, 0..) |threshold, i| {
         if (i > 0) design.hLine(c, tk.outline_variant);
-        const label, const about = thresholdLabel(threshold);
+        const label, const about = thresholdLabel(sys, threshold);
         ui.key(c, c.print("level:{t}", .{threshold}));
         const row = ui.div(c).row().wFull().itemsCenter().gap(10);
         defer row.end();
@@ -942,18 +943,18 @@ fn permissionsPage(self: *Moderation, c: *ui.Context, sys: design.System, found:
         if (about.len > 0) note(c, sys, about);
         const base = self.levels orelse {
             words.end();
-            ui.text(c, levelText(c, now.values[i]), .{ .size = 12, .weight = .semibold });
+            ui.text(c, levelText(c, sys, now.values[i]), .{ .size = 12, .weight = .semibold });
             continue;
         };
         const old = base.values[i];
         // Nobody changes what is above them.
         if (old > now.own) {
             words.end();
-            ui.text(c, levelText(c, old), .{ .size = 12, .weight = .semibold });
+            ui.text(c, levelText(c, sys, old), .{ .size = 12, .weight = .semibold });
             continue;
         }
         const typed = parseLevel(self.level_fields[i].text());
-        const problem: ?Text = if (typed == null) "Enter a whole number." else if (typed.? != old and typed.? > now.own) c.print("Your own level is {d}, so you cannot go higher.", .{now.own}) else null;
+        const problem: ?Text = if (typed == null) sys.t("Enter a whole number.") else if (typed.? != old and typed.? > now.own) sys.fmt(c, "Your own level is {d}, so you cannot go higher.", .{now.own}) else null;
         if (problem) |text| {
             is_valid = false;
             ui.text(c, text, .{ .size = 11, .color = tk.@"error", .wrap = true });
@@ -968,12 +969,12 @@ fn permissionsPage(self: *Moderation, c: *ui.Context, sys: design.System, found:
     }
     if (self.levels != null) {
         const row = ui.div(c).row().gap(8);
-        if (self.button(c, "Save permissions", .primary, is_valid and changed > 0)) {
-            self.submit(.levels, "", "change the permissions", .{ .set_power_levels = .{ .room_id = self.env.?.room, .changes = changes[0..changed] } });
+        if (self.button(c, sys.t("Save permissions"), .primary, is_valid and changed > 0)) {
+            self.submit(.levels, "", sys.t("change the permissions"), .{ .set_power_levels = .{ .room_id = self.env.?.room, .changes = changes[0..changed] } });
         }
-        if (self.button(c, "Cancel", .ghost, true)) self.levels = null;
+        if (self.button(c, sys.t("Cancel"), .ghost, true)) self.levels = null;
         row.end();
-    } else if (may and self.button(c, "Edit permissions", .secondary, true)) {
+    } else if (may and self.button(c, sys.t("Edit permissions"), .secondary, true)) {
         self.levels = now;
         for (&self.level_fields, now.values) |*buffer, value| buffer.set(c.print("{d}", .{value}));
     }
@@ -981,13 +982,13 @@ fn permissionsPage(self: *Moderation, c: *ui.Context, sys: design.System, found:
 }
 
 fn joinRuleNote(c: *ui.Context, sys: design.System, rule: @import("matrix").community_events.JoinRule) void {
-    note(c, sys, c.print("Join rule: {s}", .{switch (rule) {
-        .public => "Public",
-        .invite => "Invite only",
-        .knock => "Knock",
-        .restricted, .knock_restricted => "Restricted",
-        .private => "Private",
-        .unknown => "Unknown",
+    note(c, sys, sys.fmt(c, "Join rule: {s}", .{switch (rule) {
+        .public => sys.t("Public"),
+        .invite => sys.t("Invite only"),
+        .knock => sys.t("Knock"),
+        .restricted, .knock_restricted => sys.t("Restricted"),
+        .private => sys.t("Private"),
+        .unknown => sys.t("Unknown"),
     }}));
 }
 
@@ -996,27 +997,31 @@ fn textSetting(self: *Moderation, c: *ui.Context, sys: design.System, control: C
     const box = ui.div(c).column().wFull().gap(6);
     defer box.end();
     const label: Text, const buffer, const limit: usize, const what: Text = switch (control) {
-        .name => .{ "Name", &self.name, Client.max_name, "rename the room" },
-        .topic => .{ "Topic", &self.topic, Client.max_topic, "set the topic" },
-        .address => .{ "Address", &self.address, Client.max_name, "set the address" },
+        .name => .{ sys.t("Name"), &self.name, Client.max_name, sys.t("rename the room") },
+        .topic => .{ sys.t("Topic"), &self.topic, Client.max_topic, sys.t("set the topic") },
+        .address => .{ sys.t("Address"), &self.address, Client.max_name, sys.t("set the address") },
         else => unreachable,
     };
-    const lower = c.print("{t}", .{control});
-    note(c, sys, c.print("{s}: {s}", .{ label, if (current.len == 0) "none" else design.clip(current) }));
+    const lower: Text = switch (control) {
+        .name => sys.t("name"),
+        .topic => sys.t("topic"),
+        else => sys.t("address"),
+    };
+    note(c, sys, c.print("{s}: {s}", .{ label, if (current.len == 0) sys.t("none") else design.clip(current) }));
     if (allowed == .denied) return;
     if (self.editing != control) {
-        if (self.button(c, c.print("Edit {s}", .{lower}), .ghost, true)) {
+        if (self.button(c, sys.fmt(c, "Edit {s}", .{lower}), .ghost, true)) {
             self.editing = control;
             buffer.set(current);
         }
     } else {
-        self.field(c, buffer, c.print("{s}-field", .{lower}), if (control == .address) "#name:server" else label, control == .topic);
-        if (control == .address) note(c, sys, "People can find and join the room by it. It is on your homeserver.");
+        self.field(c, buffer, c.print("{t}-field", .{control}), if (control == .address) "#name:server" else label, control == .topic);
+        if (control == .address) note(c, sys, sys.t("People can find and join the room by it. It is on your homeserver."));
         const short = buffer.text().len <= limit;
-        if (!short) note(c, sys, "This is too long.");
+        if (!short) note(c, sys, sys.t("This is too long."));
         const row = ui.div(c).row().gap(6);
         defer row.end();
-        if (self.button(c, c.print("Save {s}", .{lower}), .primary, short)) {
+        if (self.button(c, sys.fmt(c, "Save {s}", .{lower}), .primary, short)) {
             const room = self.env.?.room;
             self.submit(control, "", what, switch (control) {
                 .name => .{ .set_room_name = .{ .room_id = room, .name = buffer.text() } },
@@ -1024,7 +1029,7 @@ fn textSetting(self: *Moderation, c: *ui.Context, sys: design.System, control: C
                 else => .{ .set_room_address = .{ .room_id = room, .address = std.mem.trim(u8, buffer.text(), " ") } },
             });
         }
-        if (self.button(c, "Cancel", .ghost, true)) self.editing = null;
+        if (self.button(c, sys.t("Cancel"), .ghost, true)) self.editing = null;
     }
     self.status(c, sys, control, "");
 }
@@ -1038,16 +1043,16 @@ fn avatarSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *con
     const row = ui.div(c).row().wFull().itemsCenter().gap(14);
     env.avatars.space(c, sys, st.avatar_url, room.title, 64);
     const column = ui.div(c).column().grow().gap(6);
-    note(c, sys, if (st.avatar_url == null) "Picture: none" else "Picture");
+    note(c, sys, if (st.avatar_url == null) sys.t("Picture: none") else sys.t("Picture"));
     if (st.set_avatar != .denied) {
         const buttons = ui.div(c).row().wFull().gap(6).wrapRows(6);
         // The upload would refuse it.
-        if (!room.encrypted and self.button(c, "Change picture…", .secondary, true)) self.pickPicture();
-        if (st.avatar_url != null and self.button(c, "Remove picture", .ghost, true)) {
-            self.submit(.avatar, "", "remove the picture", .{ .remove_room_avatar = .{ .room_id = env.room } });
+        if (!room.encrypted and self.button(c, sys.t("Change picture…"), .secondary, true)) self.pickPicture();
+        if (st.avatar_url != null and self.button(c, sys.t("Remove picture"), .ghost, true)) {
+            self.submit(.avatar, "", sys.t("remove the picture"), .{ .remove_room_avatar = .{ .room_id = env.room } });
         }
         buttons.end();
-        note(c, sys, if (room.encrypted) "This room is encrypted and its picture would not be, so Zatrix does not set one." else picture_note);
+        note(c, sys, if (room.encrypted) sys.t("This room is encrypted and its picture would not be, so Zatrix does not set one.") else sys.tr(picture_note));
     }
     column.end();
     row.end();
@@ -1055,9 +1060,9 @@ fn avatarSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *con
 }
 
 fn pickPicture(self: *Moderation) void {
-    const picked = nanoui.dialog.open(gpa, .{ .title = "Choose a picture", .files = true, .multiple = false }) catch {
+    const picked = nanoui.dialog.open(gpa, .{ .title = i18n.mark("Choose a picture"), .files = true, .multiple = false }) catch {
         self.drop();
-        self.notice = .{ .control = .avatar, .text = "The dialog to open files is not available on this system." };
+        self.notice = .{ .control = .avatar, .text = i18n.mark("The dialog to open files is not available on this system.") };
         return;
     };
     const paths = picked orelse return;
@@ -1068,7 +1073,7 @@ fn pickPicture(self: *Moderation) void {
 /// Uploads a picture for the room that is shown.
 pub fn setPicture(self: *Moderation, path: Text) void {
     const env = self.env orelse return;
-    self.submit(.avatar, "", "change the picture", .{ .set_room_avatar = .{ .room_id = env.room, .path = path } });
+    self.submit(.avatar, "", i18n.mark("change the picture"), .{ .set_room_avatar = .{ .room_id = env.room, .path = path } });
 }
 
 /// Forgets what was not sent, as its dialog closes.
@@ -1096,7 +1101,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     }
     var dialog = Dialog.begin(c, sys, .{
         .key = "moderation",
-        .title = if (env.is_space) "Space settings" else "Room settings",
+        .title = if (env.is_space) sys.t("Space settings") else sys.t("Room settings"),
         .subtitle = design.clip(room.title),
         .size = .wide,
         .busy = self.busy(),
@@ -1110,17 +1115,17 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     const waiting = if (found) |st| st.knocks.len else 0;
     // The page stays while the user is on it.
     const has_requests = waiting > 0 or self.full_tab == .requests;
-    const requests_label = if (waiting > 0) c.print("Join requests ({d})", .{waiting}) else "Join requests";
-    const advanced_label: Text = if (env.is_space) "Version" else "History and encryption";
+    const requests_label = if (waiting > 0) sys.fmt(c, "Join requests ({d})", .{waiting}) else sys.t("Join requests");
+    const advanced_label: Text = if (env.is_space) sys.t("Version") else sys.t("History and encryption");
     if (compact) {
         const tabs_bar = ui.div(c).row().wFull().px(10).py(8).gap(6).wrapRows(6).bg(tk.surface_low);
-        if (design.filterPill(c, "mod-m-gen", "Name, topic and access", self.full_tab == .general, sys)) self.full_tab = .general;
-        if (design.filterPill(c, "mod-m-adv", advanced_label, self.full_tab == .advanced, sys)) self.full_tab = .advanced;
-        if (design.filterPill(c, "mod-m-mem", "Members and roles", self.full_tab == .members, sys)) self.full_tab = .members;
-        if (design.filterPill(c, "mod-m-perm", "Permissions", self.full_tab == .permissions, sys)) self.full_tab = .permissions;
-        if (has_requests and design.filterPill(c, "mod-m-req", requests_label, self.full_tab == .requests, sys)) self.full_tab = .requests;
-        if (design.filterPill(c, "mod-m-inv", "Invite people", self.full_tab == .invite, sys)) self.full_tab = .invite;
-        if (design.filterPill(c, "mod-m-ban", "Banned users", self.full_tab == .banned, sys)) {
+        if (design.tabPill(c, "mod-m-gen", sys.t("Name, topic and access"), self.full_tab == .general, sys)) self.full_tab = .general;
+        if (design.tabPill(c, "mod-m-adv", advanced_label, self.full_tab == .advanced, sys)) self.full_tab = .advanced;
+        if (design.tabPill(c, "mod-m-mem", sys.t("Members and roles"), self.full_tab == .members, sys)) self.full_tab = .members;
+        if (design.tabPill(c, "mod-m-perm", sys.t("Permissions"), self.full_tab == .permissions, sys)) self.full_tab = .permissions;
+        if (has_requests and design.tabPill(c, "mod-m-req", requests_label, self.full_tab == .requests, sys)) self.full_tab = .requests;
+        if (design.tabPill(c, "mod-m-inv", sys.t("Invite people"), self.full_tab == .invite, sys)) self.full_tab = .invite;
+        if (design.tabPill(c, "mod-m-ban", sys.t("Banned users"), self.full_tab == .banned, sys)) {
             self.full_tab = .banned;
             self.bans_open = true;
         }
@@ -1134,12 +1139,12 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     if (!compact) {
         const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
         const tab_items = [_]struct { tab: FullTab, label: Text, icon: design.Icon }{
-            .{ .tab = .general, .label = "Name, topic and access", .icon = .shield },
+            .{ .tab = .general, .label = sys.t("Name, topic and access"), .icon = .shield },
             .{ .tab = .advanced, .label = advanced_label, .icon = .lock },
-            .{ .tab = .members, .label = "Members and roles", .icon = .users },
-            .{ .tab = .permissions, .label = "Permissions", .icon = .settings },
+            .{ .tab = .members, .label = sys.t("Members and roles"), .icon = .users },
+            .{ .tab = .permissions, .label = sys.t("Permissions"), .icon = .settings },
             .{ .tab = .requests, .label = requests_label, .icon = .inbox },
-            .{ .tab = .banned, .label = "Banned users", .icon = .eye_off },
+            .{ .tab = .banned, .label = sys.t("Banned users"), .icon = .eye_off },
         };
         for (tab_items) |it| {
             if (it.tab == .requests and !has_requests) continue;
@@ -1158,7 +1163,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
             }
         }
         ui.spacer(c);
-        if (ui.button(c, "Invite people", .{ .variant = if (self.full_tab == .invite) .secondary else .primary, .width = .fill, .size = 12, .focusable = true }).clicked) {
+        if (ui.button(c, sys.t("Invite people"), .{ .variant = if (self.full_tab == .invite) .secondary else .primary, .width = .fill, .size = 12, .focusable = true }).clicked) {
             self.full_tab = .invite;
             c.changed = true;
         }
@@ -1176,7 +1181,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
 
     switch (self.full_tab) {
         .general => {
-            ui.text(c, "Name and topic", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            ui.text(c, sys.t("Name and topic"), .{ .size = sys.scaleFont(16), .weight = .semibold });
             if (found) |st| {
                 const id_card = design.sectionCard(c, sys);
                 self.avatarSetting(c, sys, st, room);
@@ -1188,24 +1193,24 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
                 self.textSetting(c, sys, .address, st.address, st.set_address);
                 id_card.end();
 
-                ui.text(c, "Who can join", .{ .size = sys.scaleFont(16), .weight = .semibold });
+                ui.text(c, sys.t("Who can join"), .{ .size = sys.scaleFont(16), .weight = .semibold });
                 self.accessCards(c, sys, st, compact);
             } else {
                 const panel = design.sectionCard(c, sys);
-                ui.text(c, "Loading room permissions…", .{ .size = 12, .color = tk.on_surface_variant });
+                ui.text(c, sys.t("Loading room permissions…"), .{ .size = 12, .color = tk.on_surface_variant });
                 panel.end();
             }
         },
         .members => {
             const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-            ui.text(c, "Members and roles", .{ .size = sys.scaleFont(16), .weight = .semibold });
-            ui.text(c, c.print("{d} active {s}", .{ @max(@as(usize, 1), room.members.len), if (room.members.len <= 1) "member" else "members" }), .{ .size = 12, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("Members and roles"), .{ .size = sys.scaleFont(16), .weight = .semibold });
+            ui.text(c, sys.count(c, @max(1, room.members.len), "1 active member", "{d} active members"), .{ .size = 12, .color = tk.on_surface_variant });
             top.end();
 
             const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
             {
                 const self_row = ui.div(c).column().wFull().p(12).gap(6);
-                if (person(c, sys, avatars, user_id, "You (signed in)")) self.open(c, user_id);
+                if (person(c, sys, avatars, user_id, sys.t("You (signed in)"))) self.open(c, user_id);
                 self_row.end();
             }
             for (room.members) |member| {
@@ -1223,12 +1228,12 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
         .requests => self.requestsPage(c, sys, avatars, found),
         .invite => self.invitePage(c, sys, avatars, room, found),
         .banned => {
-            ui.text(c, "Banned users", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            ui.text(c, sys.t("Banned users"), .{ .size = sys.scaleFont(16), .weight = .semibold });
             if (found) |st| {
                 const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
                 if (st.banned.len == 0) {
                     const empty = ui.div(c).wFull().p(16);
-                    ui.text(c, if (st.banned_count > 0) "Loading banned users…" else "No banned users in this room.", .{ .size = 12, .color = tk.on_surface_variant });
+                    ui.text(c, if (st.banned_count > 0) sys.t("Loading banned users…") else sys.t("No banned users in this room."), .{ .size = 12, .color = tk.on_surface_variant });
                     empty.end();
                 } else {
                     for (st.banned, 0..) |banned, i| {
@@ -1236,7 +1241,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
                         ui.key(c, c.print("fban:{s}", .{banned.user_id}));
                         const row = ui.div(c).row().wFull().p(12).itemsCenter().justifyBetween().gap(10);
                         ui.text(c, design.clip(banned.user_id), .{ .size = 12, .weight = .medium, .wrap = true });
-                        if (banned.unban != .denied and self.button(c, "Unban", .secondary, true)) {
+                        if (banned.unban != .denied and self.button(c, sys.t("Unban"), .secondary, true)) {
                             self.submit(.bans, banned.user_id, "unban", .{ .unban_user = .{ .room_id = self.env.?.room, .user_id = banned.user_id } });
                         }
                         row.end();
@@ -1246,7 +1251,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
                 table.end();
             } else {
                 const panel = design.sectionCard(c, sys);
-                ui.text(c, "Loading banned users…", .{ .size = 12, .color = tk.on_surface_variant });
+                ui.text(c, sys.t("Loading banned users…"), .{ .size = 12, .color = tk.on_surface_variant });
                 panel.end();
             }
         },
@@ -1257,6 +1262,6 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     body.end();
 
     dialog.footer(c, sys);
-    if (ui.button(c, "Done", .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
     return dialog.closed;
 }

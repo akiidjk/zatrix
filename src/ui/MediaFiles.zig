@@ -1,4 +1,5 @@
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
@@ -84,10 +85,10 @@ fn isVisual(msgtype: matrix.media_events.MediaMsgType) bool {
 fn kindLabel(content: matrix.media_events.MediaContent) []const u8 {
     if (content.info) |info| if (info.mimetype) |m| return m;
     return switch (content.msgtype) {
-        .image => "Image",
-        .video => "Video",
-        .audio => "Audio",
-        .file => "File",
+        .image => i18n.mark("Image"),
+        .video => i18n.mark("Video"),
+        .audio => i18n.mark("Audio"),
+        .file => i18n.mark("File"),
     };
 }
 
@@ -107,7 +108,7 @@ pub fn viewPanel(
     const col = ui.div(c).column().wFull().gap(12);
     defer col.end();
 
-    _ = ui.segmented(c, &.{ "All", "Media", "Files" }, &self.active_tab);
+    _ = design.segmented(c, &.{ sys.t("All"), sys.t("Media"), sys.t("Files") }, &self.active_tab);
 
     const show_media = self.active_tab == 0 or self.active_tab == 1;
     const show_files = self.active_tab == 0 or self.active_tab == 2;
@@ -120,10 +121,10 @@ pub fn viewPanel(
             if (isVisual(media.msgtype)) media_count += 1 else file_count += 1;
         }
         if (!(show_media and media_count > 0) and !(show_files and file_count > 0) and older != .loading) {
-            ui.text(c, "No media or files here yet.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+            ui.text(c, sys.t("No media or files here yet."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
         }
         if (show_media and media_count > 0) {
-            ui.text(c, "Shared media", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("Shared media"), .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
             var newest_first = std.mem.reverseIterator(live_messages);
             while (newest_first.next()) |m| {
                 const media = m.media orelse continue;
@@ -147,7 +148,7 @@ pub fn viewPanel(
                 const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
                 if (cached_bytes) |bytes| {
                     if (ui.imageSize(c, cache_key.?, bytes) != null) {
-                        if (thumbnail(c, cache_key.?, bytes, 34, label)) action = .{ .show = media };
+                        if (thumbnail(c, sys, cache_key.?, bytes, 34, label)) action = .{ .show = media };
                     } else {
                         const thumb = ui.div(c).size(34, 34).rounded(design.radii.sm).bg(tk.surface_high).center();
                         design.icon(c, .image, 15, tk.on_surface_variant);
@@ -163,10 +164,10 @@ pub fn viewPanel(
                 ui.text(c, c.print("{s} · {s} · {s}", .{ m.sender, size_str, sys.chat.clock.time(c, m) }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 meta.end();
                 const btns = ui.div(c).row().gap(4);
-                if (cached_bytes == null and ui.button(c, if (cache_key != null) "Load preview" else "Fetch", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                if (cached_bytes == null and ui.button(c, if (cache_key != null) sys.t("Load preview") else sys.t("Fetch"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
                 }
-                if (ui.button(c, "Save", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                if (ui.button(c, sys.t("Save"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     action = .{ .save = .{ .source = media.source, .filename = label } };
                 }
                 btns.end();
@@ -174,7 +175,7 @@ pub fn viewPanel(
             }
         }
         if (show_files and file_count > 0) {
-            ui.text(c, "Shared files", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("Shared files"), .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
             var newest_first = std.mem.reverseIterator(live_messages);
             while (newest_first.next()) |m| {
                 const media = m.media orelse continue;
@@ -197,13 +198,13 @@ pub fn viewPanel(
                 ico.end();
                 const meta = ui.div(c).column().grow().gap(2);
                 ui.text(c, label, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
-                ui.text(c, c.print("{s} · {s}", .{ size_str, kindLabel(media) }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.text(c, c.print("{s} · {s}", .{ size_str, sys.tr(kindLabel(media)) }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 meta.end();
                 const btns = ui.div(c).row().gap(4);
-                if (ui.button(c, "Fetch", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                if (ui.button(c, sys.t("Fetch"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
                 }
-                if (ui.button(c, "Save", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                if (ui.button(c, sys.t("Save"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     action = .{ .save = .{ .source = media.source, .filename = label } };
                 }
                 btns.end();
@@ -212,7 +213,7 @@ pub fn viewPanel(
         }
         if (older != .none) {
             ui.key(c, "mf-older");
-            if (ui.button(c, if (older == .loading) "Loading…" else "Load older", .{
+            if (ui.button(c, if (older == .loading) sys.t("Loading…") else sys.t("Load older"), .{
                 .variant = .ghost,
                 .width = .fill,
                 .size = 12,
@@ -226,7 +227,7 @@ pub fn viewPanel(
     }
 
     if (show_media) {
-        ui.text(c, "Shared media", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("Shared media"), .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
         for (sample_media) |item| {
             ui.key(c, item.name);
             const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
@@ -242,7 +243,7 @@ pub fn viewPanel(
     }
 
     if (show_files) {
-        ui.text(c, "Shared files", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("Shared files"), .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
         for (sample_files) |file| {
             ui.key(c, file.name);
             const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
@@ -257,7 +258,7 @@ pub fn viewPanel(
         }
     }
 
-    ui.text(c, "Sample files. Sign in to view room media.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+    ui.text(c, sys.t("Sample files. Sign in to view room media."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
     return action;
 }
 
@@ -281,9 +282,9 @@ pub fn viewFull(
 
     const compact = c.size.w < design.space.compact_breakpoint;
     const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
-    const back = design.backButton(c, sys, "mf-back", compact, "Back to timeline");
+    const back = design.backButton(c, sys, "mf-back", compact, sys.t("Back to timeline"));
     design.icon(c, .folder, 16, tk.on_surface_variant);
-    ui.text(c, c.print("Media and files in {s}", .{room_title}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+    ui.text(c, sys.fmt(c, "Media and files in {s}", .{room_title}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
     hdr.end();
     design.hLine(c, tk.outline_variant);
 
@@ -295,9 +296,9 @@ pub fn viewFull(
 }
 
 /// True if it was clicked.
-fn thumbnail(c: *ui.Context, key: []const u8, bytes: []const u8, side: f32, label: []const u8) bool {
-    const box = PictureViewer.button(c, label);
+fn thumbnail(c: *ui.Context, sys: design.System, key: []const u8, bytes: []const u8, side: f32, label: []const u8) bool {
+    const box = PictureViewer.button(c, sys, label);
     _ = ImageCache.thumbnail(c, key, bytes, side, design.radii.sm);
     box.end();
-    return box.clicked();
+    return c.interact(box.index, .{ .focusable = true }).clicked;
 }

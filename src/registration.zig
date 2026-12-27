@@ -1,26 +1,27 @@
 const std = @import("std");
+const i18n = @import("i18n.zig");
 const matrix = @import("matrix");
 const auth = matrix.auth;
 const policy: auth.SchemePolicy = .allow_loopback_http;
 
-const taken = "That username is already taken.";
-const unsupported = "Finish registration on the server's website.";
+const taken = i18n.mark("That username is already taken.");
+const unsupported = i18n.mark("Finish registration on the server's website.");
 
 fn failure(err: anytype) []const u8 {
     switch (err) {
-        .invalid_base_url, .insecure_base_url => return "Enter a valid HTTPS homeserver URL.",
+        .invalid_base_url, .insecure_base_url => return i18n.mark("Enter a valid HTTPS homeserver URL."),
         .matrix_error => |e| {
             const code = e.value.errcode;
             if (std.mem.eql(u8, code, "M_USER_IN_USE")) return taken;
-            if (std.mem.eql(u8, code, "M_INVALID_USERNAME") or std.mem.eql(u8, code, "M_EXCLUSIVE")) return "Choose a different username.";
-            if (std.mem.eql(u8, code, "M_WEAK_PASSWORD")) return "Choose a stronger password.";
-            if (e.value.status == 429) return "Too many attempts. Try again later.";
-            if (e.value.status == 403) return "Registration is not allowed on this server.";
+            if (std.mem.eql(u8, code, "M_INVALID_USERNAME") or std.mem.eql(u8, code, "M_EXCLUSIVE")) return i18n.mark("Choose a different username.");
+            if (std.mem.eql(u8, code, "M_WEAK_PASSWORD")) return i18n.mark("Choose a stronger password.");
+            if (e.value.status == 429) return i18n.mark("Too many attempts. Try again later.");
+            if (e.value.status == 403) return i18n.mark("Registration is not allowed on this server.");
             if (e.value.status == 404) return unsupported;
         },
         else => {},
     }
-    return "Could not complete registration.";
+    return i18n.mark("Could not complete registration.");
 }
 
 pub const Outcome = union(enum) { success: auth.Session, failure: []const u8 };
@@ -42,7 +43,7 @@ pub fn create(client: *matrix.HttpClient, gpa: std.mem.Allocator, io: std.Io, se
     var sent_dummy = false;
     while (true) switch (result) {
         .authenticated => |session| return .{ .success = try auth.Session.fromLogin(gpa, server, policy, session) },
-        .registered => return .{ .failure = "Account created. Sign in to continue." },
+        .registered => return .{ .failure = i18n.mark("Account created. Sign in to continue.") },
         .failed => |err| return .{ .failure = failure(err) },
         .uia_required => |challenge| {
             switch (nextStage(challenge, token.len > 0, sent_token, sent_dummy)) {
@@ -54,8 +55,8 @@ pub fn create(client: *matrix.HttpClient, gpa: std.mem.Allocator, io: std.Io, se
                     request.auth = .{ .dummy = .{ .session = challenge.session } };
                     sent_dummy = true;
                 },
-                .missing_token => return .{ .failure = "A registration token is required." },
-                .rejected => return .{ .failure = "The server rejected verification." },
+                .missing_token => return .{ .failure = i18n.mark("A registration token is required.") },
+                .rejected => return .{ .failure = i18n.mark("The server rejected verification.") },
                 .unsupported => return .{ .failure = unsupported },
             }
             // The request borrows the current challenge's session until register returns.

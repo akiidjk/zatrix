@@ -37,21 +37,21 @@ pub fn view(self: *SourceDialog, c: *ui.Context, sys: design.System) void {
     const source: ?Inbox.EventSource = if (outcome) |o| (if (o == .source) o.source else null) else null;
     var dialog = Dialog.begin(c, sys, .{
         .key = "event-source",
-        .title = "Message source",
+        .title = sys.t("Message source"),
         .size = .wide,
-        .failure = if (outcome) |o| (if (o == .failed) c.print("Could not read the message: {s}.", .{o.failed.kind.text()}) else null) else if (self.asked == null) "Could not read the message." else null,
+        .failure = if (outcome) |o| (if (o == .failed) sys.fmt(c, "Could not read the message: {s}.", .{sys.tr(o.failed.kind.text())}) else null) else if (self.asked == null) sys.t("Could not read the message.") else null,
     });
     defer dialog.end();
     if (source) |found| {
-        if (found.decrypted) |inner| section(c, sys, "Decrypted event", inner);
-        section(c, sys, if (found.decrypted != null) "Encrypted event, as the server has it" else "Event, as the server has it", found.event);
-        ui.text(c, "Keys and tokens are left out.", .{ .size = 12, .color = sys.tokens.on_surface_variant });
-    } else if (self.asked != null) ui.text(c, "Reading the message…", .{ .size = 13, .color = sys.tokens.on_surface_variant });
+        if (found.decrypted) |inner| section(c, sys, sys.t("Decrypted event"), inner);
+        section(c, sys, if (found.decrypted != null) sys.t("Encrypted event, as the server has it") else sys.t("Event, as the server has it"), found.event);
+        ui.text(c, sys.t("Keys and tokens are left out."), .{ .size = 12, .color = sys.tokens.on_surface_variant });
+    } else if (self.asked != null) ui.text(c, sys.t("Reading the message…"), .{ .size = 13, .color = sys.tokens.on_surface_variant });
     dialog.footer(c, sys);
-    if (ui.button(c, "Copy JSON", .{ .variant = .secondary, .size = 13, .focusable = true, .disabled = source == null }).clicked) {
+    if (ui.button(c, sys.t("Copy JSON"), .{ .variant = .secondary, .size = 13, .focusable = true, .disabled = source == null }).clicked) {
         if (source) |found| c.clipboard.write(c.clipboard.ctx, found.copy(c.alloc()) catch found.event);
     }
-    if (ui.button(c, "Done", .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
     if (dialog.closed) {
         self.close();
         c.changed = true;

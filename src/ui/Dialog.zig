@@ -65,7 +65,7 @@ pub fn begin(c: *ui.Context, sys: design.System, options: Options) Dialog {
             title.end();
             if (options.subtitle) |text| ui.text(c, text, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
         }
-        if (design.iconButton(c, "dialog-close", .close, false, sys, "Close (Escape)")) closed = true;
+        if (design.iconButton(c, "dialog-close", .close, false, sys, sys.t("Close (Escape)"))) closed = true;
     }
     if (c.shortcut(.{ .key = ui.Shortcut.escape })) closed = true;
     design.hLine(c, tk.outline_variant);

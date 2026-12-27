@@ -1,6 +1,7 @@
 //! Spoilers (`data-mx-spoiler`) in the HTML of a message. The body of such a message has the hidden
 //! text too, so nothing may show the body as long as there are spoilers.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const Text = []const u8;
 
 pub const Segment = struct {
@@ -16,7 +17,7 @@ const max_len = 64 * 1024;
 // ponytail: the text around a spoiler has no formatting. Map the tags to `Markdown.Run` if it needs some.
 pub fn parse(a: std.mem.Allocator, html: Text) error{OutOfMemory}![]const Segment {
     if (std.ascii.findIgnoreCase(html, "data-mx-spoiler") == null) return &.{};
-    if (html.len > max_len) return a.dupe(Segment, &.{.{ .text = "This message is too long to show.", .spoiler = "" }});
+    if (html.len > max_len) return a.dupe(Segment, &.{.{ .text = i18n.mark("This message is too long to show."), .spoiler = "" }});
     var parts: std.ArrayList(Segment) = .empty;
     var out: std.ArrayList(u8) = .empty;
     var reason: ?Text = null;

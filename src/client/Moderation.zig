@@ -1,6 +1,7 @@
 //! Moderation and basic room settings: what the focused room lets the account do, and the requests
 //! that do it. Permissions are predictions from synced state, and the server decides.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const matrix = @import("matrix");
 const Store = @import("matrix_sqlite").Store;
 const Action = @import("Action.zig");
@@ -26,9 +27,9 @@ pub const Role = enum {
 
     pub fn label(self: Role) Text {
         return switch (self) {
-            .user => "User",
-            .moderator => "Moderator",
-            .admin => "Admin",
+            .user => i18n.mark("User"),
+            .moderator => i18n.mark("Moderator"),
+            .admin => i18n.mark("Admin"),
         };
     }
 };

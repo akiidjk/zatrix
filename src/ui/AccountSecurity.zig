@@ -5,6 +5,7 @@ const std = @import("std");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
+const i18n = @import("../i18n.zig");
 const Inbox = @import("../Inbox.zig");
 const session_mod = @import("../session.zig");
 const Dialog = @import("Dialog.zig");
@@ -44,7 +45,8 @@ sign_out_others: bool = true,
 typed_id: ui.TextBuffer = .{},
 erase: bool = false,
 running: ?u64 = null,
-failure_buf: [200]u8 = undefined,
+locale: i18n.Locale = .en,
+failure_buf: [256]u8 = undefined,
 failure: ?Text = null,
 
 pub fn isOpen(self: *const AccountSecurity) bool {
@@ -86,15 +88,15 @@ fn wipePasswords(self: *AccountSecurity) void {
 }
 
 fn say(self: *AccountSecurity, comptime format: Text, args: anytype) void {
-    self.failure = std.fmt.bufPrint(&self.failure_buf, format, args) catch "That did not work.";
+    self.failure = self.locale.bufPrint(&self.failure_buf, format, args) catch self.locale.t("That did not work.");
 }
 
 /// What is wrong with the new password, once that can be told.
 fn problem(self: *const AccountSecurity) ?Text {
     const password = self.new_password.text();
-    if (password.len > max_password) return "This password is too long.";
-    if (!std.unicode.utf8ValidateSlice(password) or std.mem.findScalar(u8, password, 0) != null) return "This password cannot be used.";
-    if (self.repeated.text().len > 0 and !std.mem.eql(u8, password, self.repeated.text())) return "The passwords are not the same.";
+    if (password.len > max_password) return self.locale.t("This password is too long.");
+    if (!std.unicode.utf8ValidateSlice(password) or std.mem.findScalar(u8, password, 0) != null) return self.locale.t("This password cannot be used.");
+    if (self.repeated.text().len > 0 and !std.mem.eql(u8, password, self.repeated.text())) return self.locale.t("The passwords are not the same.");
     return null;
 }
 
@@ -173,7 +175,7 @@ pub fn complete(self: *AccountSecurity, action: *const Inbox.Action) bool {
                 self.restart("The answer of the server got lost, so your password may be the new one already.", .{})
             else
                 self.restart("The answer of the server got lost, so your account may be deactivated already.", .{}),
-            else => |kind| self.restart("That did not work: {s}.", .{kind.text()}),
+            else => |kind| self.restart("That did not work: {s}.", .{self.locale.tr(kind.text())}),
         },
         else => self.restart("That did not work.", .{}),
     }
@@ -181,11 +183,12 @@ pub fn complete(self: *AccountSecurity, action: *const Inbox.Action) bool {
 }
 
 pub fn view(self: *AccountSecurity, c: *ui.Context, sys: design.System, env: Env) void {
+    self.locale = sys.locale;
     const kind = self.kind.?;
     const is_running = self.running != null;
     var dialog = Dialog.begin(c, sys, .{
         .key = "account-security",
-        .title = if (kind == .password) "Change password" else "Deactivate your account?",
+        .title = if (kind == .password) sys.t("Change password") else sys.t("Deactivate your account?"),
         .busy = is_running,
         .failure = if (self.failure) |text| c.print("{s}", .{text}) else null,
     });
@@ -193,30 +196,30 @@ pub fn view(self: *AccountSecurity, c: *ui.Context, sys: design.System, env: Env
     var confirmed = false;
     if (is_running) {
         // Nothing here may change what the next request repeats.
-        words(c, sys, "Waiting for the server…");
+        words(c, sys, sys.t("Waiting for the server…"));
     } else switch (self.stage) {
         .form => confirmed = if (kind == .password) self.passwordForm(c, sys) else self.deactivationForm(c, sys, env.user_id),
         .password => {
-            words(c, sys, if (kind == .password) "The server asks for your current password first." else "The server asks for your password first. Your account ends once it is right.");
-            confirmed = sys.field(c, &self.current, "Current password", "Password of your account", true);
+            words(c, sys, if (kind == .password) sys.t("The server asks for your current password first.") else sys.t("The server asks for your password first. Your account ends once it is right."));
+            confirmed = sys.field(c, &self.current, sys.t("Current password"), sys.t("Password of your account"), true);
         },
         .browser => {
-            words(c, sys, "The server asks you to confirm this in the browser. Come back when you are done, and then continue.");
+            words(c, sys, sys.t("The server asks you to confirm this in the browser. Come back when you are done, and then continue."));
             const row = ui.div(c).row().wFull();
             defer row.end();
-            if (ui.button(c, "Open in browser", .{ .variant = .secondary, .size = 13, .focusable = true }).clicked) {
+            if (ui.button(c, sys.t("Open in browser"), .{ .variant = .secondary, .size = 13, .focusable = true }).clicked) {
                 self.failure = null;
                 if (!MessageText.open_url(self.url)) self.say("The browser could not be opened.", .{});
                 c.changed = true;
             }
         },
-        .unsupported => words(c, sys, "This server asks for a step that Zatrix does not support. Use another Matrix client, or the website of your homeserver."),
+        .unsupported => words(c, sys, sys.t("This server asks for a step that Zatrix does not support. Use another Matrix client, or the website of your homeserver.")),
     }
 
     dialog.footer(c, sys);
-    if (ui.button(c, if (is_running) "Close" else "Cancel", .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, if (is_running) sys.t("Close") else sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
     if (self.stage != .unsupported) {
-        const text: Text = if (is_running) "Working…" else if (self.stage == .browser) "Continue" else if (kind == .password) "Change password" else "Deactivate account";
+        const text: Text = if (is_running) sys.t("Working…") else if (self.stage == .browser) sys.t("Continue") else if (kind == .password) sys.t("Change password") else sys.t("Deactivate account");
         if (ui.button(c, text, .{ .variant = if (kind == .password) .primary else .danger, .size = 13, .focusable = true, .disabled = is_running or !self.isComplete(env) }).clicked) confirmed = true;
     }
     if (dialog.closed) {
@@ -231,14 +234,14 @@ pub fn view(self: *AccountSecurity, c: *ui.Context, sys: design.System, env: Env
 }
 
 fn passwordForm(self: *AccountSecurity, c: *ui.Context, sys: design.System) bool {
-    if (sys.field(c, &self.new_password, "New password", "At least 8 characters are a good idea", true)) {
+    if (sys.field(c, &self.new_password, sys.t("New password"), sys.t("At least 8 characters are a good idea"), true)) {
         self.repeated.focus();
         c.changed = true;
     }
-    const entered = sys.field(c, &self.repeated, "New password again", "The same password", true);
+    const entered = sys.field(c, &self.repeated, sys.t("New password again"), sys.t("The same password"), true);
     if (self.problem()) |text| ui.text(c, text, .{ .size = 12, .color = sys.tokens.@"error", .wrap = true });
-    _ = ui.checkbox(c, "Sign out other devices", &self.sign_out_others);
-    hint(c, sys, "Encrypted messages that only they can read are lost. This device stays signed in.");
+    _ = ui.checkbox(c, sys.t("Sign out other devices"), &self.sign_out_others);
+    hint(c, sys, sys.t("Encrypted messages that only they can read are lost. This device stays signed in."));
     return entered;
 }
 
@@ -250,15 +253,15 @@ fn deactivationForm(self: *AccountSecurity, c: *ui.Context, sys: design.System, 
         design.icon(c, .warning, 16, tones.fg);
         const column = ui.div(c).column().grow().minW(0).gap(4);
         defer column.end();
-        ui.text(c, "This cannot be undone", .{ .size = 13, .weight = .semibold, .color = tones.fg, .wrap = true });
-        ui.text(c, "You leave all rooms and are signed out everywhere. Nobody can sign in with this Matrix ID again, and it is never given to anyone else. Encrypted messages are lost.", .{ .size = 12, .color = tones.fg, .wrap = true });
+        ui.text(c, sys.t("This cannot be undone"), .{ .size = 13, .weight = .semibold, .color = tones.fg, .wrap = true });
+        ui.text(c, sys.t("You leave all rooms and are signed out everywhere. Nobody can sign in with this Matrix ID again, and it is never given to anyone else. Encrypted messages are lost."), .{ .size = 12, .color = tones.fg, .wrap = true });
     }
-    _ = ui.checkbox(c, "Erase my message history", &self.erase);
-    hint(c, sys, "People who join your rooms later do not see your messages. Whoever has them already keeps them.");
-    hint(c, sys, "Rooms stay stored on this device, without encryption.");
-    ui.text(c, "To confirm, type your Matrix ID:", .{ .size = 13, .wrap = true });
+    _ = ui.checkbox(c, sys.t("Erase my message history"), &self.erase);
+    hint(c, sys, sys.t("People who join your rooms later do not see your messages. Whoever has them already keeps them."));
+    hint(c, sys, sys.t("Rooms stay stored on this device, without encryption."));
+    ui.text(c, sys.t("To confirm, type your Matrix ID:"), .{ .size = 13, .wrap = true });
     ui.text(c, design.clip(user_id), .{ .size = 13, .mono = true, .wrap = true });
-    return sys.field(c, &self.typed_id, "Your Matrix ID", "@name:server", false);
+    return sys.field(c, &self.typed_id, sys.t("Your Matrix ID"), "@name:server", false);
 }
 
 /// The part of the account page. Nothing can be clicked that the server may not allow.
@@ -267,28 +270,28 @@ pub fn cards(c: *ui.Context, sys: design.System, management: OwnDevices.Manageme
     if (management != .here) {
         const card = design.sectionCard(c, sys);
         defer card.end();
-        ui.text(c, "Password and account", .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, sys.t("Password and account"), .{ .size = sys.scaleFont(14), .weight = .semibold });
         switch (management) {
             .here => unreachable,
-            .checking => hint(c, sys, if (is_offline) "You are offline, so nobody can tell how your account is managed." else "Asking the server how your account is managed…"),
+            .checking => hint(c, sys, if (is_offline) sys.t("You are offline, so nobody can tell how your account is managed.") else sys.t("Asking the server how your account is managed…")),
             .failed => {
-                hint(c, sys, "The server did not say how your account is managed.");
-                if (button(c, "Retry", .secondary, is_offline)) asked = .retry;
+                hint(c, sys, sys.t("The server did not say how your account is managed."));
+                if (button(c, sys.t("Retry"), .secondary, is_offline)) asked = .retry;
             },
             .browser => {
-                hint(c, sys, "Your server manages your account on its own page. Change your password or deactivate your account there.");
+                hint(c, sys, sys.t("Your server manages your account on its own page. Change your password or deactivate your account there."));
                 const row = ui.div(c).row().wFull().gap(8).wrapRows(6);
                 defer row.end();
-                if (button(c, "Manage account in browser", .secondary, false)) asked = .open_page;
-                if (button(c, "Deactivate in browser", .danger, false)) asked = .open_deactivation_page;
+                if (button(c, sys.t("Manage account in browser"), .secondary, false)) asked = .open_page;
+                if (button(c, sys.t("Deactivate in browser"), .danger, false)) asked = .open_deactivation_page;
             },
-            .elsewhere => hint(c, sys, "Your server manages your account on its own page, but does not say where. Look on the website of your homeserver to change your password or to deactivate your account."),
+            .elsewhere => hint(c, sys, sys.t("Your server manages your account on its own page, but does not say where. Look on the website of your homeserver to change your password or to deactivate your account.")),
         }
         return asked;
     }
     for ([_]struct { Text, Text, Text, Asked }{
-        .{ "Password", "Choose a new password for your account.", "Change password…", .change_password },
-        .{ "Deactivate account", "Ends your account for good. This cannot be undone.", "Deactivate account…", .deactivate },
+        .{ sys.t("Password"), sys.t("Choose a new password for your account."), sys.t("Change password…"), .change_password },
+        .{ sys.t("Deactivate account"), sys.t("Ends your account for good. This cannot be undone."), sys.t("Deactivate account…"), .deactivate },
     }) |entry| {
         ui.key(c, entry[0]);
         const card = design.sectionCard(c, sys);
