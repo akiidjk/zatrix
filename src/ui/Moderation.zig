@@ -70,6 +70,8 @@ access: ?Client.Access = null,
 op: ?Op = null,
 /// Hash of the focus the worker was told last.
 focused: u64 = 0,
+/// Action ID of the focus request for the current room, so a stale snapshot from an earlier room switch is ignored.
+room_focus_id: u64 = 0,
 notice: ?struct { control: Control, text: Text } = null,
 
 /// Takes the user whose card asked for a direct chat, and closes it. The caller frees the ID.
@@ -150,12 +152,17 @@ pub fn focus(self: *Moderation, worker: *Inbox.Worker, room: Text) void {
     hash.update(self.member orelse "");
     const next = hash.final();
     if (next == self.focused) return;
-    if (worker.submit(.{ .focus_moderation = .{ .room_id = room, .user_id = self.member, .bans = self.bans_open } }) != null) self.focused = next;
+    const is_new_room = self.focused == 0;
+    if (worker.submit(.{ .focus_moderation = .{ .room_id = room, .user_id = self.member, .bans = self.bans_open } })) |id| {
+        self.focused = next;
+        if (is_new_room) self.room_focus_id = id;
+    }
 }
 
 /// The synced permissions of the shown room. Null until the worker checked it.
 pub fn state(self: *const Moderation) ?*const Client.State {
     const env = self.env orelse return null;
+    if (env.worker.rooms.moderation_focus_id < self.room_focus_id) return null;
     const found = &(env.worker.rooms.moderation orelse return null);
     return if (std.mem.eql(u8, found.room_id, env.room)) found else null;
 }
