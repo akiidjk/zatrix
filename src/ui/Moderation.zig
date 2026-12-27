@@ -148,7 +148,7 @@ fn drop(self: *Moderation) void {
     self.notice = null;
 }
 
-fn select(self: *Moderation, user_id: ?Text) void {
+pub fn select(self: *Moderation, user_id: ?Text) void {
     const next: ?[]u8 = if (user_id) |id| gpa.dupe(u8, id) catch return else null;
     if (self.member) |old| gpa.free(old);
     self.member = next;

@@ -773,7 +773,7 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
             break :system;
         }
         if (self.system_notifications == .failing) {
-            ui.text(c, "The notification service did not answer.", .{ .size = 12, .color = tk.warning, .wrap = true });
+            ui.text(c, "The last notification could not be shown. The system may not allow it.", .{ .size = 12, .color = tk.warning, .wrap = true });
         }
         _ = ui.toggle(c, "Desktop notifications", &self.desktop_notifications);
         _ = ui.toggle(c, "Notification sounds", &self.notification_sounds);

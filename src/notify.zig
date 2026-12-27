@@ -1,7 +1,9 @@
-//! Desktop notifications of the OS. Calls block, so run them off the UI thread. The text passes to
-//! the notification server, which may keep it.
+//! Desktop notifications of the OS. `show` and `close` block, so run them off the UI thread. The text
+//! passes to the notification server, which may keep it. Clicks come back through `poll`.
 const std = @import("std");
 const builtin = @import("builtin");
+const Macos = @import("notify_macos.zig");
+const Windows = @import("notify_windows.zig");
 const Notify = @This();
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
@@ -22,11 +24,79 @@ pub const Note = struct {
 
 pub const Error = error{ Unavailable, Failed, OutOfMemory };
 
-const VTable = struct {
+/// An ID can belong to another program or to an earlier account, so only those that are still known
+/// may lead anywhere.
+pub const Event = union(enum) {
+    /// The user clicked the notification.
+    activated: u32,
+    closed: u32,
+    /// The server went away, and its IDs mean nothing anymore.
+    reset,
+};
+
+/// Brings events from the threads of the system to the one that calls `poll`. Bounded: the oldest
+/// ones give way.
+pub const Events = struct {
+    mutex: std.atomic.Mutex = .unlocked,
+    items: [32]Event = undefined,
+    first: usize = 0,
+    len: usize = 0,
+    listener: ?Listener = null,
+
+    /// `call` runs on the thread that brings the event, so it only wakes the one that polls.
+    pub const Listener = struct { ctx: *anyopaque, call: *const fn (*anyopaque) void };
+
+    fn lock(self: *Events) void {
+        // Held for a few instructions only, and these threads have no `std.Io`.
+        while (!self.mutex.tryLock()) std.atomic.spinLoopHint();
+    }
+
+    pub fn listen(self: *Events, listener: ?Listener) void {
+        self.lock();
+        defer self.mutex.unlock();
+        self.listener = listener;
+    }
+
+    pub fn push(self: *Events, event: Event) void {
+        self.lock();
+        if (self.len == self.items.len) {
+            self.first = (self.first + 1) % self.items.len;
+            self.len -= 1;
+        }
+        self.items[(self.first + self.len) % self.items.len] = event;
+        self.len += 1;
+        const listener = self.listener;
+        self.mutex.unlock();
+        if (listener) |l| l.call(l.ctx);
+    }
+
+    pub fn pop(self: *Events) ?Event {
+        self.lock();
+        defer self.mutex.unlock();
+        if (self.len == 0) return null;
+        defer {
+            self.first = (self.first + 1) % self.items.len;
+            self.len -= 1;
+        }
+        return self.items[self.first];
+    }
+};
+
+/// Of the adapter of this system.
+pub var events: Events = .{};
+
+pub const VTable = struct {
     /// Returns the ID of the notification.
     show: *const fn (ctx: ?*anyopaque, io: std.Io, note: Note) Error!u32,
     close: *const fn (ctx: ?*anyopaque, io: std.Io, id: u32) Error!void,
+    poll: *const fn (ctx: ?*anyopaque) ?Event = pollSystem,
+    /// Ends the events.
+    stop: *const fn (ctx: ?*anyopaque, io: std.Io) void,
 };
+
+fn pollSystem(_: ?*anyopaque) ?Event {
+    return events.pop();
+}
 
 ctx: ?*anyopaque = null,
 vtable: *const VTable = &unavailable_vtable,
@@ -37,9 +107,15 @@ pub fn isAlwaysUnavailable(self: Notify) bool {
     return self.vtable == &unavailable_vtable;
 }
 
-/// `org.freedesktop.Notifications` on Linux with a session bus. Other targets have no adapter yet.
+/// `org.freedesktop.Notifications` on Linux with a session bus, UserNotifications in an app bundle on
+/// macOS, and the notification area on Windows. Call it on the main thread, before its loop runs.
 pub fn platform(has_session_bus: bool) Notify {
-    if (builtin.os.tag == .linux and has_session_bus) return .{ .vtable = &Freedesktop.vtable };
+    switch (builtin.os.tag) {
+        .linux => if (has_session_bus) return .{ .vtable = &Freedesktop.vtable },
+        .macos => if (Macos.start()) return .{ .vtable = &Macos.vtable },
+        .windows => if (Windows.start()) return .{ .vtable = &Windows.vtable },
+        else => {},
+    }
     return unavailable;
 }
 
@@ -51,7 +127,20 @@ pub fn close(self: Notify, io: std.Io, id: u32) Error!void {
     return self.vtable.close(self.ctx, io, id);
 }
 
+/// What happened since the last call. Never blocks.
+pub fn poll(self: Notify) ?Event {
+    return self.vtable.poll(self.ctx);
+}
+
+/// Call it on the thread of `platform`, when no other call runs.
+pub fn stop(self: Notify, io: std.Io) void {
+    self.vtable.stop(self.ctx, io);
+}
+
+fn stopNothing(_: ?*anyopaque, _: std.Io) void {}
+
 const unavailable_vtable: VTable = .{
+    .stop = stopNothing,
     .show = struct {
         fn call(_: ?*anyopaque, _: std.Io, _: Note) Error!u32 {
             return error.Unavailable;
@@ -85,12 +174,18 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
     const bus_name = "org.freedesktop.Notifications";
     const object_path = "/org/freedesktop/Notifications";
     const session_bus: c_int = 2;
+    /// A click on the notification itself, by the specification.
+    const default_action = "default";
 
     const Variant = opaque {};
+    const Signal = fn (conn: *anyopaque, sender: ?[*:0]const u8, path: [*:0]const u8, interface: [*:0]const u8, name: [*:0]const u8, parameters: *Variant, data: ?*anyopaque) callconv(.c) void;
     const Api = struct {
         g_bus_get_sync: *const fn (bus: c_int, cancellable: ?*anyopaque, err: *?*anyopaque) callconv(.c) ?*anyopaque,
         g_dbus_connection_set_exit_on_close: *const fn (conn: *anyopaque, exit: c_int) callconv(.c) void,
         g_dbus_connection_call_sync: *const fn (conn: *anyopaque, name: [*:0]const u8, path: [*:0]const u8, interface: [*:0]const u8, method: [*:0]const u8, parameters: ?*Variant, reply_type: ?*anyopaque, flags: c_int, timeout: c_int, cancellable: ?*anyopaque, err: *?*anyopaque) callconv(.c) ?*Variant,
+        g_dbus_connection_signal_subscribe: *const fn (conn: *anyopaque, sender: [*:0]const u8, interface: [*:0]const u8, member: ?[*:0]const u8, path: [*:0]const u8, arg0: ?[*:0]const u8, flags: c_int, callback: *const Signal, data: ?*anyopaque, free: ?*anyopaque) callconv(.c) c_uint,
+        g_dbus_connection_signal_unsubscribe: *const fn (conn: *anyopaque, id: c_uint) callconv(.c) void,
+        g_object_ref: *const fn (obj: *anyopaque) callconv(.c) *anyopaque,
         g_object_unref: *const fn (obj: *anyopaque) callconv(.c) void,
         g_error_free: *const fn (err: *anyopaque) callconv(.c) void,
         g_variant_type_new: *const fn (signature: [*:0]const u8) callconv(.c) ?*anyopaque,
@@ -105,6 +200,7 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
         g_variant_new_tuple: *const fn (children: [*]const ?*Variant, count: usize) callconv(.c) ?*Variant,
         g_variant_get_child_value: *const fn (value: *Variant, index: usize) callconv(.c) *Variant,
         g_variant_n_children: *const fn (value: *Variant) callconv(.c) usize,
+        g_variant_get_type_string: *const fn (value: *Variant) callconv(.c) [*:0]const u8,
         g_variant_get_uint32: *const fn (value: *Variant) callconv(.c) u32,
         g_variant_get_string: *const fn (value: *Variant, len: ?*usize) callconv(.c) [*:0]const u8,
         g_variant_unref: *const fn (value: *Variant) callconv(.c) void,
@@ -113,6 +209,9 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
     var mutex: std.Io.Mutex = .init;
     var state: enum { unknown, ready, absent } = .unknown;
     var api: Api = undefined;
+    /// The connection that brings the signals. Holds a reference.
+    var listening: ?*anyopaque = null;
+    var subscriptions: [2]c_uint = undefined;
 
     fn ensureLoaded() bool {
         switch (state) {
@@ -143,7 +242,50 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
         const found = conn orelse return error.Unavailable;
         // A closing bus would otherwise end the app.
         api.g_dbus_connection_set_exit_on_close(found, 0);
+        if (listening != found) {
+            unlisten();
+            // GLib calls back on the main loop, which sleeps until then.
+            subscriptions = .{
+                api.g_dbus_connection_signal_subscribe(found, bus_name, bus_name, null, object_path, null, 0, onSignal, null, null),
+                api.g_dbus_connection_signal_subscribe(found, "org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", bus_name, 0, onOwner, null, null),
+            };
+            listening = api.g_object_ref(found);
+        }
         return found;
+    }
+
+    fn unlisten() void {
+        const conn = listening orelse return;
+        listening = null;
+        for (subscriptions) |id| api.g_dbus_connection_signal_unsubscribe(conn, id);
+        api.g_object_unref(conn);
+    }
+
+    /// Any program on the bus may send something that looks like it, so the types are checked.
+    fn hasType(parameters: *Variant, signature: Text) bool {
+        return std.mem.eql(u8, std.mem.span(api.g_variant_get_type_string(parameters)), signature);
+    }
+
+    fn hasString(parameters: *Variant, index: usize, expected: Text) bool {
+        const child = api.g_variant_get_child_value(parameters, index);
+        defer api.g_variant_unref(child);
+        return std.mem.eql(u8, std.mem.span(api.g_variant_get_string(child, null)), expected);
+    }
+
+    fn onSignal(_: *anyopaque, _: ?[*:0]const u8, _: [*:0]const u8, _: [*:0]const u8, name: [*:0]const u8, parameters: *Variant, _: ?*anyopaque) callconv(.c) void {
+        const is_click = std.mem.orderZ(u8, name, "ActionInvoked") == .eq;
+        if (!is_click and std.mem.orderZ(u8, name, "NotificationClosed") != .eq) return;
+        if (!hasType(parameters, if (is_click) "(us)" else "(uu)")) return;
+        if (is_click and !hasString(parameters, 1, default_action)) return;
+        const child = api.g_variant_get_child_value(parameters, 0);
+        defer api.g_variant_unref(child);
+        const id = api.g_variant_get_uint32(child);
+        events.push(if (is_click) .{ .activated = id } else .{ .closed = id });
+    }
+
+    /// The next server counts from the start, so an old ID could be the one of another program.
+    fn onOwner(_: *anyopaque, _: ?[*:0]const u8, _: [*:0]const u8, _: [*:0]const u8, _: [*:0]const u8, parameters: *Variant, _: ?*anyopaque) callconv(.c) void {
+        if (hasType(parameters, "(sss)") and !hasString(parameters, 1, "")) events.push(.reset);
     }
 
     /// Consumes `parameters`. Unref the reply.
@@ -154,17 +296,19 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
         return reply orelse error.Failed;
     }
 
-    fn readsMarkup(conn: *anyopaque) Error!bool {
+    const Capabilities = struct { markup: bool = false, actions: bool = false };
+
+    fn capabilities(conn: *anyopaque) Error!Capabilities {
         const reply = try call(conn, "GetCapabilities", null);
         defer api.g_variant_unref(reply);
         const list = api.g_variant_get_child_value(reply, 0);
         defer api.g_variant_unref(list);
+        var found: Capabilities = .{};
         for (0..api.g_variant_n_children(list)) |index| {
-            const item = api.g_variant_get_child_value(list, index);
-            defer api.g_variant_unref(item);
-            if (std.mem.eql(u8, std.mem.span(api.g_variant_get_string(item, null)), "body-markup")) return true;
+            if (hasString(list, index, "body-markup")) found.markup = true;
+            if (hasString(list, index, "actions")) found.actions = true;
         }
-        return false;
+        return found;
     }
 
     fn hint(key: [*:0]const u8, value: ?*Variant) ?*Variant {
@@ -183,14 +327,16 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
         defer api.g_object_unref(conn);
         const summary = try gpa.dupeSentinel(u8, note.summary, 0);
         defer freeText(summary);
-        const body = if (try readsMarkup(conn)) try escapeMarkup(gpa, note.body) else try gpa.dupeSentinel(u8, note.body, 0);
+        const can = try capabilities(conn);
+        const body = if (can.markup) try escapeMarkup(gpa, note.body) else try gpa.dupeSentinel(u8, note.body, 0);
         defer freeText(body);
 
         const string_type = api.g_variant_type_new("s") orelse return error.Failed;
         defer api.g_variant_type_free(string_type);
         const entry_type = api.g_variant_type_new("{sv}") orelse return error.Failed;
         defer api.g_variant_type_free(entry_type);
-        const no_actions = [_]?*Variant{null};
+        // Made only if they are used, as the array is what frees them.
+        const actions: [2]?*Variant = if (can.actions) .{ api.g_variant_new_string(default_action), api.g_variant_new_string("Open") } else @splat(null);
         const hints = [_]?*Variant{
             hint("category", api.g_variant_new_string("im.received")),
             if (note.sound) hint("sound-name", api.g_variant_new_string("message-new-instant")) else hint("suppress-sound", api.g_variant_new_boolean(1)),
@@ -201,7 +347,7 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
             api.g_variant_new_string(""),
             api.g_variant_new_string(summary),
             api.g_variant_new_string(body),
-            api.g_variant_new_array(string_type, &no_actions, 0),
+            api.g_variant_new_array(string_type, &actions, if (can.actions) actions.len else 0),
             api.g_variant_new_array(entry_type, &hints, hints.len),
             // The default of the server.
             api.g_variant_new_int32(-1),
@@ -223,7 +369,13 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
         api.g_variant_unref(reply);
     }
 
-    const vtable: VTable = .{ .show = showImpl, .close = closeImpl };
+    fn stopImpl(_: ?*anyopaque, io: std.Io) void {
+        mutex.lockUncancelable(io);
+        defer mutex.unlock(io);
+        unlisten();
+    }
+
+    const vtable: VTable = .{ .show = showImpl, .close = closeImpl, .stop = stopImpl };
 } else struct {
     const vtable: VTable = unavailable_vtable;
 };
@@ -236,6 +388,22 @@ pub const Fake = struct {
     shown: std.ArrayList(Shown) = .empty,
     closed: std.ArrayList(u32) = .empty,
     fail: bool = false,
+    events: Events = .{},
+
+    /// The user clicks the notification.
+    pub fn activate(self: *Fake, id: u32) void {
+        self.events.push(.{ .activated = id });
+    }
+
+    /// The user dismisses the notification.
+    pub fn dismiss(self: *Fake, id: u32) void {
+        self.events.push(.{ .closed = id });
+    }
+
+    fn pollImpl(ctx: ?*anyopaque) ?Event {
+        const self: *Fake = @ptrCast(@alignCast(ctx.?));
+        return self.events.pop();
+    }
 
     pub fn deinit(self: *Fake) void {
         for (self.shown.items) |item| {
@@ -273,7 +441,7 @@ pub const Fake = struct {
         try self.closed.append(gpa, id);
     }
 
-    const fake_vtable: VTable = .{ .show = showImpl, .close = closeImpl };
+    const fake_vtable: VTable = .{ .show = showImpl, .close = closeImpl, .poll = pollImpl, .stop = stopNothing };
 };
 
 test "markup characters are escaped" {
@@ -283,6 +451,33 @@ test "markup characters are escaped" {
 }
 
 test "without a session bus or an adapter, notifications are unavailable" {
-    try std.testing.expect(platform(false).isAlwaysUnavailable());
+    // On Windows it would be the real one.
+    if (builtin.os.tag != .windows) try std.testing.expect(platform(false).isAlwaysUnavailable());
+    try std.testing.expectEqual(null, unavailable.poll());
     try std.testing.expectError(error.Unavailable, unavailable.show(std.testing.io, .{ .summary = "a", .body = "b" }));
+}
+
+test "events keep their order, wake the listener, and the newest ones stay" {
+    var woken: usize = 0;
+    var queue: Events = .{};
+    queue.listen(.{ .ctx = &woken, .call = struct {
+        fn call(ctx: *anyopaque) void {
+            const count: *usize = @ptrCast(@alignCast(ctx));
+            count.* += 1;
+        }
+    }.call });
+    try std.testing.expectEqual(null, queue.pop());
+    for (0..40) |id| queue.push(.{ .activated = @intCast(id) });
+    try std.testing.expectEqual(40, woken);
+    queue.listen(null);
+    queue.push(.reset);
+    try std.testing.expectEqual(40, woken);
+    for (9..40) |id| try std.testing.expectEqual(Event{ .activated = @intCast(id) }, queue.pop().?);
+    try std.testing.expectEqual(Event.reset, queue.pop().?);
+    try std.testing.expectEqual(null, queue.pop());
+}
+
+test {
+    _ = Macos;
+    _ = Windows;
 }

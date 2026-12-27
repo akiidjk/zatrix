@@ -72,6 +72,7 @@ pub fn main(init: nanoui.Init) !void {
         state.workspace.settings.choose(choices.app);
         const has_session_bus = hasLinuxSessionBus(&vars, app.io);
         state.secret_store = SecretStore.platform(has_session_bus, &state.data_root);
+        Notify.events.listen(.{ .ctx = &state, .call = State.wakeForNotification });
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
         with_tray = builtin.os.tag != .linux or has_session_bus;
     }
@@ -81,6 +82,7 @@ pub fn main(init: nanoui.Init) !void {
         state.workspace.customization.palette = null;
     }
     defer state.deinit();
+    defer Notify.events.listen(null);
     _ = try app.newWindow(.{
         .title = "Zatrix",
         .width = 1040,
@@ -349,6 +351,8 @@ pub const State = struct {
     done: std.atomic.Value(bool) = .init(false),
     /// Null in tests.
     tray: ?*Tray = null,
+    /// A timer for `notified` runs.
+    is_asking_again: bool = false,
 
     pub fn uiView(self: *State) ui.View {
         var v = ui.View.init(self, State.view);
@@ -626,6 +630,32 @@ pub const State = struct {
             self.workspace.link.hold(url);
             if (self.tray) |tray| tray.raise();
         };
+    }
+
+    /// From any thread.
+    fn wakeForNotification(ctx: *anyopaque) void {
+        _ = nanoui.App.onMain(ctx, notified);
+    }
+
+    /// A covered or hidden window may draw no frame, so a click on a notification does not wait for one.
+    pub fn notified(ctx: ?*anyopaque) callconv(.c) void {
+        const self: *State = @ptrCast(@alignCast(ctx.?));
+        const notifications = &self.workspace.notifications;
+        // Asks again once the running call is over.
+        if (!notifications.settle(self.io)) {
+            if (!self.is_asking_again) nanoui.App.after(50, ctx, struct {
+                fn call(again: ?*anyopaque) callconv(.c) void {
+                    const state: *State = @ptrCast(@alignCast(again.?));
+                    state.is_asking_again = false;
+                    notified(again);
+                }
+            }.call);
+            self.is_asking_again = true;
+            return;
+        }
+        if (!notifications.wants_window) return;
+        notifications.wants_window = false;
+        if (self.tray) |tray| tray.raise();
     }
 
     pub fn view(self: *State, c: *ui.Context) void {

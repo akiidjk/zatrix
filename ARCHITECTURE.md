@@ -10,6 +10,16 @@ Platform adapters provide notifications, shortcuts, clipboard, dialogs, file han
 
 After a sync is committed, `src/client/Notices.zig` applies the account push rules to the new events of joined rooms, and `src/ui/Notifications.zig` formats what the settings allow and calls the `src/notify.zig` adapter off the UI thread. Room notification modes are read from and written to the push rules (`src/client/PushRules.zig`), never local state.
 
+A click comes back as the number of a notification, never as a room. Only `Notifications.ids` knows which room a number stands for, and only for what this account was notified of since it signed in, so clicks on notifications of other programs, earlier runs or an earlier account lead nowhere. An adapter puts its events into the bounded `Notify.events` from whatever thread the system calls on. That wakes `State.notified` on the UI thread, also while the window draws no frames, which raises the window. `Workspace.openNotified` then opens the room if it is still joined, or the **Notifications** page for the summary of many rooms, and waits as long as a dialog is open.
+
+| System | Adapter | Limits |
+| --- | --- | --- |
+| Linux | `org.freedesktop.Notifications` over GDBus, in `src/notify.zig`. Offers the action `default` if the server has actions, and hears `ActionInvoked` and `NotificationClosed` on the main loop of GLib, without a thread or polling. If the server goes away, all numbers are forgotten, as the next one counts anew. | On Wayland the desktop decides whether a window may come to the front, and the activation token of the server is not used. |
+| macOS | `UNUserNotificationCenter`, in `src/notify_macos.zig`, loaded at runtime. Asks for permission with the first notification. Identifiers carry a random number of the run. | The framework ends any program outside an app bundle, so there Zatrix says that notifications are not available. This includes the published archives, which hold a bare binary. A dismissed notification is not reported. |
+| Windows | `Shell_NotifyIconW`, in `src/notify_windows.zig`: an icon in the notification area for each notification while it shows, at most eight, whose balloon Windows 10 and later draw as a toast. A message-only window on the UI thread hears the click and the end. The title holds 63 UTF-16 units and the text 255. | Nothing stays in the notification center once a toast is over. Toasts of WinRT would, but need an app ID that an installer registers, and Windows keeps their text in a database on the disk. |
+
+The macOS adapter was only compiled, and the Windows one only tried in Wine against a stand-in for the taskbar. Neither was used on a real desktop.
+
 ## Read-only workspace and session restoration
 
 Opt-in session persistence ("Remember this device") stores one single-account session record in OS-protected credential storage off the UI thread. On Linux, `SecretStore` loads `libsecret-1.so.0` at runtime and uses Secret Service (`org.zatrix.Session`, default collection) when a session D-Bus is present; when unavailable, Zatrix stays memory-only and states so in the UI without writing credentials to SQLite, plain files, argv or logs. Only a missing item reads as empty: a locked, denied or damaged record is a failure, so a new crypto passphrase is never created over an existing one.
