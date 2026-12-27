@@ -991,8 +991,8 @@ test "a session ends only once the dialog is confirmed" {
             app.frame();
             const d = &ws.own_devices;
             const s = &ws.setup;
-            const ready = d.listed_id == null and d.account_id == null and d.checked() != null and
-                (!Inbox.Crypto.enabled or (s.identity_id == null and s.keys_id == null and s.backup_id == null and s.step() != .checking));
+            const ready = !d.wanted and d.listed_id == null and d.account_id == null and !d.is_stale and
+                (!Inbox.Crypto.enabled or (d.checked() != null and s.identity_id == null and s.keys_id == null and s.backup_id == null and s.step() != .checking));
             if (ready) break;
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
         } else return error.Busy;
