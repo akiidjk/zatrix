@@ -12,6 +12,7 @@ const Moderation = @import("Moderation.zig");
 const Search = @import("Search.zig");
 const LinkPreview = @import("LinkPreview.zig");
 const Direct = @import("Direct.zig");
+const SpaceChildren = @import("SpaceChildren.zig");
 const Ignored = @import("Ignored.zig");
 const Devices = @import("Devices.zig");
 const Action = @This();
@@ -59,6 +60,8 @@ pub const Request = union(enum) {
     set_ignored_user: Ignored.Change,
     /// Lists a room in a Space, or takes it out. The room itself does not change.
     link_child: struct { space_id: Text, room_id: Text, linked: bool },
+    /// Changes the places of rooms in a Space, or which of them it suggests. The rest of each entry stays.
+    update_space_children: SpaceChildren.Update,
     /// What the moderation panel shows. Only changes the next room snapshot.
     focus_moderation: Moderation.Focus,
     /// Counts what a user wrote, in the history on this device.
@@ -206,8 +209,14 @@ pub const DirectoryRoom = struct {
     via: []const Text = &.{},
 };
 
-/// The servers a space names for one of its children. The child can be on a later page.
-pub const Link = struct { room_id: Text, via: []const Text };
+/// What a space says about one of its children. The child can be on a later page.
+pub const Link = struct {
+    space_id: Text,
+    room_id: Text,
+    via: []const Text,
+    order: ?Text = null,
+    suggested: bool = false,
+};
 
 pub const Directory = struct {
     rooms: []const DirectoryRoom,

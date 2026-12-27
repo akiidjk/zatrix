@@ -11,6 +11,7 @@ const Avatars = @import("Avatars.zig");
 const SpaceOverview = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
+const Children = Inbox.SpaceChildren;
 const Request = Inbox.Action.Request;
 const Room = Inbox.Action.DirectoryRoom;
 
@@ -82,6 +83,130 @@ const Listing = struct {
         return &.{};
     }
 };
+
+/// A room of a Space among the others that the same Space lists.
+const Sibling = struct {
+    child: Inbox.SpaceChild,
+    /// What decides without an order: the name if the listing has one.
+    name: Text,
+
+    fn isBefore(_: void, x: Sibling, y: Sibling) bool {
+        return switch (Children.compare(x.child.order, y.child.order)) {
+            .eq => switch (std.ascii.orderIgnoreCase(x.name, y.name)) {
+                .eq => std.mem.lessThan(u8, x.child.id, y.child.id),
+                else => |order| order == .lt,
+            },
+            else => |order| order == .lt,
+        };
+    }
+};
+
+/// A row of the listing.
+const Entry = struct {
+    room: Room,
+    suggested: bool = false,
+    /// The Space itself lists it, so its place there can be changed.
+    is_child: bool = false,
+};
+
+/// The rows of a listing: every room below the Space that lists it, each only once.
+const Arrangement = struct {
+    /// What the Space itself lists, also rooms that the listing does not have.
+    siblings: []const Sibling = &.{},
+    entries: []const Entry,
+
+    // ponytail: each Space goes through all links in every frame. Group them once if directories get long.
+    fn of(a: std.mem.Allocator, listing: *const Listing, children: []const Inbox.SpaceChild) error{OutOfMemory}!Arrangement {
+        var rest: std.array_hash_map.String(Room) = .empty;
+        // The hierarchy starts with the Space itself.
+        for (listing.rooms.items) |room| if (!std.mem.eql(u8, room.id, listing.space_id)) try rest.put(a, room.id, room);
+        const siblings = try sorted(a, rest, children);
+        var entries: std.ArrayList(Entry) = .empty;
+        // The next one is at the end. A Space can list one that lists it, but no room comes twice.
+        var stack: std.ArrayList(Entry) = .empty;
+        try push(a, &stack, rest, siblings, true);
+        while (stack.pop()) |entry| {
+            if (!rest.orderedRemove(entry.room.id)) continue;
+            try entries.append(a, entry);
+            if (!entry.room.is_space) continue;
+            var below: std.ArrayList(Inbox.SpaceChild) = .empty;
+            next: for (listing.links.items) |link| {
+                if (!std.mem.eql(u8, link.space_id, entry.room.id)) continue;
+                // What the Space itself lists stays at the place that it has there.
+                for (siblings) |sibling| if (std.mem.eql(u8, sibling.child.id, link.room_id)) continue :next;
+                try below.append(a, .{ .id = link.room_id, .order = link.order, .suggested = link.suggested });
+            }
+            try push(a, &stack, rest, try sorted(a, rest, below.items), false);
+        }
+        for (rest.values()) |room| try entries.append(a, .{ .room = room });
+        return .{ .siblings = siblings, .entries = entries.items };
+    }
+
+    fn sorted(a: std.mem.Allocator, rooms: std.array_hash_map.String(Room), children: []const Inbox.SpaceChild) error{OutOfMemory}![]const Sibling {
+        const siblings = try a.alloc(Sibling, children.len);
+        for (siblings, children) |*sibling, child| sibling.* = .{ .child = child, .name = if (rooms.get(child.id)) |room| nameOf(room) else child.id };
+        std.mem.sort(Sibling, siblings, {}, Sibling.isBefore);
+        return siblings;
+    }
+
+    fn push(a: std.mem.Allocator, stack: *std.ArrayList(Entry), rooms: std.array_hash_map.String(Room), siblings: []const Sibling, is_child: bool) error{OutOfMemory}!void {
+        var index = siblings.len;
+        while (index > 0) {
+            index -= 1;
+            const child = siblings[index].child;
+            if (rooms.get(child.id)) |room| try stack.append(a, .{ .room = room, .suggested = child.suggested, .is_child = is_child });
+        }
+    }
+
+    /// The next room in the direction that the listing shows and the Space itself lists.
+    fn neighbour(self: Arrangement, id: Text, up: bool) ?Text {
+        var before: ?Text = null;
+        var is_past = false;
+        for (self.entries) |entry| {
+            if (!entry.is_child) continue;
+            if (is_past) return entry.room.id;
+            if (std.mem.eql(u8, entry.room.id, id)) {
+                if (up) return before;
+                is_past = true;
+            }
+            before = entry.room.id;
+        }
+        return null;
+    }
+
+    /// What puts the room on the other side of its neighbour.
+    fn move(self: Arrangement, a: std.mem.Allocator, id: Text, up: bool) error{OutOfMemory}![]const Children.Change {
+        const other = self.neighbour(id, up) orelse return &.{};
+        var list: std.ArrayList(Sibling) = .empty;
+        const moved = for (self.siblings) |sibling| {
+            if (std.mem.eql(u8, sibling.child.id, id)) break sibling;
+        } else return &.{};
+        var to: usize = 0;
+        for (self.siblings) |sibling| {
+            if (std.mem.eql(u8, sibling.child.id, id)) continue;
+            const is_other = std.mem.eql(u8, sibling.child.id, other);
+            if (is_other and up) {
+                to = list.items.len;
+                try list.append(a, moved);
+            }
+            try list.append(a, sibling);
+            if (is_other and !up) {
+                to = list.items.len;
+                try list.append(a, moved);
+            }
+        }
+        const orders = try a.alloc(?Text, list.items.len);
+        for (orders, list.items) |*order, sibling| order.* = sibling.child.order;
+        const placed = try Children.place(a, orders, to);
+        const changes = try a.alloc(Children.Change, placed.len);
+        for (changes, placed) |*change, new| change.* = .{ .room_id = list.items[new.index].child.id, .order = new.order };
+        return changes;
+    }
+};
+
+fn nameOf(room: Room) Text {
+    return room.name orelse room.alias orelse room.id;
+}
 
 /// A join or knock of a listed room.
 const Answer = struct {
@@ -446,6 +571,10 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
     const access_w = 100;
     const action_w = 120;
     var shown: usize = 0;
+    const children = if (data.space) |space| space.children else &.{};
+    const rows = Arrangement.of(c.alloc(), listing, children) catch Arrangement{ .entries = &.{} };
+    const may_change = data.is_live and data.space != null and data.space.?.can_add;
+    const compact = c.size.w < design.space.compact_breakpoint;
     {
         const table = tableBox(c, sys);
         defer table.end();
@@ -457,14 +586,14 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             cell(c, sys, topic_w, "Topic");
             cell(c, sys, members_w, "Members");
             cell(c, sys, access_w, "Who can join");
+            if (may_change) cell(c, sys, controls_w, "");
             cell(c, sys, action_w, "");
             th.end();
             design.hLine(c, tk.outline_variant);
         }
-        for (listing.rooms.items) |room| {
-            // The hierarchy starts with the Space itself.
-            if (listing.source == .space and std.mem.eql(u8, room.id, listing.space_id)) continue;
-            const name = design.clip(room.name orelse room.alias orelse room.id);
+        for (rows.entries) |entry| {
+            const room = entry.room;
+            const name = design.clip(nameOf(room));
             const topic = design.clip(room.topic orelse "");
             if (listing.source == .space and !self.matches(&.{ name, topic, room.alias orelse "" })) continue;
             if (shown > 0) design.hLine(c, tk.outline_variant);
@@ -482,6 +611,7 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
                 if (url != null and room.encrypted and !room.is_space) design.lock(c, sys, 12);
                 ui.text(c, name, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
                 if (room.is_space) design.badge(c, "Space", tk.surface_high, tk.on_surface_variant, tk.outline_variant);
+                if (entry.suggested) design.badge(c, "Suggested", tk.surface_high, tk.on_surface_variant, tk.outline_variant);
                 title_row.end();
                 if (!is_wide and topic.len > 0) ui.text(c, topic, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 if (room.alias) |alias| ui.text(c, design.clip(alias), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
@@ -501,10 +631,16 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
                 });
             }
             row.main.end();
+            if (may_change and !compact) self.viewControls(c, sys, data.space.?.id, rows, entry, name, action);
             const end = (if (is_wide) ui.div(c).row().w(action_w) else ui.div(c).row()).itemsCenter().justifyEnd().gap(4);
             if (joined != null) ui.text(c, "Joined", .{ .size = 12, .color = tk.on_surface_variant }) else self.viewRoomAction(c, sys, room, action);
             end.end();
             if (joined) |id| row.end(data, id, room.is_space, action) else row.box.end();
+            if (may_change and compact and entry.is_child) {
+                const below = ui.div(c).row().wFull().px(14).pb(6).justifyEnd();
+                self.viewControls(c, sys, data.space.?.id, rows, entry, name, action);
+                below.end();
+            }
         }
         if (shown == 0 and listing.pending == null and !listing.is_due and listing.failure == null) {
             self.viewEmpty(c, sys, if (listing.next_batch != null) "No rooms on this page" else "No rooms to show");
@@ -522,6 +658,35 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             listing.token = next;
             action.* = .{ .submit = listing.request(next) };
         }
+    }
+}
+
+const controls_w = 94;
+
+/// What a moderator of the Space can change about a room in it.
+fn viewControls(self: *const SpaceOverview, c: *ui.Context, sys: design.System, space_id: Text, rows: Arrangement, entry: Entry, name: Text, action: *Action) void {
+    const id = entry.room.id;
+    ui.key(c, c.print("controls:{s}", .{id}));
+    const box = ui.div(c).row().w(controls_w).itemsCenter().justifyEnd().gap(2);
+    defer box.end();
+    if (!entry.is_child) return;
+    // A place among rooms that the filter hides would surprise.
+    if (self.filter.text().len == 0) {
+        for ([_]bool{ true, false }) |up| {
+            if (rows.neighbour(id, up) == null) {
+                ui.div(c).size(30, 30).end();
+                continue;
+            }
+            const direction: Text = if (up) "up" else "down";
+            if (!design.iconButton(c, direction, if (up) .chevron_up else .chevron_down, false, sys, c.print("Move {s} {s}", .{ name, direction }))) continue;
+            const changes = rows.move(c.alloc(), id, up) catch return;
+            if (changes.len > 0) action.* = .{ .submit = .{ .update_space_children = .{ .space_id = space_id, .changes = changes } } };
+        }
+    }
+    const label = if (entry.suggested) c.print("Do not suggest {s}", .{name}) else c.print("Suggest {s}", .{name});
+    if (design.iconButton(c, "suggest", .star, entry.suggested, sys, label)) {
+        const changes = c.alloc().dupe(Children.Change, &.{.{ .room_id = id, .suggested = !entry.suggested }}) catch return;
+        action.* = .{ .submit = .{ .update_space_children = .{ .space_id = space_id, .changes = changes } } };
     }
 }
 
@@ -623,4 +788,41 @@ fn spaceMonogram(c: *ui.Context, title: Text) Text {
         return c.print("{s}{s}", .{ c1, w2[0..@min(w2.len, len2)] });
     }
     return c1;
+}
+
+test "every room below a Space comes once, after the Space that lists it, in its order" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var listing: Listing = .{ .source = .space, .space_id = "!top" };
+    defer listing.arena.deinit();
+    try listing.append(.{
+        .rooms = &.{
+            .{ .id = "!top", .name = "Top", .is_space = true },
+            .{ .id = "!sub", .name = "Sub", .is_space = true },
+            .{ .id = "!x", .name = "X" },
+            .{ .id = "!y", .name = "Y" },
+            .{ .id = "!b", .name = "b" },
+            .{ .id = "!a", .name = "A" },
+            .{ .id = "!lost", .name = "Lost" },
+        },
+        .links = &.{
+            .{ .space_id = "!sub", .room_id = "!x", .via = &.{} },
+            .{ .space_id = "!sub", .room_id = "!y", .via = &.{}, .order = "a", .suggested = true },
+            // Round and round.
+            .{ .space_id = "!sub", .room_id = "!top", .via = &.{} },
+            .{ .space_id = "!sub", .room_id = "!sub", .via = &.{} },
+            .{ .space_id = "!sub", .room_id = "!a", .via = &.{} },
+        },
+    });
+    const children = [_]Inbox.SpaceChild{ .{ .id = "!b" }, .{ .id = "!a" }, .{ .id = "!sub", .order = "z" }, .{ .id = "!hidden", .order = "zz" } };
+    const rows = try Arrangement.of(a, &listing, &children);
+    var ids: std.ArrayList(u8) = .empty;
+    for (rows.entries) |entry| try ids.print(a, "{s}{s}{s} ", .{ entry.room.id, if (entry.suggested) "+" else "", if (entry.is_child) "" else "-" });
+    try std.testing.expectEqualStrings("!sub !y+- !x- !a !b !lost- ", ids.items);
+
+    // It goes past the room that the listing does not have.
+    const changes = try rows.move(a, "!sub", false);
+    try std.testing.expect(rows.neighbour("!sub", true) == null and rows.neighbour("!b", false) == null);
+    try std.testing.expect(changes.len > 0 and (try rows.move(a, "!sub", true)).len == 0);
 }

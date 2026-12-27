@@ -271,7 +271,7 @@ test "a Space keeps its picture while a change of it is on its way" {
     var echoes: Echoes = .{};
     defer echoes.deinit();
     echoes.setTag(.{ .room_id = space, .tag = "m.favourite", .on = true }, 1);
-    const shown = echoes.spaces(arena.allocator(), &.{.{ .id = space, .title = "Garden", .avatar_url = "mxc://matrix.test/a" }});
+    const shown = echoes.spaces(arena.allocator(), &.{.{ .id = space, .title = "Garden", .avatar_url = "mxc://matrix.test/a" }}, 0);
     try expect(shown[0].favourite);
     try expectEqualStrings("mxc://matrix.test/a", shown[0].avatar_url.?);
 }
@@ -306,6 +306,8 @@ test "the picture of a room shows in the list, its header, at Home and in its Sp
     defer app.deinit();
     const ws = &app.state.workspace;
     const t = &app.tester;
+    // The bar of recent rooms would show it once more.
+    ws.settings.show_breadcrumbs = false;
     ws.side_panel_open = false;
     try app.hub.setState(room, "m.room.name", "", alice, "{\"name\":\"Zebra\"}");
     try app.hub.setState(room, "m.room.encryption", "", alice, "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}");
@@ -389,6 +391,8 @@ test "a room gets a picture and loses it again, and an encrypted one says why it
     const path = try std.fs.path.join(gpa, &.{ root, "room.png" });
     defer gpa.free(path);
 
+    // The bar of recent rooms would show it once more.
+    ws.settings.show_breadcrumbs = false;
     ws.side_panel_open = false;
     ws.manage(room, .general);
     try app.waitText("Change picture…");

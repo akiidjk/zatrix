@@ -59,7 +59,11 @@ pub fn main(init: nanoui.Init) !void {
         if (std.mem.eql(u8, arg, "--preview")) state.preview = true;
         if (std.mem.eql(u8, arg, "--paper")) state.forced_theme = 1;
         if (std.mem.eql(u8, arg, "--components")) state.components = true;
+        // NanoUI hands over only what has a `//`, and on macOS nothing of the command line.
+        if (DeepLink.isLink(arg)) state.workspace.link.hold(arg);
     }
+    app.options.ctx = &state;
+    app.options.on_open_urls = State.openUrls;
     var with_tray = false;
     if (!state.preview and !state.components) {
         const choices = state.preferences.load(app.io, state.data_root);
@@ -95,6 +99,7 @@ const Picture = @import("Picture.zig");
 const Preferences = @import("Preferences.zig");
 const BrowserAuth = @import("client/BrowserAuth.zig");
 const MessageText = @import("ui/MessageText.zig");
+const DeepLink = @import("client/DeepLink.zig");
 const SoundHelper = @import("SoundHelper.zig");
 const auth = matrix.auth;
 const gpa = std.heap.c_allocator;
@@ -614,6 +619,15 @@ pub const State = struct {
         };
     }
 
+    /// Links that the system asks the app to open. The latest one counts.
+    pub fn openUrls(ctx: ?*anyopaque, urls: []const []const u8) void {
+        const self: *State = @ptrCast(@alignCast(ctx.?));
+        for (urls) |url| if (DeepLink.isLink(url)) {
+            self.workspace.link.hold(url);
+            if (self.tray) |tray| tray.raise();
+        };
+    }
+
     pub fn view(self: *State, c: *ui.Context) void {
         // Nobody reads in a hidden window, and not every system says at once that it is not active.
         const window_active = c.input.window_active;
@@ -671,6 +685,7 @@ pub const State = struct {
             }
         }
         if (!in_workspace) design.hLine(c, tk.outline_variant);
+        if (!in_workspace and !self.components) self.workspace.viewLink(c, system);
         if (self.components) return self.gallery.view(c, system, &self.workspace.customization);
         if (in_workspace) {
             if (self.message != null or self.logout_offline_failed) {
@@ -841,6 +856,9 @@ test {
     _ = @import("ignore_test.zig");
     _ = @import("ui/Sections.zig");
     _ = @import("space_avatars_test.zig");
+    _ = @import("space_order_test.zig");
+    _ = @import("deeplink_test.zig");
+    _ = @import("breadcrumbs_test.zig");
     _ = @import("dialog_test.zig");
     _ = @import("Palette.zig");
     _ = @import("ui/TimelineRows.zig");

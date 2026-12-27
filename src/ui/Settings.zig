@@ -124,6 +124,7 @@ send_read_receipts: bool = true,
 show_typing: bool = true,
 show_link_previews: bool = true,
 encrypted_link_previews: bool = false,
+show_breadcrumbs: bool = true,
 sections: Sections.Choices = .{},
 themes: Palette.Saved = .{},
 /// What is open over the themes.
@@ -150,6 +151,7 @@ pub const Choices = struct {
     show_typing: bool = true,
     show_link_previews: bool = true,
     encrypted_link_previews: bool = false,
+    show_breadcrumbs: bool = true,
     sections: Sections.Choices = .{},
     themes: Palette.Saved = .{},
 };
@@ -318,6 +320,11 @@ pub fn view(
         .chat => {
             viewChat(c, sys, &custom.chat, compact);
             Sections.settings(c, sys, &self.sections);
+            const card = design.sectionCard(c, sys);
+            defer card.end();
+            ui.text(c, "Recent rooms", .{ .size = sys.scaleFont(16), .weight = .semibold });
+            _ = ui.toggle(c, "Show recent rooms bar", &self.show_breadcrumbs);
+            hint(c, sys, "The last rooms you opened, above the room list. They are forgotten when Zatrix closes.");
         },
         .connection => if (ConnectionStates.view(c, sys, e2ee.connection)) {
             action = .retry_connection;
