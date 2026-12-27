@@ -53,7 +53,7 @@ pub const Party = struct {
                 .refresh_token = try std.fmt.bufPrint(&refresh, "ref-{s}", .{device}),
             }),
         };
-        if (remembered) try session_mod.save(self.keyring.store(), io, gpa, &self.session);
+        if (remembered) try session_mod.save(self.keyring.store(), io, gpa, &self.session, null);
     }
 
     pub fn deinit(self: *Party) void {

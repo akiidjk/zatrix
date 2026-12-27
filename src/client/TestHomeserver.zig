@@ -66,6 +66,12 @@ removal_params: Text = "{}",
 browser_done: bool = false,
 /// The answer of `/auth_metadata`. Null for a server without OAuth 2.0.
 auth_metadata: ?Text = null,
+/// What `GET /login` lists.
+login_flows: Text = "[{\"type\":\"m.login.password\"}]",
+/// The sign-in that the user allowed in the browser, whose code the token endpoint takes once.
+grant: ?struct { code: Text, challenge: Text, redirect_uri: Text, device: Text } = null,
+/// Counts the refresh tokens of OAuth 2.0. Only the latest one, `ref-<device>-<count>`, is valid.
+rotation: usize = 0,
 
 const Device = struct { user: Text, device: Text, keys: Value, one_time_keys: ObjectMap = .empty };
 const Event = struct { room: Text, value: Value, transaction_id: Text };
@@ -154,6 +160,55 @@ pub fn expectNeverReceived(self: *TestHomeserver, secret: Text) !void {
     for (self.log.items) |line| try std.testing.expect(std.mem.find(u8, line, secret) == null);
 }
 
+/// Makes this a server with OAuth 2.0. Its own address has all the endpoints.
+pub fn enableOAuth(self: *TestHomeserver) !void {
+    var url: [64]u8 = undefined;
+    const base = try self.server.baseUrl(&url);
+    self.auth_metadata = try std.fmt.allocPrint(self.arena.allocator(),
+        \\{{"issuer":"{0s}/","authorization_endpoint":"{0s}/oauth/authorize","token_endpoint":"{0s}/oauth/token",
+        \\"revocation_endpoint":"{0s}/oauth/revoke","registration_endpoint":"{0s}/oauth/register",
+        \\"response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"]}}
+    , .{base});
+}
+
+fn oauth(self: *TestHomeserver, endpoint: Text, bytes: Text) !TestServer.Reply {
+    const a = self.arena.allocator();
+    if (std.mem.eql(u8, endpoint, "register")) return .{ .status = "201 Created", .body = "{\"client_id\":\"synthetic-client\"}" };
+    if (std.mem.eql(u8, endpoint, "revoke")) return empty;
+    const bad_grant: TestServer.Reply = .{ .status = "400 Bad Request", .body = "{\"error\":\"invalid_grant\"}" };
+    if (!std.mem.eql(u8, try formValue(a, bytes, "client_id"), "synthetic-client")) return .{ .status = "401 Unauthorized", .body = "{\"error\":\"invalid_client\"}" };
+    const device = if (std.mem.eql(u8, try formValue(a, bytes, "grant_type"), "authorization_code")) device: {
+        const grant = self.grant orelse return bad_grant;
+        self.grant = null;
+        const challenge = try @import("matrix").oauth.pkceChallenge(try formValue(a, bytes, "code_verifier"));
+        if (!std.mem.eql(u8, grant.code, try formValue(a, bytes, "code")) or !std.mem.eql(u8, grant.challenge, &challenge) or
+            !std.mem.eql(u8, grant.redirect_uri, try formValue(a, bytes, "redirect_uri"))) return bad_grant;
+        break :device grant.device;
+    } else device: {
+        const token = try formValue(a, bytes, "refresh_token");
+        const latest = try std.fmt.allocPrint(a, "-{d}", .{self.rotation});
+        if (!std.mem.startsWith(u8, token, "ref-") or !std.mem.endsWith(u8, token, latest)) return bad_grant;
+        break :device token["ref-".len .. token.len - latest.len];
+    };
+    self.rotation += 1;
+    return reply(a, .{
+        .access_token = try std.mem.concat(a, u8, &.{ "tok-", device }),
+        .token_type = "Bearer",
+        .expires_in = 3600,
+        .refresh_token = try std.fmt.allocPrint(a, "ref-{s}-{d}", .{ device, self.rotation }),
+    });
+}
+
+/// The decoded value of a field in a form or query, or nothing.
+pub fn formValue(a: std.mem.Allocator, form: Text, name: Text) !Text {
+    var pairs = std.mem.splitScalar(u8, form, '&');
+    while (pairs.next()) |pair| {
+        const value = std.mem.cutPrefix(u8, pair, name) orelse continue;
+        if (std.mem.startsWith(u8, value, "=")) return std.Uri.percentDecodeInPlace(try a.dupe(u8, value[1..]));
+    }
+    return "";
+}
+
 fn unused(_: *TestServer, _: Text, _: Text, _: Text) TestServer.Reply {
     unreachable;
 }
@@ -196,11 +251,12 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
         const old = (try parse(a, bytes)).object.get("refresh_token").?.string;
         return reply(a, .{ .access_token = try std.mem.concat(a, u8, &.{ "tok-", old["ref-".len..] }), .refresh_token = old });
     }
+    if (std.mem.cutPrefix(u8, target, "/oauth/")) |endpoint| return self.oauth(endpoint, bytes);
+    if (is_get and std.mem.endsWith(u8, target, "/login")) return reply(a, .{ .flows = try parse(a, self.login_flows) });
     if (std.mem.endsWith(u8, target, "/login")) {
         // The password sign-in of the UI tests.
         const device = self.users.keys()[self.login_device];
         return reply(a, .{
-            .flows = &[_]struct { type: Text }{.{ .type = "m.login.password" }},
             .user_id = self.users.values()[self.login_device],
             .device_id = device,
             .access_token = try std.mem.concat(a, u8, &.{ "tok-", device }),
