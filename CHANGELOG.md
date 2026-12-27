@@ -8,6 +8,10 @@
 - Messages sent with `/me`, also from other clients, show as "* Alice waves".
 - The timeline uses the colors of the chosen theme for its marks and notes, instead of always those of Mono.
 - Spaces show their picture on the rail, at Home and on their page, and a letter without one. Change or remove it in the settings of the Space if you are allowed to. They load only while **Load pictures automatically** is on.
+- Rooms show their picture in the room list, above the conversation, at Home and in Spaces. Change or remove it in the settings of the room if you are allowed to. Encrypted rooms get no new one, because it would not be encrypted.
+- Choose a picture while you create a Space.
+- The settings of a room or Space and inviting people open in a dialog over what you were doing, also for a room that is not open.
+- A Space at **Home** opens the room you last had open in it, like on the rail.
 - **Settings → Devices** shows this device and your other ones: which are verified, their ID and fingerprint, and what to do about those that are not. **Encryption** has a page of its own too, and **Account** keeps your profile.
 - **Devices** also shows when and from which address each device was last used, and points out those not used for more than 90 days. Rename a device, or remove one, several or all others. The server may ask for your password or a step in the browser first. If it manages accounts on its own page, Zatrix opens that page. This works without encryption too.
 - A device counts as verified only if your encryption identity signed it. Before, a device could call itself verified without that. Only a verified device can verify others.

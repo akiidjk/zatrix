@@ -66,7 +66,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             first = false;
             ui.key(c, c.print("np:{s}", .{room.id}));
             const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();
-            design.roomRow(c, sys, Workspace.initial(room.title), room.title, null, null, room.notification_count, room.highlight_count, room.encrypted, false, false, false);
+            design.roomRow(c, sys, Workspace.initial(room.title), null, null, room.title, null, null, room.notification_count, room.highlight_count, room.encrypted, false, false, false);
             const clicked = c.interact(row.index, .{ .focusable = true }).clicked;
             row.end();
             if (room.encrypted) design.describeEncrypted(c, row);

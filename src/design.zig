@@ -1331,6 +1331,9 @@ pub fn roomRow(
     c: *ui.Context,
     sys: System,
     initial_txt: []const u8,
+    /// The picture of the room instead of the initial, once `avatars` has it.
+    avatars: ?*Avatars,
+    url: ?[]const u8,
     title: []const u8,
     subtitle: ?[]const u8,
     timestamp: ?[]const u8,
@@ -1347,7 +1350,7 @@ pub fn roomRow(
     {
         const avatar = ui.div(c).size(32, 32).rounded(sys.radius).bg(if (selected) tk.surface_highest else tk.surface_high).border(tk.outline_variant).borderW(1).center();
         defer avatar.end();
-        ui.text(c, initial_txt, .{ .size = 12, .weight = .bold, .color = if (muted) tk.on_surface_variant else sys.theme.text });
+        if (avatars == null or !avatars.?.picture(c, avatar, url, 32, sys.radius)) ui.text(c, initial_txt, .{ .size = 12, .weight = .bold, .color = if (muted) tk.on_surface_variant else sys.theme.text });
     }
     const meta = ui.div(c).column().grow().gap(2);
     {

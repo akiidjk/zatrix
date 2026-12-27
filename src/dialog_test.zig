@@ -365,7 +365,7 @@ test "a menu offers what can be started here, by pointer and by keyboard" {
     try press(t, "Garden");
     try press(t, "Invite people");
     try app.waitText("Send invite");
-    try expectEqualStrings(space, ws.managed_space.?);
+    try expectEqualStrings(space, ws.managed_id.?);
     app.escape();
 
     // Nothing that the Space does not allow.
@@ -444,6 +444,77 @@ test "a Space is created in a dialog that says what is wrong, waits, and then op
     try expect(std.mem.find(u8, body, "m.room.encryption") == null);
 }
 
+test "a new Space gets the chosen picture, and stays if that fails" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    const put_avatar = "/state/m.room.avatar";
+    var dir = std.testing.tmpDir(.{});
+    defer dir.cleanup();
+    var pixels: [16 * 16 * 4]u8 = @splat(120);
+    const bytes = try ui.png.encode(std.testing.allocator, .{ .bytes = &pixels, .width = 16, .height = 16 });
+    defer std.testing.allocator.free(bytes);
+    try dir.dir.writeFile(io, .{ .sub_path = "guild.png", .data = bytes });
+    const root = try dir.dir.realPathFileAlloc(io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(root);
+    const path = try std.fs.path.join(std.testing.allocator, &.{ root, "guild.png" });
+    defer std.testing.allocator.free(path);
+
+    // A room has none in its form, and what was chosen can be taken back.
+    ws.create.open(&t.ctx, .room, null);
+    app.frame();
+    try expect(!isShown(t, "Choose picture…"));
+    app.escape();
+    try press(t, "New Space");
+    try expect(isShown(t, "Choose picture…") and !isShown(t, "Remove picture"));
+    try expect(t.containsText("It is never encrypted."));
+    ws.create.setPicture(path);
+    app.frame();
+    try expect(t.hasText("guild.png") and isShown(t, "Change picture…"));
+    try press(t, "Remove picture");
+    try expect(ws.create.picture == null and !t.hasText("guild.png"));
+    ws.create.setPicture(path);
+    app.escape();
+    try expect(ws.create.picture == null);
+
+    for ([_]Text{ "Guild", "Yard" }) |name| {
+        const fails = name[0] == 'Y';
+        try press(t, "New Space");
+        ws.create.name.set(name);
+        ws.create.setPicture(path);
+        app.frame();
+        if (fails) app.hub.fault = .{ .match = put_avatar, .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\"}" };
+        try press(t, "Create Space");
+        try wait(&app, struct {
+            fn ready(x: *App) bool {
+                const w = &x.state.workspace;
+                return !w.create.is_open and w.create.uploads.count() == 0;
+            }
+        }.ready);
+        try expect(ws.create.picture == null and ws.main_view == .space_overview);
+        try expect(t.hasText("Rooms in this Space") and t.hasText(name));
+        const failure = "Could not set the picture of the new Space: not allowed. Try again in its settings.";
+        if (fails) try app.waitText(failure) else {
+            try expect(!t.containsText("Could not set the picture"));
+            try wait(&app, struct {
+                fn ready(x: *App) bool {
+                    for (x.state.workspace.worker.rooms.spaces) |s| if (s.avatar_url != null) return true;
+                    return false;
+                }
+            }.ready);
+        }
+    }
+    try expectEqual(2, app.hub.count(put_avatar));
+
+    // Nothing of it outlives the session.
+    try press(t, "New Space");
+    ws.create.setPicture(path);
+    ws.resetSession(io, &t.ctx);
+    try expect(ws.create.picture == null and !ws.create.is_open);
+}
+
 test "a closed form does not take the user away once its room is there" {
     var app: App = undefined;
     try app.start(alice, "{}");
@@ -490,22 +561,98 @@ test "a message that comes in behind a dialog is read once the dialog is gone" {
             return x.hub.count("/read_markers") == 1 and !x.state.workspace.worker.hasPendingActions();
         }
     }.ready);
-    ws.settings.is_open = true;
-    app.frame();
-    try app.hub.receiveMessage("!room:matrix.test", bob, "{\"msgtype\":\"m.text\",\"body\":\"news\"}");
-    try app.waitText("news");
-    // Longer than the receipt waits for more.
-    for (0..150) |_| {
+    for ([_]Text{ "news", "more news" }, 1..) |body, read| {
+        if (read == 1) ws.settings.is_open = true else ws.manage("!room:matrix.test", .general);
         app.frame();
-        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
-    }
-    try expectEqual(1, app.hub.count("/read_markers"));
-    app.escape();
-    try wait(&app, struct {
-        fn ready(x: *App) bool {
-            return x.hub.count("/read_markers") == 2;
+        var buffer: [64]u8 = undefined;
+        try app.hub.receiveMessage("!room:matrix.test", bob, try std.fmt.bufPrint(&buffer, "{{\"msgtype\":\"m.text\",\"body\":\"{s}\"}}", .{body}));
+        try app.waitText(body);
+        // Longer than the receipt waits for more.
+        for (0..150) |_| {
+            app.frame();
+            try std.Io.sleep(io, .fromMilliseconds(10), .awake);
         }
-    }.ready);
+        try expectEqual(read, app.hub.count("/read_markers"));
+        app.escape();
+        for (0..2000) |_| {
+            app.frame();
+            if (app.hub.count("/read_markers") == read + 1 and !ws.worker.hasPendingActions()) break;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        } else return error.Timeout;
+    }
+}
+
+test "the settings of a room are a dialog in every theme and width, with the card of a member over it" {
+    var app: App = undefined;
+    try app.start(alice, "{\"users\":{\"" ++ alice ++ "\":100}}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    ws.side_panel_tab = .details;
+    app.frame();
+    const opener = find(t, "Members and access").?;
+    for (0..design.presets.len) |preset| for ([_][2]f32{ .{ 1440, 900 }, .{ 1040, 720 }, .{ 700, 600 }, .{ 375, 560 } }) |size| {
+        app.state.gallery.preset = preset;
+        t.resize(size[0], size[1]);
+        ws.show_room = true;
+        ws.manage("!room:matrix.test", .general);
+        app.frame();
+        try app.waitText("Edit topic");
+        for ([_]Text{ close_label, "Done", "Members and roles", "Banned users", "Invite people" }) |label| {
+            const rect = (find(t, label) orelse return error.Missing).rect;
+            try expect(rect.x >= 0 and rect.y >= 0 and rect.x + rect.w <= size[0] and rect.y + rect.h <= size[1]);
+        }
+        try expect(t.hasText("Room settings") and t.hasText("from bob"));
+        try expect(!isShown(t, "Side panel") and !isShown(t, "Media and files"));
+        // Tab stays inside.
+        const margin: f32 = if (size[0] < 780) 8 else 24;
+        for (0..30) |_| {
+            t.key(.tab);
+            t.settle(0.05);
+            const rect = t.ctx.rects.get(t.ctx.focus) orelse return error.NoFocus;
+            try expect(rect.x >= margin and rect.x + rect.w <= size[0] - margin);
+        }
+
+        // Escape and a click beside close the card first.
+        for ([_]bool{ true, false }) |by_key| {
+            try press(t, "Members and roles");
+            try press(t, "Robert");
+            try expect(t.hasText("Messages here") and isShown(t, "Copy ID"));
+            // The card is all there is.
+            try expect(!isShown(t, "Done") and !isShown(t, close_label));
+            if (by_key) app.escape() else t.click(2, size[1] / 2);
+            app.frame();
+            try expect(!t.hasText("Messages here") and ws.managed_id != null and isShown(t, "Done"));
+        }
+        if (preset == 0) app.escape() else if (preset == 1) try press(t, close_label) else t.click(2, size[1] / 2);
+        app.frame();
+        try expect(ws.managed_id == null and ws.main_view == .timeline and t.hasText("from bob"));
+    };
+    t.resize(1160, 1400);
+    app.frame();
+    // Whoever opened it with the keyboard is back there.
+    t.ctx.focusId(opener.id);
+    app.frame();
+    t.key(.enter);
+    app.frame();
+    try expect(ws.managed_id != null);
+    app.escape();
+    try expectEqual(opener.id, t.ctx.focus);
+}
+
+test "Message on a card over the room settings leads to the chat" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    ws.manage("!room:matrix.test", .members);
+    app.frame();
+    try press(t, "Robert");
+    try press(t, "Message");
+    app.frame();
+    try expect(ws.managed_id == null and ws.moderation.member == null and !t.hasText("Room settings"));
+    try expect(ws.new_message.is_open or ws.new_message.starting != null);
 }
 
 test "a room is joined by its address" {

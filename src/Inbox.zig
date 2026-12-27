@@ -55,6 +55,8 @@ pub const Room = struct {
     /// The picture of each member that has one, as the member wrote it.
     avatars: std.StringHashMapUnmanaged(Text) = .empty,
     favourite: bool = false,
+    /// Its picture. Always a valid `mxc://` address.
+    avatar_url: ?Text = null,
 };
 /// A room that invited the user. Built from stripped state, so every field is unproven text of a stranger.
 pub const Invite = struct {
@@ -201,6 +203,8 @@ const Rooms = struct {
     invites: []const Invite = &.{},
     spaces: []const Space = &.{},
     moderation: ?Moderation.State = null,
+    /// Action ID of the `focus_moderation` that produced `moderation`.
+    moderation_focus_id: u64 = 0,
 
     pub fn deinit(self: *Rooms) void {
         self.arena.deinit();
@@ -956,8 +960,8 @@ pub const Worker = struct {
     }
 
     /// Keeps the focus of the moderation panel, so that every snapshot answers for it.
-    fn focusModeration(self: *Worker, focus: Moderation.Focus) !Action.Outcome {
-        const next = try Action.init(0, .{ .focus_moderation = focus });
+    fn focusModeration(self: *Worker, id: u64, focus: Moderation.Focus) !Action.Outcome {
+        const next = try Action.init(id, .{ .focus_moderation = focus });
         if (self.moderation_focus) |*old| old.deinit();
         self.moderation_focus = next;
         return .done;
@@ -1003,6 +1007,7 @@ pub const Worker = struct {
                 .avatars = avatars,
                 .pinned_event_ids = try extractPinnedEventIds(a, entry.value_ptr),
                 .favourite = try RoomActions.isFavourite(gpa, entry.value_ptr),
+                .avatar_url = try avatarUrl(a, entry.value_ptr),
             };
             if (try isSpace(entry.value_ptr)) {
                 // ponytail: one walk per space, O(spaces x tree). Cache by sync position if accounts with many spaces lag.
@@ -1019,7 +1024,7 @@ pub const Worker = struct {
                 try spaces.append(a, .{
                     .id = id,
                     .title = room.title,
-                    .avatar_url = try avatarUrl(a, entry.value_ptr),
+                    .avatar_url = room.avatar_url,
                     .room = room,
                     .reachable = below.keys(),
                     .children = children.items,
@@ -1054,6 +1059,7 @@ pub const Worker = struct {
         result.spaces = spaces.items;
         if (self.moderation_focus) |*focus| {
             result.moderation = try Moderation.snapshot(a, &sync_client.store, sync_client.session.user_id, focus.request.focus_moderation);
+            result.moderation_focus_id = focus.id;
         }
         return result;
     }
@@ -1324,7 +1330,7 @@ pub const Worker = struct {
             .send_relation => |*request| return self.sendRelation(io, a, ctx, request),
             .redact_event => |*request| return self.redactEvent(io, a, ctx, request),
             .set_room_notifications => |r| return PushRules.set(io, a, http, ctx.session, &self.client.?.store, r.room_id, r.mode),
-            .focus_moderation => |focus| return self.focusModeration(focus),
+            .focus_moderation => |focus| return self.focusModeration(action.id, focus),
             .count_messages => |request| return Moderation.countMessages(io, db, request),
             .search_server => |request| return Search.server(io, a, http, ctx.session, &self.client.?.store, request),
             .search_history => |request| return Search.history(io, a, &self.crypto, db, request),
@@ -1453,7 +1459,7 @@ pub const Worker = struct {
                 continue;
             }
             if (action.request == .focus_moderation) {
-                action.outcome = self.focusModeration(action.request.focus_moderation) catch |err| .{ .failed = .fromError(err) };
+                action.outcome = self.focusModeration(action.id, action.request.focus_moderation) catch |err| .{ .failed = .fromError(err) };
                 continue;
             }
             if (action.request == .count_messages) {

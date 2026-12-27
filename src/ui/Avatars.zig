@@ -40,11 +40,18 @@ pub fn view(self: *Avatars, c: *ui.Context, box: ui.Div, user_id: Text, fallback
     if (!self.picture(c, box, url, side, radius)) ui.text(c, fallback, .{ .size = size, .weight = .bold });
 }
 
-/// The tile of a Space: its picture, or the letters of its name.
+/// The tile of a room or a Space: its picture, or the letters of its name.
 pub fn space(self: *Avatars, c: *ui.Context, sys: design.System, url: ?Text, title: Text, side: f32) void {
     const box = ui.div(c).size(side, side).rounded(sys.radius).bg(sys.tokens.surface_high).border(sys.tokens.outline_variant).borderW(1).center();
     defer box.end();
     if (!self.picture(c, box, url, side, sys.radius)) ui.text(c, @import("../Workspace.zig").monogram(c, title), .{ .size = @round(side * 0.38), .weight = .bold });
+}
+
+/// What stands before the name of a room: its picture and then the lock, or an icon if it has none.
+pub fn roomMark(self: *Avatars, c: *ui.Context, sys: design.System, room_shown: Inbox.Room, side: f32) void {
+    if (room_shown.avatar_url == null) return design.lockOr(c, sys, room_shown.encrypted, .tag, 16);
+    self.space(c, sys, room_shown.avatar_url, room_shown.title, side);
+    if (room_shown.encrypted) design.lock(c, sys, 14);
 }
 
 /// False while there is no picture to draw.

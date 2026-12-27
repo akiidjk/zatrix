@@ -1,10 +1,12 @@
 //! The dialogs that make a room or a Space, join a room by its address, and list rooms in a Space.
 const std = @import("std");
 const matrix = @import("matrix");
-const ui = @import("nanoui").ui;
+const nanoui = @import("nanoui");
+const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Dialog = @import("Dialog.zig");
+const picture_note = @import("Moderation.zig").picture_note;
 const Create = @This();
 const Access = Inbox.Moderation.Access;
 const Failure = Inbox.Action.Failure.Kind;
@@ -30,6 +32,12 @@ failure: ?Failure = null,
 made: ?[]u8 = null,
 /// A new room goes into its Space.
 linking: ?u64 = null,
+/// The file with the picture of a new Space, uploaded once the Space is there.
+picture: ?[]u8 = null,
+/// This system has no dialog to choose one.
+cannot_pick: bool = false,
+/// The uploads of those pictures.
+uploads: std.AutoHashMapUnmanaged(u64, void) = .empty,
 
 pub const Env = struct {
     worker: *Inbox.Worker,
@@ -45,6 +53,8 @@ pub fn deinit(self: *Create) void {
     for (self.buffers()) |buffer| buffer.deinit();
     if (self.space) |id| gpa.free(id);
     if (self.made) |id| gpa.free(id);
+    if (self.picture) |path| gpa.free(path);
+    self.uploads.deinit(gpa);
     self.* = .{};
 }
 
@@ -65,6 +75,8 @@ pub fn open(self: *Create, c: *ui.Context, kind: Kind, space: ?Text) void {
         self.encrypted = true;
         self.tried = false;
         self.failure = null;
+        self.setPicture(null);
+        self.cannot_pick = false;
     }
     self.is_open = true;
     if (self.kind == .join) self.address.focus() else self.name.focus();
@@ -75,7 +87,25 @@ pub fn close(self: *Create, c: *ui.Context) void {
     // Whoever closed it is somewhere else by then.
     if (self.made) |id| gpa.free(id);
     self.made = null;
+    if (self.running == null) self.setPicture(null);
     c.changed = true;
+}
+
+/// Chooses the file for a new Space, or none.
+pub fn setPicture(self: *Create, path: ?Text) void {
+    const copy = if (path) |p| gpa.dupe(u8, p) catch return else null;
+    if (self.picture) |old| gpa.free(old);
+    self.picture = copy;
+}
+
+fn pickPicture(self: *Create) void {
+    const picked = nanoui.dialog.open(gpa, .{ .title = "Choose a picture", .files = true, .multiple = false }) catch {
+        self.cannot_pick = true;
+        return;
+    };
+    const paths = picked orelse return;
+    defer nanoui.dialog.freePaths(gpa, paths);
+    if (paths.len > 0) self.setPicture(paths[0]);
 }
 
 pub const Completion = union(enum) {
@@ -85,6 +115,8 @@ pub const Completion = union(enum) {
     handled,
     /// The new room is there, but not in its Space. The ID lives as long as the action.
     unlinked: struct { room: Text, kind: Failure },
+    /// The new Space is there, but without the chosen picture.
+    without_picture: Failure,
 };
 
 pub fn complete(self: *Create, worker: *Inbox.Worker, action: *const Inbox.Action) Completion {
@@ -93,6 +125,7 @@ pub fn complete(self: *Create, worker: *Inbox.Worker, action: *const Inbox.Actio
         self.linking = null;
         return if (outcome == .failed) .{ .unlinked = .{ .room = action.request.link_child.room_id, .kind = outcome.failed.kind } } else .other;
     }
+    if (self.uploads.remove(action.id)) return if (outcome == .failed) .{ .without_picture = outcome.failed.kind } else .handled;
     if (self.running != action.id) return .other;
     self.running = null;
     if (outcome == .failed) {
@@ -108,6 +141,13 @@ pub fn complete(self: *Create, worker: *Inbox.Worker, action: *const Inbox.Actio
     if (self.kind == .room) if (self.space) |space| {
         self.linking = worker.submit(.{ .link_child = .{ .space_id = space, .room_id = id, .linked = true } });
         if (self.linking == null) return .{ .unlinked = .{ .room = id, .kind = .internal } };
+    };
+    if (self.kind == .space) if (self.picture) |path| {
+        // While the dialog waits for the Space it still shows the choice.
+        defer if (!self.is_open) self.setPicture(null);
+        self.uploads.ensureUnusedCapacity(gpa, 1) catch return .{ .without_picture = .internal };
+        const upload = worker.submit(.{ .set_room_avatar = .{ .room_id = id, .path = path } }) orelse return .{ .without_picture = .internal };
+        self.uploads.putAssumeCapacity(upload, {});
     };
     return .handled;
 }
@@ -159,7 +199,7 @@ pub fn view(self: *Create, c: *ui.Context, sys: design.System, env: Env) void {
     const send = switch (self.kind) {
         .add_rooms => return self.viewRooms(c, sys, env, space.?, &dialog),
         .join => self.viewAddress(c, sys),
-        .room, .space => self.viewForm(c, sys, space != null),
+        .room, .space => self.viewForm(c, sys, space != null, busy),
     };
     if (!env.is_live) ui.text(c, "This is a preview. Sign in to create and join rooms.", .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
 
@@ -245,7 +285,7 @@ fn viewAddress(self: *Create, c: *ui.Context, sys: design.System) bool {
 }
 
 /// The form of a room or a Space. True once it is sent with Enter.
-fn viewForm(self: *Create, c: *ui.Context, sys: design.System, in_space: bool) bool {
+fn viewForm(self: *Create, c: *ui.Context, sys: design.System, in_space: bool, busy: bool) bool {
     const by_name = Dialog.field(c, sys, &self.name, "Name", if (self.kind == .space) "Space name" else "Room name", self.nameProblem());
     const by_topic = Dialog.field(c, sys, &self.topic, "Topic (optional)", "What it is about", self.topicProblem());
     {
@@ -259,6 +299,7 @@ fn viewForm(self: *Create, c: *ui.Context, sys: design.System, in_space: bool) b
         }
         pills.end();
     }
+    if (self.kind == .space) self.viewPicture(c, sys, busy);
     if (self.kind == .room and Inbox.Crypto.enabled) {
         const group = ui.div(c).column().wFull().gap(4);
         defer group.end();
@@ -266,6 +307,30 @@ fn viewForm(self: *Create, c: *ui.Context, sys: design.System, in_space: bool) b
         ui.text(c, "It cannot be turned off later.", .{ .size = 11, .color = sys.tokens.on_surface_variant });
     }
     return by_name or by_topic;
+}
+
+fn viewPicture(self: *Create, c: *ui.Context, sys: design.System, busy: bool) void {
+    const tk = sys.tokens;
+    ui.key(c, "new-picture");
+    const group = ui.div(c).column().wFull().gap(6);
+    defer group.end();
+    ui.text(c, "Picture (optional)", .{ .size = sys.scaleFont(12), .weight = .medium });
+    if (self.picture) |path| ui.text(c, design.clip(std.fs.path.basename(path)), .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+    {
+        const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
+        defer row.end();
+        const label: Text = if (self.picture == null) "Choose picture…" else "Change picture…";
+        if (ui.button(c, label, .{ .variant = .secondary, .size = 12, .disabled = busy, .focusable = true }).clicked and !busy) {
+            self.pickPicture();
+            c.changed = true;
+        }
+        if (self.picture != null and ui.button(c, "Remove picture", .{ .variant = .ghost, .size = 12, .disabled = busy, .focusable = true }).clicked and !busy) {
+            self.setPicture(null);
+            c.changed = true;
+        }
+    }
+    if (self.cannot_pick) ui.text(c, "The dialog to open files is not available on this system.", .{ .size = 11, .color = tk.warning, .wrap = true });
+    ui.text(c, picture_note, .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
 }
 
 /// The rooms that the Space could take. It stays open, to add several.

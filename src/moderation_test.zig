@@ -601,7 +601,7 @@ test "making someone Admin warns that it cannot be undone, and name and join rul
     try app.waitText("Join rule: Public");
 }
 
-test "Room Moderation & Access full screen switches tabs and edits real room state" {
+test "the room settings open in a dialog, switch pages and leave the conversation as it was" {
     var app: App = undefined;
     try app.start(alice, admin_levels);
     defer app.deinit();
@@ -619,11 +619,12 @@ test "Room Moderation & Access full screen switches tabs and edits real room sta
     try app.click("Banned users");
     try app.waitText("No banned users in this room.");
 
-    try app.clickLabel("Back to timeline");
-    try std.testing.expectEqual(.timeline, app.state.workspace.main_view);
+    try app.click("Done");
+    try std.testing.expect(app.state.workspace.managed_id == null and !app.tester.hasText("Name, topic and access"));
+    try std.testing.expect(app.tester.hasText("from bob") and app.tester.hasText("Members and access"));
 }
 
-test "Escape in the full view first withdraws the open question" {
+test "Escape in the room settings first withdraws the open question" {
     var app: App = undefined;
     try app.start(alice, admin_levels);
     defer app.deinit();
@@ -637,13 +638,13 @@ test "Escape in the full view first withdraws the open question" {
     _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
     app.frame();
     try std.testing.expect(!app.tester.hasText("Save who can join"));
-    try std.testing.expectEqual(.moderation, app.state.workspace.main_view);
+    try std.testing.expect(app.state.workspace.managed_id != null);
     _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
     app.frame();
-    try std.testing.expectEqual(.timeline, app.state.workspace.main_view);
+    try std.testing.expect(app.state.workspace.managed_id == null and app.state.workspace.main_view == .timeline);
 }
 
-test "the full view names a restricted join rule and never calls an unloaded ban list empty" {
+test "the room settings name a restricted join rule and never calls an unloaded ban list empty" {
     var app: App = undefined;
     try app.start(alice, admin_levels);
     defer app.deinit();
@@ -654,7 +655,7 @@ test "the full view names a restricted join rule and never calls an unloaded ban
     app.frame();
     try app.waitText("Join rule: Restricted");
     app.state.workspace.side_panel_open = false;
-    app.state.workspace.main_view = .moderation;
+    app.state.workspace.manage(room, .general);
     app.frame();
     try std.testing.expect(app.tester.hasText("Who can join"));
     // The card of that rule is the active one, and no other.

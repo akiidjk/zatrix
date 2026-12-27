@@ -267,7 +267,6 @@ pub const MainView = enum {
     space_overview,
     media_files,
     search,
-    moderation,
 };
 
 pub const RoomFilter = enum {
@@ -414,11 +413,11 @@ room_menu: RoomMenu = .{},
 create_menu: CreateMenu = .{},
 /// What had the keyboard before a dialog opened, while one is.
 dialog_focus: ?u64 = null,
-/// The Space whose settings are open instead of those of the room.
-managed_space: ?[]u8 = null,
-/// Where the settings open, once the room is selected.
+/// The room or Space whose settings are open in a dialog.
+managed_id: ?[]u8 = null,
+/// The page they open with.
 manage_tab: ?Moderation.FullTab = null,
-/// What the settings are about, by the hash of its ID.
+/// What `moderation` is about, by the hash of its ID.
 managed: u64 = 0,
 profile: Profile = .{},
 transfers: std.ArrayList(Transfer) = .empty,
@@ -568,8 +567,8 @@ fn clearTransferNotice(self: *Workspace, place: Notice.Place) void {
 /// The notice to draw at `place`, if it is from there.
 fn noticeAt(self: *Workspace, place: Notice.Place) ?Text {
     const notice = if (self.action_notice) |*n| n else return null;
-    // Under the settings nobody reads it.
-    if (!std.meta.eql(notice.place, place) or (self.settings.is_open and place != .settings)) return null;
+    // Under a dialog nobody reads it.
+    if (!std.meta.eql(notice.place, place) or (self.hasDialog() and place != .settings)) return null;
     notice.seen = true;
     return notice.text;
 }
@@ -584,7 +583,7 @@ fn currentPlace(self: *const Workspace, c: *const ui.Context) ?Notice.Place {
     return switch (self.main_view) {
         // A narrow window shows the room list instead of the room.
         .timeline => if (c.size.w < design.space.compact_breakpoint and !self.show_room) null else self.roomPlace(),
-        .media_files, .moderation => self.roomPlace(),
+        .media_files => self.roomPlace(),
         .space_overview => .spaces,
         .search => .search,
         .home, .notifications => null,
@@ -1185,7 +1184,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.pages.deinit(gpa);
     self.moderation.deinit();
     self.room_menu.deinit();
-    if (self.managed_space) |id| gpa.free(id);
+    if (self.managed_id) |id| gpa.free(id);
 }
 
 /// Resets workspace state for a new session, purging NanoUI composer undo history and
@@ -1766,6 +1765,20 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
+        // Before the settings of a room, which take every answer about a picture.
+        const made = self.create.complete(&self.worker, &act);
+        if (made != .other) {
+            var buffer: [160]u8 = undefined;
+            switch (made) {
+                .unlinked => |failed| self.setNotice(.ofRoom(failed.room), .failed, std.fmt.bufPrint(&buffer, "Could not add this room to its Space: {s}. Add it from the menu of the Space.", .{failed.kind.text()}) catch "Could not add this room to its Space."),
+                .without_picture => |kind| self.setNotice(.spaces, .failed, std.fmt.bufPrint(&buffer, "Could not set the picture of the new Space: {s}. Try again in its settings.", .{kind.text()}) catch "Could not set the picture of the new Space."),
+                else => {},
+            }
+            any = true;
+            act.deinit();
+            idx += 1;
+            continue;
+        }
         if (self.commands.remove(act.id)) {
             self.commandDone(&act);
             any = true;
@@ -1838,18 +1851,6 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         const is_devices = self.devices_action_id == act.id;
         if (is_devices) self.devices_action_id = null;
         if (self.search.complete(&act)) {
-            any = true;
-            act.deinit();
-            idx += 1;
-            continue;
-        }
-        const made = self.create.complete(&self.worker, &act);
-        if (made != .other) {
-            if (made == .unlinked) {
-                var buffer: [160]u8 = undefined;
-                const text = std.fmt.bufPrint(&buffer, "Could not add this room to its Space: {s}. Add it from the menu of the Space.", .{made.unlinked.kind.text()}) catch "Could not add this room to its Space.";
-                self.setNotice(.ofRoom(made.unlinked.room), .failed, text);
-            }
             any = true;
             act.deinit();
             idx += 1;
@@ -2076,7 +2077,7 @@ pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("m
 /// Whether a dialog covers the workspace.
 fn hasDialog(self: *const Workspace) bool {
     return self.settings.is_open or self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or
-        self.remove_devices.isOpen() or self.export_chat.isOpen();
+        self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null;
 }
 
 /// Whether anything does that takes the keyboard and the pointer from the conversation.
@@ -2166,7 +2167,7 @@ fn composerField(self: *Workspace) u64 {
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
     // The dialog takes Escape itself, and what was typed there is not lost to another shortcut.
-    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen() or self.export_chat.isOpen()) return;
+    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null) return;
     if (self.create_menu.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.create_menu.close(c);
     if (self.room_menu.id != null and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         _ = self.room_menu.escape(c);
@@ -2203,7 +2204,7 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.quick_switcher_open = false;
         } else if (self.command_palette_open) {
             self.command_palette_open = false;
-        } else if ((self.main_view == .timeline or self.main_view == .moderation) and self.moderation.escape()) {
+        } else if (self.main_view == .timeline and self.moderation.escape()) {
             c.changed = true;
         } else if (self.main_view == .timeline and (self.slash.open or !self.find.is_open) and self.slash.escape()) {
             return;
@@ -2217,8 +2218,6 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.leaveSpace(c);
             // Its button would show a focus ring now that a key was pressed, and look selected.
             c.focus = 0;
-        } else if (self.main_view == .moderation and self.managed_space != null) {
-            self.showSpace(self.managed_space.?);
         } else if (self.main_view != .timeline) {
             self.main_view = .timeline;
         } else if (self.side_panel_open) {
@@ -2311,7 +2310,7 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System
         .notify => |mode| self.setNotifyMode(id, mode, self.herePlace(c)),
         .link => |link| if (self.submitFrom(self.herePlace(c), .{ .link_child = .{ .space_id = link.space, .room_id = id, .linked = link.linked } }) == null) self.setNotice(self.herePlace(c), .failed, "Could not change the Space."),
         .create_room, .add_room => self.create.open(c, if (choice == .create_room) .room else .add_rooms, id),
-        .invite, .settings => self.manage(id, is_space, if (choice == .invite) .invite else .general),
+        .invite, .settings => self.manage(id, if (choice == .invite) .invite else .general),
         .export_chat => self.openExport(c, io, id),
         .copy_link => c.clipboard.write(c.clipboard.ctx, MessageActions.roomLink(c, id, me)),
         .copy_id => c.clipboard.write(c.clipboard.ctx, id),
@@ -2332,7 +2331,7 @@ fn viewCreateMenu(self: *Workspace, c: *ui.Context, sys: design.System, space: ?
         .space => self.create.open(c, .space, null),
         .join => self.create.open(c, .join, null),
         .add_room => self.create.open(c, .add_rooms, space.?.id),
-        .invite => self.manage(space.?.id, true, .invite),
+        .invite => self.manage(space.?.id, .invite),
         .explore => {
             if (space != null) self.selectSpace(null);
             self.main_view = .space_overview;
@@ -2341,26 +2340,30 @@ fn viewCreateMenu(self: *Workspace, c: *ui.Context, sys: design.System, space: ?
     c.changed = true;
 }
 
-/// What the settings and the cards of users are about.
-fn managedRoom(self: *const Workspace) ?Inbox.Room {
-    const env = self.moderation.env orelse return null;
-    for (self.worker.rooms.items) |room| if (std.mem.eql(u8, room.id, env.room)) return room;
-    return if (findSpace(self.worker.rooms.spaces, env.room)) |space| space.room else null;
-}
-
-/// Opens the settings of a room or a Space.
-fn manage(self: *Workspace, id: Text, is_space: bool, tab: Moderation.FullTab) void {
-    const space = if (is_space) gpa.dupe(u8, id) catch return else null;
-    self.forgetManagedSpace();
-    self.managed_space = space;
-    if (!is_space) self.goToRoom(id);
+/// Opens the settings of a room or a Space over the page, which stays as it is.
+pub fn manage(self: *Workspace, id: Text, tab: Moderation.FullTab) void {
+    const copy = gpa.dupe(u8, id) catch return;
+    if (self.managed_id) |old| gpa.free(old);
+    self.managed_id = copy;
     self.manage_tab = tab;
-    self.main_view = .moderation;
 }
 
-fn forgetManagedSpace(self: *Workspace) void {
-    if (self.managed_space) |id| gpa.free(id);
-    self.managed_space = null;
+const Managed = struct { room: *const Inbox.Room, is_space: bool };
+
+/// Null too once it was left.
+fn findManaged(self: *const Workspace) ?Managed {
+    const id = self.managed_id orelse return null;
+    for (self.worker.rooms.items) |*room| if (std.mem.eql(u8, room.id, id)) return .{ .room = room, .is_space = false };
+    for (self.worker.rooms.spaces) |*space| if (std.mem.eql(u8, space.id, id)) return .{ .room = &space.room, .is_space = true };
+    return null;
+}
+
+fn closeManaged(self: *Workspace, c: *ui.Context) void {
+    if (self.managed_id) |id| gpa.free(id) else return;
+    self.managed_id = null;
+    self.moderation.leave();
+    self.settleFocus(c);
+    c.changed = true;
 }
 
 fn goToRoom(self: *Workspace, id: Text) void {
@@ -2442,7 +2445,7 @@ fn viewSpacesRail(
             const key = c.print("rail-space:{s}", .{space.id});
             // One item of the rail is lit: a screen that has its own is not the Space.
             const lit = current and switch (self.main_view) {
-                .timeline, .space_overview, .search, .moderation => true,
+                .timeline, .space_overview, .search => true,
                 .home, .notifications, .media_files => false,
             };
             ui.key(c, c.print("rail-box:{s}", .{space.id}));
@@ -2655,7 +2658,7 @@ fn viewSidePanel(
                 c.changed = true;
             }
             if (!is_preview and ui.button(c, "Members and access", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
-                self.manage(room.id, false, .general);
+                self.manage(room.id, .general);
                 c.changed = true;
             }
             if (ui.button(c, "Media and files", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
@@ -2669,7 +2672,8 @@ fn viewSidePanel(
             }
             actions.end();
             // Last, because it appears late and would move what is below it under the pointer.
-            self.moderation.settings(c, sys);
+            // Its fields are in the dialog as long as that is open.
+            if (self.managed_id == null) self.moderation.settings(c, sys);
         },
         .members => {
             self.are_members_drawn = true;
@@ -2753,7 +2757,7 @@ fn viewSidePanel(
                     }
                     mcard.end();
                 }
-                self.moderation.others(c, sys);
+                if (self.managed_id == null) self.moderation.others(c, sys);
                 if (other_count == 0) {
                     ui.text(c, "Other room members are not listed here yet.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
                 }
@@ -3002,6 +3006,7 @@ fn holdRecoveryKey(self: *Workspace, c: *ui.Context, io: std.Io) void {
     self.picture_viewer.close(c);
     if (self.new_message.is_open) self.new_message.close(c);
     if (self.create.is_open) self.create.close(c);
+    self.closeManaged(c);
     if (self.export_chat.isOpen()) self.export_chat.close(io);
     self.sign_out.scope = null;
     if (self.remove_devices.isOpen()) self.remove_devices.close();
@@ -3067,6 +3072,7 @@ fn canEncrypt(self: *Workspace) bool {
 fn messagePerson(self: *Workspace, c: *ui.Context) void {
     const user_id = self.moderation.takeMessage() orelse return;
     defer gpa.free(user_id);
+    self.closeManaged(c);
     // The dialog says that a chat would not be encrypted.
     if (!self.openDirect(c, user_id)) if (self.canEncrypt()) self.new_message.start(&self.worker, user_id, true) else self.new_message.open(c, user_id);
 }
@@ -3311,13 +3317,10 @@ pub fn view(
     if (!self.settings.is_open) self.profile.asked = false;
     if (session != null) self.readOwnDevices(user_id);
     self.moderation.env = null;
-    const managed = if (self.main_view == .moderation) findSpace(spaces, self.managed_space) else null;
-    if (self.managed_space != null and managed == null) {
-        // It was left meanwhile, and its settings are not those of the open room.
-        if (self.main_view == .moderation) self.main_view = .timeline;
-        self.forgetManagedSpace();
-    }
-    if (session != null) if (if (managed) |s| s.id else self.selected) |id| {
+    const managed = if (session != null) self.findManaged() else null;
+    // It was left meanwhile.
+    if (managed == null) self.closeManaged(c);
+    if (session != null) if (if (managed) |m| m.room.id else self.selected) |id| {
         const hash = std.hash.Wyhash.hash(0, id);
         if (self.managed != hash) self.moderation.roomChanged();
         self.managed = hash;
@@ -3332,7 +3335,7 @@ pub fn view(
             .seen_edit_ids = &self.seen_edit_ids,
             .avatars = &self.avatars,
             .parents = parents.items,
-            .is_space = managed != null,
+            .is_space = if (managed) |m| m.is_space else false,
         };
         self.moderation.focus(&self.worker, id);
     };
@@ -3408,7 +3411,6 @@ pub fn view(
         .spaces = spaces,
         .space = space,
         .active = active,
-        .managed = managed,
         .user_id = user_id,
         .mentions = total_mentions,
     });
@@ -3416,8 +3418,8 @@ pub fn view(
 
     // Over the pages, the last one on top.
     if (session) |s| {
-        if ((self.main_view == .timeline or self.main_view == .moderation) and !self.quick_switcher_open and !self.command_palette_open and !self.hasDialog())
-            self.moderation.card(c, system, self.worker.rooms.items, self.managedRoom(), s.user_id);
+        if (self.main_view == .timeline and !self.quick_switcher_open and !self.command_palette_open and !self.hasDialog())
+            self.moderation.card(c, system, self.worker.rooms.items, active, s.user_id);
         self.viewRoomMenu(c, io, system, s.user_id);
     }
     self.viewCreateMenu(c, system, space, session != null);
@@ -3443,7 +3445,11 @@ pub fn view(
         self.export_chat.view(c, system, .{ .io = io, .root = root, .session = session.?, .worker = &self.worker, .rooms = rooms, .loaded = loaded });
     } else if (self.settings.is_open) {
         action = self.viewSettings(c, system, session, preset, rooms, user_id, std.Io.Clock.real.now(io).toMilliseconds());
-    }
+    } else if (managed) |m| if (self.managed_id != null) {
+        // Its members, not those of the room behind.
+        self.avatars.room = &m.room.avatars;
+        if (self.moderation.view(c, system, m.room.*, user_id)) self.closeManaged(c) else self.moderation.card(c, system, self.worker.rooms.items, m.room.*, user_id);
+    };
     // It is not for screen readers either.
     if (self.hasDialog() or self.create_menu.at != null or self.room_menu.id != null) ui.access.hide(c, body.index);
     self.viewPicture(c, system);
@@ -3457,7 +3463,6 @@ const Shown = struct {
     spaces: []const Inbox.Space,
     space: ?Inbox.Space,
     active: ?Inbox.Room,
-    managed: ?Inbox.Space,
     user_id: Text,
     mentions: u64,
 };
@@ -3478,7 +3483,6 @@ fn viewPages(
     const spaces = shown_now.spaces;
     const space = shown_now.space;
     const active = shown_now.active;
-    const managed = shown_now.managed;
     const user_id = shown_now.user_id;
 
     // A. Spaces Rail (desktop only; collapses automatically on <780px)
@@ -3516,7 +3520,7 @@ fn viewPages(
             const is_on = self.main_view == .space_overview;
             const overview = ui.div(c).row().grow().px(8).py(6).gap(8).itemsCenter().rounded(system.radius).bg(if (is_on) tk.surface_high else tk.surface_low).hover(tk.surface_high).control().tooltip("Space overview", .{});
             ui.access.describe(c, overview.index, .{ .role = .button, .label = "Space overview", .selected = is_on });
-            design.icon(c, .spaces, 14, tk.on_surface_variant);
+            if (selected_space.avatar_url) |url| self.avatars.space(c, system, url, selected_space.title, 20) else design.icon(c, .spaces, 14, tk.on_surface_variant);
             ui.text(c, design.clip(selected_space.title), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
             overview.end();
             if (c.interact(overview.index, .{ .focusable = true }).clicked) self.main_view = .space_overview;
@@ -3573,6 +3577,8 @@ fn viewPages(
                     c,
                     system,
                     initial(room.title),
+                    &self.avatars,
+                    room.avatar_url,
                     room.title,
                     sub,
                     ts,
@@ -3702,7 +3708,7 @@ fn viewPages(
                 .new_message => self.new_message.open(c, ""),
                 .create => self.create_menu.open(c, .all),
                 .open => |id| {
-                    if (findSpace(spaces, id) != null) self.showSpace(id) else self.goToRoom(id);
+                    if (findSpace(spaces, id)) |s| self.openSpace(rooms, s) else self.goToRoom(id);
                     c.changed = true;
                 },
                 .menu => |id| self.openRoomMenu(c, id),
@@ -3744,7 +3750,7 @@ fn viewPages(
             });
             switch (s_act) {
                 .invite, .settings => if (space) |s| {
-                    self.manage(s.id, true, if (s_act == .invite) .invite else .general);
+                    self.manage(s.id, if (s_act == .invite) .invite else .general);
                     c.changed = true;
                 },
                 .menu => |id| self.openRoomMenu(c, id),
@@ -3820,20 +3826,6 @@ fn viewPages(
             }
             return;
         },
-        .moderation => {
-            if (self.managedRoom()) |room| {
-                if (managed) |s| for (self.worker.rooms.spaces) |*synced| if (std.mem.eql(u8, synced.id, s.id)) {
-                    self.avatars.room = &synced.room.avatars;
-                };
-                if (self.moderation.viewFull(c, system, &self.avatars, room, user_id)) {
-                    if (managed) |s| self.showSpace(s.id) else self.main_view = .timeline;
-                    c.changed = true;
-                }
-            } else {
-                self.main_view = .timeline;
-            }
-            return;
-        },
         .timeline => {},
     }
 
@@ -3888,7 +3880,7 @@ fn viewPages(
             const left = ui.div(c).row().grow().minW(0).itemsCenter().gap(10).clip();
             {
                 const title_grp = ui.div(c).row().minW(0).itemsCenter().gap(8);
-                design.lockOr(c, system, room.encrypted, .tag, 16);
+                self.avatars.roomMark(c, system, room, 24);
                 ui.text(c, room.title, .{ .weight = .semibold, .size = sysFont(system, 14), .truncate = .ellipsis });
                 title_grp.end();
             }
@@ -3932,7 +3924,7 @@ fn viewPages(
             }
         } else {
             const title_grp = ui.div(c).row().grow().minW(0).itemsCenter().gap(8).clip();
-            design.lockOr(c, system, room.encrypted, .tag, 16);
+            self.avatars.roomMark(c, system, room, 24);
             ui.text(c, room.title, .{ .weight = .semibold, .size = sysFont(system, 14), .truncate = .ellipsis });
             title_grp.end();
             const right = ui.div(c).row().itemsCenter().gap(4);

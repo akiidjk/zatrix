@@ -2775,9 +2775,12 @@ test "the spaces rail, space overview, media files, and connection views" {
     state.workspace.quick_switcher_open = false;
     tester.ctx.changed = true;
     tester.settle(0.2);
+    // A Space opens its first room, as on the rail, and its page is in the menu.
     try tester.clickText("5 rooms of yours");
     tester.settle(0.2);
-    try std.testing.expectEqual(.space_overview, state.workspace.main_view);
+    try std.testing.expectEqual(.timeline, state.workspace.main_view);
+    try std.testing.expectEqualStrings("core", state.workspace.space_id.?);
+    try std.testing.expect(!tester.hasText("Rooms in this Space"));
 }
 
 test "the settings switches presets, customizes density and accent, and resets cleanly" {
