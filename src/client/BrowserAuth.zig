@@ -303,7 +303,22 @@ const Listener = struct {
             accepting.cancel(io);
             self.connections.cancel(io);
         }
-        try self.done.waitTimeout(io, timeout.toDeadline(io));
+        const deadline = timeout.toDeadline(io);
+        // Zig 0.17.0 returns `error.Timeout` on spurious futex wakeups, including the cancellation
+        // signal on Linux; retry until either cancellation is observed or the deadline expires.
+        while (true) {
+            self.done.waitTimeout(io, deadline) catch |err| switch (err) {
+                error.Timeout => {
+                    try io.checkCancel();
+                    if (deadline.toDurationFromNow(io)) |remaining| {
+                        if (remaining.raw.nanoseconds <= 0) return error.Timeout;
+                    }
+                    continue;
+                },
+                error.Canceled => return error.Canceled,
+            };
+            break;
+        }
         return std.mem.concat(a, u8, &.{ loopback, self.target orelse return error.ListenerFailed });
     }
 
@@ -432,6 +447,8 @@ test "the wait for the browser ends by itself, or when it is canceled, and close
         const short: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(20), .clock = .awake } };
         try std.testing.expectError(error.Timeout, listener.wait(io, a, short));
         var waiting = try io.concurrent(Listener.wait, .{ &listener, io, a, default_timeout });
+        // Let the task block inside `waitTimeout` so cancellation interrupts the live futex wait.
+        try std.Io.sleep(io, .fromMilliseconds(20), .awake);
         try std.testing.expectError(error.Canceled, waiting.cancel(io));
         break :blk listener.server.socket.address;
     };
