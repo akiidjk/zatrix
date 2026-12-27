@@ -529,7 +529,7 @@ pub const System = struct {
     }
 
     pub fn heading(self: System, c: *ui.Context, title: []const u8) void {
-        ui.text(c, title, .{ .size = self.title, .weight = .bold });
+        ui.text(c, title, .{ .size = self.title, .weight = .bold, .wrap = true });
     }
 
     pub fn primary(self: System, c: *ui.Context, label: []const u8) bool {
@@ -573,11 +573,11 @@ pub const System = struct {
             defer top.end();
             ui.text(c, label, .{ .size = self.scaleFont(12), .weight = .medium, .color = c.theme.text });
             ui.key(c, "secret-toggle");
-            const toggle = ui.div(c).px(5).py(1).rounded(radii.sm).hover(self.tokens.surface_high).control();
-            const hit = c.interact(toggle.index, .{ .focusable = true });
-            c.addA11y(toggle.index, .button, if (revealed.*) self.t("Hide password") else self.t("Show password"), "", false, true);
+            const reveal = ui.div(c).px(5).py(1).rounded(radii.sm).hover(self.tokens.surface_high).control();
+            const hit = c.interact(reveal.index, .{ .focusable = true });
+            c.addA11y(reveal.index, .button, if (revealed.*) self.t("Hide password") else self.t("Show password"), "", false, true);
             ui.text(c, if (revealed.*) self.t("Hide") else self.t("Show"), .{ .size = 11, .weight = .medium, .color = self.tokens.on_surface_variant });
-            toggle.end();
+            reveal.end();
             if (hit.clicked) {
                 revealed.* = !revealed.*;
                 c.changed = true;
@@ -1381,9 +1381,22 @@ pub fn revealFocus(c: *ui.Context) void {
 }
 
 /// NanoUI's choice of one, which the keyboard does not reach by itself.
+/// A toggle whose label wraps when the window is narrow, instead of running past its card.
+pub fn toggle(c: *ui.Context, title: []const u8, value: *bool) bool {
+    const box: u32 = @intCast(c.nodes.items.len);
+    const changed = ui.toggle(c, title, value);
+    c.node(box).style.width = .fill;
+    const label_idx = c.node(c.node(box).first_child).next;
+    c.node(label_idx).style.grow = 1;
+    c.node(label_idx).style.min_width = 0;
+    c.node(label_idx).content.text.style.wrap = true;
+    return changed;
+}
+
 pub fn segmented(c: *ui.Context, options: []const []const u8, selected: *usize) bool {
     const box: u32 = @intCast(c.nodes.items.len);
     var changed = ui.segmented(c, options, selected);
+    c.node(box).style.wrap_rows = 4;
     var part = c.node(box).first_child;
     for (0..options.len) |index| {
         if (c.interact(part, .{ .focusable = true }).clicked and selected.* != index) {

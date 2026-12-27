@@ -330,7 +330,7 @@ pub fn view(
             const card = design.sectionCard(c, sys);
             defer card.end();
             ui.text(c, sys.t("Recent rooms"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-            _ = ui.toggle(c, sys.t("Show recent rooms bar"), &self.show_breadcrumbs);
+            _ = design.toggle(c, sys.t("Show recent rooms bar"), &self.show_breadcrumbs);
             hint(c, sys, sys.t("The last rooms you opened, above the room list. They are forgotten when Zatrix closes."));
         },
         .connection => if (ConnectionStates.view(c, sys, e2ee.connection)) {
@@ -495,7 +495,7 @@ fn viewThemes(self: *Settings, c: *ui.Context, sys: design.System, preset: *usiz
         ui.text(c, sys.t("Mono and Cobalt are dark, Paper is light."), .{ .size = 12, .color = tk.on_surface_variant });
         ui.spacer(c);
         // Paper while the system is light, and Mono while it is dark.
-        if (ui.toggle(c, sys.t("Follow the system"), &custom.follow_system_theme)) {
+        if (design.toggle(c, sys.t("Follow the system"), &custom.follow_system_theme)) {
             if (custom.follow_system_theme) custom.palette = null;
             self.part = null;
             self.saved_notice = true;
@@ -820,15 +820,15 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
         if (self.system_notifications == .failing) {
             ui.text(c, sys.t("The last notification could not be shown. The system may not allow it."), .{ .size = 12, .color = tk.warning, .wrap = true });
         }
-        _ = ui.toggle(c, sys.t("Desktop notifications"), &self.desktop_notifications);
-        _ = ui.toggle(c, sys.t("Notification sounds"), &self.notification_sounds);
+        _ = design.toggle(c, sys.t("Desktop notifications"), &self.desktop_notifications);
+        _ = design.toggle(c, sys.t("Notification sounds"), &self.notification_sounds);
         design.hLine(c, tk.outline_variant);
         ui.text(c, sys.t("What a notification shows"), .{ .size = 13, .weight = .medium });
         var shows_sender = self.notification_mode >= 1;
         var shows_text = self.notification_mode == 2;
         // The text says little without who wrote it.
-        if (ui.toggle(c, sys.t("Show sender name"), &shows_sender)) self.notification_mode = @intFromBool(shows_sender);
-        if (ui.toggle(c, sys.t("Show message preview"), &shows_text)) self.notification_mode = if (shows_text) 2 else 1;
+        if (design.toggle(c, sys.t("Show sender name"), &shows_sender)) self.notification_mode = @intFromBool(shows_sender);
+        if (design.toggle(c, sys.t("Show message preview"), &shows_text)) self.notification_mode = if (shows_text) 2 else 1;
         if (self.notification_mode == 2) {
             ui.text(c, sys.t("The system may store notification text, including text of encrypted messages."), .{ .size = 12, .color = tk.warning, .wrap = true });
         }
@@ -899,9 +899,9 @@ fn viewAccessibility(_: *Settings, c: *ui.Context, sys: design.System, custom: *
     const card = design.sectionCard(c, sys);
     defer card.end();
     ui.text(c, sys.t("Accessibility"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-    if (ui.toggle(c, sys.t("High contrast borders"), &custom.high_contrast)) c.changed = true;
-    if (ui.toggle(c, sys.t("Reduce motion"), &custom.reduced_motion)) c.changed = true;
-    if (ui.toggle(c, sys.t("Right-to-left (RTL) layout"), &custom.rtl)) c.changed = true;
+    if (design.toggle(c, sys.t("High contrast borders"), &custom.high_contrast)) c.changed = true;
+    if (design.toggle(c, sys.t("Reduce motion"), &custom.reduced_motion)) c.changed = true;
+    if (design.toggle(c, sys.t("Right-to-left (RTL) layout"), &custom.rtl)) c.changed = true;
 }
 
 fn viewChat(c: *ui.Context, sys: design.System, chat: *design.Chat, compact: bool) void {
@@ -913,25 +913,25 @@ fn viewChat(c: *ui.Context, sys: design.System, chat: *design.Chat, compact: boo
         const card = design.sectionCard(c, sys);
         defer card.end();
         ui.text(c, sys.t("Writing"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-        _ = ui.toggle(c, sys.t("Enter sends the message"), &chat.enter_sends);
+        _ = design.toggle(c, sys.t("Enter sends the message"), &chat.enter_sends);
         hint(c, sys, if (chat.enter_sends) sys.t("Shift+Enter starts a new line.") else sys.fmt(c, "{s} sends. Enter starts a new line.", .{sys.keys("Enter")}));
     }
     {
         const card = design.sectionCard(c, sys);
         defer card.end();
         ui.text(c, sys.t("Messages"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-        _ = ui.toggle(c, sys.t("Show avatars"), &chat.avatars);
-        _ = ui.toggle(c, sys.t("Group messages of the same author"), &chat.grouped);
-        _ = ui.toggle(c, sys.t("Format Markdown"), &chat.markdown);
+        _ = design.toggle(c, sys.t("Show avatars"), &chat.avatars);
+        _ = design.toggle(c, sys.t("Group messages of the same author"), &chat.grouped);
+        _ = design.toggle(c, sys.t("Format Markdown"), &chat.markdown);
         hint(c, sys, sys.t("Bold, lists, code, quotes and links. Otherwise texts show as they were typed."));
-        _ = ui.toggle(c, sys.t("Show actions under the pointer"), &chat.hover_actions);
+        _ = design.toggle(c, sys.t("Show actions under the pointer"), &chat.hover_actions);
         hint(c, sys, sys.t("They are always in the menu of a message: right-click it."));
     }
     {
         const card = design.sectionCard(c, sys);
         defer card.end();
         ui.text(c, sys.t("Pictures"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-        _ = ui.toggle(c, sys.t("Load pictures automatically"), &chat.auto_pictures);
+        _ = design.toggle(c, sys.t("Load pictures automatically"), &chat.auto_pictures);
         hint(c, sys, sys.t("Up to 8 MB each, once they are in view."));
         choice(c, sys, sys.t("Largest size"), &.{ sys.t("Small"), sys.t("Medium"), sys.t("Large") }, &chat.picture_size, compact);
     }
@@ -989,10 +989,10 @@ fn viewPrivacy(self: *Settings, c: *ui.Context, sys: design.System) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
     ui.text(c, sys.t("Privacy"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-    _ = ui.toggle(c, sys.t("Send read receipts"), &self.send_read_receipts);
-    _ = ui.toggle(c, sys.t("Show typing indicators"), &self.show_typing);
-    _ = ui.toggle(c, sys.t("Link previews"), &self.show_link_previews);
-    if (self.show_link_previews) _ = ui.toggle(c, sys.t("Link previews in encrypted rooms"), &self.encrypted_link_previews);
+    _ = design.toggle(c, sys.t("Send read receipts"), &self.send_read_receipts);
+    _ = design.toggle(c, sys.t("Show typing indicators"), &self.show_typing);
+    _ = design.toggle(c, sys.t("Link previews"), &self.show_link_previews);
+    if (self.show_link_previews) _ = design.toggle(c, sys.t("Link previews in encrypted rooms"), &self.encrypted_link_previews);
     ui.text(c, sys.t("Your homeserver opens the linked page, not this device. In an encrypted room, it learns the link that way."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
 }
 

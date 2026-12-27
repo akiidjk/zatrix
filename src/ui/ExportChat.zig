@@ -463,7 +463,7 @@ pub fn view(self: *ExportChat, c: *ui.Context, sys: design.System, env: Env) voi
         const first = @intFromBool(env.loaded == null);
         if (env.loaded == null and self.scope == .loaded) self.scope = .last_1000;
         choose(c, sys, sys.t("Messages"), &.{ sys.t("Loaded"), sys.t("Last 100"), sys.t("Last 1,000"), sys.t("All stored") }, Scope, &self.scope, first);
-        _ = ui.toggle(c, sys.t("Include message metadata"), &self.metadata);
+        _ = design.toggle(c, sys.t("Include message metadata"), &self.metadata);
         note(c, tk.on_surface_variant, sys.t("Metadata is user IDs, event IDs and times. Only messages stored on this device are exported, without the files attached to them."));
     }
     if (room.encrypted) note(c, tk.warning, sys.t("This room is encrypted, but the exported file is not. Everyone who gets the file can read the messages."));

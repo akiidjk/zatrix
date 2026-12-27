@@ -824,10 +824,10 @@ pub const State = struct {
             const form_card = ui.div(c).column().wFull().p(if (c.size.w < 460) 16 else 22).gap(system.gap).rounded(system.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
             defer form_card.end();
             {
-                const intro = ui.div(c).column().gap(4).pb(2);
+                const intro = ui.div(c).column().wFull().gap(4).pb(2);
                 defer intro.end();
                 system.heading(c, if (self.registering) system.t("Create a Matrix account") else system.t("Sign in to Matrix"));
-                ui.text(c, if (self.registering) system.t("Choose a username on your homeserver.") else system.t("Use your existing Matrix account."), .{ .color = c.theme.muted, .size = 13 });
+                ui.text(c, if (self.registering) system.t("Choose a username on your homeserver.") else system.t("Use your existing Matrix account."), .{ .color = c.theme.muted, .size = 13, .wrap = true });
             }
             const server_enter = system.field(c, &self.server, system.t("Homeserver"), "https://matrix.example.org", false);
             const offer = self.currentOffer();
