@@ -78,7 +78,7 @@ jobs:
           security default-keychain -d user -s "$keychain"
           zig build test-secret-store
 
-  crypto:
+  crypto-debug:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     strategy:
@@ -86,7 +86,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -94,7 +94,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
           version: '0.17.1'
-          cache-size-limit: 6144
+          cache-size-limit: 4096
       - name: Install the Rust toolchain pinned by the SDK
         shell: bash
         run: |
@@ -104,23 +104,53 @@ jobs:
       - name: Install the decoders
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-      - run: zig build ci -Dcrypto=true -Drequire-decoders=true
+      - env:
+          # Avoid unoptimized Rust PBKDF2/Argon2 bottlenecks during Zig Debug test runs.
+          CARGO_PROFILE_DEV_OPT_LEVEL: '1'
+        run: zig build ci -Dcrypto=true -Drequire-decoders=true
+
+  crypto-release:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: '0.17.1'
+          cache-size-limit: 4096
+      - name: Install the Rust toolchain pinned by the SDK
+        shell: bash
+        run: |
+          zig build --fetch -Dcrypto=true
+          cd zig-pkg/matrix_sdk-*/crypto/ffi
+          rustup toolchain install --no-self-update
+      - name: Install the decoders
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
       - run: zig build ci -Dcrypto=true -Doptimize=ReleaseSafe -Drequire-decoders=true
 
   # The only check that main requires. It always runs, because a check that never reports blocks a merge.
   passed:
     name: CI passed
-    needs: [changes, verify, crypto]
+    needs: [changes, verify, crypto-debug, crypto-release]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
-          RESULT: code=${{ needs.changes.outputs.code }} changes=${{ needs.changes.result }} verify=${{ needs.verify.result }} crypto=${{ needs.crypto.result }}
+          RESULT: code=${{ needs.changes.outputs.code }} changes=${{ needs.changes.result }} verify=${{ needs.verify.result }} crypto-debug=${{ needs.crypto-debug.result }} crypto-release=${{ needs.crypto-release.result }}
         run: |
           echo "$RESULT"
           case "$RESULT" in
-            "code=true changes=success verify=success crypto=success") ;;
-            "code=false changes=success verify=skipped crypto=skipped") ;;
+            "code=true changes=success verify=success crypto-debug=success crypto-release=success") ;;
+            "code=false changes=success verify=skipped crypto-debug=skipped crypto-release=skipped") ;;
             *) exit 1 ;;
           esac
