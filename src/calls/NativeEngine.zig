@@ -159,6 +159,7 @@ fn shutdown(ctx: *anyopaque, _: Io) void {
 }
 
 fn start(self: *NativeEngine) Error!void {
+    if (builtin.os.tag != .linux) return error.Unavailable;
     const io = self.io;
     const file = sharedFile(io, mailbox_bytes * track_slots) catch return error.Unavailable;
     defer file.close(io);
