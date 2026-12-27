@@ -8,6 +8,7 @@ const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Avatars = @import("Avatars.zig");
+const Presence = @import("Presence.zig");
 const Dialog = @import("Dialog.zig");
 const NewMessage = @import("NewMessage.zig");
 const Moderation = @This();
@@ -149,7 +150,7 @@ fn drop(self: *Moderation) void {
     self.notice = null;
 }
 
-fn select(self: *Moderation, user_id: ?Text) void {
+pub fn select(self: *Moderation, user_id: ?Text) void {
     const next: ?[]u8 = if (user_id) |id| gpa.dupe(u8, id) catch return else null;
     if (self.member) |old| gpa.free(old);
     self.member = next;
@@ -351,6 +352,7 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
         defer column.end();
         ui.text(c, design.clip(name orelse user_id), .{ .size = sys.scaleFont(15), .weight = .semibold, .truncate = .ellipsis });
         note(c, sys, if (std.mem.eql(u8, user_id, me)) sys.t("You") else if (in_room) sys.t("In this room") else sys.t("Not in this room"));
+        if (env.worker.presenceOf(user_id)) |entry| Presence.line(c, sys, entry, 12);
     }
     const id_row = ui.div(c).row().wFull().gap(8).itemsCenter();
     const id_text = ui.div(c).grow();
@@ -561,9 +563,11 @@ pub fn person(c: *ui.Context, sys: design.System, avatars: *Avatars, user_id: Te
     const label = design.clip(display_name orelse user_id);
     const row = ui.div(c).row().wFull().gap(10).itemsCenter().control();
     const interaction = c.interact(row.index, .{ .focusable = true });
-    c.addA11y(row.index, .button, label, "", false, true);
+    const presence = if (avatars.worker) |worker| worker.presenceOf(user_id) else null;
+    c.addA11y(row.index, .button, if (presence) |entry| c.print("{s}, {s}", .{ label, sys.tr(Presence.label(entry)) }) else label, "", false, true);
     const avatar = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
     avatars.view(c, avatar, user_id, @import("../Workspace.zig").initial(label), 28, sys.radius, 10);
+    if (presence) |entry| Presence.mark(c, sys, entry.presence, 28);
     avatar.end();
     const column = ui.div(c).column().grow().gap(1);
     ui.text(c, label, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });

@@ -97,10 +97,10 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             if (waiting > max_waiting) continue;
             ui.key(c, c.print("home-new:{s}", .{room.id}));
             const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();
-            design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, detail(c, sys, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread);
+            design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, detail(c, sys, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread, null);
             row.end();
             pick(c, row, room.id, data.is_live, &action);
-            design.describeRoom(c, sys, row, room.encrypted, room.marked_unread, false);
+            design.describeRoom(c, sys, row, room.encrypted, room.marked_unread, false, null);
         };
         if (waiting > max_waiting) ui.text(c, sys.fmt(c, "And {d} more, in the list of rooms", .{waiting - max_waiting}), .{ .size = 12, .color = tk.on_surface_variant });
         if (waiting == 0) {

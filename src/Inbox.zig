@@ -13,6 +13,8 @@ pub const PushRules = @import("client/PushRules.zig");
 pub const Moderation = @import("client/Moderation.zig");
 const Search = @import("client/Search.zig");
 pub const Devices = @import("client/Devices.zig");
+pub const Account = @import("client/Account.zig");
+pub const Presence = @import("client/Presence.zig");
 const Direct = @import("client/Direct.zig");
 pub const Ignored = @import("client/Ignored.zig");
 pub const Polls = @import("client/Polls.zig");
@@ -721,6 +723,7 @@ pub const Worker = struct {
         verifications: ?Verifications = null,
         typing_updates: std.ArrayList(TypingUpdate) = .empty,
         receipts: Receipts = .{},
+        presence: Presence = .{},
         outbox_report: OutboxReport = .unchanged,
         notices: Notices.List = .empty,
 
@@ -732,6 +735,7 @@ pub const Worker = struct {
             for (self.typing_updates.items) |*tu| tu.deinit();
             self.typing_updates.deinit(gpa);
             self.receipts.deinit();
+            self.presence.deinit();
             if (self.verifications) |*snapshot| snapshot.deinit();
             self.* = .{ .kind = .storage_failed };
         }
@@ -799,6 +803,11 @@ pub const Worker = struct {
     syncs: u64 = 0,
     typing_rooms: std.StringHashMapUnmanaged([][]u8) = .empty,
     receipts: Receipts = .{},
+    presence: Presence = .{},
+    /// What every sync says about the user, who chose it. A sync that says nothing marks them online.
+    sync_presence: ?Presence.State = null,
+    /// False if the server calls the user offline while they sync, so what it says of others counts for nothing.
+    has_presence: bool = true,
     /// What to notify since the UI last took it. Free with `Notices.free`.
     notices: Notices.List = .empty,
     /// The first sync of a worker brings what happened while it did not run, so it notifies nothing.
@@ -1002,6 +1011,30 @@ pub const Worker = struct {
     pub fn roomTyping(self: *const Worker, room_id: Text) []const []const u8 {
         const list = self.typing_rooms.get(room_id) orelse return &.{};
         return @ptrCast(list);
+    }
+
+    /// Null too for a user whose presence is hidden, because they are ignored or it may be old.
+    pub fn presenceOf(self: *const Worker, user_id: Text) ?Presence.Entry {
+        if (self.offline or Ignored.has(self.rooms.ignored, user_id)) return null;
+        return self.presence.users.get(user_id);
+    }
+
+    /// Keeps what a finished request says about presence.
+    fn notePresence(self: *Worker, action: *const Action, now_ms: i64) void {
+        const me = if (self.last_key) |key| key.user_id else return;
+        switch (action.request) {
+            .get_presence => |r| if (action.outcome.? == .presence) {
+                const status = action.outcome.?.presence;
+                if (std.mem.eql(u8, r.user_id, me)) self.has_presence = status.presence != .offline or self.sync_presence != null;
+                if (self.has_presence) self.presence.put(r.user_id, status, now_ms) catch {};
+            },
+            .set_presence => |r| if (action.outcome.? == .done) {
+                self.sync_presence = if (r.presence == .online) null else r.presence;
+                const known = if (self.presence.users.get(me)) |entry| entry.status_msg else null;
+                self.presence.put(me, .{ .presence = r.presence, .status_msg = if (r.status_msg) |text| @constCast(text) else known }, now_ms) catch {};
+            },
+            else => {},
+        }
     }
 
     fn extractMembers(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, avatars: *std.StringHashMapUnmanaged(Text)) ![]const RoomMember {
@@ -1507,6 +1540,8 @@ pub const Worker = struct {
         if (try Direct.run(io, a, http, ctx.session, action.request)) |outcome| return outcome;
         if (try RoomActions.run(io, a, http, ctx.session, db, action.request)) |outcome| return outcome;
         if (try Devices.run(io, a, http, ctx.session, &action.request)) |outcome| return outcome;
+        if (try Account.run(io, a, http, ctx.session, &action.request)) |outcome| return outcome;
+        if (try Presence.run(io, a, http, ctx.session, action.request)) |outcome| return outcome;
         return self.crypto.run(.{ .io = io, .a = a, .http = http, .session = ctx.session, .rooms = &self.client.?.store }, action.request);
     }
 
@@ -1604,6 +1639,8 @@ pub const Worker = struct {
             while (true) {
                 const outcome: Action.Outcome = self.runAction(io, ctx, db, action) catch |err| .{ .failed = .fromError(err) };
                 action.outcome = outcome;
+                // Nothing may use the session anymore, or it would look like one that expired.
+                if (outcome == .deactivated) return self.invalidate(io, ctx, Account.farewell(outcome.deactivated), save_status.*);
                 if (outcome != .failed) break;
                 // A step is canceled only to shut down.
                 if (outcome.failed.kind == .canceled) return self.goOffline(save_status.*);
@@ -1787,6 +1824,7 @@ pub const Worker = struct {
                 .reconcile_needed_update = reconcile_needed_update,
                 .typing_updates = typing_updates,
                 .receipts = .collect(update, ctx.session.user_id),
+                .presence = .collect(update, std.Io.Clock.real.now(io).toMilliseconds()),
                 .notices = notices,
             };
         }
@@ -1910,9 +1948,9 @@ pub const Worker = struct {
 
     /// Runs ONLY `SyncClient.next`. Isolated from SQLite, `sendText`, and `refreshAndSave` so
     /// cancelling an idle long-poll can never interrupt writes or token rotation.
-    fn runSyncPoll(self: *Worker) SyncPollResult {
+    fn runSyncPoll(self: *Worker, presence: ?Presence.State) SyncPollResult {
         defer self.done.store(true, .release);
-        const out = self.client.?.next(.{}) catch |err| {
+        const out = self.client.?.next(.{ .set_presence = presence }) catch |err| {
             return if (err == error.Canceled) .canceled else .transport_failed;
         };
         return switch (out) {
@@ -1935,7 +1973,7 @@ pub const Worker = struct {
         }
     }
 
-    fn applyWorkResult(self: *Worker, result_in: WorkResult, remembered: bool) bool {
+    fn applyWorkResult(self: *Worker, result_in: WorkResult, remembered: bool, now_ms: i64) bool {
         var result = result_in;
         self.applySaveStatus(result.save_status, remembered);
         switch (result.reconcile_needed_update) {
@@ -1976,11 +2014,17 @@ pub const Worker = struct {
         result.typing_updates.deinit(gpa);
         self.receipts.merge(&result.receipts);
         result.receipts.deinit();
+        if (result.presence.users.count() > 0) self.has_presence = true;
+        self.presence.merge(&result.presence);
+        result.presence.deinit();
         // Dropping a notification under memory pressure loses nothing.
         if (self.notices.appendSlice(session_mod.zeroing_gpa, result.notices.items)) |_| {
             result.notices.deinit(session_mod.zeroing_gpa);
         } else |_| Notices.free(&result.notices);
-        for (result.completed_actions.items) |action| self.completeAction(action);
+        for (result.completed_actions.items) |*action| {
+            self.notePresence(action, now_ms);
+            self.completeAction(action.*);
+        }
         result.completed_actions.deinit(gpa);
         if (result.completed_commands.items.len > 0) {
             if (self.completed_commands.items.len == 0) {
@@ -2131,7 +2175,7 @@ pub const Worker = struct {
                 if (!self.done.load(.acquire)) return false;
                 const result = work.future.await(io);
                 self.active_job = .none;
-                if (self.applyWorkResult(result, remembered)) changed = true;
+                if (self.applyWorkResult(result, remembered, std.Io.Clock.real.now(io).toMilliseconds())) changed = true;
             },
             .sync_poll => |*job| {
                 if (self.done.load(.acquire)) {
@@ -2235,7 +2279,7 @@ pub const Worker = struct {
         }
 
         self.done.store(false, .monotonic);
-        const future = io.concurrent(runSyncPoll, .{self}) catch {
+        const future = io.concurrent(runSyncPoll, .{ self, self.sync_presence }) catch {
             self.offline = true;
             return changed;
         };
@@ -2292,6 +2336,7 @@ pub const Worker = struct {
         }
         self.typing_rooms.deinit(gpa);
         self.receipts.deinit();
+        self.presence.deinit();
         self.crypto.deinit();
         self.dropClient();
         if (self.http) |*http| http.deinit();
@@ -2897,7 +2942,7 @@ fn finishActiveJob(worker: *Worker, io: std.Io, remembered: bool) !bool {
                 .work => |*work| {
                     const res = work.future.await(io);
                     worker.active_job = .none;
-                    return worker.applyWorkResult(res, remembered);
+                    return worker.applyWorkResult(res, remembered, std.Io.Clock.real.now(io).toMilliseconds());
                 },
                 .sync_poll => |*job| {
                     const res = job.await(io);

@@ -54,8 +54,9 @@ env -i \
 
 cat >"$tmp/expected" <<EOF
 Ready
-Notify Zatrix 0 [Room <b>] [&lt;a href=x&gt;&amp;&lt;/a&gt;] [] -1 category=im.received sound-name=message-new-instant
+Notify Zatrix 0 [Room <b>] [&lt;a href=x&gt;&amp;&lt;/a&gt;] ['default', 'Open'] -1 category=im.received sound-name=message-new-instant
 Notify Zatrix 7 [Room] [1 < 2] [] -1 category=im.received suppress-sound=True
 Close 7
+Notify Zatrix 0 [quit] [] [] -1 category=im.received suppress-sound=True
 EOF
 diff -u "$tmp/expected" "$tmp/log"

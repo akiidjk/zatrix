@@ -15,14 +15,16 @@ XML = """<node><interface name="org.freedesktop.Notifications">
 <arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="out"/>
 </method>
 <method name="CloseNotification"><arg type="u" direction="in"/></method>
+<signal name="NotificationClosed"><arg type="u"/><arg type="u"/></signal>
+<signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
 </interface></node>"""
 
 log = open(sys.argv[1], "a", buffering=1)
-capabilities = ["body", "body-markup"]
+capabilities = ["body", "body-markup", "actions"]
 unanswered = []
 
 
-def call(_conn, _sender, _path, _interface, method, parameters, invocation):
+def call(conn, _sender, path, interface, method, parameters, invocation):
     args = parameters.unpack()
     if method == "GetCapabilities":
         invocation.return_value(GLib.Variant("(as)", (capabilities,)))
@@ -38,7 +40,20 @@ def call(_conn, _sender, _path, _interface, method, parameters, invocation):
     hints = " ".join(f"{key}={value}" for key, value in sorted(hints.items()))
     log.write(f"Notify {app} {replaces} [{summary}] [{body}] {actions} {expire} {hints}\n")
     capabilities[:] = ["body"]
-    invocation.return_value(GLib.Variant("(u)", (replaces or 7,)))
+    shown = replaces or 7
+    invocation.return_value(GLib.Variant("(u)", (shown,)))
+    if actions:
+        for name, value in (
+            ("ActionInvoked", GLib.Variant("(us)", (99, "default"))),
+            ("ActionInvoked", GLib.Variant("(us)", (shown, "other"))),
+            ("ActionInvoked", GLib.Variant("(s)", ("default",))),
+            ("ActionInvoked", GLib.Variant("(us)", (shown, "default"))),
+            ("NotificationClosed", GLib.Variant("(uu)", (shown, 2))),
+        ):
+            conn.emit_signal(None, path, interface, name, value)
+    if summary == "quit":
+        conn.flush_sync(None)
+        loop.quit()
 
 
 def acquired(connection, _name):
@@ -51,4 +66,5 @@ def ready(_connection, _name):
 
 
 Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.Notifications", Gio.BusNameOwnerFlags.NONE, acquired, ready, None)
-GLib.MainLoop().run()
+loop = GLib.MainLoop()
+loop.run()

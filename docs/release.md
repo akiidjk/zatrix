@@ -39,6 +39,7 @@ A package can recommend, but need not require:
 
 - Archives ship no third-party notices for the Rust crates statically linked into the encryption library, or for other bundled dependencies.
 - macOS and Windows binaries are not signed or notarized.
+- The macOS archives hold a bare binary and no app bundle, so they have no desktop notifications.
 
 ## Prerequisites
 

@@ -99,7 +99,7 @@ pub fn complete(self: *RemoveDevices, action: *const Inbox.Action) bool {
     self.running = null;
     switch (action.outcome.?) {
         .done => self.close(),
-        .removal_challenge => |challenge| {
+        .challenge => |challenge| {
             const a = self.arena.allocator();
             self.session = if (challenge.session) |session| a.dupe(u8, session) catch null else null;
             self.stage = switch (challenge.stage) {

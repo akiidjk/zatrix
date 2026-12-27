@@ -16,6 +16,8 @@ const Direct = @import("Direct.zig");
 const SpaceChildren = @import("SpaceChildren.zig");
 const Ignored = @import("Ignored.zig");
 const Devices = @import("Devices.zig");
+const Account = @import("Account.zig");
+const Presence = @import("Presence.zig");
 const Action = @This();
 const Text = []const u8;
 
@@ -125,6 +127,14 @@ pub const Request = union(enum) {
     /// Other users can see the name.
     rename_device: struct { device_id: Text, name: Text },
     remove_devices: Devices.Remove,
+    change_password: Account.ChangePassword,
+    /// Cannot be undone, and ends the session.
+    deactivate_account: Account.Deactivate,
+
+    /// Whether a user is online, for one that no sync told about.
+    get_presence: struct { user_id: Text },
+    /// How others see the user. The syncs that follow keep it so.
+    set_presence: Presence.Set,
 
     fetch_media: struct {
         source: matrix.media_events.Source,
@@ -294,8 +304,11 @@ pub const Outcome = union(enum) {
     devices: []const Crypto.Device,
     server_devices: []const matrix.devices.Device,
     account: Devices.Account,
-    /// Nothing was removed yet. Repeat the request with `auth`.
-    removal_challenge: Devices.Challenge,
+    /// Nothing was removed or changed yet. Repeat the request with `auth`.
+    challenge: Devices.Challenge,
+    /// The account is gone, and the session with it.
+    deactivated: matrix.account.UnbindResult,
+    presence: matrix.presence.Status,
     /// Repeat the request with the account password.
     password_required: struct { wrong_password: bool },
     /// The server asks for a login stage other than the password.
@@ -369,6 +382,8 @@ pub const Failure = struct {
         file,
         file_exists,
         address_taken,
+        /// The server refused a new password.
+        weak_password,
         no_thumbnail,
         internal,
 
@@ -388,6 +403,7 @@ pub const Failure = struct {
                 .too_large => i18n.mark("too large"),
                 .storage => i18n.mark("storage error"),
                 .address_taken => i18n.mark("another room has this address"),
+                .weak_password => i18n.mark("the password is too weak"),
                 .crypto_disabled => i18n.mark("this build has no encryption"),
                 .crypto_unavailable => i18n.mark("the encryption keys are not open"),
                 .crypto => i18n.mark("encryption error"),
@@ -508,16 +524,19 @@ pub fn fail(self: *Action, kind: Failure.Kind) void {
 }
 
 /// Secrets that the request carries. They live in this action's arena.
-fn secrets(self: *const Action) [1]?Text {
-    return .{switch (self.request) {
+fn secrets(self: *const Action) [2]?Text {
+    return .{ switch (self.request) {
         .bootstrap_cross_signing => |r| r.password,
         .enable_backup => |r| r.recovery_key,
         .recover => |r| r.recovery_key,
         .save_recovery_key => |r| r.recovery_key,
         inline .export_room_keys, .import_room_keys => |r| r.passphrase,
-        .remove_devices => |r| if (r.auth) |auth| Devices.password(auth) else null,
+        .change_password => |r| r.new_password,
         else => null,
-    }};
+    }, switch (self.request) {
+        inline .remove_devices, .change_password, .deactivate_account => |r| if (r.auth) |auth| Devices.password(auth) else null,
+        else => null,
+    } };
 }
 
 /// Wipes passwords, passphrases and recovery keys as soon as they were used.
@@ -568,6 +587,12 @@ test "cloned requests own their slices and wipe their secrets" {
     try std.testing.expect(removal.hasSecrets());
     removal.wipeSecrets();
     try std.testing.expect(std.mem.allEqual(u8, removal.request.remove_devices.auth.?.password.password, 0));
+
+    var change = try init(4, .{ .change_password = .{ .new_password = "new", .auth = .{ .password = .{ .user = "@alice:matrix.test", .password = "old" } } } });
+    defer change.deinit();
+    change.wipeSecrets();
+    try std.testing.expect(std.mem.allEqual(u8, change.request.change_password.new_password, 0));
+    try std.testing.expect(std.mem.allEqual(u8, change.request.change_password.auth.?.password.password, 0));
 
     var create = try init(2, .{ .create_room = .{ .options = .{ .invite = &.{ "@bob:matrix.test", "@eve:matrix.test" } }, .encrypted = true } });
     defer create.deinit();

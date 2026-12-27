@@ -25,7 +25,7 @@ pub const Account = union(enum) {
     oauth_unusable,
 };
 
-/// What the server wants before it removes the devices.
+/// What the server wants before it does what was asked.
 pub const Challenge = struct {
     session: ?Text,
     stage: union(enum) {
@@ -60,7 +60,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: 
     }
 }
 
-fn errcode(reason: matrix.devices.Failure) Text {
+pub fn errcode(reason: matrix.rooms.Failure) Text {
     return if (reason == .matrix_error) reason.matrix_error.value.errcode else "";
 }
 
@@ -86,39 +86,47 @@ fn remove(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: *
     const own = session.device_id orelse return refused;
     for (request.device_ids) |id| if (std.mem.eql(u8, id, own)) return refused;
 
-    var auth = request.auth;
-    while (true) {
-        const challenge = switch (try matrix.devices.remove(http, a, session, request.device_ids, auth, .{})) {
-            .removed => return .done,
-            .uia_required => |challenge| challenge,
-            .failed => |reason| return .{ .failed = removeFailure(io, request, reason) },
-        };
-        const next = try nextStage(a, session.base_url, challenge);
-        // Nothing to ask the user. One that was refused is not tried again.
-        if (next == .dummy and (auth == null or auth.? != .dummy)) {
-            auth = .{ .dummy = .{ .session = challenge.session } };
-            continue;
-        }
-        return .{
-            .removal_challenge = .{
-                .session = challenge.session,
-                .stage = switch (next) {
-                    .password => .password,
-                    .browser => |url| .{ .browser = url },
-                    .dummy, .unsupported => .unsupported,
-                },
-                .refused = if (auth) |sent| switch (sent) {
-                    .password => next == .password,
-                    // The page was left before the end.
-                    .session_only => next == .browser,
-                    else => false,
-                } else false,
-            },
-        };
-    }
+    while (true) switch (try matrix.devices.remove(http, a, session, request.device_ids, request.auth, .{})) {
+        .removed => return .done,
+        .uia_required => |challenge| switch (try answer(a, session.base_url, challenge, request.auth)) {
+            .again => |auth| request.auth = auth,
+            .ask => |ask| return .{ .challenge = ask },
+        },
+        .failed => |reason| return .{ .failed = uiaFailure(io, &request.auth, reason) },
+    };
 }
 
-fn removeFailure(io: std.Io, request: *Remove, reason: matrix.devices.Failure) Action.Failure {
+pub const Answer = union(enum) {
+    /// Nothing to ask the user. Repeat the request with this.
+    again: uia.UiaAuth,
+    ask: Challenge,
+};
+
+/// What follows on `challenge`, which answers a request with `sent`.
+pub fn answer(a: std.mem.Allocator, base_url: Text, challenge: uia.UiaChallenge, sent: ?uia.UiaAuth) error{OutOfMemory}!Answer {
+    const next = try nextStage(a, base_url, challenge);
+    // One that was refused is not tried again.
+    if (next == .dummy and (sent == null or sent.? != .dummy)) return .{ .again = .{ .dummy = .{ .session = challenge.session } } };
+    return .{
+        .ask = .{
+            .session = challenge.session,
+            .stage = switch (next) {
+                .password => .password,
+                .browser => |url| .{ .browser = url },
+                .dummy, .unsupported => .unsupported,
+            },
+            .refused = if (sent) |auth| switch (auth) {
+                .password => next == .password,
+                // The page was left before the end.
+                .session_only => next == .browser,
+                else => false,
+            } else false,
+        },
+    };
+}
+
+/// The failure of a request that can ask for a confirmation, which `auth` answered.
+pub fn uiaFailure(io: std.Io, auth: *?uia.UiaAuth, reason: matrix.rooms.Failure) Action.Failure {
     var failure: Action.Failure = .from(reason, io);
     const is_token = reason == .invalid_access_token or for ([_]Text{ "M_UNKNOWN_TOKEN", "M_MISSING_TOKEN", "M_USER_DEACTIVATED" }) |code| {
         if (std.mem.eql(u8, errcode(reason), code)) break true;
@@ -129,9 +137,9 @@ fn removeFailure(io: std.Io, request: *Remove, reason: matrix.devices.Failure) A
         failure.session_ended = false;
     }
     // With the new token the server is asked from the start, so a password is never sent twice.
-    if (failure.refreshable) if (request.auth) |auth| {
-        if (password(auth)) |bytes| std.crypto.secureZero(u8, @constCast(bytes));
-        request.auth = null;
+    if (failure.refreshable) if (auth.*) |sent| {
+        if (password(sent)) |bytes| std.crypto.secureZero(u8, @constCast(bytes));
+        auth.* = null;
     };
     return failure;
 }

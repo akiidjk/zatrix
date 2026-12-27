@@ -4,6 +4,7 @@ const Clock = @import("Clock.zig");
 pub const Palette = @import("Palette.zig");
 const Avatars = @import("ui/Avatars.zig");
 const shortcuts = @import("shortcuts.zig");
+const Presence = @import("ui/Presence.zig");
 const DeepLink = @import("client/DeepLink.zig");
 const ui = @import("nanoui").ui;
 const Color = ui.Color;
@@ -1089,11 +1090,11 @@ pub fn unreadDot(c: *ui.Context, sys: System) void {
 }
 
 /// For a finished `row` that is one button and has a plain lock icon in it: a `lock` would be an
-/// element of its own, and the row no button anymore for screen readers. The same goes for the dot.
-pub fn describeRoom(c: *ui.Context, sys: System, row: ui.Div, encrypted: bool, marked: bool, selected: bool) void {
-    if (!encrypted and !marked and !selected) return;
+/// element of its own, and the row no button anymore for screen readers. The same goes for the dots.
+pub fn describeRoom(c: *ui.Context, sys: System, row: ui.Div, encrypted: bool, marked: bool, selected: bool, presence: ?[]const u8) void {
+    if (!encrypted and !marked and !selected and presence == null) return;
     const label = ui.access.textOf(c, c.alloc(), row.index) catch return;
-    ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}{s}{s}", .{ label, if (marked) sys.t(", " ++ marked_label) else "", if (encrypted) sys.t(", Encrypted") else "" }), .selected = selected });
+    ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}{s}{s}{s}{s}", .{ label, if (presence != null) ", " else "", presence orelse "", if (marked) sys.t(", " ++ marked_label) else "", if (encrypted) sys.t(", Encrypted") else "" }), .selected = selected });
 }
 
 pub fn hLine(c: *ui.Context, color: Color) void {
@@ -1489,6 +1490,8 @@ pub fn roomRow(
     selected: bool,
     /// The user marked it as unread. A count says more, so the dot is only for a room without one.
     marked: bool,
+    /// Of the other person in a direct chat.
+    presence: ?Presence.State,
 ) void {
     const tk = sys.tokens;
     const row = ui.div(c).row().wFull().itemsCenter().gap(10);
@@ -1497,6 +1500,7 @@ pub fn roomRow(
         const avatar = ui.div(c).size(32, 32).rounded(sys.radius).bg(if (selected) tk.surface_highest else tk.surface_high).border(tk.outline_variant).borderW(1).center();
         defer avatar.end();
         if (avatars == null or !avatars.?.picture(c, avatar, url, 32, sys.radius)) ui.text(c, initial_txt, .{ .size = 12, .weight = .bold, .color = if (muted) tk.on_surface_variant else sys.theme.text });
+        if (presence) |state| Presence.mark(c, sys, state, 32);
     }
     const meta = ui.div(c).column().grow().gap(2);
     {

@@ -93,7 +93,7 @@ To verify the live Linux Secret Service adapter (`SecretStore.platform` via `lib
 zig build test-secret-store
 ```
 
-`zig build test-notify` runs `src/notify_probe.zig` against `src/notify_server.py` (needs `python3` with PyGObject) on a private session bus that activates no service, so no notification reaches the desktop.
+`zig build test-notify` runs `src/notify_probe.zig` against `src/notify_server.py` (needs `python3` with PyGObject) on a private session bus that activates no service, so no notification reaches the desktop. The probe also receives clicks, dismissals, malformed signals and the end of the server. The adapters of macOS and Windows have no such test: their platform-free parts run everywhere, and showing and clicking a notification has to be checked by hand, on macOS from an app bundle.
 
 The tray tests in `src/ui/Tray.zig` replace the app and its icon with fakes, so no test reaches D-Bus or a system tray. Check the real icon, its menu and hiding the window by hand on each desktop.
 

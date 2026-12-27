@@ -4,6 +4,7 @@ const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
 const State = @import("main.zig").State;
 const Notify = @import("notify.zig");
+const Preferences = @import("Preferences.zig");
 const Notifications = @import("ui/Notifications.zig");
 const PushRules = @import("client/PushRules.zig");
 const session_mod = @import("session.zig");
@@ -398,6 +399,94 @@ test "reading a room, opening it and signing out close its notification" {
     try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, desk.fake.closed.items);
 }
 
+fn expectTarget(desk: *Desk, expected: ?Text) !void {
+    try desk.deliver();
+    try std.testing.expectEqual(expected != null, desk.notifications.wants_window);
+    const target = desk.notifications.target orelse return std.testing.expectEqual(null, expected);
+    try std.testing.expectEqualStrings(expected.?, if (target == .room) target.room else "");
+    desk.notifications.forgetTarget();
+    desk.notifications.wants_window = false;
+}
+
+test "a click leads to the room of its notification and takes the notification away" {
+    var desk: Desk = .{};
+    defer desk.deinit();
+    try desk.receive(&.{ try testNotice("!a:x", 1, false), try testNotice("!b:x", 1, false) }, null);
+    try expectTarget(&desk, null);
+    desk.fake.activate(2);
+    try expectTarget(&desk, "!b:x");
+    try std.testing.expectEqualSlices(u32, &.{2}, desk.fake.closed.items);
+    // A second click on the same one, and those of other programs.
+    for ([_]u32{ 2, 0, 77 }) |id| desk.fake.activate(id);
+    try expectTarget(&desk, null);
+    // The latest click counts, also if it comes while the next notification is on its way.
+    try desk.receive(&.{try testNotice("!b:x", 1, false)}, null);
+    const newest = desk.fake.shown.items[2].id;
+    desk.fake.activate(1);
+    desk.fake.activate(newest);
+    try expectTarget(&desk, "!b:x");
+}
+
+test "a click that comes before the call for its notification has returned still counts" {
+    var desk: Desk = .{};
+    defer desk.deinit();
+    desk.notifications.adapter = desk.fake.notify();
+    var list: Notices.List = .empty;
+    try list.append(session_mod.zeroing_gpa, try testNotice("!a:x", 1, false));
+    desk.notifications.receive(&list, &desk.settings, null);
+    desk.notifications.pump(io);
+    while (!desk.notifications.done.load(.acquire)) try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    // The system knows it, and the dispatcher not yet.
+    try std.testing.expectEqual(0, desk.notifications.ids.count());
+    desk.notifications.done.store(false, .release);
+    desk.fake.activate(1);
+    try std.testing.expect(!desk.notifications.settle(io));
+    try std.testing.expectEqual(null, desk.notifications.target);
+    desk.notifications.done.store(true, .release);
+    try expectTarget(&desk, "!a:x");
+}
+
+test "a dismissed notification is forgotten, and all are when the server goes away" {
+    var desk: Desk = .{};
+    defer desk.deinit();
+    try desk.receive(&.{ try testNotice("!a:x", 1, false), try testNotice("!b:x", 1, false), try testNotice("!c:x", 1, false) }, null);
+    for ([_]u32{ 1, 1, 77 }) |id| desk.fake.dismiss(id);
+    desk.fake.activate(1);
+    try expectTarget(&desk, null);
+    try std.testing.expectEqual(2, desk.notifications.ids.count());
+    // The next one is new and takes no place.
+    try desk.receive(&.{try testNotice("!a:x", 1, false)}, null);
+    try std.testing.expectEqual(0, desk.fake.shown.items[3].replaces);
+    desk.fake.events.push(.reset);
+    desk.fake.activate(2);
+    try expectTarget(&desk, null);
+    try std.testing.expectEqual(0, desk.notifications.ids.count());
+    // Nothing of another program is closed.
+    try std.testing.expectEqual(0, desk.fake.closed.items.len);
+}
+
+test "no click from before signing out leads anywhere" {
+    var desk: Desk = .{};
+    defer desk.deinit();
+    try desk.receive(&.{ try testNotice("!a:x", 1, false), try testNotice("!b:x", 1, false), try testNotice("!c:x", 1, false) }, null);
+    // One is followed too late, one is not taken in yet, and one comes before the notification is closed.
+    desk.fake.activate(1);
+    try std.testing.expect(desk.notifications.settle(io));
+    try std.testing.expect(desk.notifications.target != null);
+    desk.fake.activate(2);
+    desk.notifications.signOut(io);
+    desk.fake.activate(3);
+    try expectTarget(&desk, null);
+    try std.testing.expectEqual(0, desk.notifications.ids.count());
+    try std.testing.expectEqual(3, desk.fake.closed.items.len);
+    for (1..4) |id| desk.fake.activate(@intCast(id));
+    try expectTarget(&desk, null);
+    // The next account may be in the same room.
+    try desk.receive(&.{try testNotice("!a:x", 1, false)}, null);
+    desk.fake.activate(desk.fake.shown.items[3].id);
+    try expectTarget(&desk, "!a:x");
+}
+
 test "more rooms than the cap become one summary without names" {
     var desk: Desk = .{ .settings = .{ .notification_mode = 2 } };
     defer desk.deinit();
@@ -406,6 +495,8 @@ test "more rooms than the cap become one summary without names" {
     try std.testing.expectEqualStrings("Zatrix", desk.fake.shown.items[0].summary);
     try std.testing.expectEqualStrings("5 new messages in 4 rooms", desk.fake.shown.items[0].body);
     try std.testing.expect(desk.fake.shown.items[0].sound);
+    desk.fake.activate(1);
+    try expectTarget(&desk, "");
 }
 
 test "the room mode comes from the synced rules" {
@@ -579,6 +670,137 @@ test "the open room of a focused window notifies nothing, and a background windo
     }
     try std.testing.expectEqual(1, app.fake.closed.items.len);
     try std.testing.expect(app.script.logged("/read_markers") > read_while_focused);
+}
+
+inline fn news(comptime rooms: []const Text) Text {
+    comptime var events: Text = "";
+    inline for (rooms, 0..) |name, index| events = events ++ (if (index == 0) "" else ",") ++ room(name, said("new" ++ name, "news of " ++ name));
+    return joined(events);
+}
+
+/// Waits until `count` notifications were shown and all calls returned.
+fn waitShown(app: *App, count: usize) !void {
+    for (0..4000) |_| {
+        try app.step();
+        if (app.fake.shown.items.len == count and !app.state.workspace.notifications.isBusy()) return;
+    }
+    return error.Timeout;
+}
+
+test "clicking a notification opens its room, whatever is open, and waits for a dialog" {
+    var app: App = undefined;
+    try app.start(&.{ initialBatch(), news(&.{"other"}), news(&.{"fourth"}), news(&.{"plain"}) });
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    try app.click("plain");
+    try app.waitText("history");
+    app.tester.ctx.input.window_active = false;
+    app.script.released.store(2, .release);
+    try waitShown(&app, 1);
+    try std.testing.expectEqualStrings("!plain:matrix.test", workspace.selected.?);
+
+    app.fake.activate(1);
+    try app.waitText("news of other");
+    try std.testing.expectEqualStrings("!other:matrix.test", workspace.selected.?);
+    // The callback that raises the window did not run in this test.
+    try std.testing.expect(workspace.notifications.wants_window);
+    State.notified(&app.state);
+    try std.testing.expect(!workspace.notifications.wants_window);
+
+    // From another page with the quick switcher open.
+    app.script.released.store(3, .release);
+    try waitShown(&app, 2);
+    workspace.main_view = .home;
+    workspace.quick_switcher_open = true;
+    app.fake.activate(app.fake.shown.items[1].id);
+    try app.waitText("news of fourth");
+    try std.testing.expectEqual(.timeline, workspace.main_view);
+    try std.testing.expect(!workspace.quick_switcher_open);
+
+    // A dialog may hold something that was typed.
+    app.script.released.store(4, .release);
+    try waitShown(&app, 3);
+    workspace.settings.is_open = true;
+    app.fake.activate(app.fake.shown.items[2].id);
+    for (0..20) |_| try app.step();
+    try std.testing.expect(workspace.settings.is_open);
+    try std.testing.expectEqualStrings("!fourth:matrix.test", workspace.selected.?);
+    workspace.settings.is_open = false;
+    try app.waitText("news of plain");
+    try std.testing.expectEqualStrings("!plain:matrix.test", workspace.selected.?);
+}
+
+test "a click leads into no room that was left, and after signing out nowhere" {
+    var app: App = undefined;
+    try app.start(&.{ initialBatch(), news(&.{ "other", "fourth" }), "\"rooms\":{\"leave\":{\"!other:matrix.test\":{}}}" });
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    try app.click("plain");
+    try app.waitText("history");
+    app.tester.ctx.input.window_active = false;
+    app.script.released.store(2, .release);
+    try waitShown(&app, 2);
+    app.script.released.store(3, .release);
+    for (0..4000) |_| {
+        try app.step();
+        if (!app.tester.hasText("other")) break;
+    }
+    try std.testing.expect(!app.tester.hasText("other"));
+    app.fake.activate(1);
+    for (0..20) |_| try app.step();
+    try std.testing.expectEqualStrings("!plain:matrix.test", workspace.selected.?);
+    try std.testing.expectEqual(null, workspace.notifications.target);
+
+    workspace.notifications.wants_window = false;
+    app.fake.activate(2);
+    workspace.resetSession(io, &app.tester.ctx);
+    app.fake.activate(2);
+    for (0..100) |_| {
+        workspace.notifications.pump(io);
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    }
+    try std.testing.expect(workspace.notifications.target == null and !workspace.notifications.wants_window);
+}
+
+test "clicking the summary of many rooms opens the notifications page" {
+    var app: App = undefined;
+    try app.start(&.{ initialBatch(), news(&.{ "plain", "other", "fourth", "newer" }) });
+    defer app.deinit();
+    const workspace = &app.state.workspace;
+    try app.click("plain");
+    try app.waitText("history");
+    app.tester.ctx.input.window_active = false;
+    app.script.released.store(2, .release);
+    try waitShown(&app, 1);
+    try std.testing.expectEqualStrings("Zatrix", app.fake.shown.items[0].summary);
+    app.fake.activate(1);
+    for (0..100) |_| {
+        try app.step();
+        if (workspace.main_view == .notifications) break;
+    }
+    try std.testing.expectEqual(.notifications, workspace.main_view);
+    try std.testing.expect(workspace.notifications.wants_window);
+}
+
+test "what the user chose about notifications lasts until the next start" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    {
+        var state: State = .{ .io = io, .preview = true, .data_root = root };
+        defer state.deinit();
+        state.workspace.settings.choose(state.preferences.load(io, root).app);
+        const settings = &state.workspace.settings;
+        try std.testing.expect(settings.desktop_notifications and settings.notification_sounds and settings.notification_mode == 0);
+        settings.desktop_notifications = false;
+        settings.notification_sounds = false;
+        settings.notification_mode = 2;
+    }
+    var next: Preferences = .{};
+    const kept = next.load(io, root).app;
+    try std.testing.expect(!kept.desktop_notifications and !kept.notification_sounds);
+    try std.testing.expectEqual(2, kept.notification_mode);
 }
 
 test "the notifications view follows the counts of the server and says when nothing is new" {

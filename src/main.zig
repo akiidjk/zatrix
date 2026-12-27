@@ -80,6 +80,7 @@ pub fn main(init: nanoui.Init) !void {
         state.workspace.settings.choose(choices.app);
         const has_session_bus = hasLinuxSessionBus(&vars, app.io);
         state.secret_store = SecretStore.platform(has_session_bus, &state.data_root);
+        Notify.events.listen(.{ .ctx = &state, .call = State.wakeForNotification });
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
         with_tray = builtin.os.tag != .linux or has_session_bus;
     }
@@ -90,6 +91,7 @@ pub fn main(init: nanoui.Init) !void {
         state.workspace.customization.follow_system_theme = false;
     }
     defer state.deinit();
+    defer Notify.events.listen(null);
     _ = try app.newWindow(.{
         .title = "Zatrix",
         .width = 1040,
@@ -330,6 +332,8 @@ pub const State = struct {
     remembered: bool = false,
     session_verified: bool = false,
     workspace_offline: bool = false,
+    /// What the user chose others to see, while a sign-out runs that may fail.
+    sync_presence: ?@import("Inbox.zig").Presence.State = null,
     logout_offline_failed: bool = false,
     preview: bool = false,
     data_root: []const u8 = "",
@@ -367,6 +371,8 @@ pub const State = struct {
     wants_settings: bool = false,
     /// What had the keyboard in the last frame.
     focused: u64 = 0,
+    /// A timer for `notified` runs.
+    is_asking_again: bool = false,
 
     pub fn uiView(self: *State) ui.View {
         var v = ui.View.init(self, State.view);
@@ -449,6 +455,7 @@ pub const State = struct {
         self.session = null;
         if (self.oauth) |oauth| oauth.deinit(gpa);
         self.oauth = null;
+        self.sync_presence = null;
     }
 
     fn setOffer(self: *State, next: ?BrowserAuth.Offer) void {
@@ -468,6 +475,7 @@ pub const State = struct {
 
     fn restoreWorkspaceSessionState(self: *State) void {
         if (self.session == null) return;
+        self.workspace.worker.sync_presence = self.sync_presence;
         if (!self.session_verified) {
             self.workspace.worker.startOffline();
         } else if (self.workspace_offline) {
@@ -478,6 +486,7 @@ pub const State = struct {
     fn beginLogout(self: *State, c: ?*ui.Context, req: Request, kind: PendingKind) void {
         if (!self.workspace.worker.verified) self.session_verified = false;
         self.workspace_offline = self.workspace.worker.offline or !self.session_verified;
+        self.sync_presence = self.workspace.worker.sync_presence;
         self.workspace.resetSession(self.io, c);
         self.start(req, kind);
         if (self.pending == null) self.restoreWorkspaceSessionState();
@@ -657,6 +666,32 @@ pub const State = struct {
     pub fn askSettings(ctx: ?*anyopaque) void {
         const self: *State = @ptrCast(@alignCast(ctx.?));
         self.wants_settings = true;
+        if (self.tray) |tray| tray.raise();
+    }
+
+    /// From any thread.
+    fn wakeForNotification(ctx: *anyopaque) void {
+        _ = nanoui.App.onMain(ctx, notified);
+    }
+
+    /// A covered or hidden window may draw no frame, so a click on a notification does not wait for one.
+    pub fn notified(ctx: ?*anyopaque) callconv(.c) void {
+        const self: *State = @ptrCast(@alignCast(ctx.?));
+        const notifications = &self.workspace.notifications;
+        // Asks again once the running call is over.
+        if (!notifications.settle(self.io)) {
+            if (!self.is_asking_again) nanoui.App.after(50, ctx, struct {
+                fn call(again: ?*anyopaque) callconv(.c) void {
+                    const state: *State = @ptrCast(@alignCast(again.?));
+                    state.is_asking_again = false;
+                    notified(again);
+                }
+            }.call);
+            self.is_asking_again = true;
+            return;
+        }
+        if (!notifications.wants_window) return;
+        notifications.wants_window = false;
         if (self.tray) |tray| tray.raise();
     }
 
@@ -921,6 +956,9 @@ test {
     _ = @import("client/BrowserAuth.zig");
     _ = @import("oauth_test.zig");
     _ = @import("devices_test.zig");
+    _ = Inbox.Presence;
+    _ = @import("presence_test.zig");
+    _ = @import("account_test.zig");
     _ = @import("notifications_test.zig");
     _ = @import("moderation_test.zig");
     _ = @import("room_advanced_test.zig");
