@@ -8,6 +8,8 @@ const Avatars = @import("Avatars.zig");
 const Dialog = @import("Dialog.zig");
 const ConnectionStates = @import("ConnectionStates.zig");
 const Devices = @import("Devices.zig");
+const Presence = @import("Presence.zig");
+const AccountSecurity = @import("AccountSecurity.zig");
 const OwnDevices = @import("OwnDevices.zig");
 const Verification = @import("Verification.zig");
 const PushRules = @import("../client/PushRules.zig");
@@ -83,6 +85,8 @@ pub const E2EEState = struct {
     /// Set for a signed-in session, like `avatars`.
     profile: ?*Profile = null,
     avatars: ?*Avatars = null,
+    /// Set for a signed-in session.
+    presence: ?*Presence = null,
     notice: ?[]const u8 = null,
     notice_failed: bool = false,
     rooms: []const Inbox.Room = &.{},
@@ -104,6 +108,7 @@ pub const Action = union(enum) {
     retry_crypto,
     retry_connection,
     devices: Devices.Action,
+    account: AccountSecurity.Asked,
     set_room_notifications: struct {
         room_id: []const u8,
         mode: PushRules.Mode,
@@ -701,6 +706,11 @@ fn viewAccount(
         row.end();
     }
     card.end();
+    if (e2ee.presence) |presence| {
+        presence.view(c, sys, e2ee.worker.?, user_id);
+        const asked = AccountSecurity.cards(c, sys, e2ee.management, e2ee.worker.?.offline);
+        if (asked != .none) action = .{ .account = asked };
+    }
 
     const out_card = design.sectionCard(c, sys);
     const out_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);

@@ -39,6 +39,8 @@ const EncryptionSetup = @import("ui/EncryptionSetup.zig");
 const Devices = @import("ui/Devices.zig");
 const OwnDevices = @import("ui/OwnDevices.zig");
 const RemoveDevices = @import("ui/RemoveDevices.zig");
+const AccountSecurity = @import("ui/AccountSecurity.zig");
+const Presence = @import("ui/Presence.zig");
 const SignOut = @import("ui/SignOut.zig");
 const Verification = @import("ui/Verification.zig");
 const Notifications = @import("ui/Notifications.zig");
@@ -475,6 +477,8 @@ typing_last_hash: u64 = 0,
 setup: EncryptionSetup = .{},
 sign_out: SignOut = .{},
 remove_devices: RemoveDevices = .{},
+account_security: AccountSecurity = .{},
+presence: Presence = .{},
 verification: Verification = .{},
 action_notice: ?Notice = null,
 /// Failures nobody read yet, at most one for each place. `action_notice` has its place not in here.
@@ -1158,6 +1162,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         purgeEditId(ctx, self.profile.name.last_id);
         purgeEditId(ctx, self.settings.devices.new_name.last_id);
         purgeEditId(ctx, self.remove_devices.password.last_id);
+        for (self.account_security.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
+        purgeEditId(ctx, self.presence.message.last_id);
         purgeEditId(ctx, self.new_message.query.last_id);
         purgeEditId(ctx, self.sections.name.last_id);
         for (self.spaces.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
@@ -1227,6 +1233,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     if (self.inspected_devices) |*devs| devs.deinit();
     self.own_devices.deinit();
     self.remove_devices.deinit();
+    self.account_security.deinit();
+    self.presence.deinit();
     self.verification.deinit();
     if (self.pending_select) |id| gpa.free(id);
     if (self.awaited) |id| gpa.free(id);
@@ -1852,6 +1860,19 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
+        if (self.presence.complete(&act)) {
+            any = true;
+            act.deinit();
+            idx += 1;
+            continue;
+        }
+        if (act.request == .change_password or act.request == .deactivate_account) {
+            self.accountChanged(&act);
+            any = true;
+            act.deinit();
+            idx += 1;
+            continue;
+        }
         // Before the settings of a room, which take every answer about a picture.
         const made = self.create.complete(&self.worker, &act);
         if (made != .other) {
@@ -2141,6 +2162,16 @@ fn deviceChanged(self: *Workspace, act: *const Inbox.Action) void {
     } else if (outcome == .failed and !is_told) self.failNotice(.settings, outcome.failed.kind);
 }
 
+fn accountChanged(self: *Workspace, act: *const Inbox.Action) void {
+    const outcome = act.outcome.?;
+    const is_told = self.account_security.complete(act);
+    if (outcome == .done) {
+        // The others may be signed out.
+        self.own_devices.wanted = true;
+        self.setNotice(.settings, .done, "Password changed");
+    } else if (outcome == .failed and outcome.failed.kind != .canceled and !is_told) self.failNotice(.settings, outcome.failed.kind);
+}
+
 /// Reads the devices again, or marks the one that stayed as it was. True if that mark shows.
 fn trustChanged(self: *Workspace, user_id: Text, device_id: Text, done: bool, place: Notice.Place) bool {
     const is_own = if (self.own_devices.list) |own| std.mem.eql(u8, own.user_id, user_id) else false;
@@ -2169,7 +2200,7 @@ fn readDevices(self: *Workspace, user_id: Text, place: Notice.Place) void {
 fn readOwnDevices(self: *Workspace, user_id: Text) void {
     const is_shown = self.settings.is_open or self.sign_out.scope != null or self.verification.is_open or
         Verification.pending(self.worker.verifications.items) != null;
-    self.own_devices.poll(&self.worker, user_id, is_shown, self.settings.is_open and self.settings.tab == .devices);
+    self.own_devices.poll(&self.worker, user_id, is_shown, self.settings.is_open and self.settings.tab == .devices, self.settings.is_open and self.settings.tab == .account);
 }
 
 /// Asks before the session ends. A recovery key that is shown or on its way would be lost.
@@ -2223,7 +2254,7 @@ fn dropPages(self: *Workspace) void {
 /// Whether a dialog covers the workspace.
 fn hasDialog(self: *const Workspace) bool {
     return self.settings.is_open or self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or
-        self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
+        self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
         self.polls.open != null or self.report.user_id != null or self.source.is_open;
 }
 
@@ -2314,7 +2345,7 @@ fn composerField(self: *Workspace) u64 {
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
     // The dialog takes Escape itself, and what was typed there is not lost to another shortcut.
-    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
+    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
         self.polls.open != null or self.report.user_id != null or self.source.is_open) return;
     if (self.create_menu.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.create_menu.close(c);
     if (self.room_menu.id != null and c.shortcut(.{ .key = ui.Shortcut.escape })) {
@@ -2939,9 +2970,11 @@ fn viewSidePanel(
                 const own = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
                 const row = ui.div(c).row().wFull().gap(10).itemsCenter().control();
                 const own_hit = c.interact(row.index, .{ .focusable = true });
-                c.addA11y(row.index, .button, "You (signed in)", "", false, true);
+                const presence = self.presence.own(&self.worker, user_id);
+                c.addA11y(row.index, .button, if (presence) |entry| c.print("You (signed in), {s}", .{Presence.label(entry)}) else "You (signed in)", "", false, true);
                 const av = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
                 self.avatars.view(c, av, user_id, initial(user_id), 28, sys.radius, 10);
+                if (presence) |entry| Presence.mark(c, sys, entry.presence, 28);
                 av.end();
                 const col = ui.div(c).column().grow().gap(1);
                 ui.text(c, user_id, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
@@ -3131,7 +3164,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
             design.badge(c, c.print("{d}", .{room.notification_count}), tk.surface_high, sys.theme.text, tk.outline_variant);
         } else if (room.marked_unread) design.unreadDot(c, sys);
         row.end();
-        design.describeRoom(c, row, room.encrypted, room.marked_unread);
+        design.describeRoom(c, row, room.encrypted, room.marked_unread, null);
         // Enter never sends a message to a room nobody named.
         if (row.clicked() or (field.submitted and current and (forward == null or q.len > 0 or index != null))) {
             if (forward) |f| {
@@ -3285,6 +3318,7 @@ fn holdRecoveryKey(self: *Workspace, c: *ui.Context, io: std.Io) void {
     self.source.close();
     self.sign_out.scope = null;
     if (self.remove_devices.isOpen()) self.remove_devices.close();
+    if (self.account_security.isOpen()) self.account_security.close();
     self.playback.shrink(c);
     if (self.settings.is_open and self.settings.tab == .encryption and !self.quick_switcher_open and !self.command_palette_open) return;
     self.openSettings(c, .encryption);
@@ -3394,6 +3428,14 @@ fn canEncrypt(self: *Workspace) bool {
     return Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
 }
 
+/// A direct chat tells how the other person is under its name.
+fn headerTitle(c: *ui.Context, sys: design.System, title: Text, presence: ?Inbox.Presence.Entry) void {
+    const column = if (presence != null) ui.div(c).column().grow().minW(0) else null;
+    ui.text(c, title, .{ .weight = .semibold, .size = sysFont(sys, 14), .truncate = .ellipsis });
+    if (presence) |entry| Presence.line(c, sys, entry, 11);
+    if (column) |box| box.end();
+}
+
 fn viewUserCard(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, here: ?Inbox.Room, me: Text) void {
     const asked = self.moderation.card(c, sys, rooms, here, me) orelse return;
     self.setPriority(c, asked.room_id, findRoom(rooms, asked.room_id), .favourite, asked.on);
@@ -3482,7 +3524,7 @@ fn viewSettings(
     user_id: Text,
     now_ms: i64,
 ) Action {
-    for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.hex_input, &self.settings.devices.new_name }) |buffer| self.trackEditId(buffer.last_id);
+    for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.hex_input, &self.settings.devices.new_name, &self.presence.message }) |buffer| self.trackEditId(buffer.last_id);
     self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
     switch (self.settings.view(c, system, preset, &self.customization, user_id, session == null, .{
         .status = self.worker.crypto.getStatus(),
@@ -3491,6 +3533,7 @@ fn viewSettings(
         .worker = &self.worker,
         .profile = if (session != null) &self.profile else null,
         .avatars = &self.avatars,
+        .presence = if (session != null) &self.presence else null,
         .notice = self.noticeAt(.settings),
         .notice_failed = if (self.action_notice) |notice| notice.kind == .failed else false,
         .rooms = rooms,
@@ -3516,6 +3559,19 @@ fn viewSettings(
             .outbox_failure = self.worker.outbox_failure,
         },
     })) {
+        .account => |asked| {
+            switch (asked) {
+                .none => {},
+                .change_password => self.account_security.open(.password),
+                .deactivate => self.account_security.open(.deactivation),
+                .retry => self.own_devices.wants_account = true,
+                .open_page, .open_deactivation_page => {
+                    const url = self.own_devices.accountUrl(c.alloc(), if (asked == .open_page) null else "org.matrix.account_deactivate", null);
+                    if (url == null or !MessageText.open_url(url.?)) self.setNotice(.settings, .failed, "The browser could not be opened.");
+                },
+            }
+            c.changed = true;
+        },
         .devices => |asked| switch (asked) {
             .none => {},
             .refresh => {
@@ -3670,7 +3726,11 @@ pub fn view(
         self.avatars.room = &room.avatars;
     };
     if (!self.settings.is_open) self.profile.asked = false;
-    if (session != null) self.readOwnDevices(user_id);
+    if (session != null) {
+        self.readOwnDevices(user_id);
+        const open_chat = if (findRoom(rooms, self.selected orelse "")) |room| Presence.partner(room) else null;
+        self.presence.poll(&self.worker, user_id, &.{ open_chat, self.moderation.member });
+    }
     self.moderation.env = null;
     const managed = if (session != null) self.findManaged() else null;
     // It was left meanwhile.
@@ -3796,6 +3856,9 @@ pub fn view(
         action = self.viewSignOut(c, system, session.?);
     } else if (self.remove_devices.isOpen() and session != null) {
         self.remove_devices.view(c, system, .{ .worker = &self.worker, .user_id = user_id });
+    } else if (self.account_security.isOpen() and session != null) {
+        self.account_security.view(c, system, .{ .io = io, .worker = &self.worker, .user_id = user_id });
+        for (self.account_security.buffers()) |buffer| self.trackEditId(buffer.last_id);
     } else if (self.verification.is_open and session != null) {
         self.verification.view(c, system, .{ .worker = &self.worker, .devices = self.own_devices.checked() });
     } else if (self.new_message.is_open and session != null) {
@@ -3959,6 +4022,7 @@ fn viewPages(
                 } else null;
                 const sub: ?Text = draft_sub orelse if (session == null) sampleSubtitle(room.id) else null;
                 const ts: ?Text = if (session == null) sampleTimestamp(room.id) else null;
+                const presence = if (Presence.partner(room)) |other| self.worker.presenceOf(other) else null;
                 design.roomRow(
                     c,
                     system,
@@ -3975,9 +4039,10 @@ fn viewPages(
                     false,
                     current,
                     room.marked_unread,
+                    if (presence) |entry| entry.presence else null,
                 );
                 row.end();
-                design.describeRoom(c, row, room.encrypted, room.marked_unread);
+                design.describeRoom(c, row, room.encrypted, room.marked_unread, if (presence) |entry| Presence.label(entry) else null);
                 if (session != null and row.secondaryClicked()) self.openRoomMenu(c, room.id);
                 if (row.clicked()) {
                     if (!current) self.queueSelect(room.id) else self.opened(room.id);
@@ -4034,24 +4099,30 @@ fn viewPages(
         }
         design.hLine(c, tk.outline_variant);
         {
+            // Trouble goes first.
+            const is_synced = session != null and self.worker.ready and !self.worker.storage_failed and !self.worker.offline and !is_degraded;
+            const presence = if (is_synced) self.presence.own(&self.worker, user_id) else null;
+            const status_label = if (presence) |entry| Presence.words(c, entry) else sync_label;
             const dock = ui.div(c).row().wFull().px(8).py(8).itemsCenter().gap(4).bg(tk.surface_lowest);
             defer dock.end();
             {
                 ui.key(c, "dock-account");
-                const account = ui.div(c).row().grow().minW(0).px(6).py(4).itemsCenter().gap(8).rounded(system.radius).hover(tk.surface_high).tooltip(c.print("{s} · {s}", .{ user_id, sync_label }), .{}).control();
-                ui.access.describe(c, account.index, .{ .role = .button, .label = c.print("Account, {s}, {s}", .{ user_id, sync_label }) });
+                const account = ui.div(c).row().grow().minW(0).px(6).py(4).itemsCenter().gap(8).rounded(system.radius).hover(tk.surface_high).tooltip(c.print("{s} · {s}", .{ user_id, status_label }), .{}).control();
+                ui.access.describe(c, account.index, .{ .role = .button, .label = c.print("Account, {s}, {s}", .{ user_id, status_label }) });
                 const hit = c.interact(account.index, .{ .focusable = true });
                 {
                     const av = ui.div(c).size(32, 32).roundedFull().bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
                     self.avatars.view(c, av, user_id, initial(user_id), 32, 16, 11);
-                    const dot = ui.div(c).absolute().offset(22, 22).size(10, 10).roundedFull().bg(sync_dot).border(tk.surface_lowest).borderW(2);
-                    dot.end();
+                    if (presence) |entry| Presence.mark(c, system, entry.presence, 32) else {
+                        const dot = ui.div(c).absolute().offset(22, 22).size(10, 10).roundedFull().bg(sync_dot).border(tk.surface_lowest).borderW(2);
+                        dot.end();
+                    }
                     av.end();
                 }
                 {
                     const info = ui.div(c).column().grow().minW(0).gap(1);
                     ui.text(c, design.clip(design.localpart(user_id)), .{ .size = 13, .weight = .semibold, .color = system.theme.text, .truncate = .ellipsis });
-                    ui.text(c, sync_label, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                    ui.text(c, if (presence) |entry| Presence.messageOf(entry) orelse status_label else status_label, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                     info.end();
                 }
                 account.end();
@@ -4265,15 +4336,17 @@ fn viewPages(
         const tight_header = !compact and self.side_panel_open and c.size.w < 1200;
         const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact or tight_header) 6 else 12).px(if (compact or tight_header) 10 else 16).bg(tk.surface_lowest);
         if (compact and design.link(c, "Rooms")) self.show_room = false;
+        const presence = if (session == null) null else if (Presence.partner(room)) |other| self.worker.presenceOf(other) else null;
         const crypto_status = self.worker.crypto.getStatus();
         const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
         const room_status = if (session == null) (sampleTopic(room.id) orelse "Preview") else if (room.encrypted and !can_send_encrypted) "Read only" else "";
         if (!compact) {
             const left = ui.div(c).row().grow().minW(0).itemsCenter().gap(10).clip();
             {
-                const title_grp = ui.div(c).row().minW(0).itemsCenter().gap(8);
+                var title_grp = ui.div(c).row().minW(0).itemsCenter().gap(8);
+                if (presence != null) title_grp = title_grp.grow();
                 self.avatars.roomMark(c, system, room, 24);
-                ui.text(c, room.title, .{ .weight = .semibold, .size = sysFont(system, 14), .truncate = .ellipsis });
+                headerTitle(c, system, room.title, presence);
                 title_grp.end();
             }
             if (!tight_header and room_status.len > 0) {
@@ -4318,7 +4391,7 @@ fn viewPages(
         } else {
             const title_grp = ui.div(c).row().grow().minW(0).itemsCenter().gap(8).clip();
             self.avatars.roomMark(c, system, room, 24);
-            ui.text(c, room.title, .{ .weight = .semibold, .size = sysFont(system, 14), .truncate = .ellipsis });
+            headerTitle(c, system, room.title, presence);
             title_grp.end();
             const right = ui.div(c).row().itemsCenter().gap(4);
             if (session != null) self.viewKnockBadge(c, system, room.id);

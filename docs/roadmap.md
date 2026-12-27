@@ -68,13 +68,14 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | QR login | Planned | Sign in with a QR code. |
 | Multi-account support | Planned | Switch between and persist multiple isolated Matrix accounts in one window. |
 | QR code device verification | Planned | Scan and display QR codes alongside existing SAS verification. |
-| Account management | Planned | Change password, manage 3PIDs and deactivate account (SDK `v1.4.0` already exposes password change and account deactivation). |
+| Account management | Done | Change the password and deactivate the account with UIA, or hand off to the account page of an OAuth 2.0 server. |
+| Email addresses & phone numbers | Planned | List, add and remove the 3PIDs of the account. |
 
 ### Sync, presence & desktop
 
 | Feature | Status | Scope |
 | --- | --- | --- |
-| Presence & custom status | Planned | Display and update user presence (`m.presence`: online, unavailable, offline) and status messages (SDK `v1.4.0` already exposes `matrix.presence`). |
+| Presence & custom status | Done | Display and update user presence (`m.presence`: online, unavailable, offline) and status messages. |
 | Sliding Sync | Planned | Support Simplified Sliding Sync (MSC4186) for fast startup and low bandwidth on large accounts. |
 | Deep links | Done | Handle `matrix:` URIs and `matrix.to` links from the OS to jump to rooms, users and events. |
 | Cross-platform notifications | Planned | Add macOS and Windows notification adapters and support clicking a notification to open the target room. |

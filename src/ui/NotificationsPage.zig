@@ -68,10 +68,10 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             first = false;
             ui.key(c, c.print("np:{s}", .{room.id}));
             const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();
-            design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, null, null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread);
+            design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, null, null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread, null);
             const clicked = c.interact(row.index, .{ .focusable = true }).clicked;
             row.end();
-            design.describeRoom(c, row, room.encrypted, room.marked_unread);
+            design.describeRoom(c, row, room.encrypted, room.marked_unread, null);
             if (clicked) action = .{ .open = room.id };
         }
     }
