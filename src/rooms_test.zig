@@ -20,11 +20,17 @@ const tag_path = user_path ++ "rooms/%21other%3Amatrix.test/tags/m.favourite";
 const child_path = rooms_path ++ "%21space%3Amatrix.test/state/m.space.child/";
 
 fn addSpace(app: *App) !void {
-    try addSpaceAs(app, space, "{\"name\":\"Garden\"}");
+    try addSpaceWith(app, space, "{\"name\":\"Garden\"}", &.{});
     try wait(app, hasSpace);
 }
 
 fn addSpaceAs(app: *App, id: Text, name: Text) !void {
+    try addSpaceWith(app, id, name, &.{});
+}
+
+/// Appends the Space to `hub.rooms` before any of its state events so an interleaved `/sync` cannot
+/// advance the state cursor past `m.space.child` before the Space exists.
+fn addSpaceWith(app: *App, id: Text, name: Text, children: []const Text) !void {
     {
         app.hub.mutex.lockUncancelable(io);
         defer app.hub.mutex.unlock(io);
@@ -33,6 +39,7 @@ fn addSpaceAs(app: *App, id: Text, name: Text) !void {
     try app.hub.setState(id, "m.room.create", "", alice, "{\"room_version\":\"11\",\"type\":\"m.space\"}");
     try app.hub.setState(id, "m.room.member", alice, alice, "{\"membership\":\"join\"}");
     try app.hub.setState(id, "m.room.power_levels", "", alice, "{\"users\":{\"" ++ alice ++ "\":100}}");
+    for (children) |child| try app.hub.setState(id, "m.space.child", child, alice, "{\"via\":[\"matrix.test\"]}");
     try app.hub.setState(id, "m.room.name", "", alice, name);
 }
 
@@ -203,8 +210,8 @@ test "a Space on the rail opens the room that was last open in it" {
     const yard = "!yard:matrix.test";
     try app.hub.setState(room, "m.room.name", "", alice, "{\"name\":\"Zebra\"}");
     try app.hub.setState(other, "m.room.name", "", alice, "{\"name\":\"Aardvark\"}");
-    for ([_]Text{ room, other }) |id| try app.hub.setState(space, "m.space.child", id, alice, "{\"via\":[\"matrix.test\"]}");
-    try addSpace(&app);
+    try addSpaceWith(&app, space, "{\"name\":\"Garden\"}", &.{ room, other });
+    try wait(&app, hasSpace);
     try app.waitText("Aardvark");
     try app.waitText("Zebra");
 
@@ -222,8 +229,7 @@ test "a Space on the rail opens the room that was last open in it" {
 
     // Each Space has its own.
     try app.click(if (is_zebra_first) "Aardvark" else "Zebra");
-    try app.hub.setState(yard, "m.space.child", first, alice, "{\"via\":[\"matrix.test\"]}");
-    try addSpaceAs(&app, yard, "{\"name\":\"Yard\"}");
+    try addSpaceWith(&app, yard, "{\"name\":\"Yard\"}", &.{first});
     try waitLabel(&app, "Yard");
     try app.clickLabel("Yard");
     try expectEqualStrings(yard, ws.space_id.?);
@@ -269,8 +275,8 @@ test "Details in the menu of a Space opens its page, whose head has two buttons"
     defer app.deinit();
     const t = &app.tester;
     const ws = &app.state.workspace;
-    try app.hub.setState(space, "m.space.child", room, alice, "{\"via\":[\"matrix.test\"]}");
-    try addSpace(&app);
+    try addSpaceWith(&app, space, "{\"name\":\"Garden\"}", &.{room});
+    try wait(&app, hasSpace);
     // It has a tab of that name.
     ws.side_panel_open = false;
     app.frame();

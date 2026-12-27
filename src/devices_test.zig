@@ -985,6 +985,17 @@ test "a session ends only once the dialog is confirmed" {
         ws.settings.is_open = true;
         ws.settings.tab = .devices;
         app.frame();
+        // Wait for one-shot Devices page queries (server list, account info, and initial crypto
+        // setup check) to finish so banners above "Sign out…" cannot shift it mid-click.
+        for (0..4000) |_| {
+            app.frame();
+            const d = &ws.own_devices;
+            const s = &ws.setup;
+            const ready = !d.wanted and d.listed_id == null and d.account_id == null and !d.is_stale and
+                (!Inbox.Crypto.enabled or (d.checked() != null and s.identity_id == null and s.keys_id == null and s.backup_id == null and s.step() != .checking));
+            if (ready) break;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        } else return error.Busy;
         try app.click(label);
         try app.waitText("Sign out?");
         try expect(app.state.session != null and app.state.pending == null);
