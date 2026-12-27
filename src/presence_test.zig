@@ -239,14 +239,17 @@ test "a status message is saved trimmed, shows in the dock, has a limit and can 
 
     const puts = app.hub.count("PUT " ++ own_path);
     const long: [101 * 2]u8 = @bitCast(@as([101][2]u8, @splat("é".*)));
+    const wide: [101]u8 = @splat('W');
     for ([_]struct { Text, Text }{
         .{ &long, "101 characters are too many. At most 100 are allowed." },
+        .{ &wide, "101 characters are too many. At most 100 are allowed." },
         .{ "two\nlines", "Use one line only." },
         .{ "bad \xff", "This text cannot be used." },
     }) |case| {
         ws.presence.message.set(case[0]);
         app.frame();
         try pick(&app, "Save status");
+        try expect(ws.settings.is_open);
         try expect(app.tester.hasText(case[1]));
     }
     // What is typed stays when another client says something else.

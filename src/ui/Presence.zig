@@ -170,7 +170,7 @@ pub fn view(self: *Presence, c: *ui.Context, sys: design.System, worker: *Inbox.
     {
         const row = ui.div(c).row().wFull().itemsCenter().gap(8);
         defer row.end();
-        const box = ui.div(c).grow().minW(0);
+        const box = ui.div(c).w(0).grow().minW(0);
         const entered = ui.textField(c, &self.message, .{ .placeholder = "What are you up to?", .width = .fill, .size = 13 }).submitted;
         box.end();
         const can_save = idle and problem == null and !std.mem.eql(u8, text, kept);
