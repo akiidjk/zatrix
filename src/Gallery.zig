@@ -81,7 +81,7 @@ pub fn view(self: *Gallery, c: *ui.Context, system: design.System, custom: *desi
         design.statusChip(c, system, "Offline", .danger);
         design.badge(c, "12", system.theme.accent, system.theme.accent_text, null);
         design.badge(c, "@ 3", tk.mention, tk.on_mention, null);
-        design.kbdTag(c, system, "Ctrl+K");
+        design.kbdTag(c, system, system.keys("K"));
         row.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -123,7 +123,7 @@ pub fn view(self: *Gallery, c: *ui.Context, system: design.System, custom: *desi
         const right = ui.div(c).column().grow().gap(system.gap);
         defer right.end();
         section(c, "Selection & tabs");
-        _ = ui.segmented(c, &.{ "All", "Direct", "Groups" }, &self.filter);
+        _ = design.segmented(c, &.{ "All", "Direct", "Groups" }, &self.filter);
         {
             const pills = ui.div(c).row().wFull().gap(6).wrapRows(4);
             if (design.filterPill(c, "g-tab-0", "Members", self.tab_idx == 0, system)) self.tab_idx = 0;

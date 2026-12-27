@@ -1,6 +1,7 @@
 //! The devices of the account in the settings: which of them are verified or no longer used, and what
 //! this device can do about each one. The workspace reads the list and carries out the actions.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
@@ -24,10 +25,10 @@ pub const Filter = enum {
 
     fn label(self: Filter) Text {
         return switch (self) {
-            .all => "All",
-            .verified => "Verified",
-            .unverified => "Unverified",
-            .inactive => "Inactive",
+            .all => i18n.mark("All"),
+            .verified => i18n.mark("Verified"),
+            .unverified => i18n.mark("Unverified"),
+            .inactive => i18n.mark("Inactive"),
         };
     }
 
@@ -133,7 +134,7 @@ pub fn complete(self: *Devices, action: *const Inbox.Action) bool {
         self.stopRenaming();
     } else if (outcome.failed.kind == .not_found) {
         self.stopRenaming();
-        self.notice = "This device no longer exists.";
+        self.notice = i18n.mark("This device no longer exists.");
     } else self.rename_failure = outcome.failed.kind;
     return true;
 }
@@ -143,8 +144,8 @@ pub fn view(self: *Devices, c: *ui.Context, sys: design.System, env: Env) Action
     {
         const head = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8);
         defer head.end();
-        ui.text(c, "Your devices", .{ .size = sys.scaleFont(16), .weight = .semibold });
-        if (!env.is_preview and ui.button(c, "Refresh", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action = .refresh;
+        ui.text(c, sys.t("Your devices"), .{ .size = sys.scaleFont(16), .weight = .semibold });
+        if (!env.is_preview and ui.button(c, sys.t("Refresh"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action = .refresh;
     }
     // What the crypto store said before it was locked may no longer hold. The server needs no keys.
     const devices: ?[]const Device = if (env.devices) |list|
@@ -154,8 +155,8 @@ pub fn view(self: *Devices, c: *ui.Context, sys: design.System, env: Env) Action
     if (whyUnavailable(env)) |reason| {
         const card = design.sectionCard(c, sys);
         defer card.end();
-        say(c, sys, reason);
-        if ((env.status == .locked or env.status == .failed) and ui.button(c, "Retry unlock", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) action = .retry_crypto;
+        say(c, sys, sys.tr(reason));
+        if ((env.status == .locked or env.status == .failed) and ui.button(c, sys.t("Retry unlock"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked) action = .retry_crypto;
     }
     if (env.is_preview) return action;
     if (env.failure) |kind| if (!env.is_offline) {
@@ -163,11 +164,11 @@ pub fn view(self: *Devices, c: *ui.Context, sys: design.System, env: Env) Action
         const row = ui.div(c).row().wFull().itemsCenter().gap(8);
         defer row.end();
         const words = ui.div(c).column().grow().minW(0);
-        ui.text(c, c.print("The server did not list your devices: {s}.", .{kind.text()}), .{ .size = 12, .color = sys.tokens.warning, .wrap = true });
+        ui.text(c, sys.fmt(c, "The server did not list your devices: {s}.", .{sys.tr(kind.text())}), .{ .size = 12, .color = sys.tokens.warning, .wrap = true });
         words.end();
-        if (ui.button(c, "Retry", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action = .refresh;
+        if (ui.button(c, sys.t("Retry"), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action = .refresh;
     };
-    if (self.notice) |text| ui.text(c, text, .{ .size = 12, .color = sys.tokens.warning, .wrap = true });
+    if (self.notice) |text| ui.text(c, sys.tr(text), .{ .size = 12, .color = sys.tokens.warning, .wrap = true });
 
     var this: ?Device = null;
     var others: std.ArrayList(Device) = .empty;
@@ -190,15 +191,15 @@ pub fn view(self: *Devices, c: *ui.Context, sys: design.System, env: Env) Action
 }
 
 fn whyUnavailable(env: Env) ?Text {
-    if (env.is_preview) return "Sign in to see your devices and verify them.";
+    if (env.is_preview) return i18n.mark("Sign in to see your devices and verify them.");
     return switch (env.status) {
-        .disabled => "This build has no encryption, so it cannot tell which of your devices are verified. Build with -Dcrypto=true to check them.",
-        .closed => "The encryption keys of this device are being opened.",
-        .locked => "Your devices cannot be checked while the system keyring is locked. Unlock it and try again.",
-        .failed => "Your devices cannot be checked, as the encryption keys of this device could not be opened. They are still on the disk, unchanged.",
+        .disabled => i18n.mark("This build has no encryption, so it cannot tell which of your devices are verified. Build with -Dcrypto=true to check them."),
+        .closed => i18n.mark("The encryption keys of this device are being opened."),
+        .locked => i18n.mark("Your devices cannot be checked while the system keyring is locked. Unlock it and try again."),
+        .failed => i18n.mark("Your devices cannot be checked, as the encryption keys of this device could not be opened. They are still on the disk, unchanged."),
         .ready => if (env.is_offline)
-            "Offline. This is what this device knew last, and nothing can be verified until the connection is back."
-        else if (env.devices == null) "Reading your devices…" else null,
+            i18n.mark("Offline. This is what this device knew last, and nothing can be verified until the connection is back.")
+        else if (env.devices == null) i18n.mark("Reading your devices…") else null,
     };
 }
 
@@ -211,26 +212,26 @@ fn viewAdvice(self: *Devices, c: *ui.Context, sys: design.System, unverified: us
         const head = ui.div(c).row().wFull().gap(8).itemsCenter();
         defer head.end();
         design.icon(c, .shield, 18, tc.fg);
-        ui.text(c, "Security recommendations", .{ .size = 13, .weight = .semibold, .color = tc.fg });
+        ui.text(c, sys.t("Security recommendations"), .{ .size = 13, .weight = .semibold, .color = tc.fg });
     }
-    if (unverified > 0) self.advise(c, tc.fg, .unverified, if (unverified == 1)
-        "1 other device is not verified. Verify it if it is yours."
+    if (unverified > 0) self.advise(c, sys, tc.fg, .unverified, if (unverified == 1)
+        sys.t("1 other device is not verified. Verify it if it is yours.")
     else
-        c.print("{d} other devices are not verified. Verify the ones that are yours.", .{unverified}));
-    if (inactive > 0) self.advise(c, tc.fg, .inactive, if (inactive == 1)
-        "1 other device was not used for more than 90 days. Remove it if you no longer need it."
+        sys.fmt(c, "{d} other devices are not verified. Verify the ones that are yours.", .{unverified}));
+    if (inactive > 0) self.advise(c, sys, tc.fg, .inactive, if (inactive == 1)
+        sys.t("1 other device was not used for more than 90 days. Remove it if you no longer need it.")
     else
-        c.print("{d} other devices were not used for more than 90 days. Remove the ones you no longer need.", .{inactive}));
+        sys.fmt(c, "{d} other devices were not used for more than 90 days. Remove the ones you no longer need.", .{inactive}));
 }
 
-fn advise(self: *Devices, c: *ui.Context, color: ui.Color, filter: Filter, text: Text) void {
+fn advise(self: *Devices, c: *ui.Context, sys: design.System, color: ui.Color, filter: Filter, text: Text) void {
     ui.key(c, c.print("dev-advice:{t}", .{filter}));
     const row = ui.div(c).row().wFull().gap(12).itemsCenter();
     defer row.end();
     const words = ui.div(c).column().grow().minW(0);
     ui.text(c, text, .{ .size = 12, .color = color, .wrap = true });
     words.end();
-    if (ui.button(c, "Review", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) {
+    if (ui.button(c, sys.t("Review"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked) {
         self.setFilter(c, filter);
         c.changed = true;
     }
@@ -240,14 +241,14 @@ fn viewThis(self: *Devices, c: *ui.Context, sys: design.System, env: Env, this: 
     ui.key(c, "dev-this");
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, "This device", .{ .size = sys.scaleFont(14), .weight = .semibold });
+    ui.text(c, sys.t("This device"), .{ .size = sys.scaleFont(14), .weight = .semibold });
     if (this) |device| {
         if (self.viewHead(c, sys, env, device, false)) {
-            viewDetails(c, sys, env, device, if (device.ed25519 != null) "Your other devices show the same fingerprint for this one." else "The encryption keys of this device are not known right now.");
+            viewDetails(c, sys, env, device, if (device.ed25519 != null) sys.t("Your other devices show the same fingerprint for this one.") else sys.t("The encryption keys of this device are not known right now."));
             if (self.renamed_id != hashOf(device)) {
                 const row = ui.div(c).row().wFull();
                 defer row.end();
-                self.renameButton(c, env, device);
+                self.renameButton(c, sys, env, device);
             } else self.viewRename(c, sys, env, device, action);
         }
         if (env.status == .ready and device.trust() != .verified) viewVerifyThis(c, sys, env, has_others, action);
@@ -255,45 +256,45 @@ fn viewThis(self: *Devices, c: *ui.Context, sys: design.System, env: Env, this: 
         const row = ui.div(c).row().wFull().itemsCenter().gap(8);
         defer row.end();
         const names = ui.div(c).column().grow().minW(0);
-        ui.text(c, if (env.device_id.len > 0) design.clip(env.device_id) else "No device ID", .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
+        ui.text(c, if (env.device_id.len > 0) design.clip(env.device_id) else sys.t("No device ID"), .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
         names.end();
         trustChip(c, sys, .unknown);
     }
     design.hLine(c, sys.tokens.outline_variant);
     const blocked = if (env.setup) |setup| setup.blocksSignOut() else false;
-    if (blocked) say(c, sys, "Wait until the key backup is set up.");
+    if (blocked) say(c, sys, sys.t("Wait until the key backup is set up."));
     const row = ui.div(c).row().wFull();
     defer row.end();
-    if (ui.button(c, "Sign out…", .{ .variant = .danger, .size = 12, .focusable = true, .disabled = blocked }).clicked) action.* = .sign_out;
+    if (ui.button(c, sys.t("Sign out…"), .{ .variant = .danger, .size = 12, .focusable = true, .disabled = blocked }).clicked) action.* = .sign_out;
 }
 
 fn viewVerifyThis(c: *ui.Context, sys: design.System, env: Env, has_others: bool, action: *Action) void {
     const is_new = if (env.setup) |setup| setup.step() == .set_up else false;
     say(c, sys, if (is_new)
-        "Encryption is not set up for your account, so none of your devices can be verified yet."
+        sys.t("Encryption is not set up for your account, so none of your devices can be verified yet.")
     else if (has_others)
-        "Verify this device from another one that is verified, or with your recovery key. Until then it cannot verify your other devices."
+        sys.t("Verify this device from another one that is verified, or with your recovery key. Until then it cannot verify your other devices.")
     else
-        "Verify this device with your recovery key. You have no other device that could confirm it.");
+        sys.t("Verify this device with your recovery key. You have no other device that could confirm it."));
     const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
     defer row.end();
     if (is_new) {
-        if (ui.button(c, "Set up encryption…", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) action.* = .open_encryption;
+        if (ui.button(c, sys.t("Set up encryption…"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked) action.* = .open_encryption;
         return;
     }
-    if (ui.button(c, "Verify this device", .{ .variant = .primary, .size = 12, .focusable = true, .disabled = !has_others or env.is_offline }).clicked) action.* = .verify_this;
-    if (ui.button(c, "Use recovery key…", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action.* = .open_encryption;
+    if (ui.button(c, sys.t("Verify this device"), .{ .variant = .primary, .size = 12, .focusable = true, .disabled = !has_others or env.is_offline }).clicked) action.* = .verify_this;
+    if (ui.button(c, sys.t("Use recovery key…"), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action.* = .open_encryption;
 }
 
 fn viewOthers(self: *Devices, c: *ui.Context, sys: design.System, env: Env, others: []const Device, can_verify: bool, action: *Action) void {
     ui.key(c, "dev-others");
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, c.print("Other devices ({d})", .{others.len}), .{ .size = sys.scaleFont(14), .weight = .semibold });
+    ui.text(c, sys.fmt(c, "Other devices ({d})", .{others.len}), .{ .size = sys.scaleFont(14), .weight = .semibold });
     // Without the own ID, this device could be among them. Only the server knows which ones are left.
     const can_remove = env.management == .here and env.device_id.len > 0 and others.len > 0 and others[0].from_server;
     if (others.len == 0) {
-        say(c, sys, "You are signed in nowhere else.");
+        say(c, sys, sys.t("You are signed in nowhere else."));
     } else {
         if (self.is_selecting and !can_remove) self.stopSelecting(c);
         self.viewFilters(c, sys, env, others, can_remove, action);
@@ -306,13 +307,13 @@ fn viewOthers(self: *Devices, c: *ui.Context, sys: design.System, env: Env, othe
             defer box.end();
             design.hLine(c, sys.tokens.outline_variant);
             const is_open = self.viewHead(c, sys, env, device, self.is_selecting);
-            if (device.failed) ui.text(c, "That did not work. Try again.", .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
+            if (device.failed) ui.text(c, sys.t("That did not work. Try again."), .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
             if (is_open) self.viewOther(c, sys, env, device, can_verify, can_remove, action);
         }
         if (shown == 0) say(c, sys, switch (self.filter) {
-            .all, .verified => "None of them is verified.",
-            .unverified => "All of them are verified.",
-            .inactive => "None of them is known to be inactive.",
+            .all, .verified => sys.t("None of them is verified."),
+            .unverified => sys.t("All of them are verified."),
+            .inactive => sys.t("None of them is known to be inactive."),
         });
     }
     self.viewManagement(c, sys, env, others, can_remove, action);
@@ -325,9 +326,9 @@ fn viewFilters(self: *Devices, c: *ui.Context, sys: design.System, env: Env, oth
     defer row.end();
     if (!self.is_selecting) {
         for (std.enums.values(Filter)) |filter| {
-            if (design.filterPill(c, c.print("dev-filter:{t}", .{filter}), filter.label(), self.filter == filter, sys)) self.setFilter(c, filter);
+            if (design.filterPill(c, c.print("dev-filter:{t}", .{filter}), sys.tr(filter.label()), self.filter == filter, sys)) self.setFilter(c, filter);
         }
-        if (can_remove and ui.button(c, "Select", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+        if (can_remove and ui.button(c, sys.t("Select"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
             self.is_selecting = true;
             c.changed = true;
         }
@@ -338,9 +339,9 @@ fn viewFilters(self: *Devices, c: *ui.Context, sys: design.System, env: Env, oth
     for (others) |device| if (self.filter.shows(device, env.now_ms) and self.selected.contains(hashOf(device))) {
         ids.append(c.alloc(), device.device_id) catch break;
     };
-    ui.text(c, c.print("{d} selected", .{ids.items.len}), .{ .size = 12, .weight = .medium });
-    if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) self.stopSelecting(c);
-    if (ui.button(c, "Remove…", .{ .variant = .danger, .size = 11, .focusable = true, .disabled = ids.items.len == 0 or env.is_offline }).clicked) action.* = .{ .remove = ids.items };
+    ui.text(c, sys.fmt(c, "{d} selected", .{ids.items.len}), .{ .size = 12, .weight = .medium });
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) self.stopSelecting(c);
+    if (ui.button(c, sys.t("Remove…"), .{ .variant = .danger, .size = 11, .focusable = true, .disabled = ids.items.len == 0 or env.is_offline }).clicked) action.* = .{ .remove = ids.items };
 }
 
 /// How to remove all of them, or why that is not possible here.
@@ -356,16 +357,16 @@ fn viewManagement(self: *Devices, c: *ui.Context, sys: design.System, env: Env, 
     design.hLine(c, sys.tokens.outline_variant);
     switch (env.management) {
         .checking => unreachable,
-        .failed => return say(c, sys, "It is not known yet how your server removes devices. Refresh to ask again."),
-        .elsewhere => return say(c, sys, "Your server removes devices on a page of its own, which it does not name. Look on the website of your homeserver."),
-        .browser => say(c, sys, "Your account has a page of its own, where you can remove devices. Refresh this list when you are done there."),
+        .failed => return say(c, sys, sys.t("It is not known yet how your server removes devices. Refresh to ask again.")),
+        .elsewhere => return say(c, sys, sys.t("Your server removes devices on a page of its own, which it does not name. Look on the website of your homeserver.")),
+        .browser => say(c, sys, sys.t("Your account has a page of its own, where you can remove devices. Refresh this list when you are done there.")),
         .here => {},
     }
     const row = ui.div(c).row().wFull();
     defer row.end();
     if (env.management == .browser) {
-        if (ui.button(c, "Manage in browser", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action.* = .{ .open_page = null };
-    } else if (ui.button(c, "Remove all other devices…", .{ .variant = .danger, .size = 12, .focusable = true, .disabled = env.is_offline }).clicked) {
+        if (ui.button(c, sys.t("Manage in browser"), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action.* = .{ .open_page = null };
+    } else if (ui.button(c, sys.t("Remove all other devices…"), .{ .variant = .danger, .size = 12, .focusable = true, .disabled = env.is_offline }).clicked) {
         const ids = c.alloc().alloc(Text, others.len) catch return;
         for (ids, others) |*id, device| id.* = device.device_id;
         action.* = .{ .remove = ids };
@@ -375,39 +376,39 @@ fn viewManagement(self: *Devices, c: *ui.Context, sys: design.System, env: Env, 
 fn viewOther(self: *Devices, c: *ui.Context, sys: design.System, env: Env, device: Device, can_verify: bool, can_remove: bool, action: *Action) void {
     const trust = device.trust();
     viewDetails(c, sys, env, device, switch (trust) {
-        .verified => "Signed with your encryption identity, so it is yours.",
-        .blocked => "This device sends it no new message keys. It can still read what it already received, and it stays signed in.",
-        .no_encryption => "It has no encryption keys, so it can read no encrypted messages and cannot be verified. Remove it if you do not know it.",
-        .unknown => "Its encryption keys are not known, so nothing says whether it is yours.",
+        .verified => sys.t("Signed with your encryption identity, so it is yours."),
+        .blocked => sys.t("This device sends it no new message keys. It can still read what it already received, and it stays signed in."),
+        .no_encryption => sys.t("It has no encryption keys, so it can read no encrypted messages and cannot be verified. Remove it if you do not know it."),
+        .unknown => sys.t("Its encryption keys are not known, so nothing says whether it is yours."),
         .not_verified => if (device.cross_signed_by_owner)
-            "Your account signed it, but this device cannot check that until it is verified itself."
+            sys.t("Your account signed it, but this device cannot check that until it is verified itself.")
         else
-            "Nothing proves that it is yours. Verify it if you know it, or block it.",
+            sys.t("Nothing proves that it is yours. Verify it if you know it, or block it."),
     });
-    if (trust == .not_verified and !can_verify) say(c, sys, "Verify this device first. Then it can verify the others.");
+    if (trust == .not_verified and !can_verify) say(c, sys, sys.t("Verify this device first. Then it can verify the others."));
     // Only a device with keys gets any.
     const can_block = device.blocked or device.ed25519 != null;
     {
         const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
         defer row.end();
-        if (trust == .not_verified and can_verify and ui.button(c, "Verify", .{ .variant = .primary, .size = 12, .focusable = true, .disabled = env.is_offline }).clicked) action.* = .{ .verify = device.device_id };
-        if (can_block and ui.button(c, if (device.blocked) "Unblock" else "Block on this device", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) {
+        if (trust == .not_verified and can_verify and ui.button(c, sys.t("Verify"), .{ .variant = .primary, .size = 12, .focusable = true, .disabled = env.is_offline }).clicked) action.* = .{ .verify = device.device_id };
+        if (can_block and ui.button(c, if (device.blocked) sys.t("Unblock") else sys.t("Block on this device"), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) {
             action.* = .{ .set_blocked = .{ .device_id = device.device_id, .blocked = !device.blocked } };
         }
-        if (can_remove and ui.button(c, "Remove…", .{ .variant = .danger, .size = 12, .focusable = true, .disabled = env.is_offline }).clicked) {
+        if (can_remove and ui.button(c, sys.t("Remove…"), .{ .variant = .danger, .size = 12, .focusable = true, .disabled = env.is_offline }).clicked) {
             const ids = c.alloc().alloc(Text, 1) catch return;
             ids[0] = device.device_id;
             action.* = .{ .remove = ids };
         }
-        if (self.renamed_id != hashOf(device)) self.renameButton(c, env, device);
-        if (env.management == .browser and ui.button(c, "Remove in browser", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action.* = .{ .open_page = device.device_id };
+        if (self.renamed_id != hashOf(device)) self.renameButton(c, sys, env, device);
+        if (env.management == .browser and ui.button(c, sys.t("Remove in browser"), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action.* = .{ .open_page = device.device_id };
     }
-    if (can_block and !device.blocked) say(c, sys, "Blocking counts only here: this device sends it no new message keys, your other devices still do, and it stays signed in.");
+    if (can_block and !device.blocked) say(c, sys, sys.t("Blocking counts only here: this device sends it no new message keys, your other devices still do, and it stays signed in."));
     if (self.renamed_id == hashOf(device)) self.viewRename(c, sys, env, device, action);
 }
 
-fn renameButton(self: *Devices, c: *ui.Context, env: Env, device: Device) void {
-    if (!ui.button(c, "Rename", .{ .variant = .secondary, .size = 12, .focusable = true, .disabled = env.is_offline }).clicked) return;
+fn renameButton(self: *Devices, c: *ui.Context, sys: design.System, env: Env, device: Device) void {
+    if (!ui.button(c, sys.t("Rename"), .{ .variant = .secondary, .size = 12, .focusable = true, .disabled = env.is_offline }).clicked) return;
     self.stopRenaming();
     self.renamed_id = hashOf(device);
     self.new_name.set(device.display_name orelse "");
@@ -421,20 +422,20 @@ fn viewRename(self: *Devices, c: *ui.Context, sys: design.System, env: Env, devi
     ui.key(c, "dev-rename");
     const box = ui.div(c).column().wFull().gap(6);
     defer box.end();
-    const entered = sys.field(c, &self.new_name, "Device name", "Such as Work laptop", false);
+    const entered = sys.field(c, &self.new_name, sys.t("Device name"), sys.t("Such as Work laptop"), false);
     const name = std.mem.trim(u8, self.new_name.text(), " \t\r\n");
     const length = std.unicode.utf8CountCodepoints(name) catch name.len;
     const is_running = self.renaming != null;
     const is_usable = length > 0 and length <= max_name and !is_running and !env.is_offline;
     if (length > max_name)
-        ui.text(c, c.print("{d} characters are too many. At most {d} are allowed.", .{ length, max_name }), .{ .size = 12, .color = sys.tokens.@"error", .wrap = true })
+        ui.text(c, sys.fmt(c, "{d} characters are too many. At most {d} are allowed.", .{ length, max_name }), .{ .size = 12, .color = sys.tokens.@"error", .wrap = true })
     else if (self.rename_failure) |kind|
-        ui.text(c, c.print("The name was not saved: {s}.", .{kind.text()}), .{ .size = 12, .color = sys.tokens.@"error", .wrap = true });
-    say(c, sys, "People you talk to can see this name.");
+        ui.text(c, sys.fmt(c, "The name was not saved: {s}.", .{sys.tr(kind.text())}), .{ .size = 12, .color = sys.tokens.@"error", .wrap = true });
+    say(c, sys, sys.t("People you talk to can see this name."));
     const row = ui.div(c).row().wFull().gap(6);
     defer row.end();
-    const saved = ui.button(c, if (is_running) "Saving…" else "Save", .{ .variant = .primary, .size = 12, .focusable = true, .disabled = !is_usable }).clicked;
-    if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+    const saved = ui.button(c, if (is_running) sys.t("Saving…") else sys.t("Save"), .{ .variant = .primary, .size = 12, .focusable = true, .disabled = !is_usable }).clicked;
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
         self.stopRenaming();
         c.changed = true;
     } else if ((saved or entered) and is_usable) {
@@ -449,15 +450,15 @@ fn viewHead(self: *Devices, c: *ui.Context, sys: design.System, env: Env, device
     const id = hashOf(device);
     const was_open = self.expanded_id == id;
     const is_chosen = self.selected.contains(id);
-    const toggle: Text = if (was_open) "Hide details" else "Details";
+    const toggle: Text = if (was_open) sys.t("Hide details") else sys.t("Details");
     const clock = sys.chat.clock;
     const activity: ?Text = if (device.last_seen_ts) |ts|
-        if (isInactive(device, env.now_ms)) "Inactive for 90+ days" else c.print("Last active {s}", .{clock.date(c, clock.day(past(ts, env.now_ms)))})
+        if (isInactive(device, env.now_ms)) sys.t("Inactive for 90+ days") else sys.fmt(c, "Last active {s}", .{clock.date(c, clock.day(past(ts, env.now_ms)))})
     else
         null;
     ui.key(c, "dev-head");
     const row = ui.div(c).row().wFull().px(6).py(6).gap(8).itemsCenter().rounded(sys.radius).hover(sys.tokens.surface_high).control();
-    const label = c.print("{s}, {s}, {s}{s}", .{ design.clip(device.name()), device.trust().label(), if (activity) |text| c.print("{s}, ", .{text}) else "", if (is_choice) "" else toggle });
+    const label = c.print("{s}, {s}, {s}{s}", .{ design.clip(device.name()), sys.tr(device.trust().label()), if (activity) |text| c.print("{s}, ", .{text}) else "", if (is_choice) "" else toggle });
     if (is_choice) c.addA11y(row.index, .checkbox, label, "", is_chosen, true) else ui.access.describe(c, row.index, .{ .role = .button, .label = label });
     const hit = c.interact(row.index, .{ .focusable = true });
     if (is_choice) {
@@ -497,14 +498,14 @@ fn viewDetails(c: *ui.Context, sys: design.System, env: Env, device: Device, exp
     ui.key(c, "dev-details");
     const box = ui.div(c).column().wFull().p(10).gap(8).rounded(sys.radius).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1);
     defer box.end();
-    fact(c, sys, "Device ID", design.clip(device.device_id));
-    fact(c, sys, "Fingerprint (Ed25519)", if (device.ed25519) |key| fingerprint(c.alloc(), key) else "Not known");
+    fact(c, sys, sys.t("Device ID"), design.clip(device.device_id));
+    fact(c, sys, sys.t("Fingerprint (Ed25519)"), if (device.ed25519) |key| fingerprint(c.alloc(), key) else sys.t("Not known"));
     if (device.last_seen_ts) |ts| {
         const clock = sys.chat.clock;
         const ms = past(ts, env.now_ms);
-        fact(c, sys, "Last activity", c.print("{s} {s}", .{ clock.date(c, clock.day(ms)), clock.at(c, ms) }));
+        fact(c, sys, sys.t("Last activity"), c.print("{s} {s}", .{ clock.date(c, clock.day(ms)), clock.at(c, ms) }));
     }
-    if (device.last_seen_ip) |ip| if (ip.len > 0) fact(c, sys, "IP address", design.clip(ip));
+    if (device.last_seen_ip) |ip| if (ip.len > 0) fact(c, sys, sys.t("IP address"), design.clip(ip));
     say(c, sys, explanation);
 }
 
@@ -528,7 +529,7 @@ pub fn fingerprint(a: std.mem.Allocator, key: Text) Text {
 }
 
 pub fn trustChip(c: *ui.Context, sys: design.System, trust: Device.Trust) void {
-    design.statusChip(c, sys, trust.label(), switch (trust) {
+    design.statusChip(c, sys, sys.tr(trust.label()), switch (trust) {
         .verified => .success,
         .not_verified, .no_encryption => .warning,
         .blocked => .danger,

@@ -437,13 +437,13 @@ pub fn view(self: *ExportChat, c: *ui.Context, sys: design.System, env: Env) voi
     const counts: ?Counts = if (self.result) |result| if (result == .done) result.done else null else null;
     var dialog = Dialog.begin(c, sys, .{
         .key = "export-chat",
-        .title = "Export chat",
+        .title = sys.t("Export chat"),
         .subtitle = c.print("{s}", .{design.clip(room.title)}),
         .size = .medium,
         .busy = is_running,
         .failure = if (self.no_picker)
-            "The dialog to save files is not available on this system."
-        else if (self.result) |result| if (result == .failed) c.print("Could not export the chat: {s}.", .{result.failed.text()}) else null else null,
+            sys.t("The dialog to save files is not available on this system.")
+        else if (self.result) |result| if (result == .failed) sys.fmt(c, "Could not export the chat: {s}.", .{sys.tr(result.failed.text())}) else null else null,
     });
     defer {
         dialog.end();
@@ -455,28 +455,28 @@ pub fn view(self: *ExportChat, c: *ui.Context, sys: design.System, env: Env) voi
     if (counts) |done| {
         const row = ui.div(c).row().wFull().gap(8).itemsCenter();
         design.icon(c, .check_circle, 16, tk.success);
-        ui.text(c, c.print("Exported {d} {s}.", .{ done.messages, if (done.messages == 1) "message" else "messages" }), .{ .size = 13, .wrap = true });
+        ui.text(c, sys.count(c, done.messages, "Exported 1 message.", "Exported {d} messages."), .{ .size = 13, .wrap = true });
         row.end();
-        if (done.unreadable > 0) note(c, tk.warning, c.print("{d} of them could not be decrypted, and the file says so.", .{done.unreadable}));
+        if (done.unreadable > 0) note(c, tk.warning, sys.fmt(c, "{d} of them could not be decrypted, and the file says so.", .{done.unreadable}));
     } else {
-        choose(c, sys, "Format", &.{ "HTML", "Plain text", "JSON" }, Format, &self.format, 0);
+        choose(c, sys, sys.t("Format"), &.{ "HTML", sys.t("Plain text"), "JSON" }, Format, &self.format, 0);
         const first = @intFromBool(env.loaded == null);
         if (env.loaded == null and self.scope == .loaded) self.scope = .last_1000;
-        choose(c, sys, "Messages", &.{ "Loaded", "Last 100", "Last 1,000", "All stored" }, Scope, &self.scope, first);
-        _ = ui.toggle(c, "Include message metadata", &self.metadata);
-        note(c, tk.on_surface_variant, "Metadata is user IDs, event IDs and times. Only messages stored on this device are exported, without the files attached to them.");
+        choose(c, sys, sys.t("Messages"), &.{ sys.t("Loaded"), sys.t("Last 100"), sys.t("Last 1,000"), sys.t("All stored") }, Scope, &self.scope, first);
+        _ = ui.toggle(c, sys.t("Include message metadata"), &self.metadata);
+        note(c, tk.on_surface_variant, sys.t("Metadata is user IDs, event IDs and times. Only messages stored on this device are exported, without the files attached to them."));
     }
-    if (room.encrypted) note(c, tk.warning, "This room is encrypted, but the exported file is not. Everyone who gets the file can read the messages.");
+    if (room.encrypted) note(c, tk.warning, sys.t("This room is encrypted, but the exported file is not. Everyone who gets the file can read the messages."));
     dialog.footer(c, sys);
     if (counts != null) {
-        if (ui.button(c, "Done", .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+        if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
         return;
     }
-    if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
-    if (ui.button(c, if (is_running) "Exporting…" else "Export…", .{ .variant = .primary, .size = 13, .focusable = true, .disabled = is_running }).clicked) {
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, if (is_running) sys.t("Exporting…") else sys.t("Export…"), .{ .variant = .primary, .size = 13, .focusable = true, .disabled = is_running }).clicked) {
         c.changed = true;
         const name = fileName(c.alloc(), room.title, self.format) catch return;
-        const picked = nanoui.dialog.save(gpa, .{ .title = "Export chat", .name = name }) catch {
+        const picked = nanoui.dialog.save(gpa, .{ .title = sys.t("Export chat"), .name = name }) catch {
             self.no_picker = true;
             return;
         };
@@ -497,7 +497,7 @@ fn choose(c: *ui.Context, sys: design.System, label: Text, names: []const Text, 
     ui.text(c, label, .{ .size = 12, .weight = .medium, .color = sys.tokens.on_surface_variant });
     ui.key(c, label);
     var index: usize = @backingInt(value.*) - first;
-    if (ui.segmented(c, names[first..], &index)) value.* = @fromBackingInt(@intCast(index + first));
+    if (design.segmented(c, names[first..], &index)) value.* = @fromBackingInt(@intCast(index + first));
 }
 
 test "a file name keeps nothing that a system could take for a path" {

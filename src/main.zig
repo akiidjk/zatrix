@@ -1,9 +1,12 @@
 const std = @import("std");
+const i18n = @import("i18n.zig");
 const builtin = @import("builtin");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const design = @import("design.zig");
 const Gallery = @import("Gallery.zig");
+const shortcuts = @import("shortcuts.zig");
+const rtl = @import("rtl.zig");
 const Inbox = @import("Inbox.zig");
 const Tray = @import("ui/Tray.zig").Tray(nanoui.App, nanoui.Tray);
 pub const Notify = @import("notify.zig");
@@ -64,8 +67,13 @@ pub fn main(init: nanoui.Init) !void {
     }
     app.options.ctx = &state;
     app.options.on_open_urls = State.openUrls;
+    app.options.on_settings = State.askSettings;
+    // The one that is there was made before anything answered Settings….
+    if (builtin.os.tag == .macos) try app.setMenu(&nanoui.App.default_menu);
+    state.is_dark = nanoui.isDark;
     var with_tray = false;
     if (!state.preview and !state.components) {
+        state.system_locale = i18n.detectSystemLocale(&vars);
         const choices = state.preferences.load(app.io, state.data_root);
         state.gallery.preset = choices.theme;
         state.workspace.customization = choices.look;
@@ -79,6 +87,7 @@ pub fn main(init: nanoui.Init) !void {
     if (state.forced_theme) |theme| {
         state.gallery.preset = theme;
         state.workspace.customization.palette = null;
+        state.workspace.customization.follow_system_theme = false;
     }
     defer state.deinit();
     _ = try app.newWindow(.{
@@ -171,44 +180,44 @@ const Request = union(enum) {
                 defer fields.deinit();
                 const result: BrowserAuth.Outcome = if (fields.registering) blk: {
                     const result = @import("registration.zig").create(&client, gpa, io, fields.server, fields.user, fields.password, fields.token) catch
-                        return .{ .failure = "Could not complete registration." };
+                        return .{ .failure = i18n.mark("Could not complete registration.") };
                     break :blk switch (result) {
                         .success => |s| .{ .signed_in = .{ .session = s } },
                         .failure => |message| .{ .failure = message },
                     };
                 } else signIn(&client, io, fields.server, fields.user, fields.password) catch
-                    return .{ .failure = "Could not complete sign-in." };
+                    return .{ .failure = i18n.mark("Could not complete sign-in.") };
                 return keep(result, io, fields.store, fields.remember);
             },
             .browser => |b| {
                 const result = BrowserAuth.run(&client, io, gpa, b.server, b.method, b.handoff, BrowserAuth.default_timeout) catch |err|
-                    return if (err == error.Canceled) .canceled else .{ .failure = "Could not complete sign-in." };
+                    return if (err == error.Canceled) .canceled else .{ .failure = i18n.mark("Could not complete sign-in.") };
                 return keep(result, io, b.store, b.remember);
             },
             .logout => |ctx| {
                 const outcome = session_mod.logout(&client, io, gpa, ctx.session, ctx.store, ctx.remembered, ctx.oauth) catch
-                    return .{ .logout_failed = "Sign-out failed. Try again or sign out on this device." };
+                    return .{ .logout_failed = i18n.mark("Sign-out failed. Try again or sign out on this device.") };
                 return switch (outcome) {
                     .logged_out => |info| .{ .signed_out = .{
                         .warning = if (info.clear_failed)
-                            "Signed out, but could not remove saved credentials from the system keyring."
+                            i18n.mark("Signed out, but could not remove saved credentials from the system keyring.")
                         else
                             null,
                     } },
                     .failed_transient => |info| .{ .logout_failed = if (info.save_failed)
-                        "Sign-out failed and could not update the system keyring."
+                        i18n.mark("Sign-out failed and could not update the system keyring.")
                     else
-                        "Sign-out failed. Try again or sign out on this device." },
+                        i18n.mark("Sign-out failed. Try again or sign out on this device.") },
                 };
             },
             .local_logout => |ctx| {
                 if (ctx.remembered) {
                     ctx.store.clear(io) catch {
-                        return .{ .logout_failed = "Could not remove saved credentials from the system keyring. Try again." };
+                        return .{ .logout_failed = i18n.mark("Could not remove saved credentials from the system keyring. Try again.") };
                     };
                 }
                 return .{ .signed_out = .{
-                    .warning = "Signed out on this device. Could not notify the server.",
+                    .warning = i18n.mark("Signed out on this device. Could not notify the server."),
                 } };
             },
         }
@@ -226,7 +235,7 @@ const Request = union(enum) {
             .oauth = signed_in.oauth,
             .remembered = is_saved,
             .warning = if (remember and !is_saved)
-                "Signed in, but could not save credentials to the system keyring. This session stays in memory only."
+                i18n.mark("Signed in, but could not save credentials to the system keyring. This session stays in memory only.")
             else
                 null,
         } };
@@ -237,11 +246,11 @@ const Request = union(enum) {
     }
 
     fn restoreSessionWithAllocator(client: *matrix.HttpClient, io: std.Io, allocator: std.mem.Allocator, store: SecretStore) Result {
-        const loaded = store.load(io, allocator) catch return .{ .restored_store_error = "Could not read saved session from the system keyring. Sessions stay in memory." };
+        const loaded = store.load(io, allocator) catch return .{ .restored_store_error = i18n.mark("Could not read saved session from the system keyring. Sessions stay in memory.") };
         const payload = switch (loaded) {
             .unavailable => return .restored_unavailable,
             .empty => return .restored_empty,
-            .failed => return .{ .restored_store_error = "Could not read saved session from the system keyring. Sessions stay in memory." },
+            .failed => return .{ .restored_store_error = i18n.mark("Could not read saved session from the system keyring. Sessions stay in memory.") },
             .found => |bytes| bytes,
         };
         defer session_mod.freeSecret(allocator, payload);
@@ -251,11 +260,11 @@ const Request = union(enum) {
                 store.clear(io) catch {};
                 return .{ .restored_invalid = session_mod.corrupt_session_message };
             },
-            error.OutOfMemory => return .{ .restored_store_error = "Not enough memory to restore saved session. Sessions stay in memory." },
+            error.OutOfMemory => return .{ .restored_store_error = i18n.mark("Not enough memory to restore saved session. Sessions stay in memory.") },
         };
         const oauth = session_mod.decodeOAuth(allocator, payload) catch {
             session.deinit(allocator);
-            return .{ .restored_store_error = "Not enough memory to restore saved session. Sessions stay in memory." };
+            return .{ .restored_store_error = i18n.mark("Not enough memory to restore saved session. Sessions stay in memory.") };
         };
         const verified = session_mod.verify(client, io, allocator, &session, store, true, oauth) catch {
             return .{ .restored_offline = .{ .session = session, .oauth = oauth } };
@@ -289,8 +298,8 @@ const Request = union(enum) {
             .flows => |f| if (!f.supportsPassword()) {
                 var metadata = try matrix.oauth.getAuthMetadata(client, gpa, server, .{ .scheme_policy = policy, .timeout = deadline });
                 defer metadata.deinit(gpa);
-                if (metadata == .metadata) return .{ .failure = "This server has no password sign-in. Continue in the browser." };
-                if (f.ssoFlow() == null) return .{ .failure = "This server does not offer password login." };
+                if (metadata == .metadata) return .{ .failure = i18n.mark("This server has no password sign-in. Continue in the browser.") };
+                if (f.ssoFlow() == null) return .{ .failure = i18n.mark("This server does not offer password login.") };
                 return .{ .offer = try .init(gpa, server, &flows) };
             },
             .failed => |err| return .{ .failure = BrowserAuth.flowsFailure(err) },
@@ -304,9 +313,9 @@ const Request = union(enum) {
         return switch (result) {
             .authenticated => |session| .{ .signed_in = .{ .session = try auth.Session.fromLogin(gpa, server, policy, session) } },
             .failed => |err| .{ .failure = if (err == .matrix_error and err.matrix_error.value.status == 403)
-                "Sign-in rejected. Check your credentials."
+                i18n.mark("Sign-in rejected. Check your credentials.")
             else
-                "Sign-in failed. Try again." },
+                i18n.mark("Sign-in failed. Try again.") },
         };
     }
 };
@@ -349,6 +358,15 @@ pub const State = struct {
     done: std.atomic.Value(bool) = .init(false),
     /// Null in tests.
     tray: ?*Tray = null,
+    /// English in tests and previews.
+    system_locale: i18n.Locale = .en,
+    os: shortcuts.Os = shortcuts.native,
+    /// Whether the system is dark. Null in tests, where the theme then stays as it is.
+    is_dark: ?*const fn () bool = null,
+    /// The menu bar asks for the settings.
+    wants_settings: bool = false,
+    /// What had the keyboard in the last frame.
+    focused: u64 = 0,
 
     pub fn uiView(self: *State) ui.View {
         var v = ui.View.init(self, State.view);
@@ -364,15 +382,22 @@ pub const State = struct {
     fn currentChoices(self: *const State) Preferences.Choices {
         const theme = if (self.forced_theme == self.gallery.preset) self.preferences.stored.theme else self.gallery.preset;
         var look = self.workspace.customization;
-        // `--paper` hides the own colors, and does not forget them.
-        if (self.forced_theme == self.gallery.preset and look.palette == null) look.palette = self.preferences.stored.look.palette;
+        // `--paper` hides the own colors and those of the system, and forgets neither.
+        if (self.forced_theme == self.gallery.preset and look.palette == null) {
+            look.palette = self.preferences.stored.look.palette;
+            look.follow_system_theme = self.preferences.stored.look.follow_system_theme;
+        }
         return .{ .theme = theme, .look = look, .app = self.workspace.settings.choices() };
     }
 
     fn afterFrame(self: *State, c: *ui.Context) void {
+        if (c.focus != self.focused) {
+            self.focused = c.focus;
+            design.revealFocus(c);
+        }
         const look = &self.workspace.customization;
         // Any choice of a look replaces the one that `--paper` forced.
-        if (self.forced_theme != self.gallery.preset or look.palette != null or look.accent_swatch != self.preferences.stored.look.accent_swatch) self.forced_theme = null;
+        if (self.forced_theme != self.gallery.preset or look.palette != null or look.follow_system_theme or look.accent_swatch != self.preferences.stored.look.accent_swatch) self.forced_theme = null;
         switch (self.preferences.step(self.io, self.data_root, self.currentChoices())) {
             .unchanged => {},
             .waiting => c.frameIn(0.2),
@@ -531,25 +556,25 @@ pub const State = struct {
         const user = std.mem.trim(u8, self.user.text(), " \t\r\n");
         const password = self.password.text();
         if (server.len == 0 or user.len == 0 or password.len == 0) {
-            self.message = "Enter your homeserver, username and password.";
+            self.message = i18n.mark("Enter your homeserver, username and password.");
             return;
         }
         if (self.registering and std.mem.findAny(u8, user, "@:") != null) {
-            self.message = "Enter a username without @ or a server name.";
+            self.message = i18n.mark("Enter a username without @ or a server name.");
             return;
         }
         if (server.len > 2048 or user.len > 255 or password.len > 4096 or self.token.text().len > 4096) {
-            self.message = "One of the fields is too long.";
+            self.message = i18n.mark("One of the fields is too long.");
             return;
         }
         const secret = gpa.dupe(u8, password) catch {
-            self.message = "Not enough memory.";
+            self.message = i18n.mark("Not enough memory.");
             return;
         };
         const token = gpa.dupe(u8, self.token.text()) catch {
             std.crypto.secureZero(u8, secret);
             gpa.free(secret);
-            self.message = "Not enough memory.";
+            self.message = i18n.mark("Not enough memory.");
             return;
         };
         self.clearSecrets();
@@ -570,7 +595,7 @@ pub const State = struct {
     fn submitBrowser(self: *State, method: BrowserAuth.Method) void {
         const server = self.serverText();
         if (server.len == 0 or server.len > 2048) {
-            self.message = if (server.len == 0) "Enter your homeserver." else "One of the fields is too long.";
+            self.message = if (server.len == 0) i18n.mark("Enter your homeserver.") else i18n.mark("One of the fields is too long.");
             return;
         }
         self.clearSecrets();
@@ -593,13 +618,13 @@ pub const State = struct {
         defer card.end();
         const url = self.handoff.get();
         if (url) |address| if (self.browser == .waiting) self.openBrowser(address);
-        ui.text(c, if (url == null) "Asking the server how to sign in…" else "Waiting for sign-in in your browser…", .{ .size = 14, .weight = .medium, .wrap = true });
+        ui.text(c, if (url == null) system.t("Asking the server how to sign in…") else system.t("Waiting for sign-in in your browser…"), .{ .size = 14, .weight = .medium, .wrap = true });
         if (url) |address| {
             const failed = self.browser == .failed;
-            ui.text(c, if (failed) "The browser could not be opened." else "Finish there and then come back. Zatrix goes on by itself.", .{ .size = 13, .color = if (failed) system.tokens.@"error" else c.theme.muted, .wrap = true });
-            if (system.primary(c, "Open browser again")) self.openBrowser(address);
+            ui.text(c, if (failed) system.t("The browser could not be opened.") else system.t("Finish there and then come back. Zatrix goes on by itself."), .{ .size = 13, .color = if (failed) system.tokens.@"error" else c.theme.muted, .wrap = true });
+            if (system.primary(c, system.t("Open browser again"))) self.openBrowser(address);
         }
-        if (system.secondary(c, "Cancel", .fill)) {
+        if (system.secondary(c, system.t("Cancel"), .fill)) {
             // A sign-in that was faster than the click still counts.
             self.finish(self.pending.?.cancel(self.io));
             c.changed = true;
@@ -614,7 +639,7 @@ pub const State = struct {
         self.pending = self.io.concurrent(Request.run, .{ req, self.io, &self.done }) catch {
             if (req == .authenticate) req.authenticate.deinit();
             self.pending_kind = .none;
-            self.message = "Cannot start a background task.";
+            self.message = i18n.mark("Cannot start a background task.");
             return;
         };
     }
@@ -626,6 +651,13 @@ pub const State = struct {
             self.workspace.link.hold(url);
             if (self.tray) |tray| tray.raise();
         };
+    }
+
+    /// Settings… of the menu bar on macOS.
+    pub fn askSettings(ctx: ?*anyopaque) void {
+        const self: *State = @ptrCast(@alignCast(ctx.?));
+        self.wants_settings = true;
+        if (self.tray) |tray| tray.raise();
     }
 
     pub fn view(self: *State, c: *ui.Context) void {
@@ -668,18 +700,29 @@ pub const State = struct {
         self.workspace.notifications.pump(self.io);
         if (self.workspace.notifications.isBusy()) c.frameIn(0.05);
 
-        const system = design.presets[self.gallery.preset].withCustomization(self.workspace.customization);
+        if (self.is_dark) |isDark| design.followSystem(isDark(), &self.gallery.preset, &self.workspace.customization);
+        var look = self.workspace.customization;
+        look.high_contrast = look.high_contrast or c.access.increase_contrast;
+        var system = design.presets[self.gallery.preset].withCustomization(look);
+        system.locale = self.workspace.settings.language.resolve(self.system_locale);
+        system.os = self.os;
         system.apply(c);
         const tk = system.tokens;
         const root = ui.div(c).column().sizeFull().bg(c.theme.background);
+        // After the end of it.
+        defer if (system.rtl) rtl.mirror(c, root.index);
         defer root.end();
         const in_workspace = !self.components and self.pending == null and (self.preview or self.session != null);
+        if (self.wants_settings) {
+            self.wants_settings = false;
+            if (in_workspace) self.workspace.askSettings(c);
+        }
         if (!in_workspace) {
             const compact_bar = c.size.w < design.space.compact_breakpoint;
             const bar = ui.div(c).row().wFull().h(46).itemsCenter().justifyBetween().px(if (compact_bar) 12 else 20).bg(tk.surface_lowest);
             defer bar.end();
             design.brand(c);
-            if (self.components and self.pending == null and design.link(c, "Back")) {
+            if (self.components and self.pending == null and design.link(c, system.t("Back"))) {
                 self.components = false;
                 self.clearSecrets();
             }
@@ -691,8 +734,8 @@ pub const State = struct {
             if (self.message != null or self.logout_offline_failed) {
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(6).bg(tk.warning_container);
                 defer notice.end();
-                if (self.message) |msg| ui.text(c, msg, .{ .size = 13, .color = tk.on_warning_container });
-                if (self.logout_offline_failed and !self.workspace.setup.blocksSignOut() and design.link(c, "Sign out on this device")) self.workspace.askSignOut(c, .device);
+                if (self.message) |msg| ui.text(c, system.tr(msg), .{ .size = 13, .color = tk.on_warning_container });
+                if (self.logout_offline_failed and !self.workspace.setup.blocksSignOut() and design.link(c, system.t("Sign out on this device"))) self.workspace.askSignOut(c, .device);
             }
             const ws_action = self.workspace.view(c, system, self.io, self.data_root, if (self.session) |*s| s else null, &self.gallery.preset);
             if (ws_action == .local_sign_out) {
@@ -732,10 +775,10 @@ pub const State = struct {
             c.animating = true;
             if (self.pending_kind == .browser) return self.waitingView(c, system);
             const status = switch (self.pending_kind) {
-                .restore => "Restoring session…",
-                .register => "Creating account…",
-                .logout, .local_logout => "Signing out…",
-                .sign_in, .browser, .none => "Signing in…",
+                .restore => system.t("Restoring session…"),
+                .register => system.t("Creating account…"),
+                .logout, .local_logout => system.t("Signing out…"),
+                .sign_in, .browser, .none => system.t("Signing in…"),
             };
             const card = design.sectionCard(c, system);
             ui.text(c, status, .{ .size = 14, .weight = .medium });
@@ -748,15 +791,15 @@ pub const State = struct {
             {
                 const intro = ui.div(c).column().gap(4).pb(2);
                 defer intro.end();
-                system.heading(c, if (self.registering) "Create a Matrix account" else "Sign in to Matrix");
-                ui.text(c, if (self.registering) "Choose a username on your homeserver." else "Use your existing Matrix account.", .{ .color = c.theme.muted, .size = 13 });
+                system.heading(c, if (self.registering) system.t("Create a Matrix account") else system.t("Sign in to Matrix"));
+                ui.text(c, if (self.registering) system.t("Choose a username on your homeserver.") else system.t("Use your existing Matrix account."), .{ .color = c.theme.muted, .size = 13 });
             }
-            const server_enter = system.field(c, &self.server, "Homeserver", "https://matrix.example.org", false);
+            const server_enter = system.field(c, &self.server, system.t("Homeserver"), "https://matrix.example.org", false);
             const offer = self.currentOffer();
             const has_password = if (offer) |o| o.flows.supportsPassword() else true;
-            const user_enter = has_password and system.field(c, &self.user, if (self.registering) "Username" else "Username or Matrix ID", if (self.registering) "name" else "@name:example.org", false);
-            const submitted = has_password and system.fieldSecret(c, &self.password, "Password", "Enter password", &self.show_password);
-            const token_submitted = self.registering and system.field(c, &self.token, "Registration token (optional)", "Invitation token", true);
+            const user_enter = has_password and system.field(c, &self.user, if (self.registering) system.t("Username") else system.t("Username or Matrix ID"), if (self.registering) system.t("name") else "@name:example.org", false);
+            const submitted = has_password and system.fieldSecret(c, &self.password, system.t("Password"), system.t("Enter password"), &self.show_password);
+            const token_submitted = self.registering and system.field(c, &self.token, system.t("Registration token (optional)"), system.t("Invitation token"), true);
             // Move focus after building all fields so Enter reaches only one field.
             if (server_enter and has_password) self.user.focus();
             if (user_enter) self.password.focus();
@@ -764,7 +807,7 @@ pub const State = struct {
             if (server_enter or user_enter or (self.registering and submitted)) c.changed = true;
             const storage = ui.div(c).column().wFull().gap(6);
             if (self.store_state == .available) {
-                _ = ui.checkbox(c, "Remember this device", &self.remember);
+                _ = ui.checkbox(c, system.t("Remember this device"), &self.remember);
             } else if (self.store_state == .read_failed) {
                 const lock_card = ui.div(c).column().wFull().p(10).gap(6).rounded(system.radius).bg(tk.surface).border(tk.warning).borderW(1);
                 {
@@ -773,14 +816,14 @@ pub const State = struct {
                     design.icon(c, .lock, 15, tk.warning);
                     ico.end();
                     const col = ui.div(c).column().grow().gap(1);
-                    ui.text(c, "Keyring locked", .{ .size = 12, .weight = .semibold, .color = system.theme.text });
-                    ui.text(c, "Unlock to restore your active session.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                    ui.text(c, system.t("Keyring locked"), .{ .size = 12, .weight = .semibold, .color = system.theme.text });
+                    ui.text(c, system.t("Unlock to restore your active session."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
                     col.end();
                     hdr.end();
                 }
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(4);
-                ui.text(c, "System keyring unavailable. Sessions stay in memory only.", .{ .size = 11, .color = c.theme.muted, .wrap = true });
-                if (design.link(c, "Retry keyring")) {
+                ui.text(c, system.t("System keyring unavailable. Sessions stay in memory only."), .{ .size = 11, .color = c.theme.muted, .wrap = true });
+                if (design.link(c, system.t("Retry keyring"))) {
                     self.restore_checked = false;
                     self.message = null;
                     c.changed = true;
@@ -788,31 +831,31 @@ pub const State = struct {
                 notice.end();
                 lock_card.end();
             } else {
-                ui.text(c, "System keyring unavailable. Sessions stay in memory only.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
+                ui.text(c, system.t("System keyring unavailable. Sessions stay in memory only."), .{ .size = 12, .color = c.theme.muted, .wrap = true });
             }
-            ui.text(c, "Messages are cached unencrypted on this device, even after sign-out.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
+            ui.text(c, system.t("Messages are cached unencrypted on this device, even after sign-out."), .{ .size = 12, .color = c.theme.muted, .wrap = true });
             storage.end();
             var wants_submit = false;
             var wants_browser = false;
             if (has_password) {
                 const buttons = ui.div(c).row().wFull().gap(8);
                 defer buttons.end();
-                wants_submit = system.primary(c, if (self.registering) "Create account" else "Sign in");
-                wants_browser = !self.registering and offer == null and system.secondary(c, "Continue in browser", .auto);
+                wants_submit = system.primary(c, if (self.registering) system.t("Create account") else system.t("Sign in"));
+                wants_browser = !self.registering and offer == null and system.secondary(c, system.t("Continue in browser"), .auto);
             }
             if (wants_submit or (submitted and !self.registering) or token_submitted) self.submit();
             if (offer) |o| {
-                var chosen: ?BrowserAuth.Method = if (system.secondary(c, "Sign in with SSO", .fill)) .{ .sso = null } else null;
+                var chosen: ?BrowserAuth.Method = if (system.secondary(c, system.t("Sign in with SSO"), .fill)) .{ .sso = null } else null;
                 for (o.providers()) |provider| {
                     ui.key(c, provider.id);
-                    if (system.secondary(c, c.print("Continue with {s}", .{design.clip(provider.name)}), .fill)) chosen = .{ .sso = provider.id };
+                    if (system.secondary(c, system.fmt(c, "Continue with {s}", .{design.clip(provider.name)}), .fill)) chosen = .{ .sso = provider.id };
                 }
                 if (chosen) |method| self.submitBrowser(method);
             } else if (wants_browser) self.submitBrowser(.discover);
             if (self.message) |message| {
                 const err_box = ui.div(c).row().wFull().px(8).py(5).gap(6).itemsCenter().rounded(system.radius).bg(tk.error_container).border(tk.@"error").borderW(1);
                 design.icon(c, .warning, 13, tk.on_error_container);
-                ui.text(c, message, .{ .size = 12, .color = tk.on_error_container, .wrap = true });
+                ui.text(c, system.tr(message), .{ .size = 12, .color = tk.on_error_container, .wrap = true });
                 err_box.end();
             }
         }
@@ -820,18 +863,18 @@ pub const State = struct {
         {
             const footer = ui.div(c).row().wFull().justifyCenter().gap(8).wrapRows(4);
             defer footer.end();
-            if (self.session == null and self.pending == null and design.link(c, if (self.registering) "Back to sign in" else "Create account")) {
+            if (self.session == null and self.pending == null and design.link(c, if (self.registering) system.t("Back to sign in") else system.t("Create account"))) {
                 self.registering = !self.registering;
                 self.message = null;
                 self.details = false;
                 self.clearSecrets();
             }
-            if (design.link(c, if (self.details) "Close" else "About this build")) self.details = !self.details;
+            if (design.link(c, if (self.details) system.t("Close") else system.t("About this build"))) self.details = !self.details;
         }
         if (self.details) ui.text(c, if (self.store_state == .available)
-            "Zatrix is experimental. It keeps you signed in through the system keyring, if you want."
+            system.t("Zatrix is experimental. It keeps you signed in through the system keyring, if you want.")
         else
-            "Zatrix is experimental. You stay signed in until it closes.", .{ .size = 13, .color = c.theme.muted, .wrap = true });
+            system.t("Zatrix is experimental. You stay signed in until it closes."), .{ .size = 13, .color = c.theme.muted, .wrap = true });
     }
 };
 
@@ -860,6 +903,9 @@ test {
     _ = @import("deeplink_test.zig");
     _ = @import("breadcrumbs_test.zig");
     _ = @import("dialog_test.zig");
+    _ = @import("z9_desktop_test.zig");
+    _ = i18n;
+    _ = shortcuts;
     _ = @import("Palette.zig");
     _ = @import("ui/TimelineRows.zig");
     _ = @import("ui/Tray.zig");

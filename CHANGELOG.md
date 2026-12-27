@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Zatrix speaks Italian. It takes the language of the system, and **Settings → Appearance → Language** chooses English or Italian at once. Names, Matrix IDs, slash commands, emoji names, notifications, the tray and exported files stay as they were.
+- **Follow the system** under **Settings → Appearance** uses Mono while the system is dark and Paper while it is light. Choosing a theme ends it.
+- Shortcuts read `Cmd+…` on macOS and `Ctrl+…` elsewhere. On macOS, **Settings…** (`Cmd+,`) in the menu bar opens the settings.
+- **Right-to-left (RTL) layout** turns the whole window around: rail, room list, messages, dialogs. Fields and code still read from the left.
+- The keyboard reaches everything: rooms, senders, media, commands, and every choice in the settings. What Tab reaches scrolls into view. The command palette takes the arrow keys and Enter.
+- Menus, cards and dialogs hide what is behind them from screen readers, keep Tab inside, and give the keyboard back when they close. The entries of the menu of a message were missing there, and fields are named by their label instead of an example.
+- Colors that were too faint are stronger in Mono, Paper and Cobalt. **High contrast borders** also strengthens muted text, badges and marks.
 - Rooms in a Space follow the order that its moderators gave them, on the page of the Space and in the room list. Favourites and sections stay as you arranged them. With the right to change the Space, move a room up or down and mark it as suggested on that page; suggested rooms have a badge.
 - A bar above the room list has the last rooms you opened, up to eight. Turn it off with **Show recent rooms bar** under **Settings → Chat**. The rooms are forgotten when you sign out or close Zatrix.
 - Links to Matrix, `matrix:` and `https://matrix.to/#/`, open in Zatrix: in messages, from the command line and where the system hands them over. A link opens the room, message or chat if you have it, and otherwise only the dialog to join or write. Nothing is joined or created before you confirm. **Join a room** takes such a link too.

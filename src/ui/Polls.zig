@@ -1,6 +1,7 @@
 //! Polls in the conversation: the card that shows and takes votes, the dialog that makes or edits one,
 //! and the question before one ends.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
@@ -116,7 +117,7 @@ pub const Env = struct {
 
 pub fn view(self: *Polls, c: *ui.Context, sys: design.System, env: Env) void {
     const open = self.open orelse return;
-    const failure: ?Text = if (self.failure) |kind| c.print("Could not {s}: {s}. Try again.", .{ if (open.kind == .end) "end the poll" else if (open.event_id != null) "save the poll" else "create the poll", kind.text() }) else null;
+    const failure: ?Text = if (self.failure) |kind| sys.fmt(c, "Could not {s}: {s}. Try again.", .{ if (open.kind == .end) sys.t("end the poll") else if (open.event_id != null) sys.t("save the poll") else sys.t("create the poll"), sys.tr(kind.text()) }) else null;
     if (open.kind == .end) self.viewEnd(c, sys, env, failure) else self.viewForm(c, sys, env, failure);
 }
 
@@ -125,13 +126,13 @@ fn viewForm(self: *Polls, c: *ui.Context, sys: design.System, env: Env, failure:
     const busy = self.sending != null;
     var dialog = Dialog.begin(c, sys, .{
         .key = "poll-form",
-        .title = if (open.event_id == null) "Create a poll" else "Edit poll",
+        .title = if (open.event_id == null) sys.t("Create a poll") else sys.t("Edit poll"),
         .size = .medium,
         .busy = busy,
         .failure = failure,
     });
     defer dialog.end();
-    var entered = Dialog.field(c, sys, &self.question, "Question", "What is it about?", if (self.question.text().len > max_question) "This question is too long." else null);
+    var entered = Dialog.field(c, sys, &self.question, sys.t("Question"), sys.t("What is it about?"), if (self.question.text().len > max_question) sys.t("This question is too long.") else null);
     var remove: ?usize = null;
     for (0..self.count) |index| {
         ui.key(c, c.print("poll-answer:{d}", .{index}));
@@ -139,31 +140,31 @@ fn viewForm(self: *Polls, c: *ui.Context, sys: design.System, env: Env, failure:
         defer row.end();
         const box = ui.div(c).column().grow().minW(0);
         const text = self.answers[index].text();
-        const problem: ?Text = if (text.len > max_answer) "This option is too long." else if (self.isRepeated(index)) "This option is there twice." else null;
-        if (Dialog.field(c, sys, &self.answers[index], c.print("Option {d}", .{index + 1}), "", problem)) entered = true;
+        const problem: ?Text = if (text.len > max_answer) sys.t("This option is too long.") else if (self.isRepeated(index)) sys.t("This option is there twice.") else null;
+        if (Dialog.field(c, sys, &self.answers[index], sys.fmt(c, "Option {d}", .{index + 1}), "", problem)) entered = true;
         box.end();
-        if (self.count > min_answers and design.iconButton(c, "remove", .close, false, sys, c.print("Remove option {d}", .{index + 1}))) remove = index;
+        if (self.count > min_answers and design.iconButton(c, "remove", .close, false, sys, sys.fmt(c, "Remove option {d}", .{index + 1}))) remove = index;
     }
     if (remove) |index| self.removeAnswer(index);
     if (self.count < Client.max_answers) {
-        if (ui.button(c, "Add option", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) {
+        if (ui.button(c, sys.t("Add option"), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) {
             self.answers[self.count].focus();
             self.count += 1;
             c.changed = true;
         }
-    } else ui.text(c, "A poll has at most 20 options.", .{ .size = 12, .color = sys.tokens.on_surface_variant });
+    } else ui.text(c, sys.t("A poll has at most 20 options."), .{ .size = 12, .color = sys.tokens.on_surface_variant });
     {
         const group = ui.div(c).column().wFull().gap(6);
         defer group.end();
-        ui.text(c, "Votes", .{ .size = 12, .weight = .medium, .color = sys.tokens.on_surface_variant });
-        _ = ui.segmented(c, &.{ "Show while open", "Hide until it ends" }, &self.shows_votes);
-        ui.text(c, "A vote is never secret: every app in the room can read who voted for what.", .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+        ui.text(c, sys.t("Votes"), .{ .size = 12, .weight = .medium, .color = sys.tokens.on_surface_variant });
+        _ = design.segmented(c, &.{ sys.t("Show while open"), sys.t("Hide until it ends") }, &self.shows_votes);
+        ui.text(c, sys.t("A vote is never secret: every app in the room can read who voted for what."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
     }
-    if (open.event_id != null) ui.text(c, "Votes for an option that you remove no longer count. Votes for one that you rename stay.", .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    if (open.event_id != null) ui.text(c, sys.t("Votes for an option that you remove no longer count. Votes for one that you rename stay."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
     dialog.footer(c, sys);
-    if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
     const valid = self.isValid();
-    const label: Text = if (busy) "Sending…" else if (open.event_id == null) "Create poll" else "Save poll";
+    const label: Text = if (busy) sys.t("Sending…") else if (open.event_id == null) sys.t("Create poll") else sys.t("Save poll");
     const pressed = ui.button(c, label, .{ .variant = .primary, .size = 13, .focusable = true, .disabled = !valid or busy }).clicked;
     if (dialog.closed) {
         self.close();
@@ -243,19 +244,19 @@ fn viewEnd(self: *Polls, c: *ui.Context, sys: design.System, env: Env, failure: 
         if (std.mem.eql(u8, m.event_id orelse continue, open.event_id.?)) break m.poll;
     } else null;
     const busy = self.sending != null;
-    var dialog = Dialog.begin(c, sys, .{ .key = "poll-end", .title = "End this poll?", .busy = busy, .failure = failure });
+    var dialog = Dialog.begin(c, sys, .{ .key = "poll-end", .title = sys.t("End this poll?"), .busy = busy, .failure = failure });
     defer dialog.end();
     if (poll) |found| ui.text(c, found.question, .{ .size = 13, .weight = .semibold, .wrap = true });
     ui.text(c, if (poll == null)
-        "This poll is no longer there."
+        sys.t("This poll is no longer there.")
     else if (poll.?.ended)
-        "This poll has ended already."
+        sys.t("This poll has ended already.")
     else
-        "Nobody can vote after that, and everyone in the room sees the result. A poll cannot start again.", .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
+        sys.t("Nobody can vote after that, and everyone in the room sees the result. A poll cannot start again."), .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
     dialog.footer(c, sys);
-    if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
     const can_end = !busy and poll != null and !poll.?.ended;
-    if (ui.button(c, if (busy) "Sending…" else "End poll", .{ .variant = .danger, .size = 13, .focusable = true, .disabled = !can_end }).clicked and can_end) {
+    if (ui.button(c, if (busy) sys.t("Sending…") else sys.t("End poll"), .{ .variant = .danger, .size = 13, .focusable = true, .disabled = !can_end }).clicked and can_end) {
         self.submitEnd(c, env, open.event_id.?, poll.?) catch {
             self.failure = .internal;
         };
@@ -283,19 +284,19 @@ pub fn card(c: *ui.Context, sys: design.System, m: Inbox.Message, poll: Client.P
     const box = ui.div(c).column().wFull().maxW(520).p(12).gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
     defer box.end();
     // NanoUI lets a list hold elements, and takes a group for one element.
-    ui.access.describe(c, box.index, .{ .role = .list, .label = c.print("Poll: {s}", .{poll.question}) });
+    ui.access.describe(c, box.index, .{ .role = .list, .label = sys.fmt(c, "Poll: {s}", .{poll.question}) });
     {
         const head = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(4);
         defer head.end();
-        design.statusChip(c, sys, if (poll.ended) "Poll ended" else "Poll", if (poll.ended) .neutral else .info);
+        design.statusChip(c, sys, if (poll.ended) sys.t("Poll ended") else sys.t("Poll"), if (poll.ended) .neutral else .info);
         ui.text(c, if (poll.ended)
-            "Final result"
+            sys.t("Final result")
         else if (!poll.disclosed)
-            "Results hidden until poll ends"
+            sys.t("Results hidden until poll ends")
         else if (poll.max_selections > 1)
-            c.print("Choose up to {d}", .{poll.max_selections})
+            sys.fmt(c, "Choose up to {d}", .{poll.max_selections})
         else
-            "Results show while it is open", .{ .size = 11, .color = tk.on_surface_variant });
+            sys.t("Results show while it is open"), .{ .size = 11, .color = tk.on_surface_variant });
     }
     ui.text(c, poll.question, .{ .size = sys.scaleFont(14), .weight = .semibold, .wrap = true });
     for (poll.answers, 0..) |answer, index| {
@@ -305,18 +306,18 @@ pub fn card(c: *ui.Context, sys: design.System, m: Inbox.Message, poll: Client.P
             c.changed = true;
         };
     }
-    const total: Text = if (poll.voters == 0) "No votes yet" else c.print("{d} {s}", .{ poll.voters, if (poll.voters == 1) "vote" else "votes" });
+    const total: Text = if (poll.voters == 0) sys.t("No votes yet") else sys.count(c, poll.voters, "1 vote", "{d} votes");
     const foot = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(4);
     defer foot.end();
     if (poll.ended) {
-        ui.text(c, if (poll.voters == 0) "Poll ended without votes" else c.print("Poll ended · {s} · Winner: {s}", .{ total, poll.result(c.alloc()) catch "" }), .{ .size = 12, .weight = .medium, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, if (poll.voters == 0) sys.t("Poll ended without votes") else sys.fmt(c, "Poll ended · {s} · Winner: {s}", .{ total, poll.result(c.alloc()) catch "" }), .{ .size = 12, .weight = .medium, .color = tk.on_surface_variant, .wrap = true });
         return;
     }
-    ui.text(c, if (poll.hasVoted()) c.print("{s} · You voted", .{total}) else total, .{ .size = 12, .color = tk.on_surface_variant });
+    ui.text(c, if (poll.hasVoted()) sys.fmt(c, "{s} · You voted", .{total}) else total, .{ .size = 12, .color = tk.on_surface_variant });
     if (!is_open) return;
     const is_mine = std.mem.eql(u8, m.sender, env.?.me);
-    if (is_mine and ui.button(c, "Edit poll", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) actions.?.ask(.edit_poll, m);
-    if ((is_mine or env.?.can_redact_others) and ui.button(c, "End poll", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) actions.?.ask(.end_poll, m);
+    if (is_mine and ui.button(c, sys.t("Edit poll"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) actions.?.ask(.edit_poll, m);
+    if ((is_mine or env.?.can_redact_others) and ui.button(c, sys.t("End poll"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) actions.?.ask(.end_poll, m);
 }
 
 /// True once it is chosen or taken back.
@@ -327,7 +328,7 @@ fn viewAnswer(c: *ui.Context, sys: design.System, poll: Client.Poll, answer: Cli
         .border(if (answer.mine or is_best) sys.theme.text else tk.outline_variant).borderW(1);
     if (is_open) row = row.hover(tk.surface_highest).control();
     defer row.end();
-    const share: Text = if (poll.showsVotes()) c.print("{d} {s}, {d}%", .{ answer.votes, if (answer.votes == 1) "vote" else "votes", poll.percent(answer) }) else "";
+    const share: Text = if (poll.showsVotes()) c.print("{s}, {d}%", .{ sys.count(c, answer.votes, "1 vote", "{d} votes"), poll.percent(answer) }) else "";
     ui.access.describe(c, row.index, .{
         .role = if (poll.max_selections > 1) .checkbox else .radio_button,
         .label = if (share.len > 0) c.print("{s}, {s}", .{ answer.text, share }) else answer.text,

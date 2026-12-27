@@ -71,7 +71,7 @@ pub fn view(self: *const Breadcrumbs, c: *ui.Context, sys: design.System, rooms:
             defer chip.end();
             ui.access.describe(c, chip.index, .{
                 .role = .button,
-                .label = c.print("Go to {s}{s}", .{ title, if (room.highlight_count > 0) ", mentioned" else if (room.isUnread()) ", unread" else "" }),
+                .label = sys.fmt(c, "Go to {s}{s}", .{ title, if (room.highlight_count > 0) sys.t(", mentioned") else if (room.isUnread()) sys.t(", unread") else "" }),
                 .selected = is_current,
             });
             if (c.interact(chip.index, .{ .focusable = true }).clicked) clicked = room.id;

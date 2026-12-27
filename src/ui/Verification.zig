@@ -2,6 +2,7 @@
 //! that came in or was left, and the dialog that leads through it. It submits its own worker actions
 //! and consumes their outcomes.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
@@ -100,18 +101,18 @@ pub fn banner(self: *Verification, c: *ui.Context, sys: design.System, env: Env)
         defer bar.end();
         design.icon(c, .shield, 15, tc.fg);
         const words = ui.div(c).column().grow().minW(0);
-        const who = self.nameOf(c, flow, env.devices);
+        const who = self.nameOf(c, sys, flow, env.devices);
         ui.text(c, if (self.failed != null)
-            "That did not work. Try again."
+            sys.t("That did not work. Try again.")
         else if (is_new)
-            c.print("Verification request from {s}", .{who})
+            sys.fmt(c, "Verification request from {s}", .{who})
         else
-            c.print("The verification with {s} is not finished.", .{who}), .{ .size = sys.scaleFont(12), .weight = .medium, .color = tc.fg, .wrap = true });
+            sys.fmt(c, "The verification with {s} is not finished.", .{who}), .{ .size = sys.scaleFont(12), .weight = .medium, .color = tc.fg, .wrap = true });
         words.end();
-        if (ui.button(c, if (is_new) "Review" else "Continue", .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
+        if (ui.button(c, if (is_new) sys.t("Review") else sys.t("Continue"), .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
             self.show(flow.flow_id);
             c.changed = true;
-        } else if (ui.button(c, if (is_new) "Decline" else "Cancel", .{ .variant = .ghost, .size = 11, .focusable = true, .disabled = self.running != null }).clicked) {
+        } else if (ui.button(c, if (is_new) sys.t("Decline") else sys.t("Cancel"), .{ .variant = .ghost, .size = 11, .focusable = true, .disabled = self.running != null }).clicked) {
             self.step(env.worker, flow, .cancel);
         }
     }
@@ -123,10 +124,10 @@ fn step(self: *Verification, worker: *Inbox.Worker, flow: Flow, action: Inbox.Cr
 }
 
 /// Who is on the other side, in words. For a device of the user, never their own Matrix ID.
-fn nameOf(self: *const Verification, c: *ui.Context, flow: Flow, devices: ?[]const Device) Text {
+fn nameOf(self: *const Verification, c: *ui.Context, sys: design.System, flow: Flow, devices: ?[]const Device) Text {
     if (!flow.is_self_verification) return design.clip(flow.other_user_id);
     const asked = if (std.mem.eql(u8, self.flow_id orelse "", flow.flow_id)) self.asked_device_id else null;
-    const id = flow.other_device_id orelse asked orelse return "your other device";
+    const id = flow.other_device_id orelse asked orelse return sys.t("your other device");
     for (devices orelse &.{}) |device| if (std.mem.eql(u8, device.device_id, id)) {
         if (device.display_name) |name| if (name.len > 0) return c.print("{s} ({s})", .{ design.clip(name), design.clip(id) });
     };
@@ -135,14 +136,14 @@ fn nameOf(self: *const Verification, c: *ui.Context, flow: Flow, devices: ?[]con
 
 fn phaseLabel(phase: Flow.Phase) Text {
     return switch (phase) {
-        .requested => "Waiting for an answer",
-        .received => "New request",
-        .ready, .start_received => "Ready to compare",
-        .started, .accepted => "Preparing the emojis",
-        .keys_exchanged => "Compare the emojis",
-        .confirmed => "Waiting for the other side",
-        .done => "Verified",
-        .cancelled => "Not verified",
+        .requested => i18n.mark("Waiting for an answer"),
+        .received => i18n.mark("New request"),
+        .ready, .start_received => i18n.mark("Ready to compare"),
+        .started, .accepted => i18n.mark("Preparing the emojis"),
+        .keys_exchanged => i18n.mark("Compare the emojis"),
+        .confirmed => i18n.mark("Waiting for the other side"),
+        .done => i18n.mark("Verified"),
+        .cancelled => i18n.mark("Not verified"),
     };
 }
 
@@ -152,25 +153,25 @@ pub fn view(self: *Verification, c: *ui.Context, sys: design.System, env: Env) v
     } else null;
     var dialog = Dialog.begin(c, sys, .{
         .key = "verification",
-        .title = if (found) |flow| if (flow.is_self_verification) "Verify a device of yours" else "Verify a person" else "Verification",
-        .subtitle = if (found) |flow| c.print("With {s}", .{self.nameOf(c, flow, env.devices)}) else null,
-        .failure = if (self.failed) |kind| c.print("That did not work: {s}.", .{kind.text()}) else null,
+        .title = if (found) |flow| if (flow.is_self_verification) sys.t("Verify a device of yours") else sys.t("Verify a person") else sys.t("Verification"),
+        .subtitle = if (found) |flow| sys.fmt(c, "With {s}", .{self.nameOf(c, sys, flow, env.devices)}) else null,
+        .failure = if (self.failed) |kind| sys.fmt(c, "That did not work: {s}.", .{sys.tr(kind.text())}) else null,
     });
     defer dialog.end();
     if (found) |flow| {
-        ui.text(c, phaseLabel(flow.phase), .{ .size = 14, .weight = .semibold, .color = switch (flow.phase) {
+        ui.text(c, sys.tr(phaseLabel(flow.phase)), .{ .size = 14, .weight = .semibold, .color = switch (flow.phase) {
             .done => sys.tokens.success,
             .cancelled => sys.tokens.warning,
             else => sys.theme.text,
         } });
-        ui.text(c, explain(c, flow, self.nameOf(c, flow, env.devices)), .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
+        ui.text(c, explain(c, sys, flow, self.nameOf(c, sys, flow, env.devices)), .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
         if (flow.phase == .keys_exchanged) viewCompared(c, sys, flow);
-    } else if (self.failed == null) ui.text(c, "Sending the request…", .{ .size = 13, .color = sys.tokens.on_surface_variant });
+    } else if (self.failed == null) ui.text(c, sys.t("Sending the request…"), .{ .size = 13, .color = sys.tokens.on_surface_variant });
 
     dialog.footer(c, sys);
     if (found) |flow| {
-        self.viewSteps(c, env.worker, flow, &dialog);
-    } else if (ui.button(c, "Close", .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+        self.viewSteps(c, sys, env.worker, flow, &dialog);
+    } else if (ui.button(c, sys.t("Close"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
     // The line over the workspace leads back to a flow that is not over.
     if (dialog.closed) {
         self.is_open = false;
@@ -179,26 +180,26 @@ pub fn view(self: *Verification, c: *ui.Context, sys: design.System, env: Env) v
     }
 }
 
-fn viewSteps(self: *Verification, c: *ui.Context, worker: *Inbox.Worker, flow: Flow, dialog: *Dialog) void {
+fn viewSteps(self: *Verification, c: *ui.Context, sys: design.System, worker: *Inbox.Worker, flow: Flow, dialog: *Dialog) void {
     const Step = struct { Text, Inbox.Crypto.VerificationAction };
     const back: ?Step = switch (flow.phase) {
         .done, .cancelled => null,
-        .received => .{ "Decline", .cancel },
-        .keys_exchanged => .{ "They don't match", .mismatch },
-        else => .{ "Cancel", .cancel },
+        .received => .{ sys.t("Decline"), .cancel },
+        .keys_exchanged => .{ sys.t("They don't match"), .mismatch },
+        else => .{ sys.t("Cancel"), .cancel },
     };
     const next: ?Step = switch (flow.phase) {
-        .received => .{ "Accept", .accept_request },
-        .ready => .{ "Compare emojis", .start_sas },
-        .start_received => .{ "Compare emojis", .accept_sas },
-        .keys_exchanged => .{ "They match", .confirm },
+        .received => .{ sys.t("Accept"), .accept_request },
+        .ready => .{ sys.t("Compare emojis"), .start_sas },
+        .start_received => .{ sys.t("Compare emojis"), .accept_sas },
+        .keys_exchanged => .{ sys.t("They match"), .confirm },
         else => null,
     };
     const is_busy = self.running != null;
     if (back) |b| if (ui.button(c, b[0], .{ .variant = if (b[1] == .mismatch) .danger else .ghost, .size = 13, .focusable = true, .disabled = is_busy }).clicked) self.step(worker, flow, b[1]);
     if (next) |n| {
         if (ui.button(c, n[0], .{ .variant = .primary, .size = 13, .focusable = true, .disabled = is_busy }).clicked) self.step(worker, flow, n[1]);
-    } else if (back == null and ui.button(c, "Done", .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    } else if (back == null and ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
 }
 
 fn viewCompared(c: *ui.Context, sys: design.System, flow: Flow) void {
@@ -216,30 +217,30 @@ fn viewCompared(c: *ui.Context, sys: design.System, flow: Flow) void {
     if (flow.decimals) |numbers| {
         const row = ui.div(c).row().wFull().p(8).justifyCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
         defer row.end();
-        ui.text(c, c.print("{s} {d} {d} {d}", .{ if (flow.emojis != null) "Or the numbers:" else "Compare the numbers:", numbers[0], numbers[1], numbers[2] }), .{ .size = 13, .weight = .semibold });
+        ui.text(c, c.print("{s} {d} {d} {d}", .{ if (flow.emojis != null) sys.t("Or the numbers:") else sys.t("Compare the numbers:"), numbers[0], numbers[1], numbers[2] }), .{ .size = 13, .weight = .semibold });
     }
 }
 
-fn explain(c: *ui.Context, flow: Flow, who: Text) Text {
+fn explain(c: *ui.Context, sys: design.System, flow: Flow, who: Text) Text {
     return switch (flow.phase) {
-        .requested => if (flow.is_self_verification) c.print("Accept the request on {s}.", .{who}) else c.print("{s} has to accept the request.", .{who}),
-        .received => "Accept only if you, or the person you want to verify, started this just now.",
-        .ready => "Both sides are ready. Have both screens in view, or talk to each other in a way that you trust.",
-        .start_received => "The other side waits for you to compare.",
-        .started, .accepted => "The other side has to agree to compare.",
-        .keys_exchanged => c.print("Does {s} show the same, in the same order?", .{who}),
-        .confirmed => "You said that they match. The other side has to say so too.",
-        .done => if (flow.is_self_verification) "Both devices trust each other now." else c.print("You know now that you write to {s}.", .{who}),
-        .cancelled => why(flow),
+        .requested => if (flow.is_self_verification) sys.fmt(c, "Accept the request on {s}.", .{who}) else sys.fmt(c, "{s} has to accept the request.", .{who}),
+        .received => sys.t("Accept only if you, or the person you want to verify, started this just now."),
+        .ready => sys.t("Both sides are ready. Have both screens in view, or talk to each other in a way that you trust."),
+        .start_received => sys.t("The other side waits for you to compare."),
+        .started, .accepted => sys.t("The other side has to agree to compare."),
+        .keys_exchanged => sys.fmt(c, "Does {s} show the same, in the same order?", .{who}),
+        .confirmed => sys.t("You said that they match. The other side has to say so too."),
+        .done => if (flow.is_self_verification) sys.t("Both devices trust each other now.") else sys.fmt(c, "You know now that you write to {s}.", .{who}),
+        .cancelled => sys.tr(why(flow)),
     };
 }
 
 /// Never the reason in the words of the other side, which could say anything.
 fn why(flow: Flow) Text {
-    const info = flow.cancel_info orelse return "The verification was cancelled.";
-    if (std.mem.eql(u8, info.code, "m.mismatched_sas")) return "The two sides did not show the same. Somebody may be listening in: do not trust the other side, and try again over another network.";
-    if (std.mem.eql(u8, info.code, "m.timeout")) return "It took too long. Try again.";
-    if (std.mem.eql(u8, info.code, "m.accepted")) return "Another device of yours answered the request.";
-    if (std.mem.eql(u8, info.code, "m.user")) return if (info.cancelled_by_us) "You cancelled the verification." else "The other side cancelled the verification.";
-    return "The verification did not work. Try again.";
+    const info = flow.cancel_info orelse return i18n.mark("The verification was cancelled.");
+    if (std.mem.eql(u8, info.code, "m.mismatched_sas")) return i18n.mark("The two sides did not show the same. Somebody may be listening in: do not trust the other side, and try again over another network.");
+    if (std.mem.eql(u8, info.code, "m.timeout")) return i18n.mark("It took too long. Try again.");
+    if (std.mem.eql(u8, info.code, "m.accepted")) return i18n.mark("Another device of yours answered the request.");
+    if (std.mem.eql(u8, info.code, "m.user")) return if (info.cancelled_by_us) i18n.mark("You cancelled the verification.") else i18n.mark("The other side cancelled the verification.");
+    return i18n.mark("The verification did not work. Try again.");
 }
