@@ -111,7 +111,7 @@ fn card(self: *LinkPreviews, c: *ui.Context, sys: design.System, url: Text, page
             const hit = c.interact(link.index, .{ .focusable = true });
             const color = if (sys.theme.dark) tk.info else tk.info.mix(sys.theme.text, 0.2);
             ui.text(c, title, .{ .size = sys.scaleFont(14), .weight = .semibold, .color = if (hit.hovered) sys.theme.text else color, .wrap = true, .max_lines = 2 });
-            if (hit.clicked) _ = MessageText.open_url(url);
+            if (hit.clicked) MessageText.follow(c, sys, url);
         }
         if (page.description) |description| ui.text(c, description, .{ .size = sys.scaleFont(12), .wrap = true, .max_lines = 4 });
         if (wide) draw(c, page.image.?.bytes, picture.?, true);

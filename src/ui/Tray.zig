@@ -105,6 +105,12 @@ pub fn Tray(comptime App: type, comptime Icon: type) type {
             w.focus();
         }
 
+        /// Shows the window for something new from outside, and draws it.
+        pub fn raise(self: *Self) void {
+            self.show();
+            if (self.window()) |w| w.redraw();
+        }
+
         fn hide(self: *Self) void {
             const w = self.window() orelse return;
             w.hide();

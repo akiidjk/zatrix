@@ -3,6 +3,7 @@
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
+const Avatars = @import("Avatars.zig");
 const Invites = @import("Invites.zig");
 const Workspace = @import("../Workspace.zig");
 const Text = []const u8;
@@ -15,6 +16,7 @@ pub const Data = struct {
     loading: bool,
     /// The storage gives no rooms.
     failed: bool,
+    avatars: *Avatars,
 };
 
 pub const Action = union(enum) { none, back, open: Text, answer: Invites.Choice };
@@ -66,7 +68,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             first = false;
             ui.key(c, c.print("np:{s}", .{room.id}));
             const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();
-            design.roomRow(c, sys, Workspace.initial(room.title), null, null, room.title, null, null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread, null);
+            design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, null, null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread, null);
             const clicked = c.interact(row.index, .{ .focusable = true }).clicked;
             row.end();
             design.describeRoom(c, row, room.encrypted, room.marked_unread, null);

@@ -47,6 +47,8 @@ pub const Delivery = enum { synced, pending, queued_offline, sent, failed };
 pub const Room = struct {
     id: Text,
     title: Text,
+    /// What the room says its addresses are. Only for finding it: the server may know better.
+    aliases: []const Text = &.{},
     encrypted: bool = false,
     notification_count: u64 = 0,
     highlight_count: u64 = 0,
@@ -100,6 +102,13 @@ pub const Invite = struct {
     encrypted: bool = false,
     is_space: bool = false,
 };
+/// A room or space that a space lists itself.
+pub const SpaceChild = struct {
+    id: Text,
+    /// Its place in the space, valid as the specification says. One without comes last.
+    order: ?Text = null,
+    suggested: bool = false,
+};
 /// A joined space.
 pub const Space = struct {
     id: Text,
@@ -113,7 +122,7 @@ pub const Space = struct {
     /// Its members and counts, which it has like any room.
     room: Room = .{ .id = "", .title = "" },
     /// The ones that it lists itself.
-    children: []const Text = &.{},
+    children: []const SpaceChild = &.{},
     favourite: bool = false,
     /// As in `Room`.
     favourite_order: ?f64 = null,
@@ -121,8 +130,12 @@ pub const Space = struct {
     can_add: bool = false,
 
     pub fn lists(self: Space, room_id: Text) bool {
-        for (self.children) |id| if (std.mem.eql(u8, id, room_id)) return true;
-        return false;
+        return self.child(room_id) != null;
+    }
+
+    pub fn child(self: Space, room_id: Text) ?SpaceChild {
+        for (self.children) |item| if (std.mem.eql(u8, item.id, room_id)) return item;
+        return null;
     }
 
     /// The favourites come first, in the order that the user gave them.
@@ -146,6 +159,7 @@ pub const Space = struct {
         return false;
     }
 };
+pub const SpaceChildren = @import("client/SpaceChildren.zig");
 pub const serverOf = RoomActions.serverOf;
 const max_space_depth = 8;
 pub const Reaction = struct {
@@ -364,6 +378,20 @@ fn tombstone(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{Out
         .replacement = replacement,
         .server = if (sender) |user| try a.dupe(u8, user.server.bytes) else null,
     };
+}
+
+fn aliasesOf(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{OutOfMemory}![]const Text {
+    const doc = try stateDoc(room, "m.room.canonical_alias", "") orelse return &.{};
+    defer doc.deinit();
+    const content = field(doc.value, "content") orelse return &.{};
+    var found: std.ArrayList(Text) = .empty;
+    if (string(content, "alias")) |alias| if (matrix.RoomAlias.parse(alias)) |_| try found.append(a, try a.dupe(u8, alias)) else |_| {};
+    const others = field(content, "alt_aliases") orelse return found.items;
+    if (others == .array) for (others.array.items) |other| {
+        if (other != .string) continue;
+        if (matrix.RoomAlias.parse(other.string)) |_| try found.append(a, try a.dupe(u8, other.string)) else |_| {}
+    };
+    return found.items;
 }
 
 fn predecessorOf(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{OutOfMemory}!?Text {
@@ -1161,6 +1189,7 @@ pub const Worker = struct {
             const room: Room = .{
                 .id = id,
                 .title = try givenTitle(a, entry.value_ptr) orelse peer.name orelse try title(a, entry.value_ptr, id),
+                .aliases = try aliasesOf(a, entry.value_ptr),
                 .direct_user = if (other) |user| try a.dupe(u8, user) else null,
                 .direct_left = peer.left,
                 .encrypted = encrypted,
@@ -1186,12 +1215,16 @@ pub const Worker = struct {
                 var tree = try matrix.spaces.walk(gpa, &sync_client.store, id, .{ .max_depth = max_space_depth });
                 defer tree.deinit();
                 var below: std.array_hash_map.String(void) = .empty;
-                var children: std.ArrayList(Text) = .empty;
+                var children: std.ArrayList(SpaceChild) = .empty;
                 for (tree.nodes[1..]) |node| {
                     if (std.mem.eql(u8, node.room_id, id)) continue;
                     const child = try a.dupe(u8, node.room_id);
                     try below.put(a, child, {});
-                    if (node.depth == 1) try children.append(a, child);
+                    if (node.depth == 1) try children.append(a, .{
+                        .id = child,
+                        .order = if (node.link.?.order) |order| try a.dupe(u8, order) else null,
+                        .suggested = node.link.?.suggested,
+                    });
                 }
                 try spaces.append(a, .{
                     .id = id,

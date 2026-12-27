@@ -1,9 +1,10 @@
-//! The text of a message, with its Markdown shown and links that open in the browser.
+//! The text of a message, with its Markdown shown and links that open in the app or in the browser.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Markdown = @import("../client/Markdown.zig");
+const DeepLink = @import("../client/DeepLink.zig");
 const Highlight = @import("Highlight.zig");
 const Segment = @import("../client/Spoilers.zig").Segment;
 const Block = Markdown.Block;
@@ -179,5 +180,15 @@ fn rich(c: *ui.Context, sys: design.System, block: Block, style: ui.TextStyle) v
         .color = if (run.url != null) link_color else null,
         .link = run.url,
     };
-    if (ui.richTextInteractive(c, block.text, spans, style, .{ .tooltip = .{} }).clicked) |index| _ = open_url(block.runs[index].url.?);
+    if (ui.richTextInteractive(c, block.text, spans, style, .{ .tooltip = .{} }).clicked) |index| follow(c, sys, block.runs[index].url.?);
+}
+
+/// Opens a link that was clicked, in the app if it leads to somewhere in Matrix.
+pub fn follow(c: *ui.Context, sys: design.System, url: Text) void {
+    if (DeepLink.isLink(url)) if (sys.matrix_links) |links| {
+        links.hold(url);
+        c.changed = true;
+        return;
+    };
+    _ = open_url(url);
 }

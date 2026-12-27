@@ -20,6 +20,8 @@ The homeserver does fetch the page, so a message could aim it at something inter
 
 In an encrypted room, asking would tell the homeserver which links are in the messages. Previews are off there unless the user turns them on. The answer is bounded text, control and direction characters are removed, and the card always shows the real host. A click opens the address of the message, never one that the page gave.
 
+Links to Matrix can also come from outside the app. `src/client/DeepLink.zig` takes only `matrix:` URIs and `https://matrix.to/#/` addresses of at most 2,048 bytes, checks every ID and server name with the SDK, and refuses broken percent encoding, control and direction characters and path segments of dots. Following a link sends no request that joins, creates or accepts anything: it opens what is already there, or a dialog with the ID and the servers it would join through. A link that waits for the first sync is one at most, only in memory, and gone after signing out. A joined room is also found by the aliases it claims for itself, which nobody proved.
+
 ## Sound from other people
 
 The encoder of libopus runs in the app, but only on what the microphone of the user records. The microphone is on only while the composer shows it.

@@ -3,6 +3,7 @@ const Clock = @import("Clock.zig");
 pub const Palette = @import("Palette.zig");
 const Avatars = @import("ui/Avatars.zig");
 const Presence = @import("ui/Presence.zig");
+const DeepLink = @import("client/DeepLink.zig");
 const ui = @import("nanoui").ui;
 const Color = ui.Color;
 
@@ -367,6 +368,8 @@ pub const System = struct {
     reduced_motion: bool = false,
     rtl: bool = false,
     chat: Chat = .{},
+    /// Takes a clicked link to a room or a person, which opens here. Without it, the browser does.
+    matrix_links: ?*DeepLink.Pending = null,
 
     pub fn apply(self: System, c: *ui.Context) void {
         // The other one is what macOS asks for.

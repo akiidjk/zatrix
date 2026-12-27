@@ -499,7 +499,17 @@ fn hierarchy(self: *TestHomeserver, space: Text) !TestServer.Reply {
         const members = for (self.rooms.items) |room| {
             if (std.mem.eql(u8, room.id, id)) break room.members.len;
         } else 0;
-        var entry = try toValue(a, .{ .room_id = id, .num_joined_members = members, .world_readable = false, .guest_can_join = false, .children_state = &[_]Text{} });
+        var children: std.ArrayList(Value) = .empty;
+        for (self.state.items, 0..) |event, index| {
+            const found = event.value.object;
+            if (!std.mem.eql(u8, event.room, id) or !std.mem.eql(u8, found.get("type").?.string, "m.space.child")) continue;
+            const is_latest = for (self.state.items[index + 1 ..]) |later| {
+                if (std.mem.eql(u8, later.room, id) and std.mem.eql(u8, later.value.object.get("type").?.string, "m.space.child") and
+                    std.mem.eql(u8, later.value.object.get("state_key").?.string, found.get("state_key").?.string)) break false;
+            } else true;
+            if (is_latest and found.get("content").?.object.count() > 0) try children.append(a, event.value);
+        }
+        var entry = try toValue(a, .{ .room_id = id, .num_joined_members = members, .world_readable = false, .guest_can_join = false, .children_state = children.items });
         for ([_][3]Text{
             .{ "name", "m.room.name", "name" },
             .{ "topic", "m.room.topic", "topic" },

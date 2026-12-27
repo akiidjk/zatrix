@@ -613,6 +613,7 @@ test "the notifications empty state is centered in the pane with centered wrappe
     const Invites = @import("ui/Invites.zig");
     const Scene = struct {
         invites: Invites = .{},
+        avatars: @import("ui/Avatars.zig") = .{},
         fn view(self: *@This(), c: *ui.Context) void {
             const root = ui.div(c).row().sizeFull();
             defer root.end();
@@ -622,6 +623,7 @@ test "the notifications empty state is centered in the pane with centered wrappe
                 .answers = &self.invites,
                 .loading = false,
                 .failed = false,
+                .avatars = &self.avatars,
             });
         }
     };

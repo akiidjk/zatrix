@@ -44,6 +44,16 @@ const Mark = struct {
     /// Syncs so far when the server took it. Until then a sync can still show an earlier change.
     stored_at: ?u64 = null,
 };
+/// A change of a room in a Space.
+const Child = struct {
+    action_id: u64,
+    room: []u8,
+    space: []u8,
+    order: ?[]u8 = null,
+    suggested: ?bool = null,
+    /// As in `Mark`.
+    stored_at: ?u64 = null,
+};
 const Leave = struct { action_id: u64, room: []u8 };
 const Read = struct {
     room: []u8,
@@ -59,11 +69,12 @@ tags: std.ArrayList(Tag) = .empty,
 leaves: std.ArrayList(Leave) = .empty,
 marks: std.ArrayList(Mark) = .empty,
 read: std.ArrayList(Read) = .empty,
+children: std.ArrayList(Child) = .empty,
 
 pub fn deinit(self: *Echoes) void {
     for (self.sent.items) |s| freeSent(s);
     self.sent.deinit(gpa);
-    inline for (.{ &self.modes, &self.tags, &self.leaves, &self.read, &self.marks }) |list| {
+    inline for (.{ &self.modes, &self.tags, &self.leaves, &self.read, &self.marks, &self.children }) |list| {
         for (list.items) |item| free(item);
         list.deinit(gpa);
     }
@@ -72,6 +83,10 @@ pub fn deinit(self: *Echoes) void {
 fn free(item: anytype) void {
     gpa.free(item.room);
     if (@TypeOf(item) == Tag) gpa.free(item.tag);
+    if (@TypeOf(item) == Child) {
+        gpa.free(item.space);
+        if (item.order) |order| gpa.free(order);
+    }
 }
 
 fn freeSent(s: Sent) void {
@@ -336,15 +351,66 @@ fn has(list: []const Text, wanted: Text) bool {
     return false;
 }
 
+pub fn setChildren(self: *Echoes, update: Inbox.SpaceChildren.Update, action_id: u64) void {
+    for (update.changes) |change| self.setChild(update.space_id, change, action_id) catch return;
+}
+
+fn setChild(self: *Echoes, space: Text, change: Inbox.SpaceChildren.Change, action_id: u64) error{OutOfMemory}!void {
+    const room = try gpa.dupe(u8, change.room_id);
+    errdefer gpa.free(room);
+    const parent = try gpa.dupe(u8, space);
+    errdefer gpa.free(parent);
+    const order = if (change.order) |order| try gpa.dupe(u8, order) else null;
+    errdefer if (order) |copy| gpa.free(copy);
+    try self.children.append(gpa, .{ .action_id = action_id, .room = room, .space = parent, .order = order, .suggested = change.suggested });
+}
+
+/// The server took the change after `syncs` syncs.
+pub fn childrenStored(self: *Echoes, action_id: u64, syncs: u64) void {
+    for (self.children.items) |*child| if (child.action_id == action_id) {
+        child.stored_at = syncs;
+    };
+}
+
+/// The rooms of a Space with the changes that are on their way. Forgets those that the sync shows.
+fn placed(self: *Echoes, a: std.mem.Allocator, space: Inbox.Space, syncs: u64) error{OutOfMemory}![]const Inbox.SpaceChild {
+    const list = try a.dupe(Inbox.SpaceChild, space.children);
+    var index: usize = 0;
+    while (index < self.children.items.len) {
+        const change = self.children.items[index];
+        if (!same(change.space, space.id)) {
+            index += 1;
+            continue;
+        }
+        const synced = space.child(change.room);
+        const is_there = if (synced) |child|
+            (change.order == null or same(change.order.?, child.order orelse "")) and (change.suggested == null or change.suggested.? == child.suggested)
+        else
+            true;
+        // Another moderator can have changed it since.
+        if (if (change.stored_at) |at| is_there or syncs >= at + 2 else false) {
+            free(self.children.orderedRemove(index));
+            continue;
+        }
+        index += 1;
+        for (list) |*child| if (same(child.id, change.room)) {
+            if (change.order) |order| child.order = try a.dupe(u8, order);
+            if (change.suggested) |suggested| child.suggested = suggested;
+        };
+    }
+    return list;
+}
+
 /// The synced Spaces with what is on its way.
-pub fn spaces(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Space) []const Inbox.Space {
-    if (self.tags.items.len == 0) return raw;
+pub fn spaces(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Space, syncs: u64) []const Inbox.Space {
+    if (self.tags.items.len + self.children.items.len == 0) return raw;
     var list: std.ArrayList(Inbox.Space) = .empty;
     for (raw) |space| {
         const room = self.tagged(a, .{ .id = space.id, .title = space.title, .favourite = space.favourite, .favourite_order = space.favourite_order }) catch return raw;
         var shown = space;
         shown.favourite = room.favourite;
         shown.favourite_order = room.favourite_order;
+        shown.children = self.placed(a, space, syncs) catch return raw;
         list.append(a, shown) catch return raw;
     }
     std.mem.sort(Inbox.Space, list.items, {}, Inbox.Space.isBefore);
@@ -390,6 +456,11 @@ pub fn failed(self: *Echoes, action_id: u64) void {
             _ = list.orderedRemove(index);
             break;
         };
+    }
+    var index = self.children.items.len;
+    while (index > 0) {
+        index -= 1;
+        if (self.children.items[index].action_id == action_id) free(self.children.orderedRemove(index));
     }
 }
 

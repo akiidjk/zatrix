@@ -24,8 +24,10 @@ const Playback = @import("ui/Playback.zig");
 const player_view = @import("ui/MediaPlayer.zig");
 const VoiceRecording = @import("ui/VoiceRecording.zig");
 const Avatars = @import("ui/Avatars.zig");
+const Breadcrumbs = @import("ui/Breadcrumbs.zig");
 const LinkPreviews = @import("ui/LinkPreviews.zig");
 const NewMessage = @import("ui/NewMessage.zig");
+const DeepLink = @import("client/DeepLink.zig");
 const RoomMenu = @import("ui/RoomMenu.zig");
 const Sections = @import("ui/Sections.zig");
 const Section = Sections.Section;
@@ -414,6 +416,9 @@ staged_count: u64 = 0,
 /// out, it returns once the composer is empty.
 held_caption: ?[]u8 = null,
 staged_notice: ?[]u8 = null,
+/// A link to follow once there is a session with rooms. Never on disk, and gone with the session.
+link: DeepLink.Pending = .{},
+breadcrumbs: Breadcrumbs = .{},
 voices: VoiceRecording = .{},
 image_cache: ImageCache = .{},
 picture_viewer: PictureViewer = .{},
@@ -616,7 +621,7 @@ fn currentPlace(self: *const Workspace, c: *const ui.Context) ?Notice.Place {
 /// Where the outcome of a request belongs, whatever is open by now.
 fn placeOf(self: *const Workspace, request: Inbox.Action.Request) Notice.Place {
     return switch (request) {
-        .join_room, .knock_room, .create_room => .spaces,
+        .join_room, .knock_room, .create_room, .update_space_children => .spaces,
         inline else => |r| if (@typeInfo(@TypeOf(r)) == .@"struct" and @hasField(@TypeOf(r), "room_id") and @FieldType(@TypeOf(r), "room_id") == Text) .ofRoom(r.room_id) else self.roomPlace(),
     };
 }
@@ -1200,6 +1205,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.picture_viewer.deinit();
     self.avatars.deinit();
     self.link_previews.deinit();
+    self.breadcrumbs.deinit();
+    self.link.clear();
     self.new_message.deinit();
     self.create.deinit();
     self.polls.deinit();
@@ -1754,21 +1761,36 @@ pub fn initial(name: Text) Text {
 }
 
 /// The rooms that the list shows, in its order, also those of folded sections.
-fn listed(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, space: ?Inbox.Space) []const Inbox.Room {
-    var list: std.ArrayList(Inbox.Room) = .empty;
+pub fn listed(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, space: ?Inbox.Space) []const Inbox.Room {
+    var list: std.ArrayList(Listed) = .empty;
     for (rooms) |room| {
         if (space) |s| if (!s.contains(room.id)) continue;
         if (!matchesFilter(room, self.room_filter, self.query.text())) continue;
-        list.append(a, room) catch break;
+        list.append(a, .of(room, space)) catch break;
     }
-    // It keeps the order of the names in a section.
-    std.mem.sort(Inbox.Room, list.items, self.settings.sections, struct {
-        fn less(sections: Sections.Choices, x: Inbox.Room, y: Inbox.Room) bool {
-            return sections.isBefore(.of(x), .of(y));
-        }
-    }.less);
-    return list.items;
+    // It keeps the order of the names where nothing else tells.
+    std.mem.sort(Listed, list.items, self.settings.sections, Listed.isBefore);
+    const shown = a.alloc(Inbox.Room, list.items.len) catch return &.{};
+    for (shown, list.items) |*room, item| room.* = item.room;
+    return shown;
 }
+
+/// A room with its place in the open Space. The favourites are the user's own, so they stay as they are.
+const Listed = struct {
+    room: Inbox.Room,
+    order: ?Text,
+
+    fn of(room: Inbox.Room, space: ?Inbox.Space) Listed {
+        const child = if (space) |s| if (room.favourite) null else s.child(room.id) else null;
+        return .{ .room = room, .order = if (child) |found| found.order else null };
+    }
+
+    fn isBefore(sections: Sections.Choices, x: Listed, y: Listed) bool {
+        if (sections.isBefore(.of(x.room), .of(y.room))) return true;
+        if (sections.isBefore(.of(y.room), .of(x.room))) return false;
+        return Inbox.SpaceChildren.compare(x.order, y.order) == .lt;
+    }
+};
 
 /// Whether the rooms of the section are out of sight. What a filter found never is.
 fn isFolded(self: *const Workspace, section: Section) bool {
@@ -1954,7 +1976,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 continue;
             },
         }
-        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_tag) self.echoes.tagStored(act.id) else if (act.request == .set_marked_unread) self.echoes.markStored(act.id, self.worker.syncs) else if (act.request == .set_read_markers) {
+        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_tag) self.echoes.tagStored(act.id) else if (act.request == .set_marked_unread) self.echoes.markStored(act.id, self.worker.syncs) else if (act.request == .update_space_children) self.echoes.childrenStored(act.id, self.worker.syncs) else if (act.request == .set_read_markers) {
             self.echoes.readStored(act.request.set_read_markers.room_id, self.worker.syncs);
         }
         const is_silent = self.silent_action_ids.remove(act.id);
@@ -2519,7 +2541,7 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System
     if (self.room_menu.id == null) return;
     // Gone with whatever took the window.
     if (self.quick_switcher_open or self.command_palette_open or self.hasDialog()) return self.room_menu.close(c);
-    const spaces = self.echoes.spaces(c.alloc(), self.worker.rooms.spaces);
+    const spaces = self.echoes.spaces(c.alloc(), self.worker.rooms.spaces, self.worker.syncs);
     const rooms = self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
     const choice = self.room_menu.view(c, sys, .{
         .rooms = rooms,
@@ -2616,13 +2638,14 @@ fn openSpace(self: *Workspace, rooms: []const Inbox.Room, space: Inbox.Space) vo
     if (!std.mem.eql(u8, self.space_id orelse "", space.id)) self.selectSpace(space.id);
     self.room_filter = .all;
     const last = self.last_space_room.get(space.id) orelse "";
-    var first: ?Inbox.Room = null;
+    var first: ?Listed = null;
     for (rooms) |room| {
         if (!space.contains(room.id)) continue;
         if (std.mem.eql(u8, room.id, last)) return self.goToRoom(room.id);
-        if (first == null or self.settings.sections.isBefore(.of(room), .of(first.?))) first = room;
+        const item: Listed = .of(room, space);
+        if (first == null or Listed.isBefore(self.settings.sections, item, first.?)) first = item;
     }
-    if (first) |room| self.goToRoom(room.id) else self.main_view = .space_overview;
+    if (first) |item| self.goToRoom(item.room.id) else self.main_view = .space_overview;
 }
 
 /// Notes the open room, for when the user is back in the Space.
@@ -2643,7 +2666,7 @@ fn rememberRoom(self: *Workspace, space: Inbox.Space, room_id: Text) void {
     };
 }
 
-fn showSpace(self: *Workspace, id: Text) void {
+pub fn showSpace(self: *Workspace, id: Text) void {
     if (!std.mem.eql(u8, self.space_id orelse "", id)) self.selectSpace(id);
     self.main_view = .space_overview;
 }
@@ -3314,6 +3337,56 @@ fn viewPicture(self: *Workspace, c: *ui.Context, sys: design.System) void {
     c.changed = true;
 }
 
+/// Whether there are rooms to look up a link in, also those of the last time while offline.
+fn canFollow(self: *const Workspace) bool {
+    return self.worker.ready or self.worker.offline and self.worker.loaded;
+}
+
+/// Goes where the waiting link leads. Nothing is joined or created here: a link can come from anyone,
+/// so it only opens the dialog that asks.
+fn followLink(self: *Workspace, c: *ui.Context, io: std.Io, me: Text, rooms: []const Inbox.Room, spaces: []const Inbox.Space) void {
+    // An open dialog may have something that was typed.
+    if (!self.canFollow() or self.hasDialog() or self.create.running != null) return;
+    // It stays for `viewLink` if it is not valid.
+    const link = DeepLink.parse(c.alloc(), self.link.get() orelse return) catch return;
+    defer self.link.clear();
+    self.quick_switcher_open = false;
+    self.command_palette_open = false;
+    c.changed = true;
+    switch (link.target) {
+        .room => |id| {
+            for (spaces) |space| if (isAt(space.room, id) or std.mem.eql(u8, space.id, id)) return self.showSpace(space.id);
+            const room = for (rooms) |room| {
+                if (isAt(room, id)) break room;
+            } else return self.create.openLink(c, self.link.get().?, id);
+            // It must be the open one before the jump looks for it.
+            if (std.mem.eql(u8, self.selected orelse "", room.id)) self.goToRoom(room.id) else self.showRoom(c, io, room.id);
+            if (link.event) |event| self.search.startJump(room.id, event);
+        },
+        .user => |id| {
+            if (std.mem.eql(u8, id, me)) return self.openSettings(c, .account);
+            if (NewMessage.existing(rooms, id)) |room| self.goToRoom(room.id) else self.new_message.open(c, id);
+        },
+    }
+}
+
+fn isAt(room: Inbox.Room, id: Text) bool {
+    if (std.mem.eql(u8, room.id, id)) return true;
+    for (room.aliases) |alias| if (std.mem.eql(u8, alias, id)) return true;
+    return false;
+}
+
+/// A link that waits or is not valid, with a way to drop it. Also for the sign-in screen.
+pub fn viewLink(self: *Workspace, c: *ui.Context, sys: design.System) void {
+    const text = self.link.get() orelse return;
+    const is_valid = if (DeepLink.parse(c.alloc(), text)) |_| true else |_| false;
+    if (is_valid and self.canFollow()) return;
+    const words = if (is_valid) "A Matrix link opens once your rooms are here." else "This Matrix link is not valid.";
+    if (!design.statusBanner(c, sys, .link, words, if (is_valid) "Cancel" else "Dismiss", if (is_valid) .info else .warning)) return;
+    self.link.clear();
+    c.changed = true;
+}
+
 fn showRoom(self: *Workspace, c: *ui.Context, io: std.Io, id: Text) void {
     self.select(c, io, id);
     self.opened(id);
@@ -3552,12 +3625,14 @@ fn viewSettings(
 pub fn view(
     self: *Workspace,
     c: *ui.Context,
-    system: design.System,
+    look: design.System,
     io: std.Io,
     root: Text,
     session: ?*const @import("matrix").auth.Session,
     preset: *usize,
 ) Action {
+    var system = look;
+    if (session != null) system.matrix_links = &self.link;
     // Borrows the frame's room and messages, so it never outlives the frame.
     self.system = system;
     self.message_actions.env = null;
@@ -3590,7 +3665,7 @@ pub fn view(
     if (c.size.w >= media_panel_min_w and self.main_view == .media_files) self.openMedia(c);
     const rooms = if (session == null) &sample_rooms else self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
     const user_id: Text = if (session) |s| s.user_id else "@alex:example.org";
-    const spaces: []const Inbox.Space = if (session == null) &sample_spaces else self.echoes.spaces(c.alloc(), self.worker.rooms.spaces);
+    const spaces: []const Inbox.Space = if (session == null) &sample_spaces else self.echoes.spaces(c.alloc(), self.worker.rooms.spaces, self.worker.syncs);
     if (session != null) self.echoes.forgetGone(self.worker.rooms.items, self.worker.rooms.spaces);
     // The Space was left, or its sync is not there anymore.
     if (self.space_id != null and findSpace(spaces, self.space_id) == null) self.selectSpace(null);
@@ -3616,6 +3691,7 @@ pub fn view(
         self.closeManaged(c);
         self.awaitRoom(id);
     }
+    if (session) |s| self.followLink(c, io, s.user_id, rooms, spaces);
     if (self.awaited) |id| if (findRoom(rooms, id) != null) {
         self.awaited = null;
         defer gpa.free(id);
@@ -3628,7 +3704,11 @@ pub fn view(
     if (active) |room| {
         if (!std.mem.eql(u8, self.selected orelse "", room.id)) self.select(c, io, room.id);
     } else if (self.selected != null) self.select(c, io, null);
-    if (space) |s| if (active) |room| if (self.main_view == .timeline and (!compact or self.show_room)) self.rememberRoom(s, room.id);
+    if (active) |room| if (self.main_view == .timeline and (!compact or self.show_room)) {
+        self.breadcrumbs.record(room.id);
+        if (space) |s| self.rememberRoom(s, room.id);
+    };
+    self.breadcrumbs.prune(rooms, self.worker.rooms.ignored);
     if (session != null) {
         self.settleVoice(c, rooms, if (active) |room| room.id else null);
         if (active) |room| self.settleAttachment(c, room);
@@ -3733,6 +3813,7 @@ pub fn view(
             c.changed = true;
         }
     }
+    if (session != null) self.viewLink(c, system);
     if (self.worker.save_warning) {
         _ = design.statusBanner(c, system, .warning, session_mod.save_warning_message, null, .warning);
     }
@@ -3900,6 +3981,13 @@ fn viewPages(
             controls.end();
         }
         design.hLine(c, tk.outline_variant);
+
+        if (self.settings.show_breadcrumbs) {
+            if (self.breadcrumbs.view(c, system, rooms, self.selected orelse "", &self.avatars)) |id| {
+                self.goToRoom(id);
+                c.changed = true;
+            }
+        }
 
         // Conversation list
         ui.key(c, c.print("room-list:{d}", .{self.session_generation}));
@@ -4093,6 +4181,7 @@ fn viewPages(
                 .answers = &self.invites,
                 .loading = rooms.len == 0 and !self.worker.ready and !self.worker.offline,
                 .failed = rooms.len == 0 and self.worker.storage_failed,
+                .avatars = &self.avatars,
             })) {
                 .none => {},
                 .back => self.main_view = .timeline,
@@ -4147,6 +4236,9 @@ fn viewPages(
                     self.spaces.submitted(request, id);
                     if (request == .join_room) {
                         if (id == null) self.setNotice(.spaces, .failed, "Could not send the request.") else self.setNotice(.spaces, .progress, "Joining room…");
+                    }
+                    if (request == .update_space_children) {
+                        if (id) |action_id| self.echoes.setChildren(request.update_space_children, action_id) else self.setNotice(.spaces, .failed, "Could not change the Space.");
                     }
                     c.changed = true;
                 },

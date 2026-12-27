@@ -1,5 +1,6 @@
 //! Basic Markdown in the text of a message. What it does not understand stays as written.
 const std = @import("std");
+const DeepLink = @import("DeepLink.zig");
 const matrix = @import("matrix");
 const Text = []const u8;
 
@@ -182,7 +183,7 @@ const Parser = struct {
                     }
                 }
             }
-            if (ch == 'h' and (i == 0 or !std.ascii.isAlphanumeric(s[i - 1]))) {
+            if ((ch == 'h' or ch == 'm') and (i == 0 or !std.ascii.isAlphanumeric(s[i - 1]))) {
                 const len = urlLength(s[i..]);
                 if (len > 0) {
                     try p.emit(s[plain..i], look, null);
@@ -312,10 +313,14 @@ fn closes(s: Text, from: usize, marker: Text) ?usize {
     return null;
 }
 
-/// The length of the web address that `s` starts with, without the punctuation of the sentence.
+/// The length of the web address or Matrix URI that `s` starts with, without the punctuation of the
+/// sentence.
 fn urlLength(s: Text) usize {
-    const scheme: usize = if (std.mem.startsWith(u8, s, "https://")) 8 else if (std.mem.startsWith(u8, s, "http://")) 7 else return 0;
-    if (scheme == s.len or !(std.ascii.isAlphanumeric(s[scheme]) or s[scheme] >= 0x80)) return 0;
+    const scheme: usize = for ([_]Text{ "https://", "http://", "matrix:r/", "matrix:roomid/", "matrix:u/" }) |start| {
+        if (std.mem.startsWith(u8, s, start)) break start.len;
+    } else return 0;
+    const is_matrix = s[0] == 'm';
+    if (scheme == s.len or !(std.ascii.isAlphanumeric(s[scheme]) or s[scheme] >= 0x80 or is_matrix and std.mem.findScalar(u8, "%_-", s[scheme]) != null)) return 0;
     var end = scheme;
     var depth: usize = 0;
     while (end < s.len) : (end += 1) switch (s[end]) {
@@ -327,8 +332,10 @@ fn urlLength(s: Text) usize {
         0xe2, 0xef => if (hidden(s[end..])) break,
         else => {},
     };
+    // The ID of a message can end with an underscore.
+    const marks: Text = if (DeepLink.isLink(s[0..end])) ".,;:!?'*~" else ".,;:!?'*_~";
     trim: while (end > scheme) {
-        if (std.mem.findScalar(u8, ".,;:!?'*_~", s[end - 1]) != null) {
+        if (std.mem.findScalar(u8, marks, s[end - 1]) != null) {
             end -= 1;
             continue;
         }
@@ -358,9 +365,10 @@ fn honest(label: Text) bool {
     return true;
 }
 
-/// The host of a web address, without a user name, which could pose as one.
+/// The host of a web address, without a user name, which could pose as one. A Matrix URI has none, so it
+/// shows whole.
 fn host(url: Text) Text {
-    const rest = url[std.mem.find(u8, url, "//").? + 2 ..];
+    const rest = url[(std.mem.find(u8, url, "://") orelse return url) + 3 ..];
     const authority = rest[0 .. std.mem.findAny(u8, rest, "/?#\\") orelse rest.len];
     return authority[if (std.mem.findScalarLast(u8, authority, '@')) |at| at + 1 else 0..];
 }
