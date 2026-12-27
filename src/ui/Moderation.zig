@@ -1,5 +1,5 @@
-//! The moderation controls of the side panel: the selected member, banned and invited users, and
-//! the room's name, topic and join rule. Nothing is echoed locally: the next sync delivers a change.
+//! The moderation controls: the card of a member, banned and invited users, and the settings of a room
+//! or Space, in the side panel and in a dialog. Nothing is echoed locally: the next sync delivers a change.
 //! Names, topics and reasons are server text of strangers, drawn as bounded plain text.
 const std = @import("std");
 const nanoui = @import("nanoui");
@@ -7,10 +7,14 @@ const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Avatars = @import("Avatars.zig");
+const Dialog = @import("Dialog.zig");
 const Moderation = @This();
 const Client = Inbox.Moderation;
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
+
+/// Said wherever a picture of a room or Space is chosen.
+pub const picture_note = "It is never encrypted. A photo is sent as it is, also with the place if the camera saved it.";
 
 /// What the current frame shows. Set before anything is drawn.
 pub const Env = struct {
@@ -300,7 +304,10 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
     id_text.end();
     if (ui.button(c, "Copy ID", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) c.clipboard.write(c.clipboard.ctx, user_id);
     id_row.end();
-    if (!std.mem.eql(u8, user_id, me) and ui.button(c, "Message", .{ .variant = .primary, .size = 12, .width = .fill, .focusable = true }).clicked) self.wants_message = true;
+    if (!std.mem.eql(u8, user_id, me) and ui.button(c, "Message", .{ .variant = .primary, .size = 12, .width = .fill, .focusable = true }).clicked) {
+        self.wants_message = true;
+        c.changed = true;
+    }
     design.hLine(c, tk.outline_variant);
 
     const activity = self.activity;
@@ -641,24 +648,25 @@ fn textSetting(self: *Moderation, c: *ui.Context, sys: design.System, control: C
     self.status(c, sys, control, "");
 }
 
-/// The picture of a Space, which everyone who sees the Space can see.
-fn avatarSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, title: Text) void {
+/// The picture of the room or Space, which everyone who sees it can see.
+fn avatarSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, room: Inbox.Room) void {
     const env = self.env.?;
     ui.key(c, "set-avatar");
     const box = ui.div(c).column().wFull().gap(6);
     defer box.end();
     const row = ui.div(c).row().wFull().itemsCenter().gap(14);
-    env.avatars.space(c, sys, st.avatar_url, title, 64);
+    env.avatars.space(c, sys, st.avatar_url, room.title, 64);
     const column = ui.div(c).column().grow().gap(6);
     note(c, sys, if (st.avatar_url == null) "Picture: none" else "Picture");
     if (st.set_avatar != .denied) {
         const buttons = ui.div(c).row().wFull().gap(6).wrapRows(6);
-        if (self.button(c, "Change picture…", .secondary, true)) self.pickPicture();
+        // The upload would refuse it.
+        if (!room.encrypted and self.button(c, "Change picture…", .secondary, true)) self.pickPicture();
         if (st.avatar_url != null and self.button(c, "Remove picture", .ghost, true)) {
             self.submit(.avatar, "", "remove the picture", .{ .remove_room_avatar = .{ .room_id = env.room } });
         }
         buttons.end();
-        note(c, sys, "It is never encrypted. A photo is sent as it is, also with the place if the camera saved it.");
+        note(c, sys, if (room.encrypted) "This room is encrypted and its picture would not be, so Zatrix does not set one." else picture_note);
     }
     column.end();
     row.end();
@@ -682,24 +690,38 @@ pub fn setPicture(self: *Moderation, path: Text) void {
     self.submit(.avatar, "", "change the picture", .{ .set_room_avatar = .{ .room_id = env.room, .path = path } });
 }
 
-/// The screen about the name, access, members and bans of the room.
-/// Returns true when the user navigates back to the timeline.
-pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *Avatars, room: Inbox.Room, user_id: Text) bool {
+/// Forgets what was not sent, as its dialog closes.
+pub fn leave(self: *Moderation) void {
+    self.select(null);
+    self.access = null;
+    self.editing = null;
+}
+
+/// The dialog about the picture, name, access, members and bans of the room or Space. True once the
+/// user wants it gone.
+pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.Room, user_id: Text) bool {
+    const env = self.env orelse return true;
+    const avatars = env.avatars;
     const tk = sys.tokens;
     const compact = c.size.w < design.space.compact_breakpoint;
-    var back = false;
 
-    const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
-    defer root.end();
-
-    {
-        const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
-        if (design.backButton(c, sys, "mod-back", compact, if (self.env != null and self.env.?.is_space) "Back to the Space" else "Back to timeline")) back = true;
-        design.icon(c, .shield, 16, tk.on_surface_variant);
-        ui.text(c, c.print("Members and access in {s}", .{design.clip(room.title)}), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
-        hdr.end();
+    // What is open over or in the pages goes first.
+    const is_layered = self.confirm != .none or self.access != null or self.member != null or self.editing != null;
+    if (is_layered and c.shortcut(.{ .key = ui.Shortcut.escape })) {
+        _ = self.escape();
+        c.changed = true;
     }
-    design.hLine(c, tk.outline_variant);
+    var dialog = Dialog.begin(c, sys, .{
+        .key = "moderation",
+        .title = if (env.is_space) "Space settings" else "Room settings",
+        .subtitle = design.clip(room.title),
+        .size = .wide,
+        .busy = self.busy(),
+        .scroll = false,
+    });
+    defer dialog.end();
+    // The card of a user is over it.
+    if (self.member != null) ui.access.hide(c, dialog.backdrop.index);
 
     if (compact) {
         const tabs_bar = ui.div(c).row().wFull().px(10).py(8).gap(6).wrapRows(6).bg(tk.surface_low);
@@ -714,8 +736,8 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
         design.hLine(c, tk.outline_variant);
     }
 
-    const body = ui.div(c).row().wFull().grow();
-    defer body.end();
+    ui.key(c, "mod-body");
+    const body = ui.div(c).row().wFull().grow().bg(sys.theme.background);
 
     if (!compact) {
         const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
@@ -732,7 +754,8 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
             design.icon(c, it.icon, 15, if (active) sys.theme.text else tk.on_surface_variant);
             ui.text(c, it.label, .{ .size = 12, .weight = if (active) .semibold else .medium, .color = if (active) sys.theme.text else tk.on_surface_variant, .truncate = .ellipsis });
             item.end();
-            if (item.clicked()) {
+            ui.access.describe(c, item.index, .{ .role = .tab, .label = it.label, .selected = active });
+            if (c.interact(item.index, .{ .focusable = true }).clicked) {
                 self.full_tab = it.tab;
                 if (it.tab == .banned) self.bans_open = true;
                 c.changed = true;
@@ -753,9 +776,7 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
     }
 
     const scroll = ui.div(c).column().grow().hFull().scrollY().p(if (compact) 14 else 24).gap(20);
-    defer scroll.end();
     const inner = ui.div(c).column().wFull().maxW(780).gap(20);
-    defer inner.end();
 
     const found = self.state();
     switch (self.full_tab) {
@@ -763,10 +784,8 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
             ui.text(c, "Name and topic", .{ .size = sys.scaleFont(16), .weight = .semibold });
             if (found) |st| {
                 const id_card = design.sectionCard(c, sys);
-                if (self.env.?.is_space) {
-                    self.avatarSetting(c, sys, st, room.title);
-                    design.hLine(c, tk.outline_variant);
-                }
+                self.avatarSetting(c, sys, st, room);
+                design.hLine(c, tk.outline_variant);
                 self.textSetting(c, sys, .name, st.name, st.set_name);
                 design.hLine(c, tk.outline_variant);
                 self.textSetting(c, sys, .topic, st.topic, st.set_topic);
@@ -835,5 +854,11 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
         },
     }
 
-    return back;
+    inner.end();
+    scroll.end();
+    body.end();
+
+    dialog.footer(c, sys);
+    if (ui.button(c, "Done", .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    return dialog.closed;
 }

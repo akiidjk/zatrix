@@ -51,7 +51,7 @@ Feature work targeted after Z8 for full Element parity.
 | Section management | Collapsible, reorderable sidebar sections, Low Priority (`m.lowpriority`), custom room tags (`u.*`) and room-to-section assignment. |
 | Favorite contacts & Spaces | Favorite people/direct chats (including from user cards) and pin/order favorite Spaces distinctly in the rail, sidebar and Home. |
 | Ignore & block users | Manage `m.ignored_user_list` to hide messages, invites and notifications from ignored users. |
-| Room settings & permissions | Edit room avatar, history visibility (`world_readable`, `shared`, `invited`, `joined`), guest access, enable E2EE on existing rooms and fine-grained power levels. |
+| Room settings & permissions | History visibility (`world_readable`, `shared`, `invited`, `joined`), guest access, enable E2EE on existing rooms and fine-grained power levels. |
 | Knock approval queue | Review, approve or reject pending knock requests for restricted rooms. |
 | Room upgrades & tombstones | Upgrade room versions and follow `m.room.tombstone` links smoothly across upgraded rooms. |
 | Space ordering & suggested rooms | Reorder child rooms within a Space and mark rooms as suggested. |

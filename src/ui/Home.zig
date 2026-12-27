@@ -96,7 +96,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             if (waiting > max_waiting) continue;
             ui.key(c, c.print("home-new:{s}", .{room.id}));
             const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();
-            design.roomRow(c, sys, Workspace.initial(room.title), room.title, detail(c, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false);
+            design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, detail(c, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false);
             row.end();
             pick(c, row, room.id, data.is_live, &action);
             if (room.encrypted) design.describeEncrypted(c, row);
@@ -124,6 +124,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
                 .about = detail(c, room),
                 .unread = room.notification_count,
                 .mentions = room.highlight_count,
+                .avatar_url = room.avatar_url,
             }, data, &action);
         };
         if (count == 0) ui.text(c, "Right-click a room and choose Add to favourites to keep it here.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });

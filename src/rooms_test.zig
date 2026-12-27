@@ -382,15 +382,20 @@ test "people are invited to a Space, whose settings are its own" {
     try app.waitText("Invited");
     try expectEqual(1, app.hub.count("POST " ++ rooms_path ++ "%21space%3Amatrix.test/invite"));
     const ws = &app.state.workspace;
-    try app.clickLabel("Back to the Space");
-    try expect(ws.main_view == .space_overview);
-    try expectEqualStrings(space, ws.space_id.?);
+    // It is over the conversation, which is still there.
+    try app.clickLabel("Close (Escape)");
+    try expect(ws.main_view == .timeline and ws.space_id == null and ws.managed_id == null);
 
-    // Escape goes back there too.
+    // The page of the Space stays behind its settings too. The panel has a tab of that name.
+    ws.side_panel_open = false;
+    app.frame();
+    app.tester.secondaryClick(button.x + 5, button.y + 5);
+    app.frame();
+    try app.click("Details");
     try app.clickLabel("Space settings");
     try app.waitText("Members and roles");
     app.escape();
-    try expect(ws.main_view == .space_overview and ws.managed_space == null);
+    try expect(ws.main_view == .space_overview and ws.managed_id == null);
     try expectEqualStrings(space, ws.space_id.?);
 
     // Once the Space is gone, its settings do not turn into those of a room.
@@ -407,7 +412,56 @@ test "people are invited to a Space, whose settings are its own" {
         }
     }.ready);
     app.frame();
-    try expect(ws.main_view == .timeline and ws.managed_space == null);
+    try expect(ws.managed_id == null and ws.space_id == null and !app.tester.hasText("Members and roles"));
+}
+
+test "the settings of a room that is not open leave the open one and its draft alone" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    try app.hub.setState(other, "m.room.create", "", alice, "{\"room_version\":\"11\"}");
+    try app.hub.setState(other, "m.room.power_levels", "", alice, "{\"users\":{\"" ++ alice ++ "\":100}}");
+    try app.hub.setState(other, "m.room.name", "", alice, "{\"name\":\"Aardvark\"}");
+    try app.waitText("Aardvark");
+    ws.draftFor(room).?.set("half a sentence");
+    ws.side_panel_tab = .details;
+    for ([_]ui.Rect{ .{ .w = 1160, .h = 1400 }, .{ .w = 700, .h = 900 } }) |size| {
+        t.resize(size.w, size.h);
+        // A narrow window shows the list or the room.
+        ws.show_room = size.w > 780;
+        app.frame();
+        try menu(&app, "Aardvark");
+        // The panel has a heading of that name.
+        try app.clickLabel("Room settings");
+        try app.waitText("Edit name");
+        try expectEqualStrings(other, ws.managed_id.?);
+        try expectEqualStrings(room, ws.selected.?);
+        try app.click("Edit name");
+        // The panel behind has no second field for it.
+        var fields: usize = 0;
+        for (t.ctx.nodes.items) |node| {
+            if (node.content == .text and std.mem.eql(u8, node.content.text.str, "Save name")) fields += 1;
+        }
+        try expectEqual(1, fields);
+        app.escape();
+        app.escape();
+        try expect(ws.managed_id == null and ws.show_room == (size.w > 780));
+        try expectEqualStrings(room, ws.selected.?);
+        try expectEqualStrings("half a sentence", ws.draftFor(room).?.text());
+    }
+    // What is saved goes to the other room.
+    ws.manage(other, .general);
+    app.frame();
+    try app.waitText("Edit name");
+    try app.click("Edit name");
+    ws.moderation.name.set("Anteater");
+    app.frame();
+    try app.click("Save name");
+    try app.waitText("Name: Anteater");
+    try expectEqual(1, app.hub.count("PUT " ++ rooms_path ++ "%21other%3Amatrix.test/state/m.room.name"));
+    try expectEqual(0, app.hub.count("PUT " ++ rooms_path ++ "%21room%3Amatrix.test/state/"));
 }
 
 test "the overview of a Space tells about it and its rooms" {

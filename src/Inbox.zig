@@ -46,6 +46,8 @@ pub const Room = struct {
     /// The picture of each member that has one, as the member wrote it.
     avatars: std.StringHashMapUnmanaged(Text) = .empty,
     favourite: bool = false,
+    /// Its picture. Always a valid `mxc://` address.
+    avatar_url: ?Text = null,
 };
 /// A room that invited the user. Built from stripped state, so every field is unproven text of a stranger.
 pub const Invite = struct {
@@ -972,6 +974,7 @@ pub const Worker = struct {
                 .avatars = avatars,
                 .pinned_event_ids = try extractPinnedEventIds(a, entry.value_ptr),
                 .favourite = try RoomActions.isFavourite(gpa, entry.value_ptr),
+                .avatar_url = try avatarUrl(a, entry.value_ptr),
             };
             if (try isSpace(entry.value_ptr)) {
                 // ponytail: one walk per space, O(spaces x tree). Cache by sync position if accounts with many spaces lag.
@@ -988,7 +991,7 @@ pub const Worker = struct {
                 try spaces.append(a, .{
                     .id = id,
                     .title = room.title,
-                    .avatar_url = try avatarUrl(a, entry.value_ptr),
+                    .avatar_url = room.avatar_url,
                     .room = room,
                     .reachable = below.keys(),
                     .children = children.items,

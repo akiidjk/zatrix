@@ -1,4 +1,4 @@
-//! The pictures of Spaces, in the window against the loopback homeserver.
+//! The pictures of Spaces and rooms, in the window against the loopback homeserver.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("design.zig");
@@ -124,7 +124,7 @@ test "the picture of a Space shows on the rail, at Home and on its page, in ever
     try waitDrawn(&app, bytes, 2);
     try expect(!t.hasText("G"));
 
-    // The rail, the header of its page and the row of another Space on that page.
+    // The rail, its name above the rooms, the header of its page and the row of another Space on that page.
     const child = try png(90);
     defer gpa.free(child);
     try addSpace(&app, nested, "Nested", alice);
@@ -137,13 +137,13 @@ test "the picture of a Space shows on the rail, at Home and on its page, in ever
     }
     ws.space_id = try gpa.dupe(u8, space);
     ws.main_view = .space_overview;
-    try waitDrawn(&app, bytes, 2);
+    try waitDrawn(&app, bytes, 3);
     try waitDrawn(&app, child, 1);
 
     for (0..design.presets.len) |preset| {
         app.state.gallery.preset = preset;
         app.frame();
-        try expectEqual(2, drawn(&app, bytes));
+        try expectEqual(3, drawn(&app, bytes));
     }
     // A narrow window has no rail.
     t.resize(600, 900);
@@ -235,8 +235,8 @@ test "a Space gets a picture, says why one cannot be set, and loses it again" {
     try app.waitText("Could not change the picture: not allowed");
     try app.click("Retry");
     try app.waitText("Remove picture");
-    // The rail and the settings.
-    try waitDrawn(&app, bytes, 2);
+    // The rail, the name above the rooms, the page and the settings over it.
+    try waitDrawn(&app, bytes, 4);
     try expectEqual(2, app.hub.count(put_avatar));
     const url = synced(&app, space).?.avatar_url.?;
     try expect(std.mem.startsWith(u8, url, "mxc://matrix.test/media"));
@@ -261,7 +261,7 @@ test "without the permission a Space shows its picture and offers no change" {
     defer gpa.free(bytes);
     try setAvatar(&app, space, try app.hub.addMedia(bytes));
     try openSettings(&app);
-    try waitDrawn(&app, bytes, 2);
+    try waitDrawn(&app, bytes, 4);
     for ([_]Text{ "Change picture…", "Remove picture" }) |label| try expect(!app.tester.hasText(label));
 }
 
@@ -274,4 +274,136 @@ test "a Space keeps its picture while a change of it is on its way" {
     const shown = echoes.spaces(arena.allocator(), &.{.{ .id = space, .title = "Garden", .avatar_url = "mxc://matrix.test/a" }});
     try expect(shown[0].favourite);
     try expectEqualStrings("mxc://matrix.test/a", shown[0].avatar_url.?);
+}
+
+const room = "!room:matrix.test";
+const other = "!other:matrix.test";
+const admin_levels = "{\"users\":{\"" ++ alice ++ "\":100}}";
+
+fn waitRoomUrl(app: *App, id: Text, wanted: bool) !void {
+    for (0..4000) |_| {
+        app.frame();
+        for (app.state.workspace.worker.rooms.items) |r| if (std.mem.eql(u8, r.id, id) and (r.avatar_url != null) == wanted) return;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    return error.Timeout;
+}
+
+/// How many buttons a screen reader finds with that name, encrypted or not.
+fn buttons(app: *App, title: Text, encrypted: bool) !usize {
+    var elements: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&app.tester.ctx, app.tester.ctx.alloc(), &elements);
+    var count: usize = 0;
+    for (elements.items) |element| {
+        if (element.role == .button and std.mem.find(u8, element.label, title) != null and std.mem.endsWith(u8, element.label, ", Encrypted") == encrypted) count += 1;
+    }
+    return count;
+}
+
+test "the picture of a room shows in the list, its header, at Home and in its Space, and an encrypted one keeps its lock" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    ws.side_panel_open = false;
+    try app.hub.setState(room, "m.room.name", "", alice, "{\"name\":\"Zebra\"}");
+    try app.hub.setState(room, "m.room.encryption", "", alice, "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}");
+    try app.waitText("Zebra");
+    try app.waitText("Z");
+    const bytes = try png(150);
+    defer gpa.free(bytes);
+    ws.customization.chat.auto_pictures = false;
+    const url = try app.hub.addMedia(bytes);
+    try setAvatar(&app, room, url);
+    try waitRoomUrl(&app, room, true);
+    app.frame();
+    app.frame();
+    try expectEqual(0, ws.avatars.asked.count());
+    try expect(t.hasText("Z"));
+    ws.customization.chat.auto_pictures = true;
+
+    // The list and the header.
+    try waitDrawn(&app, bytes, 2);
+    try expect(!t.hasText("Z"));
+    try expectEqual(1, try buttons(&app, "Zebra", true));
+    try expectEqual(0, try buttons(&app, "Zebra", false));
+    for (0..design.presets.len) |preset| {
+        app.state.gallery.preset = preset;
+        app.frame();
+        try expectEqual(2, drawn(&app, bytes));
+    }
+
+    // The list and the favourites at Home.
+    ws.echoes.setFavourite(room, true, 1 << 40);
+    ws.main_view = .home;
+    try waitDrawn(&app, bytes, 2);
+
+    // The list and the row in its Space, and then the row at Home of the directory.
+    try addSpace(&app, space, "Garden", alice);
+    try app.hub.setState(space, "m.space.child", room, alice, "{\"via\":[\"matrix.test\"]}");
+    for (0..4000) |_| {
+        app.frame();
+        if (synced(&app, space).?.children.len == 1) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    ws.space_id = try gpa.dupe(u8, space);
+    ws.main_view = .space_overview;
+    try waitDrawn(&app, bytes, 2);
+    gpa.free(ws.space_id.?);
+    ws.space_id = null;
+    try waitDrawn(&app, bytes, 2);
+    try expectEqual(1, try buttons(&app, "Open Zebra", true));
+    // A narrow window has only one of them.
+    t.resize(375, 900);
+    app.frame();
+    try expectEqual(1, drawn(&app, bytes));
+    ws.main_view = .timeline;
+    ws.show_room = true;
+    try waitDrawn(&app, bytes, 1);
+    t.resize(1160, 1400);
+    try expectEqual(1, app.hub.count(thumbnails));
+
+    // Without an address, or with one that is none, there is no picture.
+    for ([_]Text{ "{}", "{\"url\":\"\"}", "{\"url\":\"https://elsewhere.test/track.png\"}" }) |content| {
+        try setAvatar(&app, room, url);
+        try waitRoomUrl(&app, room, true);
+        try app.hub.setState(room, "m.room.avatar", "", alice, content);
+        try waitRoomUrl(&app, room, false);
+    }
+    try expect(t.hasText("Z"));
+}
+
+test "a room gets a picture and loses it again, and an encrypted one says why it gets none" {
+    var app: App = undefined;
+    try app.start(alice, admin_levels);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const bytes = try png(80);
+    defer gpa.free(bytes);
+    var dir = std.testing.tmpDir(.{});
+    defer dir.cleanup();
+    try dir.dir.writeFile(io, .{ .sub_path = "room.png", .data = bytes });
+    const root = try dir.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    const path = try std.fs.path.join(gpa, &.{ root, "room.png" });
+    defer gpa.free(path);
+
+    ws.side_panel_open = false;
+    ws.manage(room, .general);
+    try app.waitText("Change picture…");
+    try expect(app.tester.containsText("It is never encrypted.") and !app.tester.hasText("Remove picture"));
+    ws.moderation.setPicture(path);
+    try app.waitText("Remove picture");
+    // The list, the header and the settings.
+    try waitDrawn(&app, bytes, 3);
+    try expect(std.mem.find(u8, try lastBody(&app, "%21room%3Amatrix.test/state/m.room.avatar"), "mxc://matrix.test/media") != null);
+    try app.click("Remove picture");
+    try waitRoomUrl(&app, room, false);
+    try waitDrawn(&app, bytes, 0);
+
+    try app.hub.setState(room, "m.room.encryption", "", alice, "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}");
+    try app.waitText("This room is encrypted and its picture would not be, so Zatrix does not set one.");
+    try expect(!app.tester.hasText("Change picture…"));
+    try expectEqual(1, app.hub.count(upload));
 }

@@ -378,9 +378,12 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             if (shown > 0) design.hLine(c, tk.outline_variant);
             shown += 1;
             const row = Row.begin(c, sys, room.id, room.title, room.encrypted, true);
-            design.lockOr(c, sys, room.encrypted, .tag, 14);
+            viewMark(c, sys, data.avatars, room.avatar_url, room.title, room.encrypted);
             const col = ui.div(c).column().grow().minW(0).gap(2);
+            const name = ui.div(c).row().wFull().itemsCenter().gap(6);
+            if (room.avatar_url != null and room.encrypted) design.lock(c, sys, 12);
             ui.text(c, design.clip(room.title), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+            name.end();
             ui.text(c, room.id, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
             col.end();
             row.main.end();
@@ -470,16 +473,13 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             const joined: ?Text = joinedId(data, room.id);
             if (joined != null) self.forget(room.id);
             const row = Row.begin(c, sys, c.print("dir:{s}", .{room.id}), name, room.encrypted and !room.is_space, joined != null);
-            if (room.is_space) data.avatars.space(c, sys, room.avatar_url, name, 28) else {
-                // As wide as the tile of a Space, so that the names line up.
-                const mark = ui.div(c).row().w(28).justifyCenter();
-                design.lockOr(c, sys, room.encrypted, .tag, 14);
-                mark.end();
-            }
+            const url = room.avatar_url orelse joinedPicture(data, room.id);
+            if (room.is_space) data.avatars.space(c, sys, url, name, 28) else viewMark(c, sys, data.avatars, url, name, room.encrypted);
             {
                 const col = ui.div(c).column().grow().gap(2);
                 defer col.end();
                 const title_row = ui.div(c).row().itemsCenter().gap(6).wrapRows(2);
+                if (url != null and room.encrypted and !room.is_space) design.lock(c, sys, 12);
                 ui.text(c, name, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
                 if (room.is_space) design.badge(c, "Space", tk.surface_high, tk.on_surface_variant, tk.outline_variant);
                 title_row.end();
@@ -529,6 +529,22 @@ fn joinedId(data: Data, id: Text) ?Text {
     for (data.rooms) |room| if (std.mem.eql(u8, room.id, id)) return room.id;
     for (data.spaces) |space| if (std.mem.eql(u8, space.id, id)) return space.id;
     return null;
+}
+
+/// The listing leaves out what the server does not tell others.
+fn joinedPicture(data: Data, id: Text) ?Text {
+    for (data.rooms) |room| if (std.mem.eql(u8, room.id, id)) return room.avatar_url;
+    for (data.spaces) |space| if (std.mem.eql(u8, space.id, id)) return space.avatar_url;
+    return null;
+}
+
+/// The picture of a room, or an icon as wide as one, so that the names line up. The lock of a room with
+/// a picture is beside its name.
+fn viewMark(c: *ui.Context, sys: design.System, avatars: *Avatars, url: ?Text, title: Text, encrypted: bool) void {
+    if (url != null) return avatars.space(c, sys, url, title, 28);
+    const mark = ui.div(c).row().w(28).justifyCenter();
+    design.lockOr(c, sys, encrypted, .tag, 14);
+    mark.end();
 }
 
 /// How to get into a room that is not joined.
