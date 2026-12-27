@@ -4,12 +4,14 @@ const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
+const Sections = @import("Sections.zig");
+const Tags = Inbox.RoomActions;
 const RoomMenu = @This();
 const Mode = Inbox.PushRules.Mode;
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
 
-const Page = enum { main, notify, spaces, leave };
+const Page = enum { main, notify, section, spaces, leave };
 
 /// The room or Space it is for.
 id: ?[]u8 = null,
@@ -23,6 +25,14 @@ pub const Choice = union(enum) {
     details,
     open,
     favourite: bool,
+    /// Moves a favourite Space up or down among the others.
+    move: enum { up, down },
+    low_priority: bool,
+    /// Puts the room in the section of a tag that the user made, or takes it out.
+    tag: struct { name: Text, on: bool },
+    new_section,
+    /// Lists the room as a direct chat or not.
+    direct: bool,
     notify: Mode,
     invite,
     settings,
@@ -119,7 +129,12 @@ pub fn view(self: *RoomMenu, c: *ui.Context, sys: design.System, data: Data) ?Ch
         .apart = entry.apart,
         .danger = entry.danger,
     };
-    const note: ?Text = if (self.page != .leave) null else if (space != null) "You stay in its rooms." else "You may need an invite to come back.";
+    const note: ?Text = switch (self.page) {
+        .leave => if (space != null) "You stay in its rooms." else "You may need an invite to come back.",
+        // It can have several tags and still is in one place.
+        .section => c.print("Now in {s}", .{Sections.Section.of(room.?).label()}),
+        else => null,
+    };
     const it = design.menu(c, sys, "room-menu", self.at, design.clip(title), note, drawn);
     const chosen = it.chosen orelse {
         if (it.beside) self.close(c);
@@ -141,7 +156,22 @@ fn fill(self: *const RoomMenu, a: std.mem.Allocator, out: *std.ArrayList(Entry),
             if (space != null) try out.append(a, .{ .label = "Details", .icon = .spaces, .act = .{ .choose = .details } });
             try out.append(a, .{ .label = "Open", .icon = .forum, .act = .{ .choose = .open } });
             try out.append(a, .{ .label = if (favourite) "Remove from favourites" else "Add to favourites", .icon = .star, .act = .{ .choose = .{ .favourite = !favourite } } });
+            if (room != null) try out.append(a, .{ .label = "Section", .icon = .folder, .act = .{ .turn = .section } });
+            if (space) |s| if (s.favourite) {
+                var at: usize = 0;
+                var count: usize = 0;
+                for (data.spaces) |other| if (other.favourite) {
+                    if (std.mem.eql(u8, other.id, s.id)) at = count;
+                    count += 1;
+                };
+                if (at > 0) try out.append(a, .{ .label = "Move up", .icon = .chevron_up, .act = .{ .choose = .{ .move = .up } } });
+                if (at + 1 < count) try out.append(a, .{ .label = "Move down", .icon = .chevron_down, .act = .{ .choose = .{ .move = .down } } });
+            };
             if (room) |r| if (r.notify_mode != null) try out.append(a, .{ .label = "Notifications", .icon = .bell, .act = .{ .turn = .notify } });
+            if (room) |r| {
+                const is_direct = r.direct_user != null;
+                try out.append(a, .{ .label = if (is_direct) "Unmark as Direct Message" else "Mark as Direct Message", .icon = .users, .act = .{ .choose = .{ .direct = !is_direct } } });
+            }
             if (space) |s| if (s.can_add) {
                 try out.append(a, .{ .label = "Create a room here", .icon = .plus, .apart = true, .act = .{ .choose = .create_room } });
                 try out.append(a, .{ .label = "Add an existing room", .icon = .link, .act = .{ .choose = .add_room } });
@@ -164,6 +194,26 @@ fn fill(self: *const RoomMenu, a: std.mem.Allocator, out: *std.ArrayList(Entry),
             .{ .mute, "Muted" },
         }) |mode| {
             try out.append(a, .{ .label = mode[1], .icon = if (room.?.notify_mode == mode[0]) .check_circle else .bell, .act = .{ .choose = .{ .notify = mode[0] } } });
+        },
+        .section => {
+            const r = room.?;
+            for (try Sections.customTags(a, data.rooms)) |tag| {
+                const is_in = for (r.tags) |own| {
+                    if (std.mem.eql(u8, own, tag)) break true;
+                } else false;
+                try out.append(a, .{
+                    .label = design.clip(Tags.tagName(tag)),
+                    .icon = if (is_in) .check_circle else .plus,
+                    .act = .{ .choose = .{ .tag = .{ .name = tag, .on = !is_in } } },
+                });
+            }
+            try out.append(a, .{ .label = "New section…", .icon = .folder, .act = .{ .choose = .new_section } });
+            try out.append(a, .{
+                .label = "Low priority",
+                .icon = if (r.low_priority) .check_circle else .chevron_down,
+                .apart = true,
+                .act = .{ .choose = .{ .low_priority = !r.low_priority } },
+            });
         },
         .spaces => for (data.spaces) |s| if (s.can_add) {
             const linked = s.lists(room.?.id);

@@ -11,6 +11,7 @@ const Devices = @import("Devices.zig");
 const OwnDevices = @import("OwnDevices.zig");
 const Verification = @import("Verification.zig");
 const PushRules = @import("../client/PushRules.zig");
+const Sections = @import("Sections.zig");
 const Palette = design.Palette;
 const Settings = @This();
 
@@ -107,6 +108,8 @@ pub const Action = union(enum) {
         room_id: []const u8,
         mode: PushRules.Mode,
     },
+    /// Shows again what the user with this ID writes.
+    unignore: []const u8,
 };
 
 is_open: bool = false,
@@ -121,6 +124,7 @@ send_read_receipts: bool = true,
 show_typing: bool = true,
 show_link_previews: bool = true,
 encrypted_link_previews: bool = false,
+sections: Sections.Choices = .{},
 themes: Palette.Saved = .{},
 /// What is open over the themes.
 theme_form: enum { none, save, import } = .none,
@@ -146,6 +150,7 @@ pub const Choices = struct {
     show_typing: bool = true,
     show_link_previews: bool = true,
     encrypted_link_previews: bool = false,
+    sections: Sections.Choices = .{},
     themes: Palette.Saved = .{},
 };
 
@@ -306,8 +311,14 @@ pub fn view(
         },
         .accessibility => self.viewAccessibility(c, sys, custom),
         .shortcuts => self.viewShortcuts(c, sys),
-        .privacy => self.viewPrivacy(c, sys),
-        .chat => viewChat(c, sys, &custom.chat, compact),
+        .privacy => {
+            self.viewPrivacy(c, sys);
+            if (viewIgnored(c, sys, if (e2ee.worker) |worker| worker.rooms.ignored else &.{}, is_preview)) |user| action = .{ .unignore = user };
+        },
+        .chat => {
+            viewChat(c, sys, &custom.chat, compact);
+            Sections.settings(c, sys, &self.sections);
+        },
         .connection => if (ConnectionStates.view(c, sys, e2ee.connection)) {
             action = .retry_connection;
         },
@@ -931,4 +942,29 @@ fn viewPrivacy(self: *Settings, c: *ui.Context, sys: design.System) void {
     _ = ui.toggle(c, "Link previews", &self.show_link_previews);
     if (self.show_link_previews) _ = ui.toggle(c, "Link previews in encrypted rooms", &self.encrypted_link_previews);
     ui.text(c, "Your homeserver opens the linked page, not this device. In an encrypted room, it learns the link that way.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+}
+
+fn viewIgnored(c: *ui.Context, sys: design.System, ignored: []const []const u8, is_preview: bool) ?[]const u8 {
+    const tk = sys.tokens;
+    var chosen: ?[]const u8 = null;
+    const card = design.sectionCard(c, sys);
+    defer card.end();
+    ui.text(c, "Ignored users", .{ .size = sys.scaleFont(16), .weight = .semibold });
+    hint(c, sys, "You do not see their messages and invites, on all your devices. They are not told. Click a name in a room to ignore someone.");
+    if (ignored.len == 0) {
+        ui.text(c, "You ignore nobody.", .{ .size = 13, .color = tk.on_surface_variant });
+        return null;
+    }
+    for (ignored) |user| {
+        ui.key(c, c.print("ignored:{s}", .{user}));
+        const row = ui.div(c).row().wFull().itemsCenter().gap(10);
+        defer row.end();
+        const name = ui.div(c).column().grow().minW(0);
+        ui.text(c, design.clip(user), .{ .size = 13, .weight = .medium, .wrap = true });
+        name.end();
+        const it = ui.button(c, "Unignore", .{ .variant = .secondary, .size = 12, .focusable = true, .disabled = is_preview });
+        if (it.clicked) chosen = user;
+    }
+    hint(c, sys, "What someone wrote while you ignored them may stay missing.");
+    return chosen;
 }

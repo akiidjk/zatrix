@@ -151,7 +151,7 @@ test "private chats, rooms and favourites have a section each" {
     try app.click("Add to favourites");
     try wait(&app, struct {
         fn ready(x: *App) bool {
-            return x.state.workspace.echoes.favourites.items.len == 0;
+            return x.state.workspace.echoes.tags.items.len == 0;
         }
     }.ready);
     try expect(!t.hasText("Favourites"));

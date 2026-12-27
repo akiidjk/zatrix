@@ -33,6 +33,8 @@ max_upload: usize = 1024 * 1024,
 login_device: usize = 0,
 /// Content of `m.push_rules`, sent with every first sync.
 push_rules: ?Text = null,
+/// The count of new messages in one room, in every sync.
+unread: ?struct { room: Text, count: u32 } = null,
 /// Account password, asked for when an identity is replaced.
 password: Text = "synthetic-password",
 /// Grows with every change of device or cross-signing keys.
@@ -600,20 +602,25 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
             }
             try timeline.append(a, value);
         };
-        const tag = try std.fmt.allocPrint(a, "user/{f}/rooms/{f}/tags/m.favourite", .{ std.fmt.alt(std.Uri.Component{ .raw = user }, .formatEscaped), std.fmt.alt(std.Uri.Component{ .raw = room.id }, .formatEscaped) });
+        const prefix = try std.fmt.allocPrint(a, "user/{f}/rooms/{f}/tags/", .{ std.fmt.alt(std.Uri.Component{ .raw = user }, .formatEscaped), std.fmt.alt(std.Uri.Component{ .raw = room.id }, .formatEscaped) });
         var tags: std.ArrayList(Value) = .empty;
+        var tagged: ObjectMap = .empty;
+        var was_tagged = false;
+        for (self.account_data.keys(), self.account_data.values()) |key, content| {
+            if (!std.mem.startsWith(u8, key, prefix)) continue;
+            was_tagged = true;
+            if (content != .null) try tagged.put(a, std.Uri.percentDecodeInPlace(try a.dupe(u8, key[prefix.len..])), content);
+        }
         // In every sync, like `m.direct`.
-        if (self.account_data.get(tag)) |content| try tags.append(a, try toValue(a, .{
-            .type = "m.tag",
-            .content = try parse(a, if (content == .null) "{\"tags\":{}}" else "{\"tags\":{\"m.favourite\":{}}}"),
-        }));
-        if (state.items.len == 0 and timeline.items.len == 0 and tags.items.len == 0) continue;
+        if (was_tagged) try tags.append(a, try toValue(a, .{ .type = "m.tag", .content = .{ .tags = Value{ .object = tagged } } }));
+        const unread = if (self.unread) |unread| (if (std.mem.eql(u8, unread.room, room.id)) unread.count else 0) else 0;
+        if (state.items.len == 0 and timeline.items.len == 0 and tags.items.len == 0 and unread == 0) continue;
         const left_out = if (is_first) timeline.items.len -| (self.first_sync_limit orelse timeline.items.len) else 0;
         try join.put(a, room.id, try toValue(a, .{ .state = .{ .events = state.items }, .timeline = .{
             .events = timeline.items[left_out..],
             .limited = left_out > 0,
             .prev_batch = try std.fmt.allocPrint(a, "before{d}", .{left_out}),
-        }, .account_data = .{ .events = tags.items } }));
+        }, .account_data = .{ .events = tags.items }, .unread_notifications = .{ .notification_count = unread, .highlight_count = 0 } }));
     }
     var messages: std.ArrayList(Value) = .empty;
     for (self.to_device.items[since[1]..]) |message| {
@@ -627,9 +634,11 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
     const key_count = if (self.find(device)) |entry| entry.one_time_keys.count() else 0;
     var account: std.ArrayList(Value) = .empty;
     if (is_first) if (self.push_rules) |rules| try account.append(a, try toValue(a, .{ .type = "m.push_rules", .content = try parse(a, rules) }));
-    const direct = try std.fmt.allocPrint(a, "user/{f}/account_data/m.direct", .{std.fmt.alt(std.Uri.Component{ .raw = user }, .formatEscaped)});
     // In every sync, as the position does not count account data.
-    if (self.account_data.get(direct)) |content| try account.append(a, try toValue(a, .{ .type = "m.direct", .content = content }));
+    for ([_]Text{ "m.direct", "m.ignored_user_list" }) |kind| {
+        const key = try std.fmt.allocPrint(a, "user/{f}/account_data/{s}", .{ std.fmt.alt(std.Uri.Component{ .raw = user }, .formatEscaped), kind });
+        if (self.account_data.get(key)) |content| try account.append(a, try toValue(a, .{ .type = kind, .content = content }));
+    }
     var invite: ObjectMap = .empty;
     for (self.invites.items) |entry| if (std.mem.eql(u8, entry.user, user)) try invite.put(a, entry.room, try toValue(a, .{ .invite_state = .{ .events = &[_]Value{
         try toValue(a, .{ .type = "m.room.member", .state_key = user, .sender = entry.sender, .content = .{ .membership = "invite", .is_direct = true } }),

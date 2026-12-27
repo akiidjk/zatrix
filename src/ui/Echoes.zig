@@ -1,10 +1,11 @@
 //! What the user did and the server has not confirmed yet, drawn as if it had: sent texts, left
-//! rooms, notification modes and read rooms. Each entry goes away once a sync shows the same, or
+//! rooms, tags, notification modes and read rooms. Each entry goes away once a sync shows the same, or
 //! when its request fails.
 const std = @import("std");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
 const Inbox = @import("../Inbox.zig");
+const Tags = Inbox.RoomActions;
 const Markdown = @import("../client/Markdown.zig");
 const Echoes = @This();
 const Text = []const u8;
@@ -25,10 +26,12 @@ const Sent = struct {
     in_read: ?u64 = null,
 };
 const Mode = struct { action_id: u64, room: []u8, mode: Inbox.PushRules.Mode };
-const Favourite = struct {
+const Tag = struct {
     action_id: u64,
     room: []u8,
+    tag: []u8,
     on: bool,
+    order: ?f64,
     /// The server took it. Until then a sync can still show an earlier change.
     is_stored: bool = false,
 };
@@ -43,17 +46,22 @@ const Read = struct {
 
 sent: std.ArrayList(Sent) = .empty,
 modes: std.ArrayList(Mode) = .empty,
-favourites: std.ArrayList(Favourite) = .empty,
+tags: std.ArrayList(Tag) = .empty,
 leaves: std.ArrayList(Leave) = .empty,
 read: std.ArrayList(Read) = .empty,
 
 pub fn deinit(self: *Echoes) void {
     for (self.sent.items) |s| freeSent(s);
     self.sent.deinit(gpa);
-    inline for (.{ &self.modes, &self.favourites, &self.leaves, &self.read }) |list| {
-        for (list.items) |item| gpa.free(item.room);
+    inline for (.{ &self.modes, &self.tags, &self.leaves, &self.read }) |list| {
+        for (list.items) |item| free(item);
         list.deinit(gpa);
     }
+}
+
+fn free(item: anytype) void {
+    gpa.free(item.room);
+    if (@TypeOf(item) == Tag) gpa.free(item.tag);
 }
 
 fn freeSent(s: Sent) void {
@@ -209,47 +217,97 @@ pub fn setMode(self: *Echoes, room: Text, mode: Inbox.PushRules.Mode, action_id:
     self.modes.append(gpa, .{ .action_id = action_id, .room = copy, .mode = mode }) catch gpa.free(copy);
 }
 
-pub fn setFavourite(self: *Echoes, room: Text, on: bool, action_id: u64) void {
-    drop(Favourite, &self.favourites, room);
-    const copy = gpa.dupe(u8, room) catch return;
-    self.favourites.append(gpa, .{ .action_id = action_id, .room = copy, .on = on }) catch gpa.free(copy);
-}
-
-pub fn favouriteStored(self: *Echoes, action_id: u64) void {
-    for (self.favourites.items) |*f| if (f.action_id == action_id) {
-        f.is_stored = true;
+pub fn setTag(self: *Echoes, change: Inbox.Action.SetTag, action_id: u64) void {
+    self.dropTag(change.room_id, change.tag);
+    const room = gpa.dupe(u8, change.room_id) catch return;
+    const tag = gpa.dupe(u8, change.tag) catch return gpa.free(room);
+    self.tags.append(gpa, .{ .action_id = action_id, .room = room, .tag = tag, .on = change.on, .order = change.order }) catch {
+        gpa.free(room);
+        gpa.free(tag);
     };
 }
 
-/// Forgets the favourites that were left, so that they do not come back with the room.
+pub fn tagStored(self: *Echoes, action_id: u64) void {
+    for (self.tags.items) |*t| if (t.action_id == action_id) {
+        t.is_stored = true;
+    };
+}
+
+fn dropTag(self: *Echoes, room: Text, tag: Text) void {
+    for (self.tags.items, 0..) |t, index| if (same(t.room, room) and same(t.tag, tag)) {
+        free(self.tags.orderedRemove(index));
+        return;
+    };
+}
+
+/// Forgets the tags of rooms that were left, so that they do not come back with the room.
 pub fn forgetGone(self: *Echoes, joined: []const Inbox.Room, joined_spaces: []const Inbox.Space) void {
-    var index = self.favourites.items.len;
+    var index = self.tags.items.len;
     next: while (index > 0) {
         index -= 1;
-        const room = self.favourites.items[index].room;
+        const room = self.tags.items[index].room;
         for (joined) |r| if (same(r.id, room)) continue :next;
         for (joined_spaces) |s| if (same(s.id, room)) continue :next;
-        drop(Favourite, &self.favourites, room);
+        free(self.tags.orderedRemove(index));
     }
 }
 
-fn isFavourite(self: *Echoes, room: Text, synced: bool) bool {
-    for (self.favourites.items) |f| if (same(f.room, room)) {
-        if (f.is_stored and f.on == synced) drop(Favourite, &self.favourites, room);
-        return f.on;
-    };
-    return synced;
+/// `room` with the tags that are on their way. Forgets those that the sync already shows.
+fn tagged(self: *Echoes, a: std.mem.Allocator, room: Inbox.Room) error{OutOfMemory}!Inbox.Room {
+    var shown = room;
+    var index: usize = 0;
+    while (index < self.tags.items.len) {
+        const t = self.tags.items[index];
+        if (!same(t.room, room.id)) {
+            index += 1;
+            continue;
+        }
+        const is_there = if (same(t.tag, Tags.favourite_tag))
+            room.favourite and (t.order == null or std.math.approxEqAbs(f64, t.order.?, room.favourite_order orelse 2, 1e-9))
+        else if (same(t.tag, Tags.low_priority_tag))
+            room.low_priority
+        else
+            has(room.tags, t.tag);
+        // A favourite whose place is not there yet is one already, so `is_there` does not tell.
+        const is_gone = if (same(t.tag, Tags.favourite_tag)) !room.favourite else !is_there;
+        if (t.is_stored and if (t.on) is_there else is_gone) {
+            free(self.tags.orderedRemove(index));
+            continue;
+        }
+        index += 1;
+        if (same(t.tag, Tags.favourite_tag)) {
+            shown.favourite = t.on;
+            shown.favourite_order = if (t.on) t.order else null;
+        } else if (same(t.tag, Tags.low_priority_tag)) {
+            shown.low_priority = t.on;
+        } else {
+            var list: std.ArrayList(Text) = .empty;
+            for (shown.tags) |tag| if (!same(tag, t.tag)) try list.append(a, tag);
+            if (t.on) try list.append(a, try a.dupe(u8, t.tag));
+            std.mem.sort(Text, list.items, {}, Tags.lessThan);
+            shown.tags = list.items;
+        }
+    }
+    return shown;
+}
+
+fn has(list: []const Text, wanted: Text) bool {
+    for (list) |item| if (same(item, wanted)) return true;
+    return false;
 }
 
 /// The synced Spaces with what is on its way.
 pub fn spaces(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Space) []const Inbox.Space {
-    if (self.favourites.items.len == 0) return raw;
+    if (self.tags.items.len == 0) return raw;
     var list: std.ArrayList(Inbox.Space) = .empty;
     for (raw) |space| {
+        const room = self.tagged(a, .{ .id = space.id, .title = space.title, .favourite = space.favourite, .favourite_order = space.favourite_order }) catch return raw;
         var shown = space;
-        shown.favourite = self.isFavourite(space.id, space.favourite);
+        shown.favourite = room.favourite;
+        shown.favourite_order = room.favourite_order;
         list.append(a, shown) catch return raw;
     }
+    std.mem.sort(Inbox.Space, list.items, {}, Inbox.Space.isBefore);
     return list.items;
 }
 
@@ -286,9 +344,9 @@ fn drop(comptime T: type, list: *std.ArrayList(T), room: Text) void {
 
 /// A room request failed, so what it changed is shown as it was.
 pub fn failed(self: *Echoes, action_id: u64) void {
-    inline for (.{ &self.modes, &self.favourites, &self.leaves }) |list| {
+    inline for (.{ &self.modes, &self.tags, &self.leaves }) |list| {
         for (list.items, 0..) |item, index| if (item.action_id == action_id) {
-            gpa.free(item.room);
+            free(item);
             _ = list.orderedRemove(index);
             break;
         };
@@ -297,7 +355,7 @@ pub fn failed(self: *Echoes, action_id: u64) void {
 
 /// The synced `raw` rooms with what is on its way. Forgets what the sync already shows.
 pub fn rooms(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Room, syncs: u64) []const Inbox.Room {
-    if (self.modes.items.len + self.favourites.items.len + self.leaves.items.len + self.read.items.len == 0) return raw;
+    if (self.modes.items.len + self.tags.items.len + self.leaves.items.len + self.read.items.len == 0) return raw;
     var index: usize = 0;
     while (index < self.leaves.items.len) {
         const joined = for (raw) |room| {
@@ -308,8 +366,7 @@ pub fn rooms(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Room, syncs
     var list: std.ArrayList(Inbox.Room) = .empty;
     next: for (raw) |room| {
         for (self.leaves.items) |l| if (same(l.room, room.id)) continue :next;
-        var shown = room;
-        shown.favourite = self.isFavourite(room.id, room.favourite);
+        var shown = self.tagged(a, room) catch return raw;
         for (self.modes.items) |m| if (same(m.room, room.id)) {
             if (room.notify_mode != null and room.notify_mode.? == m.mode) drop(Mode, &self.modes, room.id) else shown.notify_mode = m.mode;
             break;
@@ -373,28 +430,44 @@ test "a left room and a changed mode come back when their request fails" {
     try std.testing.expectEqual(1, self.rooms(a, &raw, 0).len);
 }
 
-test "a favourite waits for its own request, and goes with its room" {
+test "a tag waits for its own request, and goes with its room" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var self: Echoes = .{};
     defer self.deinit();
     var raw = [_]Inbox.Room{.{ .id = "!a", .title = "A" }};
-    self.setFavourite("!a", true, 1);
-    self.setFavourite("!a", false, 2);
+    self.setTag(.{ .room_id = "!a", .tag = Tags.favourite_tag, .on = true }, 1);
+    self.setTag(.{ .room_id = "!a", .tag = Tags.favourite_tag, .on = false }, 2);
     try std.testing.expect(!self.rooms(a, &raw, 0)[0].favourite);
     // The sync of the first change comes before the server took the second.
     raw[0].favourite = true;
-    self.favouriteStored(1);
+    self.tagStored(1);
     try std.testing.expect(!self.rooms(a, &raw, 0)[0].favourite);
-    self.favouriteStored(2);
+    self.tagStored(2);
     raw[0].favourite = false;
     try std.testing.expect(!self.rooms(a, &raw, 0)[0].favourite);
-    try std.testing.expectEqual(0, self.favourites.items.len);
+    try std.testing.expectEqual(0, self.tags.items.len);
 
-    self.setFavourite("!a", true, 3);
+    self.setTag(.{ .room_id = "!a", .tag = Tags.favourite_tag, .on = true }, 3);
     self.forgetGone(&raw, &.{});
     try std.testing.expect(self.rooms(a, &raw, 0)[0].favourite);
     self.forgetGone(&.{}, &.{});
     try std.testing.expect(!self.rooms(a, &raw, 0)[0].favourite);
+
+    // One room can have more than one on their way, and a favourite waits for its place too.
+    self.setTag(.{ .room_id = "!a", .tag = "u.work", .on = true }, 4);
+    self.setTag(.{ .room_id = "!a", .tag = Tags.low_priority_tag, .on = true }, 5);
+    self.setTag(.{ .room_id = "!a", .tag = Tags.favourite_tag, .on = true, .order = 0.25 }, 6);
+    raw[0].tags = &.{"u.home"};
+    raw[0].favourite = true;
+    self.tagStored(6);
+    const shown = self.rooms(a, &raw, 0)[0];
+    try std.testing.expect(shown.low_priority and shown.tags.len == 2 and shown.favourite_order.? == 0.25);
+    try std.testing.expectEqualStrings("u.work", shown.tags[1]);
+    self.failed(4);
+    try std.testing.expectEqual(1, self.rooms(a, &raw, 0)[0].tags.len);
+    raw[0].favourite_order = 0.25;
+    _ = self.rooms(a, &raw, 0);
+    try std.testing.expectEqual(1, self.tags.items.len);
 }

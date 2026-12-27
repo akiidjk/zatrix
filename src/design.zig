@@ -199,7 +199,7 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
     for (entries, 0..) |entry, index| h += entry_h + @as(f32, if (entry.apart and index > 0) 9 else 0);
     // What is behind cannot be reached with Tab.
     c.focusable_ids.clearRetainingCapacity();
-    const pop = popover(c, sys, key, anchor, 232, h);
+    const pop = popover(c, sys, key, anchor, 264, h);
     defer pop.end();
     _ = pop.panel.p(6);
     {

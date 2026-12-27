@@ -27,6 +27,8 @@ const Avatars = @import("ui/Avatars.zig");
 const LinkPreviews = @import("ui/LinkPreviews.zig");
 const NewMessage = @import("ui/NewMessage.zig");
 const RoomMenu = @import("ui/RoomMenu.zig");
+const Sections = @import("ui/Sections.zig");
+const Section = Sections.Section;
 const Profile = @import("ui/Profile.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Home = @import("ui/Home.zig");
@@ -381,6 +383,8 @@ message_actions: MessageActions = .{},
 echoes: Echoes = .{},
 /// Rooms that were open before, so that they show at once again. The newest is last.
 pages: std.ArrayList(RoomPage) = .empty,
+/// The users that `pages` leave out, as a hash.
+ignored: u64 = std.hash.Wyhash.hash(0, ""),
 /// The user sent something, so the end of the timeline comes into view.
 follow_sent: bool = false,
 /// The messages of the current frame, with what is on its way. In the memory of the frame.
@@ -410,6 +414,8 @@ link_previews: LinkPreviews = .{},
 new_message: NewMessage = .{},
 create: Create = .{},
 room_menu: RoomMenu = .{},
+/// The dialog for a new section of the room list.
+sections: Sections = .{},
 create_menu: CreateMenu = .{},
 /// What had the keyboard before a dialog opened, while one is.
 dialog_focus: ?u64 = null,
@@ -1093,6 +1099,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         purgeEditId(ctx, self.settings.devices.new_name.last_id);
         purgeEditId(ctx, self.remove_devices.password.last_id);
         purgeEditId(ctx, self.new_message.query.last_id);
+        purgeEditId(ctx, self.sections.name.last_id);
         for (self.spaces.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         for (self.create.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         purgeEditId(ctx, self.threads.draft.last_id);
@@ -1177,13 +1184,11 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.message_actions.deinit();
     self.setup.deinit();
     self.echoes.deinit();
-    for (self.pages.items) |*p| {
-        gpa.free(p.room);
-        p.page.deinit();
-    }
+    self.dropPages();
     self.pages.deinit(gpa);
     self.moderation.deinit();
     self.room_menu.deinit();
+    self.sections.deinit();
     if (self.managed_id) |id| gpa.free(id);
 }
 
@@ -1329,6 +1334,11 @@ fn findSpace(spaces: []const Inbox.Space, id: ?Text) ?Inbox.Space {
 }
 
 /// The first letters of the first two words.
+fn findRoom(rooms: []const Inbox.Room, id: Text) ?Inbox.Room {
+    for (rooms) |room| if (std.mem.eql(u8, room.id, id)) return room;
+    return null;
+}
+
 pub fn monogram(c: *ui.Context, title: Text) Text {
     var words = std.mem.tokenizeAny(u8, design.clip(title), " ");
     const first = initial(words.next() orelse return "#");
@@ -1666,47 +1676,33 @@ pub fn initial(name: Text) Text {
     return name[start..@min(name.len, start + len)];
 }
 
-fn isDirectRoom(room: Inbox.Room) bool {
-    // Without a name and listed by no client, it can only be named after its other user.
-    return room.direct_user != null or (room.title.len > 0 and room.title[0] == '@');
-}
-
-/// The parts of the room list, in their order.
-const Section = enum {
-    favourites,
-    direct,
-    rooms,
-
-    fn of(room: Inbox.Room) Section {
-        return if (room.favourite) .favourites else if (isDirectRoom(room)) .direct else .rooms;
-    }
-
-    fn label(self: Section) Text {
-        return switch (self) {
-            .favourites => "Favourites",
-            .direct => "Direct messages",
-            .rooms => "Rooms",
-        };
-    }
-};
-
-/// The rooms that the list shows, in its order.
+/// The rooms that the list shows, in its order, also those of folded sections.
 fn listed(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, space: ?Inbox.Space) []const Inbox.Room {
     var list: std.ArrayList(Inbox.Room) = .empty;
-    for (std.enums.values(Section)) |section| for (rooms) |room| {
-        if (Section.of(room) != section) continue;
+    for (rooms) |room| {
         if (space) |s| if (!s.contains(room.id)) continue;
         if (!matchesFilter(room, self.room_filter, self.query.text())) continue;
-        list.append(a, room) catch return list.items;
-    };
+        list.append(a, room) catch break;
+    }
+    // It keeps the order of the names in a section.
+    std.mem.sort(Inbox.Room, list.items, self.settings.sections, struct {
+        fn less(sections: Sections.Choices, x: Inbox.Room, y: Inbox.Room) bool {
+            return sections.isBefore(.of(x), .of(y));
+        }
+    }.less);
     return list.items;
+}
+
+/// Whether the rooms of the section are out of sight. What a filter found never is.
+fn isFolded(self: *const Workspace, section: Section) bool {
+    return self.room_filter == .all and self.query.text().len == 0 and self.settings.sections.isFolded(section);
 }
 
 fn matchesFilter(room: Inbox.Room, filter: RoomFilter, search: Text) bool {
     if (search.len > 0 and std.ascii.findIgnoreCase(room.title, search) == null) return false;
     return switch (filter) {
         .all => true,
-        .direct => isDirectRoom(room),
+        .direct => Sections.isDirect(room),
     };
 }
 
@@ -1833,7 +1829,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 continue;
             },
         }
-        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_favourite) self.echoes.favouriteStored(act.id) else if (act.request == .set_read_markers) {
+        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_tag) self.echoes.tagStored(act.id) else if (act.request == .set_read_markers) {
             self.echoes.readStored(act.request.set_read_markers.room_id, self.worker.syncs);
         }
         const is_silent = self.silent_action_ids.remove(act.id);
@@ -2071,13 +2067,35 @@ pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("m
         self.media_reader.dirty = true;
     }
     if (actions_changed) self.reader.dirty = true;
+    self.settleIgnored();
     return self.worker.invalid_reason;
+}
+
+/// The rooms that were open before still show whom the user ignores since, so they are read anew.
+fn settleIgnored(self: *Workspace) void {
+    var hasher: std.hash.Wyhash = .init(0);
+    for (self.worker.rooms.ignored) |user| {
+        hasher.update(user);
+        hasher.update(&.{0});
+    }
+    const now = hasher.final();
+    if (now == self.ignored) return;
+    self.ignored = now;
+    self.dropPages();
+}
+
+fn dropPages(self: *Workspace) void {
+    for (self.pages.items) |*p| {
+        gpa.free(p.room);
+        p.page.deinit();
+    }
+    self.pages.clearRetainingCapacity();
 }
 
 /// Whether a dialog covers the workspace.
 fn hasDialog(self: *const Workspace) bool {
     return self.settings.is_open or self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or
-        self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null;
+        self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null;
 }
 
 /// Whether anything does that takes the keyboard and the pointer from the conversation.
@@ -2167,7 +2185,7 @@ fn composerField(self: *Workspace) u64 {
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
     // The dialog takes Escape itself, and what was typed there is not lost to another shortcut.
-    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null) return;
+    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null) return;
     if (self.create_menu.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.create_menu.close(c);
     if (self.room_menu.id != null and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         _ = self.room_menu.escape(c);
@@ -2248,6 +2266,8 @@ fn stepRoom(self: *Workspace, c: *ui.Context, all: []const Inbox.Room, space: ?I
         const room = rooms[(current + if (step.back) rooms.len - n else n) % rooms.len];
         if (std.mem.eql(u8, self.selected orelse "", room.id)) continue;
         if (step.unread and room.notification_count == 0 and room.highlight_count == 0) continue;
+        // What is new is worth going to where the list does not show it.
+        if (!step.unread and self.isFolded(.of(room))) continue;
         self.queueSelect(room.id);
         self.show_room = true;
         self.main_view = .timeline;
@@ -2255,18 +2275,39 @@ fn stepRoom(self: *Workspace, c: *ui.Context, all: []const Inbox.Room, space: ?I
     }
 }
 
-/// The heading of a part of the room list, with how to start something new in it.
-fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Section, count: usize, is_live: bool) void {
-    ui.key(c, c.print("section:{t}", .{section}));
-    const row = ui.div(c).row().wFull().h(30).px(6).itemsCenter().gap(6);
+/// The heading of a part of the room list, which folds it, with how to start something new in it.
+fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Section, rooms: []const Inbox.Room, is_live: bool) void {
+    const tk = sys.tokens;
+    const is_folded = self.isFolded(section);
+    ui.key(c, c.print("section:{t}:{s}", .{ section.kind, section.tag }));
+    const row = ui.div(c).row().wFull().h(30).itemsCenter().gap(6);
     defer row.end();
-    ui.text(c, section.label(), .{ .size = 11, .weight = .semibold, .color = sys.tokens.on_surface_variant });
-    ui.text(c, c.print("{d}", .{count}), .{ .size = 11, .color = sys.tokens.on_surface_variant });
-    ui.spacer(c);
+    {
+        const heading = ui.div(c).row().grow().minW(0).h(24).px(4).itemsCenter().gap(4).rounded(sys.radius).hover(tk.surface_high).control();
+        defer heading.end();
+        ui.access.describe(c, heading.index, .{ .role = .button, .label = c.print("{s} {s}, {d}", .{ if (is_folded) "Show" else "Fold", section.label(), rooms.len }) });
+        design.icon(c, if (is_folded) .chevron_right else .chevron_down, 12, tk.on_surface_variant);
+        ui.text(c, section.label(), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, c.print("{d}", .{rooms.len}), .{ .size = 11, .color = tk.on_surface_variant });
+        if (is_folded) {
+            var unread: u64 = 0;
+            var mentions: u64 = 0;
+            for (rooms) |room| {
+                unread += room.notification_count;
+                mentions += room.highlight_count;
+            }
+            if (mentions > 0) design.badge(c, c.print("@{d}", .{mentions}), tk.mention, tk.on_mention, null) else if (unread > 0) design.badge(c, c.print("{d} new", .{unread}), tk.surface_highest, sys.theme.text, null);
+        }
+        if (c.interact(heading.index, .{ .focusable = true }).clicked) {
+            // A filter shows what is folded, so nothing would happen now.
+            if (self.room_filter == .all and self.query.text().len == 0) self.settings.sections.toggle(section);
+            c.changed = true;
+        }
+    }
     // The preview has no server.
     if (!is_live) return;
-    switch (section) {
-        .favourites => {},
+    switch (section.kind) {
+        .favourites, .custom, .low_priority => {},
         .direct => if (design.iconButton(c, "sb-new-message", .message_plus, false, sys, "New message")) self.new_message.open(c, ""),
         .rooms => if (design.iconButton(c, "sb-new-room", .plus, self.create_menu.at != null, sys, "Create or join a room")) self.create_menu.open(c, .rooms),
     }
@@ -2281,11 +2322,56 @@ fn openExport(self: *Workspace, c: *ui.Context, io: std.Io, id: Text) void {
     self.export_chat.open(io, c, id, std.mem.eql(u8, id, self.selected orelse ""));
 }
 
-fn setFavourite(self: *Workspace, c: *const ui.Context, id: Text, on: bool) void {
-    if (self.submitFrom(self.herePlace(c), .{ .set_favourite = .{ .room_id = id, .on = on } })) |action_id|
-        self.echoes.setFavourite(id, on, action_id)
+fn setTag(self: *Workspace, c: *const ui.Context, change: Inbox.Action.SetTag) void {
+    if (self.submitFrom(self.herePlace(c), .{ .set_tag = change })) |action_id|
+        self.echoes.setTag(change, action_id)
     else
-        self.setNotice(self.herePlace(c), .failed, "Could not change the favourites.");
+        self.setNotice(self.herePlace(c), .failed, "Could not change the section.");
+}
+
+/// A favourite has no low priority, and the other way round. `room` is null for a Space.
+fn setPriority(self: *Workspace, c: *const ui.Context, id: Text, room: ?Inbox.Room, priority: enum { favourite, low }, on: bool) void {
+    const favourite = Inbox.RoomActions.favourite_tag;
+    const low = Inbox.RoomActions.low_priority_tag;
+    if (on) if (room) |r| {
+        if (priority == .low and r.favourite) self.setTag(c, .{ .room_id = id, .tag = favourite, .on = false });
+        if (priority == .favourite and r.low_priority) self.setTag(c, .{ .room_id = id, .tag = low, .on = false });
+    };
+    self.setTag(c, .{ .room_id = id, .tag = if (priority == .low) low else favourite, .on = on });
+}
+
+/// Puts a favourite Space before or after its neighbour, and tells the server each place that is new.
+fn moveSpace(self: *Workspace, c: *ui.Context, spaces: []const Inbox.Space, id: Text, up: bool) void {
+    var favourites: std.ArrayList(Inbox.Space) = .empty;
+    for (spaces) |space| if (space.favourite) favourites.append(c.alloc(), space) catch return;
+    const items = favourites.items;
+    const at = for (items, 0..) |space, index| {
+        if (std.mem.eql(u8, space.id, id)) break index;
+    } else return;
+    if (if (up) at == 0 else at + 1 >= items.len) return;
+    std.mem.swap(Inbox.Space, &items[at], &items[if (up) at - 1 else at + 1]);
+    for (items, 1..) |space, place| {
+        // Even steps, so that the next move only changes two.
+        const order = @as(f64, @floatFromInt(place)) / @as(f64, @floatFromInt(items.len + 1));
+        if (space.favourite_order != null and std.math.approxEqAbs(f64, space.favourite_order.?, order, 1e-9)) continue;
+        self.setTag(c, .{ .room_id = space.id, .tag = Inbox.RoomActions.favourite_tag, .on = true, .order = order });
+    }
+}
+
+/// Lists the room as a direct chat with someone who is in it, or as none.
+fn markDirect(self: *Workspace, c: *const ui.Context, room: Inbox.Room, me: Text, on: bool) void {
+    // ponytail: the first of several others, and alone the user. Ask whom, if group chats need it.
+    const other = for (room.members) |member| {
+        if (!std.mem.eql(u8, member.user_id, me)) break member.user_id;
+    } else me;
+    if (self.submitFrom(self.herePlace(c), .{ .mark_direct = .{ .room_id = room.id, .user_id = if (on) other else null } }) == null)
+        self.setNotice(self.herePlace(c), .failed, "Could not change the direct messages.");
+}
+
+fn viewNewSection(self: *Workspace, c: *ui.Context, sys: design.System) void {
+    const tag = self.sections.view(c, sys) orelse return;
+    self.setTag(c, .{ .room_id = self.sections.room.?, .tag = tag, .on = true });
+    self.sections.close(c);
 }
 
 fn viewRoomMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System, me: Text) void {
@@ -2303,10 +2389,16 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System
     self.room_menu.close(c);
     const space = findSpace(spaces, id);
     const is_space = space != null;
+    const room = findRoom(rooms, id);
     switch (choice) {
         .details => self.showSpace(id),
         .open => if (space) |s| self.openSpace(rooms, s) else self.goToRoom(id),
-        .favourite => |on| self.setFavourite(c, id, on),
+        .favourite => |on| self.setPriority(c, id, room, .favourite, on),
+        .low_priority => |on| self.setPriority(c, id, room, .low, on),
+        .tag => |tag| self.setTag(c, .{ .room_id = id, .tag = tag.name, .on = tag.on }),
+        .new_section => self.sections.open(c, id),
+        .move => |way| self.moveSpace(c, spaces, id, way == .up),
+        .direct => |on| if (room) |r| self.markDirect(c, r, me, on),
         .notify => |mode| self.setNotifyMode(id, mode, self.herePlace(c)),
         .link => |link| if (self.submitFrom(self.herePlace(c), .{ .link_child = .{ .space_id = link.space, .room_id = id, .linked = link.linked } }) == null) self.setNotice(self.herePlace(c), .failed, "Could not change the Space."),
         .create_room, .add_room => self.create.open(c, if (choice == .create_room) .room else .add_rooms, id),
@@ -2382,7 +2474,7 @@ fn openSpace(self: *Workspace, rooms: []const Inbox.Room, space: Inbox.Space) vo
     for (rooms) |room| {
         if (!space.contains(room.id)) continue;
         if (std.mem.eql(u8, room.id, last)) return self.goToRoom(room.id);
-        if (first == null or @backingInt(Section.of(room)) < @backingInt(Section.of(first.?))) first = room;
+        if (first == null or self.settings.sections.isBefore(.of(room), .of(first.?))) first = room;
     }
     if (first) |room| self.goToRoom(room.id) else self.main_view = .space_overview;
 }
@@ -2439,8 +2531,10 @@ fn viewSpacesRail(
         // Scrolls, so many Spaces cannot push the buttons below off the window.
         const list = ui.div(c).column().maxH(@max(36, c.size.h - 220)).scrollY().itemsCenter().gap(8);
         defer list.end();
-        for (spaces) |space| {
+        for (spaces, 0..) |space, index| {
             if (!space.top_level and !space.favourite) continue;
+            // The favourites come first, in a group of their own.
+            if (index > 0 and spaces[index - 1].favourite and !space.favourite) ui.div(c).w(24).h(1).bg(tk.surface_highest).end();
             const current = std.mem.eql(u8, self.space_id orelse "", space.id);
             const key = c.print("rail-space:{s}", .{space.id});
             // One item of the rail is lit: a screen that has its own is not the Space.
@@ -2451,6 +2545,11 @@ fn viewSpacesRail(
             ui.key(c, c.print("rail-box:{s}", .{space.id}));
             const box = ui.div(c);
             const clicked = design.railPicture(c, key, null, monogram(c, space.title), lit, 0, false, sys, c.print("{s}", .{design.clip(space.title)}), &self.avatars, space.avatar_url);
+            if (space.favourite) {
+                const mark = ui.div(c).absolute().offset(24, 24).size(14, 14).roundedFull().bg(tk.surface_lowest).center();
+                design.icon(c, .star, 10, tk.on_surface_variant);
+                mark.end();
+            }
             box.end();
             if (box.secondaryClicked()) self.openRoomMenu(c, space.id);
             if (clicked) self.openSpace(rooms, space);
@@ -2654,7 +2753,7 @@ fn viewSidePanel(
             const actions = design.sectionCard(c, sys);
             ui.text(c, "More", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
             if (!is_preview and ui.button(c, if (room.favourite) "Remove from favourites" else "Add to favourites", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
-                self.setFavourite(c, room.id, !room.favourite);
+                self.setPriority(c, room.id, room, .favourite, !room.favourite);
                 c.changed = true;
             }
             if (!is_preview and ui.button(c, "Members and access", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
@@ -3068,6 +3167,11 @@ fn canEncrypt(self: *Workspace) bool {
     return Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
 }
 
+fn viewUserCard(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, here: ?Inbox.Room, me: Text) void {
+    const asked = self.moderation.card(c, sys, rooms, here, me) orelse return;
+    self.setPriority(c, asked.room_id, findRoom(rooms, asked.room_id), .favourite, asked.on);
+}
+
 /// Writes to the person whose card asked for it.
 fn messagePerson(self: *Workspace, c: *ui.Context) void {
     const user_id = self.moderation.takeMessage() orelse return;
@@ -3226,6 +3330,10 @@ fn viewSettings(
             self.setNotifyMode(rn.room_id, rn.mode, .settings);
             c.changed = true;
         },
+        .unignore => |user| {
+            if (self.submitFrom(.settings, .{ .set_ignored_user = .{ .user_id = user, .ignored = false } }) == null) self.setNotice(.settings, .failed, "Could not send the request.");
+            c.changed = true;
+        },
         .none => {},
     }
     return .none;
@@ -3358,10 +3466,12 @@ pub fn view(
             self.reader.setPinnedMinPos(pin);
         }
         self.reader.crypto = &self.worker.crypto;
+        self.reader.ignored = self.worker.rooms.ignored;
         self.reader.poll(io, root, s, id, self.worker.offline);
         if (self.main_view == .media_files or self.showsSide(.files)) {
             self.media_reader.filter = .media;
             self.media_reader.crypto = &self.worker.crypto;
+            self.media_reader.ignored = self.worker.rooms.ignored;
             self.media_reader.poll(io, root, s, id, self.worker.offline);
         }
         self.playback.check(self.reader.messages.items, self.media_reader.messages.items, self.media_reader.has_older);
@@ -3419,7 +3529,7 @@ pub fn view(
     // Over the pages, the last one on top.
     if (session) |s| {
         if (self.main_view == .timeline and !self.quick_switcher_open and !self.command_palette_open and !self.hasDialog())
-            self.moderation.card(c, system, self.worker.rooms.items, active, s.user_id);
+            self.viewUserCard(c, system, rooms, active, s.user_id);
         self.viewRoomMenu(c, io, system, s.user_id);
     }
     self.viewCreateMenu(c, system, space, session != null);
@@ -3437,6 +3547,8 @@ pub fn view(
         self.verification.view(c, system, .{ .worker = &self.worker, .devices = self.own_devices.checked() });
     } else if (self.new_message.is_open and session != null) {
         self.viewNewMessage(c, system, io, user_id);
+    } else if (self.sections.room != null and session != null) {
+        self.viewNewSection(c, system);
     } else if (self.create.is_open) {
         self.create.view(c, system, .{ .worker = &self.worker, .rooms = rooms, .spaces = spaces, .me = user_id, .is_live = session != null });
     } else if (self.export_chat.isOpen() and session != null) {
@@ -3448,7 +3560,7 @@ pub fn view(
     } else if (managed) |m| if (self.managed_id != null) {
         // Its members, not those of the room behind.
         self.avatars.room = &m.room.avatars;
-        if (self.moderation.view(c, system, m.room.*, user_id)) self.closeManaged(c) else self.moderation.card(c, system, self.worker.rooms.items, m.room.*, user_id);
+        if (self.moderation.view(c, system, m.room.*, user_id)) self.closeManaged(c) else self.viewUserCard(c, system, rooms, m.room.*, user_id);
     };
     // It is not for screen readers either.
     if (self.hasDialog() or self.create_menu.at != null or self.room_menu.id != null) ui.access.hide(c, body.index);
@@ -3555,14 +3667,20 @@ fn viewPages(
         // Where something new starts, those sections are there without a room too.
         const is_whole = session != null and self.worker.ready and self.room_filter == .all and self.query.text().len == 0;
         var next: usize = 0;
-        for (std.enums.values(Section)) |section| {
+        var kinds: usize = 0;
+        const order = self.settings.sections.all();
+        while (kinds < order.len) {
+            const kind = order[kinds];
             const first = next;
-            while (next < shown.len and Section.of(shown[next]) == section) next += 1;
+            const section: Section = if (first < shown.len and Section.of(shown[first]).kind == kind) .of(shown[first]) else .{ .kind = kind };
+            while (next < shown.len and Section.of(shown[next]).eql(section)) next += 1;
+            // Only the user's own can be several of a kind.
+            if (kind != .custom or next == first) kinds += 1;
             // A Space has only rooms to add.
-            const starts = section == .rooms or section == .direct and space == null;
+            const starts = kind == .rooms or kind == .direct and space == null;
             if (next == first and !(is_whole and starts)) continue;
-            self.viewSection(c, system, section, next - first, session != null);
-            for (shown[first..next]) |room| {
+            self.viewSection(c, system, section, shown[first..next], session != null);
+            if (!self.isFolded(section)) for (shown[first..next]) |room| {
                 const current = std.mem.eql(u8, self.selected orelse "", room.id);
                 ui.key(c, room.id);
                 const row = ui.div(c).wFull().px(8).py(self.customization.density.rowPadY()).rounded(system.radius).clip().bg(if (current) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
@@ -3599,7 +3717,7 @@ fn viewPages(
                     c.frameIn(0);
                     c.changed = true;
                 }
-            }
+            };
         }
         if (shown.len == 0) {
             if (session != null and self.room_filter == .direct and self.query.text().len == 0) {
@@ -4035,7 +4153,11 @@ fn viewPages(
     const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
 
     if (session != null and self.settings.show_typing) {
-        const typers = self.worker.roomTyping(room.id);
+        var typing: std.ArrayList(Text) = .empty;
+        for (self.worker.roomTyping(room.id)) |user| {
+            if (!Inbox.Ignored.has(self.worker.rooms.ignored, user)) typing.append(c.alloc(), user) catch {};
+        }
+        const typers = typing.items;
         if (typers.len == 1) {
             ui.text(c, c.print("{s} is typing…", .{typers[0]}), .{ .size = 11, .color = tk.on_surface_variant });
         } else if (typers.len > 1) {

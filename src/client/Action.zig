@@ -11,6 +11,7 @@ const Moderation = @import("Moderation.zig");
 const Search = @import("Search.zig");
 const LinkPreview = @import("LinkPreview.zig");
 const Direct = @import("Direct.zig");
+const Ignored = @import("Ignored.zig");
 const Devices = @import("Devices.zig");
 const Action = @This();
 const Text = []const u8;
@@ -45,8 +46,12 @@ pub const Request = union(enum) {
     /// One page of the published room list of `server`, or of the homeserver.
     public_rooms: PublicRooms,
     set_room_notifications: struct { room_id: Text, mode: PushRules.Mode },
-    /// The tag that other clients show as a favourite too. Also for a Space.
-    set_favourite: struct { room_id: Text, on: bool },
+    /// Tags a room or a Space, or takes the tag away. Other clients show it too.
+    set_tag: SetTag,
+    /// Lists the room as a direct chat with the user, or as none if that is null.
+    mark_direct: Direct.Mark,
+    /// Hides what a user writes, on all devices of the account.
+    set_ignored_user: Ignored.Change,
     /// Lists a room in a Space, or takes it out. The room itself does not change.
     link_child: struct { space_id: Text, room_id: Text, linked: bool },
     /// What the moderation panel shows. Only changes the next room snapshot.
@@ -146,6 +151,15 @@ pub const Request = union(enum) {
             else => false,
         };
     }
+};
+
+pub const SetTag = struct {
+    room_id: Text,
+    /// Its full name, like `m.favourite` or `u.work`.
+    tag: Text,
+    on: bool,
+    /// Its place among the rooms with the tag, from 0 to 1.
+    order: ?f64 = null,
 };
 
 pub const CreateRoom = struct {

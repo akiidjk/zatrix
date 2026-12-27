@@ -8,6 +8,7 @@ const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Avatars = @import("Avatars.zig");
 const Dialog = @import("Dialog.zig");
+const NewMessage = @import("NewMessage.zig");
 const Moderation = @This();
 const Client = Inbox.Moderation;
 const Text = []const u8;
@@ -30,7 +31,7 @@ pub const Env = struct {
 };
 
 /// Where a request was started, which is where its failure shows.
-const Control = enum { member, bans, name, topic, address, avatar, join_rule, invite };
+const Control = enum { member, ignore, bans, name, topic, address, avatar, join_rule, invite };
 
 const Op = struct {
     id: u64,
@@ -43,7 +44,7 @@ const Op = struct {
     action: ?Inbox.Action = null,
 };
 
-const Confirm = enum { none, kick, ban, user, moderator, admin, public };
+const Confirm = enum { none, ignore, kick, ban, user, moderator, admin, public };
 pub const FullTab = enum { general, members, invite, banned };
 
 env: ?Env = null,
@@ -178,10 +179,10 @@ pub fn complete(self: *Moderation, worker: *Inbox.Worker, action: *Inbox.Action)
                 if (!self.activity.done) self.count(worker, request.room_id, self.member.?);
             }
         },
-        .kick_user, .ban_user, .unban_user, .set_role, .set_room_name, .set_room_topic, .set_room_address, .set_room_avatar, .remove_room_avatar, .set_join_rule, .invite_user => {
+        .kick_user, .ban_user, .unban_user, .set_role, .set_room_name, .set_room_topic, .set_room_address, .set_room_avatar, .remove_room_avatar, .set_join_rule, .invite_user, .set_ignored_user => {
             const outcome = action.outcome.?;
-            // The side panel invites too.
-            if (action.request == .invite_user and (self.op == null or self.op.?.id != action.id)) return false;
+            // The side panel invites too, and the settings end an ignore.
+            if ((action.request == .invite_user or action.request == .set_ignored_user) and (self.op == null or self.op.?.id != action.id)) return false;
             if (self.op) |*op| if (op.id == action.id) {
                 if (outcome == .failed) {
                     op.failure = outcome.failed.kind;
@@ -267,11 +268,15 @@ fn field(self: *Moderation, c: *ui.Context, buffer: *ui.TextBuffer, key: Text, p
     if (buffer.last_id != 0) env.seen_edit_ids.put(gpa, buffer.last_id, {}) catch {};
 }
 
+/// The direct chat to make a favourite, or to take from them.
+pub const Favourite = struct { room_id: Text, on: bool };
+
 /// The card of the selected user, over the whole window. Only what was synced to this device, so
 /// opening it tells no server anything.
-pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, here: ?Inbox.Room, me: Text) void {
-    const user_id = self.member orelse return;
-    const env = self.env orelse return;
+pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, here: ?Inbox.Room, me: Text) ?Favourite {
+    const user_id = self.member orelse return null;
+    const env = self.env orelse return null;
+    var asked: ?Favourite = null;
     const tk = sys.tokens;
     // What is behind cannot be reached with Tab.
     c.focusable_ids.clearRetainingCapacity();
@@ -315,6 +320,16 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
         self.wants_message = true;
         c.changed = true;
     }
+    if (!std.mem.eql(u8, user_id, me)) {
+        // The person is a favourite by the chat with them, as other clients know it.
+        if (NewMessage.existing(rooms, user_id)) |chat| {
+            if (ui.button(c, if (chat.favourite) "Unfavourite" else "Favourite", .{ .variant = .secondary, .size = 12, .width = .fill, .focusable = true }).clicked) {
+                asked = .{ .room_id = chat.id, .on = !chat.favourite };
+                c.changed = true;
+            }
+        }
+        self.ignoring(c, sys, user_id);
+    }
     design.hLine(c, tk.outline_variant);
 
     const activity = self.activity;
@@ -329,6 +344,33 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
         self.select(null);
         c.changed = true;
     }
+    return asked;
+}
+
+/// Whether the messages and invites of the user are hidden, which needs no permission of the room.
+fn ignoring(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text) void {
+    ui.key(c, "member-ignore");
+    const box = ui.div(c).column().wFull().gap(6);
+    defer box.end();
+    const shown = design.clip(user_id);
+    if (Inbox.Ignored.has(self.env.?.worker.rooms.ignored, user_id)) {
+        if (self.confirm == .ignore) self.confirm = .none;
+        note(c, sys, "You ignore this user, so their messages and invites are hidden.");
+        if (self.button(c, "Unignore user", .secondary, true)) {
+            self.submit(.ignore, user_id, "unignore them", .{ .set_ignored_user = .{ .user_id = user_id, .ignored = false } });
+        }
+    } else if (self.confirm == .ignore) {
+        const alert = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(sys.tokens.warning_container).border(sys.tokens.warning).borderW(1);
+        defer alert.end();
+        ui.text(c, c.print("Ignore {s}? You no longer see their messages and invites in any room, and get no notifications of them. They are not told. You can end it here or in the privacy settings.", .{shown}), .{ .size = 11, .color = sys.tokens.on_warning_container, .wrap = true });
+        const row = ui.div(c).row().gap(6);
+        defer row.end();
+        if (self.button(c, "Confirm ignore", .danger, true)) {
+            self.submit(.ignore, user_id, "ignore them", .{ .set_ignored_user = .{ .user_id = user_id, .ignored = true } });
+        }
+        if (self.button(c, "Cancel", .ghost, true)) self.confirm = .none;
+    } else if (self.button(c, "Ignore user", .ghost, true)) self.confirm = .ignore;
+    self.status(c, sys, .ignore, user_id);
 }
 
 fn fact(c: *ui.Context, sys: design.System, label: Text, value: Text) void {
@@ -369,7 +411,7 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
     // Sync can withdraw a permission while the question is open.
     if ((self.confirm == .kick and member.kick == .denied) or (self.confirm == .ban and member.ban == .denied)) self.confirm = .none;
     switch (self.confirm) {
-        .none, .public => {
+        .none, .public, .ignore => {
             if (member.kick != .denied or member.ban != .denied) {
                 self.field(c, &self.reason, "mod-reason", "Reason (optional)", false);
                 note(c, sys, "Everyone in the room can see the reason.");

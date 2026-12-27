@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Sort rooms into sections: **Section** in the right-click menu of a room moves it to **Low priority** or to a section of your own. Your other clients see the same tags. Click the heading of a section to fold it, and it then says how many messages are new. Choose the order under **Settings → Chat**.
+- Favourite Spaces come first on the rail, at Home and in its favourites. Right-click one to move it up or down.
+- The card of a person has **Favourite** for your direct chat with them.
+- Mark a room as a direct chat, or take that back, from its right-click menu.
+- Ignore a person from their card. Their messages, reactions, invites and notifications no longer show. **Settings → Privacy** lists who you ignore and ends it.
 - Sign in through the browser: **Continue in browser** uses OAuth 2.0 where the homeserver has it, and otherwise offers its single sign-on with the identity providers. The password sign-in stays as it was, and hides on servers that do not take one. Such sessions refresh, restore and sign out like others.
 - Ctrl+F in a conversation finds text and senders in the messages loaded there, marks them and steps through them with Enter and Shift+Enter. **All rooms** takes the text to the full search, which Ctrl+F still opens elsewhere.
 - **Export chat…** in the right-click menu of a room and in the command palette writes its messages to an HTML, text or JSON file, with or without IDs and times. Only messages stored on this device are exported, without attached files. The file of an encrypted room is not encrypted.
