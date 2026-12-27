@@ -1073,6 +1073,7 @@ fn submitSilentAction(self: *Workspace, id: ?u64) void {
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.playback.deinit();
     self.search.deinit();
+    if (c) |ctx| purgeEditId(ctx, self.find.query.last_id);
     self.find.deinit();
     // Its job reads with the crypto of the worker.
     self.export_chat.close(io);
