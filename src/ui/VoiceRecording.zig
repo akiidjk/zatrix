@@ -1,6 +1,7 @@
 //! Records a voice message in the composer, and keeps each one with the room it is meant for until it
 //! is sent or removed. Nobody can say the same thing twice, so it survives a look at another room.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const builtin = @import("builtin");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
@@ -127,18 +128,18 @@ pub fn poll(self: *VoiceRecording, c: *ui.Context, room: ?Text) ?Text {
         .done => done: {
             const voice = recorder.takeVoice();
             // One that ended by itself may lack what the user meant to say, so it is not sent.
-            self.keep(self.room, staged(voice) catch break :done "Out of memory, so the recording is lost.", self.is_sent and !voice.is_cut);
+            self.keep(self.room, staged(voice) catch break :done i18n.mark("Out of memory, so the recording is lost."), self.is_sent and !voice.is_cut);
             break :done if (!voice.is_cut)
                 null
-            else if (voice.duration_ms >= Recorder.max_minutes * 60 * 1000)
-                std.fmt.comptimePrint("A voice message can last {d} minutes. The recording stopped there.", .{Recorder.max_minutes})
-            else
-                "The microphone stopped. This is what was recorded until then.";
+            else if (voice.duration_ms >= Recorder.max_minutes * 60 * 1000) limit: {
+                comptime std.debug.assert(Recorder.max_minutes == 30);
+                break :limit i18n.mark("A voice message can last 30 minutes. The recording stopped there.");
+            } else i18n.mark("The microphone stopped. This is what was recorded until then.");
         },
-        .no_microphone => "No microphone could be opened. Check that one is connected and that Zatrix may use it.",
-        .silence => "The microphone gave only silence. Check that it is not muted and that Zatrix may use it.",
-        .too_short => "The recording was too short.",
-        .failed => "The recording failed.",
+        .no_microphone => i18n.mark("No microphone could be opened. Check that one is connected and that Zatrix may use it."),
+        .silence => i18n.mark("The microphone gave only silence. Check that it is not muted and that Zatrix may use it."),
+        .too_short => i18n.mark("The recording was too short."),
+        .failed => i18n.mark("The recording failed."),
     };
     return if (is_here) text else null;
 }
@@ -162,7 +163,7 @@ fn staged(voice: Recorder.Voice) !ImageCache.StagedAttachment {
 /// The button that starts and finishes. True if it was clicked.
 pub fn button(self: *const VoiceRecording, c: *ui.Context, sys: design.System, room: Text) bool {
     const is_on = self.isIn(room);
-    return design.iconButton(c, "cmp-voice", if (is_on) .stop else .microphone, is_on, sys, if (is_on) "Finish recording" else "Record a voice message");
+    return design.iconButton(c, "cmp-voice", if (is_on) .stop else .microphone, is_on, sys, if (is_on) sys.t("Finish recording") else sys.t("Record a voice message"));
 }
 
 /// Shows the recording that runs in this room, if there is one.
@@ -177,11 +178,11 @@ pub fn bar(self: *VoiceRecording, c: *ui.Context, sys: design.System, room: Text
     const is_open = recorder.state.load(.acquire) != .opening;
     ui.div(c).size(8, 8).rounded(4).bg(if (is_open) tk.@"error" else tk.outline_variant).end();
     if (!is_open) {
-        ui.text(c, "Opening the microphone…", .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, sys.t("Opening the microphone…"), .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.spacer(c);
     } else {
         const seconds = recorder.elapsedMs() / 1000;
-        ui.text(c, if (self.finishing) "Finishing…" else "Recording", .{ .size = 12, .weight = .semibold });
+        ui.text(c, if (self.finishing) sys.t("Finishing…") else sys.t("Recording"), .{ .size = 12, .weight = .semibold });
         ui.text(c, c.print("{d:0>2}:{d:0>2}", .{ seconds / 60, seconds % 60 }), .{ .size = 12, .color = tk.on_surface_variant });
         // Takes all that is left, so that the button stays where it is.
         const slot = ui.div(c).row().wFull().minW(16).itemsCenter();
@@ -192,7 +193,7 @@ pub fn bar(self: *VoiceRecording, c: *ui.Context, sys: design.System, room: Text
         track.end();
         slot.end();
     }
-    if (ui.button(c, "Cancel recording", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+    if (ui.button(c, sys.t("Cancel recording"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
         self.cancel();
         c.changed = true;
     }

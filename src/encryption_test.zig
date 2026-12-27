@@ -400,11 +400,17 @@ test "a recovery key whose confirmation got lost is still shown, and no sign-out
     try a.click("Set up encryption");
     const default_key = "PUT /_matrix/client/v3/user/%40alice%3Amatrix.test/account_data/m.secret_storage.default_key";
     hub.fault = .{ .match = default_key, .status = "502 Bad Gateway", .after = true };
+    try a.idle();
+    hub.hold_method = "PUT";
+    hub.hold_target = "/account_data/m.secret_storage.default_key";
+    hub.hold_request.store(true, .release);
+    defer hub.hold_request.store(false, .release);
     try a.click("Turn on key backup");
     try std.testing.expect(a.setup().running != null);
     try a.tester.clickText("Sign out");
     a.frame();
     try std.testing.expect(a.state.session != null and a.state.pending == null);
+    hub.hold_request.store(false, .release);
     try a.waitText("Key backup setup did not finish. No recovery key was created.");
     try std.testing.expectEqual(1, hub.count(default_key));
     try a.click("Refresh status");

@@ -2,6 +2,7 @@
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
+const i18n = @import("../i18n.zig");
 const Inbox = @import("../Inbox.zig");
 const Presence = @This();
 const Entry = Inbox.Presence.Entry;
@@ -72,9 +73,9 @@ pub fn partner(room: Inbox.Room) ?Text {
 
 pub fn label(entry: Entry) Text {
     return switch (entry.presence) {
-        .online => if (entry.currently_active orelse false) "Active now" else "Online",
-        .unavailable => "Unavailable",
-        .offline => "Offline",
+        .online => if (entry.currently_active orelse false) i18n.mark("Active now") else i18n.mark("Online"),
+        .unavailable => i18n.mark("Unavailable"),
+        .offline => i18n.mark("Offline"),
     };
 }
 
@@ -85,8 +86,9 @@ pub fn messageOf(entry: Entry) ?Text {
 }
 
 /// The words for `entry` and the message, for one line.
-pub fn words(c: *ui.Context, entry: Entry) Text {
-    return if (messageOf(entry)) |text| c.print("{s} · {s}", .{ label(entry), text }) else label(entry);
+pub fn words(c: *ui.Context, sys: design.System, entry: Entry) Text {
+    const state = sys.tr(label(entry));
+    return if (messageOf(entry)) |text| c.print("{s} · {s}", .{ state, text }) else state;
 }
 
 /// Differs in its shape too: full, full with a bar, and hollow. Whatever it is in has to say the state in words.
@@ -112,7 +114,7 @@ pub fn mark(c: *ui.Context, sys: design.System, state: State, side: f32) void {
 /// The dot and the words, cut to one line.
 pub fn line(c: *ui.Context, sys: design.System, entry: Entry, size: f32) void {
     ui.key(c, "presence-line");
-    const said = words(c, entry);
+    const said = words(c, sys, entry);
     const row = ui.div(c).row().wFull().minW(0).itemsCenter().gap(6).tooltip(said, .{});
     defer row.end();
     // The text itself may be cut.
@@ -123,11 +125,11 @@ pub fn line(c: *ui.Context, sys: design.System, entry: Entry, size: f32) void {
     text.end();
 }
 
-fn choiceLabel(state: State) Text {
+fn choiceLabel(sys: design.System, state: State) Text {
     return switch (state) {
-        .online => "Online",
-        .unavailable => "Unavailable",
-        .offline => "Appear offline",
+        .online => sys.t("Online"),
+        .unavailable => sys.t("Unavailable"),
+        .offline => sys.t("Appear offline"),
     };
 }
 
@@ -143,7 +145,7 @@ pub fn view(self: *Presence, c: *ui.Context, sys: design.System, worker: *Inbox.
     const tk = sys.tokens;
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, "Status", .{ .size = sys.scaleFont(14), .weight = .semibold });
+    ui.text(c, sys.t("Status"), .{ .size = sys.scaleFont(14), .weight = .semibold });
     const known = self.own(worker, me);
     if (known) |entry| line(c, sys, entry, 12);
     const kept = if (known) |entry| entry.status_msg orelse "" else "";
@@ -160,23 +162,23 @@ pub fn view(self: *Presence, c: *ui.Context, sys: design.System, worker: *Inbox.
         const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
         defer row.end();
         for ([_]State{ .online, .unavailable, .offline }) |state| {
-            const clicked = design.filterPill(c, c.print("presence:{t}", .{state}), choiceLabel(state), state == chosen, sys);
+            const clicked = design.filterPill(c, c.print("presence:{t}", .{state}), choiceLabel(sys, state), state == chosen, sys);
             if (clicked and idle and state != chosen) self.submit(c, worker, state, if (known != null) kept else null);
         }
     }
-    ui.text(c, "Status message", .{ .size = 12, .weight = .medium });
+    ui.text(c, sys.t("Status message"), .{ .size = 12, .weight = .medium });
     const text = trimmed(self.message.text());
-    const problem = problemOf(c, text);
+    const problem = problemOf(c, sys, text);
     {
         const row = ui.div(c).row().wFull().itemsCenter().gap(8);
         defer row.end();
         const box = ui.div(c).w(0).grow().minW(0);
-        const entered = ui.textField(c, &self.message, .{ .placeholder = "What are you up to?", .width = .fill, .size = 13 }).submitted;
+        const entered = ui.textField(c, &self.message, .{ .label = sys.t("Status message"), .placeholder = sys.t("What are you up to?"), .width = .fill, .size = 13 }).submitted;
         box.end();
         const can_save = idle and problem == null and !std.mem.eql(u8, text, kept);
-        const pressed = ui.button(c, "Save status", .{ .variant = .primary, .size = 12, .focusable = true, .disabled = !can_save }).clicked;
+        const pressed = ui.button(c, sys.t("Save status"), .{ .variant = .primary, .size = 12, .focusable = true, .disabled = !can_save }).clicked;
         if ((pressed or entered) and can_save) self.submit(c, worker, chosen, text);
-        if (kept.len > 0 and ui.button(c, "Clear", .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = !idle }).clicked and idle) {
+        if (kept.len > 0 and ui.button(c, sys.t("Clear"), .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = !idle }).clicked and idle) {
             self.message.set("");
             self.saved = std.hash.Wyhash.hash(0, "");
             self.submit(c, worker, chosen, "");
@@ -184,18 +186,18 @@ pub fn view(self: *Presence, c: *ui.Context, sys: design.System, worker: *Inbox.
     }
     const is_wrong = problem != null or self.failure != null;
     const hint: Text = problem orelse if (self.failure) |kind| switch (kind) {
-        .forbidden, .not_found => "Your homeserver does not let you set a status. It stays as it was.",
-        else => c.print("Your status was not changed: {s}.", .{kind.text()}),
+        .forbidden, .not_found => sys.t("Your homeserver does not let you set a status. It stays as it was."),
+        else => sys.fmt(c, "Your status was not changed: {s}.", .{sys.tr(kind.text())}),
     } else if (worker.offline)
-        "You are offline."
+        sys.t("You are offline.")
     else if (self.running != null)
-        "Working…"
+        sys.t("Working…")
     else if (!worker.has_presence)
-        "Your homeserver does not seem to tell who is online, so others may not see this."
+        sys.t("Your homeserver does not seem to tell who is online, so others may not see this.")
     else if (chosen == .online)
-        "People you share a room with can see it. It is never encrypted."
+        sys.t("People you share a room with can see it. It is never encrypted.")
     else
-        "People you share a room with can see it. It is never encrypted. You are online again when you next start Zatrix.";
+        sys.t("People you share a room with can see it. It is never encrypted. You are online again when you next start Zatrix.");
     ui.text(c, hint, .{ .size = 11, .color = if (is_wrong) tk.warning else tk.on_surface_variant, .wrap = true });
 }
 
@@ -203,9 +205,9 @@ fn trimmed(text: Text) Text {
     return std.mem.trim(u8, text, " \t\r\n");
 }
 
-fn problemOf(c: *ui.Context, text: Text) ?Text {
-    const length = std.unicode.utf8CountCodepoints(text) catch return "This text cannot be used.";
-    if (length > max_message) return c.print("{d} characters are too many. At most {d} are allowed.", .{ length, max_message });
-    for (text) |byte| if (std.ascii.isControl(byte)) return "Use one line only.";
+fn problemOf(c: *ui.Context, sys: design.System, text: Text) ?Text {
+    const length = std.unicode.utf8CountCodepoints(text) catch return sys.t("This text cannot be used.");
+    if (length > max_message) return sys.fmt(c, "{d} characters are too many. At most {d} are allowed.", .{ length, max_message });
+    for (text) |byte| if (std.ascii.isControl(byte)) return sys.t("Use one line only.");
     return null;
 }

@@ -219,14 +219,14 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
 
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
-        if (design.backButton(c, sys, "search-back", compact, "Back")) out = .close;
+        if (design.backButton(c, sys, "search-back", compact, sys.t("Back"))) out = .close;
         design.icon(c, .search, 16, tk.on_surface_variant);
-        ui.text(c, "Search messages", .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
-        if (!compact) design.kbdTag(c, sys, "Ctrl+F");
+        ui.text(c, sys.t("Search messages"), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+        if (!compact) design.kbdTag(c, sys, sys.keys("F"));
         ui.spacer(c);
         const pending = self.server.pending != null or self.history.pending != null;
         if (self.searched and !pending) {
-            ui.text(c, c.print("{d} {s}", .{ visible_count, if (visible_count == 1) "result" else "results" }), .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, sys.count(c, visible_count, "1 result", "{d} results"), .{ .size = 11, .color = tk.on_surface_variant });
         }
         hdr.end();
     }
@@ -234,7 +234,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
 
     if (!env.signed_in) {
         const pad = ui.div(c).column().wFull().p(20);
-        note(c, tk.on_surface_variant, "Sign in to search messages.");
+        note(c, tk.on_surface_variant, sys.t("Sign in to search messages."));
         pad.end();
         return out;
     }
@@ -246,9 +246,9 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
         const sb = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(12).gap(14);
         {
             const sec = ui.div(c).column().wFull().gap(6);
-            ui.text(c, "Search in", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("Search in"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             for ([_]bool{ false, true }) |all| {
-                const label: Text = if (all) "All rooms" else "This room";
+                const label: Text = if (all) sys.t("All rooms") else sys.t("This room");
                 const active = self.all_rooms == all;
                 ui.key(c, c.print("scope-sb:{s}", .{label}));
                 var btn = ui.div(c).column().wFull().px(10).py(8).gap(2).rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
@@ -258,7 +258,8 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
                     ui.text(c, design.clip(r.title), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 };
                 btn.end();
-                if (btn.clicked() and self.all_rooms != all) {
+                ui.access.describe(c, btn.index, .{ .role = .button, .label = label, .selected = active });
+                if (c.interact(btn.index, .{ .focusable = true }).clicked and self.all_rooms != all) {
                     // The term is sent only by a new Search, never by changing the scope.
                     self.all_rooms = all;
                     self.reset(env.io, env.worker);
@@ -271,7 +272,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
         self.viewSenderFilters(c, sys, env, true);
         ui.spacer(c);
         design.hLine(c, tk.outline_variant);
-        ui.text(c, c.print("{d} joined {s}", .{ env.rooms.len, if (env.rooms.len == 1) "room" else "rooms" }), .{ .size = 11, .color = tk.on_surface_variant });
+        ui.text(c, sys.count(c, env.rooms.len, "1 joined room", "{d} joined rooms"), .{ .size = 11, .color = tk.on_surface_variant });
         sb.end();
         design.vLine(c, tk.outline_variant);
     }
@@ -281,8 +282,8 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
 
     {
         const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
-        const field = ui.textField(c, &self.query, .{ .placeholder = "Search messages…", .width = .fill, .size = sys.control });
-        const clicked = ui.button(c, "Search", .{ .variant = .primary, .size = sys.control, .focusable = true }).clicked;
+        const field = ui.textField(c, &self.query, .{ .placeholder = sys.t("Search messages…"), .width = .fill, .size = sys.control });
+        const clicked = ui.button(c, sys.t("Search"), .{ .variant = .primary, .size = sys.control, .focusable = true }).clicked;
         bar.end();
         if (field.submitted or clicked) {
             self.submit(env);
@@ -294,7 +295,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
     if (!wide) {
         const scopes = ui.div(c).row().wFull().gap(6).itemsCenter().wrapRows(4);
         for ([_]bool{ false, true }) |all| {
-            const label: Text = if (all) "All rooms" else "This room";
+            const label: Text = if (all) sys.t("All rooms") else sys.t("This room");
             if (design.filterPill(c, c.print("scope:{s}", .{label}), label, self.all_rooms == all, sys) and self.all_rooms != all) {
                 // The term is sent only by a new Search, never by changing the scope.
                 self.all_rooms = all;
@@ -315,33 +316,33 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
         for (env.rooms) |room| any_encrypted = any_encrypted or room.encrypted;
         const info_box = ui.div(c).column().wFull().px(10).py(7).gap(3).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
         if (!self.all_rooms and env.room == null) {
-            note(c, tk.on_surface_variant, "No room is open.");
+            note(c, tk.on_surface_variant, sys.t("No room is open."));
         } else if (!self.all_rooms and isEncryptedIn(env)) {
-            note(c, tk.on_surface_variant, if (Inbox.Crypto.enabled) "This room is encrypted. Only messages on this device are searched, and the term is not sent." else "This room is encrypted, and this build cannot search it.");
+            note(c, tk.on_surface_variant, if (Inbox.Crypto.enabled) sys.t("This room is encrypted. Only messages on this device are searched, and the term is not sent.") else sys.t("This room is encrypted, and this build cannot search it."));
         } else {
-            note(c, tk.on_surface_variant, "The search term is sent to your homeserver.");
-            if (self.all_rooms and any_encrypted) note(c, tk.warning, if (Inbox.Crypto.enabled) "Encrypted rooms: only messages on this device." else "Encrypted rooms were not searched: this build has no encryption.");
+            note(c, tk.on_surface_variant, sys.t("The search term is sent to your homeserver."));
+            if (self.all_rooms and any_encrypted) note(c, tk.warning, if (Inbox.Crypto.enabled) sys.t("Encrypted rooms: only messages on this device.") else sys.t("Encrypted rooms were not searched: this build has no encryption."));
         }
-        if (self.undecryptable > 0) note(c, tk.warning, c.print("{d} messages could not be decrypted and were not searched.", .{self.undecryptable}));
+        if (self.undecryptable > 0) note(c, tk.warning, sys.fmt(c, "{d} messages could not be decrypted and were not searched.", .{self.undecryptable}));
         info_box.end();
     }
 
     if (env.notice) |text| note(c, tk.warning, text);
     const pending = self.server.pending != null or self.history.pending != null;
-    if (pending) note(c, tk.on_surface_variant, "Searching…");
+    if (pending) note(c, tk.on_surface_variant, sys.t("Searching…"));
     if (self.server.failure) |kind| {
         const row = ui.div(c).row().wFull().px(10).py(7).itemsCenter().gap(8).rounded(sys.radius).bg(tk.error_container).border(tk.@"error").borderW(1);
-        note(c, tk.on_error_container, c.print("Server search failed: {s}", .{kind.text()}));
+        note(c, tk.on_error_container, sys.fmt(c, "Server search failed: {s}", .{sys.tr(kind.text())}));
         ui.spacer(c);
-        if (design.link(c, "Retry")) self.run(env.worker, &self.server, .search_server);
+        if (design.link(c, sys.t("Retry"))) self.run(env.worker, &self.server, .search_server);
         row.end();
     }
     if (self.history.failure) |kind| {
         const row = ui.div(c).row().wFull().px(10).py(7).itemsCenter().gap(8).rounded(sys.radius).bg(tk.error_container).border(tk.@"error").borderW(1);
-        note(c, tk.on_error_container, c.print("Search on this device failed: {s}", .{kind.text()}));
+        note(c, tk.on_error_container, sys.fmt(c, "Search on this device failed: {s}", .{sys.tr(kind.text())}));
         ui.spacer(c);
         ui.key(c, "history-retry");
-        if (design.link(c, "Retry")) self.run(env.worker, &self.history, .search_history);
+        if (design.link(c, sys.t("Retry"))) self.run(env.worker, &self.history, .search_history);
         row.end();
     }
 
@@ -369,7 +370,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
             ui.text(c, hit.snippet, .{ .size = sys.scaleFont(13), .wrap = true });
             col.end();
         }
-        const jump_clicked = !compact and ui.button(c, "Jump to message", .{ .variant = .secondary, .size = 11, .focusable = true }).clicked;
+        const jump_clicked = !compact and ui.button(c, sys.t("Jump to message"), .{ .variant = .secondary, .size = 11, .focusable = true }).clicked;
         card.end();
         if (card.clicked() or jump_clicked) out = .{ .open = hit };
     }
@@ -378,8 +379,8 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
     if (visible_count == 0 and self.searched and !pending and self.server.failure == null and self.history.failure == null) {
         const empty = ui.div(c).column().wFull().p(24).itemsCenter().gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
         design.icon(c, .search, 22, tk.on_surface_variant);
-        ui.text(c, if (self.sender_filter != null) "No matches for this sender." else if (more_server or more_history) "No matches yet." else "No matching messages", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
-        if (self.sender_filter != null and ui.button(c, "Show all senders", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+        ui.text(c, if (self.sender_filter != null) sys.t("No matches for this sender.") else if (more_server or more_history) sys.t("No matches yet.") else sys.t("No matching messages"), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
+        if (self.sender_filter != null and ui.button(c, sys.t("Show all senders"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
             self.clearSenderFilter();
             c.changed = true;
         }
@@ -388,10 +389,10 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
     if (more_server or more_history) {
         const foot = ui.div(c).row().wFull().gap(12).pt(4);
         if (more_server) {
-            if (design.link(c, "More results from server")) self.run(env.worker, &self.server, .search_server);
+            if (design.link(c, sys.t("More results from server"))) self.run(env.worker, &self.server, .search_server);
         }
         if (more_history) {
-            if (design.link(c, "Search older messages")) self.run(env.worker, &self.history, .search_history);
+            if (design.link(c, sys.t("Search older messages"))) self.run(env.worker, &self.history, .search_history);
         }
         foot.end();
     }
@@ -414,8 +415,8 @@ fn viewSenderFilters(self: *View, c: *ui.Context, sys: design.System, env: Env, 
     if (unique_len <= 1 and self.sender_filter == null) return;
     const wrap = if (vertical) ui.div(c).column().wFull().gap(6) else ui.div(c).row().wFull().gap(4).itemsCenter().wrapRows(4);
     defer wrap.end();
-    ui.text(c, if (vertical) "Sender" else "Sender:", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
-    if (design.filterPill(c, "sf:any", "Anyone", self.sender_filter == null, sys)) {
+    ui.text(c, if (vertical) sys.t("Sender") else sys.t("Sender:"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+    if (design.filterPill(c, "sf:any", sys.t("Anyone"), self.sender_filter == null, sys)) {
         self.clearSenderFilter();
         c.changed = true;
     }

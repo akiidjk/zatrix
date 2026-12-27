@@ -1,5 +1,6 @@
 //! The start of the app: what waits for the user, what they keep at hand, and where to go next.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
@@ -49,12 +50,12 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
         defer hdr.end();
         if (compact) {
-            if (design.backButton(c, sys, "home-back", true, "Back")) action = .back;
+            if (design.backButton(c, sys, "home-back", true, sys.t("Back"))) action = .back;
         } else if (data.active) |title| {
-            if (design.backButton(c, sys, "home-back", false, c.print("Back to {s}", .{design.clip(title)}))) action = .back;
+            if (design.backButton(c, sys, "home-back", false, sys.fmt(c, "Back to {s}", .{design.clip(title)}))) action = .back;
         }
         design.icon(c, .home, 16, tk.on_surface_variant);
-        ui.text(c, "Home", .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, sys.t("Home"), .{ .size = sys.scaleFont(14), .weight = .semibold });
     }
     design.hLine(c, tk.outline_variant);
 
@@ -67,26 +68,26 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
         const top = ui.div(c).column().wFull().gap(14);
         defer top.end();
         const name = data.user_id[@intFromBool(data.user_id.len > 0 and data.user_id[0] == '@') .. std.mem.findScalar(u8, data.user_id, ':') orelse data.user_id.len];
-        ui.text(c, if (name.len > 0) c.print("Hi, {s}", .{design.clip(name)}) else "Hi", .{ .size = sys.scaleFont(24), .weight = .bold });
-        if (data.is_offline) ui.text(c, "You are offline. This is what is stored on this device.", .{ .size = 12, .color = tk.warning, .wrap = true });
+        ui.text(c, if (name.len > 0) sys.fmt(c, "Hi, {s}", .{design.clip(name)}) else sys.t("Hi"), .{ .size = sys.scaleFont(24), .weight = .bold });
+        if (data.is_offline) ui.text(c, sys.t("You are offline. This is what is stored on this device."), .{ .size = 12, .color = tk.warning, .wrap = true });
         const find = ui.div(c).row().wFull().px(14).py(11).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
         design.icon(c, .search, 16, tk.on_surface_variant);
-        ui.text(c, "Go to a room or a person", .{ .size = 13, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("Go to a room or a person"), .{ .size = 13, .color = tk.on_surface_variant });
         ui.spacer(c);
-        design.kbdTag(c, sys, "Ctrl+K");
+        design.kbdTag(c, sys, sys.keys("K"));
         find.end();
-        ui.access.describe(c, find.index, .{ .role = .button, .label = "Go to a room or a person" });
+        ui.access.describe(c, find.index, .{ .role = .button, .label = sys.t("Go to a room or a person") });
         if (c.interact(find.index, .{ .focusable = true }).clicked) action = .find;
         if (data.is_live) {
             const row = ui.div(c).row().wFull().gap(8).wrapRows(8);
             defer row.end();
-            if (ui.button(c, "New message", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) action = .new_message;
-            if (ui.button(c, "Create or join", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action = .create;
+            if (ui.button(c, sys.t("New message"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked) action = .new_message;
+            if (ui.button(c, sys.t("Create or join"), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action = .create;
         }
     }
 
     {
-        const sec = section(c, sys, "Waiting for you");
+        const sec = section(c, sys, sys.t("Waiting for you"));
         defer sec.end();
         var waiting: usize = 0;
         // Those that name the user come first.
@@ -96,22 +97,22 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             if (waiting > max_waiting) continue;
             ui.key(c, c.print("home-new:{s}", .{room.id}));
             const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();
-            design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, detail(c, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread, null);
+            design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, detail(c, sys, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread, null);
             row.end();
             pick(c, row, room.id, data.is_live, &action);
-            design.describeRoom(c, row, room.encrypted, room.marked_unread, null);
+            design.describeRoom(c, sys, row, room.encrypted, room.marked_unread, false, null);
         };
-        if (waiting > max_waiting) ui.text(c, c.print("And {d} more, in the list of rooms", .{waiting - max_waiting}), .{ .size = 12, .color = tk.on_surface_variant });
+        if (waiting > max_waiting) ui.text(c, sys.fmt(c, "And {d} more, in the list of rooms", .{waiting - max_waiting}), .{ .size = 12, .color = tk.on_surface_variant });
         if (waiting == 0) {
             const row = ui.div(c).row().wFull().px(14).py(12).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low);
             defer row.end();
             design.icon(c, if (data.has_failed) .warning else .check_circle, 16, if (data.has_failed) tk.warning else if (data.is_loading) tk.on_surface_variant else tk.success);
-            ui.text(c, if (data.has_failed) "The rooms could not be loaded" else if (data.is_loading) "Loading rooms…" else "You're all caught up", .{ .size = 13 });
+            ui.text(c, if (data.has_failed) sys.t("The rooms could not be loaded") else if (data.is_loading) sys.t("Loading rooms…") else sys.t("You're all caught up"), .{ .size = 13 });
         }
     }
 
     {
-        const sec = section(c, sys, "Favourites");
+        const sec = section(c, sys, sys.t("Favourites"));
         defer sec.end();
         const grid = ui.div(c).row().wFull().gap(10).wrapRows(10);
         defer grid.end();
@@ -125,18 +126,18 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             card(c, sys, compact, .{
                 .id = room.id,
                 .title = room.title,
-                .about = detail(c, room),
+                .about = detail(c, sys, room),
                 .unread = room.notification_count,
                 .mentions = room.highlight_count,
                 .marked = room.marked_unread,
                 .avatar_url = room.avatar_url,
             }, data, &action);
         };
-        if (count == 0) ui.text(c, "Right-click a room and choose Add to favourites to keep it here.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        if (count == 0) ui.text(c, sys.t("Right-click a room and choose Add to favourites to keep it here."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
     }
 
     if (data.spaces.len > 0) {
-        const sec = section(c, sys, "Spaces");
+        const sec = section(c, sys, sys.t("Spaces"));
         defer sec.end();
         const grid = ui.div(c).row().wFull().gap(10).wrapRows(10);
         defer grid.end();
@@ -159,7 +160,7 @@ fn spaceCard(c: *ui.Context, sys: design.System, compact: bool, space: Inbox.Spa
     card(c, sys, compact, .{
         .id = space.id,
         .title = space.title,
-        .about = if (joined == 1) "1 room of yours" else c.print("{d} rooms of yours", .{joined}),
+        .about = if (joined == 1) sys.t("1 room of yours") else sys.fmt(c, "{d} rooms of yours", .{joined}),
         .unread = unread,
         .mentions = mentions,
         .marked = marked,
@@ -174,12 +175,11 @@ fn section(c: *ui.Context, sys: design.System, title: Text) ui.Div {
     return box;
 }
 
-fn detail(c: *ui.Context, room: Inbox.Room) Text {
-    if (room.direct_user != null) return "Direct message";
+fn detail(c: *ui.Context, sys: design.System, room: Inbox.Room) Text {
+    if (room.direct_user != null) return sys.t("Direct message");
     return switch (room.joined_member_count) {
-        0 => "Room",
-        1 => "1 member",
-        else => |count| c.print("{d} members", .{count}),
+        0 => sys.t("Room"),
+        else => |count| sys.count(c, count, "1 member", "{d} members"),
     };
 }
 
@@ -198,7 +198,7 @@ fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text
     const count = if (of.mentions > 0) of.mentions else of.unread;
     if (count > 0) design.badge(c, c.print("{s}{d}", .{ if (of.mentions > 0) "@" else "", count }), if (of.mentions > 0) tk.mention else tk.surface_highest, if (of.mentions > 0) tk.on_mention else sys.theme.text, null) else if (of.marked) design.unreadDot(c, sys);
     box.end();
-    ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("{s}{s}", .{ design.clip(of.title), if (of.marked) ", " ++ design.marked_label else "" }) });
+    ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("{s}{s}", .{ design.clip(of.title), if (of.marked) sys.t(", " ++ design.marked_label) else "" }) });
     pick(c, box, of.id, data.is_live, action);
 }
 

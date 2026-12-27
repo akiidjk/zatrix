@@ -67,21 +67,21 @@ pub fn view(self: *Report, c: *ui.Context, sys: design.System, worker: *Inbox.Wo
     const busy = self.sending != null;
     var dialog = Dialog.begin(c, sys, .{
         .key = "report",
-        .title = if (self.message != null) "Report message" else "Report user",
+        .title = if (self.message != null) sys.t("Report message") else sys.t("Report user"),
         .subtitle = design.clip(user),
         .busy = busy,
-        .failure = if (self.failure) |kind| c.print("Could not send the report: {s}.", .{kind.text()}) else null,
+        .failure = if (self.failure) |kind| sys.fmt(c, "Could not send the report: {s}.", .{sys.tr(kind.text())}) else null,
     });
     defer dialog.end();
     ui.text(c, if (self.message != null)
-        "The administrators of your homeserver get the ID of this message and your reason. In an encrypted room they cannot read the message itself. Its sender is not told."
+        sys.t("The administrators of your homeserver get the ID of this message and your reason. In an encrypted room they cannot read the message itself. Its sender is not told.")
     else
-        "The administrators of your homeserver get the ID of this user and your reason. The user is not told.", .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
+        sys.t("The administrators of your homeserver get the ID of this user and your reason. The user is not told."), .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
     const is_short = self.reason.text().len <= max_reason;
-    const entered = Dialog.field(c, sys, &self.reason, "Reason (optional)", "What is wrong?", if (is_short) null else "This reason is too long.");
+    const entered = Dialog.field(c, sys, &self.reason, sys.t("Reason (optional)"), sys.t("What is wrong?"), if (is_short) null else sys.t("This reason is too long."));
     dialog.footer(c, sys);
-    if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
-    const pressed = ui.button(c, if (busy) "Sending…" else "Report", .{ .variant = .danger, .size = 13, .focusable = true, .disabled = busy or !is_short }).clicked;
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    const pressed = ui.button(c, if (busy) sys.t("Sending…") else sys.t("Report"), .{ .variant = .danger, .size = 13, .focusable = true, .disabled = busy or !is_short }).clicked;
     if (dialog.closed) {
         self.close();
         c.changed = true;

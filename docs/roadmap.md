@@ -13,7 +13,7 @@ Release numbers are independent targets. Each stage requires the [workflow](work
 | Z6 · 0.4 | Done | Verify devices and restore encrypted conversations. |
 | Z7 · Media | Done | Send attachments and browse edits, replies, reactions and threads. |
 | Z8 · 0.5+ | Done | Navigate Spaces, search and configure private notifications. |
-| Z9 · Desktop | Planned | Verify accessibility, localization and native OS behavior on each target. |
+| Z9 · Desktop | In progress | Verify accessibility, localization and native OS behavior on each target. English and Italian, the accessibility audit, right-to-left layout, shortcut labels and following the system theme are verified headlessly. Open: the [checks on real desktops](testing.md#languages-native-behavior-and-accessibility) on Linux, macOS and Windows. |
 | Z10 · 1.0 | Planned | Verify installation, upgrades, performance and release evidence. |
 
 ## Feature roadmap (post-Z8)

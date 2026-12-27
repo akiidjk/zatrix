@@ -4,6 +4,7 @@ const std = @import("std");
 const matrix = @import("matrix");
 const Action = @import("Action.zig");
 const Devices = @import("Devices.zig");
+const i18n = @import("../i18n.zig");
 const uia = matrix.uia;
 const Session = matrix.auth.Session;
 const Text = []const u8;
@@ -26,8 +27,8 @@ pub const Deactivate = struct {
 /// Why the session is over after `Action.Outcome.deactivated`.
 pub fn farewell(unbound: matrix.account.UnbindResult) Text {
     return switch (unbound) {
-        .success, .unknown => "Your account is deactivated, and you are signed out.",
-        .@"no-support" => "Your account is deactivated, and you are signed out. An email address or phone number may still be linked to it on an identity server.",
+        .success, .unknown => i18n.mark("Your account is deactivated, and you are signed out."),
+        .@"no-support" => i18n.mark("Your account is deactivated, and you are signed out. An email address or phone number may still be linked to it on an identity server."),
     };
 }
 

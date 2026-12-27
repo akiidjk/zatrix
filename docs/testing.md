@@ -69,6 +69,18 @@ Windows has no `fork`, so `src/sandbox_probe.zig` is a small program for one tes
 
 Headless tests cover the dark default, switching presets, keeping the username across navigation, filtering sample rooms and returning to sign-in at 375 points wide. Capture the catalog on Linux with `zig build run -- --components --nanoui-snapshot=zig-out/components.png`.
 
+## Languages, native behavior and accessibility
+
+`src/z9_desktop_test.zig` opens every main screen, settings page, menu and dialog in both languages and several widths. It fails on a control without a name or a stop for Tab, a text left in English, and one that is cut off. Add a new screen to `Screen` there. A new text needs a line in `src/italian.zig`, or the build fails.
+
+It cannot tell how a desktop behaves. Check by hand on each system, and record what was tried:
+
+- Orca, VoiceOver and Narrator or NVDA read the room list, a message and its menu, and a dialog.
+- With **Follow the system**, the theme changes when the one of the system does.
+- The language is right on the first start, and on macOS the reduced motion of the system is taken over.
+- On macOS, **Settings…**, the **Edit** menu and **Quit** work, also while a dialog is open.
+- Right to left, with Arabic or Hebrew messages.
+
 ## Read-only workspace and session restoration
 
 Headless tests cover filtering, selection, compact navigation, failed timeline refresh with cached content, opt-in "Remember this device", keyring-unavailable memory-only UI, locked-keyring retry, `Session.init` + `whoami` identity checks, transient offline cache restore without sending network requests, preserving offline/unverified state across failed logout and task-start failures, serialized sync and token refresh with rotated-token persistence, invalid-session credential clearing without clearing on `OutOfMemory`, offline local sign-out with retry when keyring clearing fails, and raw SQLite inspection confirming passwords and tokens never reach disk. All default tests use an in-memory fake secret store and never interact with personal keyrings.

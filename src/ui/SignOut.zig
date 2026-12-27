@@ -66,38 +66,38 @@ pub fn view(self: *SignOut, c: *ui.Context, sys: design.System, env: Env) Choice
     var choice: Choice = .none;
     var dialog = Dialog.begin(c, sys, .{
         .key = "sign-out",
-        .title = "Sign out?",
-        .subtitle = if (scope == .device) "On this device only" else null,
+        .title = sys.t("Sign out?"),
+        .subtitle = if (scope == .device) sys.t("On this device only") else null,
     });
     defer dialog.end();
 
     switch (found) {
-        .no_encryption => say(c, sys, "This build has no encryption, so there are no message keys on this device to lose."),
-        .checking => say(c, sys, "Still checking your devices and your key backup…"),
-        .unchecked => warn(c, sys, "Could not check your key backup", if (env.is_offline)
-            "You are offline, so nobody can tell whether your keys are backed up. Without a backup or another verified device, the encrypted history of this device may be lost."
+        .no_encryption => say(c, sys, sys.t("This build has no encryption, so there are no message keys on this device to lose.")),
+        .checking => say(c, sys, sys.t("Still checking your devices and your key backup…")),
+        .unchecked => warn(c, sys, sys.t("Could not check your key backup"), if (env.is_offline)
+            sys.t("You are offline, so nobody can tell whether your keys are backed up. Without a backup or another verified device, the encrypted history of this device may be lost.")
         else
-            "Your devices and your key backup could not be checked. Without a backup or another verified device, the encrypted history of this device may be lost."),
-        .other_device => say(c, sys, "You stay signed in on another verified device, which can verify this one when you come back."),
-        .backed_up => say(c, sys, "All room keys of this device are backed up. You need your recovery key to read encrypted history when you sign in again, so make sure that you have it."),
-        .not_backed_up => |count| warn(c, sys, "Some keys are not backed up", if (count == 1)
-            "1 room key is only on this device. Messages that need it may stay unreadable after you sign out."
+            sys.t("Your devices and your key backup could not be checked. Without a backup or another verified device, the encrypted history of this device may be lost.")),
+        .other_device => say(c, sys, sys.t("You stay signed in on another verified device, which can verify this one when you come back.")),
+        .backed_up => say(c, sys, sys.t("All room keys of this device are backed up. You need your recovery key to read encrypted history when you sign in again, so make sure that you have it.")),
+        .not_backed_up => |count| warn(c, sys, sys.t("Some keys are not backed up"), if (count == 1)
+            sys.t("1 room key is only on this device. Messages that need it may stay unreadable after you sign out.")
         else
-            c.print("{d} room keys are only on this device. Messages that need them may stay unreadable after you sign out.", .{count})),
-        .no_backup => warn(c, sys, "You may lose your encrypted history", "The keys of this device are in no backup that you could recover, and you have no other verified device. If you sign out now, encrypted messages may be lost for good."),
+            sys.fmt(c, "{d} room keys are only on this device. Messages that need them may stay unreadable after you sign out.", .{count})),
+        .no_backup => warn(c, sys, sys.t("You may lose your encrypted history"), sys.t("The keys of this device are in no backup that you could recover, and you have no other verified device. If you sign out now, encrypted messages may be lost for good.")),
     }
-    if (scope == .device) say(c, sys, "The server could not be told, so this device stays in the list of your account.");
-    say(c, sys, "Rooms stay stored on this device, without encryption, after you sign out.");
+    if (scope == .device) say(c, sys, sys.t("The server could not be told, so this device stays in the list of your account."));
+    say(c, sys, sys.t("Rooms stay stored on this device, without encryption, after you sign out."));
 
     dialog.footer(c, sys);
     const primary: ?struct { Text, Choice } = switch (found) {
-        .not_backed_up => .{ "Back up now", .back_up },
-        .no_backup => .{ "Set up key backup", .set_up_backup },
+        .not_backed_up => .{ sys.t("Back up now"), .back_up },
+        .no_backup => .{ sys.t("Set up key backup"), .set_up_backup },
         else => null,
     };
     // A third button does not fit in a narrow window.
-    if (primary == null and ui.button(c, "Cancel", .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
-    const label: Text = if (primary != null or found == .checking) "Sign out anyway" else "Sign out";
+    if (primary == null and ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    const label: Text = if (primary != null or found == .checking) sys.t("Sign out anyway") else sys.t("Sign out");
     if (ui.button(c, label, .{ .variant = if (primary != null) .ghost else .danger, .size = 13, .focusable = true }).clicked) choice = .sign_out;
     if (primary) |button| if (ui.button(c, button[0], .{ .variant = .primary, .size = 13, .focusable = true }).clicked) {
         choice = button[1];
