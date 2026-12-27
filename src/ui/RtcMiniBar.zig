@@ -1,0 +1,46 @@
+//! The call in a small bar, while something else is on the screen. Draw it before any dialog, so that a dialog
+//! covers it and takes its keys.
+const ui = @import("nanoui").ui;
+const design = @import("../design.zig");
+const badge = @import("RtcRoomBadge.zig");
+const RtcSession = @import("../calls/RtcSession.zig");
+
+pub const height: f32 = 48;
+const margin: f32 = 8;
+
+pub const Action = enum { return_to_call, leave };
+
+/// `top` is where the header of the page ends, as the composer is at the bottom.
+pub fn view(c: *ui.Context, sys: design.System, session: *RtcSession, top: f32) ?Action {
+    const room = session.room orelse return null;
+    const tk = sys.tokens;
+    const w = @min(320, c.size.w - 2 * margin);
+    var action: ?Action = null;
+    ui.key(c, "rtc-mini-bar");
+    // Under the lists of the composer and all dialogs.
+    const bar = ui.div(c).fixed().offset(c.size.w - w - margin, top + margin).size(w, height).layer(5).row().itemsCenter().gap(6).px(8)
+        .rounded(design.radii.lg).bg(tk.surface_low).border(tk.outline_variant).borderW(1).shadowLg().occlude();
+    defer bar.end();
+    {
+        ui.key(c, "rtc-return");
+        const words = ui.div(c).row().grow().minW(0).itemsCenter().gap(8).px(4).py(4).rounded(design.radii.sm).hover(tk.surface_high).control();
+        defer words.end();
+        const count = badge.countText(c, session.roster.summary());
+        const status = switch (session.machine.state) {
+            .connected => count orelse "In the call",
+            .reconnecting => "Reconnecting…",
+            .leaving => "Leaving…",
+            else => "Joining…",
+        };
+        ui.access.describe(c, words.index, .{ .role = .button, .label = c.print("Return to the call in {s}, {s}", .{ room.name, status }) });
+        if (c.interact(words.index, .{ .focusable = true }).clicked) action = .return_to_call;
+        badge.icon(c, .call_room, 18, design.toneColors(sys, .success).fg);
+        const lines = ui.div(c).column().grow().minW(0).gap(1);
+        defer lines.end();
+        ui.text(c, room.name, .{ .size = 13, .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, status, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+    }
+    if (badge.microphoneButton(c, sys, "rtc-mini-mute", session.microphone, 32)) session.setMicrophone(!session.microphone);
+    if (badge.button(c, sys, "rtc-mini-leave", .{ .call = .hang_up }, .danger, 32, "Leave the call")) action = .leave;
+    return action;
+}

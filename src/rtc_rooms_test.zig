@@ -1,0 +1,462 @@
+//! Call rooms and the call in one, against an SFU in memory.
+const std = @import("std");
+const matrix = @import("matrix");
+const contracts = @import("calls/RtcContracts.zig");
+const Integration = @import("calls/RtcIntegration.zig");
+const RtcKeys = @import("calls/RtcKeys.zig");
+const RtcRoom = @import("calls/RtcRoom.zig");
+const RtcRoster = @import("calls/RtcRoster.zig");
+const RtcSession = @import("calls/RtcSession.zig");
+const Speaker = @import("ui/RtcGrid.zig").Speaker;
+const Fake = contracts.FakeSfuEngine;
+const rtc = contracts.rtc;
+const gpa = std.testing.allocator;
+const io = std.testing.io;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
+const Text = []const u8;
+
+const start_ms = 1_000_000;
+const focus: rtc.LiveKit = .{ .service_url = "https://jwt.example.org" };
+
+fn eventOf(a: std.mem.Allocator, json: Text) !matrix.Event {
+    return matrix.Event.fromValue(try std.json.parseFromSliceLeaky(std.json.Value, a, json, .{}));
+}
+
+test "rtc_rooms: a call room keeps the access and the parent of its Space, and makes nobody an admin" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const request = try Integration.createRequest(a, .{ .name = "Standup", .access = .spaces, .space_id = "!space:x", .user_id = "@a:x" });
+    try expectEqualStrings("{\"type\":\"org.matrix.msc3401.call\"}", request.creation_content.?);
+    try expectEqual(.private_chat, request.preset.?);
+    var parent = false;
+    var restricted = false;
+    var slot = false;
+    for (request.initial_state) |json| {
+        const event = (try std.json.parseFromSliceLeaky(std.json.Value, a, json, .{})).object;
+        const kind = event.get("type").?.string;
+        const content = event.get("content").?.object;
+        if (std.mem.eql(u8, kind, "m.space.parent")) {
+            parent = true;
+            try expectEqualStrings("!space:x", event.get("state_key").?.string);
+            try expectEqualStrings("x", content.get("via").?.array.items[0].string);
+        } else if (std.mem.eql(u8, kind, "m.room.join_rules")) {
+            restricted = true;
+            try expectEqualStrings("restricted", content.get("join_rule").?.string);
+            try expectEqualStrings("!space:x", content.get("allow").?.array.items[0].object.get("room_id").?.string);
+        } else if (std.mem.eql(u8, kind, "m.rtc.slot")) slot = true else return error.UnexpectedState;
+    }
+    try expect(parent and restricted and slot);
+
+    const levels = (try std.json.parseFromSliceLeaky(std.json.Value, a, request.power_level_content_override.?, .{})).object;
+    // Only the events of a call are open. Nobody gets a higher level.
+    try expectEqual(1, levels.count());
+    const events = levels.get("events").?.object;
+    var iterator = events.iterator();
+    while (iterator.next()) |entry| {
+        const is_member = std.mem.endsWith(u8, entry.key_ptr.*, ".member");
+        try expectEqual(is_member, entry.value_ptr.integer == 0);
+    }
+    for ([_]Text{ contracts.names.legacy_member_type, contracts.names.member_type }) |kind| try expect(events.contains(kind));
+    for ([_]Text{ "m.room.power_levels", "m.room.encryption", "m.room.tombstone", contracts.names.slot_type }) |kind| try expectEqual(100, events.get(kind).?.integer);
+
+    // The other way of the link, from the Space, is the request that every new room makes.
+    const everyone = try Integration.createRequest(a, .{ .name = "Lounge", .access = .public, .user_id = "@a:x" });
+    try expectEqual(.public_chat, everyone.preset.?);
+    try std.testing.expectError(error.NoSpace, Integration.createRequest(a, .{ .name = "x", .access = .spaces, .user_id = "@a:x" }));
+}
+
+test "rtc_rooms: a room from the directory has no count until its state is here" {
+    try expect(Integration.isCallRoom("org.matrix.msc3401.call"));
+    try expect(!Integration.isCallRoom("m.space"));
+    try expect(!Integration.isCallRoom(null));
+    try expectEqual(null, Integration.directorySummary().participant_count);
+    var roster: RtcRoster = .init(gpa);
+    defer roster.deinit();
+    try expectEqual(null, roster.summary().participant_count);
+    // Joined, and nobody is in the call.
+    roster.known = true;
+    try expectEqual(0, roster.summary().participant_count.?);
+}
+
+test "rtc_rooms: old and sticky members are told apart, and a user with more devices counts once" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var roster: RtcRoster = .init(gpa);
+    defer roster.deinit();
+    const legacy =
+        \\{"type":"org.matrix.msc3401.call.member","state_key":"_@a:x_PHONE_m.call","sender":"@a:x","origin_server_ts":1000000,"content":{"application":"m.call","call_id":"","scope":"m.room","device_id":"PHONE","expires":14400000,"foci_preferred":[{"type":"livekit","livekit_service_url":"https://jwt.example.org"}]}}
+    ;
+    const sticky =
+        \\{"type":"m.rtc.member","sender":"@a:x","origin_server_ts":1000000,"sticky":{"duration_ms":3600000},"content":{"slot_id":"m.call#ROOM","sticky_key":"m1","member":{"id":"m1","membership":"join"},"application":{"type":"m.call"},"transports":{"published":[{"type":"m.livekit","url":"wss://sfu.example.org"}]}}}
+    ;
+    const other =
+        \\{"type":"org.matrix.msc3401.call.member","state_key":"_@b:x_PC_m.call","sender":"@b:x","origin_server_ts":1000000,"content":{"application":"m.call","call_id":"","device_id":"PC","expires":60000}}
+    ;
+    for ([_]Text{ legacy, sticky, other }) |json| try expect(try Integration.ingestEvent(&roster, try eventOf(a, json), start_ms));
+    try expect(!try Integration.ingestEvent(&roster, try eventOf(a, "{\"type\":\"m.room.name\",\"state_key\":\"\",\"content\":{}}"), start_ms));
+    try expectEqual(2, roster.summary().participant_count.?);
+    try expectEqual(3, roster.summary().device_count);
+    // Each has the name that its kind of SFU gives it.
+    try expectEqualStrings("@a:x:PHONE", roster.match("@a:x:PHONE").?.member_id);
+    var buffer: [RtcRoster.identity_len]u8 = undefined;
+    try expectEqualStrings("m1", roster.match(RtcRoster.hashedIdentity(&buffer, "@a:x", "m1")).?.member_id);
+    try expectEqual(null, roster.match("@a:x:PC"));
+    // One device leaves, and the other stays.
+    try expect(try Integration.ingestEvent(&roster, try eventOf(a, "{\"type\":\"org.matrix.msc3401.call.member\",\"state_key\":\"_@a:x_PHONE_m.call\",\"sender\":\"@a:x\",\"origin_server_ts\":1000001,\"content\":{}}"), start_ms));
+    try expectEqual(2, roster.summary().participant_count.?);
+    try expect(try Integration.ingestEvent(&roster, try eventOf(a, "{\"type\":\"m.rtc.member\",\"sender\":\"@a:x\",\"origin_server_ts\":1000002,\"sticky\":{\"duration_ms\":3600000},\"content\":{\"slot_id\":\"m.call#ROOM\",\"sticky_key\":\"m1\",\"member\":{\"id\":\"m1\",\"membership\":\"leave\"}}}"), start_ms + 10));
+    try expectEqual(1, roster.summary().participant_count.?);
+}
+
+/// A session with an SFU in memory, whose requests this answers by hand.
+const Call = struct {
+    fake: Fake = .{ .allocator = gpa },
+    session: RtcSession = undefined,
+    now: u64 = start_ms,
+
+    fn start(self: *Call) void {
+        self.session = .init(gpa, io, self.fake.engine(), "@me:x", "DEV");
+    }
+
+    fn deinit(self: *Call) void {
+        self.session.deinit();
+        self.fake.deinit();
+    }
+
+    const room: RtcSession.Room = .{ .id = "!r:x", .name = "Standup", .encryption = .none };
+
+    fn take(self: *Call, kind: std.meta.Tag(RtcSession.Task.Job)) !RtcSession.Task {
+        var task = try self.session.takeTask(self.now) orelse return error.NoTask;
+        errdefer task.deinit();
+        try expectEqual(kind, std.meta.activeTag(task.job));
+        return task;
+    }
+
+    fn found(sticky: bool) !RtcSession.Result {
+        const list = try rtc.parseWellKnownFoci(gpa, "{\"org.matrix.msc4143.rtc_foci\":[{\"type\":\"livekit\",\"livekit_service_url\":\"https://jwt.example.org\"}]}");
+        return .{ .discovered = .{ .found = .{ .transports = list, .source = .well_known, .features = .{ .delayed = .stable, .sticky = if (sticky) .stable else null } } } };
+    }
+
+    fn credentials() !RtcSession.Result {
+        return .{ .authorized = .{ .credentials = .{ .url = try gpa.dupe(u8, "wss://sfu.example.org"), .jwt = try gpa.dupe(u8, "the.jwt") } } };
+    }
+
+    fn authorize(self: *Call) !void {
+        var task = try self.take(.authorize);
+        defer task.deinit();
+        self.session.complete(task.id, try credentials(), self.now);
+    }
+
+    /// Answers membership requests until none is due.
+    fn settle(self: *Call) !void {
+        while (try self.session.takeTask(self.now)) |next| {
+            var task = next;
+            defer task.deinit();
+            const op = task.job.membership.op;
+            self.session.complete(task.id, .{ .membership = if (op == .schedule) .{ .scheduled = @import("client/RtcMembership.zig").DelayId.from("d1").? } else .ok }, self.now);
+        }
+    }
+
+    fn connected(self: *Call) !void {
+        try self.session.open(room, self.now);
+        self.session.join(self.now);
+        var task = try self.take(.discover);
+        defer task.deinit();
+        self.session.complete(task.id, try found(false), self.now);
+        try self.authorize();
+        try self.settle();
+        try self.say(.{ .connection = .{ .session = self.session.media, .state = .connected } });
+        try expectEqual(.connected, self.session.machine.state);
+    }
+
+    fn say(self: *Call, event: contracts.MediaEngine.Event) !void {
+        try self.fake.say(event);
+        self.session.update(self.now);
+    }
+
+    fn joins(self: *Call, user: Text, device: Text) !void {
+        const id = try std.fmt.allocPrint(gpa, "{s}:{s}", .{ user, device });
+        defer gpa.free(id);
+        try self.session.roster.setState(id, &.{.{ .mode = .legacy_state, .sender = user, .device_id = device, .member_id = id, .slot_id = contracts.names.room_slot, .created_ts = self.now, .expires_ms = std.time.ms_per_hour, .transports = &.{.{ .livekit = focus }} }}, self.now);
+    }
+};
+
+test "rtc_rooms: a cancelled lobby published nothing, asked for no token and started no media" {
+    var call: Call = .{};
+    call.start();
+    defer call.deinit();
+    try call.session.open(Call.room, call.now);
+    try expectEqual(null, try call.session.takeTask(call.now));
+    call.session.cancel(call.now);
+    try expectEqual(.idle, call.session.machine.state);
+    try expectEqual(null, try call.session.takeTask(call.now + std.time.ms_per_hour));
+    // It only asked which devices there are.
+    try expectEqual(1, call.fake.commands.items.len);
+    try expectEqual(1, call.fake.count(.enumerate));
+
+    // Nor does one that is cancelled right after Join.
+    try call.session.open(Call.room, call.now);
+    call.session.join(call.now);
+    var task = try call.take(.discover);
+    defer task.deinit();
+    call.session.cancel(call.now);
+    call.session.complete(task.id, try Call.found(false), call.now);
+    try expectEqual(.idle, call.session.machine.state);
+    try expectEqual(null, try call.session.takeTask(call.now + std.time.ms_per_hour));
+    try expectEqual(0, call.fake.count(.connect_sfu));
+}
+
+test "rtc_rooms: the microphone opens only once both the SFU and the room know this device" {
+    var call: Call = .{};
+    call.start();
+    defer call.deinit();
+    try call.session.open(Call.room, call.now);
+    call.session.join(call.now);
+    {
+        var task = try call.take(.discover);
+        defer task.deinit();
+        call.session.complete(task.id, try Call.found(false), call.now);
+    }
+    try call.authorize();
+    try expectEqualStrings("the.jwt", call.fake.token);
+    try call.say(.{ .connection = .{ .session = call.session.media, .state = .connected } });
+    try expectEqual(.joining, call.session.machine.state);
+    try expectEqual(0, call.fake.count(.set_enabled));
+    try call.settle();
+    try expectEqual(.connected, call.session.machine.state);
+    try expect(call.fake.enabled.contains(.microphone));
+    try expect(!call.fake.enabled.contains(.camera));
+    call.session.setMicrophone(false);
+    try expect(!call.fake.enabled.contains(.microphone));
+
+    call.session.leave(call.now);
+    // Nobody hears anything any more, even before the room was told.
+    try expectEqual(null, call.fake.connected);
+    try expectEqual(.leaving, call.session.machine.state);
+    try call.settle();
+    try expectEqual(.idle, call.session.machine.state);
+}
+
+test "rtc_rooms: a kick stops the media at once and cancels the renewals" {
+    var call: Call = .{};
+    call.start();
+    defer call.deinit();
+    try call.connected();
+    var room = Call.room;
+    room.in_room = false;
+    try call.session.roomChanged(room, call.now);
+    try expectEqual(null, call.fake.connected);
+    try expect(call.fake.enabled.eql(.empty));
+    // In this order: first it is quiet, and then it hangs up.
+    const commands = call.fake.commands.items;
+    try expectEqual(.disconnect_sfu, commands[commands.len - 1]);
+    try expectEqual(.set_enabled, commands[commands.len - 2]);
+    try expectEqual(.failed, call.session.machine.state);
+    try expectEqual(RtcRoom.Reason.kicked, call.session.machine.reason.?);
+    try expectEqual(null, try call.session.takeTask(call.now + std.time.ms_per_hour));
+}
+
+test "rtc_rooms: the membership outlives a crash of the helper, and the call comes back" {
+    var call: Call = .{};
+    call.start();
+    defer call.deinit();
+    try call.connected();
+    const first = call.session.media;
+    try call.say(.{ .failed = .{ .session = first, .reason = .unavailable } });
+    try expectEqual(.reconnecting, call.session.machine.state);
+    try expectEqual(.joined, call.session.member.state);
+    try call.authorize();
+    try expect(call.session.media != first);
+    // What the old connection still says is not about this one.
+    try call.say(.{ .connection = .{ .session = first, .state = .connected } });
+    try expectEqual(.reconnecting, call.session.machine.state);
+    try call.say(.{ .connection = .{ .session = call.session.media, .state = .connected } });
+    try expectEqual(.connected, call.session.machine.state);
+    try expect(call.fake.enabled.contains(.microphone));
+    // The delayed leave was put off all the time.
+    call.now += 5_000;
+    var task = try call.take(.membership);
+    defer task.deinit();
+    try expectEqual(.restart, std.meta.activeTag(task.job.membership.op));
+    call.session.complete(task.id, .{ .membership = .ok }, call.now);
+
+    // A helper that never works is given up, and the room is told.
+    var crashes: usize = 0;
+    while (call.session.isActive()) : (crashes += 1) {
+        try expect(crashes < 10);
+        try call.say(.{ .failed = .{ .session = call.session.media, .reason = .unavailable } });
+        if (call.session.isActive()) try call.authorize();
+    }
+    try expectEqual(.leaving, call.session.machine.state);
+    try call.settle();
+    try expectEqual(RtcRoom.Reason.media_failed, call.session.machine.reason.?);
+}
+
+test "rtc_rooms: an encrypted room refuses, and nothing goes out in plain text" {
+    try expect(!RtcKeys.canJoin(.encrypted));
+    try expect(!RtcKeys.canJoin(.unknown));
+    for ([_]RtcKeys.Encryption{ .encrypted, .unknown }) |encryption| {
+        var call: Call = .{};
+        call.start();
+        defer call.deinit();
+        var room = Call.room;
+        room.encryption = encryption;
+        try call.session.open(room, call.now);
+        try expectEqualStrings(RtcRoom.Reason.encryption_unavailable.text(), call.session.refusal().?);
+        call.session.join(call.now);
+        try expectEqual(.preview, call.session.machine.state);
+        try expectEqual(null, try call.session.takeTask(call.now + std.time.ms_per_hour));
+        try expectEqual(0, call.fake.count(.connect_sfu));
+    }
+    // One that turns encryption on ends the call.
+    var call: Call = .{};
+    call.start();
+    defer call.deinit();
+    try call.connected();
+    var room = Call.room;
+    room.encryption = .encrypted;
+    try call.session.roomChanged(room, call.now);
+    try expectEqual(null, call.fake.connected);
+    try call.settle();
+    try expectEqual(.failed, call.session.machine.state);
+}
+
+test "rtc_rooms: a stranger on the SFU is reported, and nothing of them is received" {
+    var call: Call = .{};
+    call.start();
+    defer call.deinit();
+    try call.connected();
+    const session = call.session.media;
+    try call.joins("@b:x", "PC");
+    for ([_]struct { Text, u64 }{ .{ "@b:x:PC", 1 }, .{ "@evil:y:PC", 2 } }) |who| {
+        try call.say(.{ .track_added = .{ .session = session, .track = who[1], .kind = .microphone, .participant = who[0] } });
+    }
+    try expect(call.fake.sends("@b:x:PC", .microphone));
+    try expect(!call.fake.sends("@evil:y:PC", .microphone));
+    // The sync may only be late.
+    try expect(!call.session.hasStranger(call.now));
+    const at = call.session.nextDeadline().?;
+    try expect(at <= call.now + 3_000);
+    call.now += 3_000;
+    call.session.update(call.now);
+    try expect(call.session.hasStranger(call.now));
+    try expect(!call.fake.sends("@evil:y:PC", .microphone));
+    // Whoever leaves the call of the room is not heard any more, whatever the SFU says.
+    try call.session.roster.setState("@b:x:PC", &.{}, call.now);
+    call.session.update(call.now);
+    try expect(!call.fake.sends("@b:x:PC", .microphone));
+}
+
+test "rtc_rooms: signing out cancels every timer and leaves no token behind" {
+    var call: Call = .{};
+    call.start();
+    defer call.deinit();
+    try call.connected();
+    try expect(call.session.nextDeadline() != null);
+    // A token is on its way while the user signs out.
+    try call.say(.{ .failed = .{ .session = call.session.media, .reason = .unavailable } });
+    var task = try call.take(.authorize);
+    defer task.deinit();
+    call.session.signOut(call.now);
+    var memory: [256]u8 = undefined;
+    var fixed: std.heap.FixedBufferAllocator = .init(&memory);
+    // The session frees with its own allocator, so this looks at the same path with a memory it can read.
+    var late: RtcSession.Result = .{ .authorized = .{ .credentials = .{ .url = try fixed.allocator().dupe(u8, "wss://x"), .jwt = try fixed.allocator().dupe(u8, "the.jwt") } } };
+    late.deinit(fixed.allocator());
+    try expect(std.mem.find(u8, &memory, "the.jwt") == null);
+    call.session.complete(task.id, try Call.credentials(), call.now);
+    try expectEqual(0, call.fake.token.len);
+    try expectEqual(null, call.fake.connected);
+    try expectEqual(null, call.session.member.nextDeadline());
+    try expectEqual(null, call.session.machine.nextDeadline());
+    try expectEqual(null, try call.session.takeTask(call.now + std.time.ms_per_day));
+    try expectEqual(1, call.fake.count(.connect_sfu));
+}
+
+test "rtc_rooms: a sticky member that the server ended comes back under a new name" {
+    var call: Call = .{};
+    call.start();
+    defer call.deinit();
+    var room = Call.room;
+    room.slot = .{ .id = contracts.names.room_slot, .application = "m.call" };
+    try call.session.open(room, call.now);
+    call.session.join(call.now);
+    {
+        var task = try call.take(.discover);
+        defer task.deinit();
+        call.session.complete(task.id, try Call.found(true), call.now);
+    }
+    try expectEqual(.sticky, call.session.mode);
+    try call.authorize();
+    try call.settle();
+    try call.say(.{ .connection = .{ .session = call.session.media, .state = .connected } });
+    const first = try gpa.dupe(u8, call.session.member_id.?);
+    defer gpa.free(first);
+    // The computer slept, and the delayed leave went out.
+    call.now += 60_000;
+    {
+        var task = try call.take(.membership);
+        defer task.deinit();
+        call.session.complete(task.id, .{ .membership = .gone }, call.now);
+    }
+    try expectEqual(.reconnecting, call.session.machine.state);
+    {
+        var task = try call.take(.authorize);
+        defer task.deinit();
+        try expect(!std.mem.eql(u8, first, task.job.authorize.member_id));
+        call.session.complete(task.id, try Call.credentials(), call.now);
+    }
+    try call.settle();
+    try call.say(.{ .connection = .{ .session = call.session.media, .state = .connected } });
+    try expectEqual(.connected, call.session.machine.state);
+}
+
+test "rtc_rooms: the older member with a server that the homeserver offers decides, and no other does" {
+    var call: Call = .{};
+    call.start();
+    defer call.deinit();
+    try call.session.open(Call.room, call.now);
+    try call.session.roster.setState("k", &.{.{ .mode = .legacy_state, .sender = "@b:y", .device_id = "PC", .member_id = "@b:y:PC", .slot_id = contracts.names.room_slot, .created_ts = 1, .expires_ms = 2 * start_ms, .transports = &.{.{ .livekit = .{ .service_url = "https://jwt.stranger.example" } }} }}, call.now);
+    call.session.join(call.now);
+    {
+        var task = try call.take(.discover);
+        defer task.deinit();
+        call.session.complete(task.id, try Call.found(false), call.now);
+    }
+    var task = try call.take(.authorize);
+    defer task.deinit();
+    try expectEqualStrings(focus.service_url.?, task.job.authorize.transport.service_url.?);
+    // The user learns that they cannot hear each other.
+    try expectEqual(1, call.session.elsewhere());
+}
+
+test "rtc_rooms: the mark of who speaks does not jump" {
+    var speaker: Speaker = .{};
+    try expectEqual(1, speaker.update(1, 0).?);
+    try expectEqual(1, speaker.update(2, 100).?); // A cough.
+    try expectEqual(1, speaker.update(1, 300).?);
+    try expectEqual(1, speaker.update(null, 1_000).?); // A breath.
+    try expectEqual(1, speaker.update(2, 1_100).?);
+    try expectEqual(2, speaker.update(2, 1_900).?);
+    try expectEqual(null, speaker.update(null, 3_900));
+}
+
+test "rtc_rooms: only those who may send the membership can join" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const Case = struct { ?Text, i64, bool };
+    for ([_]Case{
+        .{ null, 0, true },
+        .{ "{}", 0, false },
+        .{ "{}", 50, true },
+        .{ "{\"events\":{\"org.matrix.msc3401.call.member\":0}}", 0, true },
+        .{ "{\"state_default\":0}", 0, true },
+    }) |case| {
+        const content = if (case[0]) |json| try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), json, .{}) else null;
+        try expectEqual(case[2], Integration.canTakePart(content, case[1]));
+    }
+}
