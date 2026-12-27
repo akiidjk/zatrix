@@ -36,14 +36,32 @@ const Job = struct {
 
 const Result = union(enum) { shown: u32, closed, failed };
 
+/// Where a click leads.
+pub const Target = union(enum) {
+    room: []u8,
+    /// The page with all of them, for the summary.
+    page,
+};
+
 adapter: Notify = .unavailable,
 /// The last notification could not be shown.
 failed: bool = false,
 queue: std.ArrayList(Job) = .empty,
 running: ?struct { job: Job, future: std.Io.Future(Result) } = null,
 done: std.atomic.Value(bool) = .init(false),
-/// Notification of each room that has one, and of the summary under an empty key.
-ids: std.StringHashMapUnmanaged(u32) = .empty,
+/// Notification of each room that has one, and of the summary under an empty key. Nothing else knows
+/// which room an ID stands for, so a click leads only where this account was notified.
+ids: std.StringHashMapUnmanaged(Shown) = .empty,
+/// The click that nobody followed yet. The latest one counts.
+target: ?Target = null,
+/// A click asks for the window.
+wants_window: bool = false,
+
+const Shown = struct {
+    id: u32,
+    /// Its account signed out, so it can only be closed.
+    is_orphan: bool = false,
+};
 
 /// Waits for the call in flight, which is bounded by the timeout of the adapter.
 fn finish(self: *Notifications, io: std.Io) void {
@@ -57,6 +75,8 @@ fn finish(self: *Notifications, io: std.Io) void {
 
 pub fn deinit(self: *Notifications, io: std.Io) void {
     self.finish(io);
+    self.adapter.stop(io);
+    self.forgetTarget();
     for (self.queue.items) |*job| job.deinit();
     self.queue.deinit(gpa);
     var keys = self.ids.keyIterator();
@@ -154,10 +174,56 @@ fn close(self: *Notifications, room_id: Text) void {
 /// uses `self`, so it can be moved.
 pub fn signOut(self: *Notifications, io: std.Io) void {
     self.finish(io);
+    while (self.adapter.poll()) |_| {}
+    self.forgetTarget();
+    self.wants_window = false;
     for (self.queue.items) |*job| job.deinit();
     self.queue.clearRetainingCapacity();
-    var keys = self.ids.keyIterator();
-    while (keys.next()) |key| self.close(key.*);
+    var entries = self.ids.iterator();
+    while (entries.next()) |entry| {
+        entry.value_ptr.is_orphan = true;
+        self.close(entry.key_ptr.*);
+    }
+}
+
+pub fn forgetTarget(self: *Notifications) void {
+    if (self.target) |target| if (target == .room) gpa.free(target.room);
+    self.target = null;
+}
+
+/// Records the finished call and what the system reported. False while a call runs, as an event can be
+/// about the notification that it shows.
+pub fn settle(self: *Notifications, io: std.Io) bool {
+    if (self.running != null and !self.done.load(.acquire)) return false;
+    self.finish(io);
+    while (self.adapter.poll()) |event| self.take(event);
+    return true;
+}
+
+fn take(self: *Notifications, event: Notify.Event) void {
+    const id = switch (event) {
+        .reset => {
+            var keys = self.ids.keyIterator();
+            while (keys.next()) |key| gpa.free(key.*);
+            return self.ids.clearRetainingCapacity();
+        },
+        .activated, .closed => |id| id,
+    };
+    var entries = self.ids.iterator();
+    const entry = while (entries.next()) |entry| {
+        if (entry.value_ptr.id == id) break entry;
+    } else return;
+    const room_id = entry.key_ptr.*;
+    if (event == .closed) {
+        self.ids.removeByPtr(entry.key_ptr);
+        return gpa.free(room_id);
+    }
+    if (entry.value_ptr.is_orphan) return;
+    self.forgetTarget();
+    self.target = if (room_id.len == 0) .page else .{ .room = gpa.dupe(u8, room_id) catch return };
+    self.wants_window = true;
+    // Not every system takes it away.
+    self.close(room_id);
 }
 
 pub fn isBusy(self: *const Notifications) bool {
@@ -166,11 +232,10 @@ pub fn isBusy(self: *const Notifications) bool {
 
 /// Records the finished call and starts the next one. Call it each frame.
 pub fn pump(self: *Notifications, io: std.Io) void {
-    if (self.running != null and !self.done.load(.acquire)) return;
-    self.finish(io);
+    if (!self.settle(io)) return;
     while (self.queue.items.len > 0) {
         var job = self.queue.orderedRemove(0);
-        const id = self.ids.get(job.room_id);
+        const id: ?u32 = if (self.ids.get(job.room_id)) |shown| shown.id else null;
         if (job.text == null and id == null) {
             job.deinit();
             continue;
@@ -202,11 +267,11 @@ fn record(self: *Notifications, room_id: Text, result: Result) void {
         .shown => |id| {
             self.failed = false;
             if (self.ids.getPtr(room_id)) |slot| {
-                slot.* = id;
+                slot.* = .{ .id = id };
                 return;
             }
             const key = gpa.dupe(u8, room_id) catch return;
-            self.ids.put(gpa, key, id) catch gpa.free(key);
+            self.ids.put(gpa, key, .{ .id = id }) catch gpa.free(key);
         },
         .closed => if (self.ids.fetchRemove(room_id)) |old| gpa.free(old.key),
         .failed => self.failed = true,

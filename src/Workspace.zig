@@ -3370,6 +3370,27 @@ fn followLink(self: *Workspace, c: *ui.Context, io: std.Io, me: Text, rooms: []c
     }
 }
 
+/// Goes where the notification leads that the user clicked, if they are still in the room.
+fn openNotified(self: *Workspace, c: *ui.Context, io: std.Io, rooms: []const Inbox.Room) void {
+    const target = self.notifications.target orelse return;
+    // As for a link, it waits for a dialog.
+    if (self.hasDialog() or self.create.running != null) return;
+    defer self.notifications.forgetTarget();
+    if (target == .room and findRoom(rooms, target.room) == null) return;
+    self.quick_switcher_open = false;
+    self.command_palette_open = false;
+    self.room_menu.close(c);
+    self.create_menu.close(c);
+    self.picture_viewer.close(c);
+    self.playback.shrink(c);
+    self.moderation.select(null);
+    c.changed = true;
+    switch (target) {
+        .page => self.main_view = .notifications,
+        .room => |id| if (std.mem.eql(u8, self.selected orelse "", id)) self.goToRoom(id) else self.showRoom(c, io, id),
+    }
+}
+
 fn isAt(room: Inbox.Room, id: Text) bool {
     if (std.mem.eql(u8, room.id, id)) return true;
     for (room.aliases) |alias| if (std.mem.eql(u8, alias, id)) return true;
@@ -3691,7 +3712,10 @@ pub fn view(
         self.closeManaged(c);
         self.awaitRoom(id);
     }
-    if (session) |s| self.followLink(c, io, s.user_id, rooms, spaces);
+    if (session) |s| {
+        self.followLink(c, io, s.user_id, rooms, spaces);
+        self.openNotified(c, io, rooms);
+    }
     if (self.awaited) |id| if (findRoom(rooms, id) != null) {
         self.awaited = null;
         defer gpa.free(id);
