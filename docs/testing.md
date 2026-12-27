@@ -2,6 +2,8 @@
 
 Run `zig build check` for formatting and compilation and `zig build test` for the headless NanoUI test. Run `zig build ci` in Debug and with `-Doptimize=ReleaseSafe` for both. Dependencies must be available before offline testing. The initial interaction opens and dismisses build information without a display or account.
 
+While you work, `zig build test-fast -- rooms_test` runs the tests whose full names contain an argument, or all without any. It does not build the program, and another filter compiles nothing, as `src/test_runner.zig` filters when it runs. Tests that start the program as the helper are skipped, and a filter that matches nothing fails. To run those, use `zig build test -Dtest-filter=Sound.test`, which compiles for every filter. `test-fast` is not part of `ci` and does not replace it.
+
 CI targets Linux, macOS and Windows, each with and without `-Dcrypto=true`. A green build on one runner does not verify every architecture, input method, GPU or screen reader. Test keyboard focus, IME, clipboard, scaling, text shaping and assistive technology on real desktops before claiming support.
 
 As features land, add state tests, representative snapshots, SDK integration and end-to-end sessions with disposable users. Exercise switching rooms during sync, media loading above the viewport and incoming messages while reading history. Isolate live credentials from fork builds. Use deterministic clocks, bounded waits and regression cases for every reproduced bug. Never mask failures with retries.

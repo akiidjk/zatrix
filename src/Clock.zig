@@ -25,8 +25,11 @@ pub fn date(self: Clock, c: *ui.Context, days: u64) Text {
 
 /// The time of day. A message without a timestamp keeps its own text.
 pub fn time(self: Clock, c: *ui.Context, m: Inbox.Message) Text {
+    return if (m.timestamp_ms) |ms| self.at(c, ms) else c.print("{s}{s}", .{ m.time, if (self.zone == .utc) " UTC" else "" });
+}
+
+pub fn at(self: Clock, c: *ui.Context, ms: u64) Text {
     const suffix = if (self.zone == .utc) " UTC" else "";
-    const ms = m.timestamp_ms orelse return c.print("{s}{s}", .{ m.time, suffix });
     const minutes = self.shifted(ms) / 60_000;
     const hour = minutes / 60 % 24;
     return switch (self.hours) {

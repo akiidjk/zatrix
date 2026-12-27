@@ -114,13 +114,44 @@ pub const Device = struct {
     pub fn click(self: *Device, label: Text) !void {
         try self.waitText(label);
         try self.idle();
+        // Wait for any in-flight job layout shift (e.g. encryption banner appearing) to stabilize.
+        var at = self.tester.findText(label);
+        var still: usize = 0;
+        for (0..200) |_| {
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+            self.tester.settle(0.05);
+            const now = self.tester.findText(label);
+            if (now != null and std.meta.eql(now, at)) {
+                still += 1;
+                if (still >= 5) break;
+            } else {
+                still = 0;
+                at = now;
+            }
+        }
+        // The Settings dialog is at most 820 tall, so scroll its content into view when open.
+        if (self.state.workspace.settings.is_open and !self.state.workspace.verification.is_open and self.state.workspace.sign_out.scope == null) {
+            const middle = self.tester.ctx.size.h / 2;
+            for (0..8) |_| {
+                const rect = self.tester.findText(label) orelse break;
+                if (@abs(rect.y - middle) <= 300) break;
+                self.tester.scroll(self.tester.ctx.size.w / 2, middle, middle - rect.y);
+                self.tester.settle(0.05);
+            }
+        }
         try self.tester.clickText(label);
         self.frame();
     }
 
     pub fn openSecurity(self: *Device) void {
         self.state.workspace.settings.is_open = true;
-        self.state.workspace.settings.tab = .account;
+        self.state.workspace.settings.tab = .encryption;
+        self.frame();
+    }
+
+    fn openDevices(self: *Device) void {
+        self.state.workspace.settings.is_open = true;
+        self.state.workspace.settings.tab = .devices;
         self.frame();
     }
 
@@ -192,7 +223,7 @@ test "a first device sets up encryption, and the recovery key is shown once and 
     a.frame();
     try std.testing.expect(a.state.session != null);
     try std.testing.expect(a.state.workspace.settings.is_open);
-    try std.testing.expectEqual(.account, a.state.workspace.settings.tab);
+    try std.testing.expectEqual(.encryption, a.state.workspace.settings.tab);
     try std.testing.expect(!a.state.workspace.quick_switcher_open);
     try std.testing.expect(a.tester.hasText(key));
 
@@ -722,6 +753,18 @@ test "a member's device is blocked and unblocked" {
     try std.testing.expect(a.tester.containsText("Action failed: "));
 }
 
+/// Runs both devices until the text shows on `one`.
+fn waitBoth(one: *Device, other: *Device, text: Text) !void {
+    for (0..3000) |_| {
+        one.tester.settle(0.02);
+        other.tester.settle(0.02);
+        if (one.tester.hasText(text)) return;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    std.debug.print("missing text: {s}\n", .{text});
+    return error.TextTimeout;
+}
+
 test "the settings list the own devices, and one of them is verified or blocked" {
     try skipWithoutCrypto();
     var hub: TestHomeserver = undefined;
@@ -735,32 +778,88 @@ test "the settings list the own devices, and one of them is verified or blocked"
     var a: Device = undefined;
     try a.start(&hub, 0);
     defer a.deinit();
-    a.openSecurity();
-    try a.waitText("Your devices");
-    try a.waitText("A · This device");
-    try a.waitText("2 devices · 1 unverified");
-    try a.click("Block");
+    a.openDevices();
+    try a.waitText("Other devices (1)");
+    // Nothing signed this device yet, so it is not verified either and cannot verify the other one.
+    try a.waitText("2 devices · 2 unverified");
+    try a.waitText("Set up encryption…");
+    try a.click("C");
+    try a.waitText("Verify this device first. Then it can verify the others.");
+    try std.testing.expect(!a.tester.hasText("Verify"));
+    try a.click("Block on this device");
     try a.waitText("Unblock");
     try a.click("Unblock");
     // The button comes back with the answer of the store.
-    try a.waitText("Unverified");
+    try a.waitText("Block on this device");
+
+    gpa.free(try a.setUpAll());
+    a.openDevices();
+    try a.waitText("2 devices · 1 unverified");
     // A device that does not know the keys of the other one yet ignores its request.
-    try c.waitText("2 devices · 1 unverified");
+    try c.waitText("2 devices · 2 unverified");
+    // The request asks wherever the other device is.
+    c.state.workspace.settings.is_open = false;
+    c.state.workspace.main_view = .notifications;
+    c.frame();
     try a.click("Verify");
-    try meet(&c, &a, .received);
-    try c.waitText(comptime "Verification with " ++ alice);
-    try step(&c, .accept_request);
-    try meet(&a, &c, .ready);
-    try step(&a, .start_sas);
-    try meet(&c, &a, .start_received);
-    try step(&c, .accept_sas);
-    try meet(&c, &a, .keys_exchanged);
-    try meet(&a, &c, .keys_exchanged);
-    try step(&c, .confirm);
-    try step(&a, .confirm);
-    try meet(&a, &c, .done);
-    try a.waitText("2 devices");
-    try std.testing.expect(!a.tester.hasText("Unverified"));
+    try a.waitText("Waiting for an answer");
+    try a.waitText("With C");
+    try waitBoth(&c, &a, "Verification request from A");
+    try c.click("Review");
+    try std.testing.expect(!c.tester.hasText(comptime "With " ++ alice));
+    try c.click("Accept");
+    try waitBoth(&a, &c, "Ready to compare");
+    try a.click("Compare emojis");
+    try waitBoth(&c, &a, "The other side waits for you to compare.");
+    try c.click("Compare emojis");
+    try waitBoth(&c, &a, "They match");
+    try waitBoth(&a, &c, "They match");
+    try std.testing.expect(a.tester.containsText("Or the numbers: "));
+    const shown = a.state.workspace.worker.verifications.items;
+    const other = c.state.workspace.worker.verifications.items;
+    try std.testing.expectEqual(shown[shown.len - 1].decimals, other[other.len - 1].decimals);
+    try c.click("They match");
+    try a.click("They match");
+    try waitBoth(&a, &c, "Both devices trust each other now.");
+    try waitBoth(&c, &a, "Both devices trust each other now.");
+    try a.click("Done");
+    try waitBoth(&a, &c, "2 devices");
+    try std.testing.expect(!a.tester.hasText("Not verified"));
+    // The signature of the other device arrives there too.
+    try c.click("Done");
+    c.openDevices();
+    try waitBoth(&c, &a, "2 devices");
+}
+
+test "signing out asks about the keys of the device, and leads to what keeps them" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    const ws = &a.state.workspace;
+    a.openDevices();
+    try a.click("Sign out…");
+    try a.waitText("You may lose your encrypted history");
+    try a.click("Set up key backup");
+    try std.testing.expect(a.state.session != null and ws.settings.is_open);
+    try std.testing.expectEqual(.encryption, ws.settings.tab);
+    gpa.free(try a.setUpAll());
+
+    try a.click("Sign out");
+    try a.waitText("All room keys of this device are backed up. You need your recovery key to read encrypted history when you sign in again, so make sure that you have it.");
+    try a.click("Cancel");
+    try std.testing.expect(a.state.session != null and ws.settings.is_open);
+    try std.testing.expectEqual(0, hub.count("/logout"));
+    try a.click("Sign out");
+    try a.waitText("Cancel");
+    try a.settled();
+    try a.click("Sign out");
+    try desktop.settleRequest(&a.state, &a.tester);
+    try std.testing.expect(a.state.session == null);
+    try std.testing.expectEqual(1, hub.count("/logout"));
 }
 
 test "a failure about devices is told once, in the room where it was asked for" {

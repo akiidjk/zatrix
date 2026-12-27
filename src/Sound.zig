@@ -496,9 +496,12 @@ const expect = testing.expect;
 const expectEqual = testing.expectEqual;
 const tone = @embedFile("testdata/mono.ogg");
 
+/// The real program. Null in `zig build test-fast`, which does not build it.
+pub const test_helper: ?Text = @import("build_options").helper_exe;
+
 /// The real program as the helper, and no sound device.
-pub fn testSound() Sound {
-    return .{ .io = testing.io, .output = .silent, .exe = @import("build_options").helper_exe };
+pub fn testSound() error{SkipZigTest}!Sound {
+    return .{ .io = testing.io, .output = .silent, .exe = test_helper orelse return error.SkipZigTest };
 }
 
 const never: MediaBackend.Cancel = .init(false);
@@ -535,7 +538,7 @@ pub fn expectNoHelper() !void {
 test "the helper decodes what this process would" {
     const wav = helper.testWav(20_000);
     for ([_]Text{ &wav, tone, @embedFile("testdata/stereo.ogg"), @embedFile("testdata/tone.flac"), @embedFile("testdata/tone.mp3") }) |bytes| {
-        var sound = testSound();
+        var sound = try testSound();
         const clip = try testOpen(&sound, bytes);
         defer close(null, clip);
         const decoder: helper.Decoder = try .open(testing.allocator, bytes);
@@ -584,7 +587,7 @@ test "AAC has its tone, speed and length, and after a jump comes the sound of th
         .{ .bytes = @embedFile("testdata/fragments.m4a"), .seconds = 4 },
     }) |file| {
         errdefer std.debug.print("{d} seconds\n", .{file.seconds});
-        var sound = testSound();
+        var sound = try testSound();
         close(null, try openAac(&sound, file.bytes));
         const opened = try open(&sound, file.bytes, &never);
         const clip: *Clip = @ptrCast(@alignCast(opened.handle));
@@ -621,7 +624,7 @@ test "AAC has its tone, speed and length, and after a jump comes the sound of th
 
 test "an MP4 file without a sound to decode is unsupported" {
     const m4a = @embedFile("testdata/tone.m4a");
-    var sound = testSound();
+    var sound = try testSound();
     // It begins like one, and that is all.
     try testing.expectError(error.Unsupported, testOpen(&sound, "\x00\x00\x00\x14ftypM4A \x00\x00\x00\x00M4A "));
     try testing.expectError(error.Unsupported, testOpen(&sound, m4a[0 .. m4a.len / 2]));
@@ -629,7 +632,7 @@ test "an MP4 file without a sound to decode is unsupported" {
 }
 
 test "each channel of AAC comes from its side" {
-    var sound = testSound();
+    var sound = try testSound();
     const clip = try openAac(&sound, @embedFile("testdata/left.m4a"));
     defer close(null, clip);
     const all = try readRest(clip);
@@ -644,18 +647,18 @@ test "each channel of AAC comes from its side" {
 test "without the library or a decoder, an MP4 file is unsupported" {
     if (builtin.os.tag != .linux) return;
     const m4a = @embedFile("testdata/tone.m4a");
+    var sound = try testSound();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var here_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
     const here = here_buffer[0..try tmp.dir.realPath(testing.io, &here_buffer)];
     var path: [Io.Dir.max_path_bytes]u8 = undefined;
-    const exe = path[0..try Io.Dir.cwd().realPathFile(testing.io, @import("build_options").helper_exe, &path)];
+    const exe = path[0..try Io.Dir.cwd().realPathFile(testing.io, sound.exe.?, &path)];
     const script = try std.fmt.allocPrint(testing.allocator, "#!/bin/sh\nLD_LIBRARY_PATH='{s}' exec '{s}' \"$@\"\n", .{ here, exe });
     defer testing.allocator.free(script);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "helper", .data = script, .flags = .{ .permissions = .executable_file } });
     const wrapped = try std.fmt.allocPrint(testing.allocator, "{s}/helper", .{here});
     defer testing.allocator.free(wrapped);
-    var sound = testSound();
     sound.exe = wrapped;
 
     // The loader takes this file for the library, and it is none.
@@ -694,7 +697,7 @@ pub fn pointElsewhere(source: Text, location: Text) ![]u8 {
 
 test "an MP4 file that points to another file or an address brings nothing of it" {
     const source = @embedFile("testdata/tone.m4a");
-    var sound = testSound();
+    var sound = try testSound();
     close(null, try openAac(&sound, source));
     for ([_]Text{ "file:///etc/passwd", "http://127.0.0.1:9/a.m4a" }) |location| {
         errdefer std.debug.print("{s}\n", .{location});
@@ -715,7 +718,7 @@ test "an MP4 file that points to another file or an address brings nothing of it
 
 test "a damaged MP4 file ends no helper before its time" {
     const source = @embedFile("testdata/tone.m4a");
-    var sound = testSound();
+    var sound = try testSound();
     close(null, try openAac(&sound, source));
     // Always the same files, as the decoders are not ours.
     var random: std.Random.DefaultPrng = .init(7);
@@ -743,7 +746,7 @@ test "a damaged MP4 file ends no helper before its time" {
 }
 
 test "what is no sound is unsupported" {
-    var sound = testSound();
+    var sound = try testSound();
     try testing.expectError(error.Unsupported, testOpen(&sound, "GIF89a, not a sound at all"));
     try testing.expectError(error.Unsupported, testOpen(&sound, "OggS"));
     try expectNoHelper();
@@ -760,7 +763,7 @@ fn expectLocked(openClip: *const fn (*Sound, Text) anyerror!*Clip, bytes: Text) 
     var pipe: [2]c_int = undefined;
     try expectEqual(0, std.c.pipe(&pipe));
     defer _ = std.c.close(pipe[0]);
-    var sound = testSound();
+    var sound = try testSound();
     const clip = try openClip(&sound, bytes);
     defer close(null, clip);
     _ = std.c.close(pipe[1]);
@@ -811,7 +814,7 @@ test "a bad helper costs the clip and little time" {
         var script: [512]u8 = undefined;
         try tmp.dir.writeFile(testing.io, .{ .sub_path = file, .data = try std.fmt.bufPrint(&script, "#!/bin/sh\n{s}\n", .{case.script}), .flags = .{ .permissions = .executable_file } });
         var path: [128]u8 = undefined;
-        var sound = testSound();
+        var sound = try testSound();
         sound.exe = try std.fmt.bufPrint(&path, ".zig-cache/tmp/{s}/{s}", .{ &tmp.sub_path, file });
         sound.open_ms = if (case.opens) 5000 else 100;
         sound.answer_ms = 100;
@@ -834,7 +837,7 @@ test "samples that are no numbers are silent" {
     const script = "#!/bin/sh\nprintf '\\1\\0\\0\\0\\0\\0\\0\\0\\0'\nprintf '\\3\\2\\0\\0\\0\\0\\0\\0\\0\\0\\0\\300\\177\\0\\0\\200\\177\\0\\0\\0\\100\\0\\0\\0\\77'\nexec sleep 60\n";
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "helper", .data = script, .flags = .{ .permissions = .executable_file } });
     var path: [128]u8 = undefined;
-    var sound = testSound();
+    var sound = try testSound();
     sound.exe = try std.fmt.bufPrint(&path, ".zig-cache/tmp/{s}/helper", .{&tmp.sub_path});
     const clip = try testOpen(&sound, "clip");
     defer close(null, clip);
@@ -960,7 +963,7 @@ test "a sound server that never answers holds nobody up" {
     try expectEqual(0, std.c.bind(listener, @ptrCast(&address), @sizeOf(std.c.sockaddr.un)));
     try expectEqual(0, std.c.listen(listener, 16));
 
-    var rig: Rig = .{ .sound = testSound() };
+    var rig: Rig = .{ .sound = try testSound() };
     rig.sound.output = .pulse;
     rig.start();
     defer rig.player.deinit();
@@ -1025,7 +1028,7 @@ const Rig = struct {
 };
 
 test "a voice message plays, halts, jumps and ends" {
-    var rig: Rig = .{ .sound = testSound() };
+    var rig: Rig = .{ .sound = try testSound() };
     rig.start();
     defer rig.player.deinit();
     try rig.play(1, tone);
@@ -1051,7 +1054,7 @@ test "a voice message plays, halts, jumps and ends" {
 
 test "leaving a clip while it plays leaves nothing behind" {
     for ([_]enum { other_room, sign_out, shutdown }{ .other_room, .sign_out, .shutdown }) |how| {
-        var rig: Rig = .{ .sound = testSound() };
+        var rig: Rig = .{ .sound = try testSound() };
         rig.start();
         defer rig.player.deinit();
         try rig.play(1, tone);
@@ -1079,7 +1082,7 @@ test "leaving a clip while it plays leaves nothing behind" {
 test "a helper that is killed or hangs in the middle of a clip never holds the window" {
     if (builtin.os.tag == .windows) return;
     for ([_]std.posix.SIG{ .KILL, .STOP }) |signal| {
-        var rig: Rig = .{ .sound = testSound() };
+        var rig: Rig = .{ .sound = try testSound() };
         rig.sound.answer_ms = 200;
         rig.start();
         defer rig.player.deinit();
@@ -1109,7 +1112,7 @@ test "shutdown does not wait for a helper that hangs" {
     defer tmp.cleanup();
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "helper", .data = "#!/bin/sh\nexec sleep 60\n", .flags = .{ .permissions = .executable_file } });
     var path: [128]u8 = undefined;
-    var rig: Rig = .{ .sound = testSound() };
+    var rig: Rig = .{ .sound = try testSound() };
     rig.sound.exe = try std.fmt.bufPrint(&path, ".zig-cache/tmp/{s}/helper", .{&tmp.sub_path});
     rig.start();
     defer rig.player.deinit();

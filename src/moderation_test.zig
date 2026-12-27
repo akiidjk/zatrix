@@ -39,7 +39,7 @@ fn govern(hub: *TestHomeserver, creator: Text, levels: Text) !void {
 const admin_levels = "{\"users\":{\"" ++ alice ++ "\":100,\"" ++ carol ++ "\":25},\"users_default\":0,\"events\":{\"m.room.name\":50},\"org.example.big\":123456789012345678901234567890,\"org.example.note\":{\"keep\":[true,null]}}";
 
 /// The body of the last request whose log line contains `part`.
-fn lastBody(hub: *TestHomeserver, part: Text) !Text {
+pub fn lastBody(hub: *TestHomeserver, part: Text) !Text {
     hub.mutex.lockUncancelable(io);
     defer hub.mutex.unlock(io);
     var index = hub.log.items.len;

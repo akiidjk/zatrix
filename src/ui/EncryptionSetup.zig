@@ -36,6 +36,8 @@ has_identity: ?bool = null,
 /// This device holds all private cross-signing keys.
 holds_identity: ?bool = null,
 backup: ?Backup = null,
+/// The last question about the backup was answered.
+is_backup_known: bool = false,
 done_flows: usize = 0,
 /// After a verification, the other device sends the identity with a later sync: ask again after this
 /// one, for as many syncs.
@@ -130,6 +132,16 @@ pub fn step(self: *const EncryptionSetup) Step {
     return if (backup.recoverable) .ready else .no_recovery_key;
 }
 
+/// What the server says of the key backup, for a decision that needs more than the last known state.
+pub fn backupState(self: *const EncryptionSetup) union(enum) { checking, failed, known: Backup } {
+    if (self.stale or self.backup_id != null) return .checking;
+    return if (self.is_backup_known) .{ .known = self.backup.? } else .failed;
+}
+
+pub fn backUp(self: *EncryptionSetup, worker: *Inbox.Worker) void {
+    if (self.running == null) self.submit(worker, .back_up, .back_up_room_keys);
+}
+
 /// Asks for the state of the account once the worker can reach the server.
 pub fn poll(self: *EncryptionSetup, worker: *Inbox.Worker, user_id: Text) void {
     var done: usize = 0;
@@ -171,6 +183,7 @@ pub fn complete(self: *EncryptionSetup, action: *const Action) Effect {
         }
     } else if (self.backup_id == action.id) {
         self.backup_id = null;
+        self.is_backup_known = outcome == .backup;
         switch (outcome) {
             .backup => |b| self.backup = .{
                 .on = b.version != null,
@@ -444,7 +457,7 @@ fn viewReady(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker:
     {
         const row = ui.div(c).row().gap(6).wrapRows(6);
         defer row.end();
-        if (self.button(c, "Back up now", .primary)) self.submit(worker, .back_up, .back_up_room_keys);
+        if (self.button(c, "Back up now", .primary)) self.backUp(worker);
         if (self.confirm != .turn_off and self.button(c, "Turn off backup…", .ghost)) self.confirm = .turn_off;
     }
     if (self.confirm == .turn_off) {

@@ -7,6 +7,9 @@ const Profile = @import("Profile.zig");
 const Avatars = @import("Avatars.zig");
 const Dialog = @import("Dialog.zig");
 const ConnectionStates = @import("ConnectionStates.zig");
+const Devices = @import("Devices.zig");
+const OwnDevices = @import("OwnDevices.zig");
+const Verification = @import("Verification.zig");
 const PushRules = @import("../client/PushRules.zig");
 const Palette = design.Palette;
 const Settings = @This();
@@ -20,11 +23,15 @@ pub const Tab = enum(usize) {
     privacy = 5,
     chat = 6,
     connection = 7,
+    encryption = 8,
+    devices = 9,
 
     fn label(self: Tab) []const u8 {
         return switch (self) {
             .appearance => "Appearance",
-            .account => "Account and encryption",
+            .account => "Account",
+            .encryption => "Encryption",
+            .devices => "Devices",
             .notifications => "Notifications",
             .accessibility => "Accessibility",
             .shortcuts => "Keyboard shortcuts",
@@ -38,6 +45,8 @@ pub const Tab = enum(usize) {
         return switch (self) {
             .appearance => "Appearance",
             .account => "Account",
+            .encryption => "Encryption",
+            .devices => "Devices",
             .notifications => "Notifications",
             .accessibility => "Accessibility",
             .shortcuts => "Shortcuts",
@@ -50,7 +59,9 @@ pub const Tab = enum(usize) {
     fn iconKind(self: Tab) design.Icon {
         return switch (self) {
             .appearance => .palette,
-            .account => .shield,
+            .account => .users,
+            .encryption => .shield,
+            .devices => .monitor,
             .notifications => .bell,
             .accessibility => .contrast,
             .shortcuts => .keyboard,
@@ -63,9 +74,10 @@ pub const Tab = enum(usize) {
 
 pub const E2EEState = struct {
     status: Inbox.Crypto.Status = .disabled,
-    verifications: []const Inbox.Crypto.Verification = &.{},
     /// Set for a signed-in session.
     setup: ?*EncryptionSetup = null,
+    /// Set for a signed-in session.
+    verification: ?*Verification = null,
     worker: ?*Inbox.Worker = null,
     /// Set for a signed-in session, like `avatars`.
     profile: ?*Profile = null,
@@ -76,10 +88,13 @@ pub const E2EEState = struct {
     /// Those of the user, once they are read.
     devices: ?[]const Device = null,
     device_id: []const u8 = "",
+    management: OwnDevices.Management = .checking,
+    devices_failure: ?Inbox.Action.Failure.Kind = null,
+    now_ms: i64 = 0,
     connection: ConnectionStates.Status = .{},
 };
 
-pub const Device = @import("../Workspace.zig").InspectedDevices.DeviceEntry;
+const Device = Devices.Device;
 
 pub const Action = union(enum) {
     none,
@@ -87,14 +102,7 @@ pub const Action = union(enum) {
     sign_out,
     retry_crypto,
     retry_connection,
-    verification_step: struct {
-        user_id: []const u8,
-        flow_id: []const u8,
-        step: Inbox.Crypto.VerificationAction,
-    },
-    refresh_devices,
-    verify_device: []const u8,
-    trust_device: struct { device_id: []const u8, trust: Inbox.Crypto.LocalTrust },
+    devices: Devices.Action,
     set_room_notifications: struct {
         room_id: []const u8,
         mode: PushRules.Mode,
@@ -103,6 +111,7 @@ pub const Action = union(enum) {
 
 is_open: bool = false,
 tab: Tab = .appearance,
+devices: Devices = .{},
 desktop_notifications: bool = true,
 notification_sounds: bool = true,
 notification_mode: usize = 0,
@@ -126,7 +135,7 @@ saved_notice: bool = false,
 /// The choices could not be written to disk.
 save_failed: bool = false,
 
-const all_tabs = [_]Tab{ .appearance, .chat, .account, .notifications, .accessibility, .shortcuts, .privacy, .connection };
+const all_tabs = [_]Tab{ .appearance, .chat, .account, .encryption, .devices, .notifications, .accessibility, .shortcuts, .privacy, .connection };
 
 /// What outlives the session and the program.
 pub const Choices = struct {
@@ -143,6 +152,7 @@ pub const Choices = struct {
 pub fn deinit(self: *Settings) void {
     self.theme_input.deinit();
     self.hex_input.deinit();
+    self.devices.deinit();
 }
 
 pub fn choices(self: *const Settings) Choices {
@@ -189,6 +199,9 @@ pub fn view(
         design.hLine(c, tk.outline_variant);
     }
 
+    // The one of the workspace is under this dialog.
+    if (e2ee.verification) |verification| verification.banner(c, sys, .{ .worker = e2ee.worker.?, .devices = e2ee.devices });
+
     // Above what scrolls, so that it is in view on a long tab.
     if (e2ee.notice) |msg| {
         ui.key(c, "set-notice");
@@ -203,7 +216,9 @@ pub fn view(
     const body = ui.div(c).row().wFull().grow().bg(sys.theme.background);
 
     if (!compact) {
-        const nav = ui.div(c).column().w(230).hFull().scrollY().bg(tk.surface_low).p(10).gap(4);
+        const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
+        // Only the pages scroll, so that the sign-out stays in view in a low window.
+        const pages = ui.div(c).column().wFull().grow().scrollY().gap(4);
         for (all_tabs) |t| {
             ui.key(c, c.print("stab:{s}", .{@tagName(t)}));
             const active = self.tab == t;
@@ -219,7 +234,7 @@ pub fn view(
                 c.changed = true;
             }
         }
-        ui.spacer(c);
+        pages.end();
         design.hLine(c, tk.outline_variant);
         {
             const blocked = if (e2ee.setup) |setup| setup.blocksSignOut() else false;
@@ -247,7 +262,7 @@ pub fn view(
         ui.text(c, user_id, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
         const unverified = count: {
             var n: usize = 0;
-            for (e2ee.devices orelse &.{}) |device| n += @intFromBool(!device.isTrusted());
+            for (e2ee.devices orelse &.{}) |device| n += @intFromBool(!device.isTrusted() and device.trust() != .unknown);
             break :count n;
         };
         ui.text(c, if (is_preview) "Preview session" else if (e2ee.devices) |devices| c.print("{d} {s}{s}", .{
@@ -267,7 +282,24 @@ pub fn view(
     switch (self.tab) {
         .appearance => self.viewAppearance(c, sys, preset, custom, compact),
         .account => {
-            action = self.viewAccount(c, sys, user_id, is_preview, e2ee, action);
+            action = viewAccount(c, sys, user_id, is_preview, e2ee, action);
+        },
+        .encryption => {
+            action = viewEncryption(c, sys, user_id, is_preview, e2ee, action);
+        },
+        .devices => {
+            const asked = self.devices.view(c, sys, .{
+                .status = e2ee.status,
+                .is_preview = is_preview,
+                .is_offline = if (e2ee.worker) |worker| worker.offline else true,
+                .devices = e2ee.devices,
+                .device_id = e2ee.device_id,
+                .setup = e2ee.setup,
+                .now_ms = e2ee.now_ms,
+                .management = e2ee.management,
+                .failure = e2ee.devices_failure,
+            });
+            if (asked != .none) action = .{ .devices = asked };
         },
         .notifications => {
             action = self.viewNotifications(c, sys, e2ee.rooms, action);
@@ -626,7 +658,6 @@ fn previewMsg(c: *ui.Context, sys: design.System, initials: []const u8, author: 
 }
 
 fn viewAccount(
-    _: *Settings,
     c: *ui.Context,
     sys: design.System,
     user_id: []const u8,
@@ -653,7 +684,32 @@ fn viewAccount(
     }
     card.end();
 
-    // E2EE & device verification
+    const out_card = design.sectionCard(c, sys);
+    const out_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
+    const out_col = ui.div(c).column().grow().gap(2);
+    ui.text(c, if (is_preview) "Exit preview session" else "Sign out of Zatrix", .{ .size = 13, .weight = .semibold });
+    const blocked = if (e2ee.setup) |setup| setup.blocksSignOut() else false;
+    ui.text(c, if (blocked) "Wait until the key backup is set up." else if (is_preview) "Return to the sign-in screen." else "Rooms stay stored on this device, without encryption, after you sign out.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+    out_col.end();
+    if (ui.button(c, if (is_preview) "Exit preview" else "Sign out", .{ .variant = .danger, .size = 12, .focusable = true, .disabled = blocked }).clicked) {
+        action = .sign_out;
+    }
+    out_row.end();
+    out_card.end();
+
+    return action;
+}
+
+fn viewEncryption(
+    c: *ui.Context,
+    sys: design.System,
+    user_id: []const u8,
+    is_preview: bool,
+    e2ee: E2EEState,
+    existing: Action,
+) Action {
+    const tk = sys.tokens;
+    var action = existing;
     const sec_card = design.sectionCard(c, sys);
     const sec_hdr = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8);
     ui.text(c, "Encryption", .{ .size = sys.scaleFont(14), .weight = .semibold });
@@ -680,110 +736,9 @@ fn viewAccount(
         }
     } else if (e2ee.status == .ready) {
         if (e2ee.setup) |setup| setup.view(c, sys, e2ee.worker.?, user_id);
-
-        // Running verifications
-        for (e2ee.verifications, 0..) |v, idx| {
-            design.hLine(c, tk.outline_variant);
-            ui.key(c, c.print("ver:{d}", .{idx}));
-            const is_match_step = v.phase == .keys_exchanged;
-            const vbox = ui.div(c).column().wFull().p(12).gap(10).rounded(sys.radius).bg(if (is_match_step) tk.surface_low else tk.surface).border(if (is_match_step) tk.info else tk.outline_variant).borderW(1);
-            const vtop = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8);
-            ui.text(c, if (is_match_step) "Compare the emojis" else c.print("Verification with {s}", .{v.other_user_id}), .{ .size = 13, .weight = .semibold });
-            design.statusChip(c, sys, @tagName(v.phase), if (v.phase == .done) .success else if (v.phase == .cancelled) .danger else .info);
-            vtop.end();
-            if (is_match_step) {
-                ui.text(c, c.print("Do you both see these emojis, in this order? Compare them with {s}.", .{v.other_user_id}), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
-            }
-            if (v.emojis) |emojis| {
-                const erow = ui.div(c).row().wFull().p(8).gap(8).wrapRows(8).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-                for (emojis) |e| {
-                    const cell = ui.div(c).column().px(8).py(6).itemsCenter().gap(2).rounded(design.radii.sm).bg(tk.surface_high).border(tk.outline_variant).borderW(1);
-                    ui.text(c, e.symbol, .{ .size = 15, .weight = .semibold });
-                    ui.text(c, e.description, .{ .size = 10, .color = tk.on_surface_variant });
-                    cell.end();
-                }
-                erow.end();
-            } else if (v.decimals) |dec| {
-                const dbox = ui.div(c).row().wFull().p(10).justifyCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-                ui.text(c, c.print("Or compare the numbers: {d} {d} {d}", .{ dec[0], dec[1], dec[2] }), .{ .size = 13, .weight = .semibold });
-                dbox.end();
-            }
-            const btns = ui.div(c).row().wFull().justifyEnd().gap(6);
-            if (v.phase == .received) {
-                if (ui.button(c, "Accept", .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
-                    action = .{ .verification_step = .{ .user_id = v.other_user_id, .flow_id = v.flow_id, .step = .accept_request } };
-                }
-            } else if (v.phase == .ready) {
-                if (ui.button(c, "Start", .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
-                    action = .{ .verification_step = .{ .user_id = v.other_user_id, .flow_id = v.flow_id, .step = .start_sas } };
-                }
-            } else if (v.phase == .start_received) {
-                if (ui.button(c, "Accept", .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
-                    action = .{ .verification_step = .{ .user_id = v.other_user_id, .flow_id = v.flow_id, .step = .accept_sas } };
-                }
-            } else if (v.phase == .keys_exchanged) {
-                if (ui.button(c, "They differ", .{ .variant = .danger, .size = 11, .focusable = true }).clicked) {
-                    action = .{ .verification_step = .{ .user_id = v.other_user_id, .flow_id = v.flow_id, .step = .mismatch } };
-                }
-                if (ui.button(c, "They match", .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
-                    action = .{ .verification_step = .{ .user_id = v.other_user_id, .flow_id = v.flow_id, .step = .confirm } };
-                }
-            }
-            if (v.phase != .done and v.phase != .cancelled) {
-                if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-                    action = .{ .verification_step = .{ .user_id = v.other_user_id, .flow_id = v.flow_id, .step = .cancel } };
-                }
-            }
-            btns.end();
-            vbox.end();
-        }
     }
     sec_card.end();
-
-    if (e2ee.devices) |devices| if (e2ee.status == .ready) viewDevices(c, sys, devices, e2ee.device_id, &action);
-    const out_card = design.sectionCard(c, sys);
-    const out_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
-    const out_col = ui.div(c).column().grow().gap(2);
-    ui.text(c, if (is_preview) "Exit preview session" else "Sign out of Zatrix", .{ .size = 13, .weight = .semibold });
-    const blocked = if (e2ee.setup) |setup| setup.blocksSignOut() else false;
-    ui.text(c, if (blocked) "Wait until the key backup is set up." else if (is_preview) "Return to the sign-in screen." else "Rooms stay stored on this device, without encryption, after you sign out.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
-    out_col.end();
-    if (ui.button(c, if (is_preview) "Exit preview" else "Sign out", .{ .variant = .danger, .size = 12, .focusable = true, .disabled = blocked }).clicked) {
-        action = .sign_out;
-    }
-    out_row.end();
-    out_card.end();
-
     return action;
-}
-
-fn viewDevices(c: *ui.Context, sys: design.System, devices: []const Device, own_id: []const u8, action: *Action) void {
-    const tk = sys.tokens;
-    const card = design.sectionCard(c, sys);
-    defer card.end();
-    const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-    ui.text(c, "Your devices", .{ .size = sys.scaleFont(14), .weight = .semibold });
-    if (ui.button(c, "Refresh", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) action.* = .refresh_devices;
-    top.end();
-    for (devices) |device| {
-        design.hLine(c, tk.outline_variant);
-        ui.key(c, c.print("own-device:{s}", .{device.device_id}));
-        const is_this = std.mem.eql(u8, device.device_id, own_id);
-        const row = ui.div(c).row().wFull().py(4).itemsCenter().gap(8).wrapRows(6);
-        defer row.end();
-        const info = ui.div(c).column().grow().gap(2);
-        ui.text(c, design.clip(device.display_name orelse device.device_id), .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
-        ui.text(c, if (is_this) c.print("{s} · This device", .{design.clip(device.device_id)}) else design.clip(device.device_id), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        if (device.failed) ui.text(c, "That did not work. Try again.", .{ .size = 11, .color = tk.warning, .wrap = true });
-        info.end();
-        if (device.blocked) design.statusChip(c, sys, "Blocked", .danger) else design.statusChip(c, sys, if (device.isTrusted()) "Verified" else "Unverified", if (device.isTrusted()) .success else .warning);
-        if (is_this) continue;
-        if (!device.isTrusted() and !device.blocked and ui.button(c, "Verify", .{ .variant = .secondary, .size = 11, .focusable = true }).clicked) action.* = .{ .verify_device = device.device_id };
-        if (ui.button(c, if (device.blocked) "Unblock" else "Block", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-            action.* = .{ .trust_device = .{ .device_id = device.device_id, .trust = if (device.blocked) .unset else .blacklisted } };
-        }
-    }
-    ui.text(c, "Verify a device that is yours, and block one you do not know. Signing a device out needs another client.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
 }
 
 fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, existing: Action) Action {
