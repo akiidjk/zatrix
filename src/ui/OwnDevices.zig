@@ -40,10 +40,13 @@ listed_id: ?u64 = null,
 wanted: bool = false,
 failure: ?Inbox.Action.Failure.Kind = null,
 is_page_open: bool = false,
+is_account_open: bool = false,
 /// How the account is managed, which is asked once in a session.
 account: ?Inbox.Action = null,
 account_id: ?u64 = null,
 account_failed: bool = false,
+/// The server is asked that once it can be.
+wants_account: bool = false,
 
 pub fn deinit(self: *OwnDevices) void {
     if (self.list) |*list| list.deinit();
@@ -56,8 +59,9 @@ fn replace(kept: *?Inbox.Action, next: ?Inbox.Action) void {
     kept.* = next;
 }
 
-/// Called in every frame. `is_shown` is about the devices anywhere, and `is_page_open` about their page.
-pub fn poll(self: *OwnDevices, worker: *Inbox.Worker, user_id: Text, is_shown: bool, is_page_open: bool) void {
+/// Called in every frame. `is_shown` is about the devices anywhere, `is_page_open` about their page, and
+/// `is_account_open` about the page of the account.
+pub fn poll(self: *OwnDevices, worker: *Inbox.Worker, user_id: Text, is_shown: bool, is_page_open: bool, is_account_open: bool) void {
     const is_ready = worker.crypto.getStatus() == .ready;
     if (!is_ready and self.keys != null) {
         replace(&self.keys, null);
@@ -71,14 +75,18 @@ pub fn poll(self: *OwnDevices, worker: *Inbox.Worker, user_id: Text, is_shown: b
     }
     if (is_page_open and !self.is_page_open) self.wanted = true;
     self.is_page_open = is_page_open;
+    if (is_account_open and !self.is_account_open) self.wants_account = true;
+    self.is_account_open = is_account_open;
     if (is_page_open and self.wanted and self.listed_id == null and worker.ready and !worker.offline) {
         self.wanted = false;
         self.listed_id = worker.submit(.list_server_devices);
         self.failure = if (self.listed_id == null) .storage else null;
-        if (self.account == null and self.account_id == null) {
-            self.account_failed = false;
-            self.account_id = worker.submit(.find_account);
-        }
+        self.wants_account = true;
+    }
+    if (self.wants_account and (is_page_open or is_account_open) and self.account == null and self.account_id == null and worker.ready and !worker.offline) {
+        self.wants_account = false;
+        self.account_failed = false;
+        self.account_id = worker.submit(.find_account);
     }
     if (self.is_stale) self.merge(user_id);
 }
@@ -145,6 +153,7 @@ pub fn complete(self: *OwnDevices, action: *Inbox.Action) Completion {
         }
         defer action.deinit();
         self.account_failed = true;
+        if (outcome == .failed and outcome.failed.kind == .offline) self.wants_account = true;
         return .done;
     }
     return .other;
@@ -171,11 +180,16 @@ pub fn management(self: *const OwnDevices) Management {
 /// The page on which the user removes the device, or manages all of them. If the server does not offer
 /// that one, the start page of the account. In the memory of `a`.
 pub fn pageUrl(self: *const OwnDevices, a: std.mem.Allocator, device_id: ?Text) ?Text {
+    return self.accountUrl(a, if (device_id != null) "org.matrix.device_delete" else "org.matrix.devices_list", device_id);
+}
+
+/// The page for an action of the account. Its start page for null, or if the server does not offer that one.
+pub fn accountUrl(self: *const OwnDevices, a: std.mem.Allocator, action_name: ?Text, device_id: ?Text) ?Text {
     const action = self.account orelse return null;
     if (action.outcome.?.account != .oauth) return null;
     const metadata = action.outcome.?.account.oauth;
     return matrix.oauth.accountManagementUrlAlloc(a, metadata, .{
-        .action = if (device_id != null) "org.matrix.device_delete" else "org.matrix.devices_list",
+        .action = action_name orelse return metadata.account_management_uri,
         .device_id = device_id,
         .scheme_policy = session_mod.scheme_policy,
     }) catch metadata.account_management_uri;

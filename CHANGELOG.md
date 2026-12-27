@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- See who is online: your direct chats, the members of a room and the card of a person show whether they are active, online, unavailable or offline, and an open direct chat shows their status message too. This needs a homeserver that shares it.
+- Set your own status under **Settings → Account**, which also opens with a click on your name below the room list: online, unavailable or **Appear offline**, and a message of up to 100 characters. Your choice holds until you quit Zatrix.
+- Change your password under **Settings → Account**, and choose whether your other devices are signed out. **Deactivate account…** beside it ends your account for good, after you typed your Matrix ID. If your homeserver manages accounts on its own page, Zatrix opens that page instead.
 - Polls: **Create poll** beside the text field, or in the command palette, asks a question with 2 to 20 options. The votes show while it is open or only once it ends. Click an option to vote and another to change your vote; click the chosen one again to take it back. Whoever made a poll can edit it while it is open and end it, and moderators can end it too. Works in encrypted rooms, where the server sees neither the question nor the votes.
 - Small pictures under a message show who read up to it, with the names in a tooltip. They start with what the server reports after you start Zatrix.
 - Spoilers are hidden until you click them, also those of `/spoiler`, and hidden again with another click. Quotes, notifications, search results and **Copy text** leave the hidden text out.

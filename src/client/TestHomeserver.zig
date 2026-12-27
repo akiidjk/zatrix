@@ -62,10 +62,17 @@ left: ?Text = null,
 hold_media: std.atomic.Value(bool) = .init(false),
 /// JSON objects that `/devices` merges into its entries, by device.
 device_info: std.StringArrayHashMapUnmanaged(Text) = .empty,
-/// The stage that `/delete_devices` asks for. Null for none.
+/// The stage that a removal of devices, a new password and the end of an account ask for. Null for none.
 removal_stage: ?Text = "m.login.password",
 /// The JSON object of the parameters of that stage.
 removal_params: Text = "{}",
+/// What the end of an account says about email addresses and phone numbers.
+unbind_result: Text = "success",
+/// Whether the server knows who is online. Without it, it refuses to say.
+has_presence: bool = false,
+/// Contents of `m.presence` by user, and of all events about it.
+statuses: std.StringArrayHashMapUnmanaged(Value) = .empty,
+presence_events: std.ArrayList(Value) = .empty,
 /// The user finished the stage in the browser.
 browser_done: bool = false,
 /// The answer of `/auth_metadata`. Null for a server without OAuth 2.0.
@@ -129,6 +136,27 @@ pub fn receiveReceipt(self: *TestHomeserver, room: Text, content: Text) !void {
     defer self.mutex.unlock(self.server.io);
     const a = self.arena.allocator();
     try self.receipts.append(a, .{ .room = room, .content = try parse(a, try a.dupe(u8, content)) });
+}
+
+/// Another client of the user, or the server, says how they are.
+pub fn receivePresence(self: *TestHomeserver, user: Text, content: Text) !void {
+    self.mutex.lockUncancelable(self.server.io);
+    defer self.mutex.unlock(self.server.io);
+    const a = self.arena.allocator();
+    try self.setStatus(user, try parse(a, try a.dupe(u8, content)));
+}
+
+fn setStatus(self: *TestHomeserver, user: Text, content: Value) !void {
+    const a = self.arena.allocator();
+    try self.statuses.put(a, user, content);
+    try self.presence_events.append(a, try toValue(a, .{ .type = "m.presence", .sender = user, .content = content }));
+}
+
+/// What others see of the user.
+pub fn seenAs(self: *TestHomeserver, user: Text) Text {
+    self.mutex.lockUncancelable(self.server.io);
+    defer self.mutex.unlock(self.server.io);
+    return self.statuses.get(user).?.object.get("presence").?.string;
 }
 
 /// Sets a state event of the room, as another user would.
@@ -231,6 +259,7 @@ fn unused(_: *TestServer, _: Text, _: Text, _: Text) TestServer.Reply {
 }
 
 const not_found: TestServer.Reply = .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"none\"}" };
+const forbidden: TestServer.Reply = .{ .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"synthetic\"}" };
 const empty: TestServer.Reply = .{ .status = "200 OK", .body = "{}" };
 
 fn handle(server: *TestServer, request: TestServer.Request) TestServer.Reply {
@@ -324,6 +353,20 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
         return empty;
     }
     if (std.mem.eql(u8, path, "delete_devices")) return self.removeDevices(user, body);
+    if (std.mem.eql(u8, path, "account/password")) return self.changePassword(user, device, body);
+    if (std.mem.eql(u8, path, "account/deactivate")) {
+        if (try self.askUser(body)) |asked| return asked;
+        self.signOut(user, null);
+        return reply(a, .{ .id_server_unbind_result = self.unbind_result });
+    }
+    if (std.mem.startsWith(u8, path, "presence/")) {
+        const shown = std.Uri.percentDecodeInPlace(try a.dupe(u8, path["presence/".len .. path.len - "/status".len]));
+        if (!self.has_presence) return not_found;
+        if (is_get) return reply(a, self.statuses.get(shown) orelse return forbidden);
+        if (!std.mem.eql(u8, shown, user)) return forbidden;
+        try self.setStatus(user, body);
+        return empty;
+    }
     if (std.mem.startsWith(u8, path, "account/whoami")) return reply(a, .{ .user_id = user, .device_id = device });
     if (std.mem.startsWith(u8, path, "sync")) return self.sync(user, device, path);
     if (std.mem.eql(u8, path, "keys/upload")) return self.uploadKeys(user, device, body);
@@ -394,7 +437,8 @@ fn listDevices(self: *TestHomeserver, user: Text) !TestServer.Reply {
     return reply(a, .{ .devices = list.items });
 }
 
-fn removeDevices(self: *TestHomeserver, user: Text, body: Value) !TestServer.Reply {
+/// Null once the user did what the server asks for.
+fn askUser(self: *TestHomeserver, body: Value) !?TestServer.Reply {
     const a = self.arena.allocator();
     if (self.removal_stage) |stage| {
         const done = if (body.object.get("auth")) |auth| done: {
@@ -410,6 +454,29 @@ fn removeDevices(self: *TestHomeserver, user: Text, body: Value) !TestServer.Rep
             self.removal_params,
         }) };
     }
+    return null;
+}
+
+fn signOut(self: *TestHomeserver, user: Text, kept: ?Text) void {
+    var index = self.users.count();
+    while (index > 0) {
+        index -= 1;
+        if (std.mem.eql(u8, self.users.values()[index], user) and !std.mem.eql(u8, self.users.keys()[index], kept orelse "")) self.users.orderedRemoveAt(index);
+    }
+}
+
+/// Like Synapse, it looks at the new password first.
+fn changePassword(self: *TestHomeserver, user: Text, device: Text, body: Value) !TestServer.Reply {
+    const password = body.object.get("new_password").?.string;
+    if (password.len < 8) return .{ .status = "400 Bad Request", .body = "{\"errcode\":\"M_WEAK_PASSWORD\",\"error\":\"synthetic\"}" };
+    if (try self.askUser(body)) |asked| return asked;
+    self.password = password;
+    if (body.object.get("logout_devices").?.bool) self.signOut(user, device);
+    return empty;
+}
+
+fn removeDevices(self: *TestHomeserver, user: Text, body: Value) !TestServer.Reply {
+    if (try self.askUser(body)) |asked| return asked;
     for (body.object.get("devices").?.array.items) |id| {
         if (std.mem.eql(u8, self.users.get(id.string) orelse "", user)) _ = self.users.orderedRemove(id.string);
     }
@@ -597,15 +664,25 @@ fn createRoom(self: *TestHomeserver, user: Text, body: Value) !TestServer.Reply 
     return reply(a, .{ .room_id = id });
 }
 
-/// The position of a sync is `<events>_<to-device messages>_<key changes>_<state events>`.
+/// The position of a sync is `<events>_<to-device messages>_<key changes>_<state events>_<receipts>_<presence>`.
 fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer.Reply {
     const a = self.arena.allocator();
-    var since: [5]usize = @splat(0);
+    var since: [6]usize = @splat(0);
     var is_first = true;
     if (std.mem.find(u8, path, "since=")) |index| {
         is_first = false;
         var parts = std.mem.splitScalar(u8, std.mem.sliceTo(path[index + "since=".len ..], '&'), '_');
         for (&since) |*number| number.* = try std.fmt.parseInt(usize, parts.next().?, 10);
+    }
+    // The user is online while they sync, unless the client says otherwise.
+    if (self.statuses.get(user)) |status| {
+        const said = try formValue(a, path[(std.mem.findScalar(u8, path, '?') orelse path.len - 1) + 1 ..], "set_presence");
+        const now: Text = if (said.len > 0) said else "online";
+        if (!std.mem.eql(u8, now, "offline") and !std.mem.eql(u8, now, status.object.get("presence").?.string)) {
+            var changed: Value = .{ .object = try status.object.clone(a) };
+            try changed.object.put(a, "presence", .{ .string = now });
+            try self.setStatus(user, changed);
+        }
     }
     var join: ObjectMap = .empty;
     for (self.rooms.items) |room| {
@@ -692,7 +769,8 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
     var leave: ObjectMap = .empty;
     if (self.left) |id| try leave.put(a, id, .{ .object = .empty });
     return reply(a, .{
-        .next_batch = try std.fmt.allocPrint(a, "{d}_{d}_{d}_{d}_{d}", .{ self.events.items.len, self.to_device.items.len, self.key_changes, self.state.items.len, self.receipts.items.len }),
+        .next_batch = try std.fmt.allocPrint(a, "{d}_{d}_{d}_{d}_{d}_{d}", .{ self.events.items.len, self.to_device.items.len, self.key_changes, self.state.items.len, self.receipts.items.len, self.presence_events.items.len }),
+        .presence = .{ .events = self.presence_events.items[since[5]..] },
         .account_data = .{ .events = account.items },
         .rooms = .{ .join = Value{ .object = join }, .invite = Value{ .object = invite }, .leave = Value{ .object = leave } },
         .to_device = .{ .events = messages.items },

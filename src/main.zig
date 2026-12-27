@@ -316,6 +316,8 @@ pub const State = struct {
     remembered: bool = false,
     session_verified: bool = false,
     workspace_offline: bool = false,
+    /// What the user chose others to see, while a sign-out runs that may fail.
+    sync_presence: ?@import("Inbox.zig").Presence.State = null,
     logout_offline_failed: bool = false,
     preview: bool = false,
     data_root: []const u8 = "",
@@ -419,6 +421,7 @@ pub const State = struct {
         self.session = null;
         if (self.oauth) |oauth| oauth.deinit(gpa);
         self.oauth = null;
+        self.sync_presence = null;
     }
 
     fn setOffer(self: *State, next: ?BrowserAuth.Offer) void {
@@ -438,6 +441,7 @@ pub const State = struct {
 
     fn restoreWorkspaceSessionState(self: *State) void {
         if (self.session == null) return;
+        self.workspace.worker.sync_presence = self.sync_presence;
         if (!self.session_verified) {
             self.workspace.worker.startOffline();
         } else if (self.workspace_offline) {
@@ -448,6 +452,7 @@ pub const State = struct {
     fn beginLogout(self: *State, c: ?*ui.Context, req: Request, kind: PendingKind) void {
         if (!self.workspace.worker.verified) self.session_verified = false;
         self.workspace_offline = self.workspace.worker.offline or !self.session_verified;
+        self.sync_presence = self.workspace.worker.sync_presence;
         self.workspace.resetSession(self.io, c);
         self.start(req, kind);
         if (self.pending == null) self.restoreWorkspaceSessionState();
@@ -857,6 +862,9 @@ test {
     _ = @import("client/BrowserAuth.zig");
     _ = @import("oauth_test.zig");
     _ = @import("devices_test.zig");
+    _ = Inbox.Presence;
+    _ = @import("presence_test.zig");
+    _ = @import("account_test.zig");
     _ = @import("notifications_test.zig");
     _ = @import("moderation_test.zig");
     _ = @import("room_advanced_test.zig");
