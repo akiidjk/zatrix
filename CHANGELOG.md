@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Sign in through the browser: **Continue in browser** uses OAuth 2.0 where the homeserver has it, and otherwise offers its single sign-on with the identity providers. The password sign-in stays as it was, and hides on servers that do not take one. Such sessions refresh, restore and sign out like others.
 - Spaces show their picture on the rail, at Home and on their page, and a letter without one. Change or remove it in the settings of the Space if you are allowed to. They load only while **Load pictures automatically** is on.
 - **Settings → Devices** shows this device and your other ones: which are verified, their ID and fingerprint, and what to do about those that are not. **Encryption** has a page of its own too, and **Account** keeps your profile.
 - **Devices** also shows when and from which address each device was last used, and points out those not used for more than 90 days. Rename a device, or remove one, several or all others. The server may ask for your password or a step in the browser first. If it manages accounts on its own page, Zatrix opens that page. This works without encryption too.
