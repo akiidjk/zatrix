@@ -38,16 +38,12 @@ Feature work targeted after Z8 for full Element parity.
 | Spoilers & math | Render and compose spoiler spans (`data-mx-spoiler`) and LaTeX math expressions. |
 | Composer spellcheck | Native spellchecking and correction suggestions in the message composer. |
 | Read receipt avatars | Per-message "seen by" member avatars in the timeline. |
-| Mark room as unread | Toggle unread state per room (`m.marked_unread`, MSC2867) synced across clients. |
 | Event source & reporting | Inspect raw event JSON ("View Source") and report abusive messages or users to the homeserver. |
 
 ### Rooms, Spaces & safety
 
 | Feature | Scope |
 | --- | --- |
-| Room settings & permissions | History visibility (`world_readable`, `shared`, `invited`, `joined`), guest access, enable E2EE on existing rooms and fine-grained power levels. |
-| Knock approval queue | Review, approve or reject pending knock requests for restricted rooms. |
-| Room upgrades & tombstones | Upgrade room versions and follow `m.room.tombstone` links smoothly across upgraded rooms. |
 | Space ordering & suggested rooms | Reorder child rooms within a Space and mark rooms as suggested. |
 
 ### Auth, accounts & E2EE

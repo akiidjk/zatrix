@@ -25,6 +25,7 @@ pub const Choice = union(enum) {
     details,
     open,
     favourite: bool,
+    marked_unread: bool,
     /// Moves a favourite Space up or down among the others.
     move: enum { up, down },
     low_priority: bool,
@@ -156,6 +157,7 @@ fn fill(self: *const RoomMenu, a: std.mem.Allocator, out: *std.ArrayList(Entry),
             if (space != null) try out.append(a, .{ .label = "Details", .icon = .spaces, .act = .{ .choose = .details } });
             try out.append(a, .{ .label = "Open", .icon = .forum, .act = .{ .choose = .open } });
             try out.append(a, .{ .label = if (favourite) "Remove from favourites" else "Add to favourites", .icon = .star, .act = .{ .choose = .{ .favourite = !favourite } } });
+            if (room) |r| try out.append(a, .{ .label = if (r.marked_unread) "Mark as read" else "Mark as unread", .icon = if (r.marked_unread) .check_circle else .inbox, .act = .{ .choose = .{ .marked_unread = !r.marked_unread } } });
             if (room != null) try out.append(a, .{ .label = "Section", .icon = .folder, .act = .{ .turn = .section } });
             if (space) |s| if (s.favourite) {
                 var at: usize = 0;

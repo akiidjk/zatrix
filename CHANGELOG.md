@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **History and encryption** in the settings of a room chooses who can read its history and whether guests can join, and enables encryption, which cannot be turned off again.
+- **Permissions** in the settings of a room or Space sets the level that sending, inviting, removing, banning, deleting, notifying everyone and changing settings need. What other clients set there stays.
+- People who ask to join a room show under **Join requests** in its settings, with their reason, and as a number above the conversation. Approve or reject them, if you are allowed to.
+- **Mark as unread** in the right-click menu of a room puts a dot on it in the room list, at Home and in Notifications, also in your other clients. It goes away when you open the room, write in it or choose **Mark as read**.
+- Upgrade a room to a newer version from its settings, which show the version. A replaced room says so instead of taking messages and leads to the new one, which links back to the older messages.
 - Sort rooms into sections: **Section** in the right-click menu of a room moves it to **Low priority** or to a section of your own. Your other clients see the same tags. Click the heading of a section to fold it, and it then says how many messages are new. Choose the order under **Settings → Chat**.
 - Favourite Spaces come first on the rail, at Home and in its favourites. Right-click one to move it up or down.
 - The card of a person has **Favourite** for your direct chat with them.

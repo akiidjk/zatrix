@@ -1,5 +1,5 @@
 //! What the user did and the server has not confirmed yet, drawn as if it had: sent texts, left
-//! rooms, tags, notification modes and read rooms. Each entry goes away once a sync shows the same, or
+//! rooms, tags, notification modes, read rooms and rooms marked as unread. Each entry goes away once a sync shows the same, or
 //! when its request fails.
 const std = @import("std");
 const matrix = @import("matrix");
@@ -35,6 +35,13 @@ const Tag = struct {
     /// The server took it. Until then a sync can still show an earlier change.
     is_stored: bool = false,
 };
+const Mark = struct {
+    action_id: u64,
+    room: []u8,
+    unread: bool,
+    /// Syncs so far when the server took it. Until then a sync can still show an earlier change.
+    stored_at: ?u64 = null,
+};
 const Leave = struct { action_id: u64, room: []u8 };
 const Read = struct {
     room: []u8,
@@ -48,12 +55,13 @@ sent: std.ArrayList(Sent) = .empty,
 modes: std.ArrayList(Mode) = .empty,
 tags: std.ArrayList(Tag) = .empty,
 leaves: std.ArrayList(Leave) = .empty,
+marks: std.ArrayList(Mark) = .empty,
 read: std.ArrayList(Read) = .empty,
 
 pub fn deinit(self: *Echoes) void {
     for (self.sent.items) |s| freeSent(s);
     self.sent.deinit(gpa);
-    inline for (.{ &self.modes, &self.tags, &self.leaves, &self.read }) |list| {
+    inline for (.{ &self.modes, &self.tags, &self.leaves, &self.read, &self.marks }) |list| {
         for (list.items) |item| free(item);
         list.deinit(gpa);
     }
@@ -217,6 +225,25 @@ pub fn setMode(self: *Echoes, room: Text, mode: Inbox.PushRules.Mode, action_id:
     self.modes.append(gpa, .{ .action_id = action_id, .room = copy, .mode = mode }) catch gpa.free(copy);
 }
 
+pub fn setMarked(self: *Echoes, room: Text, unread: bool, action_id: u64) void {
+    drop(Mark, &self.marks, room);
+    const copy = gpa.dupe(u8, room) catch return;
+    self.marks.append(gpa, .{ .action_id = action_id, .room = copy, .unread = unread }) catch gpa.free(copy);
+}
+
+/// The server took the mark after `syncs` syncs.
+pub fn markStored(self: *Echoes, action_id: u64, syncs: u64) void {
+    for (self.marks.items) |*m| if (m.action_id == action_id) {
+        m.stored_at = syncs;
+    };
+}
+
+/// Whether the room shows as marked by the user.
+pub fn isMarked(self: *const Echoes, room: Inbox.Room) bool {
+    for (self.marks.items) |m| if (same(m.room, room.id)) return m.unread;
+    return room.marked_unread;
+}
+
 pub fn setTag(self: *Echoes, change: Inbox.Action.SetTag, action_id: u64) void {
     self.dropTag(change.room_id, change.tag);
     const room = gpa.dupe(u8, change.room_id) catch return;
@@ -344,7 +371,7 @@ fn drop(comptime T: type, list: *std.ArrayList(T), room: Text) void {
 
 /// A room request failed, so what it changed is shown as it was.
 pub fn failed(self: *Echoes, action_id: u64) void {
-    inline for (.{ &self.modes, &self.tags, &self.leaves }) |list| {
+    inline for (.{ &self.modes, &self.tags, &self.leaves, &self.marks }) |list| {
         for (list.items, 0..) |item, index| if (item.action_id == action_id) {
             free(item);
             _ = list.orderedRemove(index);
@@ -355,7 +382,7 @@ pub fn failed(self: *Echoes, action_id: u64) void {
 
 /// The synced `raw` rooms with what is on its way. Forgets what the sync already shows.
 pub fn rooms(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Room, syncs: u64) []const Inbox.Room {
-    if (self.modes.items.len + self.tags.items.len + self.leaves.items.len + self.read.items.len == 0) return raw;
+    if (self.modes.items.len + self.tags.items.len + self.leaves.items.len + self.read.items.len + self.marks.items.len == 0) return raw;
     var index: usize = 0;
     while (index < self.leaves.items.len) {
         const joined = for (raw) |room| {
@@ -369,6 +396,12 @@ pub fn rooms(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Room, syncs
         var shown = self.tagged(a, room) catch return raw;
         for (self.modes.items) |m| if (same(m.room, room.id)) {
             if (room.notify_mode != null and room.notify_mode.? == m.mode) drop(Mode, &self.modes, room.id) else shown.notify_mode = m.mode;
+            break;
+        };
+        for (self.marks.items) |m| if (same(m.room, room.id)) {
+            // A later change from another device may be all that the syncs ever show.
+            const is_over = if (m.stored_at) |at| room.marked_unread == m.unread or syncs >= at + 2 else false;
+            if (is_over) drop(Mark, &self.marks, room.id) else shown.marked_unread = m.unread;
             break;
         };
         for (self.read.items) |r| if (same(r.room, room.id)) {
@@ -470,4 +503,29 @@ test "a tag waits for its own request, and goes with its room" {
     raw[0].favourite_order = 0.25;
     _ = self.rooms(a, &raw, 0);
     try std.testing.expectEqual(1, self.tags.items.len);
+}
+
+test "a mark shows at once, waits for its own request, and gives way to another device" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var self: Echoes = .{};
+    defer self.deinit();
+    var raw = [_]Inbox.Room{.{ .id = "!a", .title = "A" }};
+    self.setMarked("!a", true, 1);
+    try std.testing.expect(self.rooms(a, &raw, 0)[0].marked_unread and self.isMarked(raw[0]));
+    self.failed(1);
+    try std.testing.expect(!self.rooms(a, &raw, 0)[0].marked_unread);
+
+    // The sync of the first change comes before the server took the second.
+    self.setMarked("!a", true, 2);
+    self.setMarked("!a", false, 3);
+    raw[0].marked_unread = true;
+    self.markStored(2, 4);
+    try std.testing.expect(!self.rooms(a, &raw, 9)[0].marked_unread);
+    self.markStored(3, 9);
+    try std.testing.expect(!self.rooms(a, &raw, 10)[0].marked_unread);
+    // Marked elsewhere right after, so no sync shows it as read.
+    try std.testing.expect(self.rooms(a, &raw, 11)[0].marked_unread);
+    try std.testing.expectEqual(0, self.marks.items.len);
 }

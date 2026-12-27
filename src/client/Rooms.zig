@@ -43,6 +43,8 @@ pub fn run(
         .set_display_name => |name| return try convert(io, try matrix.profile.set(http, a, session, .{ .display_name = name }, .{})),
         .remove_avatar => return try convert(io, try matrix.profile.delete(http, a, session, "avatar_url", .{})),
         .set_tag => |r| return try setTag(io, a, http, session, r),
+        .set_marked_unread => |r| return try convert(io, try matrix.account_data.setRoom(http, a, session, r.room_id, marked_unread_type, if (r.unread) "{\"unread\":true}" else "{\"unread\":false}", .{})),
+        .upgrade_room => |r| return try upgrade(io, a, http, session, r.room_id, r.version),
         .link_child => |r| {
             const content = if (r.linked)
                 try std.json.Stringify.valueAlloc(a, .{ .via = &[_]Text{serverOf(session.user_id)} }, .{})
@@ -126,6 +128,43 @@ pub fn tags(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{OutO
         .favourite_order = if (value.object.get(favourite_tag)) |info| orderOf(info) else null,
         .low_priority = value.object.contains(low_priority_tag),
         .custom = custom.items,
+    };
+}
+
+const marked_unread_type = "m.marked_unread";
+
+/// Whether the user marked the room as unread (MSC2867). The unstable type counts only without the stable one.
+pub fn isMarkedUnread(room: *const matrix.SyncStore.Room) error{OutOfMemory}!bool {
+    const raw = room.account_data.get(.{ .event_type = marked_unread_type }) orelse
+        room.account_data.get(.{ .event_type = "com.famedly.marked_unread" }) orelse return false;
+    const doc = matrix.parseJson(std.heap.c_allocator, raw.bytes) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => false,
+    };
+    defer doc.deinit();
+    var value = doc.value;
+    for ([_]Text{ "content", "unread" }) |name| {
+        if (value != .object) return false;
+        value = value.object.get(name) orelse return false;
+    }
+    return value == .bool and value.bool;
+}
+
+/// A second upgrade would make a second room, so one that already happened is the answer. Its own answer
+/// may have been lost.
+fn upgrade(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: *const matrix.auth.Session, room_id: Text, version: Text) error{ Canceled, ConcurrencyUnavailable, OutOfMemory }!Action.Outcome {
+    switch (try matrix.rooms.getState(http, a, session, .{ .room_id = room_id, .event_type = "m.room.tombstone" }, .{})) {
+        .content => |bytes| if (std.json.parseFromSliceLeaky(struct { replacement_room: Text }, a, bytes, .{ .ignore_unknown_fields = true })) |found| {
+            if (matrix.RoomId.parse(found.replacement_room)) |id| return .{ .room_id = id.bytes } else |_| {}
+        } else |err| if (err == error.OutOfMemory) return error.OutOfMemory,
+        .failed => |reason| {
+            const failure: Action.Failure = .from(reason, io);
+            if (failure.kind != .not_found) return .{ .failed = failure };
+        },
+    }
+    return switch (try matrix.rooms.upgrade(http, a, session, .{ .room_id = room_id, .new_version = version }, .{})) {
+        .upgraded => |upgraded| .{ .room_id = upgraded.replacement_room },
+        .failed => |reason| .{ .failed = .from(reason, io) },
     };
 }
 

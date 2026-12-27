@@ -30,7 +30,7 @@ fn startHub(hub: *TestHomeserver) !void {
 }
 
 /// Makes the room a version 11 room of `creator` with these power levels.
-fn govern(hub: *TestHomeserver, creator: Text, levels: Text) !void {
+pub fn govern(hub: *TestHomeserver, creator: Text, levels: Text) !void {
     try hub.setState(room, "m.room.create", "", creator, "{\"room_version\":\"11\"}");
     try hub.setState(room, "m.room.power_levels", "", creator, levels);
     try hub.setState(room, "m.room.join_rules", "", creator, "{\"join_rule\":\"invite\"}");
@@ -51,7 +51,7 @@ pub fn lastBody(hub: *TestHomeserver, part: Text) !Text {
 }
 
 /// A signed-in worker without a window.
-const Party = struct {
+pub const Party = struct {
     hub: TestHomeserver,
     tmp: std.testing.TmpDir,
     root: [:0]u8,
@@ -59,7 +59,7 @@ const Party = struct {
     session: matrix.auth.Session,
     worker: Inbox.Worker = .{},
 
-    fn start(self: *Party) !void {
+    pub fn start(self: *Party) !void {
         try startHub(&self.hub);
         var url: [64]u8 = undefined;
         self.tmp = std.testing.tmpDir(.{ .iterate = true });
@@ -76,7 +76,7 @@ const Party = struct {
         });
     }
 
-    fn deinit(self: *Party) void {
+    pub fn deinit(self: *Party) void {
         self.worker.deinit(io);
         self.session.deinit(gpa);
         self.keyring.deinit();
@@ -90,7 +90,7 @@ const Party = struct {
     }
 
     /// Waits until the synced power levels of the room contain `part`.
-    fn synced(self: *Party, part: Text) !void {
+    pub fn synced(self: *Party, part: Text) !void {
         for (0..60_000) |_| {
             self.poll();
             if (self.worker.active_job == .sync_poll) if (self.worker.client) |*client| {
@@ -107,7 +107,7 @@ const Party = struct {
         return error.Timeout;
     }
 
-    fn finish(self: *Party, id: u64) !Action {
+    pub fn finish(self: *Party, id: u64) !Action {
         for (0..60_000) |_| {
             self.poll();
             for (self.worker.completed_actions.items, 0..) |action, index| {
@@ -118,7 +118,7 @@ const Party = struct {
         return error.Timeout;
     }
 
-    fn expect(self: *Party, request: Action.Request, kind: ?Action.Failure.Kind) !void {
+    pub fn expect(self: *Party, request: Action.Request, kind: ?Action.Failure.Kind) !void {
         var action = try self.finish(self.worker.submit(request) orelse return error.Refused);
         defer action.deinit();
         const failed: ?Action.Failure.Kind = if (action.outcome.? == .failed) action.outcome.?.failed.kind else null;
@@ -294,7 +294,7 @@ pub const App = struct {
         self.tmp.cleanup();
     }
 
-    fn open(self: *App, id: Text) !void {
+    pub fn open(self: *App, id: Text) !void {
         self.state.workspace.pending_select = try gpa.dupe(u8, id);
         self.frame();
     }
@@ -315,7 +315,7 @@ pub const App = struct {
         return error.TextTimeout;
     }
 
-    fn waitGone(self: *App, text: Text) !void {
+    pub fn waitGone(self: *App, text: Text) !void {
         for (0..4000) |_| {
             self.tester.settle(0.05);
             if (!self.tester.hasText(text)) return;
@@ -430,7 +430,7 @@ test "unknown permissions are shown and left to the server" {
     for ([_]Text{ "Remove from room", "Ban", "Make Admin" }) |label| try std.testing.expect(app.tester.hasText(label));
     try app.click("Make Moderator");
     try app.click("Confirm role");
-    try app.waitText("The room's power levels are missing or unreadable, so no role was changed.");
+    try app.waitText("The room's power levels are missing or unreadable, so nothing was changed.");
     try std.testing.expectEqual(0, app.hub.count("PUT "));
 }
 
