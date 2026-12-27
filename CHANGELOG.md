@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Settings → Devices** shows this device and your other ones: which are verified, their ID and fingerprint, and what to do about those that are not. **Encryption** has a page of its own too, and **Account** keeps your profile.
+- **Devices** also shows when and from which address each device was last used, and points out those not used for more than 90 days. Rename a device, or remove one, several or all others. The server may ask for your password or a step in the browser first. If it manages accounts on its own page, Zatrix opens that page. This works without encryption too.
+- A device counts as verified only if your encryption identity signed it. Before, a device could call itself verified without that. Only a verified device can verify others.
+- Signing out asks first, and says if encrypted history would be lost because the keys are not backed up.
+- A request to verify a device shows wherever you are in the app, and a dialog leads through comparing the emojis. It names the other device instead of your own Matrix ID.
 - **Settings** open in a dialog over what you were doing, and closing them brings you back there.
 - A Space on the rail opens the room you last had open in it, or its first one. **Details** in its right-click menu shows the page of the Space, with icons for inviting people and settings.
 - **+** on the rail creates a Space, and **+** beside **Rooms** creates, adds or joins a room. In a narrow window one **+** has it all. Each has a dialog of its own that says what is missing or went wrong, and the new room or Space opens when it is ready.
@@ -12,7 +17,7 @@
 - Secondary pages use a top-left back arrow icon instead of "Back to timeline", and the empty Notifications view (along with other empty states) centers its wrapped text cleanly.
 - Record voice messages: one click on the microphone beside the text field starts, the next one finishes. Then listen to it, send it or remove it, or click **Send** while it still records to send it at once. It lasts up to 30 minutes, stays with its room until you send it, and is never written to disk. In encrypted rooms it is encrypted like every file. Other clients show it as a voice message with its waveform, or as a sound file if they do not know these.
 - **Home** shows what waits for you, your favourites and your Spaces, with a way to any room, instead of counters and shortcuts.
-- **Settings → Account** lists your devices and which are verified, to verify or block one. Separate switches choose whether a notification shows the sender and the message.
+- Separate switches choose whether a notification shows the sender and the message.
 - Change every color of the theme under **Settings → Appearance** and see it at once. Save your themes, copy one as a line of text to share it, and import those of others.
 - Videos show their picture on Linux instead of a white box.
 - The room list has sections for favourites, direct messages and rooms. Right-click a room or a Space to favourite it, set its notifications, invite people, open its settings, put it in a Space or take it out, copy its link, or leave it. Favourites are the ones of your other clients too.

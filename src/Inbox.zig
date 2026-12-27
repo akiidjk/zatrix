@@ -12,6 +12,7 @@ pub const Notices = @import("client/Notices.zig");
 pub const PushRules = @import("client/PushRules.zig");
 pub const Moderation = @import("client/Moderation.zig");
 const Search = @import("client/Search.zig");
+pub const Devices = @import("client/Devices.zig");
 const Direct = @import("client/Direct.zig");
 const player_view = @import("ui/MediaPlayer.zig");
 const gpa = std.heap.c_allocator;
@@ -1284,6 +1285,7 @@ pub const Worker = struct {
         if (try Moderation.run(io, a, http, ctx.session, &self.client.?.store, action.request)) |outcome| return outcome;
         if (try Direct.run(io, a, http, ctx.session, action.request)) |outcome| return outcome;
         if (try RoomActions.run(io, a, http, ctx.session, db, action.request)) |outcome| return outcome;
+        if (try Devices.run(io, a, http, ctx.session, &action.request)) |outcome| return outcome;
         return self.crypto.run(.{ .io = io, .a = a, .http = http, .session = ctx.session, .rooms = &self.client.?.store }, action.request);
     }
 

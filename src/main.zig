@@ -583,20 +583,12 @@ pub const State = struct {
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(6).bg(tk.warning_container);
                 defer notice.end();
                 if (self.message) |msg| ui.text(c, msg, .{ .size = 13, .color = tk.on_warning_container });
-                if (self.logout_offline_failed and !self.workspace.setup.blocksSignOut() and design.link(c, "Sign out on this device")) {
-                    self.beginLogout(c, .{ .local_logout = .{
-                        .store = self.secret_store,
-                        .remembered = self.remembered,
-                    } }, .local_logout);
-                    if (self.pending != null) {
-                        c.animating = true;
-                        return;
-                    }
-                    c.changed = true;
-                }
+                if (self.logout_offline_failed and !self.workspace.setup.blocksSignOut() and design.link(c, "Sign out on this device")) self.workspace.askSignOut(c, .device);
             }
             const ws_action = self.workspace.view(c, system, self.io, self.data_root, if (self.session) |*s| s else null, &self.gallery.preset);
-            if (ws_action == .sign_out) {
+            if (ws_action == .local_sign_out) {
+                self.beginLogout(c, .{ .local_logout = .{ .store = self.secret_store, .remembered = self.remembered } }, .local_logout);
+            } else if (ws_action == .sign_out) {
                 if (self.session != null) {
                     self.beginLogout(c, .{ .logout = .{
                         .session = &self.session.?,
@@ -738,6 +730,7 @@ test {
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
     _ = @import("encryption_test.zig");
+    _ = @import("devices_test.zig");
     _ = @import("notifications_test.zig");
     _ = @import("moderation_test.zig");
     _ = @import("profile_test.zig");
@@ -840,7 +833,7 @@ test "insecure remote URL is rejected and the password is cleared" {
     try std.testing.expect(state.password.text().len == 0);
 }
 
-/// Opens Settings from the user dock when needed and clicks Sign out.
+/// Opens Settings from the user dock when needed, clicks Sign out and confirms it.
 pub fn clickSignOut(tester: *ui.Tester) !void {
     if (!tester.hasText("Sign out")) {
         const rect = labelRect(tester, "Settings (Ctrl+,)", 0) orelse labelRect(tester, "Settings", 0) orelse return error.MissingButton;
@@ -848,6 +841,26 @@ pub fn clickSignOut(tester: *ui.Tester) !void {
         tester.settle(0.1);
     }
     try tester.clickText("Sign out");
+    try confirmSignOut(tester);
+}
+
+fn clickLocalSignOut(tester: *ui.Tester) !void {
+    try tester.clickText("Sign out on this device");
+    try confirmSignOut(tester);
+}
+
+fn confirmSignOut(tester: *ui.Tester) !void {
+    tester.settle(0.1);
+    if (!tester.hasText("Sign out?")) return error.SignOutWithoutQuestion;
+    // Wait for the async device/backup risk check to settle so the confirm button does not shift mid-click.
+    const io = std.Io.Threaded.global_single_threaded.io();
+    for (0..200) |_| {
+        if (!tester.hasText("Still checking your devices and your key backup…")) break;
+        try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+        tester.settle(0.05);
+    }
+    if (!tester.hasText("Sign out?")) return error.SignOutWithoutQuestion;
+    try tester.clickText(if (tester.hasText("Sign out anyway")) "Sign out anyway" else "Sign out");
 }
 
 pub fn hasAccount(tester: *ui.Tester, user_id: []const u8) bool {
@@ -1263,7 +1276,7 @@ test "unchecked Remember this device keeps session memory-only and offline sign-
         try std.testing.expect(fake.hasSaved(io));
         try std.testing.expect(tester.hasText("Sign out on this device"));
 
-        try tester.clickText("Sign out on this device");
+        try clickLocalSignOut(&tester);
         try settleRequest(&state, &tester);
         try std.testing.expect(state.session == null);
         try std.testing.expect(!fake.hasSaved(io));
@@ -1468,7 +1481,7 @@ test "failed logout and task-start failure preserve offline unverified state and
 
     // 3. Task-start failure on Sign out on this device must also preserve offline/unverified state.
     state.io = failing_io;
-    try tester.clickText("Sign out on this device");
+    try clickLocalSignOut(&tester);
     tester.settle(0.1);
     try std.testing.expect(state.pending == null);
     try std.testing.expect(state.session != null);
@@ -1540,7 +1553,7 @@ test "remembered local logout retains session when keyring clear fails and succe
     try std.testing.expect(tester.hasText("Sign out on this device"));
 
     fake.fail_clear = true;
-    try tester.clickText("Sign out on this device");
+    try clickLocalSignOut(&tester);
     try settleRequest(&state, &tester);
     try std.testing.expect(state.session != null);
     try std.testing.expect(state.logout_offline_failed);
@@ -1552,7 +1565,7 @@ test "remembered local logout retains session when keyring clear fails and succe
 
     // Once clearing the keyring succeeds, retrying local sign-out completes cleanly.
     fake.fail_clear = false;
-    try tester.clickText("Sign out on this device");
+    try clickLocalSignOut(&tester);
     try settleRequest(&state, &tester);
     try std.testing.expect(state.session == null);
     try std.testing.expect(!fake.hasSaved(io));
@@ -3068,9 +3081,9 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     try std.testing.expect(tester.hasText("Live Room"));
     try std.testing.expect(!tester.hasText("Zatrix Core"));
 
-    // Settings Security tab reflects live E2EE capability.
+    // The encryption page of the settings reflects live E2EE capability.
     state.workspace.settings.is_open = true;
-    state.workspace.settings.tab = .account;
+    state.workspace.settings.tab = .encryption;
     tester.ctx.changed = true;
     tester.settle(0.2);
     if (Inbox.Crypto.enabled) {

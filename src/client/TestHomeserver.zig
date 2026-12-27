@@ -56,6 +56,16 @@ invites: std.ArrayList(struct { room: Text, sender: Text, user: Text }) = .empty
 left: ?Text = null,
 /// Delays media downloads.
 hold_media: std.atomic.Value(bool) = .init(false),
+/// JSON objects that `/devices` merges into its entries, by device.
+device_info: std.StringArrayHashMapUnmanaged(Text) = .empty,
+/// The stage that `/delete_devices` asks for. Null for none.
+removal_stage: ?Text = "m.login.password",
+/// The JSON object of the parameters of that stage.
+removal_params: Text = "{}",
+/// The user finished the stage in the browser.
+browser_done: bool = false,
+/// The answer of `/auth_metadata`. Null for a server without OAuth 2.0.
+auth_metadata: ?Text = null,
 
 const Device = struct { user: Text, device: Text, keys: Value, one_time_keys: ObjectMap = .empty };
 const Event = struct { room: Text, value: Value, transaction_id: Text };
@@ -196,6 +206,9 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
             .access_token = try std.mem.concat(a, u8, &.{ "tok-", device }),
         });
     }
+    if (std.mem.eql(u8, target, "/_matrix/client/v1/auth_metadata")) {
+        return if (self.auth_metadata) |body| .{ .status = "200 OK", .body = body } else .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_UNRECOGNIZED\",\"error\":\"none\"}" };
+    }
     const prefix = "Bearer tok-";
     if (!std.mem.startsWith(u8, request.auth, prefix)) return error.MissingToken;
     const device = try a.dupe(u8, request.auth[prefix.len..]);
@@ -228,6 +241,16 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     if (!std.mem.startsWith(u8, target, client_path)) return error.UnexpectedTarget;
     const path = target[client_path.len..];
     if (std.mem.eql(u8, path, "logout")) return empty;
+    if (std.mem.eql(u8, path, "devices")) return self.listDevices(user);
+    if (std.mem.startsWith(u8, path, "devices/")) {
+        const id = std.Uri.percentDecodeInPlace(try a.dupe(u8, path["devices/".len..]));
+        if (!std.mem.eql(u8, self.users.get(id) orelse "", user)) return not_found;
+        var info = if (self.device_info.get(id)) |known| (try parse(a, known)).object else ObjectMap.empty;
+        try info.put(a, "display_name", body.object.get("display_name").?);
+        try self.device_info.put(a, id, try std.json.Stringify.valueAlloc(a, Value{ .object = info }, .{}));
+        return empty;
+    }
+    if (std.mem.eql(u8, path, "delete_devices")) return self.removeDevices(user, body);
     if (std.mem.startsWith(u8, path, "account/whoami")) return reply(a, .{ .user_id = user, .device_id = device });
     if (std.mem.startsWith(u8, path, "sync")) return self.sync(user, device, path);
     if (std.mem.eql(u8, path, "keys/upload")) return self.uploadKeys(user, device, body);
@@ -279,6 +302,40 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     }
     if (std.mem.startsWith(u8, path, "rooms/")) return self.roomRequest(request.method, user, device, path["rooms/".len..], body);
     return error.UnexpectedTarget;
+}
+
+fn listDevices(self: *TestHomeserver, user: Text) !TestServer.Reply {
+    const a = self.arena.allocator();
+    var list: std.ArrayList(Value) = .empty;
+    for (self.users.keys(), self.users.values()) |id, owner| {
+        if (!std.mem.eql(u8, owner, user)) continue;
+        var entry = if (self.device_info.get(id)) |known| (try parse(a, known)).object else ObjectMap.empty;
+        try entry.put(a, "device_id", .{ .string = id });
+        try list.append(a, .{ .object = entry });
+    }
+    return reply(a, .{ .devices = list.items });
+}
+
+fn removeDevices(self: *TestHomeserver, user: Text, body: Value) !TestServer.Reply {
+    const a = self.arena.allocator();
+    if (self.removal_stage) |stage| {
+        const done = if (body.object.get("auth")) |auth| done: {
+            if (!std.mem.eql(u8, auth.object.get("session").?.string, "uia")) return error.UnknownSession;
+            const kind = auth.object.get("type") orelse break :done self.browser_done;
+            if (!std.mem.eql(u8, kind.string, stage)) return error.UnexpectedStage;
+            break :done if (auth.object.get("password")) |password| std.mem.eql(u8, password.string, self.password) else std.mem.eql(u8, stage, "m.login.dummy");
+        } else false;
+        if (!done) return .{ .status = "401 Unauthorized", .body = try std.fmt.allocPrint(a, "{{{s}\"flows\":[{{\"stages\":[\"{s}\"]}}],\"params\":{{\"{s}\":{s}}},\"session\":\"uia\"}}", .{
+            if (body.object.get("auth") != null) "\"errcode\":\"M_FORBIDDEN\",\"error\":\"synthetic\"," else "",
+            stage,
+            stage,
+            self.removal_params,
+        }) };
+    }
+    for (body.object.get("devices").?.array.items) |id| {
+        if (std.mem.eql(u8, self.users.get(id.string) orelse "", user)) _ = self.users.orderedRemove(id.string);
+    }
+    return empty;
 }
 
 /// The Space and the rooms it lists, all on one page.
