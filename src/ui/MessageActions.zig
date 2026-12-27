@@ -273,6 +273,7 @@ pub fn project(self: *const MessageActions, a: std.mem.Allocator) []const Inbox.
             .edit => {
                 m.body = a.dupe(u8, op.body) catch return raw;
                 m.edited = true;
+                m.literal = false;
             },
             .redact => m.* = .{
                 .sender = m.sender,

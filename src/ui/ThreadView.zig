@@ -17,6 +17,10 @@ pub const Reply = struct {
     body: []const u8,
     edited: bool = false,
     redacted: bool = false,
+    /// For a line like "* Alice waves".
+    name: []const u8 = "",
+    msgtype: ?[]const u8 = null,
+    literal: bool = false,
 };
 
 /// What a signed-in thread panel can do.
@@ -325,6 +329,12 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
         .body = m.body,
         .edited = m.edited,
         .redacted = m.redacted,
+        .name = name: {
+            if (actions) |a| if (a.env) |env| if (Inbox.nameOf(env.members, m.sender)) |name| break :name name;
+            break :name design.localpart(m.sender);
+        },
+        .msgtype = m.msgtype,
+        .literal = m.literal,
     }, if (actions) |a| (if (a.env) |env| env.avatars else null) else null);
     if (live) |l| l.previews.view(c, sys, m, l.encrypted);
     if (live) |l| if (l.playback.canPlay(m)) {
@@ -379,7 +389,7 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         if (rep.redacted)
             ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true })
         else
-            MessageText.selectable(c, sys, rep.body, .{ .size = sys.scaleFont(12), .color = sys.theme.text }, 2);
+            MessageText.message(c, sys, .{ .body = rep.body, .name = rep.name, .msgtype = rep.msgtype, .literal = rep.literal }, .{ .size = sys.scaleFont(12), .color = sys.theme.text }, 2);
         col.end();
     }
     row.end();

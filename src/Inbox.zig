@@ -27,6 +27,15 @@ pub const RoomMember = struct {
     display_name: ?Text = null,
 };
 
+/// The display name of a user, or null without one.
+pub fn nameOf(members: []const RoomMember, user_id: Text) ?Text {
+    for (members) |member| if (std.mem.eql(u8, member.user_id, user_id)) {
+        const name = std.mem.trim(u8, member.display_name orelse return null, " \t\r\n");
+        return if (name.len > 0) name else null;
+    };
+    return null;
+}
+
 pub const Delivery = enum { synced, pending, queued_offline, sent, failed };
 pub const Room = struct {
     id: Text,
@@ -133,6 +142,8 @@ pub const Message = struct {
     thread_reply_count: usize = 0,
     /// Set for a readable `m.room.message`.
     msgtype: ?Text = null,
+    /// Its author wanted no formatting, so Markdown in the body stays as written.
+    literal: bool = false,
     /// `m.mentions` of the displayed content, which an edit has to keep.
     mentions: []const Text = &.{},
     mentions_room: bool = false,
@@ -140,6 +151,11 @@ pub const Message = struct {
     has_rel_type: bool = false,
     /// It is no message: `sender` pinned one here.
     pin: ?Pin = null,
+
+    /// A message that the server has, not one on its way or a line about pins.
+    pub fn isStored(self: Message) bool {
+        return self.delivery == .synced and self.event_id != null and self.pin == null;
+    }
 
     pub const Pin = struct {
         /// The pinned message, if the event tells which one is new.
@@ -328,6 +344,7 @@ fn messageWithContent(a: std.mem.Allocator, event: std.json.Value, content: std.
     result.media = try Media.parse(a, content);
     if (result.media != null and result.media.?.msgtype == .audio) result.waveform = waveform(content);
     if (string(content, "msgtype")) |msgtype| result.msgtype = try a.dupe(u8, msgtype);
+    if (string(content, "formatted_body")) |html| result.literal = Markdown.isLiteral(html);
     if (field(content, "m.mentions")) |mentions| {
         if (field(mentions, "room")) |room| result.mentions_room = room == .bool and room.bool;
         if (field(mentions, "user_ids")) |ids| if (ids == .array) {
@@ -464,11 +481,20 @@ pub const Worker = struct {
 
     pub const EnqueueStatus = enum { pending, acked, failed };
 
+    /// How a text differs from an ordinary message.
+    pub const TextStyle = struct {
+        msgtype: matrix.send.MessageType = .text,
+        /// Sent instead of the HTML of the Markdown in the text.
+        html: ?Text = null,
+    };
+
     pub const PendingCommand = union(enum) {
         enqueue: struct {
             request_id: u64,
             room_id: []u8,
             body: []u8,
+            msgtype: matrix.send.MessageType = .text,
+            html: ?[]u8 = null,
             /// Null to make one off the UI thread.
             transaction_id: ?[32]u8 = null,
             status: EnqueueStatus = .pending,
@@ -480,6 +506,7 @@ pub const Worker = struct {
                 .enqueue => |e| {
                     gpa.free(e.room_id);
                     gpa.free(e.body);
+                    if (e.html) |html| gpa.free(html);
                 },
                 .dismiss => |txn| gpa.free(txn),
             }
@@ -765,7 +792,7 @@ pub const Worker = struct {
         if (self.active_job != .none) self.retry_requested = true;
     }
 
-    fn enqueueTextAlloc(self: *Worker, room_id: Text, body: Text, transaction_id: ?[32]u8) !u64 {
+    fn enqueueTextAlloc(self: *Worker, room_id: Text, body: Text, transaction_id: ?[32]u8, style: TextStyle) !u64 {
         if (self.storage_failed) return error.StorageFailed;
         if (std.mem.trim(u8, body, " \t\r\n").len == 0) return error.InvalidMessage;
         if (!matrix.send.isValid(.{ .room_id = room_id, .transaction_id = "0", .body = body })) return error.InvalidMessage;
@@ -773,11 +800,15 @@ pub const Worker = struct {
         errdefer gpa.free(room_copy);
         const body_copy = try gpa.dupe(u8, body);
         errdefer gpa.free(body_copy);
+        const html_copy = if (style.html) |html| try gpa.dupe(u8, html) else null;
+        errdefer if (html_copy) |html| gpa.free(html);
         const request_id = self.next_request_id;
         try self.commands.append(gpa, .{ .enqueue = .{
             .request_id = request_id,
             .room_id = room_copy,
             .body = body_copy,
+            .msgtype = style.msgtype,
+            .html = html_copy,
             .transaction_id = transaction_id,
         } });
         self.next_request_id += 1;
@@ -787,12 +818,12 @@ pub const Worker = struct {
     /// Queues an outgoing text message to be persisted and sent off the UI thread.
     /// Returns a request ID acknowledged in `acked_enqueues` or `failed_enqueues` after SQLite runs.
     pub fn enqueueText(self: *Worker, room_id: Text, body: Text) ?u64 {
-        return self.enqueueTextAlloc(room_id, body, null) catch null;
+        return self.enqueueTextAlloc(room_id, body, null, .{}) catch null;
     }
 
     /// As `enqueueText`, under a transaction ID that the caller already shows.
-    pub fn enqueueTextAs(self: *Worker, room_id: Text, body: Text, transaction_id: [32]u8) ?u64 {
-        return self.enqueueTextAlloc(room_id, body, transaction_id) catch null;
+    pub fn enqueueTextAs(self: *Worker, room_id: Text, body: Text, transaction_id: [32]u8, style: TextStyle) ?u64 {
+        return self.enqueueTextAlloc(room_id, body, transaction_id, style) catch null;
     }
 
     fn dismissOutboxAlloc(self: *Worker, transaction_id: Text) !void {
@@ -1050,13 +1081,19 @@ pub const Worker = struct {
     }
 
     /// Shows other clients the Markdown as HTML, and notifies the users in the text.
-    fn composeText(a: std.mem.Allocator, room_id: Text, transaction_id: Text, body: Text) !matrix.send.TextMessage {
+    fn composeText(a: std.mem.Allocator, room_id: Text, transaction_id: Text, body: Text, style: TextStyle) !matrix.send.TextMessage {
         const document = try Markdown.parse(a, body);
+        var html = style.html orelse try Markdown.html(a, document, body);
+        // Other clients put the name before it, on the same line.
+        if (style.html == null and style.msgtype == .emote and document.blocks.len == 1 and document.blocks[0].kind == .text) {
+            if (html) |paragraph| html = paragraph["<p>".len .. paragraph.len - "</p>".len];
+        }
         return .{
             .room_id = room_id,
             .transaction_id = transaction_id,
+            .msgtype = style.msgtype,
             .body = body,
-            .formatted_body = try Markdown.html(a, document, body),
+            .formatted_body = html,
             .mentions = .{ .user_ids = document.user_ids, .room = document.room },
         };
     }
@@ -1071,7 +1108,7 @@ pub const Worker = struct {
                     const txn_id = e.transaction_id orelse matrix.send.newTransactionId(io);
                     var arena: std.heap.ArenaAllocator = .init(gpa);
                     defer arena.deinit();
-                    const composed = composeText(arena.allocator(), e.room_id, &txn_id, e.body) catch {
+                    const composed = composeText(arena.allocator(), e.room_id, &txn_id, e.body, .{ .msgtype = e.msgtype, .html = e.html }) catch {
                         e.status = .failed;
                         continue;
                     };
@@ -2197,7 +2234,40 @@ pub const Reader = struct {
         return self.requested_limit orelse self.limit;
     }
 
-    const ReadOptions = struct { crypto: ?*Crypto, filter: Filter };
+    const ReadOptions = struct {
+        crypto: ?*Crypto,
+        filter: Filter = .all,
+        /// False for a scan of history, which would flush the cache of decrypted texts.
+        cache: bool = true,
+    };
+
+    /// What an export reads of a room, always up to the newest message.
+    pub const Range = union(enum) {
+        /// As many stored events as a timeline with this limit shows.
+        window: usize,
+        /// At least this many messages, if that many are stored.
+        messages: usize,
+        all,
+    };
+
+    /// Reads and decrypts stored messages, oldest first. Blocks, so call it off the UI thread.
+    // ponytail: the whole range is in memory at once. Page it with carried relations if rooms get too large for that.
+    pub fn readRange(io: std.Io, key: CacheKey, room_id: Text, range: Range, crypto: ?*Crypto) !Messages {
+        var limit: usize = switch (range) {
+            inline .window, .messages => |count| count,
+            .all => std.math.maxInt(usize),
+        };
+        while (true) {
+            var result = try read(io, key, room_id, false, limit, null, .{ .crypto = crypto, .cache = false });
+            if (range != .messages or !result.has_older) return result.messages;
+            var count: usize = 0;
+            for (result.messages.items) |m| count += @intFromBool(m.isStored());
+            if (count >= range.messages) return result.messages;
+            // Edits, reactions and state are events too.
+            result.messages.deinit();
+            limit *|= 4;
+        }
+    }
 
     const LoadedRow = struct {
         position: i64,
@@ -2342,7 +2412,7 @@ pub const Reader = struct {
                 if (std.mem.eql(u8, kind, "m.room.encrypted")) {
                     item.encrypted = true;
                     if (options.crypto) |crypto| {
-                        switch (try crypto.decrypt(io, wa, id, row.event_id, row.event)) {
+                        switch (try if (options.cache) crypto.decrypt(io, wa, id, row.event_id, row.event) else crypto.decryptUncached(io, wa, id, row.event_id, row.event)) {
                             .failed => |reason| item.decrypt_error = reason,
                             .event => |inner| {
                                 item.decrypted = true;
@@ -2463,6 +2533,8 @@ pub const Reader = struct {
                 .timestamp_ms = null,
                 .delivery = delivery,
                 .transaction_id = try a.dupe(u8, entry.transaction_id),
+                .msgtype = if (entry.msgtype == .emote) "m.emote" else null,
+                .literal = if (entry.formatted_body) |html| Markdown.isLiteral(html) else false,
             });
         };
         result.items = list.items;
