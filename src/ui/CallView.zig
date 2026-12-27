@@ -3,6 +3,7 @@
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
+const i18n = @import("../i18n.zig");
 const Controller = @import("../calls/Controller.zig");
 const DirectCall = @import("../calls/DirectCall.zig");
 const CallHistory = @import("../client/CallHistory.zig");
@@ -48,11 +49,11 @@ pub fn view(self: *CallView, c: *ui.Context, sys: design.System, calls: *Control
         ui.text(c, design.clip(calls.title()), .{ .size = 14, .weight = .semibold, .truncate = .ellipsis });
         status(c, sys, calls);
         names.end();
-        if (design.iconButton(c, "call-minimize", .chevron_down, false, sys, "Back to the chat (Escape)")) calls.is_full = false;
+        if (design.iconButton(c, "call-minimize", .chevron_down, false, sys, sys.t("Back to the chat (Escape)"))) calls.is_full = false;
     }
     if (calls.notice) |text| {
         const line = ui.div(c).row().wFull().px(12).py(6).bg(tk.warning_container);
-        ui.text(c, text, .{ .size = 12, .color = tk.on_warning_container, .wrap = true });
+        ui.text(c, sys.tr(text), .{ .size = 12, .color = tk.on_warning_container, .wrap = true });
         line.end();
     }
     const area: ui.Size = .{ .w = c.size.w - 24, .h = @max(80, c.size.h - bar_h - controls_h - 16 - @as(f32, if (calls.notice != null) 44 else 0)) };
@@ -78,12 +79,12 @@ pub fn status(c: *ui.Context, sys: design.System, calls: *Controller) void {
     const call = &calls.call;
     const text: Text = switch (call.state) {
         .idle, .incoming_ringing => "",
-        .preparing => "Starting the call…",
-        .outgoing_ringing => "Ringing…",
-        .connecting => "Connecting…",
-        .held => "On hold",
-        .reconnecting => "Reconnecting…",
-        .ended => endText(call.reason.?),
+        .preparing => sys.t("Starting the call…"),
+        .outgoing_ringing => sys.t("Ringing…"),
+        .connecting => sys.t("Connecting…"),
+        .held => sys.t("On hold"),
+        .reconnecting => sys.t("Reconnecting…"),
+        .ended => sys.tr(endText(call.reason.?)),
         .active => time: {
             const ms = calls.nowMs() -| (call.started_ms orelse 0);
             c.frameIn(@as(f32, @floatFromInt(1000 - ms % 1000)) / 1000);
@@ -96,14 +97,14 @@ pub fn status(c: *ui.Context, sys: design.System, calls: *Controller) void {
 
 pub fn endText(reason: DirectCall.EndReason) Text {
     return switch (reason) {
-        .local_hangup, .remote_hangup, .glare => "The call ended.",
-        .rejected => "The call was declined.",
-        .missed => "Missed call",
-        .invite_timeout => "Nobody answered.",
-        .answered_elsewhere => "Answered on another device.",
-        .media_failed => "The microphone or the media component failed.",
-        .connection_failed => "The connection failed.",
-        .encryption_unavailable => "The call could not be encrypted, so nothing was sent.",
+        .local_hangup, .remote_hangup, .glare => i18n.mark("The call ended."),
+        .rejected => i18n.mark("The call was declined."),
+        .missed => i18n.mark("Missed call"),
+        .invite_timeout => i18n.mark("Nobody answered."),
+        .answered_elsewhere => i18n.mark("Answered on another device."),
+        .media_failed => i18n.mark("The microphone or the media component failed."),
+        .connection_failed => i18n.mark("The connection failed."),
+        .encryption_unavailable => i18n.mark("The call could not be encrypted, so nothing was sent."),
     };
 }
 
@@ -140,10 +141,10 @@ fn pictures(c: *ui.Context, sys: design.System, calls: *Controller, area: ui.Siz
     defer corner.end();
     if (screen != null and calls.find(.camera, false) != null) VideoTile.view(c, sys, peerTile(calls, "tile-peer", small, true));
     if (call.sharing) {
-        VideoTile.view(c, sys, .{ .key = "tile-share", .label = "Your screen", .size = small, .track = calls.find(.screen, true), .initial = "", .is_screen = true, .is_small = true });
+        VideoTile.view(c, sys, .{ .key = "tile-share", .label = sys.t("Your screen"), .size = small, .track = calls.find(.screen, true), .initial = "", .is_screen = true, .is_small = true });
     }
     if (call.camera_on and call.isLive()) {
-        VideoTile.view(c, sys, .{ .key = "tile-self", .label = "You", .size = small, .track = calls.find(.camera, true), .initial = initialOf(call.own_user), .muted = call.muted, .is_small = true });
+        VideoTile.view(c, sys, .{ .key = "tile-self", .label = sys.t("You"), .size = small, .track = calls.find(.camera, true), .initial = initialOf(call.own_user), .muted = call.muted, .is_small = true });
     }
 }
 
@@ -172,15 +173,15 @@ fn controls(self: *CallView, c: *ui.Context, sys: design.System, calls: *Control
     const row = ui.div(c).row().wFull().h(controls_h).px(8).gap(4).center().bg(sys.tokens.surface_low);
     defer row.end();
     if (!call.isLive()) {
-        if (ui.button(c, "Close", .{ .variant = .primary, .size = 13, .focusable = true }).clicked) calls.dismiss();
+        if (ui.button(c, sys.t("Close"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) calls.dismiss();
         return;
     }
     const connected = call.isConnected();
-    if (control(c, sys, "call-mute", if (call.muted) .microphone_off else .microphone, if (call.muted) "Unmute" else "Mute", if (call.muted) "Turn the microphone on" else "Turn the microphone off", .{ .on = call.muted }).clicked) calls.setMuted(!call.muted);
-    if (control(c, sys, "call-camera", if (call.camera_on) .video else .video_off, if (call.camera_on) "Stop video" else "Video", if (call.camera_on) "Turn the camera off" else "Turn the camera on", .{ .on = call.camera_on }).clicked) calls.setCamera(!call.camera_on);
-    if (control(c, sys, "call-share", .monitor, if (call.sharing) "Stop" else "Share", if (call.sharing) "Stop sharing the screen" else "Share the screen", .{ .on = call.sharing, .enabled = connected }).clicked) calls.setSharing(!call.sharing);
-    if (control(c, sys, "call-hold", if (call.held) .play else .pause, if (call.held) "Resume" else "Hold", if (call.held) "Resume the call" else "Hold the call", .{ .on = call.held, .enabled = connected }).clicked) calls.setHeld(!call.held);
-    const devices = control(c, sys, "call-devices-button", .speaker, "Devices", "Choose devices", .{ .on = self.devices_at != null });
+    if (control(c, sys, "call-mute", if (call.muted) .microphone_off else .microphone, if (call.muted) sys.t("Unmute") else sys.t("Mute"), if (call.muted) sys.t("Turn the microphone on") else sys.t("Turn the microphone off"), .{ .on = call.muted }).clicked) calls.setMuted(!call.muted);
+    if (control(c, sys, "call-camera", if (call.camera_on) .video else .video_off, if (call.camera_on) sys.t("Stop video") else sys.t("Video"), if (call.camera_on) sys.t("Turn the camera off") else sys.t("Turn the camera on"), .{ .on = call.camera_on }).clicked) calls.setCamera(!call.camera_on);
+    if (control(c, sys, "call-share", .monitor, if (call.sharing) sys.t("Stop") else sys.t("Share"), if (call.sharing) sys.t("Stop sharing the screen") else sys.t("Share the screen"), .{ .on = call.sharing, .enabled = connected }).clicked) calls.setSharing(!call.sharing);
+    if (control(c, sys, "call-hold", if (call.held) .play else .pause, if (call.held) sys.t("Resume") else sys.t("Hold"), if (call.held) sys.t("Resume the call") else sys.t("Hold the call"), .{ .on = call.held, .enabled = connected }).clicked) calls.setHeld(!call.held);
+    const devices = control(c, sys, "call-devices-button", .speaker, sys.t("Devices"), sys.t("Choose devices"), .{ .on = self.devices_at != null });
     if (devices.clicked) self.devices_at = if (self.devices_at == null) devices.rect else null;
-    if (control(c, sys, "call-end", .phone_off, "End", "End the call", .{ .danger = true }).clicked) calls.hangup();
+    if (control(c, sys, "call-end", .phone_off, sys.t("End"), sys.t("End the call"), .{ .danger = true }).clicked) calls.hangup();
 }

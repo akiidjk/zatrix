@@ -8,7 +8,7 @@ pub fn view(c: *ui.Context, sys: design.System, calls: *Controller) void {
     if (!calls.call.isRinging()) return;
     const tk = sys.tokens;
     const call = &calls.call;
-    const kind = if (call.video) "Incoming video call" else "Incoming voice call";
+    const kind = if (call.video) sys.t("Incoming video call") else sys.t("Incoming voice call");
     const w = @min(440, c.size.w - 16);
     ui.key(c, "call-banner");
     const card = ui.div(c).fixed().offset((c.size.w - w) / 2, 8).w(w).layer(30).column().p(14).gap(12).rounded(design.radii.md)
@@ -30,10 +30,10 @@ pub fn view(c: *ui.Context, sys: design.System, calls: *Controller) void {
     }
     const buttons = ui.div(c).row().wFull().gap(8).wrapRows(8);
     defer buttons.end();
-    if (ui.button(c, "Accept audio", .{ .variant = .primary, .size = 13, .focusable = true }).clicked) calls.accept(false);
-    if (call.isRinging() and ui.button(c, "Accept video", .{ .variant = if (call.video) .primary else .secondary, .size = 13, .focusable = true }).clicked) calls.accept(true);
-    if (call.isRinging() and ui.button(c, "Decline", .{ .variant = .danger, .size = 13, .focusable = true }).clicked) calls.hangup();
-    if (calls.ringtone.isAudible() and ui.button(c, "Silence", .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) {
+    if (ui.button(c, sys.t("Accept audio"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) calls.accept(false);
+    if (call.isRinging() and ui.button(c, sys.t("Accept video"), .{ .variant = if (call.video) .primary else .secondary, .size = 13, .focusable = true }).clicked) calls.accept(true);
+    if (call.isRinging() and ui.button(c, sys.t("Decline"), .{ .variant = .danger, .size = 13, .focusable = true }).clicked) calls.hangup();
+    if (calls.ringtone.isAudible() and ui.button(c, sys.t("Silence"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) {
         calls.ringtone.silence();
         c.changed = true;
     }

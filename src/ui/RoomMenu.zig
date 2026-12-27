@@ -1,6 +1,7 @@
 //! The menu of a room or a Space, at the pointer after a right-click. It only says what the user
 //! chose, and the workspace does it.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
@@ -122,18 +123,18 @@ pub fn view(self: *RoomMenu, c: *ui.Context, sys: design.System, data: Data) ?Ch
     const title = if (room) |r| r.title else space.?.title;
 
     var entries: std.ArrayList(Entry) = .empty;
-    self.fill(c.alloc(), &entries, room, space, data) catch return null;
+    self.fill(sys, c.alloc(), &entries, room, space, data) catch return null;
     const drawn = c.alloc().alloc(design.MenuEntry, entries.items.len) catch return null;
     for (drawn, entries.items) |*row, entry| row.* = .{
-        .label = entry.label,
+        .label = sys.tr(entry.label),
         .icon = if (entry.act == .turn and !entry.danger) .chevron_right else entry.icon,
         .apart = entry.apart,
         .danger = entry.danger,
     };
     const note: ?Text = switch (self.page) {
-        .leave => if (space != null) "You stay in its rooms." else "You may need an invite to come back.",
+        .leave => if (space != null) sys.t("You stay in its rooms.") else sys.t("You may need an invite to come back."),
         // It can have several tags and still is in one place.
-        .section => c.print("Now in {s}", .{Sections.Section.of(room.?).label()}),
+        .section => sys.fmt(c, "Now in {s}", .{sys.tr(Sections.Section.of(room.?).label())}),
         else => null,
     };
     const it = design.menu(c, sys, "room-menu", self.at, design.clip(title), note, drawn);
@@ -150,15 +151,15 @@ pub fn view(self: *RoomMenu, c: *ui.Context, sys: design.System, data: Data) ?Ch
     }
 }
 
-fn fill(self: *const RoomMenu, a: std.mem.Allocator, out: *std.ArrayList(Entry), room: ?Inbox.Room, space: ?Inbox.Space, data: Data) !void {
+fn fill(self: *const RoomMenu, sys: design.System, a: std.mem.Allocator, out: *std.ArrayList(Entry), room: ?Inbox.Room, space: ?Inbox.Space, data: Data) !void {
     const favourite = if (room) |r| r.favourite else space.?.favourite;
     switch (self.page) {
         .main => {
-            if (space != null) try out.append(a, .{ .label = "Details", .icon = .spaces, .act = .{ .choose = .details } });
-            try out.append(a, .{ .label = "Open", .icon = .forum, .act = .{ .choose = .open } });
-            try out.append(a, .{ .label = if (favourite) "Remove from favourites" else "Add to favourites", .icon = .star, .act = .{ .choose = .{ .favourite = !favourite } } });
-            if (room) |r| try out.append(a, .{ .label = if (r.marked_unread) "Mark as read" else "Mark as unread", .icon = if (r.marked_unread) .check_circle else .inbox, .act = .{ .choose = .{ .marked_unread = !r.marked_unread } } });
-            if (room != null) try out.append(a, .{ .label = "Section", .icon = .folder, .act = .{ .turn = .section } });
+            if (space != null) try out.append(a, .{ .label = i18n.mark("Details"), .icon = .spaces, .act = .{ .choose = .details } });
+            try out.append(a, .{ .label = i18n.mark("Open"), .icon = .forum, .act = .{ .choose = .open } });
+            try out.append(a, .{ .label = if (favourite) i18n.mark("Remove from favourites") else i18n.mark("Add to favourites"), .icon = .star, .act = .{ .choose = .{ .favourite = !favourite } } });
+            if (room) |r| try out.append(a, .{ .label = if (r.marked_unread) i18n.mark("Mark as read") else i18n.mark("Mark as unread"), .icon = if (r.marked_unread) .check_circle else .inbox, .act = .{ .choose = .{ .marked_unread = !r.marked_unread } } });
+            if (room != null) try out.append(a, .{ .label = i18n.mark("Section"), .icon = .folder, .act = .{ .turn = .section } });
             if (space) |s| if (s.favourite) {
                 var at: usize = 0;
                 var count: usize = 0;
@@ -166,34 +167,34 @@ fn fill(self: *const RoomMenu, a: std.mem.Allocator, out: *std.ArrayList(Entry),
                     if (std.mem.eql(u8, other.id, s.id)) at = count;
                     count += 1;
                 };
-                if (at > 0) try out.append(a, .{ .label = "Move up", .icon = .chevron_up, .act = .{ .choose = .{ .move = .up } } });
-                if (at + 1 < count) try out.append(a, .{ .label = "Move down", .icon = .chevron_down, .act = .{ .choose = .{ .move = .down } } });
+                if (at > 0) try out.append(a, .{ .label = i18n.mark("Move up"), .icon = .chevron_up, .act = .{ .choose = .{ .move = .up } } });
+                if (at + 1 < count) try out.append(a, .{ .label = i18n.mark("Move down"), .icon = .chevron_down, .act = .{ .choose = .{ .move = .down } } });
             };
-            if (room) |r| if (r.notify_mode != null) try out.append(a, .{ .label = "Notifications", .icon = .bell, .act = .{ .turn = .notify } });
+            if (room) |r| if (r.notify_mode != null) try out.append(a, .{ .label = i18n.mark("Notifications"), .icon = .bell, .act = .{ .turn = .notify } });
             if (room) |r| {
                 const is_direct = r.direct_user != null;
-                try out.append(a, .{ .label = if (is_direct) "Unmark as Direct Message" else "Mark as Direct Message", .icon = .users, .act = .{ .choose = .{ .direct = !is_direct } } });
+                try out.append(a, .{ .label = if (is_direct) i18n.mark("Unmark as Direct Message") else i18n.mark("Mark as Direct Message"), .icon = .users, .act = .{ .choose = .{ .direct = !is_direct } } });
             }
             if (space) |s| if (s.can_add) {
-                try out.append(a, .{ .label = "Create a room here", .icon = .plus, .apart = true, .act = .{ .choose = .create_room } });
-                try out.append(a, .{ .label = "Add an existing room", .icon = .link, .act = .{ .choose = .add_room } });
+                try out.append(a, .{ .label = i18n.mark("Create a room here"), .icon = .plus, .apart = true, .act = .{ .choose = .create_room } });
+                try out.append(a, .{ .label = i18n.mark("Add an existing room"), .icon = .link, .act = .{ .choose = .add_room } });
             };
-            try out.append(a, .{ .label = "Invite people", .icon = .users, .apart = true, .act = .{ .choose = .invite } });
+            try out.append(a, .{ .label = i18n.mark("Invite people"), .icon = .users, .apart = true, .act = .{ .choose = .invite } });
             if (room != null) for (data.spaces) |s| if (s.can_add) {
-                try out.append(a, .{ .label = "Spaces", .icon = .spaces, .act = .{ .turn = .spaces } });
+                try out.append(a, .{ .label = i18n.mark("Spaces"), .icon = .spaces, .act = .{ .turn = .spaces } });
                 break;
             };
-            try out.append(a, .{ .label = if (space != null) "Space settings" else "Room settings", .icon = .settings, .act = .{ .choose = .settings } });
-            if (room != null) try out.append(a, .{ .label = "Export chat…", .icon = .file_text, .act = .{ .choose = .export_chat } });
-            try out.append(a, .{ .label = "Copy link", .icon = .link, .apart = true, .act = .{ .choose = .copy_link } });
-            try out.append(a, .{ .label = "Copy ID", .icon = .id, .act = .{ .choose = .copy_id } });
-            try out.append(a, .{ .label = if (space != null) "Leave Space" else "Leave room", .icon = .close, .apart = true, .danger = true, .act = .{ .turn = .leave } });
+            try out.append(a, .{ .label = if (space != null) i18n.mark("Space settings") else i18n.mark("Room settings"), .icon = .settings, .act = .{ .choose = .settings } });
+            if (room != null) try out.append(a, .{ .label = i18n.mark("Export chat…"), .icon = .file_text, .act = .{ .choose = .export_chat } });
+            try out.append(a, .{ .label = i18n.mark("Copy link"), .icon = .link, .apart = true, .act = .{ .choose = .copy_link } });
+            try out.append(a, .{ .label = i18n.mark("Copy ID"), .icon = .id, .act = .{ .choose = .copy_id } });
+            try out.append(a, .{ .label = if (space != null) i18n.mark("Leave Space") else i18n.mark("Leave room"), .icon = .close, .apart = true, .danger = true, .act = .{ .turn = .leave } });
         },
         .notify => for ([_]struct { Mode, Text }{
-            .{ .default, "As in the account" },
-            .{ .all, "All messages" },
-            .{ .mentions, "Mentions only" },
-            .{ .mute, "Muted" },
+            .{ .default, i18n.mark("As in the account") },
+            .{ .all, i18n.mark("All messages") },
+            .{ .mentions, i18n.mark("Mentions only") },
+            .{ .mute, i18n.mark("Muted") },
         }) |mode| {
             try out.append(a, .{ .label = mode[1], .icon = if (room.?.notify_mode == mode[0]) .check_circle else .bell, .act = .{ .choose = .{ .notify = mode[0] } } });
         },
@@ -209,9 +210,9 @@ fn fill(self: *const RoomMenu, a: std.mem.Allocator, out: *std.ArrayList(Entry),
                     .act = .{ .choose = .{ .tag = .{ .name = tag, .on = !is_in } } },
                 });
             }
-            try out.append(a, .{ .label = "New section…", .icon = .folder, .act = .{ .choose = .new_section } });
+            try out.append(a, .{ .label = i18n.mark("New section…"), .icon = .folder, .act = .{ .choose = .new_section } });
             try out.append(a, .{
-                .label = "Low priority",
+                .label = i18n.mark("Low priority"),
                 .icon = if (r.low_priority) .check_circle else .chevron_down,
                 .apart = true,
                 .act = .{ .choose = .{ .low_priority = !r.low_priority } },
@@ -220,14 +221,14 @@ fn fill(self: *const RoomMenu, a: std.mem.Allocator, out: *std.ArrayList(Entry),
         .spaces => for (data.spaces) |s| if (s.can_add) {
             const linked = s.lists(room.?.id);
             try out.append(a, .{
-                .label = try std.fmt.allocPrint(a, "{s} {s}", .{ if (linked) "Remove from" else "Add to", design.clip(s.title) }),
+                .label = try std.fmt.allocPrint(a, "{s} {s}", .{ if (linked) sys.t("Remove from") else sys.t("Add to"), design.clip(s.title) }),
                 .icon = if (linked) .check_circle else .plus,
                 .act = .{ .choose = .{ .link = .{ .space = s.id, .linked = !linked } } },
             });
         },
         .leave => {
-            try out.append(a, .{ .label = if (space != null) "Leave this Space" else "Leave this room", .icon = .close, .danger = true, .act = .{ .choose = .leave } });
-            try out.append(a, .{ .label = "Stay", .icon = .chevron_left, .act = .{ .turn = .main } });
+            try out.append(a, .{ .label = if (space != null) i18n.mark("Leave this Space") else i18n.mark("Leave this room"), .icon = .close, .danger = true, .act = .{ .choose = .leave } });
+            try out.append(a, .{ .label = i18n.mark("Stay"), .icon = .chevron_left, .act = .{ .turn = .main } });
         },
     }
 }

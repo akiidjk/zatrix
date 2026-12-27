@@ -1,5 +1,6 @@
 //! All emojis that people choose from, with their names and keywords.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const Text = []const u8;
 
 pub const Entry = struct {
@@ -16,15 +17,15 @@ pub const Category = struct { name: Text, icon: Text };
 
 /// In the order of the data.
 pub const categories = [_]Category{
-    .{ .name = "Smileys & Emotion", .icon = "😀" },
-    .{ .name = "People & Body", .icon = "👋" },
-    .{ .name = "Animals & Nature", .icon = "🐻" },
-    .{ .name = "Food & Drink", .icon = "🍔" },
-    .{ .name = "Travel & Places", .icon = "🚗" },
-    .{ .name = "Activities", .icon = "⚽" },
-    .{ .name = "Objects", .icon = "💡" },
-    .{ .name = "Symbols", .icon = "💯" },
-    .{ .name = "Flags", .icon = "🏁" },
+    .{ .name = i18n.mark("Smileys & Emotion"), .icon = "😀" },
+    .{ .name = i18n.mark("People & Body"), .icon = "👋" },
+    .{ .name = i18n.mark("Animals & Nature"), .icon = "🐻" },
+    .{ .name = i18n.mark("Food & Drink"), .icon = "🍔" },
+    .{ .name = i18n.mark("Travel & Places"), .icon = "🚗" },
+    .{ .name = i18n.mark("Activities"), .icon = "⚽" },
+    .{ .name = i18n.mark("Objects"), .icon = "💡" },
+    .{ .name = i18n.mark("Symbols"), .icon = "💯" },
+    .{ .name = i18n.mark("Flags"), .icon = "🏁" },
 };
 
 /// The longest emoji with a skin tone.

@@ -55,7 +55,7 @@ fn parts(c: *ui.Context, sys: design.System, body: Text, spoilers: Spoilers, sty
     defer box.end();
     c.node(box.index).style.selectable = true;
     // Never the body, which has the hidden text too.
-    withSpoilers(c, sys, spoilers, style) catch ui.text(c, "This message cannot be shown.", .{ .size = style.size, .color = style.color });
+    withSpoilers(c, sys, spoilers, style) catch ui.text(c, sys.t("This message cannot be shown."), .{ .size = style.size, .color = style.color });
 }
 
 fn withSpoilers(c: *ui.Context, sys: design.System, spoilers: Spoilers, style: Style) error{OutOfMemory}!void {
@@ -65,7 +65,8 @@ fn withSpoilers(c: *ui.Context, sys: design.System, spoilers: Spoilers, style: S
     var keys: std.ArrayList(u64) = .empty;
     for (spoilers.segments) |segment| {
         const why = segment.spoiler orelse {
-            try text.appendSlice(a, segment.text);
+            // Of someone, except where `Spoilers` says that it cannot show the message.
+            try text.appendSlice(a, if (spoilers.segments.len == 1) sys.tr(segment.text) else segment.text);
             continue;
         };
         const key = std.hash.Wyhash.hash(keys.items.len, spoilers.message);
@@ -75,8 +76,8 @@ fn withSpoilers(c: *ui.Context, sys: design.System, spoilers: Spoilers, style: S
         if (is_shown) {
             try text.appendSlice(a, segment.text);
         } else if (why.len == 0) {
-            try text.appendSlice(a, "\u{a0}Spoiler\u{a0}");
-        } else try text.print(a, "\u{a0}Spoiler: {s}\u{a0}", .{design.clip(why)});
+            try text.appendSlice(a, sys.t("\u{a0}Spoiler\u{a0}"));
+        } else try text.appendSlice(a, sys.fmt(c, "\u{a0}Spoiler: {s}\u{a0}", .{design.clip(why)}));
         try spans.append(a, .{
             .start = @intCast(start),
             .end = @intCast(text.items.len),
@@ -84,7 +85,7 @@ fn withSpoilers(c: *ui.Context, sys: design.System, spoilers: Spoilers, style: S
             .color = if (is_shown) null else sys.theme.background,
             .background = if (is_shown) sys.tokens.surface_highest else sys.theme.text,
             // Each another one, as NanoUI joins neighbors with the same link.
-            .link = if (spoilers.revealed == null) null else try std.fmt.allocPrint(a, "{s} spoiler {d}", .{ if (is_shown) "Hide" else "Show", keys.items.len }),
+            .link = if (spoilers.revealed == null) null else try std.fmt.allocPrint(a, "{s} spoiler {d}", .{ if (is_shown) sys.t("Hide") else sys.t("Show"), keys.items.len }),
         });
     }
     const clicked = ui.richTextInteractive(c, text.items, spans.items, .{ .size = style.size, .color = style.color, .wrap = true }, .{ .tooltip = .{} }).clicked orelse return;

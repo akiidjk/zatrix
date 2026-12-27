@@ -7,6 +7,7 @@ const std = @import("std");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
 const Inbox = @import("../Inbox.zig");
+const i18n = @import("../i18n.zig");
 const CallSettings = @import("../ui/CallSettings.zig");
 const DirectCall = @import("DirectCall.zig");
 const Devices = @import("Devices.zig");
@@ -231,16 +232,16 @@ fn take(self: *Controller, event: MediaEngine.Event) void {
             if (!self.isBusy()) return;
             const has_other = self.devices.has(lost.kind);
             self.notice = switch (lost.kind) {
-                .microphone => if (has_other) "The microphone was disconnected. Zatrix uses another one." else "The microphone was disconnected. Nobody hears you.",
-                .speaker => if (has_other) "The speaker was disconnected. Zatrix uses another one." else "The speaker was disconnected.",
-                .camera => if (has_other) "The camera was disconnected. Zatrix uses another one." else "The camera was disconnected.",
+                .microphone => if (has_other) i18n.mark("The microphone was disconnected. Zatrix uses another one.") else i18n.mark("The microphone was disconnected. Nobody hears you."),
+                .speaker => if (has_other) i18n.mark("The speaker was disconnected. Zatrix uses another one.") else i18n.mark("The speaker was disconnected."),
+                .camera => if (has_other) i18n.mark("The camera was disconnected. Zatrix uses another one.") else i18n.mark("The camera was disconnected."),
             };
             if (lost.kind == .camera and !has_other) self.setCamera(false);
         },
         .permission_denied => |denied| self.notice = switch (denied.kind) {
-            .microphone => "The system does not let Zatrix use the microphone.",
-            .camera => "The system does not let Zatrix use the camera.",
-            .screen => "The screen is not shared.",
+            .microphone => i18n.mark("The system does not let Zatrix use the microphone."),
+            .camera => i18n.mark("The system does not let Zatrix use the camera."),
+            .screen => i18n.mark("The screen is not shared."),
         },
         .track_added => |track| {
             if (self.tracks.items.len < max_tracks) self.tracks.append(gpa, .{ .id = track.track, .session = track.session, .kind = track.kind, .is_local = track.is_local }) catch {};
@@ -445,7 +446,7 @@ pub fn complete(self: *Controller, action: *const Inbox.Action) bool {
                 return true;
             }
             const servers = if (relay) |found| found.servers else &.{};
-            if (self.call.relay_only and !DirectCall.hasRelay(servers)) self.notice = "Your homeserver offers no relay, and your settings allow no other way.";
+            if (self.call.relay_only and !DirectCall.hasRelay(servers)) self.notice = i18n.mark("Your homeserver offers no relay, and your settings allow no other way.");
             self.apply(self.call.turn(now, servers));
             return true;
         },
@@ -524,7 +525,7 @@ pub fn setPreview(self: *Controller, on: bool) void {
 }
 
 fn fail(self: *Controller) void {
-    self.notice = "The devices could not be opened.";
+    self.notice = i18n.mark("The devices could not be opened.");
 }
 
 /// Signing out: stops the media now and tells the peer. True while the hangup is on its way, for at

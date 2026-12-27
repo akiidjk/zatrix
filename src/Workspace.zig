@@ -1,4 +1,5 @@
 const std = @import("std");
+const i18n = @import("i18n.zig");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const matrix = @import("matrix");
@@ -157,11 +158,11 @@ pub const InspectedDevices = struct {
 
             pub fn label(self: Trust) Text {
                 return switch (self) {
-                    .verified => "Verified",
-                    .not_verified => "Not verified",
-                    .blocked => "Blocked",
-                    .no_encryption => "No encryption",
-                    .unknown => "Unknown",
+                    .verified => i18n.mark("Verified"),
+                    .not_verified => i18n.mark("Not verified"),
+                    .blocked => i18n.mark("Blocked"),
+                    .no_encryption => i18n.mark("No encryption"),
+                    .unknown => i18n.mark("Unknown"),
                 };
             }
         };
@@ -354,6 +355,9 @@ overlay_query: ui.TextBuffer = .{},
 overlay_room: ?u64 = null,
 overlay_hash: u64 = 0,
 command_query: ui.TextBuffer = .{},
+/// The command that Enter runs, among the ones that show.
+command_index: usize = 0,
+command_hash: u64 = 0,
 invite_input: ui.TextBuffer = .{},
 drafts: std.StringHashMapUnmanaged(Draft) = .empty,
 room_states: std.StringHashMapUnmanaged(RoomState) = .empty,
@@ -659,6 +663,23 @@ fn settleNotice(self: *Workspace, c: *ui.Context) void {
     c.frameIn(@floatCast(until - c.time));
 }
 
+/// Of the last frame. Work between two frames leaves texts too.
+fn locale(self: *const Workspace) i18n.Locale {
+    return if (self.system) |system| system.locale else .en;
+}
+
+fn t(self: *const Workspace, comptime source: Text) Text {
+    return self.locale().t(source);
+}
+
+fn fmt(self: *const Workspace, c: *ui.Context, comptime source: Text, args: anytype) Text {
+    return self.locale().fmt(c, source, args);
+}
+
+fn tr(self: *const Workspace, marked: Text) Text {
+    return self.locale().tr(marked);
+}
+
 fn setStagedNotice(self: *Workspace, msg: ?Text) void {
     if (self.staged_notice) |old| gpa.free(old);
     self.staged_notice = if (msg) |m| gpa.dupe(u8, m) catch null else null;
@@ -714,7 +735,7 @@ fn leaveCaption(self: *Workspace) void {
 
 /// Takes over a voice message that was recorded in this room, now or before the user left it.
 fn settleVoice(self: *Workspace, c: *ui.Context, rooms: []const Inbox.Room, room: ?Text) void {
-    if (self.voices.poll(c, room)) |text| self.setStagedNotice(text);
+    if (self.voices.poll(c, room)) |text| self.setStagedNotice(self.tr(text));
     while (self.voices.takeSent()) |kept| self.sendVoice(rooms, kept);
     if (self.isSending()) return;
     const voice = self.voices.takeKept(room orelse return) orelse return;
@@ -731,7 +752,7 @@ fn sendVoice(self: *Workspace, rooms: []const Inbox.Room, taken: VoiceRecording.
     const is_here = std.mem.eql(u8, self.selected orelse "", kept.room);
     const refusal: ?Text = for (rooms) |room| {
         if (!std.mem.eql(u8, room.id, kept.room)) continue;
-        break self.uploadRefusal(room) orelse if (self.upload(room, kept.attachment, null) == null) upload_failed else {
+        break self.uploadRefusal(room) orelse if (self.upload(room, kept.attachment, null) == null) self.tr(upload_failed) else {
             VoiceRecording.free(&kept);
             if (is_here) self.setStagedNotice(null);
             return;
@@ -742,26 +763,26 @@ fn sendVoice(self: *Workspace, rooms: []const Inbox.Room, taken: VoiceRecording.
     self.voices.kept.append(gpa, kept) catch VoiceRecording.free(&kept);
 }
 
-const not_in_call = "Not possible during a call.";
+const not_in_call = i18n.mark("Not possible during a call.");
 
 fn toggleVoice(self: *Workspace, room: Text) void {
-    if (self.calls.isBusy()) return self.setStagedNotice(not_in_call);
+    if (self.calls.isBusy()) return self.setStagedNotice(self.tr(not_in_call));
     if (self.voices.recorder == null) {
-        if (self.staged_attachment != null) return self.setStagedNotice(self.attachRefusal() orelse "Send or remove the attachment first.");
-        if (self.message_actions.active()) return self.setStagedNotice("Send or cancel the reply or edit first.");
+        if (self.staged_attachment != null) return self.setStagedNotice(self.attachRefusal() orelse self.t("Send or remove the attachment first."));
+        if (self.message_actions.active()) return self.setStagedNotice(self.t("Send or cancel the reply or edit first."));
         // The microphone would hear it.
         self.playback.stop();
         self.setStagedNotice(null);
     }
-    if (!self.voices.toggle(room)) self.setStagedNotice("The recording could not start.");
+    if (!self.voices.toggle(room)) self.setStagedNotice(self.t("The recording could not start."));
 }
 
 /// Why nothing can be attached now. A file can be attached again, but nothing brings back a voice message.
 fn attachRefusal(self: *const Workspace) ?Text {
-    if (self.isSending()) return "The attachment before this one is still being sent.";
-    if (self.voices.isIn(self.selected orelse "")) return "Finish the recording first.";
+    if (self.isSending()) return self.t("The attachment before this one is still being sent.");
+    if (self.voices.isIn(self.selected orelse "")) return self.t("Finish the recording first.");
     const att = self.staged_attachment orelse return null;
-    return if (att.voice != null) "Send or remove the voice message first." else null;
+    return if (att.voice != null) self.t("Send or remove the voice message first.") else null;
 }
 
 /// Stages a local file for sending with the composer. Headless-testable seam used by
@@ -773,11 +794,11 @@ pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
     }
     const trimmed = std.mem.trim(u8, path, " \t\r\n");
     if (trimmed.len == 0) {
-        self.setStagedNotice("No file was chosen.");
+        self.setStagedNotice(self.t("No file was chosen."));
         return false;
     }
     const size = ImageCache.readFileSize(io, trimmed) catch {
-        self.setStagedNotice("The file could not be read.");
+        self.setStagedNotice(self.t("The file could not be read."));
         return false;
     };
     const path_copy = gpa.dupe(u8, trimmed) catch return false;
@@ -810,7 +831,7 @@ fn stagePicture(self: *Workspace, png: []u8) void {
     const refusal: ?Text = if (self.attachRefusal()) |text|
         text
     else if (png.len < 24 or !std.mem.eql(u8, ImageCache.contentType(png) orelse "", "image/png"))
-        "The pasted picture could not be read."
+        self.t("The pasted picture could not be read.")
     else
         null;
     if (refusal) |text| {
@@ -841,15 +862,15 @@ fn stagePicture(self: *Workspace, png: []u8) void {
 
 /// Attaches what a paste without text brings: a file, or a picture.
 fn takePaste(self: *Workspace, c: *ui.Context, io: std.Io) void {
-    const failed = "Could not paste.";
+    const failed = self.t("Could not paste.");
     // NanoUI refuses a larger one before it converts it, and returns null as for an empty clipboard.
     c.clipboard.image_limit = Media.max_fetch_bytes;
     if (c.pasteFiles(gpa) catch return self.setStagedNotice(failed)) |paths| {
         defer nanoui.dialog.freePaths(gpa, paths);
-        if (self.stageAttachment(io, paths[0]) and paths.len > 1) self.setStagedNotice("Only one file can be attached at a time. This is the first.");
+        if (self.stageAttachment(io, paths[0]) and paths.len > 1) self.setStagedNotice(self.t("Only one file can be attached at a time. This is the first."));
     } else if (c.pasteImage(session_mod.zeroing_gpa) catch return self.setStagedNotice(failed)) |png| {
         self.stagePicture(png);
-    } else if (c.input.paste_no_text) self.setStagedNotice(std.fmt.comptimePrint("Nothing to paste, or the picture is over {d} MiB.", .{Media.max_fetch_bytes >> 20}));
+    } else if (c.input.paste_no_text) self.setStagedNotice(self.fmt(c, "Nothing to paste, or the picture is over {d} MiB.", .{Media.max_fetch_bytes >> 20}));
 }
 
 fn trackTransfer(self: *Workspace, id: u64, kind: Transfer.Kind, label: Text, cache_key: ?Text, place: Notice.Place) void {
@@ -871,17 +892,17 @@ fn trackTransfer(self: *Workspace, id: u64, kind: Transfer.Kind, label: Text, ca
 }
 
 fn findTransferIndex(self: *const Workspace, id: u64) ?usize {
-    for (self.transfers.items, 0..) |t, i| {
-        if (t.id == id) return i;
+    for (self.transfers.items, 0..) |transfer, i| {
+        if (transfer.id == id) return i;
     }
     return null;
 }
 
 fn hasActiveTransferForKey(self: *const Workspace, cache_key: Text) ?u64 {
-    for (self.transfers.items) |t| {
-        if (t.state != .active) continue;
-        if (t.cache_key) |k| {
-            if (std.mem.eql(u8, k, cache_key)) return t.id;
+    for (self.transfers.items) |transfer| {
+        if (transfer.state != .active) continue;
+        if (transfer.cache_key) |k| {
+            if (std.mem.eql(u8, k, cache_key)) return transfer.id;
         }
     }
     return null;
@@ -898,11 +919,11 @@ pub fn requestFetchMedia(self: *Workspace, source: matrix.media_events.Source, c
         .source = source,
         .content_type = content_type,
     } }) orelse {
-        self.setNotice(self.roomPlace(), .failed, "Could not start the download.");
+        self.setNotice(self.roomPlace(), .failed, self.t("Could not start the download."));
         return null;
     };
     self.trackTransfer(id, .download, label, cache_key, self.roomPlace());
-    self.putNotice(self.roomPlace(), .progress, "Downloading…", true);
+    self.putNotice(self.roomPlace(), .progress, self.t("Downloading…"), true);
     return id;
 }
 
@@ -935,20 +956,20 @@ pub fn requestSaveMedia(self: *Workspace, source: matrix.media_events.Source, pa
         .path = path,
         .overwrite = overwrite,
     } }) orelse {
-        self.setNotice(self.roomPlace(), .failed, "Could not save the file.");
+        self.setNotice(self.roomPlace(), .failed, self.t("Could not save the file."));
         return null;
     };
     self.trackTransfer(id, .save, label, null, self.roomPlace());
-    self.putNotice(self.roomPlace(), .progress, "Saving…", true);
+    self.putNotice(self.roomPlace(), .progress, self.t("Saving…"), true);
     return id;
 }
 
 fn openSaveDialogAndSave(self: *Workspace, source: matrix.media_events.Source, filename: Text) void {
     const picked = nanoui.dialog.save(gpa, .{
-        .title = "Save file",
+        .title = self.t("Save file"),
         .name = filename,
     }) catch {
-        self.setNotice(self.roomPlace(), .failed, "The dialog to save files is not available on this system.");
+        self.setNotice(self.roomPlace(), .failed, self.t("The dialog to save files is not available on this system."));
         return;
     };
     const path = picked orelse return;
@@ -958,11 +979,11 @@ fn openSaveDialogAndSave(self: *Workspace, source: matrix.media_events.Source, f
 
 fn openAttachDialog(self: *Workspace, io: std.Io) void {
     const picked = nanoui.dialog.open(gpa, .{
-        .title = "Attach file",
+        .title = self.t("Attach file"),
         .files = true,
         .multiple = false,
     }) catch {
-        self.setStagedNotice("The dialog to open files is not available on this system.");
+        self.setStagedNotice(self.t("The dialog to open files is not available on this system."));
         return;
     };
     const paths = picked orelse return;
@@ -985,7 +1006,7 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
         return null;
     }
     const id = self.upload(room, att, caption) orelse {
-        self.setStagedNotice(upload_failed);
+        self.setStagedNotice(self.tr(upload_failed));
         return null;
     };
     self.clearStagedAttachment();
@@ -993,17 +1014,17 @@ pub fn sendStagedAttachment(self: *Workspace, room: Inbox.Room, caption: ?Text) 
     return id;
 }
 
-const upload_failed = "Could not start the upload.";
+const upload_failed = i18n.mark("Could not start the upload.");
 
 /// Why no file can go to the room now.
 fn uploadRefusal(self: *Workspace, room: Inbox.Room) ?Text {
-    if (room.tombstone != null) return "This room has been replaced, so the file was not sent.";
+    if (room.tombstone != null) return self.t("This room has been replaced, so the file was not sent.");
     if (!room.encrypted) return null;
-    if (!Inbox.Crypto.enabled) return "This build has no encryption, so the file was not sent.";
+    if (!Inbox.Crypto.enabled) return self.t("This build has no encryption, so the file was not sent.");
     return switch (self.worker.crypto.getStatus()) {
         .ready => null,
-        .locked => "The system keyring is locked, so the file was not sent.",
-        else => "The encryption is not ready, so the file was not sent.",
+        .locked => self.t("The system keyring is locked, so the file was not sent."),
+        else => self.t("The encryption is not ready, so the file was not sent."),
     };
 }
 
@@ -1059,18 +1080,18 @@ fn sendTyped(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, dra
             self.unmark(room.id);
         },
         .request => |request| {
-            const id = self.submitFrom(.ofRoom(room.id), request) orelse return self.setStagedNotice("Could not start the command.");
+            const id = self.submitFrom(.ofRoom(room.id), request) orelse return self.setStagedNotice(self.t("Could not start the command."));
             // Joining goes on like from anywhere else, and opens the room.
             if (request != .join_room) self.commands.put(gpa, id, {}) catch {};
         },
         .leave => {
-            if (!self.worker.ready) return self.setStagedNotice("You cannot leave the room while you are offline.");
+            if (!self.worker.ready) return self.setStagedNotice(self.t("You cannot leave the room while you are offline."));
             self.room_menu.askLeave(c, room.id, c.rects.get(draft.buffer.last_id));
         },
         .help => self.slash.help = true,
-        .usage => |command| return self.setStagedNotice(c.print("Usage: {s}", .{command.usage()})),
-        .unknown => |name| return self.setStagedNotice(c.print("Unknown command /{s}. Type /help or start with // to send a slash.", .{design.clipTo(name, 40)})),
-        .too_long => return self.setStagedNotice("This text is too long for that command."),
+        .usage => |command| return self.setStagedNotice(self.fmt(c, "Usage: {s}", .{command.usage()})),
+        .unknown => |name| return self.setStagedNotice(self.fmt(c, "Unknown command /{s}. Type /help or start with // to send a slash.", .{design.clipTo(name, 40)})),
+        .too_long => return self.setStagedNotice(self.t("This text is too long for that command.")),
     }
     if (parsed != .help) self.slash.help = false;
     draft.buffer.set("");
@@ -1102,7 +1123,7 @@ fn stagedKey(c: *ui.Context, id: u64) Text {
 
 fn setNotifyMode(self: *Workspace, room: Text, mode: Inbox.PushRules.Mode, place: Notice.Place) void {
     const id = self.submitFrom(place, .{ .set_room_notifications = .{ .room_id = room, .mode = mode } }) orelse
-        return self.setNotice(place, .failed, "Could not change notifications.");
+        return self.setNotice(place, .failed, self.t("Could not change notifications."));
     self.echoes.setMode(room, mode, id);
 }
 
@@ -1110,7 +1131,7 @@ fn setNotifyMode(self: *Workspace, room: Text, mode: Inbox.PushRules.Mode, place
 fn setMarked(self: *Workspace, room: Text, unread: bool, place: ?Notice.Place) void {
     const request: Inbox.Action.Request = .{ .set_marked_unread = .{ .room_id = room, .unread = unread } };
     const id = (if (place) |p| self.submitFrom(p, request) else self.worker.submit(request)) orelse {
-        if (place) |p| self.setNotice(p, .failed, "Could not mark the room.");
+        if (place) |p| self.setNotice(p, .failed, self.t("Could not mark the room."));
         return;
     };
     if (place == null) self.submitSilentAction(id);
@@ -1136,7 +1157,7 @@ fn followTo(self: *Workspace, rooms: []const Inbox.Room, room: Inbox.Room) void 
     if (self.follow_action_id != null) return;
     const via: []const Text = if (room.tombstone.?.server) |server| &.{server} else &.{};
     self.follow_action_id = self.submitFrom(.ofRoom(room.id), .{ .join_room = .{ .room = next, .via = via } });
-    if (self.follow_action_id == null) self.setNotice(.ofRoom(room.id), .failed, "Could not join the new room.");
+    if (self.follow_action_id == null) self.setNotice(.ofRoom(room.id), .failed, self.t("Could not join the new room."));
 }
 
 fn awaitRoom(self: *Workspace, id: Text) void {
@@ -1215,14 +1236,14 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         entry.value_ptr.deinit();
     }
     self.drafts.deinit(gpa);
-    for (self.transfers.items) |*t| t.deinit();
+    for (self.transfers.items) |*transfer| transfer.deinit();
     self.transfers.deinit(gpa);
     self.auto_fetched.deinit(gpa);
     self.clearStagedAttachment();
     self.voices.deinit();
     self.setHeldCaption(null);
     if (self.staged_notice) |n| gpa.free(n);
-    if (self.active_thread_root) |t| gpa.free(t);
+    if (self.active_thread_root) |transfer| gpa.free(transfer);
     self.image_cache.deinit();
     self.picture_viewer.deinit();
     self.avatars.deinit();
@@ -1522,7 +1543,7 @@ fn viewFind(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System, ro
 
 pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, messages: []const Inbox.Message, allow_load_older: bool, current_user: ?Text) void {
     const sys = self.system orelse design.presets[0].withCustomization(self.customization);
-    const mention_color = if (c.theme.dark) ui.Color.hex(0xe05252) else ui.Color.hex(0xd14343);
+    const mention_color = sys.tokens.mention;
     // While switching rooms, doing an initial load, or recovering from a failed initial read,
     // keep the placeholder outside the room's `scrollBox` so NanoUI never clamps the room's
     // saved scroll offset to 0 or wipes its unread watermark.
@@ -1535,7 +1556,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
         _ = self.viewFind(c, io, sys, &.{}, &.{}, null);
         const loading = ui.div(c).column().wFull().grow().p(22);
         if (!self.reader.failed) {
-            ui.text(c, "Loading messages…", .{ .color = c.theme.muted });
+            ui.text(c, self.t("Loading messages…"), .{ .color = c.theme.muted });
         }
         loading.end();
         return;
@@ -1616,12 +1637,12 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
                 defer top_bar.end();
                 // It stays once the beginning is reached, so that nothing below it moves.
                 if (self.reader.loading_older) {
-                    ui.text(c, "Loading older messages…", .{ .size = 13, .color = c.theme.muted });
+                    ui.text(c, self.t("Loading older messages…"), .{ .size = 13, .color = c.theme.muted });
                 } else if (!show_load_older and !has_server_gap) {
-                    ui.text(c, "Start of the stored history", .{ .size = 12, .color = c.theme.muted });
+                    ui.text(c, self.t("Start of the stored history"), .{ .size = 12, .color = c.theme.muted });
                 } else if (!show_load_older and self.backfill_action_id != null) {
-                    ui.text(c, "Loading earlier messages…", .{ .size = 13, .color = c.theme.muted });
-                } else if (design.link(c, if (show_load_older) "Load older messages" else "Load earlier messages")) {
+                    ui.text(c, self.t("Loading earlier messages…"), .{ .size = 13, .color = c.theme.muted });
+                } else if (design.link(c, if (show_load_older) self.t("Load older messages") else self.t("Load earlier messages"))) {
                     rs.empty_loads = 0;
                     self.loadHistory(c, room.id);
                 }
@@ -1629,7 +1650,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             }
         ];
         if (planned.day) |day| renderSectionDivider(c, sys.chat.clock.date(c, day), false, mention_color);
-        if (planned.unread) renderSectionDivider(c, "New messages", true, mention_color);
+        if (planned.unread) renderSectionDivider(c, self.t("New messages"), true, mention_color);
 
         const first = row_index == @intFromBool(bar);
         const top_pad: f32 = if (first or planned.day != null or planned.unread) 0 else if (planned.grouped) grp_gap else msg_gap;
@@ -1658,6 +1679,8 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             if (sys.chat.avatars) {
                 const avatar = ui.div(c).size(34, 34).rounded(sys.radius).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center().control();
                 const hit = c.interact(avatar.index, .{});
+                // The name beside it does the same.
+                ui.access.hide(c, avatar.index);
                 self.avatars.view(c, avatar, m.sender, initial(m.sender), 34, sys.radius, 12);
                 avatar.end();
                 if (hit.clicked) self.moderation.open(c, m.sender);
@@ -1666,37 +1689,37 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             const meta = ui.div(c).row().wFull().itemsCenter().gap(8);
             ui.key(c, "sender");
             const sender = ui.div(c).row().control();
-            const sender_hit = c.interact(sender.index, .{});
+            const sender_hit = c.interact(sender.index, .{ .focusable = true });
             c.addA11y(sender.index, .button, m.sender, "", false, true);
             ui.text(c, m.sender, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
             sender.end();
             if (sender_hit.clicked) self.moderation.open(c, m.sender);
             const status_label = switch (m.delivery) {
                 .synced => sys.chat.clock.time(c, m),
-                .pending => "Sending…",
-                .queued_offline => "Queued offline",
-                .sent => "Sent",
-                .failed => "Failed to send",
+                .pending => self.t("Sending…"),
+                .queued_offline => self.t("Queued offline"),
+                .sent => self.t("Sent"),
+                .failed => self.t("Failed to send"),
             };
             ui.text(c, status_label, .{ .size = 11, .color = if (m.delivery == .failed) mention_color else c.theme.muted });
             if (m.edited and !m.redacted) {
-                ui.text(c, "(edited)", .{ .size = 11, .color = c.theme.muted });
+                ui.text(c, self.t("(edited)"), .{ .size = 11, .color = c.theme.muted });
             }
             if (m.encrypted and m.decrypted and m.trust_state != .verified and m.trust_state != .none) {
                 const trust_lbl = switch (m.trust_state) {
-                    .identity_changed => "Identity changed",
-                    .mismatched_sender => "Sender does not match",
-                    .unauthenticated_key => "Backup key",
-                    else => "Unverified",
+                    .identity_changed => self.t("Identity changed"),
+                    .mismatched_sender => self.t("Sender does not match"),
+                    .unauthenticated_key => self.t("Backup key"),
+                    else => self.t("Unverified"),
                 };
                 design.statusChip(c, sys, trust_lbl, if (m.trust_state == .identity_changed or m.trust_state == .mismatched_sender) .danger else .warning);
             } else if (m.encrypted and !m.decrypted and m.decrypt_error != null) {
-                design.statusChip(c, sys, "Unable to decrypt", .warning);
+                design.statusChip(c, sys, self.t("Unable to decrypt"), .warning);
             }
             if (m.delivery == .failed) {
                 if (m.transaction_id) |txn_id| {
                     ui.key(c, txn_id);
-                    if (!self.message_actions.failedMessage(c, m) and design.link(c, "Dismiss")) {
+                    if (!self.message_actions.failedMessage(c, sys, m) and design.link(c, self.t("Dismiss"))) {
                         if (self.worker.dismissOutbox(txn_id)) c.changed = true;
                     }
                 }
@@ -1718,7 +1741,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             body_wrap.end();
             block.end();
         }
-        self.message_actions.trigger(c, m);
+        self.message_actions.trigger(c, sys, m);
         self.message_actions.hover(c, sys, row, m, if (last_box) |r| r.y else null);
         row.end();
         if (readers.get(row_index)) |users| SeenBy.view(c, sys, &self.avatars, members, users);
@@ -1746,9 +1769,9 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
     if (!rs.list.following() and ui.scrollMax(c, rows.id) > 0) {
         const jump_bar = ui.div(c).row().wFull().center().px(18).py(6).bg(c.theme.surface);
         const jump_label = if (rs.unread_below_count > 0)
-            c.print("Jump to latest ({d} new)", .{rs.unread_below_count})
+            self.fmt(c, "Jump to latest ({d} new)", .{rs.unread_below_count})
         else
-            "Jump to latest";
+            self.t("Jump to latest");
         if (ui.button(c, jump_label, .{ .size = 12, .focusable = true }).clicked) rs.list.scrollToEnd(c);
         jump_bar.end();
     }
@@ -1766,7 +1789,7 @@ fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, 
     const block = ui.div(c).row().w(0).grow().gap(8).itemsCenter().wrapRows(4);
     defer block.end();
     ui.text(c, design.clip(m.sender), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
-    ui.text(c, if (pin.event_id == null) "changed the pinned messages." else "pinned a message.", .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant });
+    ui.text(c, if (pin.event_id == null) sys.t("changed the pinned messages.") else sys.t("pinned a message."), .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant });
     ui.text(c, sys.chat.clock.time(c, m), .{ .size = 11, .color = tk.on_surface_variant });
     if (pin.event_id) |event_id| {
         const target: ?Inbox.Message = for (messages) |known| {
@@ -1777,12 +1800,12 @@ fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, 
             ui.text(c, design.clip(known.preview(c.alloc())), .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant, .truncate = .ellipsis });
             quote.end();
         };
-        if (design.textLink(c, "Show message", 12)) {
+        if (design.textLink(c, sys.t("Show message"), 12)) {
             self.search.startJump(room_id, event_id);
             c.changed = true;
         }
     }
-    if (c.size.w >= design.space.compact_breakpoint and design.textLink(c, "All pinned messages", 12)) {
+    if (c.size.w >= design.space.compact_breakpoint and design.textLink(c, sys.t("All pinned messages"), 12)) {
         self.side_panel_open = true;
         self.side_panel_tab = .pinned;
         c.changed = true;
@@ -1917,10 +1940,10 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         // Before the settings of a room, which take every answer about a picture.
         const made = self.create.complete(&self.worker, &act);
         if (made != .other) {
-            var buffer: [160]u8 = undefined;
+            var buffer: [256]u8 = undefined;
             switch (made) {
-                .unlinked => |failed| self.setNotice(.ofRoom(failed.room), .failed, std.fmt.bufPrint(&buffer, "Could not add this room to its Space: {s}. Add it from the menu of the Space.", .{failed.kind.text()}) catch "Could not add this room to its Space."),
-                .without_picture => |kind| self.setNotice(.spaces, .failed, std.fmt.bufPrint(&buffer, "Could not set the picture of the new Space: {s}. Try again in its settings.", .{kind.text()}) catch "Could not set the picture of the new Space."),
+                .unlinked => |failed| self.setNotice(.ofRoom(failed.room), .failed, self.locale().bufPrint(&buffer, "Could not add this room to its Space: {s}. Add it from the menu of the Space.", .{self.tr(failed.kind.text())}) catch self.t("Could not add this room to its Space.")),
+                .without_picture => |kind| self.setNotice(.spaces, .failed, self.locale().bufPrint(&buffer, "Could not set the picture of the new Space: {s}. Try again in its settings.", .{self.tr(kind.text())}) catch self.t("Could not set the picture of the new Space.")),
                 else => {},
             }
             any = true;
@@ -1948,7 +1971,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         if (act.request == .report_event or act.request == .report_user) {
             const is_told = self.report.complete(&act);
             if (outcome != .failed)
-                self.setNotice(self.roomPlace(), .done, "Report sent to the administrators of your homeserver")
+                self.setNotice(self.roomPlace(), .done, self.t("Report sent to the administrators of your homeserver"))
             else if (!is_told) self.failNotice(self.roomPlace(), outcome.failed.kind);
             any = true;
             act.deinit();
@@ -2044,7 +2067,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         }
         const completion = self.spaces.complete(&act);
         if (completion != .other) {
-            if (completion == .notice) self.setNotice(.spaces, .done, completion.notice);
+            if (completion == .notice) self.setNotice(.spaces, .done, self.tr(completion.notice));
             any = true;
             act.deinit();
             idx += 1;
@@ -2072,13 +2095,13 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                     var removed = self.transfers.orderedRemove(ti);
                     removed.deinit();
                     if (kind == .save) {
-                        self.setNotice(place, .done, "File saved");
+                        self.setNotice(place, .done, self.t("File saved"));
                     }
                 } else if (is_invite) {
                     self.invite_input.set("");
-                    self.setNotice(place, .done, "Invitation sent");
+                    self.setNotice(place, .done, self.t("Invitation sent"));
                 } else if (act.request == .pin_message) {
-                    self.setNotice(place, .done, if (act.request.pin_message.pinned) "Message pinned" else "Message unpinned");
+                    self.setNotice(place, .done, if (act.request.pin_message.pinned) self.t("Message pinned") else self.t("Message unpinned"));
                 }
             },
             .backfilled => |b| {
@@ -2089,7 +2112,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             },
             .room_id => |rid| if (is_follow) self.awaitRoom(rid) else {
                 self.queueSelect(rid);
-                self.setNotice(place, .done, "Joined room");
+                self.setNotice(place, .done, self.t("Joined room"));
             },
             // Another person may have been asked about since.
             .devices => |found| if (is_devices) {
@@ -2119,7 +2142,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                         }
                     }
                 }
-                if (!is_silent) self.setNotice(place, .done, "Download finished");
+                if (!is_silent) self.setNotice(place, .done, self.t("Download finished"));
             },
             .sent => {
                 if (transfer_idx) |ti| {
@@ -2128,7 +2151,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 }
                 self.reader.dirty = true;
                 self.media_reader.dirty = true;
-                self.putNotice(place, .done, "File sent", true);
+                self.putNotice(place, .done, self.t("File sent"), true);
             },
             .failed => |fail| {
                 if (transfer_idx) |ti| {
@@ -2136,23 +2159,23 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                         var removed = self.transfers.orderedRemove(ti);
                         removed.deinit();
                     } else {
-                        const t = &self.transfers.items[ti];
-                        t.state = if (fail.kind == .canceled) .canceled else .failed;
-                        t.failure = fail.kind;
-                        if (t.failed_action) |*old| old.deinit();
+                        const transfer = &self.transfers.items[ti];
+                        transfer.state = if (fail.kind == .canceled) .canceled else .failed;
+                        transfer.failure = fail.kind;
+                        if (transfer.failed_action) |*old| old.deinit();
                         if (!act.hasSecrets()) {
-                            t.failed_action = act;
+                            transfer.failed_action = act;
                             moved_action = true;
                         }
                     }
                 }
                 if (act.request == .pin_message and std.mem.eql(u8, act.request.pin_message.room_id, self.selected orelse "")) {
                     is_told = true;
-                    self.message_actions.notice = if (act.request.pin_message.pinned) "Could not pin the message." else "Could not unpin the message.";
+                    self.message_actions.notice = if (act.request.pin_message.pinned) self.t("Could not pin the message.") else self.t("Could not unpin the message.");
                 }
                 if (!is_silent and !is_told) {
-                    var msg_buf: [96]u8 = undefined;
-                    const txt = std.fmt.bufPrint(&msg_buf, "Action failed: {s}", .{fail.kind.text()}) catch "Action failed";
+                    var msg_buf: [256]u8 = undefined;
+                    const txt = self.locale().bufPrint(&msg_buf, "Action failed: {s}", .{self.tr(fail.kind.text())}) catch self.t("Action failed");
                     // The user canceled it, so it is no news.
                     const is_canceled = fail.kind == .canceled;
                     self.putNotice(place, if (is_canceled) .done else .failed, txt, transfer_idx != null);
@@ -2173,15 +2196,15 @@ fn commandDone(self: *Workspace, act: *const Inbox.Action) void {
     const words = SlashCommands.outcome(act.request);
     // The profile page reads the new name when it is shown.
     if (act.request == .set_display_name) self.profile.asked = false;
-    if (act.outcome.? != .failed) return self.setNotice(place, .done, words.done);
-    var buffer: [128]u8 = undefined;
+    if (act.outcome.? != .failed) return self.setNotice(place, .done, self.tr(words.done));
+    var buffer: [256]u8 = undefined;
     const kind = act.outcome.?.failed.kind;
-    self.setNotice(place, .failed, std.fmt.bufPrint(&buffer, "Could not {s}: {s}", .{ words.failed, kind.text() }) catch "The command failed");
+    self.setNotice(place, .failed, self.locale().bufPrint(&buffer, "Could not {s}: {s}", .{ self.tr(words.failed), self.tr(kind.text()) }) catch self.t("The command failed"));
 }
 
 fn failNotice(self: *Workspace, place: Notice.Place, kind: Inbox.Action.Failure.Kind) void {
-    var buffer: [96]u8 = undefined;
-    self.setNotice(place, .failed, std.fmt.bufPrint(&buffer, "Action failed: {s}", .{kind.text()}) catch "Action failed");
+    var buffer: [256]u8 = undefined;
+    self.setNotice(place, .failed, self.locale().bufPrint(&buffer, "Action failed: {s}", .{self.tr(kind.text())}) catch self.t("Action failed"));
 }
 
 /// A device was renamed or removed, or that failed. The server knows how it is now, also after an
@@ -2198,8 +2221,8 @@ fn deviceChanged(self: *Workspace, act: *const Inbox.Action) void {
         self.settings.devices.is_selecting = false;
         self.settings.devices.selected.clearRetainingCapacity();
         const count = act.request.remove_devices.device_ids.len;
-        var buffer: [48]u8 = undefined;
-        self.setNotice(.settings, .done, if (count == 1) "Device removed" else std.fmt.bufPrint(&buffer, "{d} devices removed", .{count}) catch "Devices removed");
+        var buffer: [64]u8 = undefined;
+        self.setNotice(.settings, .done, if (count == 1) self.t("Device removed") else self.locale().bufPrint(&buffer, "{d} devices removed", .{count}) catch self.t("Devices removed"));
     } else if (outcome == .failed and !is_told) self.failNotice(.settings, outcome.failed.kind);
 }
 
@@ -2209,7 +2232,7 @@ fn accountChanged(self: *Workspace, act: *const Inbox.Action) void {
     if (outcome == .done) {
         // The others may be signed out.
         self.own_devices.wanted = true;
-        self.setNotice(.settings, .done, "Password changed");
+        self.setNotice(.settings, .done, self.t("Password changed"));
     } else if (outcome == .failed and outcome.failed.kind != .canceled and !is_told) self.failNotice(.settings, outcome.failed.kind);
 }
 
@@ -2299,13 +2322,24 @@ fn hasDialog(self: *const Workspace) bool {
         self.polls.open != null or self.report.user_id != null or self.source.is_open;
 }
 
+fn isModal(self: *const Workspace) bool {
+    return self.hasDialog() or self.quick_switcher_open or self.command_palette_open;
+}
+
 /// Whether anything does that takes the keyboard and the pointer from the conversation.
 fn isCovered(self: *const Workspace) bool {
-    return self.hasDialog() or self.quick_switcher_open or self.command_palette_open or self.room_menu.id != null or self.create_menu.at != null or
+    return self.isModal() or self.room_menu.id != null or self.create_menu.at != null or
         self.calls.is_full or self.picture_viewer.shown != null or self.playback.expanded or self.moderation.member != null;
 }
 
+/// As the shortcut does, which the menu bar of macOS takes for itself.
+pub fn askSettings(self: *Workspace, c: *ui.Context) void {
+    if (self.settings.is_open) self.closeSettings(c) else if (!self.hasDialog()) self.openSettings(c, null);
+}
+
 fn openSettings(self: *Workspace, c: *ui.Context, tab: ?Settings.Tab) void {
+    // Their fields are gone.
+    if (self.quick_switcher_open or self.command_palette_open) c.focus = 0;
     self.quick_switcher_open = false;
     self.command_palette_open = false;
     self.settings.is_open = true;
@@ -2320,12 +2354,17 @@ fn closeSettings(self: *Workspace, c: *ui.Context) void {
     c.changed = true;
 }
 
+/// Remembers what has the keyboard, for once the dialog is gone. The first of several counts.
+fn coverFocus(self: *Workspace, c: *ui.Context) void {
+    if (self.dialog_focus == null) self.dialog_focus = c.focus;
+    c.focus = 0;
+}
+
 /// Takes the keyboard from what a dialog covers, and gives it back once the dialog is gone.
 fn settleFocus(self: *Workspace, c: *ui.Context) void {
-    if (self.hasDialog()) {
+    if (self.isModal()) {
         if (self.dialog_focus != null) return;
-        self.dialog_focus = c.focus;
-        c.focus = 0;
+        self.coverFocus(c);
         // Its keys would come first.
         self.playback.volume_at = null;
     } else if (self.dialog_focus) |id| {
@@ -2336,6 +2375,7 @@ fn settleFocus(self: *Workspace, c: *ui.Context) void {
 
 fn openQuickSwitcher(self: *Workspace, c: *ui.Context) void {
     self.closeSettings(c);
+    self.coverFocus(c);
     self.quick_switcher_open = true;
     self.overlay_query.set("");
     self.overlay_query.focus();
@@ -2403,6 +2443,8 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
         self.command_palette_open = !self.command_palette_open;
         self.quick_switcher_open = false;
         if (self.command_palette_open) {
+            self.coverFocus(c);
+            self.command_index = 0;
             self.command_query.set("");
             self.command_query.focus();
         }
@@ -2488,9 +2530,9 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
     {
         const heading = ui.div(c).row().grow().minW(0).h(24).px(4).itemsCenter().gap(4).rounded(sys.radius).hover(tk.surface_high).control();
         defer heading.end();
-        ui.access.describe(c, heading.index, .{ .role = .button, .label = c.print("{s} {s}, {d}", .{ if (is_folded) "Show" else "Fold", section.label(), rooms.len }) });
+        ui.access.describe(c, heading.index, .{ .role = .button, .label = c.print("{s} {s}, {d}", .{ if (is_folded) sys.t("Show") else sys.t("Fold"), sys.tr(section.label()), rooms.len }) });
         design.icon(c, if (is_folded) .chevron_right else .chevron_down, 12, tk.on_surface_variant);
-        ui.text(c, section.label(), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, sys.tr(section.label()), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.text(c, c.print("{d}", .{rooms.len}), .{ .size = 11, .color = tk.on_surface_variant });
         if (is_folded) {
             var unread: u64 = 0;
@@ -2501,7 +2543,7 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
                 unread += room.notification_count;
                 mentions += room.highlight_count;
             }
-            if (mentions > 0) design.badge(c, c.print("@{d}", .{mentions}), tk.mention, tk.on_mention, null) else if (unread > 0) design.badge(c, c.print("{d} new", .{unread}), tk.surface_highest, sys.theme.text, null) else if (marked) design.unreadDot(c, sys);
+            if (mentions > 0) design.badge(c, c.print("@{d}", .{mentions}), tk.mention, tk.on_mention, null) else if (unread > 0) design.badge(c, sys.fmt(c, "{d} new", .{unread}), tk.surface_highest, sys.theme.text, null) else if (marked) design.unreadDot(c, sys);
         }
         if (c.interact(heading.index, .{ .focusable = true }).clicked) {
             // A filter shows what is folded, so nothing would happen now.
@@ -2513,8 +2555,8 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
     if (!is_live) return;
     switch (section.kind) {
         .favourites, .custom, .low_priority => {},
-        .direct => if (design.iconButton(c, "sb-new-message", .message_plus, false, sys, "New message")) self.new_message.open(c, ""),
-        .rooms => if (design.iconButton(c, "sb-new-room", .plus, self.create_menu.at != null, sys, "Create or join a room")) self.create_menu.open(c, .rooms),
+        .direct => if (design.iconButton(c, "sb-new-message", .message_plus, false, sys, sys.t("New message"))) self.new_message.open(c, ""),
+        .rooms => if (design.iconButton(c, "sb-new-room", .plus, self.create_menu.at != null, sys, sys.t("Create or join a room"))) self.create_menu.open(c, .rooms),
     }
 }
 
@@ -2531,7 +2573,7 @@ fn setTag(self: *Workspace, c: *const ui.Context, change: Inbox.Action.SetTag) v
     if (self.submitFrom(self.herePlace(c), .{ .set_tag = change })) |action_id|
         self.echoes.setTag(change, action_id)
     else
-        self.setNotice(self.herePlace(c), .failed, "Could not change the section.");
+        self.setNotice(self.herePlace(c), .failed, self.t("Could not change the section."));
 }
 
 /// A favourite has no low priority, and the other way round. `room` is null for a Space.
@@ -2570,7 +2612,7 @@ fn markDirect(self: *Workspace, c: *const ui.Context, room: Inbox.Room, me: Text
         if (!std.mem.eql(u8, member.user_id, me)) break member.user_id;
     } else me;
     if (self.submitFrom(self.herePlace(c), .{ .mark_direct = .{ .room_id = room.id, .user_id = if (on) other else null } }) == null)
-        self.setNotice(self.herePlace(c), .failed, "Could not change the direct messages.");
+        self.setNotice(self.herePlace(c), .failed, self.t("Could not change the direct messages."));
 }
 
 fn viewNewSection(self: *Workspace, c: *ui.Context, sys: design.System) void {
@@ -2610,7 +2652,7 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System
         .move => |way| self.moveSpace(c, spaces, id, way == .up),
         .direct => |on| if (room) |r| self.markDirect(c, r, me, on),
         .notify => |mode| self.setNotifyMode(id, mode, self.herePlace(c)),
-        .link => |link| if (self.submitFrom(self.herePlace(c), .{ .link_child = .{ .space_id = link.space, .room_id = id, .linked = link.linked } }) == null) self.setNotice(self.herePlace(c), .failed, "Could not change the Space."),
+        .link => |link| if (self.submitFrom(self.herePlace(c), .{ .link_child = .{ .space_id = link.space, .room_id = id, .linked = link.linked } }) == null) self.setNotice(self.herePlace(c), .failed, sys.t("Could not change the Space.")),
         .create_room, .add_room => self.create.open(c, if (choice == .create_room) .room else .add_rooms, id),
         .invite, .settings => self.manage(id, if (choice == .invite) .invite else .general),
         .export_chat => self.openExport(c, io, id),
@@ -2618,12 +2660,10 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System
         .copy_id => c.clipboard.write(c.clipboard.ctx, id),
         .leave => if (self.submitFrom(self.herePlace(c), .{ .leave_room = .{ .room_id = id } })) |action_id| {
             if (!is_space) self.echoes.leave(id, action_id);
-        } else self.setNotice(self.herePlace(c), .failed, "Could not leave."),
+        } else self.setNotice(self.herePlace(c), .failed, sys.t("Could not leave.")),
     }
     c.changed = true;
 }
-
-const create_label = "Create or join";
 
 fn viewCreateMenu(self: *Workspace, c: *ui.Context, sys: design.System, space: ?Inbox.Space, is_live: bool) void {
     if (self.quick_switcher_open or self.command_palette_open or self.hasDialog()) return self.create_menu.close(c);
@@ -2726,7 +2766,7 @@ fn viewSpacesRail(
     const rail = ui.div(c).column().w(design.space.rail).hFull().bg(tk.surface_lowest).py(12).itemsCenter().gap(8);
     defer rail.end();
 
-    if (design.railButton(c, "rail-home", .home, null, self.main_view == .home or (self.main_view == .timeline and self.space_id == null and self.room_filter != .direct), 0, false, sys, "Home")) {
+    if (design.railButton(c, "rail-home", .home, null, self.main_view == .home or (self.main_view == .timeline and self.space_id == null and self.room_filter != .direct), 0, false, sys, sys.t("Home"))) {
         if (self.space_id != null or self.room_filter != .all) {
             self.selectSpace(null);
             self.room_filter = .all;
@@ -2767,17 +2807,17 @@ fn viewSpacesRail(
         }
     }
     ui.div(c).w(24).h(1).bg(tk.surface_highest).end();
-    if (design.railButton(c, "rail-dms", .forum, null, self.main_view == .timeline and self.space_id == null and self.room_filter == .direct, 0, false, sys, "Direct messages")) {
+    if (design.railButton(c, "rail-dms", .forum, null, self.main_view == .timeline and self.space_id == null and self.room_filter == .direct, 0, false, sys, sys.t("Direct messages"))) {
         // From another screen or a Space, the first click never turns the filter off.
         const on = self.main_view == .timeline and self.space_id == null and self.room_filter == .direct;
         self.leaveSpace(c);
         self.room_filter = if (on) .all else .direct;
         self.main_view = .timeline;
     }
-    if (design.railButton(c, "rail-notifications", .bell, null, self.main_view == .notifications, total_mentions, false, sys, "Notifications")) {
+    if (design.railButton(c, "rail-notifications", .bell, null, self.main_view == .notifications, total_mentions, false, sys, sys.t("Notifications"))) {
         self.main_view = if (self.main_view == .notifications) .timeline else .notifications;
     }
-    if (design.railButton(c, "rail-add-space", .plus, null, self.create.is_open and self.create.kind == .space, 0, true, sys, "New Space")) self.create.open(c, .space, null);
+    if (design.railButton(c, "rail-add-space", .plus, null, self.create.is_open and self.create.kind == .space, 0, true, sys, sys.t("New Space"))) self.create.open(c, .space, null);
 }
 
 fn showsSide(self: *const Workspace, tab: SideTab) bool {
@@ -2846,11 +2886,11 @@ fn viewSidePanel(
     // Tabs, as high as the room header
     {
         const hdr = ui.div(c).row().wFull().h(48).px(8).itemsCenter().gap(4).bg(tk.surface_low);
-        if (design.tabButton(c, "sp-details", "Details", self.side_panel_tab == .details, sys)) self.side_panel_tab = .details;
-        if (design.tabButton(c, "sp-members", "Members", self.side_panel_tab == .members, sys)) self.side_panel_tab = .members;
-        if (design.tabButton(c, "sp-media", "Media", self.side_panel_tab == .files, sys)) self.side_panel_tab = .files;
-        if (design.tabButton(c, "sp-threads", "Threads", self.side_panel_tab == .threads, sys)) self.side_panel_tab = .threads;
-        if (design.tabButton(c, "sp-pinned", "Pinned", self.side_panel_tab == .pinned, sys)) self.side_panel_tab = .pinned;
+        if (design.tabButton(c, "sp-details", sys.t("Details"), self.side_panel_tab == .details, sys)) self.side_panel_tab = .details;
+        if (design.tabButton(c, "sp-members", sys.t("Members"), self.side_panel_tab == .members, sys)) self.side_panel_tab = .members;
+        if (design.tabButton(c, "sp-media", sys.t("Media"), self.side_panel_tab == .files, sys)) self.side_panel_tab = .files;
+        if (design.tabButton(c, "sp-threads", sys.t("Threads"), self.side_panel_tab == .threads, sys)) self.side_panel_tab = .threads;
+        if (design.tabButton(c, "sp-pinned", sys.t("Pinned"), self.side_panel_tab == .pinned, sys)) self.side_panel_tab = .pinned;
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -2895,7 +2935,7 @@ fn viewSidePanel(
 
     switch (self.side_panel_tab) {
         .details => {
-            ui.text(c, "Room", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("Room"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             const card = design.sectionCard(c, sys);
             const t_row = ui.div(c).row().wFull().itemsCenter().gap(8);
             design.lockOr(c, sys, room.encrypted, .tag, 16);
@@ -2905,22 +2945,22 @@ fn viewSidePanel(
             const chip_row = ui.div(c).row().wFull().gap(6).wrapRows(4);
             if (!is_preview and room.joined_member_count > 0) {
                 const mc = room.joined_member_count;
-                design.statusChip(c, sys, c.print("{d} {s}", .{ mc, if (mc == 1) "member" else "members" }), .neutral);
+                design.statusChip(c, sys, sys.count(c, mc, "1 member", "{d} members"), .neutral);
             }
-            if (is_preview) design.statusChip(c, sys, "Preview", .neutral);
+            if (is_preview) design.statusChip(c, sys, sys.t("Preview"), .neutral);
             chip_row.end();
             card.end();
 
             if (!is_preview) {
                 const mgmt = design.sectionCard(c, sys);
-                ui.text(c, "Room management", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+                ui.text(c, sys.t("Room management"), .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
                 const inv_submitted = ui.textField(c, &self.invite_input, .{
                     .placeholder = "@user:server.org",
                     .width = .fill,
                     .size = 12,
                 }).submitted;
                 self.trackEditId(self.invite_input.last_id);
-                const inv_clicked = ui.button(c, if (self.invite_action_id != null) "Inviting…" else "Invite user", .{
+                const inv_clicked = ui.button(c, if (self.invite_action_id != null) sys.t("Inviting…") else sys.t("Invite user"), .{
                     .variant = .primary,
                     .width = .fill,
                     .size = 12,
@@ -2931,15 +2971,15 @@ fn viewSidePanel(
                     if (target.len > 0) {
                         if (self.worker.inviteUser(room.id, target)) |aid| {
                             self.invite_action_id = aid;
-                            self.setNotice(.ofRoom(room.id), .progress, "Sending invitation…");
+                            self.setNotice(.ofRoom(room.id), .progress, sys.t("Sending invitation…"));
                         } else {
-                            self.setNotice(.ofRoom(room.id), .failed, "Could not send invitation.");
+                            self.setNotice(.ofRoom(room.id), .failed, sys.t("Could not send invitation."));
                         }
                         c.changed = true;
                     }
                 }
                 design.hLine(c, tk.outline_variant);
-                if (ui.button(c, if (self.leave_action_id != null) "Leaving…" else "Leave room", .{
+                if (ui.button(c, if (self.leave_action_id != null) sys.t("Leaving…") else sys.t("Leave room"), .{
                     .variant = .danger,
                     .width = .fill,
                     .size = 12,
@@ -2949,7 +2989,7 @@ fn viewSidePanel(
                         self.leave_action_id = aid;
                         self.echoes.leave(room.id, aid);
                     } else {
-                        self.setNotice(.ofRoom(room.id), .failed, "Could not leave room.");
+                        self.setNotice(.ofRoom(room.id), .failed, sys.t("Could not leave room."));
                     }
                     c.changed = true;
                 }
@@ -2962,22 +3002,22 @@ fn viewSidePanel(
             };
 
             const actions = design.sectionCard(c, sys);
-            ui.text(c, "More", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
-            if (!is_preview and ui.button(c, if (room.favourite) "Remove from favourites" else "Add to favourites", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+            ui.text(c, sys.t("More"), .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+            if (!is_preview and ui.button(c, if (room.favourite) sys.t("Remove from favourites") else sys.t("Add to favourites"), .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.setPriority(c, room.id, room, .favourite, !room.favourite);
                 c.changed = true;
             }
-            if (!is_preview and ui.button(c, "Members and access", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+            if (!is_preview and ui.button(c, sys.t("Members and access"), .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.manage(room.id, .general);
                 c.changed = true;
             }
-            if (ui.button(c, "Media and files", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+            if (ui.button(c, sys.t("Media and files"), .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.openMedia(c);
             }
-            if (ui.button(c, "Rooms and Spaces", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+            if (ui.button(c, sys.t("Rooms and Spaces"), .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.main_view = .space_overview;
             }
-            if (ui.button(c, "Connection", .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
+            if (ui.button(c, sys.t("Connection"), .{ .variant = .ghost, .width = .fill, .size = 12, .focusable = true }).clicked) {
                 self.openSettings(c, .connection);
             }
             actions.end();
@@ -2987,13 +3027,13 @@ fn viewSidePanel(
         },
         .members => {
             self.are_members_drawn = true;
-            ui.text(c, "Room members", .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("Room members"), .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
             if (is_preview) {
                 const sample_members = [_][3][]const u8{
                     .{ "ER", "Morgan", "@elena:zatrix.dev" },
                     .{ "MV", "Sam", "@mvance:matrix.org" },
                     .{ "ST", "Kim", "@sora:zatrix.dev" },
-                    .{ initial(user_id), user_id, "You" },
+                    .{ initial(user_id), user_id, sys.t("You") },
                 };
                 for (sample_members) |m| {
                     ui.key(c, m[1]);
@@ -3013,14 +3053,14 @@ fn viewSidePanel(
                 const row = ui.div(c).row().wFull().gap(10).itemsCenter().control();
                 const own_hit = c.interact(row.index, .{ .focusable = true });
                 const presence = self.presence.own(&self.worker, user_id);
-                c.addA11y(row.index, .button, if (presence) |entry| c.print("You (signed in), {s}", .{Presence.label(entry)}) else "You (signed in)", "", false, true);
+                c.addA11y(row.index, .button, if (presence) |entry| sys.fmt(c, "You (signed in), {s}", .{sys.tr(Presence.label(entry))}) else sys.t("You (signed in)"), "", false, true);
                 const av = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
                 self.avatars.view(c, av, user_id, initial(user_id), 28, sys.radius, 10);
                 if (presence) |entry| Presence.mark(c, sys, entry.presence, 28);
                 av.end();
                 const col = ui.div(c).column().grow().gap(1);
                 ui.text(c, user_id, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-                ui.text(c, "You (signed in)", .{ .size = 11, .color = tk.on_surface_variant });
+                ui.text(c, sys.t("You (signed in)"), .{ .size = 11, .color = tk.on_surface_variant });
                 col.end();
                 row.end();
                 if (own_hit.clicked) self.moderation.open(c, user_id);
@@ -3035,11 +3075,11 @@ fn viewSidePanel(
                     if (Moderation.person(c, sys, &self.avatars, member.user_id, member.display_name)) self.moderation.open(c, member.user_id);
                     if (crypto_ready) {
                         const act_row = ui.div(c).row().wFull().gap(6);
-                        if (ui.button(c, "Verify", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                        if (ui.button(c, sys.t("Verify"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                             self.verification.start(&self.worker, .{ .request_room_verification = .{ .user_id = member.user_id, .room_id = room.id } });
                             c.changed = true;
                         }
-                        if (ui.button(c, "Devices", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                        if (ui.button(c, sys.t("Devices"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                             self.readDevices(member.user_id, .ofRoom(room.id));
                             c.changed = true;
                         }
@@ -3049,7 +3089,7 @@ fn viewSidePanel(
                         if (std.mem.eql(u8, insp.user_id, member.user_id)) {
                             design.hLine(c, tk.outline_variant);
                             if (insp.devices.len == 0) {
-                                ui.text(c, "No devices reported.", .{ .size = 11, .color = tk.on_surface_variant });
+                                ui.text(c, sys.t("No devices reported."), .{ .size = 11, .color = tk.on_surface_variant });
                             } else {
                                 for (insp.devices) |dev| {
                                     ui.key(c, c.print("dev:{s}", .{dev.device_id}));
@@ -3057,13 +3097,13 @@ fn viewSidePanel(
                                     ui.text(c, dev.name(), .{ .size = 11, .truncate = .ellipsis });
                                     Devices.trustChip(c, sys, dev.trust());
                                     drow.end();
-                                    if (ui.button(c, if (dev.blocked) "Unblock" else "Block device", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                                    if (ui.button(c, if (dev.blocked) sys.t("Unblock") else sys.t("Block device"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                                         _ = self.submitFrom(.ofRoom(room.id), .{ .set_device_trust = .{ .user_id = member.user_id, .device_id = dev.device_id, .trust = if (dev.blocked) .unset else .blacklisted } });
                                         c.changed = true;
                                     }
-                                    if (dev.failed) ui.text(c, "That did not work. Try again.", .{ .size = 11, .color = tk.warning, .wrap = true });
+                                    if (dev.failed) ui.text(c, sys.t("That did not work. Try again."), .{ .size = 11, .color = tk.warning, .wrap = true });
                                 }
-                                ui.text(c, "A blocked device gets no new message keys from you. It can still read what it already received.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                                ui.text(c, sys.t("A blocked device gets no new message keys from you. It can still read what it already received."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
                             }
                         }
                     }
@@ -3071,7 +3111,7 @@ fn viewSidePanel(
                 }
                 if (self.managed_id == null) self.moderation.others(c, sys);
                 if (other_count == 0) {
-                    ui.text(c, "Other room members are not listed here yet.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                    ui.text(c, sys.t("Other room members are not listed here yet."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
                 }
             }
         },
@@ -3080,7 +3120,7 @@ fn viewSidePanel(
             self.renderTransferBar(c, io, sys, true);
         },
         .pinned => {
-            ui.text(c, "Pinned messages", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("Pinned messages"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             if (is_preview) {
                 const card = design.sectionCard(c, sys);
                 ui.text(c, "Pinned in Zatrix design", .{ .size = 12, .weight = .semibold });
@@ -3088,7 +3128,7 @@ fn viewSidePanel(
                 card.end();
             } else if (room.pinned_event_ids.len == 0) {
                 const card = design.sectionCard(c, sys);
-                ui.text(c, "No pinned messages in this room.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+                ui.text(c, sys.t("No pinned messages in this room."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
                 card.end();
             } else {
                 for (room.pinned_event_ids) |eid| {
@@ -3111,16 +3151,16 @@ fn viewSidePanel(
                         ui.text(c, msg.preview(c.alloc()), .{ .size = 12, .color = sys.theme.text, .wrap = true });
                     } else {
                         ui.text(c, eid, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-                        ui.text(c, "This message is older than the loaded ones.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                        ui.text(c, sys.t("This message is older than the loaded ones."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
                     }
                     const act_row = ui.div(c).row().wFull().gap(6);
-                    if (ui.button(c, "Show message", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                    if (ui.button(c, sys.t("Show message"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                         self.search.startJump(room.id, eid);
                         self.main_view = .timeline;
                         c.changed = true;
                     }
                     if (self.moderation.state()) |found_state| if (found_state.pin != .denied) {
-                        if (ui.button(c, "Unpin", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                        if (ui.button(c, sys.t("Unpin"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                             _ = self.worker.submit(.{ .pin_message = .{ .room_id = room.id, .event_id = eid, .pinned = false } });
                             c.changed = true;
                         }
@@ -3145,6 +3185,8 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     const tk = sys.tokens;
     const forward = self.message_actions.forward;
     const ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
+    // What is behind cannot be reached with Tab.
+    c.focusable_ids.clearRetainingCapacity();
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
     defer backdrop.end();
     const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
@@ -3169,21 +3211,20 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
         index = ((index orelse 0) + if (key == .up) matches - 1 else 1) % matches;
         moved = true;
     };
-    const field = ui.textField(c, &self.overlay_query, .{ .placeholder = if (forward == null) "Go to a room…" else "Forward to a room…", .width = .fill, .size = 13 });
+    const field = ui.textField(c, &self.overlay_query, .{ .placeholder = if (forward == null) sys.t("Go to a room…") else sys.t("Forward to a room…"), .width = .fill, .size = 13 });
     self.trackEditId(self.overlay_query.last_id);
-    if (design.iconButton(c, "qs-close", .close, false, sys, "Close (Escape)")) {
+    if (design.iconButton(c, "qs-close", .close, false, sys, sys.t("Close (Escape)"))) {
         self.quick_switcher_open = false;
     }
     bar.end();
     if (forward) |f| if (f.encrypted) {
         const note = ui.div(c).wFull().px(12).pb(8);
-        ui.text(c, "This message is encrypted. In a room without a lock, the server can read it.", .{ .size = 11, .color = tk.warning, .wrap = true });
+        ui.text(c, sys.t("This message is encrypted. In a room without a lock, the server can read it."), .{ .size = 11, .color = tk.warning, .wrap = true });
         note.end();
     };
     design.hLine(c, tk.outline_variant);
 
     const list = ui.div(c).column().wFull().maxH(280).scrollY().p(6).gap(2);
-    const list_id = list.c.node(list.index).id;
     var count: usize = 0;
     for (rooms) |room| {
         if (!switches(room, q, forward != null, ready)) continue;
@@ -3192,11 +3233,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
         count += 1;
         ui.key(c, c.print("qs:{s}", .{room.id}));
         const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).bg(if (current) tk.surface_highest else tk.surface_low).hover(tk.surface_high).control();
-        if (moved and current) if (c.rects.get(c.node(row.index).id)) |r| if (c.rects.get(list_id)) |box| {
-            const scroll = c.scroll.get(list_id) orelse 0;
-            if (r.y < box.y) ui.setScrollOffset(c, list_id, .y, @max(0, scroll - (box.y - r.y) - 6));
-            if (r.y + r.h > box.y + box.h) ui.setScrollOffset(c, list_id, .y, scroll + (r.y + r.h - box.y - box.h) + 6);
-        };
+        if (moved and current) scrollIntoView(c, list, row);
         design.icon(c, if (room.encrypted) .lock else .tag, 14, if (room.encrypted) tk.lock else tk.on_surface_variant);
         ui.text(c, room.title, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
         ui.spacer(c);
@@ -3206,14 +3243,14 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
             design.badge(c, c.print("{d}", .{room.notification_count}), tk.surface_high, sys.theme.text, tk.outline_variant);
         } else if (room.marked_unread) design.unreadDot(c, sys);
         row.end();
-        design.describeRoom(c, row, room.encrypted, room.marked_unread, null);
+        design.describeRoom(c, sys, row, room.encrypted, room.marked_unread, current, null);
         // Enter never sends a message to a room nobody named.
-        if (row.clicked() or (field.submitted and current and (forward == null or q.len > 0 or index != null))) {
+        if (c.interact(row.index, .{ .focusable = true }).clicked or (field.submitted and current and (forward == null or q.len > 0 or index != null))) {
             if (forward) |f| {
                 if (self.echoes.send(io, &self.worker, room.id, .{ .body = f.body }))
-                    self.setStagedNotice(c.print("Forwarded to {s}", .{room.title}))
+                    self.setStagedNotice(sys.fmt(c, "Forwarded to {s}", .{room.title}))
                 else
-                    self.setStagedNotice("Could not forward the message.");
+                    self.setStagedNotice(sys.t("Could not forward the message."));
             } else {
                 self.queueSelect(room.id);
                 self.show_room = true;
@@ -3224,59 +3261,90 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
         }
     }
     if (count == 0) {
-        ui.text(c, "No matching rooms", .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("No matching rooms"), .{ .size = 12, .color = tk.on_surface_variant });
     }
     list.end();
 }
 
+/// By where both were in the last frame.
+fn scrollIntoView(c: *ui.Context, list: ui.Div, row: ui.Div) void {
+    const id = list.id();
+    const r = c.rects.get(row.id()) orelse return;
+    const box = c.rects.get(id) orelse return;
+    const scroll = c.scroll.get(id) orelse 0;
+    if (r.y < box.y) ui.setScrollOffset(c, id, .y, @max(0, scroll - (box.y - r.y) - 6));
+    if (r.y + r.h > box.y + box.h) ui.setScrollOffset(c, id, .y, scroll + (r.y + r.h - box.y - box.h) + 6);
+}
+
 fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System, preset: *usize) void {
     const tk = sys.tokens;
+    // What is behind cannot be reached with Tab.
+    c.focusable_ids.clearRetainingCapacity();
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
     defer backdrop.end();
     const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
     defer modal.end();
 
-    const bar = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8);
-    design.icon(c, .search, 16, tk.on_surface_variant);
-    _ = ui.textField(c, &self.command_query, .{ .placeholder = "Type a command…", .width = .fill, .size = 13 });
-    self.trackEditId(self.command_query.last_id);
-    if (design.iconButton(c, "cp-close", .close, false, sys, "Close (Escape)")) {
-        self.command_palette_open = false;
-    }
-    bar.end();
-    design.hLine(c, tk.outline_variant);
-
     const Cmd = struct { label: []const u8, hint: []const u8, id: usize };
     const cmds = [_]Cmd{
-        .{ .label = "Open settings", .hint = "Ctrl+,", .id = 0 },
-        .{ .label = "Next theme", .hint = "Theme", .id = 1 },
-        .{ .label = "Open rooms and Spaces", .hint = "Spaces", .id = 2 },
-        .{ .label = "Media and files", .hint = "Media", .id = 3 },
-        .{ .label = "Open connection status", .hint = "Status", .id = 4 },
-        .{ .label = "Toggle side panel", .hint = "Panel", .id = 5 },
-        .{ .label = "Open threads", .hint = "Threads", .id = 6 },
-        .{ .label = "Clear room filters", .hint = "Filter", .id = 7 },
-        .{ .label = "Search messages", .hint = "All rooms", .id = 8 },
-        .{ .label = "Find in this room", .hint = "Ctrl+F", .id = 11 },
-        .{ .label = "Export chat…", .hint = "File", .id = 12 },
-        .{ .label = "Create poll…", .hint = "Room", .id = 13 },
-        .{ .label = "New message", .hint = "Direct", .id = 9 },
-        .{ .label = "Notifications", .hint = "Unread", .id = 10 },
+        .{ .label = sys.t("Open settings"), .hint = sys.keys(","), .id = 0 },
+        .{ .label = sys.t("Next theme"), .hint = sys.t("Theme"), .id = 1 },
+        .{ .label = sys.t("Open rooms and Spaces"), .hint = sys.t("Spaces"), .id = 2 },
+        .{ .label = sys.t("Media and files"), .hint = sys.t("Media"), .id = 3 },
+        .{ .label = sys.t("Open connection status"), .hint = sys.t("Status"), .id = 4 },
+        .{ .label = sys.t("Toggle side panel"), .hint = sys.t("Panel"), .id = 5 },
+        .{ .label = sys.t("Open threads"), .hint = sys.t("Threads"), .id = 6 },
+        .{ .label = sys.t("Clear room filters"), .hint = sys.t("Filter"), .id = 7 },
+        .{ .label = sys.t("Search messages"), .hint = sys.t("All rooms"), .id = 8 },
+        .{ .label = sys.t("Find in this room"), .hint = sys.keys("F"), .id = 11 },
+        .{ .label = sys.t("Export chat…"), .hint = sys.t("File"), .id = 12 },
+        .{ .label = sys.t("Create poll…"), .hint = sys.t("Room"), .id = 13 },
+        .{ .label = sys.t("New message"), .hint = sys.t("Direct"), .id = 9 },
+        .{ .label = sys.t("Notifications"), .hint = sys.t("Unread"), .id = 10 },
     };
 
-    const list = ui.div(c).column().wFull().maxH(300).scrollY().p(6).gap(2);
-    const q = self.command_query.text();
+    const q = c.print("{s}", .{std.mem.trim(u8, self.command_query.text(), " ")});
+    var shown: std.ArrayList(Cmd) = .empty;
     for (cmds) |cmd| {
         if (cmd.id == 11 and self.selected == null) continue;
         if (cmd.id == 13 and !self.canPoll()) continue;
         if (cmd.id == 12 and (self.selected == null or !self.worker.loaded)) continue;
         if (q.len > 0 and std.ascii.findIgnoreCase(cmd.label, q) == null) continue;
+        shown.append(c.alloc(), cmd) catch break;
+    }
+    const query_hash = std.hash.Wyhash.hash(0, q);
+    if (query_hash != self.command_hash) self.command_index = 0;
+    self.command_hash = query_hash;
+    var moved = false;
+    if (shown.items.len > 0) {
+        self.command_index = @min(self.command_index, shown.items.len - 1);
+        if (design.takeListKey(c, false)) |key| {
+            self.command_index = (self.command_index + if (key == .up) shown.items.len - 1 else 1) % shown.items.len;
+            moved = true;
+        }
+    }
+
+    const bar = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8);
+    design.icon(c, .search, 16, tk.on_surface_variant);
+    const field = ui.textField(c, &self.command_query, .{ .placeholder = sys.t("Type a command…"), .width = .fill, .size = 13 });
+    self.trackEditId(self.command_query.last_id);
+    if (design.iconButton(c, "cp-close", .close, false, sys, sys.t("Close (Escape)"))) {
+        self.command_palette_open = false;
+    }
+    bar.end();
+    design.hLine(c, tk.outline_variant);
+
+    const list = ui.div(c).column().wFull().maxH(300).scrollY().p(6).gap(2);
+    for (shown.items, 0..) |cmd, at| {
+        const current = at == self.command_index;
         ui.key(c, c.print("cmd:{d}", .{cmd.id}));
-        const row = ui.div(c).row().wFull().px(10).py(8).itemsCenter().justifyBetween().rounded(sys.radius).hover(tk.surface_high).control();
+        const row = ui.div(c).row().wFull().px(10).py(8).itemsCenter().justifyBetween().rounded(sys.radius).bg(if (current) tk.surface_highest else tk.surface_low).hover(tk.surface_high).control();
+        if (moved and current) scrollIntoView(c, list, row);
         ui.text(c, cmd.label, .{ .size = 13, .weight = .medium });
         design.kbdTag(c, sys, cmd.hint);
         row.end();
-        if (row.clicked()) {
+        ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ cmd.label, cmd.hint }), .selected = current });
+        if (c.interact(row.index, .{ .focusable = true }).clicked or (field.submitted and current)) {
             self.command_palette_open = false;
             switch (cmd.id) {
                 0 => self.openSettings(c, null),
@@ -3444,8 +3512,8 @@ pub fn viewLink(self: *Workspace, c: *ui.Context, sys: design.System) void {
     const text = self.link.get() orelse return;
     const is_valid = if (DeepLink.parse(c.alloc(), text)) |_| true else |_| false;
     if (is_valid and self.canFollow()) return;
-    const words = if (is_valid) "A Matrix link opens once your rooms are here." else "This Matrix link is not valid.";
-    if (!design.statusBanner(c, sys, .link, words, if (is_valid) "Cancel" else "Dismiss", if (is_valid) .info else .warning)) return;
+    const words = if (is_valid) sys.t("A Matrix link opens once your rooms are here.") else sys.t("This Matrix link is not valid.");
+    if (!design.statusBanner(c, sys, .link, words, if (is_valid) sys.t("Cancel") else sys.t("Dismiss"), if (is_valid) .info else .warning)) return;
     self.link.clear();
     c.changed = true;
 }
@@ -3654,7 +3722,7 @@ fn viewSettings(
             },
             .open_page => |id| {
                 const url = self.own_devices.pageUrl(c.alloc(), id);
-                if (url == null or !MessageText.open_url(url.?)) self.setNotice(.settings, .failed, "The browser could not be opened.");
+                if (url == null or !MessageText.open_url(url.?)) self.setNotice(.settings, .failed, system.t("The browser could not be opened."));
                 c.changed = true;
             },
             .retry_crypto => self.retryCrypto(c),
@@ -3678,7 +3746,7 @@ fn viewSettings(
             c.changed = true;
         },
         .unignore => |user| {
-            if (self.submitFrom(.settings, .{ .set_ignored_user = .{ .user_id = user, .ignored = false } }) == null) self.setNotice(.settings, .failed, "Could not send the request.");
+            if (self.submitFrom(.settings, .{ .set_ignored_user = .{ .user_id = user, .ignored = false } }) == null) self.setNotice(.settings, .failed, system.t("Could not send the request."));
             c.changed = true;
         },
         .none => {},
@@ -3874,8 +3942,8 @@ pub fn view(
 
     // Persistent status alert banners
     if (self.worker.storage_failed or self.worker.offline) {
-        const msg = if (self.worker.storage_failed) "The local storage cannot be opened" else "Offline. Rooms show what is stored on this device.";
-        if (design.statusBanner(c, system, if (self.worker.storage_failed) .warning else .wifi_off, msg, "Retry", .danger)) {
+        const msg = if (self.worker.storage_failed) self.t("The local storage cannot be opened") else self.t("Offline. Rooms show what is stored on this device.");
+        if (design.statusBanner(c, system, if (self.worker.storage_failed) .warning else .wifi_off, msg, self.t("Retry"), .danger)) {
             self.worker.retry();
             self.reader.dirty = true;
             c.changed = true;
@@ -3883,7 +3951,7 @@ pub fn view(
     }
     if (session != null) self.viewLink(c, system);
     if (self.worker.save_warning) {
-        _ = design.statusBanner(c, system, .warning, session_mod.save_warning_message, null, .warning);
+        _ = design.statusBanner(c, system, .warning, system.tr(session_mod.save_warning_message), null, .warning);
     }
 
     if (session != null and !(self.settings.is_open and self.settings.tab == .encryption) and self.setup.banner(c, system)) self.openSettings(c, .encryption);
@@ -3909,7 +3977,11 @@ pub fn view(
 
     // Over the pages, the last one on top.
     if (self.calls.isShown() and !self.calls.is_full and has_picture) self.call_overlay.view(c, system, &self.calls, call_area.?);
+    const over: u32 = @intCast(c.nodes.items.len);
     if (self.calls.isShown() and self.calls.is_full) self.call_view.view(c, system, &self.calls, &self.settings.calls) else self.call_view.devices_at = null;
+    if (self.main_view == .timeline and !self.isModal()) self.message_actions.floating(c, system);
+    // The timeline, the thread panel and the menu all can ask for it.
+    if (self.message_actions.forward != null and !self.quick_switcher_open) self.openQuickSwitcher(c);
     if (session) |s| {
         if (self.main_view == .timeline and !self.quick_switcher_open and !self.command_palette_open and !self.hasDialog())
             self.viewUserCard(c, system, rooms, active, s.user_id);
@@ -3960,9 +4032,12 @@ pub fn view(
         self.avatars.room = &m.room.avatars;
         if (self.moderation.view(c, system, m.room.*, user_id)) self.closeManaged(c) else self.viewUserCard(c, system, rooms, m.room.*, user_id);
     };
-    // It is not for screen readers either.
-    if (self.hasDialog() or self.calls.is_full or self.create_menu.at != null or self.room_menu.id != null) ui.access.hide(c, body.index);
     self.viewPicture(c, system);
+    // What is under it is not for screen readers either.
+    if (c.nodes.items.len > over) {
+        var under = c.node(c.node(body.index).parent).first_child;
+        while (under < over) : (under = c.node(under).next) ui.access.hide(c, under);
+    }
     if (session != null) CallBanner.view(c, system, &self.calls);
     self.settleSetup(c, io);
     return action;
@@ -3981,7 +4056,7 @@ fn settleCall(self: *Workspace, c: *ui.Context, io: std.Io, me: Text) void {
     }
     if (self.playback.was_refused) {
         self.playback.was_refused = false;
-        self.setStagedNotice(not_in_call);
+        self.setStagedNotice(self.tr(not_in_call));
     }
     // Only while the user looks at it.
     if (calls.is_previewing and !(self.settings.is_open and self.settings.tab == .calls)) calls.setPreview(false);
@@ -4010,8 +4085,8 @@ fn viewCallButtons(self: *Workspace, c: *ui.Context, sys: design.System, room: I
     const peer = self.callee(room) orelse return false;
     // One call at a time. The other rooms have the picture or the bar for it.
     if (self.calls.call.isLive()) return false;
-    if (design.iconButton(c, "hdr-call", .phone, false, sys, "Start a voice call")) self.calls.place(room.id, peer, false);
-    if (!self.calls.call.isLive() and design.iconButton(c, "hdr-video", .video, false, sys, "Start a video call")) self.calls.place(room.id, peer, true);
+    if (design.iconButton(c, "hdr-call", .phone, false, sys, sys.t("Start a voice call"))) self.calls.place(room.id, peer, false);
+    if (!self.calls.call.isLive() and design.iconButton(c, "hdr-video", .video, false, sys, sys.t("Start a video call"))) self.calls.place(room.id, peer, true);
     return true;
 }
 
@@ -4076,37 +4151,37 @@ fn viewPages(
             ui.text(c, if (session == null) "Zatrix Core" else "Zatrix", .{ .size = 14, .weight = .semibold, .truncate = .ellipsis });
             design.badge(c, if (session == null) "v0.1" else c.print("{d}", .{rooms.len}), tk.surface_high, tk.on_surface_variant, null);
             ui.spacer(c);
-            if (!compact and design.kbdButton(c, "sb-qs", "Ctrl+K", system, "Quick switcher (Ctrl+K)")) {
+            if (!compact and design.kbdButton(c, "sb-qs", system.keys("K"), system, system.fmt(c, "Quick switcher ({s})", .{system.keys("K")}))) {
                 self.openQuickSwitcher(c);
             }
             // It has what the rail offers in a wide window too.
-            if (compact and design.iconButton(c, "sb-create-m", .plus, self.create_menu.at != null, system, create_label)) self.create_menu.open(c, .all);
+            if (compact and design.iconButton(c, "sb-create-m", .plus, self.create_menu.at != null, system, system.t("Create or join"))) self.create_menu.open(c, .all);
             heading.end();
         }
         design.hLine(c, tk.outline_variant);
         if (space) |selected_space| {
             const row = ui.div(c).row().wFull().px(12).py(6).itemsCenter().gap(8);
             const is_on = self.main_view == .space_overview;
-            const overview = ui.div(c).row().grow().px(8).py(6).gap(8).itemsCenter().rounded(system.radius).bg(if (is_on) tk.surface_high else tk.surface_low).hover(tk.surface_high).control().tooltip("Space overview", .{});
-            ui.access.describe(c, overview.index, .{ .role = .button, .label = "Space overview", .selected = is_on });
+            const overview = ui.div(c).row().grow().px(8).py(6).gap(8).itemsCenter().rounded(system.radius).bg(if (is_on) tk.surface_high else tk.surface_low).hover(tk.surface_high).control().tooltip(system.t("Space overview"), .{});
+            ui.access.describe(c, overview.index, .{ .role = .button, .label = system.t("Space overview"), .selected = is_on });
             if (selected_space.avatar_url) |url| self.avatars.space(c, system, url, selected_space.title, 20) else design.icon(c, .spaces, 14, tk.on_surface_variant);
             ui.text(c, design.clip(selected_space.title), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
             overview.end();
             if (c.interact(overview.index, .{ .focusable = true }).clicked) self.main_view = .space_overview;
-            const all = design.link(c, "Show all");
+            const all = design.link(c, system.t("Show all"));
             row.end();
             if (all) self.leaveSpace(c);
         }
 
         {
             const controls = ui.div(c).column().wFull().p(10).gap(8);
-            _ = ui.textField(c, &self.query, .{ .placeholder = "Filter rooms…", .width = .fill, .size = system.control });
+            _ = ui.textField(c, &self.query, .{ .placeholder = system.t("Filter rooms…"), .width = .fill, .size = system.control });
             self.trackEditId(self.query.last_id);
             if (self.room_filter == .direct) {
                 const bar = ui.div(c).row().wFull().px(8).py(4).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-                ui.text(c, "Direct messages only", .{ .size = 11, .weight = .medium, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.text(c, system.t("Direct messages only"), .{ .size = 11, .weight = .medium, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 ui.spacer(c);
-                if (design.iconButton(c, "rf-clear", .close, false, system, "Show all rooms")) {
+                if (design.iconButton(c, "rf-clear", .close, false, system, system.t("Show all rooms"))) {
                     self.room_filter = .all;
                 }
                 bar.end();
@@ -4151,7 +4226,7 @@ fn viewPages(
                 const draft_sub: ?Text = if (!current) blk: {
                     const d = self.drafts.get(room.id) orelse break :blk null;
                     const txt = std.mem.trim(u8, d.buffer.text(), " \t\r\n");
-                    break :blk if (txt.len > 0) c.print("[Draft] {s}", .{design.clip(txt)}) else null;
+                    break :blk if (txt.len > 0) system.fmt(c, "[Draft] {s}", .{design.clip(txt)}) else null;
                 } else null;
                 const sub: ?Text = draft_sub orelse if (session == null) sampleSubtitle(room.id) else null;
                 const ts: ?Text = if (session == null) sampleTimestamp(room.id) else null;
@@ -4175,9 +4250,9 @@ fn viewPages(
                     if (presence) |entry| entry.presence else null,
                 );
                 row.end();
-                design.describeRoom(c, row, room.encrypted, room.marked_unread, if (presence) |entry| Presence.label(entry) else null);
+                design.describeRoom(c, system, row, room.encrypted, room.marked_unread, current, if (presence) |entry| system.tr(Presence.label(entry)) else null);
                 if (session != null and row.secondaryClicked()) self.openRoomMenu(c, room.id);
-                if (row.clicked()) {
+                if (c.interact(row.index, .{ .focusable = true }).clicked) {
                     if (!current) self.queueSelect(room.id) else self.opened(room.id);
                     self.show_room = true;
                     self.main_view = .timeline;
@@ -4189,11 +4264,11 @@ fn viewPages(
         if (shown.len == 0) {
             if (session != null and self.room_filter == .direct and self.query.text().len == 0) {
                 const empty = ui.div(c).column().wFull().p(16).itemsCenter().gap(10);
-                ui.text(c, "No direct messages yet", .{ .size = 12, .weight = .semibold });
-                if (ui.button(c, "Start one", .{ .variant = .primary, .size = 12, .focusable = true }).clicked) self.new_message.open(c, "");
+                ui.text(c, system.t("No direct messages yet"), .{ .size = 12, .weight = .semibold });
+                if (ui.button(c, system.t("Start one"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked) self.new_message.open(c, "");
                 empty.end();
             } else if (rooms.len > 0) {
-                if (OnboardingEmpty.emptyFilter(c, system, "No matching rooms", "Nothing matches the search and the filters.", "Clear filters")) {
+                if (OnboardingEmpty.emptyFilter(c, system, system.t("No matching rooms"), system.t("Nothing matches the search and the filters."), system.t("Clear filters"))) {
                     self.query.set("");
                     self.room_filter = .all;
                     self.selectSpace(null);
@@ -4201,7 +4276,7 @@ fn viewPages(
                 }
             } else if (self.worker.rooms.items.len == 0 and self.worker.isBusy() and !self.worker.ready) {
                 const skel = ui.div(c).column().wFull().p(6).gap(6);
-                ui.text(c, "Loading rooms…", .{ .size = 12, .color = c.theme.muted });
+                ui.text(c, system.t("Loading rooms…"), .{ .size = 12, .color = c.theme.muted });
                 design.skeletonRoomRow(c, "skel-0", system, 1.0);
                 design.skeletonRoomRow(c, "skel-1", system, 0.72);
                 design.skeletonRoomRow(c, "skel-2", system, 0.48);
@@ -4209,8 +4284,8 @@ fn viewPages(
             } else {
                 const empty = ui.div(c).column().wFull().p(16).itemsCenter().gap(6);
                 design.icon(c, .inbox, 20, tk.on_surface_variant);
-                ui.text(c, "No rooms yet", .{ .size = 12, .weight = .semibold, .color = system.theme.text });
-                ui.text(c, "Join a room or write to someone, and it shows here.", .{ .size = 11, .color = c.theme.muted, .wrap = true, .text_align = .center });
+                ui.text(c, system.t("No rooms yet"), .{ .size = 12, .weight = .semibold, .color = system.theme.text });
+                ui.text(c, system.t("Join a room or write to someone, and it shows here."), .{ .size = 11, .color = c.theme.muted, .wrap = true, .text_align = .center });
                 empty.end();
             }
         }
@@ -4222,12 +4297,12 @@ fn viewPages(
         };
         const is_degraded = self.reader.failed or keys_closed or self.worker.outbox_failure != null;
         const sync_dot = if (self.worker.storage_failed or self.worker.offline) tk.@"error" else if (is_degraded) tk.warning else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
-        const sync_label = if (session == null) "Preview" else if (self.worker.storage_failed) "Storage unavailable" else if (self.worker.offline) "Offline" else if (self.reader.failed) "Showing cached messages" else if (keys_closed) "Keys not open" else if (self.worker.outbox_failure != null) "Messages waiting" else if (self.worker.ready) "Synced" else "Syncing…";
+        const sync_label = if (session == null) system.t("Preview") else if (self.worker.storage_failed) system.t("Storage unavailable") else if (self.worker.offline) system.t("Offline") else if (self.reader.failed) system.t("Showing cached messages") else if (keys_closed) system.t("Keys not open") else if (self.worker.outbox_failure != null) system.t("Messages waiting") else if (self.worker.ready) system.t("Synced") else system.t("Syncing…");
         if (self.worker.storage_failed or self.worker.offline or is_degraded) {
             design.hLine(c, tk.outline_variant);
             const strip = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(6).bg(tk.surface_lowest);
             design.icon(c, if (self.worker.offline) .wifi_off else .warning, 13, sync_dot);
-            if (design.textLink(c, "Connection details", 11)) self.openSettings(c, .connection);
+            if (design.textLink(c, system.t("Connection details"), 11)) self.openSettings(c, .connection);
             strip.end();
         }
         design.hLine(c, tk.outline_variant);
@@ -4235,13 +4310,13 @@ fn viewPages(
             // Trouble goes first.
             const is_synced = session != null and self.worker.ready and !self.worker.storage_failed and !self.worker.offline and !is_degraded;
             const presence = if (is_synced) self.presence.own(&self.worker, user_id) else null;
-            const status_label = if (presence) |entry| Presence.words(c, entry) else sync_label;
+            const status_label = if (presence) |entry| Presence.words(c, system, entry) else sync_label;
             const dock = ui.div(c).row().wFull().px(8).py(8).itemsCenter().gap(4).bg(tk.surface_lowest);
             defer dock.end();
             {
                 ui.key(c, "dock-account");
                 const account = ui.div(c).row().grow().minW(0).px(6).py(4).itemsCenter().gap(8).rounded(system.radius).hover(tk.surface_high).tooltip(c.print("{s} · {s}", .{ user_id, status_label }), .{}).control();
-                ui.access.describe(c, account.index, .{ .role = .button, .label = c.print("Account, {s}, {s}", .{ user_id, status_label }) });
+                ui.access.describe(c, account.index, .{ .role = .button, .label = system.fmt(c, "Account, {s}, {s}", .{ user_id, status_label }) });
                 const hit = c.interact(account.index, .{ .focusable = true });
                 {
                     const av = ui.div(c).size(32, 32).roundedFull().bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
@@ -4265,14 +4340,14 @@ fn viewPages(
             }
             const actions = ui.div(c).row().itemsCenter().gap(2);
             if (compact) {
-                if (design.iconButton(c, "sb-spaces-m", .spaces, false, system, "Spaces")) self.main_view = .space_overview;
-                if (design.iconButton(c, "sb-notifications-m", .bell, false, system, "Notifications")) self.main_view = .notifications;
-                if (design.iconButton(c, "sb-settings-m", .settings, false, system, "Settings")) self.openSettings(c, null);
+                if (design.iconButton(c, "sb-spaces-m", .spaces, false, system, system.t("Spaces"))) self.main_view = .space_overview;
+                if (design.iconButton(c, "sb-notifications-m", .bell, false, system, system.t("Notifications"))) self.main_view = .notifications;
+                if (design.iconButton(c, "sb-settings-m", .settings, false, system, system.t("Settings"))) self.openSettings(c, null);
             } else {
-                if (design.iconButton(c, "dock-theme", .contrast, false, system, "Next theme")) {
+                if (design.iconButton(c, "dock-theme", .contrast, false, system, system.t("Next theme"))) {
                     design.cycleTheme(c, preset, &self.customization);
                 }
-                if (design.iconButton(c, "dock-settings", .settings, false, system, "Settings (Ctrl+,)")) self.openSettings(c, null);
+                if (design.iconButton(c, "dock-settings", .settings, false, system, system.fmt(c, "Settings ({s})", .{system.keys(",")}))) self.openSettings(c, null);
             }
             actions.end();
         }
@@ -4368,10 +4443,10 @@ fn viewPages(
                     const id = self.worker.submit(request);
                     self.spaces.submitted(request, id);
                     if (request == .join_room) {
-                        if (id == null) self.setNotice(.spaces, .failed, "Could not send the request.") else self.setNotice(.spaces, .progress, "Joining room…");
+                        if (id == null) self.setNotice(.spaces, .failed, system.t("Could not send the request.")) else self.setNotice(.spaces, .progress, system.t("Joining room…"));
                     }
                     if (request == .update_space_children) {
-                        if (id) |action_id| self.echoes.setChildren(request.update_space_children, action_id) else self.setNotice(.spaces, .failed, "Could not change the Space.");
+                        if (id) |action_id| self.echoes.setChildren(request.update_space_children, action_id) else self.setNotice(.spaces, .failed, system.t("Could not change the Space."));
                     }
                     c.changed = true;
                 },
@@ -4383,7 +4458,7 @@ fn viewPages(
             self.handleMedia(c, self.media.viewFull(
                 c,
                 system,
-                if (active) |r| r.title else "Workspace",
+                if (active) |r| r.title else system.t("Workspace"),
                 self.media_reader.messages.items,
                 self.olderMedia(),
                 &self.image_cache,
@@ -4415,7 +4490,7 @@ fn viewPages(
                         self.main_view = .timeline;
                         c.frameIn(0);
                         break;
-                    } else self.setNotice(.search, .failed, "You are no longer in that room.");
+                    } else self.setNotice(.search, .failed, system.t("You are no longer in that room."));
                     c.changed = true;
                 },
             }
@@ -4439,10 +4514,10 @@ fn viewPages(
                     defer gpa.free(local_path);
                     _ = self.stageAttachment(io, local_path);
                 } else {
-                    self.setStagedNotice("Drop a local file to attach it.");
+                    self.setStagedNotice(system.t("Drop a local file to attach it."));
                 }
             } else {
-                self.setStagedNotice("Drop a local file to attach it.");
+                self.setStagedNotice(system.t("Drop a local file to attach it."));
             }
         }
     }
@@ -4451,16 +4526,11 @@ fn viewPages(
         if (!compact and self.side_panel_open and active != null) {
             self.viewSidePanel(c, io, system, active.?, user_id, session == null);
         }
-        if (!self.quick_switcher_open and !self.command_palette_open and !self.hasDialog()) self.message_actions.floating(c, system);
-        // After the timeline, the thread panel and the menu, which all can ask for it.
-        if (self.message_actions.forward != null and !self.quick_switcher_open) {
-            self.openQuickSwitcher(c);
-        }
     }
 
     const room = active orelse {
         const empty = ui.div(c).sizeFull().center();
-        ui.text(c, "Your messages show here", .{ .color = c.theme.muted });
+        ui.text(c, system.t("Your messages show here"), .{ .color = c.theme.muted });
         empty.end();
         return;
     };
@@ -4469,11 +4539,11 @@ fn viewPages(
     {
         const tight_header = !compact and self.side_panel_open and c.size.w < 1200;
         const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact or tight_header) 6 else 12).px(if (compact or tight_header) 10 else 16).bg(tk.surface_lowest);
-        if (compact and design.link(c, "Rooms")) self.show_room = false;
+        if (compact and design.link(c, system.t("Rooms"))) self.show_room = false;
         const presence = if (session == null) null else if (Presence.partner(room)) |other| self.worker.presenceOf(other) else null;
         const crypto_status = self.worker.crypto.getStatus();
         const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
-        const room_status = if (session == null) (sampleTopic(room.id) orelse "Preview") else if (room.encrypted and !can_send_encrypted) "Read only" else "";
+        const room_status = if (session == null) (sampleTopic(room.id) orelse system.t("Preview")) else if (room.encrypted and !can_send_encrypted) system.t("Read only") else "";
         if (!compact) {
             const left = ui.div(c).row().grow().minW(0).itemsCenter().gap(10).clip();
             {
@@ -4498,27 +4568,27 @@ fn viewPages(
                     const dot_col = if (self.worker.offline or self.worker.storage_failed) tk.warning else tk.success;
                     ui.div(c).size(6, 6).roundedFull().bg(dot_col).end();
                     const metric = if (session == null)
-                        "14 members"
+                        system.count(c, 14, "1 member", "{d} members")
                     else if (self.worker.offline)
-                        "Offline"
+                        system.t("Offline")
                     else if (room.joined_member_count > 0)
-                        c.print("{d} {s}", .{ room.joined_member_count, if (room.joined_member_count == 1) "member" else "members" })
+                        system.count(c, room.joined_member_count, "1 member", "{d} members")
                     else
-                        "Online";
+                        system.t("Online");
                     ui.text(c, metric, .{ .size = 11, .color = tk.on_surface_variant });
                     status_grp.end();
                 }
                 if (session != null) self.viewKnockBadge(c, system, room.id);
                 _ = self.viewCallButtons(c, system, room, session != null);
-                if (design.iconButton(c, "hdr-search", .search, self.find.is_open, system, "Find in this room (Ctrl+F)")) {
+                if (design.iconButton(c, "hdr-search", .search, self.find.is_open, system, system.fmt(c, "Find in this room ({s})", .{system.keys("F")}))) {
                     if (self.find.is_open) self.closeFind(c) else self.openFind(c);
                 }
-                if (design.iconButton(c, "hdr-threads", .forum, self.showsSide(.threads), system, "Threads")) self.toggleSide(.threads);
-                if (design.iconButton(c, "hdr-pinned", .pin, self.showsSide(.pinned), system, "Pinned messages")) self.toggleSide(.pinned);
-                if (design.iconButton(c, "hdr-media", .folder, self.showsSide(.files), system, "Media and files")) {
+                if (design.iconButton(c, "hdr-threads", .forum, self.showsSide(.threads), system, system.t("Threads"))) self.toggleSide(.threads);
+                if (design.iconButton(c, "hdr-pinned", .pin, self.showsSide(.pinned), system, system.t("Pinned messages"))) self.toggleSide(.pinned);
+                if (design.iconButton(c, "hdr-media", .folder, self.showsSide(.files), system, system.t("Media and files"))) {
                     if (c.size.w < media_panel_min_w) self.openMedia(c) else self.toggleSide(.files);
                 }
-                if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, "Side panel")) {
+                if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, system.t("Side panel"))) {
                     self.side_panel_open = !self.side_panel_open;
                 }
                 right.end();
@@ -4531,14 +4601,14 @@ fn viewPages(
             const right = ui.div(c).row().itemsCenter().gap(4);
             if (session != null) self.viewKnockBadge(c, system, room.id);
             // There is no room for all, and the settings have the themes too.
-            if (!self.viewCallButtons(c, system, room, session != null) and design.iconButton(c, "hdr-theme-m", .contrast, false, system, "Next theme")) {
+            if (!self.viewCallButtons(c, system, room, session != null) and design.iconButton(c, "hdr-theme-m", .contrast, false, system, system.t("Next theme"))) {
                 design.cycleTheme(c, preset, &self.customization);
             }
-            if (design.iconButton(c, "hdr-search-m", .search, self.quick_switcher_open, system, "Quick switcher")) {
+            if (design.iconButton(c, "hdr-search-m", .search, self.quick_switcher_open, system, system.t("Quick switcher"))) {
                 if (self.quick_switcher_open) self.quick_switcher_open = false else self.openQuickSwitcher(c);
             }
-            if (design.iconButton(c, "hdr-media-m", .folder, false, system, "Media and files")) self.openMedia(c);
-            if (design.iconButton(c, "hdr-settings-m", .settings, false, system, "Settings")) self.openSettings(c, null);
+            if (design.iconButton(c, "hdr-media-m", .folder, false, system, system.t("Media and files"))) self.openMedia(c);
+            if (design.iconButton(c, "hdr-settings-m", .settings, false, system, system.t("Settings"))) self.openSettings(c, null);
             right.end();
         }
         header.end();
@@ -4546,13 +4616,13 @@ fn viewPages(
     design.hLine(c, tk.outline_variant);
 
     if (self.reader.failed) {
-        if (design.statusBanner(c, system, .warning, "Could not refresh messages", "Reload", .warning)) {
+        if (design.statusBanner(c, system, .warning, system.t("Could not refresh messages"), system.t("Reload"), .warning)) {
             self.reader.dirty = true;
             c.changed = true;
         }
     }
 
-    var messages: []const Inbox.Message = if (session != null) self.reader.messages.items else if (std.mem.eql(u8, room.id, "design")) &sample_messages else &.{.{ .sender = "@morgan:example.org", .time = "10:24", .body = "Encrypted message" }};
+    var messages: []const Inbox.Message = if (session != null) self.reader.messages.items else if (std.mem.eql(u8, room.id, "design")) &sample_messages else &.{.{ .sender = "@morgan:example.org", .time = "10:24", .body = system.t("Encrypted message") }};
     if (session != null) self.maybeSendReadReceipt(c, io, room.id, messages);
     if (session) |s| {
         const ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
@@ -4597,7 +4667,7 @@ fn viewPages(
             self.side_panel_open = true;
             self.side_panel_tab = .threads;
         },
-        .too_old => self.setStagedNotice("This message is too old to jump to."),
+        .too_old => self.setStagedNotice(system.t("This message is too old to jump to.")),
     };
     self.viewPredecessor(c, system, rooms, room);
     self.viewTimeline(c, io, room, messages, session != null, if (session) |s| s.user_id else null);
@@ -4624,7 +4694,7 @@ fn viewPages(
                 if (r.contains(drag_pt)) {
                     const drop_bar = ui.div(c).row().wFull().px(18).py(6).itemsCenter().gap(8).bg(tk.primary_container);
                     design.icon(c, .paperclip, 14, tk.on_primary_container);
-                    ui.text(c, "Drop the file to attach it", .{ .size = 12, .weight = .medium, .color = tk.on_primary_container });
+                    ui.text(c, system.t("Drop the file to attach it"), .{ .size = 12, .weight = .medium, .color = tk.on_primary_container });
                     drop_bar.end();
                 }
             }
@@ -4646,9 +4716,9 @@ fn viewPages(
         }
         const typers = typing.items;
         if (typers.len == 1) {
-            ui.text(c, c.print("{s} is typing…", .{typers[0]}), .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, system.fmt(c, "{s} is typing…", .{typers[0]}), .{ .size = 11, .color = tk.on_surface_variant });
         } else if (typers.len > 1) {
-            ui.text(c, c.print("{d} people are typing…", .{typers.len}), .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, system.fmt(c, "{d} people are typing…", .{typers.len}), .{ .size = 11, .color = tk.on_surface_variant });
         }
     }
 
@@ -4663,7 +4733,7 @@ fn viewPages(
     };
 
     if (session == null) {
-        ui.text(c, if (room.encrypted) "Encrypted rooms are read only until encryption is ready." else "Preview mode. Sign in to send messages.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
+        ui.text(c, if (room.encrypted) system.t("Encrypted rooms are read only until encryption is ready.") else system.t("Preview mode. Sign in to send messages."), .{ .size = 12, .color = c.theme.muted, .wrap = true });
     } else if (room.tombstone) |stone| {
         self.viewReplaced(c, system, shown_now.rooms, room, stone);
     } else if (room.encrypted and !can_send_encrypted) {
@@ -4674,7 +4744,7 @@ fn viewPages(
             design.icon(c, .paperclip, 14, tk.warning);
             ui.text(c, c.print("{s} ({s}, {s})", .{ att.filename, @tagName(att.msgtype), size_str }), .{ .size = 12, .truncate = .ellipsis });
             ui.spacer(c);
-            if (ui.button(c, "Remove", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            if (ui.button(c, system.t("Remove"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                 self.clearStagedAttachment();
                 c.changed = true;
             }
@@ -4684,25 +4754,25 @@ fn viewPages(
             ui.text(c, msg, .{ .size = 11, .color = tk.warning, .wrap = true });
         }
         if (!Inbox.Crypto.enabled) {
-            ui.text(c, "Encrypted rooms are read only until encryption is ready.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
+            ui.text(c, system.t("Encrypted rooms are read only until encryption is ready."), .{ .size = 12, .color = c.theme.muted, .wrap = true });
         } else if (crypto_status == .locked) {
             const lock_row = ui.div(c).row().wFull().itemsCenter().gap(10);
-            ui.text(c, "The system keyring is locked. Unlock it to send encrypted messages.", .{ .size = 12, .color = tk.warning, .wrap = true });
-            if (design.link(c, "Retry")) {
+            ui.text(c, system.t("The system keyring is locked. Unlock it to send encrypted messages."), .{ .size = 12, .color = tk.warning, .wrap = true });
+            if (design.link(c, system.t("Retry"))) {
                 self.worker.retry();
                 c.changed = true;
             }
             lock_row.end();
         } else if (crypto_status == .closed) {
-            ui.text(c, "Opening the encryption keys…", .{ .size = 12, .color = c.theme.muted });
+            ui.text(c, system.t("Opening the encryption keys…"), .{ .size = 12, .color = c.theme.muted });
         } else {
-            ui.text(c, "The encryption keys of this device cannot be opened. Encrypted rooms stay read only.", .{ .size = 12, .color = tk.@"error", .wrap = true });
+            ui.text(c, system.t("The encryption keys of this device cannot be opened. Encrypted rooms stay read only."), .{ .size = 12, .color = tk.@"error", .wrap = true });
         }
     } else if (self.draftEntryAlloc(room.id) catch null) |draft| {
         if (self.worker.storage_failed) {
-            ui.text(c, "The local storage cannot be opened, so messages cannot be sent.", .{ .size = 12, .color = tk.@"error" });
+            ui.text(c, system.t("The local storage cannot be opened, so messages cannot be sent."), .{ .size = 12, .color = tk.@"error" });
         } else if (self.send_error) {
-            ui.text(c, "Could not send the message. Try again.", .{ .size = 12, .color = tk.@"error" });
+            ui.text(c, system.t("Could not send the message. Try again."), .{ .size = 12, .color = tk.@"error" });
         } else if (self.staged_notice) |msg| {
             ui.text(c, msg, .{ .size = 11, .color = tk.warning, .wrap = true });
         }
@@ -4724,10 +4794,10 @@ fn viewPages(
             } else {
                 ui.text(c, att.filename, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
                 design.statusChip(c, system, @tagName(att.msgtype), .neutral);
-                ui.text(c, if (att.is_sent) "Sending when the picture is ready" else c.print("{s} · {s}", .{ att.content_type, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.text(c, if (att.is_sent) system.t("Sending when the picture is ready") else c.print("{s} · {s}", .{ att.content_type, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 ui.spacer(c);
             }
-            if (ui.button(c, if (att.is_sent) "Cancel sending" else "Remove", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            if (ui.button(c, if (att.is_sent) system.t("Cancel sending") else system.t("Remove"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                 if (att.is_sent) self.staged_attachment.?.is_sent = false else self.clearStagedAttachment();
                 self.setStagedNotice(null);
                 c.changed = true;
@@ -4737,18 +4807,18 @@ fn viewPages(
         // Not under what fills the window, so that the microphone goes off.
         if (self.picture_viewer.shown == null and !self.playback.expanded and !self.hasDialog()) self.voices.bar(c, system, room.id);
         if (self.held_caption) |caption| if (!self.isSending() and caption.len > 0) {
-            ui.text(c, c.print("Not sent, comes back when this field is empty: {s}", .{caption}), .{ .size = 11, .color = tk.warning, .truncate = .ellipsis });
+            ui.text(c, system.fmt(c, "Not sent, comes back when this field is empty: {s}", .{caption}), .{ .size = 11, .color = tk.warning, .truncate = .ellipsis });
         };
         const captioned = self.staged_attachment != null and self.held_caption == null;
         const is_recording = self.voices.isIn(room.id);
         const hint = if (is_recording and !self.message_actions.active())
-            "Send the recording, or write a message"
+            system.t("Send the recording, or write a message")
         else if (!captioned or self.message_actions.active())
-            "Write a message"
+            system.t("Write a message")
         else if (self.staged_attachment.?.voice != null)
-            "Send the voice message, or remove it"
+            system.t("Send the voice message, or remove it")
         else
-            "Add a caption (optional)";
+            system.t("Add a caption (optional)");
 
         self.message_actions.banner(c, system);
         const moded = self.message_actions.active();
@@ -4772,7 +4842,7 @@ fn viewPages(
         if (compact) {
             ui.key(c, "ws-composer-bar");
             const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-            if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, "Attach file")) {
+            if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, system.t("Attach file"))) {
                 self.openAttachDialog(io);
                 field_text.focus();
                 c.changed = true;
@@ -4787,7 +4857,7 @@ fn viewPages(
             if (!moded and !captioned and field_text.text().len == 0) self.pollButton(c, system, room.id);
             ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
             field = design.composer(c, system, field_text, hint, system.control);
-            clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
+            clicked = ui.button(c, if (editing) system.t("Save") else system.t("Send"), .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
             bar.end();
         } else {
             ui.key(c, "ws-composer-bar");
@@ -4802,7 +4872,7 @@ fn viewPages(
             {
                 const tools = ui.div(c).row().wFull().px(8).py(6).itemsCenter().justifyBetween().gap(8);
                 const left_tools = ui.div(c).row().itemsCenter().gap(4);
-                if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, "Attach file")) {
+                if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, system.t("Attach file"))) {
                     self.openAttachDialog(io);
                     field_text.focus();
                     c.changed = true;
@@ -4813,7 +4883,7 @@ fn viewPages(
                 }
                 self.message_actions.emojiButton(c, system);
                 if (!moded and !captioned) self.pollButton(c, system, room.id);
-                if (design.iconButton(c, "cmp-code", .code, false, system, "Insert code block")) {
+                if (design.iconButton(c, "cmp-code", .code, false, system, system.t("Insert code block"))) {
                     const existing = field_text.text();
                     const fenced = if (existing.len == 0)
                         "```\n\n```"
@@ -4826,14 +4896,14 @@ fn viewPages(
                     c.changed = true;
                 }
                 if (c.size.w >= 980) {
-                    ui.text(c, "Markdown formatting", .{ .size = 11, .color = tk.on_surface_variant });
+                    ui.text(c, system.t("Markdown formatting"), .{ .size = 11, .color = tk.on_surface_variant });
                 }
                 left_tools.end();
                 const right_tools = ui.div(c).row().itemsCenter().gap(8);
                 if (!editing and std.mem.trim(u8, draft.buffer.text(), " \t\r\n").len > 0) {
-                    ui.text(c, "Draft", .{ .size = 11, .color = tk.on_surface_variant });
+                    ui.text(c, system.t("Draft"), .{ .size = 11, .color = tk.on_surface_variant });
                 }
-                clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
+                clicked = ui.button(c, if (editing) system.t("Save") else system.t("Send"), .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
                 right_tools.end();
                 tools.end();
             }
@@ -4847,9 +4917,9 @@ fn viewPages(
             // `moded` is from before the field, which can start an edit.
             if (moded) {
                 if (!editing and SlashCommands.isCommand(text)) {
-                    self.setStagedNotice("Commands do not work in a reply. Cancel the reply first.");
+                    self.setStagedNotice(system.t("Commands do not work in a reply. Cancel the reply first."));
                 } else if (captioned or is_recording and is_empty) {
-                    self.setStagedNotice(if (is_recording or self.staged_attachment.?.voice != null) "Cancel the reply or edit to send the voice message." else "Remove the attachment to send a reply or an edit.");
+                    self.setStagedNotice(if (is_recording or self.staged_attachment.?.voice != null) system.t("Cancel the reply or edit to send the voice message.") else system.t("Remove the attachment to send a reply or an edit."));
                 } else {
                     self.message_actions.submit(&draft.buffer);
                     self.follow_sent = !editing;
@@ -4861,7 +4931,7 @@ fn viewPages(
                 c.changed = true;
             } else if (is_recording and (clicked or is_empty)) {
                 // As with one that is finished, the text stays. Enter sends a text that was written.
-                if (!self.voices.send()) self.setStagedNotice("The recording was too short.");
+                if (!self.voices.send()) self.setStagedNotice(system.t("The recording was too short."));
                 c.changed = true;
             } else if (!is_empty) {
                 self.sendTyped(c, io, room, draft);
@@ -4873,7 +4943,7 @@ fn viewPages(
 }
 
 fn pollButton(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text) void {
-    if (design.iconButton(c, "cmp-poll", .chart, false, sys, "Create poll")) self.polls.create(c, room_id);
+    if (design.iconButton(c, "cmp-poll", .chart, false, sys, sys.t("Create poll"))) self.polls.create(c, room_id);
 }
 
 /// Where the composer of a room that is still in use would be.
@@ -4887,13 +4957,13 @@ fn viewReplaced(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
         defer row.end();
         design.icon(c, .warning, 15, tk.on_warning_container);
         const words = ui.div(c).column().grow().minW(0);
-        ui.text(c, "This room has been replaced and takes no new messages.", .{ .size = 13, .weight = .semibold, .color = tk.on_warning_container, .wrap = true });
+        ui.text(c, sys.t("This room has been replaced and takes no new messages."), .{ .size = 13, .weight = .semibold, .color = tk.on_warning_container, .wrap = true });
         words.end();
     }
     if (stone.body.len > 0) ui.text(c, design.clipTo(stone.body, 500), .{ .size = 12, .color = tk.on_warning_container, .wrap = true });
     if (stone.replacement == null) return;
     const busy = self.follow_action_id != null or self.awaited != null;
-    if (ui.button(c, if (busy) "Joining the new room…" else "Open new room", .{ .variant = .primary, .size = 12, .focusable = true, .disabled = busy }).clicked and !busy) {
+    if (ui.button(c, if (busy) sys.t("Joining the new room…") else sys.t("Open new room"), .{ .variant = .primary, .size = 12, .focusable = true, .disabled = busy }).clicked and !busy) {
         self.followTo(rooms, room);
         c.changed = true;
     }
@@ -4906,8 +4976,8 @@ fn viewPredecessor(self: *Workspace, c: *ui.Context, sys: design.System, rooms: 
     ui.key(c, "ws-predecessor");
     const bar = ui.div(c).row().wFull().h(34).px(12).itemsCenter().justifyCenter().gap(6).bg(sys.tokens.surface_low);
     defer bar.end();
-    if (c.size.w >= design.space.compact_breakpoint) ui.text(c, "This room goes on from an older one.", .{ .size = 12, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
-    if (ui.button(c, "View older messages", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+    if (c.size.w >= design.space.compact_breakpoint) ui.text(c, sys.t("This room goes on from an older one."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+    if (ui.button(c, sys.t("View older messages"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
         self.goToRoom(old.id);
         c.changed = true;
     }
@@ -4926,7 +4996,7 @@ fn viewKnockBadge(self: *Workspace, c: *ui.Context, sys: design.System, room_id:
     // The settings may show another room.
     const count = if (self.managed_id == null) self.pendingKnocks() else 0;
     if (count == 0) return;
-    const label = c.print("Join requests ({d})", .{count});
+    const label = sys.fmt(c, "Join requests ({d})", .{count});
     ui.key(c, "hdr-knocks");
     const box = ui.div(c).row().h(28).px(7).gap(4).itemsCenter().rounded(sys.radius).bg(sys.tokens.surface_high).border(sys.tokens.outline_variant).borderW(1).control().tooltip(label, .{});
     design.icon(c, .users, 14, sys.theme.text);
@@ -5056,21 +5126,21 @@ fn renderTransferBar(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     const tk = sys.tokens;
     var i: usize = 0;
     while (i < self.transfers.items.len) {
-        const t = &self.transfers.items[i];
-        if (t.state == .done or t.quiet) {
+        const transfer = &self.transfers.items[i];
+        if (transfer.state == .done or transfer.quiet) {
             i += 1;
             continue;
         }
-        ui.key(c, c.print("{s}:{d}", .{ if (compact_panel) "panel-xfer" else "xfer", t.id }));
+        ui.key(c, c.print("{s}:{d}", .{ if (compact_panel) "panel-xfer" else "xfer", transfer.id }));
         const box = ui.div(c).row().wFull().px(8).py(5).itemsCenter().gap(8).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-        const kind_label = switch (t.kind) {
-            .upload => "Uploading",
-            .download => "Downloading",
-            .thumbnail => "Loading preview",
-            .save => "Saving",
+        const kind_label = switch (transfer.kind) {
+            .upload => sys.t("Uploading"),
+            .download => sys.t("Downloading"),
+            .thumbnail => sys.t("Loading preview"),
+            .save => sys.t("Saving"),
         };
-        if (t.state == .active) {
-            if (self.worker.media.progress(t.id)) |prog| {
+        if (transfer.state == .active) {
+            if (self.worker.media.progress(transfer.id)) |prog| {
                 var a_buf: [32]u8 = undefined;
                 const done_str = MediaFiles.formatBytes(&a_buf, prog.bytes_transferred);
                 if (prog.total_bytes) |tot| {
@@ -5078,42 +5148,42 @@ fn renderTransferBar(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
                     const tot_str = MediaFiles.formatBytes(&b_buf, tot);
                     const frac: f32 = if (tot > 0) @min(1.0, @as(f32, @floatFromInt(prog.bytes_transferred)) / @as(f32, @floatFromInt(tot))) else 0;
                     const col = ui.div(c).column().grow().gap(3);
-                    ui.text(c, c.print("{s} {s} ({s} / {s})", .{ kind_label, t.label, done_str, tot_str }), .{ .size = 11, .truncate = .ellipsis });
+                    ui.text(c, c.print("{s} {s} ({s} / {s})", .{ kind_label, transfer.label, done_str, tot_str }), .{ .size = 11, .truncate = .ellipsis });
                     ui.progress(c, frac, .fill);
                     col.end();
                 } else {
-                    ui.text(c, c.print("{s} {s} ({s})", .{ kind_label, t.label, done_str }), .{ .size = 11, .truncate = .ellipsis });
+                    ui.text(c, c.print("{s} {s} ({s})", .{ kind_label, transfer.label, done_str }), .{ .size = 11, .truncate = .ellipsis });
                     ui.spacer(c);
                 }
             } else {
-                ui.text(c, c.print("{s} {s}...", .{ kind_label, t.label }), .{ .size = 11, .truncate = .ellipsis });
+                ui.text(c, c.print("{s} {s}...", .{ kind_label, transfer.label }), .{ .size = 11, .truncate = .ellipsis });
                 ui.spacer(c);
             }
-            if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-                _ = self.worker.cancelAction(io, t.id);
+            if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                _ = self.worker.cancelAction(io, transfer.id);
                 c.changed = true;
             }
             box.end();
             i += 1;
         } else {
-            const fail_name = if (t.failure) |f| f.text() else if (t.state == .canceled) "canceled" else "failed";
-            ui.text(c, c.print("{s}: {s}", .{ t.label, fail_name }), .{ .size = 11, .color = if (t.state == .canceled) tk.on_surface_variant else tk.@"error", .truncate = .ellipsis });
+            const fail_name = if (transfer.failure) |f| sys.tr(f.text()) else if (transfer.state == .canceled) sys.t("canceled") else sys.t("failed");
+            ui.text(c, c.print("{s}: {s}", .{ transfer.label, fail_name }), .{ .size = 11, .color = if (transfer.state == .canceled) tk.on_surface_variant else tk.@"error", .truncate = .ellipsis });
             ui.spacer(c);
-            if (!compact_panel or t.failed_action != null) {
-                if (t.failed_action) |failed| {
-                    if (ui.button(c, "Retry", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            if (!compact_panel or transfer.failed_action != null) {
+                if (transfer.failed_action) |failed| {
+                    if (ui.button(c, sys.t("Retry"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                         if (self.worker.retryAction(failed)) {
-                            t.failed_action = null;
-                            t.state = .active;
-                            t.failure = null;
-                            self.clearTransferNotice(t.place);
+                            transfer.failed_action = null;
+                            transfer.state = .active;
+                            transfer.failure = null;
+                            self.clearTransferNotice(transfer.place);
                             c.changed = true;
                         }
                     }
                 }
             }
-            if (ui.button(c, "Dismiss", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-                self.clearTransferNotice(t.place);
+            if (ui.button(c, sys.t("Dismiss"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                self.clearTransferNotice(transfer.place);
                 var removed = self.transfers.orderedRemove(i);
                 removed.deinit();
                 box.end();
@@ -5142,20 +5212,20 @@ fn renderMessageContent(
         ui.key(c, "pinned");
         const mark = ui.div(c).row().itemsCenter().gap(4);
         design.icon(c, .pin, 12, tk.on_surface_variant);
-        ui.text(c, "Pinned", .{ .size = 11, .weight = .medium, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("Pinned"), .{ .size = 11, .weight = .medium, .color = tk.on_surface_variant });
         mark.end();
     }
     if (m.reply_to) |rep| {
         const q = ui.div(c).row().wFull().maxW(520).px(8).py(4).gap(6).itemsCenter().rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
-        ui.text(c, rep.sender orelse "Reply", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        ui.text(c, rep.body orelse "Earlier message", .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, rep.sender orelse sys.t("Reply"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, rep.body orelse sys.t("Earlier message"), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
         q.end();
     }
     if (m.redacted) {
         ui.text(c, m.body, .{ .size = body_size, .color = tk.on_surface_variant, .wrap = true });
     } else if (m.poll) |poll| {
         Polls.card(c, sys, m, poll, if (self.message_actions.env != null) &self.message_actions else null);
-        if (grouped and m.edited) ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });
+        if (grouped and m.edited) ui.text(c, self.t("(edited)"), .{ .size = 11, .color = tk.on_surface_variant });
     } else {
         // Muted until the server has it.
         const members = if (self.message_actions.env) |env| env.members else &.{};
@@ -5167,7 +5237,7 @@ fn renderMessageContent(
             .spoilers = .{ .segments = m.segments, .message = m.event_id orelse m.transaction_id orelse "", .revealed = if (self.message_actions.env != null) &self.message_actions.revealed else null },
         }, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null }, 4);
         if (grouped and m.edited) {
-            ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, self.t("(edited)"), .{ .size = 11, .color = tk.on_surface_variant });
         }
     }
     self.link_previews.view(c, sys, m, room_encrypted);
@@ -5179,7 +5249,7 @@ fn renderMessageContent(
         if (m.event_id) |eid| {
             const trow = ui.div(c).row().itemsCenter().gap(6);
             design.icon(c, .forum, 13, tk.on_surface_variant);
-            if (ui.button(c, c.print("{d} {s}", .{ m.thread_reply_count, if (m.thread_reply_count == 1) "reply" else "replies" }), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            if (ui.button(c, sys.count(c, m.thread_reply_count, "1 reply", "{d} replies"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                 self.setActiveThreadRoot(eid);
                 self.side_panel_open = true;
                 self.side_panel_tab = .threads;
@@ -5190,7 +5260,7 @@ fn renderMessageContent(
     } else if (m.thread_root_id) |root_id| {
         const trow = ui.div(c).row().itemsCenter().gap(6);
         design.icon(c, .forum, 13, tk.on_surface_variant);
-        if (ui.button(c, "View thread", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+        if (ui.button(c, sys.t("View thread"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
             self.setActiveThreadRoot(root_id);
             self.side_panel_open = true;
             self.side_panel_tab = .threads;
@@ -5230,13 +5300,13 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         if (in_view) _ = self.image_cache.get(cache_key.?);
         if (cached_bytes) |bytes| {
             if (real != null) {
-                const picture = PictureViewer.button(c, label);
+                const picture = PictureViewer.button(c, sys, label);
                 _ = ui.image(c, .{ .key = cache_key.?, .bytes = bytes, .box = box, .radius = design.radii.sm });
                 picture.end();
-                if (picture.clicked()) self.picture_viewer.open(c, content, self.selected);
+                if (c.interact(picture.index, .{ .focusable = true }).clicked) self.picture_viewer.open(c, content, self.selected);
             } else {
                 const fallback = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).p(6).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
-                ui.text(c, "Cannot show this picture. Save it to open it elsewhere.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
+                ui.text(c, sys.t("Cannot show this picture. Save it to open it elsewhere."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
                 fallback.end();
             }
         } else {
@@ -5251,14 +5321,14 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
                     var p_buf: [32]u8 = undefined;
                     ui.text(c, c.print("{s}", .{MediaFiles.formatBytes(&p_buf, prog.bytes_transferred)}), .{ .size = 11, .color = tk.on_surface_variant });
                 } else {
-                    ui.text(c, "Loading preview…", .{ .size = 11, .color = tk.on_surface_variant });
+                    ui.text(c, sys.t("Loading preview…"), .{ .size = 11, .color = tk.on_surface_variant });
                 }
-                if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     _ = self.worker.cancelAction(io, tid);
                     c.changed = true;
                 }
             } else {
-                if (ui.button(c, "Load preview", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                if (ui.button(c, sys.t("Load preview"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     _ = self.requestFetchMedia(content.source, if (content.info) |info| info.mimetype else null, label);
                     c.changed = true;
                 }
@@ -5268,7 +5338,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         const foot = ui.div(c).row().wFull().itemsCenter().gap(8);
         ui.text(c, c.print("{s} · {s} · {s}", .{ label, mime, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.spacer(c);
-        if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+        if (ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
             self.openSaveDialogAndSave(content.source, label);
             c.changed = true;
         }
@@ -5286,7 +5356,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
     ui.text(c, label, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
     ui.text(c, c.print("{s} · {s}", .{ mime, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
     meta.end();
-    if (ui.button(c, "Save as…", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+    if (ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
         self.openSaveDialogAndSave(content.source, label);
         c.changed = true;
     }
@@ -5308,7 +5378,7 @@ fn sampleTopic(id: Text) ?Text {
 
 fn sampleSubtitle(id: Text) ?Text {
     if (std.mem.eql(u8, id, "design")) return "Compare both versions at review";
-    if (std.mem.eql(u8, id, "dev")) return "Read only";
+    if (std.mem.eql(u8, id, "dev")) return "Try it in the preview";
     if (std.mem.eql(u8, id, "m")) return "Sent the layout spec";
     if (std.mem.eql(u8, id, "general")) return "The new plan is up";
     if (std.mem.eql(u8, id, "docs")) return "Release notes draft ready";

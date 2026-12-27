@@ -52,7 +52,7 @@ pub fn view(self: *CallOverlay, c: *ui.Context, sys: design.System, calls: *Cont
         .bg(sys.tokens.surface_low).border(sys.tokens.outline).borderW(1).shadowLg().clip().occlude();
     defer box.end();
     self.id = c.node(box.index).id;
-    ui.access.describe(c, box.index, .{ .role = .group, .label = c.print("Call with {s}", .{design.clip(calls.title())}), .expose_controls = true });
+    ui.access.describe(c, box.index, .{ .role = .group, .label = sys.fmt(c, "Call with {s}", .{design.clip(calls.title())}), .expose_controls = true });
     const stage = ui.div(c).size(size.w, size.h - bar_h);
     const hit = c.interact(stage.index, .{});
     if (hit.pressed and c.input.pressed and self.grip == null) self.grip = .{ .x = c.input.mouse.x - x, .y = c.input.mouse.y - y };
@@ -85,7 +85,7 @@ pub fn bar(c: *ui.Context, sys: design.System, calls: *Controller) void {
     ui.key(c, "call-bar");
     const line = ui.div(c).row().wFull().h(44).px(12).gap(8).itemsCenter().bg(tk.surface_high);
     defer line.end();
-    ui.access.describe(c, line.index, .{ .role = .group, .label = c.print("Call with {s}", .{design.clip(calls.title())}), .expose_controls = true });
+    ui.access.describe(c, line.index, .{ .role = .group, .label = sys.fmt(c, "Call with {s}", .{design.clip(calls.title())}), .expose_controls = true });
     design.icon(c, if (calls.call.state == .ended) .phone_off else .phone, 16, sys.theme.text);
     const words = ui.div(c).column().grow().minW(0);
     ui.text(c, design.clip(calls.title()), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
@@ -96,13 +96,13 @@ pub fn bar(c: *ui.Context, sys: design.System, calls: *Controller) void {
 
 fn buttons(c: *ui.Context, sys: design.System, calls: *Controller) void {
     if (!calls.call.isLive()) {
-        if (design.iconButton(c, "call-mini-close", .close, false, sys, "Close")) calls.dismiss();
+        if (design.iconButton(c, "call-mini-close", .close, false, sys, sys.t("Close"))) calls.dismiss();
         return;
     }
     const muted = calls.call.muted;
-    if (design.iconButton(c, "call-mini-mute", if (muted) .microphone_off else .microphone, muted, sys, if (muted) "Turn the microphone on" else "Turn the microphone off")) calls.setMuted(!muted);
-    if (design.iconButton(c, "call-mini-open", .expand, false, sys, "Open the call")) open(c, calls);
-    if (design.iconButton(c, "call-mini-end", .phone_off, false, sys, "End the call")) calls.hangup();
+    if (design.iconButton(c, "call-mini-mute", if (muted) .microphone_off else .microphone, muted, sys, if (muted) sys.t("Turn the microphone on") else sys.t("Turn the microphone off"))) calls.setMuted(!muted);
+    if (design.iconButton(c, "call-mini-open", .expand, false, sys, sys.t("Open the call"))) open(c, calls);
+    if (design.iconButton(c, "call-mini-end", .phone_off, false, sys, sys.t("End the call"))) calls.hangup();
 }
 
 fn open(c: *ui.Context, calls: *Controller) void {

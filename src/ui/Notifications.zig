@@ -313,13 +313,13 @@ pub fn roomModeView(c: *ui.Context, sys: design.System, current: PushRules.Mode)
     var picked: ?PushRules.Mode = null;
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, "Notifications", .{ .size = 12, .weight = .semibold, .color = sys.tokens.on_surface_variant });
+    ui.text(c, sys.t("Notifications"), .{ .size = 12, .weight = .semibold, .color = sys.tokens.on_surface_variant });
     for (std.enums.values(PushRules.Mode)) |mode| {
         const label = switch (mode) {
-            .default => "Account default",
-            .all => "All messages",
-            .mentions => "Mentions only",
-            .mute => "Mute",
+            .default => sys.t("Account default"),
+            .all => sys.t("All messages"),
+            .mentions => sys.t("Mentions only"),
+            .mute => sys.t("Mute"),
         };
         const selected = mode == current;
         // A mark beside the color names the current mode.

@@ -1,5 +1,6 @@
 //! The small pictures under a message of those who read up to it.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
@@ -55,7 +56,7 @@ pub fn view(c: *ui.Context, sys: design.System, avatars: *Avatars, members: []co
     ui.key(c, "seen-by");
     const line = ui.div(c).row().wFull().pt(3).justifyEnd();
     defer line.end();
-    const label = names(c, members, users);
+    const label = names(c, sys, members, users);
     const box = ui.div(c).row().itemsCenter().gap(2).tooltip(label, .{});
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .image, .label = label });
@@ -69,15 +70,15 @@ pub fn view(c: *ui.Context, sys: design.System, avatars: *Avatars, members: []co
     if (users.len > max_shown) ui.text(c, c.print("+{d}", .{users.len - max_shown}), .{ .size = 10, .weight = .medium, .color = tk.on_surface_variant });
 }
 
-fn names(c: *ui.Context, members: []const Inbox.RoomMember, users: []const Text) Text {
+fn names(c: *ui.Context, sys: design.System, members: []const Inbox.RoomMember, users: []const Text) Text {
     var out: std.ArrayList(u8) = .empty;
     const a = c.alloc();
-    out.appendSlice(a, "Seen by ") catch return "Seen";
+    out.appendSlice(a, sys.t("Seen by ")) catch return sys.t("Seen");
     for (users[0..@min(users.len, max_named)], 0..) |user, index| {
-        if (index > 0) out.appendSlice(a, ", ") catch return "Seen";
-        out.appendSlice(a, design.clip(Inbox.nameOf(members, user) orelse design.localpart(user))) catch return "Seen";
+        if (index > 0) out.appendSlice(a, ", ") catch return sys.t("Seen");
+        out.appendSlice(a, design.clip(Inbox.nameOf(members, user) orelse design.localpart(user))) catch return sys.t("Seen");
     }
-    if (users.len > max_named) out.print(a, " and {d} more", .{users.len - max_named}) catch return "Seen";
+    if (users.len > max_named) out.print(a, "{s}", .{sys.fmt(c, " and {d} more", .{users.len - max_named})}) catch return sys.t("Seen");
     return out.items;
 }
 

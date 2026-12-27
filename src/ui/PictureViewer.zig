@@ -154,11 +154,11 @@ pub fn view(self: *PictureViewer, c: *ui.Context, sys: design.System, cache: *Im
     const bar = ui.div(c).row().wFull().h(bar_height).px(12).itemsCenter().gap(8);
     ui.text(c, shown.label, .{ .size = 13, .weight = .semibold, .truncate = .ellipsis });
     ui.spacer(c);
-    if (ui.button(c, "Zoom out", .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = self.zoom <= 1 }).clicked) self.zoomTo(self.zoom / step);
+    if (ui.button(c, sys.t("Zoom out"), .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = self.zoom <= 1 }).clicked) self.zoomTo(self.zoom / step);
     ui.text(c, c.print("{d:.0}%", .{self.zoom * 100}), .{ .size = 12, .color = tk.on_surface_variant });
-    if (ui.button(c, "Zoom in", .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = self.zoom >= max_zoom }).clicked) self.zoomTo(self.zoom * step);
-    const save = ui.button(c, "Save as…", .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
-    const leave = design.iconButton(c, "picture-close", .close, false, sys, "Close (Escape)");
+    if (ui.button(c, sys.t("Zoom in"), .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = self.zoom >= max_zoom }).clicked) self.zoomTo(self.zoom * step);
+    const save = ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
+    const leave = design.iconButton(c, "picture-close", .close, false, sys, sys.t("Close (Escape)"));
     bar.end();
 
     const area: ui.Rect = .{ .x = 0, .y = bar_height, .w = c.size.w, .h = @max(1, c.size.h - bar_height) };
@@ -210,8 +210,8 @@ fn pointer(self: *PictureViewer, c: *ui.Context, picture: ui.Size, area: ui.Rect
 }
 
 /// A picture that opens the viewer with a click. Ended by the caller, who then asks `clicked`.
-pub fn button(c: *ui.Context, label: Text) ui.Div {
+pub fn button(c: *ui.Context, sys: design.System, label: Text) ui.Div {
     const box = ui.div(c).rounded(design.radii.sm).control();
-    ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("Open picture {s}", .{label}) });
+    ui.access.describe(c, box.index, .{ .role = .button, .label = sys.fmt(c, "Open picture {s}", .{label}) });
     return box;
 }

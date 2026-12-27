@@ -1,6 +1,7 @@
 //! The parts of the room list: which one a room is in, their order, which are folded, and the dialog
 //! that names a new one.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
@@ -20,11 +21,11 @@ pub const Kind = enum {
 
     pub fn label(self: Kind) Text {
         return switch (self) {
-            .favourites => "Favourites",
-            .direct => "Direct messages",
-            .rooms => "Rooms",
-            .custom => "Your own sections",
-            .low_priority => "Low priority",
+            .favourites => i18n.mark("Favourites"),
+            .direct => i18n.mark("Direct messages"),
+            .rooms => i18n.mark("Rooms"),
+            .custom => i18n.mark("Your own sections"),
+            .low_priority => i18n.mark("Low priority"),
         };
     }
 };
@@ -130,18 +131,18 @@ pub fn customTags(a: std.mem.Allocator, rooms: []const Inbox.Room) error{OutOfMe
 pub fn settings(c: *ui.Context, sys: design.System, choices: *Choices) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, "Room list", .{ .size = sys.scaleFont(16), .weight = .semibold });
-    ui.text(c, "Low priority is always last. Click a heading in the list to fold its rooms.", .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, sys.t("Room list"), .{ .size = sys.scaleFont(16), .weight = .semibold });
+    ui.text(c, sys.t("Low priority is always last. Click a heading in the list to fold its rooms."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
     for (choices.order, 0..) |kind, index| {
         ui.key(c, c.print("section-order:{t}", .{kind}));
         const row = ui.div(c).row().wFull().itemsCenter().gap(4);
         defer row.end();
-        ui.text(c, kind.label(), .{ .size = 13, .color = sys.theme.text });
+        ui.text(c, sys.tr(kind.label()), .{ .size = 13, .color = sys.theme.text });
         ui.spacer(c);
-        if (index > 0 and design.iconButton(c, "up", .chevron_up, false, sys, c.print("Move {s} up", .{kind.label()}))) {
+        if (index > 0 and design.iconButton(c, "up", .chevron_up, false, sys, sys.fmt(c, "Move {s} up", .{sys.tr(kind.label())}))) {
             std.mem.swap(Kind, &choices.order[index], &choices.order[index - 1]);
         }
-        if (index + 1 < movable and design.iconButton(c, "down", .chevron_down, false, sys, c.print("Move {s} down", .{kind.label()}))) {
+        if (index + 1 < movable and design.iconButton(c, "down", .chevron_down, false, sys, sys.fmt(c, "Move {s} down", .{sys.tr(kind.label())}))) {
             std.mem.swap(Kind, &choices.order[index], &choices.order[index + 1]);
         }
     }
@@ -174,15 +175,15 @@ pub fn close(self: *Sections, c: *ui.Context) void {
 
 /// The tag of the new section, in the memory of the frame, once the user made it.
 pub fn view(self: *Sections, c: *ui.Context, sys: design.System) ?Text {
-    var dialog = Dialog.begin(c, sys, .{ .key = "new-section", .title = "New section" });
+    var dialog = Dialog.begin(c, sys, .{ .key = "new-section", .title = sys.t("New section") });
     defer dialog.end();
     const tag = Rooms.customTag(c.alloc(), self.name.text()) catch null;
     const is_empty = std.mem.trim(u8, self.name.text(), " \t\r\n").len == 0;
-    const entered = Dialog.field(c, sys, &self.name, "Name", "Work", if (tag == null and !is_empty) "This name is too long or has characters that do not fit." else null);
-    ui.text(c, "Your other devices get it too. It is there as long as a room is in it.", .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    const entered = Dialog.field(c, sys, &self.name, sys.t("Name"), sys.t("Work"), if (tag == null and !is_empty) sys.t("This name is too long or has characters that do not fit.") else null);
+    ui.text(c, sys.t("Your other devices get it too. It is there as long as a room is in it."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
     dialog.footer(c, sys);
-    if (ui.button(c, "Cancel", .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
-    const pressed = ui.button(c, "Create section", .{ .variant = .primary, .size = 13, .focusable = true, .disabled = tag == null }).clicked;
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    const pressed = ui.button(c, sys.t("Create section"), .{ .variant = .primary, .size = 13, .focusable = true, .disabled = tag == null }).clicked;
     if (dialog.closed) self.close(c) else if (entered or pressed) return tag;
     return null;
 }

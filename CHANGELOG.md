@@ -3,6 +3,13 @@
 ## Unreleased
 
 - Experimental groundwork for voice and video calls in direct chats: signaling, the interface and settings under **Audio & Video**. No build can carry sound or video yet, so the call buttons stay hidden. Calls that others start show as one line in the timeline.
+- Zatrix speaks Italian. It takes the language of the system, and **Settings → Appearance → Language** chooses English or Italian at once. Names, Matrix IDs, slash commands, emoji names, notifications, the tray and exported files stay as they were.
+- **Follow the system** under **Settings → Appearance** uses Mono while the system is dark and Paper while it is light. Choosing a theme ends it.
+- Shortcuts read `Cmd+…` on macOS and `Ctrl+…` elsewhere. On macOS, **Settings…** (`Cmd+,`) in the menu bar opens the settings.
+- **Right-to-left (RTL) layout** turns the whole window around: rail, room list, messages, dialogs. Fields and code still read from the left.
+- The keyboard reaches everything: rooms, senders, media, commands, and every choice in the settings. What Tab reaches scrolls into view. The command palette takes the arrow keys and Enter.
+- Menus, cards and dialogs hide what is behind them from screen readers, keep Tab inside, and give the keyboard back when they close. The entries of the menu of a message were missing there, and fields are named by their label instead of an example.
+- Colors that were too faint are stronger in Mono, Paper and Cobalt. **High contrast borders** also strengthens muted text, badges and marks.
 - Click a desktop notification to bring Zatrix to the front and open its room. The summary of messages in many rooms opens **Notifications**.
 - Desktop notifications on Windows, and on macOS where Zatrix runs from an app bundle, which the published archives do not have yet.
 - See who is online: your direct chats, the members of a room and the card of a person show whether they are active, online, unavailable or offline, and an open direct chat shows their status message too. This needs a homeserver that shares it.

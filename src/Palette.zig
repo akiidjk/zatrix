@@ -1,6 +1,7 @@
 //! The colors of a theme that the user made, and its text form: `Name #0B100E #…`, with one color
 //! for each `Part`. That form is what is saved, and what people send each other.
 const std = @import("std");
+const i18n = @import("i18n.zig");
 const Color = @import("nanoui").ui.Color;
 const Text = []const u8;
 const Palette = @This();
@@ -16,13 +17,13 @@ pub const Part = enum {
 
     pub fn label(self: Part) Text {
         return switch (self) {
-            .background => "Background",
-            .sidebar => "Sidebar and panels",
-            .card => "Cards and inputs",
-            .accent => "Accent",
-            .text => "Text",
-            .muted => "Muted text",
-            .border => "Borders",
+            .background => i18n.mark("Background"),
+            .sidebar => i18n.mark("Sidebar and panels"),
+            .card => i18n.mark("Cards and inputs"),
+            .accent => i18n.mark("Accent"),
+            .text => i18n.mark("Text"),
+            .muted => i18n.mark("Muted text"),
+            .border => i18n.mark("Borders"),
         };
     }
 };

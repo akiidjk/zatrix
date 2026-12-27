@@ -30,9 +30,9 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
     defer root.end();
     {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
-        if (design.backButton(c, sys, "np-back", compact, "Back to timeline")) action = .back;
+        if (design.backButton(c, sys, "np-back", compact, sys.t("Back to timeline"))) action = .back;
         design.icon(c, .bell, 16, tk.on_surface_variant);
-        ui.text(c, "Notifications", .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, sys.t("Notifications"), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -46,11 +46,11 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
         const empty = ui.div(c).column().wFull().grow().p(24).center();
         defer empty.end();
         if (data.failed) {
-            design.emptyState(c, sys, .warning, tk.warning, "The rooms could not be loaded", null);
+            design.emptyState(c, sys, .warning, tk.warning, sys.t("The rooms could not be loaded"), null);
         } else if (data.loading) {
-            design.emptyState(c, sys, null, null, null, "Loading rooms…");
+            design.emptyState(c, sys, null, null, null, sys.t("Loading rooms…"));
         } else {
-            design.emptyState(c, sys, .check_circle, tk.on_surface_variant, "You're all caught up", "New messages, mentions and invites show here.");
+            design.emptyState(c, sys, .check_circle, tk.on_surface_variant, sys.t("You're all caught up"), sys.t("New messages, mentions and invites show here."));
         }
         return action;
     }
@@ -60,7 +60,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
     const inner = ui.div(c).column().wFull().maxW(720).gap(6);
     defer inner.end();
 
-    for ([_]Text{ "Mentions", "Unread" }, [_]bool{ true, false }) |heading, mentions| {
+    for ([_]Text{ sys.t("Mentions"), sys.t("Unread") }, [_]bool{ true, false }) |heading, mentions| {
         var first = true;
         for (data.rooms) |room| {
             if ((room.highlight_count > 0) != mentions or (!mentions and !room.isUnread())) continue;
@@ -71,7 +71,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, null, null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread, null);
             const clicked = c.interact(row.index, .{ .focusable = true }).clicked;
             row.end();
-            design.describeRoom(c, row, room.encrypted, room.marked_unread, null);
+            design.describeRoom(c, sys, row, room.encrypted, room.marked_unread, false, null);
             if (clicked) action = .{ .open = room.id };
         }
     }

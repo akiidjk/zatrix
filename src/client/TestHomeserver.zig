@@ -60,6 +60,10 @@ invites: std.ArrayList(struct { room: Text, sender: Text, user: Text }) = .empty
 left: ?Text = null,
 /// Delays media downloads.
 hold_media: std.atomic.Value(bool) = .init(false),
+/// Delays requests matching `hold_method` (if set) and `hold_target` while `hold_request` is true.
+hold_request: std.atomic.Value(bool) = .init(false),
+hold_method: ?Text = null,
+hold_target: Text = "",
 /// JSON objects that `/devices` merges into its entries, by device.
 device_info: std.StringArrayHashMapUnmanaged(Text) = .empty,
 /// The stage that a removal of devices, a new password and the end of an account ask for. Null for none.
@@ -267,6 +271,12 @@ const empty: TestServer.Reply = .{ .status = "200 OK", .body = "{}" };
 fn handle(server: *TestServer, request: TestServer.Request) TestServer.Reply {
     const self: *TestHomeserver = @fieldParentPtr("server", server);
     while (self.hold_media.load(.acquire) and std.mem.find(u8, request.target, "/media/download/") != null) {
+        std.Io.sleep(server.io, .fromMilliseconds(1), .awake) catch break;
+    }
+    while (self.hold_request.load(.acquire) and self.hold_target.len > 0 and
+        (self.hold_method == null or std.mem.eql(u8, request.method, self.hold_method.?)) and
+        std.mem.find(u8, request.target, self.hold_target) != null)
+    {
         std.Io.sleep(server.io, .fromMilliseconds(1), .awake) catch break;
     }
     self.mutex.lockUncancelable(server.io);

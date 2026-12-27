@@ -1,6 +1,7 @@
 //! The own name and picture in the settings, as every other user sees them. Both come from the
 //! server each time, so a change shows once it is there.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const design = @import("../design.zig");
@@ -21,6 +22,8 @@ running: ?u64 = null,
 /// Asked for since the settings opened.
 asked: bool = false,
 notice: ?[]u8 = null,
+/// Of the last frame, for the texts that are kept.
+locale: i18n.Locale = .en,
 
 pub fn deinit(self: *Profile) void {
     if (self.known) |*action| action.deinit();
@@ -31,13 +34,13 @@ pub fn deinit(self: *Profile) void {
 
 fn say(self: *Profile, comptime format: Text, args: anytype) void {
     if (self.notice) |text| gpa.free(text);
-    self.notice = std.fmt.allocPrint(gpa, format, args) catch null;
+    self.notice = self.locale.allocPrint(gpa, format, args) catch null;
 }
 
 fn submit(self: *Profile, worker: *Inbox.Worker, request: Inbox.Action.Request) void {
     if (self.running != null) return;
     self.running = worker.submit(request);
-    if (self.running == null) self.say("Could not queue the request.", .{});
+    if (self.running == null) self.say(i18n.mark("Could not queue the request."), .{});
 }
 
 /// Uploads a picture and shows it to everyone.
@@ -63,9 +66,9 @@ pub fn complete(self: *Profile, worker: *Inbox.Worker, action: *Inbox.Action) bo
             return true;
         },
         .failed => |failure| switch (failure.kind) {
-            .file => self.say("This file cannot be read, or is no picture that can be used.", .{}),
-            .too_large => self.say("The picture is too large.", .{}),
-            else => |kind| self.say("That did not work: {s}", .{kind.text()}),
+            .file => self.say(i18n.mark("This file cannot be read, or is no picture that can be used."), .{}),
+            .too_large => self.say(i18n.mark("The picture is too large."), .{}),
+            else => |kind| self.say(i18n.mark("That did not work: {s}"), .{self.locale.tr(kind.text())}),
         },
         else => self.submit(worker, .own_profile),
     }
@@ -74,6 +77,7 @@ pub fn complete(self: *Profile, worker: *Inbox.Worker, action: *Inbox.Action) bo
 }
 
 pub fn view(self: *Profile, c: *ui.Context, sys: design.System, worker: *Inbox.Worker, avatars: *Avatars, user_id: Text) void {
+    self.locale = sys.locale;
     if (!self.asked and worker.ready and !worker.offline) {
         self.asked = true;
         self.submit(worker, .own_profile);
@@ -92,31 +96,31 @@ pub fn view(self: *Profile, c: *ui.Context, sys: design.System, worker: *Inbox.W
         ui.text(c, user_id, .{ .size = sys.scaleFont(15), .weight = .semibold, .truncate = .ellipsis });
         const buttons = ui.div(c).row().wFull().gap(6).wrapRows(6);
         defer buttons.end();
-        if (ui.button(c, "Change picture…", .{ .variant = .secondary, .size = 12, .focusable = true, .disabled = !idle }).clicked) self.pick(worker);
+        if (ui.button(c, sys.t("Change picture…"), .{ .variant = .secondary, .size = 12, .focusable = true, .disabled = !idle }).clicked) self.pick(worker);
         if (known != null and known.?.avatar_url != null and
-            ui.button(c, "Remove picture", .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = !idle }).clicked) self.submit(worker, .remove_avatar);
+            ui.button(c, sys.t("Remove picture"), .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = !idle }).clicked) self.submit(worker, .remove_avatar);
     }
-    ui.text(c, "Display name", .{ .size = 12, .weight = .medium });
+    ui.text(c, sys.t("Display name"), .{ .size = 12, .weight = .medium });
     {
         const row = ui.div(c).row().wFull().itemsCenter().gap(8);
         defer row.end();
-        const box = ui.div(c).grow();
-        const enter = ui.textField(c, &self.name, .{ .placeholder = "Shown instead of your Matrix ID", .width = .fill, .size = 13 }).submitted;
+        const box = ui.div(c).w(0).grow();
+        const enter = ui.textField(c, &self.name, .{ .placeholder = sys.t("Shown instead of your Matrix ID"), .width = .fill, .size = 13 }).submitted;
         box.end();
         const text = std.mem.trim(u8, self.name.text(), " \t\r\n");
         const changed = known != null and !std.mem.eql(u8, text, known.?.display_name orelse "");
-        const pressed = ui.button(c, "Save name", .{ .variant = .primary, .size = 12, .focusable = true, .disabled = !idle or !changed or text.len > max_name }).clicked;
+        const pressed = ui.button(c, sys.t("Save name"), .{ .variant = .primary, .size = 12, .focusable = true, .disabled = !idle or !changed or text.len > max_name }).clicked;
         if ((pressed or enter) and idle and changed and text.len <= max_name) {
             self.say("", .{});
             self.submit(worker, .{ .set_display_name = text });
         }
     }
-    const hint: Text = if (worker.offline) "You are offline." else if (self.running != null) "Working…" else if (self.notice) |text| text else "";
-    ui.text(c, if (hint.len > 0) hint else "Everyone who shares a room with you sees your name and picture, and the server may show them to others. They are never encrypted. A photo is sent as it is, also with the place if the camera saved it.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+    const hint: Text = if (worker.offline) sys.t("You are offline.") else if (self.running != null) sys.t("Working…") else if (self.notice) |text| text else "";
+    ui.text(c, if (hint.len > 0) hint else sys.t("Everyone who shares a room with you sees your name and picture, and the server may show them to others. They are never encrypted. A photo is sent as it is, also with the place if the camera saved it."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
 }
 
 fn pick(self: *Profile, worker: *Inbox.Worker) void {
-    const picked = nanoui.dialog.open(gpa, .{ .title = "Choose a picture", .files = true, .multiple = false }) catch return self.say("The dialog to open files is not available on this system.", .{});
+    const picked = nanoui.dialog.open(gpa, .{ .title = i18n.mark("Choose a picture"), .files = true, .multiple = false }) catch return self.say(i18n.mark("The dialog to open files is not available on this system."), .{});
     const paths = picked orelse return;
     defer nanoui.dialog.freePaths(gpa, paths);
     if (paths.len > 0) self.setPicture(worker, paths[0]);

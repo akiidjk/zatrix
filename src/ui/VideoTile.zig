@@ -26,9 +26,9 @@ pub fn view(c: *ui.Context, sys: design.System, options: Options) void {
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .image, .label = c.print("{s}{s}{s}{s}", .{
         options.label,
-        if (options.is_screen) ", shared screen" else "",
-        if (options.muted) ", microphone off" else "",
-        if (options.camera_off) ", camera off" else "",
+        if (options.is_screen) sys.t(", shared screen") else "",
+        if (options.muted) sys.t(", microphone off") else "",
+        if (options.camera_off) sys.t(", camera off") else "",
     }) });
     const stage = ui.div(c).absolute().offset(0, 0).size(options.size.w, options.size.h).center();
     // The last picture of a camera that is off says nothing.
@@ -48,9 +48,9 @@ pub fn view(c: *ui.Context, sys: design.System, options: Options) void {
     const line = ui.div(c).row().wFull().p(8).gap(6).itemsCenter().wrapRows(4);
     defer line.end();
     badge(c, sys, null, options.label);
-    if (options.is_screen) badge(c, sys, .monitor, "Screen");
-    if (options.muted) badge(c, sys, .microphone_off, "Muted");
-    if (options.camera_off) badge(c, sys, .video_off, "Camera off");
+    if (options.is_screen) badge(c, sys, .monitor, sys.t("Screen"));
+    if (options.muted) badge(c, sys, .microphone_off, sys.t("Muted"));
+    if (options.camera_off) badge(c, sys, .video_off, sys.t("Camera off"));
 }
 
 fn badge(c: *ui.Context, sys: design.System, kind: ?design.Icon, label: Text) void {

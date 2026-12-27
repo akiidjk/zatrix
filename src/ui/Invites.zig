@@ -73,7 +73,7 @@ pub fn view(self: *Invites, c: *ui.Context, sys: design.System, invites: []const
     if (invites.len == 0) return null;
     const tk = sys.tokens;
     var choice: ?Choice = null;
-    ui.text(c, "Invites", .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+    ui.text(c, sys.t("Invites"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
     for (invites) |invite| {
         const answer = self.find(invite.room_id);
         const pending = answer != null and answer.?.failure == null;
@@ -81,16 +81,16 @@ pub fn view(self: *Invites, c: *ui.Context, sys: design.System, invites: []const
         const card = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).border(tk.outline_variant).borderW(1);
         defer card.end();
         ui.text(c, design.clip(invite.title), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
-        if (invite.is_space) ui.text(c, "Space", .{ .size = 11, .color = tk.on_surface_variant });
-        if (invite.is_direct) ui.text(c, "Direct message", .{ .size = 11, .color = tk.on_surface_variant });
+        if (invite.is_space) ui.text(c, sys.t("Space"), .{ .size = 11, .color = tk.on_surface_variant });
+        if (invite.is_direct) ui.text(c, sys.t("Direct message"), .{ .size = 11, .color = tk.on_surface_variant });
         // Wrapped, never cut: the ID is what tells the user who is asking.
-        ui.text(c, if (invite.inviter) |id| design.clip(id) else "Unknown inviter", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, if (invite.inviter) |id| design.clip(id) else sys.t("Unknown inviter"), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
         if (answer) |a| if (a.failure) |kind| {
-            ui.text(c, c.print("Action failed: {s}", .{kind.text()}), .{ .size = 11, .color = tk.info, .wrap = true });
+            ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(kind.text())}), .{ .size = 11, .color = tk.info, .wrap = true });
         };
         const buttons = ui.div(c).row().wFull().gap(6);
         defer buttons.end();
-        for ([_]Text{ "Accept", "Decline" }, [_]bool{ true, false }) |label, accept| {
+        for ([_]Text{ sys.t("Accept"), sys.t("Decline") }, [_]bool{ true, false }) |label, accept| {
             if (ui.button(c, label, .{ .variant = if (accept) .primary else .secondary, .size = 12, .disabled = pending, .focusable = true }).clicked) {
                 choice = .{ .room_id = invite.room_id, .accept = accept };
             }

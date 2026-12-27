@@ -3,6 +3,7 @@
 const std = @import("std");
 const matrix = @import("matrix");
 const Inbox = @import("../Inbox.zig");
+const i18n = @import("../i18n.zig");
 const DirectCall = @import("../calls/DirectCall.zig");
 const calls = matrix.calls;
 const CallHistory = @This();
@@ -29,18 +30,18 @@ pub const Card = struct {
     duration_ms: ?u64 = null,
 
     pub fn title(self: Card) Text {
-        return if (self.video) "Video call" else "Voice call";
+        return if (self.video) i18n.mark("Video call") else i18n.mark("Voice call");
     }
 
     pub fn text(self: Card) Text {
         return switch (self.status) {
-            .open => if (self.is_outgoing) "Outgoing call" else "Incoming call",
-            .answered => "Answered",
-            .ended => "Ended",
-            .declined => "Declined",
-            .missed => "Missed",
-            .unanswered => "No answer",
-            .failed => "Failed to connect",
+            .open => if (self.is_outgoing) i18n.mark("Outgoing call") else i18n.mark("Incoming call"),
+            .answered => i18n.mark("Answered"),
+            .ended => i18n.mark("Ended"),
+            .declined => i18n.mark("Declined"),
+            .missed => i18n.mark("Missed"),
+            .unanswered => i18n.mark("No answer"),
+            .failed => i18n.mark("Failed to connect"),
         };
     }
 
