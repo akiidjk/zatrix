@@ -4,6 +4,9 @@
 
 - Click a desktop notification to bring Zatrix to the front and open its room. The summary of messages in many rooms opens **Notifications**.
 - Desktop notifications on Windows, and on macOS where Zatrix runs from an app bundle, which the published archives do not have yet.
+- See who is online: your direct chats, the members of a room and the card of a person show whether they are active, online, unavailable or offline, and an open direct chat shows their status message too. This needs a homeserver that shares it.
+- Set your own status under **Settings → Account**, which also opens with a click on your name below the room list: online, unavailable or **Appear offline**, and a message of up to 100 characters. Your choice holds until you quit Zatrix.
+- Change your password under **Settings → Account**, and choose whether your other devices are signed out. **Deactivate account…** beside it ends your account for good, after you typed your Matrix ID. If your homeserver manages accounts on its own page, Zatrix opens that page instead.
 - Rooms in a Space follow the order that its moderators gave them, on the page of the Space and in the room list. Favourites and sections stay as you arranged them. With the right to change the Space, move a room up or down and mark it as suggested on that page; suggested rooms have a badge.
 - A bar above the room list has the last rooms you opened, up to eight. Turn it off with **Show recent rooms bar** under **Settings → Chat**. The rooms are forgotten when you sign out or close Zatrix.
 - Links to Matrix, `matrix:` and `https://matrix.to/#/`, open in Zatrix: in messages, from the command line and where the system hands them over. A link opens the room, message or chat if you have it, and otherwise only the dialog to join or write. Nothing is joined or created before you confirm. **Join a room** takes such a link too.

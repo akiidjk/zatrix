@@ -527,10 +527,10 @@ test "a new name has at most 100 characters, and says who sees it" {
 }
 
 /// The settings of a signed-in account with devices on the server.
-const Live = struct {
+pub const Live = struct {
     app: App,
 
-    fn start(self: *Live) !void {
+    pub fn start(self: *Live) !void {
         try self.app.start(alice, "{}");
         errdefer self.app.deinit();
         try self.add("PHONE", "Phone", 1);
@@ -556,8 +556,9 @@ const Live = struct {
     }
 
     /// Scrolls to the text, and clicks once it stands still, as answers can still move it.
-    fn click(self: *Live, label: Text) !void {
+    pub fn click(self: *Live, label: Text) !void {
         const tester = &self.app.tester;
+        const ws = &self.app.state.workspace;
         try self.app.waitText(label);
         var at = tester.findText(label);
         var still: usize = 0;
@@ -572,7 +573,7 @@ const Live = struct {
             // The page scrolls between the title and the footer of the settings, which are at most 820 high.
             const rect = at.?;
             const middle = tester.ctx.size.h / 2;
-            if (!self.app.state.workspace.remove_devices.isOpen() and @abs(rect.y - middle) > 330) {
+            if (!ws.remove_devices.isOpen() and !ws.account_security.isOpen() and @abs(rect.y - middle) > 330) {
                 tester.scroll(tester.ctx.size.w / 2, middle, middle - rect.y);
                 continue;
             }
@@ -581,7 +582,7 @@ const Live = struct {
         return error.NeverStill;
     }
 
-    fn wait(self: *Live, comptime done: fn (*Live) bool) !void {
+    pub fn wait(self: *Live, comptime done: fn (*Live) bool) !void {
         for (0..4000) |_| {
             self.app.tester.settle(0.05);
             if (done(self)) return self.app.frame();
@@ -590,7 +591,7 @@ const Live = struct {
         return error.Timeout;
     }
 
-    fn has(self: *Live, text: Text) bool {
+    pub fn has(self: *Live, text: Text) bool {
         return self.app.tester.hasText(text);
     }
 };
