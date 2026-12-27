@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Spaces show their picture on the rail, at Home and on their page, and a letter without one. Change or remove it in the settings of the Space if you are allowed to. They load only while **Load pictures automatically** is on.
 - **Settings → Devices** shows this device and your other ones: which are verified, their ID and fingerprint, and what to do about those that are not. **Encryption** has a page of its own too, and **Account** keeps your profile.
 - **Devices** also shows when and from which address each device was last used, and points out those not used for more than 90 days. Rename a device, or remove one, several or all others. The server may ask for your password or a step in the browser first. If it manages accounts on its own page, Zatrix opens that page. This works without encryption too.
 - A device counts as verified only if your encryption identity signed it. Before, a device could call itself verified without that. Only a verified device can verify others.

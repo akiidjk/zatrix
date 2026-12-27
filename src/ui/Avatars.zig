@@ -3,6 +3,7 @@
 const std = @import("std");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
+const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const ImageCache = @import("ImageCache.zig");
 const Avatars = @This();
@@ -39,12 +40,19 @@ pub fn view(self: *Avatars, c: *ui.Context, box: ui.Div, user_id: Text, fallback
     if (!self.picture(c, box, url, side, radius)) ui.text(c, fallback, .{ .size = size, .weight = .bold });
 }
 
+/// The tile of a Space: its picture, or the letters of its name.
+pub fn space(self: *Avatars, c: *ui.Context, sys: design.System, url: ?Text, title: Text, side: f32) void {
+    const box = ui.div(c).size(side, side).rounded(sys.radius).bg(sys.tokens.surface_high).border(sys.tokens.outline_variant).borderW(1).center();
+    defer box.end();
+    if (!self.picture(c, box, url, side, sys.radius)) ui.text(c, @import("../Workspace.zig").monogram(c, title), .{ .size = @round(side * 0.38), .weight = .bold });
+}
+
 /// False while there is no picture to draw.
 pub fn picture(self: *Avatars, c: *ui.Context, box: ui.Div, url: ?Text, side: f32, radius: f32) bool {
     const uri = matrix.MxcUri.parse(url orelse return false) catch return false;
     // As of the last frame. Lists draw every row, and only what is seen may load.
-    const rect = c.rects.get(c.node(box.index).id) orelse return false;
-    const seen = rect.y < c.size.h and rect.y + rect.h > 0;
+    const rect = c.rects.get(c.node(box.index).id);
+    const seen = if (rect) |r| r.y < c.size.h and r.y + r.h > 0 else false;
     // A message can show the same file in full.
     const key = c.print("avatar:{s}", .{uri.bytes});
     if (self.cache.entries.get(key)) |entry| {
@@ -58,6 +66,8 @@ pub fn picture(self: *Avatars, c: *ui.Context, box: ui.Div, url: ?Text, side: f3
         });
     }
     if (seen and self.load) self.request(uri, key);
+    // The next frame knows whether it is seen.
+    if (rect == null and self.load) c.frameIn(0);
     return false;
 }
 

@@ -360,6 +360,7 @@ fn hierarchy(self: *TestHomeserver, space: Text) !TestServer.Reply {
             .{ "topic", "m.room.topic", "topic" },
             .{ "canonical_alias", "m.room.canonical_alias", "alias" },
             .{ "join_rule", "m.room.join_rules", "join_rule" },
+            .{ "avatar_url", "m.room.avatar", "url" },
             .{ "room_type", "m.room.create", "type" },
         }) |field| if (self.stateContent(id, field[1], "")) |content| if (content.object.get(field[2])) |value| try entry.object.put(a, field[0], value);
         try page.append(a, entry);

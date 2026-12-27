@@ -1,6 +1,7 @@
 const std = @import("std");
 const Clock = @import("Clock.zig");
 pub const Palette = @import("Palette.zig");
+const Avatars = @import("ui/Avatars.zig");
 const ui = @import("nanoui").ui;
 const Color = ui.Color;
 
@@ -1159,6 +1160,23 @@ pub fn railButton(
     sys: System,
     help_text: ?[]const u8,
 ) bool {
+    return railPicture(c, key_str, kind, monogram, active, mention_count, dashed_border, sys, help_text, null, null);
+}
+
+/// A `railButton` with a picture instead of the monogram, once `avatars` has it.
+pub fn railPicture(
+    c: *ui.Context,
+    key_str: []const u8,
+    kind: ?Icon,
+    monogram: ?[]const u8,
+    active: bool,
+    mention_count: u64,
+    dashed_border: bool,
+    sys: System,
+    help_text: ?[]const u8,
+    avatars: ?*Avatars,
+    url: ?[]const u8,
+) bool {
     ui.key(c, key_str);
     const bg = if (active) sys.theme.accent else sys.tokens.surface_low;
     const fg = if (active) sys.theme.accent_text else sys.tokens.on_surface_variant;
@@ -1173,7 +1191,11 @@ pub fn railButton(
         ui.access.describe(c, box.index, .{ .role = .button, .label = tip, .selected = active });
     }
     const it = c.interact(box.index, .{ .focusable = true });
-    if (monogram) |txt| {
+    // The accent stays around the picture of the chosen one.
+    const inset: f32 = if (active) 3 else 0;
+    if (avatars != null and avatars.?.picture(c, box, url, 36 - 2 * inset, @max(0, sys.radius - inset))) {
+        // Nothing else belongs on it.
+    } else if (monogram) |txt| {
         ui.text(c, txt, .{ .size = 11, .weight = .bold, .color = if (active) sys.theme.accent_text else sys.theme.text });
     } else if (kind) |k| {
         icon(c, k, 18, fg);

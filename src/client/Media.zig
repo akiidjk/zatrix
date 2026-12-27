@@ -255,6 +255,7 @@ fn execute(self: *Media, slot: *Slot, job: Job) anyerror!?Outcome {
         .save_media => |r| try self.save(a, slot, job, r.source, r.path, r.overwrite),
         .send_media => |*r| try self.upload(a, slot, job, r),
         .set_avatar => |r| try setAvatar(a, slot, job, r.path),
+        .set_room_avatar => |r| try setRoomAvatar(a, slot, job, r.room_id, r.path),
         else => unreachable,
     };
 }
@@ -414,25 +415,53 @@ fn thumbnail(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request:
     return self.fetchPlain(a, slot, job, key, null, options);
 }
 
-fn setAvatar(a: std.mem.Allocator, slot: *Slot, job: Job, path: Text) !Outcome {
+const Uploaded = union(enum) { uri: matrix.MxcUri, failed: Outcome };
+
+/// Uploads a picture for everyone to see, never encrypted and without the name of the file.
+fn uploadPicture(a: std.mem.Allocator, slot: *Slot, job: Job, path: Text) !Uploaded {
     const io = job.io;
-    if (job.offline) return refuse(.offline);
+    if (job.offline) return .{ .failed = refuse(.offline) };
     var bytes: Text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(ImageCache.max_entry_bytes)) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        error.StreamTooLong => refuse(.too_large),
-        else => fileFailure(err),
+        error.StreamTooLong => .{ .failed = refuse(.too_large) },
+        else => .{ .failed = try fileFailure(err) },
     };
     // Other clients read fewer formats.
     if (try Picture.toPng(a, io, bytes)) |converted| bytes = converted.png;
-    const content_type = ImageCache.contentType(bytes) orelse return refuse(.file);
+    const content_type = ImageCache.contentType(bytes) orelse return .{ .failed = refuse(.file) };
     var reader: std.Io.Reader = .fixed(bytes);
-    const uri = switch (try matrix.media.upload(job.http, a, &slot.session, &reader, bytes.len, .{ .content_type = content_type, .progress = slot.callback() })) {
-        .uploaded => |uri| matrix.MxcUri.parse(uri) catch return refuse(.invalid_response),
-        .failed => |reason| return .{ .failed = .from(reason, io) },
+    return switch (try matrix.media.upload(job.http, a, &slot.session, &reader, bytes.len, .{ .content_type = content_type, .progress = slot.callback() })) {
+        .uploaded => |uri| if (matrix.MxcUri.parse(uri)) |parsed| .{ .uri = parsed } else |_| .{ .failed = refuse(.invalid_response) },
+        .failed => |reason| .{ .failed = .{ .failed = .from(reason, io) } },
+    };
+}
+
+fn setAvatar(a: std.mem.Allocator, slot: *Slot, job: Job, path: Text) !Outcome {
+    const uri = switch (try uploadPicture(a, slot, job, path)) {
+        .uri => |uri| uri,
+        .failed => |outcome| return outcome,
     };
     return switch (try matrix.profile.set(job.http, a, &slot.session, .{ .avatar_url = uri }, .{})) {
         .done => .done,
-        .failed => |reason| .{ .failed = .from(reason, io) },
+        .failed => |reason| .{ .failed = .from(reason, job.io) },
+    };
+}
+
+fn setRoomAvatar(a: std.mem.Allocator, slot: *Slot, job: Job, room_id: Text, path: Text) !Outcome {
+    if (job.offline) return refuse(.offline);
+    // Asked before the upload, which already reveals the picture to the server.
+    switch (try checkEncryption(a, job, slot.session, room_id)) {
+        .encrypted => |encrypted| if (encrypted) return refuse(.encrypted_room),
+        .failed => |failure| return .{ .failed = failure },
+    }
+    const uri = switch (try uploadPicture(a, slot, job, path)) {
+        .uri => |uri| uri,
+        .failed => |outcome| return outcome,
+    };
+    const content = try std.json.Stringify.valueAlloc(a, .{ .url = uri.bytes }, .{});
+    return switch (try matrix.rooms.putState(job.http, a, &slot.session, .{ .room_id = room_id, .event_type = "m.room.avatar", .content = content }, .{})) {
+        .sent => .done,
+        .failed => |reason| .{ .failed = .from(reason, job.io) },
     };
 }
 

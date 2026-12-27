@@ -2,7 +2,8 @@
 //! the room's name, topic and join rule. Nothing is echoed locally: the next sync delivers a change.
 //! Names, topics and reasons are server text of strangers, drawn as bounded plain text.
 const std = @import("std");
-const ui = @import("nanoui").ui;
+const nanoui = @import("nanoui");
+const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Avatars = @import("Avatars.zig");
@@ -25,7 +26,7 @@ pub const Env = struct {
 };
 
 /// Where a request was started, which is where its failure shows.
-const Control = enum { member, bans, name, topic, address, join_rule, invite };
+const Control = enum { member, bans, name, topic, address, avatar, join_rule, invite };
 
 const Op = struct {
     id: u64,
@@ -65,7 +66,7 @@ access: ?Client.Access = null,
 op: ?Op = null,
 /// Hash of the focus the worker was told last.
 focused: u64 = 0,
-notice: ?Text = null,
+notice: ?struct { control: Control, text: Text } = null,
 
 /// Takes the user whose card asked for a direct chat, and closes it. The caller frees the ID.
 pub fn takeMessage(self: *Moderation) ?[]u8 {
@@ -166,7 +167,7 @@ pub fn complete(self: *Moderation, worker: *Inbox.Worker, action: *Inbox.Action)
                 if (!self.activity.done) self.count(worker, request.room_id, self.member.?);
             }
         },
-        .kick_user, .ban_user, .unban_user, .set_role, .set_room_name, .set_room_topic, .set_room_address, .set_join_rule, .invite_user => {
+        .kick_user, .ban_user, .unban_user, .set_role, .set_room_name, .set_room_topic, .set_room_address, .set_room_avatar, .remove_room_avatar, .set_join_rule, .invite_user => {
             const outcome = action.outcome.?;
             // The side panel invites too.
             if (action.request == .invite_user and (self.op == null or self.op.?.id != action.id)) return false;
@@ -203,7 +204,7 @@ fn submit(self: *Moderation, control: Control, target: Text, label: Text, reques
     self.drop();
     self.confirm = .none;
     const id = self.env.?.worker.submit(request) orelse {
-        self.notice = "Could not queue the request.";
+        self.notice = .{ .control = control, .text = "Could not queue the request." };
         return;
     };
     self.op = .{ .id = id, .control = control, .target = hashOf(target), .label = label };
@@ -223,12 +224,14 @@ fn note(c: *ui.Context, sys: design.System, text: Text) void {
 
 /// Progress or failure of the request that `control` started.
 fn status(self: *Moderation, c: *ui.Context, sys: design.System, control: Control, target: Text) void {
-    if (self.notice) |text| ui.text(c, text, .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
+    if (self.notice) |notice| if (notice.control == control) ui.text(c, notice.text, .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
     const op = if (self.op) |*found| found else return;
     if (op.control != control or op.target != hashOf(target)) return;
     const failure = op.failure orelse return note(c, sys, "Working…");
     const message = if (failure == .unusable_power_levels)
         "The room's power levels are missing or unreadable, so no role was changed."
+    else if (control == .avatar and failure == .file)
+        "This file cannot be read, or is no picture that can be used."
     else
         c.print("Could not {s}: {s}", .{ op.label, failure.text() });
     ui.text(c, message, .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
@@ -238,7 +241,7 @@ fn status(self: *Moderation, c: *ui.Context, sys: design.System, control: Contro
         if (self.env.?.worker.retryAction(op.action.?)) {
             op.action = null;
             op.failure = null;
-        } else self.notice = "Could not queue the request.";
+        } else self.notice = .{ .control = control, .text = "Could not queue the request." };
         c.changed = true;
     } else if (ui.button(c, "Dismiss", .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
         self.drop();
@@ -638,6 +641,47 @@ fn textSetting(self: *Moderation, c: *ui.Context, sys: design.System, control: C
     self.status(c, sys, control, "");
 }
 
+/// The picture of a Space, which everyone who sees the Space can see.
+fn avatarSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, title: Text) void {
+    const env = self.env.?;
+    ui.key(c, "set-avatar");
+    const box = ui.div(c).column().wFull().gap(6);
+    defer box.end();
+    const row = ui.div(c).row().wFull().itemsCenter().gap(14);
+    env.avatars.space(c, sys, st.avatar_url, title, 64);
+    const column = ui.div(c).column().grow().gap(6);
+    note(c, sys, if (st.avatar_url == null) "Picture: none" else "Picture");
+    if (st.set_avatar != .denied) {
+        const buttons = ui.div(c).row().wFull().gap(6).wrapRows(6);
+        if (self.button(c, "Change picture…", .secondary, true)) self.pickPicture();
+        if (st.avatar_url != null and self.button(c, "Remove picture", .ghost, true)) {
+            self.submit(.avatar, "", "remove the picture", .{ .remove_room_avatar = .{ .room_id = env.room } });
+        }
+        buttons.end();
+        note(c, sys, "It is never encrypted. A photo is sent as it is, also with the place if the camera saved it.");
+    }
+    column.end();
+    row.end();
+    self.status(c, sys, .avatar, "");
+}
+
+fn pickPicture(self: *Moderation) void {
+    const picked = nanoui.dialog.open(gpa, .{ .title = "Choose a picture", .files = true, .multiple = false }) catch {
+        self.drop();
+        self.notice = .{ .control = .avatar, .text = "The dialog to open files is not available on this system." };
+        return;
+    };
+    const paths = picked orelse return;
+    defer nanoui.dialog.freePaths(gpa, paths);
+    if (paths.len > 0) self.setPicture(paths[0]);
+}
+
+/// Uploads a picture for the room that is shown.
+pub fn setPicture(self: *Moderation, path: Text) void {
+    const env = self.env orelse return;
+    self.submit(.avatar, "", "change the picture", .{ .set_room_avatar = .{ .room_id = env.room, .path = path } });
+}
+
 /// The screen about the name, access, members and bans of the room.
 /// Returns true when the user navigates back to the timeline.
 pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: *Avatars, room: Inbox.Room, user_id: Text) bool {
@@ -719,6 +763,10 @@ pub fn viewFull(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
             ui.text(c, "Name and topic", .{ .size = sys.scaleFont(16), .weight = .semibold });
             if (found) |st| {
                 const id_card = design.sectionCard(c, sys);
+                if (self.env.?.is_space) {
+                    self.avatarSetting(c, sys, st, room.title);
+                    design.hLine(c, tk.outline_variant);
+                }
                 self.textSetting(c, sys, .name, st.name, st.set_name);
                 design.hLine(c, tk.outline_variant);
                 self.textSetting(c, sys, .topic, st.topic, st.set_topic);

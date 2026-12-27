@@ -723,6 +723,7 @@ test {
     _ = @import("client/Direct.zig");
     _ = @import("direct_test.zig");
     _ = @import("rooms_test.zig");
+    _ = @import("space_avatars_test.zig");
     _ = @import("dialog_test.zig");
     _ = @import("Palette.zig");
     _ = @import("ui/TimelineRows.zig");

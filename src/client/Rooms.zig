@@ -136,6 +136,7 @@ fn hierarchy(
             .members = room.num_joined_members,
             .join_rule = room.join_rule,
             .is_space = room.isSpace(),
+            .avatar_url = room.avatar_url,
             .encrypted = room.encryption != null,
         });
         for (room.children) |child| {
@@ -175,6 +176,7 @@ fn publicRooms(
         .members = room.num_joined_members,
         .join_rule = room.join_rule,
         .is_space = room.isSpace(),
+        .avatar_url = room.avatar_url,
         .via = via,
     });
     return .{ .directory = .{ .rooms = found.items, .next_batch = page.next_batch } };

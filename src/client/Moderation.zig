@@ -127,12 +127,15 @@ pub const State = struct {
     name: Text = "",
     topic: Text = "",
     address: Text = "",
+    /// Always a valid `mxc://` address.
+    avatar_url: ?Text = null,
     /// Null if it is unknown.
     version: ?u8 = null,
     join_rule: ?ce.JoinRule = null,
     set_name: Decision,
     set_topic: Decision,
     set_address: Decision,
+    set_avatar: Decision,
     invite: Decision,
     set_join_rule: Decision,
     redact_others: Decision,
@@ -161,10 +164,12 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
         .set_name = try check.can(.{ .send_state = .{ .event_type = "m.room.name" } }),
         .set_topic = try check.can(.{ .send_state = .{ .event_type = "m.room.topic" } }),
         .set_address = try check.can(.{ .send_state = .{ .event_type = "m.room.canonical_alias" } }),
+        .set_avatar = try check.can(.{ .send_state = .{ .event_type = "m.room.avatar" } }),
         .invite = try check.can(.{ .invite = other }),
         .set_join_rule = try check.can(.{ .send_state = .{ .event_type = "m.room.join_rules" } }),
         .redact_others = try check.can(.{ .redact = other }),
         .pin = try check.can(.{ .send_state = .{ .event_type = "m.room.pinned_events" } }),
+        .avatar_url = try Inbox.avatarUrl(keep, room),
     };
     if (try stateContent(a, room, "m.room.name")) |content| state.name = try keep.dupe(u8, Inbox.string(content, "name") orelse "");
     if (try stateContent(a, room, "m.room.topic")) |content| state.topic = try keep.dupe(u8, Inbox.string(content, "topic") orelse "");
@@ -337,6 +342,7 @@ pub fn run(
             if (r.name.len > max_name) return invalid;
             return try put(ctx, r.room_id, "m.room.name", try std.json.Stringify.valueAlloc(a, .{ .name = r.name }, .{}));
         },
+        .remove_room_avatar => |r| return try put(ctx, r.room_id, "m.room.avatar", "{}"),
         .set_room_topic => |r| return try setTopic(ctx, r.room_id, r.topic),
         .pin_message => |r| return try pin(ctx, r.room_id, r.event_id, r.pinned),
         // An empty list would admit nobody.
