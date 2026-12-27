@@ -44,6 +44,10 @@ const NotificationsPage = @import("ui/NotificationsPage.zig");
 const MessageActions = @import("ui/MessageActions.zig");
 const Tray = @import("ui/Tray.zig");
 const MessageText = @import("ui/MessageText.zig");
+const Polls = @import("ui/Polls.zig");
+const Report = @import("ui/Report.zig");
+const SeenBy = @import("ui/SeenBy.zig");
+const SourceDialog = @import("ui/SourceDialog.zig");
 const TimelineRows = @import("ui/TimelineRows.zig");
 const Moderation = @import("ui/Moderation.zig");
 const Workspace = @This();
@@ -380,6 +384,9 @@ commands: std.AutoHashMapUnmanaged(u64, void) = .empty,
 invites: Invites = .{},
 threads: ThreadView = .{},
 message_actions: MessageActions = .{},
+polls: Polls = .{},
+report: Report = .{},
+source: SourceDialog = .{},
 echoes: Echoes = .{},
 /// Rooms that were open before, so that they show at once again. The newest is last.
 pages: std.ArrayList(RoomPage) = .empty,
@@ -1102,6 +1109,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         purgeEditId(ctx, self.sections.name.last_id);
         for (self.spaces.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         for (self.create.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
+        for (self.polls.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
+        purgeEditId(ctx, self.report.reason.last_id);
         purgeEditId(ctx, self.threads.draft.last_id);
         for (self.setup.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         var seen_iter = self.seen_edit_ids.keyIterator();
@@ -1139,6 +1148,9 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.link_previews.deinit();
     self.new_message.deinit();
     self.create.deinit();
+    self.polls.deinit();
+    self.report.deinit();
+    self.source.close();
     self.profile.deinit();
     // What NanoUI drew can come from encrypted rooms. It is wiped once its sources are gone, as
     // NanoUI decodes again what is still shown, and in a new frame, which wipes the GPU's copy.
@@ -1492,6 +1504,9 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
     const msg_gap = self.customization.density.messageGap();
     const grp_gap = self.customization.density.groupGap();
     const body_size = sys.scaleFont(14);
+    const env = self.message_actions.env;
+    const members = if (env) |e| e.members else &.{};
+    const readers: std.AutoHashMapUnmanaged(usize, []const Text) = if (env == null) .empty else SeenBy.place(c.alloc(), rs.rows.rows.items, messages, self.worker.receipts.of(room.id), self.worker.rooms.ignored) catch .empty;
     while (rows.next()) |row_index| {
         const planned = rs.rows.rows.items[row_index];
         const m = messages[
@@ -1531,6 +1546,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
         }
         if (m.pin) |pin| {
             self.viewPin(c, sys, room.id, messages, m, pin);
+            if (readers.get(row_index)) |users| SeenBy.view(c, sys, &self.avatars, members, users);
             item.end();
             continue;
         }
@@ -1602,6 +1618,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
         self.message_actions.trigger(c, m);
         self.message_actions.hover(c, sys, row, m, if (last_box) |r| r.y else null);
         row.end();
+        if (readers.get(row_index)) |users| SeenBy.view(c, sys, &self.avatars, members, users);
         item.end();
     }
     rows.end();
@@ -1654,7 +1671,7 @@ fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, 
         } else null;
         if (target) |known| if (!known.redacted) {
             const quote = ui.div(c).maxW(320);
-            ui.text(c, design.clip(known.body), .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant, .truncate = .ellipsis });
+            ui.text(c, design.clip(known.preview(c.alloc())), .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant, .truncate = .ellipsis });
             quote.end();
         };
         if (design.textLink(c, "Show message", 12)) {
@@ -1787,6 +1804,34 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
+        if (self.source.complete(act)) {
+            any = true;
+            idx += 1;
+            continue;
+        }
+        if (act.request == .report_event or act.request == .report_user) {
+            const is_told = self.report.complete(&act);
+            if (outcome != .failed)
+                self.setNotice(self.roomPlace(), .done, "Report sent to the administrators of your homeserver")
+            else if (!is_told) self.failNotice(self.roomPlace(), outcome.failed.kind);
+            any = true;
+            act.deinit();
+            idx += 1;
+            continue;
+        }
+        if (act.request == .send_relation) switch (act.request.send_relation.kind) {
+            .poll_start, .poll_edit, .poll_end => {
+                const place = self.placeOf(act.request);
+                if (!self.polls.complete(&act) and outcome == .failed) self.failNotice(place, outcome.failed.kind);
+                if (outcome != .failed and act.request.send_relation.kind == .poll_start and std.meta.eql(place, self.roomPlace())) self.follow_sent = true;
+                self.reader.dirty = true;
+                any = true;
+                act.deinit();
+                idx += 1;
+                continue;
+            },
+            else => {},
+        };
         if (act.request == .send_relation or act.request == .redact_event) {
             if (!self.message_actions.complete(io, &self.worker, act)) act.deinit();
             self.reader.dirty = true;
@@ -2095,7 +2140,8 @@ fn dropPages(self: *Workspace) void {
 /// Whether a dialog covers the workspace.
 fn hasDialog(self: *const Workspace) bool {
     return self.settings.is_open or self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or
-        self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null;
+        self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
+        self.polls.open != null or self.report.user_id != null or self.source.is_open;
 }
 
 /// Whether anything does that takes the keyboard and the pointer from the conversation.
@@ -2185,7 +2231,8 @@ fn composerField(self: *Workspace) u64 {
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
     // The dialog takes Escape itself, and what was typed there is not lost to another shortcut.
-    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null) return;
+    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
+        self.polls.open != null or self.report.user_id != null or self.source.is_open) return;
     if (self.create_menu.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.create_menu.close(c);
     if (self.room_menu.id != null and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         _ = self.room_menu.escape(c);
@@ -2895,7 +2942,7 @@ fn viewSidePanel(
                         ui.text(c, msg.sender, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
                         ui.text(c, msg.time, .{ .size = 11, .color = tk.on_surface_variant });
                         hdr.end();
-                        ui.text(c, msg.body, .{ .size = 12, .color = sys.theme.text, .wrap = true });
+                        ui.text(c, msg.preview(c.alloc()), .{ .size = 12, .color = sys.theme.text, .wrap = true });
                     } else {
                         ui.text(c, eid, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
                         ui.text(c, "This message is older than the loaded ones.", .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
@@ -3046,6 +3093,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
         .{ .label = "Search messages", .hint = "All rooms", .id = 8 },
         .{ .label = "Find in this room", .hint = "Ctrl+F", .id = 11 },
         .{ .label = "Export chat…", .hint = "File", .id = 12 },
+        .{ .label = "Create poll…", .hint = "Room", .id = 13 },
         .{ .label = "New message", .hint = "Direct", .id = 9 },
         .{ .label = "Notifications", .hint = "Unread", .id = 10 },
     };
@@ -3054,6 +3102,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
     const q = self.command_query.text();
     for (cmds) |cmd| {
         if (cmd.id == 11 and self.selected == null) continue;
+        if (cmd.id == 13 and !self.canPoll()) continue;
         if (cmd.id == 12 and (self.selected == null or !self.worker.loaded)) continue;
         if (q.len > 0 and std.ascii.findIgnoreCase(cmd.label, q) == null) continue;
         ui.key(c, c.print("cmd:{d}", .{cmd.id}));
@@ -3091,12 +3140,45 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
                     self.openFind(c);
                 },
                 12 => self.openExport(c, io, self.selected.?),
+                13 => self.polls.create(c, self.selected.?),
                 else => {},
             }
             c.changed = true;
         }
     }
     list.end();
+}
+
+/// Whether the user can send a poll to the selected room.
+fn canPoll(self: *Workspace) bool {
+    const room = findRoom(self.worker.rooms.items, self.selected orelse return false) orelse return false;
+    return self.worker.loaded and (!room.encrypted or self.canEncrypt());
+}
+
+/// Opens the dialog that a message was asked for.
+fn openWanted(self: *Workspace, c: *ui.Context) void {
+    const wanted = self.message_actions.wants orelse return;
+    self.message_actions.wants = null;
+    defer gpa.free(wanted.event_id);
+    const env = self.message_actions.env orelse return;
+    const m = for (env.shown) |m| {
+        if (std.mem.eql(u8, m.event_id orelse continue, wanted.event_id)) break m;
+    } else return;
+    switch (wanted.kind) {
+        .source => self.source.open(&self.worker, env.room, m),
+        .report => self.report.openMessage(c, env.room, m),
+        .edit_poll => if (m.poll) |poll| self.polls.edit(c, env.room, wanted.event_id, poll),
+        .end_poll => if (m.poll != null) self.polls.end(c, env.room, wanted.event_id),
+    }
+    c.changed = true;
+}
+
+/// Reports the person whose card asked for it.
+fn reportPerson(self: *Workspace, c: *ui.Context) void {
+    const user_id = self.moderation.takeReport() orelse return;
+    defer gpa.free(user_id);
+    self.closeManaged(c);
+    self.report.openUser(c, user_id);
 }
 
 /// A new recovery key is lost once its panel goes, so nothing in the app navigates away from it.
@@ -3107,6 +3189,9 @@ fn holdRecoveryKey(self: *Workspace, c: *ui.Context, io: std.Io) void {
     if (self.create.is_open) self.create.close(c);
     self.closeManaged(c);
     if (self.export_chat.isOpen()) self.export_chat.close(io);
+    self.polls.close();
+    self.report.close();
+    self.source.close();
     self.sign_out.scope = null;
     if (self.remove_devices.isOpen()) self.remove_devices.close();
     self.playback.shrink(c);
@@ -3467,6 +3552,7 @@ pub fn view(
         }
         self.reader.crypto = &self.worker.crypto;
         self.reader.ignored = self.worker.rooms.ignored;
+        self.reader.moderators = if (findRoom(self.worker.rooms.items, id)) |room| room.moderators else &.{};
         self.reader.poll(io, root, s, id, self.worker.offline);
         if (self.main_view == .media_files or self.showsSide(.files)) {
             self.media_reader.filter = .media;
@@ -3533,7 +3619,11 @@ pub fn view(
         self.viewRoomMenu(c, io, system, s.user_id);
     }
     self.viewCreateMenu(c, system, space, session != null);
-    if (session != null) self.messagePerson(c);
+    if (session != null) {
+        self.messagePerson(c);
+        self.reportPerson(c);
+        self.openWanted(c);
+    }
     if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
     if (self.command_palette_open) self.viewCommandPalette(c, io, system, preset);
     self.settleFocus(c);
@@ -3547,6 +3637,14 @@ pub fn view(
         self.verification.view(c, system, .{ .worker = &self.worker, .devices = self.own_devices.checked() });
     } else if (self.new_message.is_open and session != null) {
         self.viewNewMessage(c, system, io, user_id);
+    } else if (self.source.is_open and session != null) {
+        self.source.view(c, system);
+    } else if (self.report.user_id != null and session != null) {
+        self.report.view(c, system, &self.worker);
+        self.trackEditId(self.report.reason.last_id);
+    } else if (self.polls.open != null and session != null) {
+        self.polls.view(c, system, .{ .io = io, .worker = &self.worker, .messages = self.reader.messages.items });
+        for (self.polls.buffers()) |buffer| self.trackEditId(buffer.last_id);
     } else if (self.sections.room != null and session != null) {
         self.viewNewSection(c, system);
     } else if (self.create.is_open) {
@@ -4294,6 +4392,8 @@ fn viewPages(
                 field_text.focus();
             }
             self.message_actions.emojiButton(c, system);
+            // A text needs the space.
+            if (!moded and !captioned and field_text.text().len == 0) self.pollButton(c, system, room.id);
             ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
             field = design.composer(c, system, field_text, hint, system.control);
             clicked = ui.button(c, if (editing) "Save" else "Send", .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
@@ -4321,6 +4421,7 @@ fn viewPages(
                     field_text.focus();
                 }
                 self.message_actions.emojiButton(c, system);
+                if (!moded and !captioned) self.pollButton(c, system, room.id);
                 if (design.iconButton(c, "cmp-code", .code, false, system, "Insert code block")) {
                     const existing = field_text.text();
                     const fenced = if (existing.len == 0)
@@ -4378,6 +4479,10 @@ fn viewPages(
         }
     }
     return;
+}
+
+fn pollButton(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text) void {
+    if (design.iconButton(c, "cmp-poll", .chart, false, sys, "Create poll")) self.polls.create(c, room_id);
 }
 
 fn maybeSendReadReceipt(self: *Workspace, c: *ui.Context, io: std.Io, room_id: Text, messages: []const Inbox.Message) void {
@@ -4594,6 +4699,9 @@ fn renderMessageContent(
     }
     if (m.redacted) {
         ui.text(c, m.body, .{ .size = body_size, .color = tk.on_surface_variant, .wrap = true });
+    } else if (m.poll) |poll| {
+        Polls.card(c, sys, m, poll, if (self.message_actions.env != null) &self.message_actions else null);
+        if (grouped and m.edited) ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });
     } else {
         // Muted until the server has it.
         const members = if (self.message_actions.env) |env| env.members else &.{};
@@ -4602,6 +4710,7 @@ fn renderMessageContent(
             .name = Inbox.nameOf(members, m.sender) orelse design.localpart(m.sender),
             .msgtype = m.msgtype,
             .literal = m.literal,
+            .spoilers = .{ .segments = m.segments, .message = m.event_id orelse m.transaction_id orelse "", .revealed = if (self.message_actions.env != null) &self.message_actions.revealed else null },
         }, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null }, 4);
         if (grouped and m.edited) {
             ui.text(c, "(edited)", .{ .size = 11, .color = tk.on_surface_variant });

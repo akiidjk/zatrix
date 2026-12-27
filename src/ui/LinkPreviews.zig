@@ -53,7 +53,7 @@ fn forget(self: *LinkPreviews) void {
 
 /// Draws into the open column of the message.
 pub fn view(self: *LinkPreviews, c: *ui.Context, sys: design.System, m: Inbox.Message, room_encrypted: bool) void {
-    if (!self.enabled or m.redacted or m.media != null or m.event_id == null) return;
+    if (!self.enabled or m.redacted or m.media != null or m.segments.len > 0 or m.event_id == null) return;
     if ((room_encrypted or m.encrypted) and !self.encrypted) return;
     const urls = LinkPreview.links(c.alloc(), m.body) catch return;
     if (urls.len == 0) return;

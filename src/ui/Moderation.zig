@@ -52,6 +52,8 @@ env: ?Env = null,
 member: ?[]u8 = null,
 /// The card of `member` was asked for a direct chat.
 wants_message: bool = false,
+/// The card of `member` was asked for a report.
+wants_report: bool = false,
 /// What the user wrote here. Counted when the card opens.
 activity: Client.Activity = .{},
 /// The request that counts, or null if it failed.
@@ -77,8 +79,17 @@ notice: ?struct { control: Control, text: Text } = null,
 
 /// Takes the user whose card asked for a direct chat, and closes it. The caller frees the ID.
 pub fn takeMessage(self: *Moderation) ?[]u8 {
-    if (!self.wants_message) return null;
-    self.wants_message = false;
+    return self.take(&self.wants_message);
+}
+
+/// The same for a report.
+pub fn takeReport(self: *Moderation) ?[]u8 {
+    return self.take(&self.wants_report);
+}
+
+fn take(self: *Moderation, wants: *bool) ?[]u8 {
+    if (!wants.*) return null;
+    wants.* = false;
     const user_id = self.member orelse return null;
     self.member = null;
     self.select(null);
@@ -318,6 +329,10 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
     id_row.end();
     if (!std.mem.eql(u8, user_id, me) and ui.button(c, "Message", .{ .variant = .primary, .size = 12, .width = .fill, .focusable = true }).clicked) {
         self.wants_message = true;
+        c.changed = true;
+    }
+    if (!std.mem.eql(u8, user_id, me) and ui.button(c, "Report user…", .{ .variant = .ghost, .size = 12, .width = .fill, .focusable = true }).clicked) {
+        self.wants_report = true;
         c.changed = true;
     }
     if (!std.mem.eql(u8, user_id, me)) {

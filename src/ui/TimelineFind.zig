@@ -90,7 +90,9 @@ pub fn update(self: *TimelineFind, a: std.mem.Allocator, rows: *const TimelineRo
 fn matches(m: Inbox.Message, query: Text) bool {
     if (m.pin != null) return false;
     const is_readable = !m.redacted and (!m.encrypted or m.decrypted);
-    if (is_readable and std.ascii.findIgnoreCase(m.body, query) != null) return true;
+    // A match would give away what a spoiler hides.
+    if (is_readable and m.segments.len == 0 and std.ascii.findIgnoreCase(m.body, query) != null) return true;
+    for (m.segments) |segment| if (is_readable and std.ascii.findIgnoreCase(segment.spoiler orelse segment.text, query) != null) return true;
     const sender = if (std.mem.findAny(u8, query, "@:") != null) m.sender else design.localpart(m.sender);
     return std.ascii.findIgnoreCase(sender, query) != null;
 }

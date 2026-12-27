@@ -23,6 +23,8 @@ rooms: std.ArrayList(Room) = .empty,
 events: std.ArrayList(Event) = .empty,
 /// State set after the start, besides the joined members of `rooms`. The latest of a key wins.
 state: std.ArrayList(struct { room: Text, value: Value }) = .empty,
+/// Contents of `m.receipt`, each sent with one sync.
+receipts: std.ArrayList(struct { room: Text, content: Value }) = .empty,
 account_data: std.StringArrayHashMapUnmanaged(Value) = .empty,
 aliases: std.StringHashMapUnmanaged(Text) = .empty,
 profiles: std.StringArrayHashMapUnmanaged(ObjectMap) = .empty,
@@ -103,6 +105,11 @@ pub fn receiveMessage(self: *TestHomeserver, room: Text, sender: Text, content: 
 
 /// Adds an event of any type to the timeline.
 pub fn receive(self: *TestHomeserver, room: Text, sender: Text, kind: Text, content: Text) !void {
+    try self.receiveAt(1, room, sender, kind, content);
+}
+
+/// The same with the time in milliseconds that the server had it.
+pub fn receiveAt(self: *TestHomeserver, ts: i64, room: Text, sender: Text, kind: Text, content: Text) !void {
     self.mutex.lockUncancelable(self.server.io);
     defer self.mutex.unlock(self.server.io);
     const a = self.arena.allocator();
@@ -111,9 +118,17 @@ pub fn receive(self: *TestHomeserver, room: Text, sender: Text, kind: Text, cont
         .type = kind,
         .sender = sender,
         .event_id = event_id,
-        .origin_server_ts = 1,
+        .origin_server_ts = ts,
         .content = try parse(a, content),
     }) });
+}
+
+/// Adds the content of an `m.receipt` event.
+pub fn receiveReceipt(self: *TestHomeserver, room: Text, content: Text) !void {
+    self.mutex.lockUncancelable(self.server.io);
+    defer self.mutex.unlock(self.server.io);
+    const a = self.arena.allocator();
+    try self.receipts.append(a, .{ .room = room, .content = try parse(a, try a.dupe(u8, content)) });
 }
 
 /// Sets a state event of the room, as another user would.
@@ -358,6 +373,11 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
         } else try entry.value_ptr.put(a, field, body.object.get(field).?);
         return empty;
     }
+    if (std.mem.startsWith(u8, path, "users/") and std.mem.endsWith(u8, path, "/report")) {
+        const reported = std.Uri.percentDecodeInPlace(try a.dupe(u8, path["users/".len .. path.len - "/report".len]));
+        for (self.rooms.items) |room| for (room.members) |member| if (std.mem.eql(u8, member, reported)) return empty;
+        return not_found;
+    }
     if (std.mem.startsWith(u8, path, "rooms/")) return self.roomRequest(request.method, user, device, path["rooms/".len..], body);
     return error.UnexpectedTarget;
 }
@@ -512,6 +532,11 @@ fn roomRequest(self: *TestHomeserver, method: Text, user: Text, device: Text, pa
         }) });
         return reply(a, .{ .event_id = event_id });
     }
+    if (std.mem.cutPrefix(u8, action, "report/")) |event| {
+        const event_id = std.Uri.percentDecodeInPlace(try a.dupe(u8, event));
+        for (self.events.items) |known| if (std.mem.eql(u8, known.value.object.get("event_id").?.string, event_id)) return empty;
+        return not_found;
+    }
     for ([_]Text{ "typing/", "read_markers", "receipt/" }) |quiet| {
         if (std.mem.startsWith(u8, action, quiet)) return empty;
     }
@@ -560,7 +585,7 @@ fn createRoom(self: *TestHomeserver, user: Text, body: Value) !TestServer.Reply 
 /// The position of a sync is `<events>_<to-device messages>_<key changes>_<state events>`.
 fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer.Reply {
     const a = self.arena.allocator();
-    var since: [4]usize = @splat(0);
+    var since: [5]usize = @splat(0);
     var is_first = true;
     if (std.mem.find(u8, path, "since=")) |index| {
         is_first = false;
@@ -613,14 +638,16 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
         }
         // In every sync, like `m.direct`.
         if (was_tagged) try tags.append(a, try toValue(a, .{ .type = "m.tag", .content = .{ .tags = Value{ .object = tagged } } }));
+        var ephemeral: std.ArrayList(Value) = .empty;
+        for (self.receipts.items[since[4]..]) |receipt| if (std.mem.eql(u8, receipt.room, room.id)) try ephemeral.append(a, try toValue(a, .{ .type = "m.receipt", .content = receipt.content }));
         const unread = if (self.unread) |unread| (if (std.mem.eql(u8, unread.room, room.id)) unread.count else 0) else 0;
-        if (state.items.len == 0 and timeline.items.len == 0 and tags.items.len == 0 and unread == 0) continue;
+        if (state.items.len == 0 and timeline.items.len == 0 and tags.items.len == 0 and ephemeral.items.len == 0 and unread == 0) continue;
         const left_out = if (is_first) timeline.items.len -| (self.first_sync_limit orelse timeline.items.len) else 0;
         try join.put(a, room.id, try toValue(a, .{ .state = .{ .events = state.items }, .timeline = .{
             .events = timeline.items[left_out..],
             .limited = left_out > 0,
             .prev_batch = try std.fmt.allocPrint(a, "before{d}", .{left_out}),
-        }, .account_data = .{ .events = tags.items }, .unread_notifications = .{ .notification_count = unread, .highlight_count = 0 } }));
+        }, .account_data = .{ .events = tags.items }, .ephemeral = .{ .events = ephemeral.items }, .unread_notifications = .{ .notification_count = unread, .highlight_count = 0 } }));
     }
     var messages: std.ArrayList(Value) = .empty;
     for (self.to_device.items[since[1]..]) |message| {
@@ -646,7 +673,7 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
     var leave: ObjectMap = .empty;
     if (self.left) |id| try leave.put(a, id, .{ .object = .empty });
     return reply(a, .{
-        .next_batch = try std.fmt.allocPrint(a, "{d}_{d}_{d}_{d}", .{ self.events.items.len, self.to_device.items.len, self.key_changes, self.state.items.len }),
+        .next_batch = try std.fmt.allocPrint(a, "{d}_{d}_{d}_{d}_{d}", .{ self.events.items.len, self.to_device.items.len, self.key_changes, self.state.items.len, self.receipts.items.len }),
         .account_data = .{ .events = account.items },
         .rooms = .{ .join = Value{ .object = join }, .invite = Value{ .object = invite }, .leave = Value{ .object = leave } },
         .to_device = .{ .events = messages.items },

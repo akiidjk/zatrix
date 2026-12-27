@@ -42,6 +42,8 @@ pub fn run(
         // Any server knows an empty name as none, and only newer ones can delete.
         .set_display_name => |name| return try convert(io, try matrix.profile.set(http, a, session, .{ .display_name = name }, .{})),
         .remove_avatar => return try convert(io, try matrix.profile.delete(http, a, session, "avatar_url", .{})),
+        .report_event => |r| return try convert(io, try matrix.report.reportEvent(http, a, session, .{ .room_id = r.room_id, .event_id = r.event_id, .reason = r.reason }, .{})),
+        .report_user => |r| return try convert(io, try matrix.report.reportUser(http, a, session, .{ .user_id = r.user_id, .reason = r.reason }, .{})),
         .set_tag => |r| return try setTag(io, a, http, session, r),
         .link_child => |r| {
             const content = if (r.linked)

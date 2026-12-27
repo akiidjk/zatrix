@@ -6,6 +6,7 @@ const session_mod = @import("../session.zig");
 const Crypto = @import("Crypto.zig");
 const Recorder = @import("../Recorder.zig");
 pub const Relations = @import("Relations.zig");
+const EventSource = @import("EventSource.zig");
 const PushRules = @import("PushRules.zig");
 const Moderation = @import("Moderation.zig");
 const Search = @import("Search.zig");
@@ -125,6 +126,11 @@ pub const Request = union(enum) {
     send_media: SendMedia,
     send_relation: SendRelation,
     redact_event: RedactEvent,
+    /// The stored JSON of an event, without keys.
+    event_source: struct { room_id: Text, event_id: Text, position: i64 },
+    /// Tells the administrators of the homeserver about a message or a user.
+    report_event: struct { room_id: Text, event_id: Text, reason: ?Text = null },
+    report_user: struct { user_id: Text, reason: ?Text = null },
 
     /// The profile of the account, as the server has it.
     own_profile,
@@ -146,7 +152,7 @@ pub const Request = union(enum) {
     /// Needs no server, so it also runs while offline.
     pub fn isLocal(self: Request) bool {
         return switch (self) {
-            .cross_signing_status, .user_devices, .export_room_keys, .import_room_keys, .disable_backup, .save_recovery_key, .search_history, .focus_moderation, .count_messages => true,
+            .cross_signing_status, .user_devices, .export_room_keys, .import_room_keys, .disable_backup, .save_recovery_key, .search_history, .focus_moderation, .count_messages, .event_source => true,
             .user_identity => |r| !r.fetch,
             else => false,
         };
@@ -228,13 +234,13 @@ pub const SendMedia = struct {
     transaction_id: [32]u8 = @splat('0'),
 };
 
-/// A reply, edit, reaction or thread message.
+/// A reply, edit, reaction, thread message or poll event.
 // ponytail: these and redactions live only in memory, so a restart drops an unsent one. The SDK
 // outbox stores only plain text: queue them there once it takes event content.
 pub const SendRelation = struct {
     room_id: Text,
     kind: Relations.Kind,
-    /// Empty for a reaction.
+    /// Empty for reactions and polls.
     body: Text = "",
     /// Set by the worker. A retried action keeps it, so the server drops a duplicate.
     transaction_id: ?[32]u8 = null,
@@ -294,6 +300,7 @@ pub const Outcome = union(enum) {
     still: struct { bgra: Text, width: u32, height: u32 },
     /// Null if the server knows nothing about the page.
     link_preview: ?LinkPreview.Preview,
+    source: EventSource,
     sent: struct { event_id: Text },
     failed: Failure,
 };

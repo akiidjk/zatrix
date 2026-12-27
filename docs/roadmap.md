@@ -32,14 +32,11 @@ Feature work targeted after Z8 for full Element parity.
 
 | Feature | Scope |
 | --- | --- |
-| Poll support | Create, vote in, edit and end disclosed or undisclosed polls (MSC3381 `m.poll.*`) in plain and encrypted rooms. |
 | Stickers & custom emoji | Send and display stickers (`m.sticker`) and custom emoji packs (MSC2545). |
 | Location sharing | Share and preview static or live locations (`m.location`, MSC3488). |
-| Spoilers & math | Render and compose spoiler spans (`data-mx-spoiler`) and LaTeX math expressions. |
+| Math | Render and compose LaTeX math expressions. |
 | Composer spellcheck | Native spellchecking and correction suggestions in the message composer. |
-| Read receipt avatars | Per-message "seen by" member avatars in the timeline. |
 | Mark room as unread | Toggle unread state per room (`m.marked_unread`, MSC2867) synced across clients. |
-| Event source & reporting | Inspect raw event JSON ("View Source") and report abusive messages or users to the homeserver. |
 
 ### Rooms, Spaces & safety
 

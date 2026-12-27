@@ -15,6 +15,10 @@ const Search = @import("client/Search.zig");
 pub const Devices = @import("client/Devices.zig");
 const Direct = @import("client/Direct.zig");
 pub const Ignored = @import("client/Ignored.zig");
+pub const Polls = @import("client/Polls.zig");
+pub const Spoilers = @import("client/Spoilers.zig");
+pub const Receipts = @import("client/Receipts.zig");
+pub const EventSource = @import("client/EventSource.zig");
 const player_view = @import("ui/MediaPlayer.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
@@ -53,6 +57,8 @@ pub const Room = struct {
     notify_mode: ?PushRules.Mode = null,
     members: []const RoomMember = &.{},
     pinned_event_ids: []const Text = &.{},
+    /// Users who may delete the messages of others, and so end their polls.
+    moderators: []const Text = &.{},
     /// The picture of each member that has one, as the member wrote it.
     avatars: std.StringHashMapUnmanaged(Text) = .empty,
     favourite: bool = false,
@@ -174,12 +180,24 @@ pub const Message = struct {
     mentions_room: bool = false,
     /// Relates to another event by a `rel_type`, so it cannot start a thread.
     has_rel_type: bool = false,
+    /// The parts of a text that hides some of them. Then only `preview` may show in place of `body`.
+    segments: []const Spoilers.Segment = &.{},
+    /// Set for a poll, whose `body` is the question.
+    poll: ?Polls.Poll = null,
+    /// The events after it that show no message of their own, for the receipts that name them.
+    covers: []const Text = &.{},
     /// It is no message: `sender` pinned one here.
     pin: ?Pin = null,
 
     /// A message that the server has, not one on its way or a line about pins.
     pub fn isStored(self: Message) bool {
         return self.delivery == .synced and self.event_id != null and self.pin == null;
+    }
+
+    /// The text without what it hides, in the memory of `a`.
+    pub fn preview(self: Message, a: std.mem.Allocator) Text {
+        if (self.segments.len == 0) return self.body;
+        return Spoilers.masked(a, self.segments) catch "[Spoiler]";
     }
 
     pub const Pin = struct {
@@ -368,12 +386,45 @@ fn messageFromValue(a: std.mem.Allocator, event: std.json.Value) !?Message {
     return messageWithContent(a, event, field(event, "content") orelse return null);
 }
 
+/// What stands for the content in one line: its body, without what it hides, or the question of a poll.
+pub fn contentPreview(a: std.mem.Allocator, content: std.json.Value) error{OutOfMemory}!?Text {
+    if (string(content, "formatted_body")) |html| {
+        const segments = try Spoilers.parse(a, html);
+        if (segments.len > 0) return try Spoilers.masked(a, segments);
+    }
+    if (string(content, "body")) |body| return body;
+    return if (try Polls.parse(a, content)) |poll| poll.question else null;
+}
+
+/// The users that the power levels let delete the messages of others.
+fn moderators(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, members: []const RoomMember) ![]const Text {
+    const levels = try stateDoc(room, "m.room.power_levels", "") orelse return &.{};
+    defer levels.deinit();
+    const content = field(levels.value, "content") orelse return &.{};
+    const needed = level(field(content, "redact")) orelse 50;
+    const default = level(field(content, "users_default")) orelse 0;
+    const named = field(content, "users") orelse std.json.Value.null;
+    var list: std.ArrayList(Text) = .empty;
+    for (members) |member| {
+        if ((level(field(named, member.user_id)) orelse default) >= needed) try list.append(a, member.user_id);
+    }
+    return list.items;
+}
+
+fn level(value: ?std.json.Value) ?i64 {
+    const present = value orelse return null;
+    return if (present == .number_string) std.fmt.parseInt(i64, present.number_string, 10) catch null else null;
+}
+
 fn messageWithContent(a: std.mem.Allocator, event: std.json.Value, content: std.json.Value) !?Message {
     var result = try messageEnvelope(a, event, string(content, "body") orelse return null) orelse return null;
     result.media = try Media.parse(a, content);
     if (result.media != null and result.media.?.msgtype == .audio) result.waveform = waveform(content);
     if (string(content, "msgtype")) |msgtype| result.msgtype = try a.dupe(u8, msgtype);
-    if (string(content, "formatted_body")) |html| result.literal = Markdown.isLiteral(html);
+    if (string(content, "formatted_body")) |html| {
+        result.literal = Markdown.isLiteral(html);
+        result.segments = try Spoilers.parse(a, html);
+    }
     if (field(content, "m.mentions")) |mentions| {
         if (field(mentions, "room")) |room| result.mentions_room = room == .bool and room.bool;
         if (field(mentions, "user_ids")) |ids| if (ids == .array) {
@@ -596,6 +647,7 @@ pub const Worker = struct {
         completed_actions: std.ArrayList(Action) = .empty,
         verifications: ?Verifications = null,
         typing_updates: std.ArrayList(TypingUpdate) = .empty,
+        receipts: Receipts = .{},
         outbox_report: OutboxReport = .unchanged,
         notices: Notices.List = .empty,
 
@@ -606,6 +658,7 @@ pub const Worker = struct {
             freeActionList(&self.completed_actions);
             for (self.typing_updates.items) |*tu| tu.deinit();
             self.typing_updates.deinit(gpa);
+            self.receipts.deinit();
             if (self.verifications) |*snapshot| snapshot.deinit();
             self.* = .{ .kind = .storage_failed };
         }
@@ -672,6 +725,7 @@ pub const Worker = struct {
     /// Syncs applied to `rooms`.
     syncs: u64 = 0,
     typing_rooms: std.StringHashMapUnmanaged([][]u8) = .empty,
+    receipts: Receipts = .{},
     /// What to notify since the UI last took it. Free with `Notices.free`.
     notices: Notices.List = .empty,
     /// The first sync of a worker brings what happened while it did not run, so it notifies nothing.
@@ -1037,6 +1091,7 @@ pub const Worker = struct {
                 .members = members,
                 .avatars = avatars,
                 .pinned_event_ids = try extractPinnedEventIds(a, entry.value_ptr),
+                .moderators = try moderators(a, entry.value_ptr, members),
                 .favourite = tags.favourite,
                 .favourite_order = tags.favourite_order,
                 .low_priority = tags.low_priority,
@@ -1359,6 +1414,7 @@ pub const Worker = struct {
             .set_room_notifications => |r| return PushRules.set(io, a, http, ctx.session, &self.client.?.store, r.room_id, r.mode),
             .focus_moderation => |focus| return self.focusModeration(action.id, focus),
             .count_messages => |request| return Moderation.countMessages(io, db, request),
+            .event_source => |r| return EventSource.load(io, a, &self.crypto, db, r.room_id, r.event_id, r.position),
             .set_ignored_user => |change| return Ignored.set(io, a, http, ctx.session, change),
             .search_server => |request| return Search.server(io, a, http, ctx.session, &self.client.?.store, request),
             .search_history => |request| return Search.history(io, a, &self.crypto, db, request),
@@ -1492,6 +1548,11 @@ pub const Worker = struct {
             }
             if (action.request == .count_messages) {
                 action.outcome = Moderation.countMessages(io, db, action.request.count_messages) catch |err| .{ .failed = .fromError(err) };
+                continue;
+            }
+            if (action.request == .event_source) {
+                const r = action.request.event_source;
+                action.outcome = EventSource.load(io, action.arena.allocator(), &self.crypto, db, r.room_id, r.event_id, r.position) catch |err| .{ .failed = .fromError(err) };
                 continue;
             }
             if (action.request == .search_history) {
@@ -1642,6 +1703,7 @@ pub const Worker = struct {
                 .outbox_dirty_update = outbox_dirty_update,
                 .reconcile_needed_update = reconcile_needed_update,
                 .typing_updates = typing_updates,
+                .receipts = .collect(update, ctx.session.user_id),
                 .notices = notices,
             };
         }
@@ -1829,6 +1891,8 @@ pub const Worker = struct {
             }
         }
         result.typing_updates.deinit(gpa);
+        self.receipts.merge(&result.receipts);
+        result.receipts.deinit();
         // Dropping a notification under memory pressure loses nothing.
         if (self.notices.appendSlice(session_mod.zeroing_gpa, result.notices.items)) |_| {
             result.notices.deinit(session_mod.zeroing_gpa);
@@ -2144,6 +2208,7 @@ pub const Worker = struct {
             gpa.free(entry.value_ptr.*);
         }
         self.typing_rooms.deinit(gpa);
+        self.receipts.deinit();
         self.crypto.deinit();
         self.dropClient();
         if (self.http) |*http| http.deinit();
@@ -2177,6 +2242,8 @@ pub const Reader = struct {
     crypto: ?*Crypto = null,
     /// Users whose messages are left out. Set it before each `poll`, which copies it.
     ignored: []const Text = &.{},
+    /// Those of the room, as of the next read.
+    moderators: []const Text = &.{},
     filter: Filter = .all,
     /// The server has older or missed messages that `Worker.backfillRoom` can fetch.
     has_server_gap: bool = false,
@@ -2278,6 +2345,7 @@ pub const Reader = struct {
         /// False for a scan of history, which would flush the cache of decrypted texts.
         cache: bool = true,
         ignored: []const Text = &.{},
+        moderators: []const Text = &.{},
     };
 
     /// What an export reads of a room, always up to the newest message.
@@ -2381,7 +2449,7 @@ pub const Reader = struct {
         const entry = rel_view.events.get(target_id) orelse return .{ .event_id = dup_id };
         const sender = if (entry.event.get("sender")) |s| if (s == .string) try a.dupe(u8, s.string) else null else null;
         const body = if (rel_view.content(target_id)) |eff|
-            if (string(eff, "body")) |b| try a.dupe(u8, b) else null
+            if (try contentPreview(a, eff)) |shown| try a.dupe(u8, shown) else null
         else
             null;
         return .{ .event_id = dup_id, .sender = sender, .body = body, .redacted = false };
@@ -2502,11 +2570,24 @@ pub const Reader = struct {
 
         var list: std.ArrayList(Message) = .empty;
         var pinned: ?std.json.Value = null;
+        var replies: Polls.Replies = .{};
+        for (loaded.items, 0..) |row, index| {
+            if (!rel_view.redacted.contains(row.event_id)) try replies.add(wa, row.value, loaded.items.len - index);
+        }
+        var covers: std.ArrayList(Text) = .empty;
         // Iterate oldest -> newest (loaded was queried newest -> oldest).
         var idx = loaded.items.len;
         while (idx > 0) {
             idx -= 1;
             const row = loaded.items[idx];
+            const shown_before = list.items.len;
+            defer if (list.items.len == shown_before) {
+                // Without memory, a receipt shows further up.
+                if (list.items.len > 0) covers.append(a, row.event_id) catch {};
+            } else {
+                if (shown_before > 0) list.items[shown_before - 1].covers = covers.items;
+                covers = .empty;
+            };
             const kind = string(row.value, "type") orelse continue;
             const relation = matrix.relations.decode(row.value);
             if (relation == .redaction or relation == .reaction or relation == .edit) continue;
@@ -2522,7 +2603,8 @@ pub const Reader = struct {
             }
             const is_message = std.mem.eql(u8, kind, "m.room.message");
             const is_undecrypted = row.encrypted and !row.decrypted;
-            if (!is_message and !is_undecrypted) continue;
+            const is_poll = Polls.typeOf(kind) == .start;
+            if (!is_message and !is_undecrypted and !is_poll) continue;
 
             const is_redacted = rel_view.redacted.contains(row.event_id);
             var msg: Message = if (is_redacted) blk: {
@@ -2533,6 +2615,18 @@ pub const Reader = struct {
             } else if (is_undecrypted) blk: {
                 if (options.filter == .media) continue;
                 break :blk try messageEnvelope(a, row.value, "Encrypted message") orelse continue;
+            } else if (is_poll) blk: {
+                if (options.filter == .media) continue;
+                const content = field(row.value, "content") orelse continue;
+                const found = try replies.poll(a, row.event_id, string(row.value, "sender") orelse continue, content, key.user_id, options.moderators);
+                // What is no valid poll still has a text.
+                const text = if (found) |f| f.poll.question else Polls.textOf(content) orelse continue;
+                var env = try messageEnvelope(a, row.value, text) orelse continue;
+                if (found) |f| {
+                    env.poll = f.poll;
+                    env.edited = f.edited;
+                }
+                break :blk env;
             } else blk: {
                 const eff = rel_view.content(row.event_id) orelse field(row.value, "content") orelse continue;
                 break :blk try messageWithContent(a, row.value, eff) orelse continue;
@@ -2550,9 +2644,9 @@ pub const Reader = struct {
             msg.verified = row.trust_state == .verified;
 
             if (!is_redacted) {
-                if (rel_view.events.get(row.event_id)) |entry| {
+                if (!is_poll) if (rel_view.events.get(row.event_id)) |entry| {
                     msg.edited = entry.edit != null;
-                }
+                };
                 msg.reactions = try extractReactions(a, &rel_view, row.event_id, key.user_id, &own_reactions);
                 if (rel_view.replyTo(row.event_id)) |target_id| {
                     msg.reply_to = try buildReplyPreview(a, &rel_view, target_id);
@@ -2567,6 +2661,7 @@ pub const Reader = struct {
             }
             try list.append(a, msg);
         }
+        if (list.items.len > 0) list.items[list.items.len - 1].covers = covers.items;
 
         if (options.filter == .all) for (outbox_entries.items) |entry| {
             if (seen_txns.contains(entry.transaction_id)) continue;
@@ -2585,6 +2680,7 @@ pub const Reader = struct {
                 .transaction_id = try a.dupe(u8, entry.transaction_id),
                 .msgtype = if (entry.msgtype == .emote) "m.emote" else null,
                 .literal = if (entry.formatted_body) |html| Markdown.isLiteral(html) else false,
+                .segments = if (entry.formatted_body) |html| try Spoilers.parse(a, html) else &.{},
             });
         };
         result.items = list.items;
@@ -2661,7 +2757,8 @@ pub const Reader = struct {
     fn start(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, arena: *std.heap.ArenaAllocator) !std.Io.Future(?ReadResult) {
         // A sync replaces the list while the job runs.
         const ignored = try Action.clone(arena.allocator(), self.ignored);
-        return io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos, ReadOptions{ .crypto = self.crypto, .filter = self.filter, .ignored = ignored }, arena.* });
+        const allowed = try Action.clone(arena.allocator(), self.moderators);
+        return io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos, ReadOptions{ .crypto = self.crypto, .filter = self.filter, .ignored = ignored, .moderators = allowed }, arena.* });
     }
 
     pub fn deinit(self: *Reader, io: std.Io) void {
