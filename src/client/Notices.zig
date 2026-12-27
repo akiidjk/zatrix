@@ -4,6 +4,7 @@ const matrix = @import("matrix");
 const session_mod = @import("../session.zig");
 const Crypto = @import("Crypto.zig");
 const PushRules = @import("PushRules.zig");
+const Ignored = @import("Ignored.zig");
 const Inbox = @import("../Inbox.zig");
 const Notices = @This();
 const gpa = session_mod.zeroing_gpa;
@@ -51,6 +52,7 @@ pub fn collect(io: std.Io, update: *const matrix.SyncClient.Update, store: *cons
     const a = arena.allocator();
     const ruleset = try PushRules.ruleset(a, store) orelse return list;
     const own = matrix.UserId.parseHistorical(own_user) catch return list;
+    const ignored = try Ignored.list(a, store);
 
     for (update.changes.rooms) |change| {
         if (change.membership != .join) continue;
@@ -107,6 +109,8 @@ pub fn collect(io: std.Io, update: *const matrix.SyncClient.Update, store: *cons
         for (change.timeline[unread_from..], events[unread_from..]) |item, parsed| {
             var value = parsed orelse continue;
             if (redacted.contains(item.event_id)) continue;
+            // The server may have sent it before it knew.
+            if (Ignored.has(ignored, Inbox.string(value, "sender") orelse "")) continue;
             if (Inbox.field(value, "unsigned")) |unsigned| if (Inbox.field(unsigned, "redacted_because") != null) continue;
             if (std.mem.eql(u8, Inbox.string(value, "type") orelse "", "m.room.encrypted")) {
                 switch (try crypto.decrypt(io, a, change.room_id, item.event_id, item.event)) {

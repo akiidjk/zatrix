@@ -116,6 +116,10 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
         const grid = ui.div(c).row().wFull().gap(10).wrapRows(10);
         defer grid.end();
         var count: usize = 0;
+        for (data.spaces) |space| if (space.favourite) {
+            count += 1;
+            spaceCard(c, sys, compact, space, data, &action);
+        };
         for (data.rooms) |room| if (room.favourite) {
             count += 1;
             card(c, sys, compact, .{
@@ -135,27 +139,28 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
         defer sec.end();
         const grid = ui.div(c).row().wFull().gap(10).wrapRows(10);
         defer grid.end();
-        for (data.spaces) |space| {
-            if (!space.top_level and !space.favourite) continue;
-            var joined: usize = 0;
-            var unread: u64 = 0;
-            var mentions: u64 = 0;
-            for (data.rooms) |room| if (space.contains(room.id)) {
-                joined += 1;
-                unread += room.notification_count;
-                mentions += room.highlight_count;
-            };
-            card(c, sys, compact, .{
-                .id = space.id,
-                .title = space.title,
-                .about = if (joined == 1) "1 room of yours" else c.print("{d} rooms of yours", .{joined}),
-                .unread = unread,
-                .mentions = mentions,
-                .avatar_url = space.avatar_url,
-            }, data, &action);
-        }
+        for (data.spaces) |space| if (space.top_level or space.favourite) spaceCard(c, sys, compact, space, data, &action);
     }
     return action;
+}
+
+fn spaceCard(c: *ui.Context, sys: design.System, compact: bool, space: Inbox.Space, data: Data, action: *Action) void {
+    var joined: usize = 0;
+    var unread: u64 = 0;
+    var mentions: u64 = 0;
+    for (data.rooms) |room| if (space.contains(room.id)) {
+        joined += 1;
+        unread += room.notification_count;
+        mentions += room.highlight_count;
+    };
+    card(c, sys, compact, .{
+        .id = space.id,
+        .title = space.title,
+        .about = if (joined == 1) "1 room of yours" else c.print("{d} rooms of yours", .{joined}),
+        .unread = unread,
+        .mentions = mentions,
+        .avatar_url = space.avatar_url,
+    }, data, action);
 }
 
 fn section(c: *ui.Context, sys: design.System, title: Text) ui.Div {

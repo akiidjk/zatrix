@@ -819,6 +819,8 @@ pub const Icon = enum {
     trash,
     id,
     chevron_right,
+    chevron_up,
+    chevron_down,
     message_plus,
     log_out,
     monitor,
@@ -956,6 +958,12 @@ pub const Icon = enum {
             ,
             .id =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><line x1="8" y1="9.500" x2="8" y2="14.500"/><path d="M12 9.500h2a2.500 2.500 0 0 1 0 5h-2z"/></svg>
+            ,
+            .chevron_up =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg>
+            ,
+            .chevron_down =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
             ,
             .chevron_right =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"/></svg>

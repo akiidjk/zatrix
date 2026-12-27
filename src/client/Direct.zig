@@ -15,6 +15,9 @@ pub const Start = struct {
     encrypted: bool,
 };
 
+/// Null for `user_id` to list the room as no direct chat.
+pub const Mark = struct { room_id: Text, user_id: ?Text };
+
 /// Someone the homeserver knows. The name is unproven text of a stranger.
 pub const Person = struct { user_id: Text, display_name: ?Text = null, avatar_url: ?Text = null };
 
@@ -53,7 +56,7 @@ pub fn run(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: 
                 .room_id => |id| id,
                 .failed => |reason| return .{ .failed = .from(reason, io) },
             };
-            try mark(a, http, session, r.user_id, room_id);
+            try mark(io, a, http, session, r.user_id, room_id);
             return .{ .room_id = room_id };
         },
         .join_direct => |r| {
@@ -61,32 +64,72 @@ pub fn run(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: 
                 .room_id => |id| id,
                 .failed => |reason| return .{ .failed = .from(reason, io) },
             };
-            try mark(a, http, session, r.user_id, room_id);
+            try mark(io, a, http, session, r.user_id, room_id);
             return .{ .room_id = room_id };
         },
+        .mark_direct => |r| return try classify(io, a, http, session, r),
         .search_people => |term| return try search(io, a, http, session, term),
         else => return null,
     }
 }
 
-/// Lists the room under `user_id` and keeps the rest of the content. The room is there already, so a
-/// failure is none of the action: a repeated one would create a second room.
-fn mark(a: std.mem.Allocator, http: *matrix.HttpClient, session: *const matrix.auth.Session, user_id: Text, room_id: Text) !void {
+/// Lists a new chat. The room is there already, so a failure is none of the action: a repeated one
+/// would create a second room.
+fn mark(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: *const matrix.auth.Session, user_id: Text, room_id: Text) !void {
+    _ = try classify(io, a, http, session, .{ .room_id = room_id, .user_id = user_id });
+}
+
+/// Lists the room under its user only, or under nobody, and keeps the rest of the content.
+fn classify(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: *const matrix.auth.Session, change: Mark) !Action.Outcome {
+    const unusable: Action.Outcome = .{ .failed = .{ .kind = .invalid_response } };
     var root: std.json.ObjectMap = .empty;
     switch (try matrix.account_data.get(http, a, session, event_type, .{})) {
         .content => |bytes| {
-            const value = std.json.parseFromSliceLeaky(Value, a, bytes, .{ .parse_numbers = false }) catch return;
-            if (value != .object) return;
+            const value = std.json.parseFromSliceLeaky(Value, a, bytes, .{ .parse_numbers = false }) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                else => unusable,
+            };
+            if (value != .object) return unusable;
             root = value.object;
         },
         .not_found => {},
-        .failed => return,
+        .failed => |reason| return .{ .failed = .from(reason, io) },
     }
-    const entry = try root.getOrPut(a, user_id);
-    if (!entry.found_existing or entry.value_ptr.* != .array) entry.value_ptr.* = .{ .array = .init(a) };
-    for (entry.value_ptr.array.items) |id| if (id == .string and std.mem.eql(u8, id.string, room_id)) return;
-    try entry.value_ptr.array.append(.{ .string = room_id });
-    _ = try matrix.account_data.set(http, a, session, event_type, try std.json.Stringify.valueAlloc(a, Value{ .object = root }, .{}), .{});
+    var is_listed = false;
+    var is_changed = false;
+    var at: usize = 0;
+    while (at < root.count()) {
+        const is_wanted = std.mem.eql(u8, root.keys()[at], change.user_id orelse "");
+        const list = &root.values()[at];
+        if (list.* != .array) {
+            at += 1;
+            continue;
+        }
+        var index = list.array.items.len;
+        var is_shorter = false;
+        while (index > 0) {
+            index -= 1;
+            const id = list.array.items[index];
+            if (id != .string or !std.mem.eql(u8, id.string, change.room_id)) continue;
+            if (is_wanted) is_listed = true else {
+                _ = list.array.orderedRemove(index);
+                is_shorter = true;
+            }
+        }
+        if (is_shorter) is_changed = true;
+        if (is_shorter and list.array.items.len == 0) root.orderedRemoveAt(at) else at += 1;
+    }
+    if (change.user_id) |user_id| if (!is_listed) {
+        const entry = try root.getOrPut(a, user_id);
+        if (!entry.found_existing or entry.value_ptr.* != .array) entry.value_ptr.* = .{ .array = .init(a) };
+        try entry.value_ptr.array.append(.{ .string = change.room_id });
+        is_changed = true;
+    };
+    if (!is_changed) return .done;
+    return switch (try matrix.account_data.set(http, a, session, event_type, try std.json.Stringify.valueAlloc(a, Value{ .object = root }, .{}), .{})) {
+        .done => .done,
+        .failed => |reason| .{ .failed = .from(reason, io) },
+    };
 }
 
 fn search(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: *const matrix.auth.Session, term: Text) !Action.Outcome {

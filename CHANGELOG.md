@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Sort rooms into sections: **Section** in the right-click menu of a room moves it to **Low priority** or to a section of your own. Your other clients see the same tags. Click the heading of a section to fold it, and it then says how many messages are new. Choose the order under **Settings → Chat**.
+- Favourite Spaces come first on the rail, at Home and in its favourites. Right-click one to move it up or down.
+- The card of a person has **Favourite** for your direct chat with them.
+- Mark a room as a direct chat, or take that back, from its right-click menu.
+- Ignore a person from their card. Their messages, reactions, invites and notifications no longer show. **Settings → Privacy** lists who you ignore and ends it.
 - Spaces show their picture on the rail, at Home and on their page, and a letter without one. Change or remove it in the settings of the Space if you are allowed to. They load only while **Load pictures automatically** is on.
 - Rooms show their picture in the room list, above the conversation, at Home and in Spaces. Change or remove it in the settings of the room if you are allowed to. Encrypted rooms get no new one, because it would not be encrypted.
 - Choose a picture while you create a Space.

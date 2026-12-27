@@ -42,7 +42,7 @@ pub fn run(
         // Any server knows an empty name as none, and only newer ones can delete.
         .set_display_name => |name| return try convert(io, try matrix.profile.set(http, a, session, .{ .display_name = name }, .{})),
         .remove_avatar => return try convert(io, try matrix.profile.delete(http, a, session, "avatar_url", .{})),
-        .set_favourite => |r| return try setFavourite(io, a, http, session, r.room_id, r.on),
+        .set_tag => |r| return try setTag(io, a, http, session, r),
         .link_child => |r| {
             const content = if (r.linked)
                 try std.json.Stringify.valueAlloc(a, .{ .via = &[_]Text{serverOf(session.user_id)} }, .{})
@@ -62,37 +62,101 @@ pub fn serverOf(user_id: Text) Text {
     return user_id[if (std.mem.findScalar(u8, user_id, ':')) |colon| colon + 1 else user_id.len..];
 }
 
-const favourite_tag = "m.favourite";
+pub const favourite_tag = "m.favourite";
+pub const low_priority_tag = "m.lowpriority";
+const max_tag = 255;
 
-/// Whether the account tagged the room as a favourite.
-pub fn isFavourite(gpa: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{OutOfMemory}!bool {
-    const raw = room.account_data.get(.{ .event_type = "m.tag" }) orelse return false;
-    const doc = matrix.parseJson(gpa, raw.bytes) catch |err| return switch (err) {
+/// What the account tagged a room with.
+pub const Tags = struct {
+    favourite: bool = false,
+    /// Its place among the favourites, from 0 to 1. One without comes last.
+    favourite_order: ?f64 = null,
+    low_priority: bool = false,
+    /// The full names of the tags that the user made, sorted.
+    custom: []const Text = &.{},
+};
+
+/// Whether the user made the tag. Names without a namespace are such tags from before there were any,
+/// and other namespaces belong to other clients.
+pub fn isCustomTag(tag: Text) bool {
+    if (tag.len == 0 or tag.len > max_tag) return false;
+    if (std.mem.startsWith(u8, tag, "u.")) return tag.len > 2;
+    return std.mem.findScalar(u8, tag, '.') == null;
+}
+
+/// The tag for a section with this name, or null if it cannot have one.
+pub fn customTag(a: std.mem.Allocator, name: Text) error{OutOfMemory}!?Text {
+    const trimmed = std.mem.trim(u8, name, " \t\r\n");
+    if (trimmed.len == 0 or trimmed.len + 2 > max_tag or !std.unicode.utf8ValidateSlice(trimmed)) return null;
+    for (trimmed) |byte| if (std.ascii.isControl(byte)) return null;
+    return try std.mem.concat(a, u8, &.{ "u.", trimmed });
+}
+
+/// The name of a tag that the user made, as it is shown.
+pub fn tagName(tag: Text) Text {
+    return if (std.mem.startsWith(u8, tag, "u.")) tag[2..] else tag;
+}
+
+pub fn lessThan(_: void, x: Text, y: Text) bool {
+    return switch (std.ascii.orderIgnoreCase(tagName(x), tagName(y))) {
+        .eq => std.mem.lessThan(u8, x, y),
+        else => |order| order == .lt,
+    };
+}
+
+/// The tags of the room. The names live in the arena `a`.
+pub fn tags(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{OutOfMemory}!Tags {
+    const raw = room.account_data.get(.{ .event_type = "m.tag" }) orelse return .{};
+    const doc = matrix.parseJson(a, raw.bytes) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        else => false,
+        else => .{},
     };
     defer doc.deinit();
     var value = doc.value;
-    for ([_]Text{ "content", "tags", favourite_tag }) |name| {
-        if (value != .object) return false;
-        value = value.object.get(name) orelse return false;
+    for ([_]Text{ "content", "tags" }) |name| {
+        if (value != .object) return .{};
+        value = value.object.get(name) orelse return .{};
     }
-    return true;
+    if (value != .object) return .{};
+    var custom: std.ArrayList(Text) = .empty;
+    for (value.object.keys()) |tag| if (isCustomTag(tag)) try custom.append(a, try a.dupe(u8, tag));
+    std.mem.sort(Text, custom.items, {}, lessThan);
+    return .{
+        .favourite = value.object.contains(favourite_tag),
+        .favourite_order = if (value.object.get(favourite_tag)) |info| orderOf(info) else null,
+        .low_priority = value.object.contains(low_priority_tag),
+        .custom = custom.items,
+    };
 }
 
-fn setFavourite(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: *const matrix.auth.Session, room_id: Text, on: bool) error{ Canceled, ConcurrencyUnavailable, OutOfMemory }!Action.Outcome {
-    const encoded: std.fmt.Alt(std.Uri.Component, std.Uri.Component.formatEscaped) = .{ .data = .{ .raw = session.user_id } };
-    const room: @TypeOf(encoded) = .{ .data = .{ .raw = room_id } };
-    const url = try std.fmt.allocPrint(a, "{s}/_matrix/client/v3/user/{f}/rooms/{f}/tags/{s}", .{ std.mem.trimEnd(u8, session.base_url, "/"), encoded, room, favourite_tag });
+fn orderOf(info: std.json.Value) ?f64 {
+    if (info != .object) return null;
+    const order: f64 = switch (info.object.get("order") orelse return null) {
+        // The SDK keeps numbers as their text.
+        .number_string => |text| std.fmt.parseFloat(f64, text) catch return null,
+        .float => |number| number,
+        .integer => |number| @floatFromInt(number),
+        else => return null,
+    };
+    return if (order >= 0 and order <= 1) order else null;
+}
+
+fn setTag(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: *const matrix.auth.Session, change: Action.SetTag) error{ Canceled, ConcurrencyUnavailable, OutOfMemory }!Action.Outcome {
+    const Escaped = std.fmt.Alt(std.Uri.Component, std.Uri.Component.formatEscaped);
+    const user: Escaped = .{ .data = .{ .raw = session.user_id } };
+    const room: Escaped = .{ .data = .{ .raw = change.room_id } };
+    const tag: Escaped = .{ .data = .{ .raw = change.tag } };
+    const url = try std.fmt.allocPrint(a, "{s}/_matrix/client/v3/user/{f}/rooms/{f}/tags/{f}", .{ std.mem.trimEnd(u8, session.base_url, "/"), user, room, tag });
+    const body = if (change.order) |order| try std.json.Stringify.valueAlloc(a, .{ .order = order }, .{}) else "{}";
     const options: matrix.HttpClient.PostOptions = .{
-        .content_type = if (on) matrix.HttpClient.json_content_type else null,
+        .content_type = if (change.on) matrix.HttpClient.json_content_type else null,
         .headers = &.{.{ .name = "Authorization", .value = try std.mem.concat(a, u8, &.{ "Bearer ", session.access_token }) }},
         .credential_policy = switch (session.scheme_policy) {
             .https_only => .https_only,
             .allow_loopback_http => .allow_loopback_http,
         },
     };
-    const response = (if (on) http.put(a, url, "{}", options) else http.delete(a, url, options)) catch |err| return switch (err) {
+    const response = (if (change.on) http.put(a, url, body, options) else http.delete(a, url, options)) catch |err| return switch (err) {
         error.Canceled, error.OutOfMemory, error.ConcurrencyUnavailable => |e| e,
         else => .{ .failed = .{ .kind = .network, .retryable = true } },
     };

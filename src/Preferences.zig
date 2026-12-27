@@ -21,6 +21,7 @@ pub const Choices = struct {
         const scale = next.look.font_scale;
         next.look.font_scale = if (std.math.isFinite(scale)) std.math.clamp(scale, 0.85, 1.25) else 1;
         next.app.notification_mode = @min(next.app.notification_mode, 2);
+        next.app.sections = next.app.sections.valid();
         return next;
     }
 };
@@ -137,6 +138,8 @@ test "choices last until the next start, and nothing understood or unreadable in
     now.look.chat.clock.hours = .h12;
     now.look.font_scale = 1.1;
     now.app.show_typing = false;
+    now.app.sections.order = .{ .rooms, .custom, .favourites, .direct };
+    now.app.sections.toggle(.{ .kind = .custom, .tag = "u.work" });
     now.look.palette = design.presets[2].palette();
     _ = now.app.themes.put(design.Palette.Named.init("Notte è \"blu\"", now.look.palette.?).?);
     try std.testing.expectEqual(.waiting, first.step(io, root, now));

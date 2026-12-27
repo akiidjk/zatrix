@@ -183,6 +183,11 @@ fn note(c: *ui.Context, color: ui.Color, text: Text) void {
     ui.text(c, text, .{ .size = 12, .color = color, .wrap = true });
 }
 
+fn shows(self: *const View, env: Env, hit: Search.Hit) bool {
+    if (self.sender_filter) |sender| if (!std.mem.eql(u8, hit.sender, sender)) return false;
+    return !Inbox.Ignored.has(env.worker.rooms.ignored, hit.sender);
+}
+
 fn senderInitial(sender: Text) Text {
     if (sender.len == 0) return "?";
     const start: usize = if (sender.len > 1 and sender[0] == '@') 1 else 0;
@@ -201,7 +206,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
 
     var visible_count: usize = 0;
     for (self.hits.items) |hit| {
-        if (self.sender_filter) |sf| if (!std.mem.eql(u8, hit.sender, sf)) continue;
+        if (!self.shows(env, hit)) continue;
         visible_count += 1;
     }
 
@@ -256,7 +261,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
             sec.end();
         }
         design.hLine(c, tk.outline_variant);
-        self.viewSenderFilters(c, sys, true);
+        self.viewSenderFilters(c, sys, env, true);
         ui.spacer(c);
         design.hLine(c, tk.outline_variant);
         ui.text(c, c.print("{d} joined {s}", .{ env.rooms.len, if (env.rooms.len == 1) "room" else "rooms" }), .{ .size = 11, .color = tk.on_surface_variant });
@@ -294,7 +299,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
             ui.text(c, design.clip(r.title), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
         };
         scopes.end();
-        self.viewSenderFilters(c, sys, false);
+        self.viewSenderFilters(c, sys, env, false);
     }
 
     // Privacy & encryption disclosure strip
@@ -336,7 +341,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
     const list = ui.div(c).column().wFull().grow().scrollY().gap(8);
     defer list.end();
     for (self.hits.items) |hit| {
-        if (self.sender_filter) |sf| if (!std.mem.eql(u8, hit.sender, sf)) continue;
+        if (!self.shows(env, hit)) continue;
         ui.key(c, c.print("hit:{s}:{s}", .{ hit.room_id, hit.event_id }));
         const card = ui.div(c).row().wFull().p(12).gap(12).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
         {
@@ -386,12 +391,13 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
     return out;
 }
 
-fn viewSenderFilters(self: *View, c: *ui.Context, sys: design.System, vertical: bool) void {
+fn viewSenderFilters(self: *View, c: *ui.Context, sys: design.System, env: Env, vertical: bool) void {
     if (self.hits.items.len == 0) return;
     const tk = sys.tokens;
     var unique_buf: [8]Text = undefined;
     var unique_len: usize = 0;
     outer: for (self.hits.items) |hit| {
+        if (Inbox.Ignored.has(env.worker.rooms.ignored, hit.sender)) continue;
         for (unique_buf[0..unique_len]) |seen| if (std.mem.eql(u8, seen, hit.sender)) continue :outer;
         if (unique_len < unique_buf.len) {
             unique_buf[unique_len] = hit.sender;

@@ -270,7 +270,7 @@ test "a Space keeps its picture while a change of it is on its way" {
     defer arena.deinit();
     var echoes: Echoes = .{};
     defer echoes.deinit();
-    echoes.setFavourite(space, true, 1);
+    echoes.setTag(.{ .room_id = space, .tag = "m.favourite", .on = true }, 1);
     const shown = echoes.spaces(arena.allocator(), &.{.{ .id = space, .title = "Garden", .avatar_url = "mxc://matrix.test/a" }});
     try expect(shown[0].favourite);
     try expectEqualStrings("mxc://matrix.test/a", shown[0].avatar_url.?);
@@ -335,7 +335,7 @@ test "the picture of a room shows in the list, its header, at Home and in its Sp
     }
 
     // The list and the favourites at Home.
-    ws.echoes.setFavourite(room, true, 1 << 40);
+    ws.echoes.setTag(.{ .room_id = room, .tag = "m.favourite", .on = true }, 1 << 40);
     ws.main_view = .home;
     try waitDrawn(&app, bytes, 2);
 

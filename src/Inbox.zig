@@ -14,6 +14,7 @@ pub const Moderation = @import("client/Moderation.zig");
 const Search = @import("client/Search.zig");
 pub const Devices = @import("client/Devices.zig");
 const Direct = @import("client/Direct.zig");
+pub const Ignored = @import("client/Ignored.zig");
 const player_view = @import("ui/MediaPlayer.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
@@ -46,6 +47,11 @@ pub const Room = struct {
     /// The picture of each member that has one, as the member wrote it.
     avatars: std.StringHashMapUnmanaged(Text) = .empty,
     favourite: bool = false,
+    /// Its place among the favourites, from 0 to 1. One without comes last.
+    favourite_order: ?f64 = null,
+    low_priority: bool = false,
+    /// The tags that the user made, by their full names like `u.work`, sorted.
+    tags: []const Text = &.{},
     /// Its picture. Always a valid `mxc://` address.
     avatar_url: ?Text = null,
 };
@@ -74,12 +80,29 @@ pub const Space = struct {
     /// The ones that it lists itself.
     children: []const Text = &.{},
     favourite: bool = false,
+    /// As in `Room`.
+    favourite_order: ?f64 = null,
     /// The account may list rooms in it, as far as the synced state tells.
     can_add: bool = false,
 
     pub fn lists(self: Space, room_id: Text) bool {
         for (self.children) |id| if (std.mem.eql(u8, id, room_id)) return true;
         return false;
+    }
+
+    /// The favourites come first, in the order that the user gave them.
+    pub fn isBefore(_: void, x: Space, y: Space) bool {
+        if (x.favourite != y.favourite) return x.favourite;
+        if (x.favourite) {
+            const no_order = std.math.inf(f64);
+            const at = x.favourite_order orelse no_order;
+            const other = y.favourite_order orelse no_order;
+            if (at != other) return at < other;
+        }
+        return switch (std.ascii.orderIgnoreCase(x.title, y.title)) {
+            .eq => std.mem.lessThan(u8, x.id, y.id),
+            else => |order| order == .lt,
+        };
     }
 
     // ponytail: linear, so filtering is rooms x reachable per frame. A set if large Spaces lag.
@@ -186,6 +209,8 @@ const Rooms = struct {
     items: []const Room = &.{},
     invites: []const Invite = &.{},
     spaces: []const Space = &.{},
+    /// Users whose messages and invites are hidden, sorted.
+    ignored: []const Text = &.{},
     moderation: ?Moderation.State = null,
     /// Action ID of the `focus_moderation` that produced `moderation`.
     moderation_focus_id: u64 = 0,
@@ -947,12 +972,14 @@ pub const Worker = struct {
         var rules_arena: std.heap.ArenaAllocator = .init(gpa);
         defer rules_arena.deinit();
         const rules = try PushRules.ruleset(rules_arena.allocator(), &sync_client.store);
+        result.ignored = try Ignored.list(a, &sync_client.store);
         const direct = try Direct.rooms(rules_arena.allocator(), &sync_client.store);
         var iter = sync_client.store.rooms.iterator();
         while (iter.next()) |entry| {
             if (entry.value_ptr.membership == .invite) {
                 const id = try a.dupe(u8, entry.key_ptr.*);
-                try invites.append(a, try invite(a, entry.value_ptr, id, sync_client.session.user_id));
+                const found = try invite(a, entry.value_ptr, id, sync_client.session.user_id);
+                if (!Ignored.has(result.ignored, found.inviter orelse "")) try invites.append(a, found);
             }
             if (entry.value_ptr.membership != .join) continue;
             const id = try a.dupe(u8, entry.key_ptr.*);
@@ -962,6 +989,7 @@ pub const Worker = struct {
             const member_count = @max(entry.value_ptr.joined_member_count, @as(u64, members.len));
             const other = direct.get(id);
             const peer: Peer = if (other) |user| try directPeer(a, entry.value_ptr, user) else .{};
+            const tags = try RoomActions.tags(a, entry.value_ptr);
             const room: Room = .{
                 .id = id,
                 .title = try givenTitle(a, entry.value_ptr) orelse peer.name orelse try title(a, entry.value_ptr, id),
@@ -975,7 +1003,10 @@ pub const Worker = struct {
                 .members = members,
                 .avatars = avatars,
                 .pinned_event_ids = try extractPinnedEventIds(a, entry.value_ptr),
-                .favourite = try RoomActions.isFavourite(gpa, entry.value_ptr),
+                .favourite = tags.favourite,
+                .favourite_order = tags.favourite_order,
+                .low_priority = tags.low_priority,
+                .tags = tags.custom,
                 .avatar_url = try avatarUrl(a, entry.value_ptr),
             };
             if (try isSpace(entry.value_ptr)) {
@@ -998,6 +1029,7 @@ pub const Worker = struct {
                     .reachable = below.keys(),
                     .children = children.items,
                     .favourite = room.favourite,
+                    .favourite_order = room.favourite_order,
                     .can_add = try mayAdd(entry.value_ptr, sync_client.session.user_id),
                 });
                 continue;
@@ -1009,15 +1041,7 @@ pub const Worker = struct {
                 return std.ascii.lessThanIgnoreCase(x.title, y.title);
             }
         }.less);
-        std.mem.sort(Space, spaces.items, {}, struct {
-            fn less(_: void, x: Space, y: Space) bool {
-                if (x.favourite != y.favourite) return x.favourite;
-                return switch (std.ascii.orderIgnoreCase(x.title, y.title)) {
-                    .eq => std.mem.lessThan(u8, x.id, y.id),
-                    else => |order| order == .lt,
-                };
-            }
-        }.less);
+        std.mem.sort(Space, spaces.items, {}, Space.isBefore);
         for (spaces.items, 0..) |*space, index| {
             space.top_level = for (spaces.items, 0..) |other, other_index| {
                 if (other_index != index and other.contains(space.id) and (!space.contains(other.id) or other_index < index)) break false;
@@ -1295,6 +1319,7 @@ pub const Worker = struct {
             .set_room_notifications => |r| return PushRules.set(io, a, http, ctx.session, &self.client.?.store, r.room_id, r.mode),
             .focus_moderation => |focus| return self.focusModeration(action.id, focus),
             .count_messages => |request| return Moderation.countMessages(io, db, request),
+            .set_ignored_user => |change| return Ignored.set(io, a, http, ctx.session, change),
             .search_server => |request| return Search.server(io, a, http, ctx.session, &self.client.?.store, request),
             .search_history => |request| return Search.history(io, a, &self.crypto, db, request),
             else => {},
@@ -2108,6 +2133,8 @@ pub const Reader = struct {
 
     /// Decrypts encrypted messages. Set it to `&worker.crypto`, and deinitialize the reader before the worker.
     crypto: ?*Crypto = null,
+    /// Users whose messages are left out. Set it before each `poll`, which copies it.
+    ignored: []const Text = &.{},
     filter: Filter = .all,
     /// The server has older or missed messages that `Worker.backfillRoom` can fetch.
     has_server_gap: bool = false,
@@ -2203,7 +2230,7 @@ pub const Reader = struct {
         return self.requested_limit orelse self.limit;
     }
 
-    const ReadOptions = struct { crypto: ?*Crypto, filter: Filter };
+    const ReadOptions = struct { crypto: ?*Crypto, filter: Filter, ignored: []const Text };
 
     const LoadedRow = struct {
         position: i64,
@@ -2214,6 +2241,8 @@ pub const Reader = struct {
         decrypted: bool = false,
         decrypt_error: ?Crypto.DecryptError = null,
         trust_state: Crypto.Trust = .none,
+        /// It only counts for the rows after it.
+        hidden: bool = false,
     };
 
     pub fn normalizeDecryptedEvent(wa: std.mem.Allocator, outer: std.json.Value, inner: std.json.Value, event_id: Text) !std.json.Value {
@@ -2360,6 +2389,15 @@ pub const Reader = struct {
                         item.decrypt_error = if (Crypto.enabled) .crypto_unavailable else .crypto_disabled;
                     }
                 }
+                // What they took back stays gone, and what they pinned stays pinned.
+                if (Ignored.has(options.ignored, string(parsed.value, "sender") orelse "")) {
+                    if (matrix.relations.decode(item.value) == .redaction) {
+                        try relation_events.append(wa, item.value);
+                        continue;
+                    }
+                    if (!std.mem.eql(u8, kind, "m.room.pinned_events")) continue;
+                    item.hidden = true;
+                }
                 if (options.filter == .media) {
                     if (field(item.value, "content")) |c_val| {
                         if (try Media.parse(wa, c_val) != null) media_candidates += 1;
@@ -2399,7 +2437,7 @@ pub const Reader = struct {
 
             if (std.mem.eql(u8, kind, "m.room.pinned_events")) {
                 defer pinned = pinnedIn(field(row.value, "content")) orelse pinned;
-                if (options.filter == .media or row.encrypted) continue;
+                if (options.filter == .media or row.encrypted or row.hidden) continue;
                 var pin = try pinRow(a, row.value, pinned) orelse continue;
                 pin.position = row.position;
                 pin.event_id = row.event_id;
@@ -2481,7 +2519,12 @@ pub const Reader = struct {
         };
     }
 
-    fn run(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize, pinned_min_pos: ?i64, options: ReadOptions) ?ReadResult {
+    /// Frees `arena`, which has `options.ignored`.
+    fn run(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize, pinned_min_pos: ?i64, options: ReadOptions, arena: std.heap.ArenaAllocator) ?ReadResult {
+        defer {
+            var owned = arena;
+            owned.deinit();
+        }
         defer self.done.store(true, .release);
         return read(io, key, id, offline, limit, pinned_min_pos, options) catch null;
     }
@@ -2525,7 +2568,9 @@ pub const Reader = struct {
             };
             self.done.store(false, .monotonic);
             self.started += 1;
-            self.job = io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos, ReadOptions{ .crypto = self.crypto, .filter = self.filter } }) catch {
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            self.job = self.start(io, key, id, offline, &arena) catch {
+                arena.deinit();
                 self.failed = true;
                 self.requested_limit = null;
                 self.loading_older = false;
@@ -2533,6 +2578,14 @@ pub const Reader = struct {
             };
         }
     }
+
+    /// The job owns `arena` unless this fails.
+    fn start(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, arena: *std.heap.ArenaAllocator) !std.Io.Future(?ReadResult) {
+        // A sync replaces the list while the job runs.
+        const ignored = try Action.clone(arena.allocator(), self.ignored);
+        return io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos, ReadOptions{ .crypto = self.crypto, .filter = self.filter, .ignored = ignored }, arena.* });
+    }
+
     pub fn deinit(self: *Reader, io: std.Io) void {
         if (self.job) |*job| if (job.cancel(io)) |result| {
             var res = result;
