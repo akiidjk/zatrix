@@ -2,68 +2,83 @@
 
 Release numbers are independent targets. Each stage requires the [workflow](workflow.md).
 
-| Stage | Acceptance scenario |
-| --- | --- |
-| Z0 · 0.1 preview | Build the native window and exercise its controls headlessly. |
-| Z1 · Shell | Navigate a resizable workspace with keyboard and mouse. |
-| Z2 · Sessions | Sign in and restore isolated accounts through the SDK. |
-| Z3 · 0.2 | Filter rooms and switch conversations without blocking input. |
-| Z4 · Timeline | Scroll variable-height messages without jumps while media loads. |
-| Z5 · 0.3 | Preserve drafts and reconcile queued messages after reconnect. |
-| Z6 · 0.4 | Verify devices and restore encrypted conversations. |
-| Z7 · Media | Send attachments and browse edits, replies, reactions and threads. |
-| Z8 · 0.5+ | Navigate Spaces, search and configure private notifications. |
-| Z9 · Desktop | Verify accessibility, localization and native OS behavior on each target. |
-| Z10 · 1.0 | Verify installation, upgrades, performance and release evidence. |
+| Stage | Status | Acceptance scenario |
+| --- | --- | --- |
+| Z0 · 0.1 preview | Done | Build the native window and exercise its controls headlessly. |
+| Z1 · Shell | Done | Navigate a resizable workspace with keyboard and mouse. |
+| Z2 · Sessions | Done | Sign in and restore isolated accounts through the SDK. |
+| Z3 · 0.2 | Done | Filter rooms and switch conversations without blocking input. |
+| Z4 · Timeline | Done | Scroll variable-height messages without jumps while media loads. |
+| Z5 · 0.3 | Done | Preserve drafts and reconcile queued messages after reconnect. |
+| Z6 · 0.4 | Done | Verify devices and restore encrypted conversations. |
+| Z7 · Media | Done | Send attachments and browse edits, replies, reactions and threads. |
+| Z8 · 0.5+ | Done | Navigate Spaces, search and configure private notifications. |
+| Z9 · Desktop | Planned | Verify accessibility, localization and native OS behavior on each target. |
+| Z10 · 1.0 | Planned | Verify installation, upgrades, performance and release evidence. |
 
-## Planned features
+## Feature roadmap (post-Z8)
 
-Feature work targeted after Z8 for full Element parity.
+Feature work targeted after Z8 for full Element parity. See [features.md](features.md) for current verification status and limits.
 
 ### Calls & real-time
 
-| Feature | Scope |
-| --- | --- |
-| Voice calls (1:1) | 1:1 audio calls using SDK VoIP signaling (`m.call.*`, TURN) with media transport, microphone/speaker selection, mute and hold. |
-| Video calls (1:1) | 1:1 video calls on top of voice calls with camera capture, video toggle, screen sharing and full-window or PiP layout. |
-| Video rooms | Persistent group voice/video rooms (MatrixRTC / Element Call: MSC3401, MSC4143 `m.call.member`) with participant grid and screen sharing. |
+| Feature | Status | Scope |
+| --- | --- | --- |
+| Voice calls (1:1) | Planned | 1:1 audio calls using SDK VoIP signaling (`m.call.*`, TURN) with media transport, microphone/speaker selection, mute and hold. |
+| Video calls (1:1) | Planned | 1:1 video calls on top of voice calls with camera capture, video toggle, screen sharing and full-window or PiP layout. |
+| Video rooms | Planned | Persistent group voice/video rooms (MatrixRTC / Element Call: MSC3401, MSC4143 `m.call.member`) with participant grid and screen sharing. |
 
 ### Messaging & timeline
 
-| Feature | Scope |
-| --- | --- |
-| Poll support | Create, vote in, edit and end disclosed or undisclosed polls (MSC3381 `m.poll.*`) in plain and encrypted rooms. |
-| Stickers & custom emoji | Send and display stickers (`m.sticker`) and custom emoji packs (MSC2545). |
-| Location sharing | Share and preview static or live locations (`m.location`, MSC3488). |
-| Spoilers & math | Render and compose spoiler spans (`data-mx-spoiler`) and LaTeX math expressions. |
-| Composer spellcheck | Native spellchecking and correction suggestions in the message composer. |
-| Read receipt avatars | Per-message "seen by" member avatars in the timeline. |
-| Event source & reporting | Inspect raw event JSON ("View Source") and report abusive messages or users to the homeserver. |
+| Feature | Status | Scope |
+| --- | --- | --- |
+| In-timeline find (`Ctrl+F`) | Done | Inline find bar inside the active conversation with match highlighting, next/previous stepping and escalation to full search. |
+| Export chat | Done | Export room history as HTML, plain text or JSON with selectable message range and decrypted E2EE messages (local cache only, without attachments). |
+| Slash commands | Done | Composer commands (`/me`, `/shrug`, `/tableflip`, `/unflip`, `/plain`, `/spoiler`, `/nick`, `/topic`, `/join`, `/part`, `/leave`, `/invite`, `/kick`, `/ban`, `/unban`, `/help`) with autocomplete and `//` escaping. |
+| Poll support | In progress | Create, vote in, edit and end disclosed or undisclosed polls (MSC3381 `m.poll.*`) in plain and encrypted rooms. |
+| Read receipt avatars | In progress | Per-message "seen by" member avatars in the timeline. |
+| Spoilers | In progress | Render and reveal spoiler spans (`data-mx-spoiler`) inline alongside `/spoiler` composition. |
+| Event source & reporting | In progress | Inspect raw event JSON ("View Source") and report abusive messages or users to the homeserver. |
+| Mark room as unread | Done | Toggle unread state per room (`m.marked_unread`, MSC2867) synced across clients. |
+| LaTeX math | Planned | Render and compose LaTeX math expressions. |
+| Stickers & custom emoji | Planned | Send and display stickers (`m.sticker`) and custom emoji packs (MSC2545). |
+| Location sharing | Planned | Share and preview static or live locations (`m.location`, MSC3488). |
+| Composer spellcheck | Planned | Native spellchecking and correction suggestions in the message composer. |
 
 ### Rooms, Spaces & safety
 
-| Feature | Scope |
-| --- | --- |
-| Space ordering & suggested rooms | Reorder child rooms within a Space and mark rooms as suggested. |
+| Feature | Status | Scope |
+| --- | --- | --- |
+| Room & Space avatars and dialogs | Done | Room/Space avatars (display, upload/remove, Space creation picker), Space click from Home, and room/Space settings & invites in a shared modal dialog. |
+| Section management | Done | Collapsible, reorderable sidebar sections, Low Priority (`m.lowpriority`), custom room tags (`u.*`) and room-to-section assignment. |
+| Favorite contacts & Spaces | Done | Favorite people/direct chats (including from user cards) and pin/order favorite Spaces distinctly in the rail, sidebar and Home. |
+| Manual DM toggle | Done | Mark or unmark any room as a Direct Message (`m.direct`) by hand. |
+| Ignore & block users | Done | Manage `m.ignored_user_list` to hide messages, reactions, replies, search results, invites and notifications from ignored users. |
+| Room settings & permissions | Done | History visibility (`world_readable`, `shared`, `invited`, `joined`), guest access, enable E2EE on existing rooms and fine-grained power levels. |
+| Knock approval queue | Done | Review, approve or reject pending knock requests for restricted rooms. |
+| Room upgrades & tombstones | Done | Upgrade room versions and follow `m.room.tombstone` links smoothly across upgraded rooms. |
+| Space ordering & suggested rooms | Planned | Reorder child rooms within a Space and mark rooms as suggested. |
 
 ### Auth, accounts & E2EE
 
-| Feature | Scope |
-| --- | --- |
-| QR login | Sign in with a QR code. OAuth 2.0 and legacy SSO are done, but not checked against a live server. |
-| Multi-account support | Switch between and persist multiple isolated Matrix accounts in one window. |
-| QR code device verification | Scan and display QR codes alongside existing SAS verification. |
-| Account management | Change password, manage 3PIDs and deactivate account. |
+| Feature | Status | Scope |
+| --- | --- | --- |
+| OAuth 2.0 & legacy SSO login | Done | Browser-based OAuth 2.0 (PKCE, dynamic registration, refresh/revoke) and legacy SSO with identity providers (not yet verified against a live server). |
+| Device & session management | Done | List, inspect, rename and remotely sign out devices with UIA and OAuth account-management handoff, plus sign-out confirmation. |
+| QR login | Planned | Sign in with a QR code. |
+| Multi-account support | Planned | Switch between and persist multiple isolated Matrix accounts in one window. |
+| QR code device verification | Planned | Scan and display QR codes alongside existing SAS verification. |
+| Account management | Planned | Change password, manage 3PIDs and deactivate account (SDK `v1.4.0` already exposes password change and account deactivation). |
 
 ### Sync, presence & desktop
 
-| Feature | Scope |
-| --- | --- |
-| Presence & custom status | Display and update user presence (`m.presence`: online, unavailable, offline) and status messages. |
-| Sliding Sync | Support Simplified Sliding Sync (MSC4186) for fast startup and low bandwidth on large accounts. |
-| Deep links | Handle `matrix:` URIs and `matrix.to` links from the OS to jump to rooms, users and events. |
-| Cross-platform notifications | Add macOS and Windows notification adapters and support clicking a notification to open the target room. |
-| Breadcrumbs / recent rooms | Quick recent-room strip for hopping between active conversations. |
-| Widgets & integrations | Evaluate native support or external handoff for room widgets and integrations without embedding a browser engine. |
+| Feature | Status | Scope |
+| --- | --- | --- |
+| Presence & custom status | Planned | Display and update user presence (`m.presence`: online, unavailable, offline) and status messages (SDK `v1.4.0` already exposes `matrix.presence`). |
+| Sliding Sync | Planned | Support Simplified Sliding Sync (MSC4186) for fast startup and low bandwidth on large accounts. |
+| Deep links | Planned | Handle `matrix:` URIs and `matrix.to` links from the OS to jump to rooms, users and events. |
+| Cross-platform notifications | Planned | Add macOS and Windows notification adapters and support clicking a notification to open the target room. |
+| Breadcrumbs / recent rooms | Planned | Quick recent-room strip for hopping between active conversations. |
+| Widgets & integrations | Planned | Evaluate native support or external handoff for room widgets and integrations without embedding a browser engine. |
 
 Target Linux, macOS and Windows on x86_64 and aarch64. Verify native binaries first. Progress to Linux tarballs, AppImage, Flatpak and AUR, macOS DMG and Homebrew, Windows portable, installer and WinGet. Review signing, notarization and third-party notices before distribution.
