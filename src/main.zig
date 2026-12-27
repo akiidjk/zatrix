@@ -3088,8 +3088,21 @@ test "the colors of a theme can be changed, saved, shared and imported" {
     const settings = &state.workspace.settings;
     const before = design.presets[0].palette();
 
-    try tester.clickText("Accent");
-    tester.settle(0.2);
+    const clickInSettings = struct {
+        fn call(t: *ui.Tester, text: []const u8) !void {
+            const mid = t.ctx.size.h / 2;
+            for (0..8) |_| {
+                const r = t.findText(text) orelse return error.TextNotFound;
+                if (@abs(r.y - mid) <= 300) break;
+                t.scroll(t.ctx.size.w * 0.6, mid, mid - r.y);
+                t.settle(0.05);
+            }
+            try t.clickText(text);
+            t.settle(0.2);
+        }
+    }.call;
+
+    try clickInSettings(&tester, "Accent");
     settings.hex_input.set("#2e9e6");
     tester.ctx.changed = true;
     tester.settle(0.2);
@@ -3109,30 +3122,24 @@ test "the colors of a theme can be changed, saved, shared and imported" {
     tester.settle(0.2);
     try std.testing.expect(custom.palette == null and state.gallery.preset == 1);
     try std.testing.expectEqual(design.Palette.toHex(design.presets[1].theme.accent), design.Palette.parseColor(settings.hex_input.text()).?);
-    try tester.clickText("Emerald");
-    tester.settle(0.2);
+    try clickInSettings(&tester, "Emerald");
     try std.testing.expect(custom.palette == null and custom.accent_swatch != 0);
     state.gallery.preset = 0;
     custom.* = .{ .palette = own };
     tester.ctx.changed = true;
     tester.settle(0.2);
 
-    try tester.clickText("Save theme");
-    tester.settle(0.2);
-    try tester.clickText("Save");
-    tester.settle(0.2);
+    try clickInSettings(&tester, "Save theme");
+    try clickInSettings(&tester, "Save");
     try std.testing.expect(settings.themes.len == 0);
     settings.theme_input.set("Midnight");
-    try tester.clickText("Save");
-    tester.settle(0.2);
+    try clickInSettings(&tester, "Save");
     try std.testing.expectEqual(1, settings.themes.len);
 
     // The defaults are back, and the saved one stays.
-    try tester.clickText("Reset defaults");
-    tester.settle(0.2);
+    try clickInSettings(&tester, "Reset defaults");
     try std.testing.expect(custom.palette == null and settings.themes.len == 1);
-    try tester.clickText("Midnight");
-    tester.settle(0.2);
+    try clickInSettings(&tester, "Midnight");
     try std.testing.expectEqual(expected, custom.palette.?);
     // The next theme is a preset again, starting with the one it was made from (via the user dock).
     try tester.clickText("Done");
@@ -3142,6 +3149,16 @@ test "the colors of a theme can be changed, saved, shared and imported" {
     try clickRect(&tester, labelRect(&tester, "Settings (Ctrl+,)", 0));
 
     for ([_][]const u8{ "Copy Midnight to share it", "Delete Midnight" }) |label| {
+        const mid = tester.ctx.size.h / 2;
+        for (0..8) |_| {
+            const id = for (tester.ctx.a11y_items.items) |item| {
+                if (std.mem.eql(u8, item.label, label)) break item.id;
+            } else return error.NotFound;
+            const box = tester.ctx.rects.get(id).?;
+            if (@abs(box.y - mid) <= 300) break;
+            tester.scroll(tester.ctx.size.w * 0.6, mid, mid - box.y);
+            tester.settle(0.05);
+        }
         const id = for (tester.ctx.a11y_items.items) |item| {
             if (std.mem.eql(u8, item.label, label)) break item.id;
         } else return error.NotFound;
@@ -3150,14 +3167,12 @@ test "the colors of a theme can be changed, saved, shared and imported" {
         tester.settle(0.2);
     }
     try std.testing.expectEqual(0, settings.themes.len);
-    try tester.clickText("Import theme");
-    tester.settle(0.2);
+    try clickInSettings(&tester, "Import theme");
     settings.theme_input.set("what?");
-    try tester.clickText("Import");
-    tester.settle(0.2);
+    try clickInSettings(&tester, "Import");
     try std.testing.expect(tester.hasText("This is not a theme. It has a name and seven colors."));
     settings.theme_input.set(Copied.bytes[0..Copied.len]);
-    try tester.clickText("Import");
+    try clickInSettings(&tester, "Import");
     tester.settle(0.2);
     try std.testing.expectEqualStrings("Midnight", settings.themes.slice()[0].title());
     try std.testing.expectEqual(expected, custom.palette.?);

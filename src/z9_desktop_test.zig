@@ -133,8 +133,8 @@ fn audit(t: *ui.Tester, name: Text, locale: i18n.Locale) !usize {
 fn isCutOff(c: *ui.Context, index: u32) bool {
     const node = c.node(index);
     if (node.content != .text and !node.interactive or node.rect.w == 0) return false;
-    // An emoji that the font only has in parts is wider than its button.
-    if (node.content == .text and std.mem.startsWith(u8, node.content.text.str, "\u{1f642}")) return false;
+    // A ZWJ emoji sequence that the platform font only has in parts is wider than its button.
+    if (node.content == .text and std.mem.find(u8, node.content.text.str, "\u{200d}") != null) return false;
     var at = index;
     while (at != 0) {
         at = c.node(at).parent;
