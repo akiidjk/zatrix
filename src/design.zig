@@ -1011,11 +1011,20 @@ pub fn lockOr(c: *ui.Context, sys: System, encrypted: bool, other: Icon, size: f
     if (encrypted) lock(c, sys, size) else icon(c, other, size, sys.tokens.on_surface_variant);
 }
 
+pub const marked_label = "Marked as unread";
+
+/// Tells that the user marked a room as unread. The button it is in has to say so too.
+pub fn unreadDot(c: *ui.Context, sys: System) void {
+    const dot = ui.div(c).size(9, 9).roundedFull().bg(sys.theme.accent);
+    dot.end();
+}
+
 /// For a finished `row` that is one button and has a plain lock icon in it: a `lock` would be an
-/// element of its own, and the row no button anymore for screen readers.
-pub fn describeEncrypted(c: *ui.Context, row: ui.Div) void {
+/// element of its own, and the row no button anymore for screen readers. The same goes for the dot.
+pub fn describeRoom(c: *ui.Context, row: ui.Div, encrypted: bool, marked: bool) void {
+    if (!encrypted and !marked) return;
     const label = ui.access.textOf(c, c.alloc(), row.index) catch return;
-    ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, Encrypted", .{label}) });
+    ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}{s}{s}", .{ label, if (marked) ", " ++ marked_label else "", if (encrypted) ", Encrypted" else "" }) });
 }
 
 pub fn hLine(c: *ui.Context, color: Color) void {
@@ -1351,6 +1360,8 @@ pub fn roomRow(
     muted: bool,
     invite: bool,
     selected: bool,
+    /// The user marked it as unread. A count says more, so the dot is only for a room without one.
+    marked: bool,
 ) void {
     const tk = sys.tokens;
     const row = ui.div(c).row().wFull().itemsCenter().gap(10);
@@ -1366,7 +1377,7 @@ pub fn roomRow(
         if (encrypted) icon(c, .lock, 11, tk.lock);
         ui.text(c, title, .{
             .size = sys.scaleFont(13),
-            .weight = if (unread > 0 or highlight > 0 or selected) .semibold else .medium,
+            .weight = if (unread > 0 or highlight > 0 or marked or selected) .semibold else .medium,
             .color = if (muted) tk.on_surface_variant else sys.theme.text,
             .truncate = .ellipsis,
         });
@@ -1374,6 +1385,7 @@ pub fn roomRow(
         if (timestamp) |ts| {
             ui.text(c, ts, .{ .size = 11, .color = tk.on_surface_variant });
         }
+        if (marked and unread == 0 and highlight == 0) unreadDot(c, sys);
         top.end();
     }
     if (subtitle != null or invite or muted) {

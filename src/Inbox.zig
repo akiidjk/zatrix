@@ -63,6 +63,24 @@ pub const Room = struct {
     tags: []const Text = &.{},
     /// Its picture. Always a valid `mxc://` address.
     avatar_url: ?Text = null,
+    /// The user marked it as unread, whatever the server counts.
+    marked_unread: bool = false,
+    /// Another room took its place.
+    tombstone: ?Tombstone = null,
+    /// The room that this one replaced. Always a valid ID.
+    predecessor: ?Text = null,
+
+    pub fn isUnread(self: Room) bool {
+        return self.notification_count > 0 or self.highlight_count > 0 or self.marked_unread;
+    }
+};
+/// What `m.room.tombstone` says.
+pub const Tombstone = struct {
+    body: Text = "",
+    /// Always a valid ID.
+    replacement: ?Text = null,
+    /// The server of whoever replaced it, through which the new room can be joined.
+    server: ?Text = null,
 };
 /// A room that invited the user. Built from stripped state, so every field is unproven text of a stranger.
 pub const Invite = struct {
@@ -310,6 +328,33 @@ pub fn avatarUrl(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error
     defer doc.deinit();
     const uri = matrix.MxcUri.parse(string(field(doc.value, "content") orelse return null, "url") orelse return null) catch return null;
     return try a.dupe(u8, uri.bytes);
+}
+
+/// Null too for an event without content, as after a redaction.
+fn tombstone(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{OutOfMemory}!?Tombstone {
+    const doc = try stateDoc(room, "m.room.tombstone", "") orelse return null;
+    defer doc.deinit();
+    const content = field(doc.value, "content") orelse return null;
+    const body = string(content, "body");
+    const replacement = try roomIdIn(a, content, "replacement_room");
+    if (body == null and replacement == null) return null;
+    const sender: ?matrix.UserId = if (string(doc.value, "sender")) |id| matrix.UserId.parseHistorical(id) catch null else null;
+    return .{
+        .body = try a.dupe(u8, body orelse ""),
+        .replacement = replacement,
+        .server = if (sender) |user| try a.dupe(u8, user.server.bytes) else null,
+    };
+}
+
+fn predecessorOf(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{OutOfMemory}!?Text {
+    const doc = try stateDoc(room, "m.room.create", "") orelse return null;
+    defer doc.deinit();
+    return roomIdIn(a, field(field(doc.value, "content") orelse return null, "predecessor") orelse return null, "room_id");
+}
+
+fn roomIdIn(a: std.mem.Allocator, value: std.json.Value, key: Text) error{OutOfMemory}!?Text {
+    const id = matrix.RoomId.parse(string(value, key) orelse return null) catch return null;
+    return try a.dupe(u8, id.bytes);
 }
 
 fn mayAdd(room: *const matrix.SyncStore.Room, me: Text) error{OutOfMemory}!bool {
@@ -889,6 +934,8 @@ pub const Worker = struct {
             defer doc.deinit();
             const content = field(doc.value, "content") orelse continue;
             const membership = string(content, "membership") orelse continue;
+            // Who asks to join shows with their picture too.
+            if (std.mem.eql(u8, membership, "knock")) if (string(content, "avatar_url")) |url| try avatars.put(a, try a.dupe(u8, key.state_key), try a.dupe(u8, url));
             if (!std.mem.eql(u8, membership, "join")) continue;
             const user_copy = try a.dupe(u8, key.state_key);
             const display_copy: ?Text = if (string(content, "displayname")) |dn| try a.dupe(u8, dn) else null;
@@ -1042,6 +1089,9 @@ pub const Worker = struct {
                 .low_priority = tags.low_priority,
                 .tags = tags.custom,
                 .avatar_url = try avatarUrl(a, entry.value_ptr),
+                .marked_unread = try RoomActions.isMarkedUnread(entry.value_ptr),
+                .tombstone = try tombstone(a, entry.value_ptr),
+                .predecessor = try predecessorOf(a, entry.value_ptr),
             };
             if (try isSpace(entry.value_ptr)) {
                 // ponytail: one walk per space, O(spaces x tree). Cache by sync position if accounts with many spaces lag.

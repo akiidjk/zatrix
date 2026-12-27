@@ -853,6 +853,8 @@ test {
     _ = @import("devices_test.zig");
     _ = @import("notifications_test.zig");
     _ = @import("moderation_test.zig");
+    _ = @import("room_advanced_test.zig");
+    _ = @import("unread_upgrade_test.zig");
     _ = @import("profile_test.zig");
     _ = @import("search_tests.zig");
     _ = @import("ui/ExportChat.zig");

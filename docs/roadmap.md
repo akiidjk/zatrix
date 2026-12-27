@@ -39,7 +39,7 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | Read receipt avatars | In progress | Per-message "seen by" member avatars in the timeline. |
 | Spoilers | In progress | Render and reveal spoiler spans (`data-mx-spoiler`) inline alongside `/spoiler` composition. |
 | Event source & reporting | In progress | Inspect raw event JSON ("View Source") and report abusive messages or users to the homeserver. |
-| Mark room as unread | In progress | Toggle unread state per room (`m.marked_unread`, MSC2867) synced across clients (PR #77). |
+| Mark room as unread | Done | Toggle unread state per room (`m.marked_unread`, MSC2867) synced across clients. |
 | LaTeX math | Planned | Render and compose LaTeX math expressions. |
 | Stickers & custom emoji | Planned | Send and display stickers (`m.sticker`) and custom emoji packs (MSC2545). |
 | Location sharing | Planned | Share and preview static or live locations (`m.location`, MSC3488). |
@@ -54,9 +54,9 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | Favorite contacts & Spaces | Done | Favorite people/direct chats (including from user cards) and pin/order favorite Spaces distinctly in the rail, sidebar and Home. |
 | Manual DM toggle | Done | Mark or unmark any room as a Direct Message (`m.direct`) by hand. |
 | Ignore & block users | Done | Manage `m.ignored_user_list` to hide messages, reactions, replies, search results, invites and notifications from ignored users. |
-| Room settings & permissions | In progress | History visibility (`world_readable`, `shared`, `invited`, `joined`), guest access, enable E2EE on existing rooms and fine-grained power levels (PR #77). |
-| Knock approval queue | In progress | Review, approve or reject pending knock requests for restricted rooms (PR #77). |
-| Room upgrades & tombstones | In progress | Upgrade room versions and follow `m.room.tombstone` links smoothly across upgraded rooms (PR #77). |
+| Room settings & permissions | Done | History visibility (`world_readable`, `shared`, `invited`, `joined`), guest access, enable E2EE on existing rooms and fine-grained power levels. |
+| Knock approval queue | Done | Review, approve or reject pending knock requests for restricted rooms. |
+| Room upgrades & tombstones | Done | Upgrade room versions and follow `m.room.tombstone` links smoothly across upgraded rooms. |
 | Space ordering & suggested rooms | Planned | Reorder child rooms within a Space and mark rooms as suggested. |
 
 ### Auth, accounts & E2EE
