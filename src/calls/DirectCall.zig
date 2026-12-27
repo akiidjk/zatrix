@@ -153,29 +153,10 @@ restart_at: ?u64 = null,
 
 const Early = struct { party: Text, candidate: calls.Candidate };
 
-// As in the SDK from 1.5 on. ponytail: use `matrix.calls` for these three once it is the pinned one.
-
-pub const GlareDecision = enum { keep_outgoing, accept_incoming };
-
-/// `own_call_id` is null while the own invite is not sent yet.
-pub fn resolveGlare(own_call_id: ?Text, incoming_call_id: Text) GlareDecision {
-    const own = own_call_id orelse return .accept_incoming;
-    return if (calls.keepsOwnCall(own, incoming_call_id)) .keep_outgoing else .accept_incoming;
-}
-
-/// False for an invite to someone else.
-pub fn isForUser(call: calls.Call, user_id: Text) bool {
-    if (call.body != .invite) return true;
-    const invitee = call.body.invite.invitee orelse return true;
-    return std.mem.eql(u8, invitee.bytes, user_id);
-}
-
-/// Whether an event comes from the expected peer. A null `expected_party` stands for any device.
-pub fn matchesParty(call: calls.Call, sender: Text, expected_user: Text, expected_party: ?Text) bool {
-    if (!std.mem.eql(u8, sender, expected_user)) return false;
-    const expected = expected_party orelse return true;
-    return std.mem.eql(u8, call.party_id orelse return false, expected);
-}
+pub const GlareDecision = calls.GlareDecision;
+pub const resolveGlare = calls.resolveGlare;
+pub const isForUser = calls.isForUser;
+pub const matchesParty = calls.matchesParty;
 
 pub fn deinit(self: *DirectCall) void {
     self.effects.deinit(gpa);
