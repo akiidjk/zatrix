@@ -415,13 +415,14 @@ test "the overview of a Space tells about it and its rooms" {
     try app.start(alice, "{}");
     defer app.deinit();
     const t = &app.tester;
+    try addSpace(&app);
     try app.hub.setState(space, "m.room.topic", "", alice, "{\"topic\":\"Everything that grows\"}");
     try app.hub.setState(space, "m.room.canonical_alias", "", alice, "{\"alias\":\"#garden:matrix.test\"}");
     try app.hub.setState(space, "m.space.child", other, alice, "{\"via\":[\"matrix.test\"]}");
     try app.hub.setState(other, "m.room.name", "", alice, "{\"name\":\"Aardvark\"}");
     try app.hub.setState(other, "m.room.topic", "", alice, "{\"topic\":\"Ants\"}");
     try app.hub.setState(other, "m.room.join_rules", "", alice, "{\"join_rule\":\"public\"}");
-    try addSpace(&app);
+    try wait(&app, isLinked);
     try app.click("G");
     try app.clickLabel("Space overview");
     try app.waitText("Everything that grows");
