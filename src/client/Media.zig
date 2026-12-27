@@ -30,7 +30,7 @@ pub const cache_config: matrix.MediaCache.Config = .{
     .max_bytes = 256 * 1024 * 1024,
     .max_entry_bytes = max_fetch_bytes,
 };
-const private_file: std.Io.File.Permissions = if (@hasDecl(std.Io.File.Permissions, "fromMode")) .fromMode(0o600) else .default_file;
+pub const private_file: std.Io.File.Permissions = if (@hasDecl(std.Io.File.Permissions, "fromMode")) .fromMode(0o600) else .default_file;
 
 /// The media of an `m.room.message` content, or null if it is not valid media.
 pub fn parse(a: std.mem.Allocator, content: std.json.Value) error{OutOfMemory}!?events.MediaContent {

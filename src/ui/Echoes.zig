@@ -5,6 +5,7 @@ const std = @import("std");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
 const Inbox = @import("../Inbox.zig");
+const Markdown = @import("../client/Markdown.zig");
 const Echoes = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
@@ -15,6 +16,10 @@ const Sent = struct {
     transaction_id: [32]u8,
     room: []u8,
     body: []u8,
+    /// What the user typed, if it is not the body.
+    typed: ?[]u8,
+    is_emote: bool,
+    literal: bool,
     at_ms: u64,
     /// The outbox holds it, so the reader finds it from this read on.
     in_read: ?u64 = null,
@@ -53,26 +58,44 @@ pub fn deinit(self: *Echoes) void {
 
 fn freeSent(s: Sent) void {
     gpa.free(s.room);
-    std.crypto.secureZero(u8, s.body);
-    gpa.free(s.body);
+    wipe(s.body);
+    if (s.typed) |typed| wipe(typed);
+}
+
+fn wipe(text: []u8) void {
+    std.crypto.secureZero(u8, text);
+    gpa.free(text);
 }
 
 fn same(a: Text, b: Text) bool {
     return std.mem.eql(u8, a, b);
 }
 
+pub const Outgoing = struct {
+    body: Text,
+    style: Inbox.Worker.TextStyle = .{},
+    /// What goes back into the draft if it cannot be stored, instead of the body.
+    typed: ?Text = null,
+};
+
 /// Queues a text and shows it at once. False if it could not be queued.
-pub fn send(self: *Echoes, io: std.Io, worker: *Inbox.Worker, room: Text, body: Text) bool {
+pub fn send(self: *Echoes, io: std.Io, worker: *Inbox.Worker, room: Text, message: Outgoing) bool {
     self.sent.ensureUnusedCapacity(gpa, 1) catch return false;
     const room_copy = gpa.dupe(u8, room) catch return false;
-    const body_copy = gpa.dupe(u8, body) catch {
+    const body_copy = gpa.dupe(u8, message.body) catch {
         gpa.free(room_copy);
         return false;
     };
-    const transaction_id = matrix.send.newTransactionId(io);
-    const request_id = worker.enqueueTextAs(room, body, transaction_id) orelse {
+    const typed_copy = if (message.typed) |typed| gpa.dupe(u8, typed) catch {
         gpa.free(room_copy);
-        gpa.free(body_copy);
+        wipe(body_copy);
+        return false;
+    } else null;
+    const transaction_id = matrix.send.newTransactionId(io);
+    const request_id = worker.enqueueTextAs(room, message.body, transaction_id, message.style) orelse {
+        gpa.free(room_copy);
+        wipe(body_copy);
+        if (typed_copy) |typed| wipe(typed);
         return false;
     };
     self.sent.appendAssumeCapacity(.{
@@ -80,6 +103,9 @@ pub fn send(self: *Echoes, io: std.Io, worker: *Inbox.Worker, room: Text, body: 
         .transaction_id = transaction_id,
         .room = room_copy,
         .body = body_copy,
+        .typed = typed_copy,
+        .is_emote = message.style.msgtype == .emote,
+        .literal = if (message.style.html) |html| Markdown.isLiteral(html) else false,
         .at_ms = nowMs(io),
     });
     return true;
@@ -110,7 +136,9 @@ pub fn refused(self: *Echoes, request_id: ?u64) ?Refused {
         if (request_id) |id| if (s.request_id != id) continue;
         if (s.in_read != null) continue;
         _ = self.sent.orderedRemove(index);
-        return .{ .room = s.room, .body = s.body };
+        const typed = s.typed orelse return .{ .room = s.room, .body = s.body };
+        wipe(s.body);
+        return .{ .room = s.room, .body = typed };
     }
     return null;
 }
@@ -156,6 +184,8 @@ pub fn messages(self: *Echoes, a: std.mem.Allocator, room: Text, me: Text, offli
             .timestamp_ms = s.at_ms,
             .delivery = if (offline) .queued_offline else .pending,
             .transaction_id = a.dupe(u8, &s.transaction_id) catch return raw,
+            .msgtype = if (s.is_emote) "m.emote" else null,
+            .literal = s.literal,
         }) catch return raw;
         index += 1;
     }

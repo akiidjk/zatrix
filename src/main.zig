@@ -852,6 +852,10 @@ test {
     _ = @import("moderation_test.zig");
     _ = @import("profile_test.zig");
     _ = @import("search_tests.zig");
+    _ = @import("ui/ExportChat.zig");
+    _ = @import("timeline_find_test.zig");
+    _ = @import("export_chat_test.zig");
+    _ = @import("slash_commands_test.zig");
     _ = @import("timeline_test.zig");
     _ = @import("media_player_test.zig");
     _ = @import("playback_test.zig");

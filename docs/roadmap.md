@@ -33,9 +33,6 @@ Feature work targeted after Z8 for full Element parity.
 | Feature | Scope |
 | --- | --- |
 | Poll support | Create, vote in, edit and end disclosed or undisclosed polls (MSC3381 `m.poll.*`) in plain and encrypted rooms. |
-| In-timeline find (`Ctrl+F`) | Inline find bar inside the active conversation with match highlighting, next/previous stepping and escalation to full search. |
-| Export chat | Export room history as HTML, plain text or JSON with selectable message range, optional attachments and decrypted E2EE messages. |
-| Slash commands | Composer commands such as `/me`, `/nick`, `/topic`, `/join`, `/kick`, `/ban`, `/shrug` and `/spoiler`. |
 | Stickers & custom emoji | Send and display stickers (`m.sticker`) and custom emoji packs (MSC2545). |
 | Location sharing | Share and preview static or live locations (`m.location`, MSC3488). |
 | Spoilers & math | Render and compose spoiler spans (`data-mx-spoiler`) and LaTeX math expressions. |
