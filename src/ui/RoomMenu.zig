@@ -26,6 +26,8 @@ pub const Choice = union(enum) {
     notify: Mode,
     invite,
     settings,
+    /// Writes the messages of a room to a file.
+    export_chat,
     /// Lists the room in the Space with this ID, or takes it out.
     link: struct { space: Text, linked: bool },
     create_room,
@@ -54,6 +56,13 @@ pub fn open(self: *RoomMenu, c: *ui.Context, id: Text) void {
     // Its keys are not for the composer.
     c.focus = 0;
     c.changed = true;
+}
+
+/// Opens the question whether to leave the room, at `at` if that is known.
+pub fn askLeave(self: *RoomMenu, c: *ui.Context, id: Text, at: ?ui.Rect) void {
+    self.open(c, id);
+    self.page = .leave;
+    if (at) |rect| self.at = rect;
 }
 
 pub fn close(self: *RoomMenu, c: *ui.Context) void {
@@ -143,6 +152,7 @@ fn fill(self: *const RoomMenu, a: std.mem.Allocator, out: *std.ArrayList(Entry),
                 break;
             };
             try out.append(a, .{ .label = if (space != null) "Space settings" else "Room settings", .icon = .settings, .act = .{ .choose = .settings } });
+            if (room != null) try out.append(a, .{ .label = "Export chat…", .icon = .file_text, .act = .{ .choose = .export_chat } });
             try out.append(a, .{ .label = "Copy link", .icon = .link, .apart = true, .act = .{ .choose = .copy_link } });
             try out.append(a, .{ .label = "Copy ID", .icon = .id, .act = .{ .choose = .copy_id } });
             try out.append(a, .{ .label = if (space != null) "Leave Space" else "Leave room", .icon = .close, .apart = true, .danger = true, .act = .{ .turn = .leave } });

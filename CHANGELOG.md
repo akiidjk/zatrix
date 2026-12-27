@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Ctrl+F in a conversation finds text and senders in the messages loaded there, marks them and steps through them with Enter and Shift+Enter. **All rooms** takes the text to the full search, which Ctrl+F still opens elsewhere.
+- **Export chat…** in the right-click menu of a room and in the command palette writes its messages to an HTML, text or JSON file, with or without IDs and times. Only messages stored on this device are exported, without attached files. The file of an encrypted room is not encrypted.
+- Slash commands in the composer: `/me`, `/shrug`, `/tableflip`, `/unflip`, `/plain`, `/spoiler`, `/nick`, `/topic`, `/join`, `/part`, `/leave`, `/invite`, `/kick`, `/ban`, `/unban` and `/help`, with suggestions while you type. Start with `//` to send a slash. An unknown command is not sent.
+- Messages sent with `/me`, also from other clients, show as "* Alice waves".
+- The timeline uses the colors of the chosen theme for its marks and notes, instead of always those of Mono.
 - Spaces show their picture on the rail, at Home and on their page, and a letter without one. Change or remove it in the settings of the Space if you are allowed to. They load only while **Load pictures automatically** is on.
 - **Settings → Devices** shows this device and your other ones: which are verified, their ID and fingerprint, and what to do about those that are not. **Encryption** has a page of its own too, and **Account** keeps your profile.
 - **Devices** also shows when and from which address each device was last used, and points out those not used for more than 90 days. Rename a device, or remove one, several or all others. The server may ask for your password or a step in the browser first. If it manages accounts on its own page, Zatrix opens that page. This works without encryption too.
