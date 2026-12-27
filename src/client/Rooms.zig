@@ -3,6 +3,7 @@ const std = @import("std");
 const matrix = @import("matrix");
 const Store = @import("matrix_sqlite").Store;
 const Action = @import("Action.zig");
+const SpaceChildren = @import("SpaceChildren.zig");
 const Text = []const u8;
 
 pub const page_size: u32 = 50;
@@ -47,6 +48,7 @@ pub fn run(
         .set_tag => |r| return try setTag(io, a, http, session, r),
         .set_marked_unread => |r| return try convert(io, try matrix.account_data.setRoom(http, a, session, r.room_id, marked_unread_type, if (r.unread) "{\"unread\":true}" else "{\"unread\":false}", .{})),
         .upgrade_room => |r| return try upgrade(io, a, http, session, r.room_id, r.version),
+        .update_space_children => |r| return try SpaceChildren.update(io, a, http, session, r),
         .link_child => |r| {
             const content = if (r.linked)
                 try std.json.Stringify.valueAlloc(a, .{ .via = &[_]Text{serverOf(session.user_id)} }, .{})
@@ -248,7 +250,13 @@ fn hierarchy(
             var via: std.ArrayList(Text) = .empty;
             var servers = child.via.iterator();
             while (servers.next()) |server| try via.append(a, server.bytes);
-            try links.append(a, .{ .room_id = child.room_id.bytes, .via = via.items });
+            try links.append(a, .{
+                .space_id = room.room_id.bytes,
+                .room_id = child.room_id.bytes,
+                .via = via.items,
+                .order = child.order,
+                .suggested = child.suggested,
+            });
         }
     }
     return .{ .directory = .{ .rooms = found.items, .links = links.items, .next_batch = page.next_batch } };

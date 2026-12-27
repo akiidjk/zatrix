@@ -6,6 +6,7 @@ const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Dialog = @import("Dialog.zig");
+const DeepLink = @import("../client/DeepLink.zig");
 const picture_note = @import("Moderation.zig").picture_note;
 const Create = @This();
 const Access = Inbox.Moderation.Access;
@@ -22,6 +23,8 @@ space: ?[]u8 = null,
 name: ui.TextBuffer = .{},
 topic: ui.TextBuffer = .{},
 address: ui.TextBuffer = .{},
+/// The link that filled `address`. It knows servers to join through.
+link: DeepLink.Pending = .{},
 access: Access = .invite,
 encrypted: bool = true,
 /// The user sent the form, so an empty field is wrong too.
@@ -77,9 +80,17 @@ pub fn open(self: *Create, c: *ui.Context, kind: Kind, space: ?Text) void {
         self.failure = null;
         self.setPicture(null);
         self.cannot_pick = false;
+        self.link.clear();
     }
     self.is_open = true;
     if (self.kind == .join) self.address.focus() else self.name.focus();
+}
+
+/// Opens the form for the room of a link. The user still has to confirm it.
+pub fn openLink(self: *Create, c: *ui.Context, link: Text, room: Text) void {
+    self.open(c, .join, null);
+    self.address.set(room);
+    self.link.hold(link);
 }
 
 pub fn close(self: *Create, c: *ui.Context) void {
@@ -247,14 +258,30 @@ fn topicProblem(self: *const Create) ?Text {
 fn addressProblem(self: *const Create) ?Text {
     // Not while it is still being typed.
     if (!self.tried) return null;
-    const address = trimmed(&self.address);
-    if (matrix.RoomAlias.parse(address)) |_| return null else |_| {}
-    if (matrix.RoomId.parse(address)) |_| return null else |_| {}
+    var buffer: [4 * DeepLink.max_len]u8 = undefined;
+    var fixed: std.heap.FixedBufferAllocator = .init(&buffer);
+    if (self.destination(fixed.allocator()) != null) return null;
+    if (DeepLink.isLink(trimmed(&self.address))) return "This is not a link to a room.";
     return "Enter an address like #room:example.org, or a room ID like !abc:example.org.";
 }
 
+/// The room that the user typed, or the one of the link they pasted. `a` is an arena.
+fn destination(self: *const Create, a: std.mem.Allocator) ?matrix.rooms.JoinRequest {
+    const address = trimmed(&self.address);
+    if (DeepLink.isLink(address)) return joinOf(a, address);
+    if (self.link.get()) |text| if (joinOf(a, text)) |link| if (std.mem.eql(u8, link.room, address)) return link;
+    if (matrix.RoomAlias.parse(address)) |_| return .{ .room = address } else |_| {}
+    if (matrix.RoomId.parse(address)) |_| return .{ .room = address } else |_| {}
+    return null;
+}
+
+fn joinOf(a: std.mem.Allocator, text: Text) ?matrix.rooms.JoinRequest {
+    const link = DeepLink.parse(a, text) catch return null;
+    return if (link.target == .room) .{ .room = link.target.room, .via = link.via } else null;
+}
+
 fn request(self: *const Create, a: std.mem.Allocator, space: ?Inbox.Space, me: Text) !Inbox.Action.Request {
-    if (self.kind == .join) return .{ .join_room = .{ .room = trimmed(&self.address) } };
+    if (self.kind == .join) return .{ .join_room = self.destination(a) orelse return error.InvalidAddress };
     const topic = trimmed(&self.topic);
     return .{
         .create_room = .{
@@ -281,7 +308,12 @@ fn initialState(a: std.mem.Allocator, access: Access, space_id: Text, me: Text) 
 }
 
 fn viewAddress(self: *Create, c: *ui.Context, sys: design.System) bool {
-    return Dialog.field(c, sys, &self.address, "Address or room ID", "#room:example.org", self.addressProblem());
+    // A link chooses the servers, so the user sees them before they are asked.
+    defer if (self.destination(c.alloc())) |room| if (room.via.len > 0) {
+        const servers = std.mem.join(c.alloc(), ", ", room.via) catch "";
+        ui.text(c, c.print("Joins through {s}", .{design.clipTo(servers, 300)}), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    };
+    return Dialog.field(c, sys, &self.address, "Address, room ID or link", "#room:example.org", self.addressProblem());
 }
 
 /// The form of a room or a Space. True once it is sent with Enter.

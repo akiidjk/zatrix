@@ -57,7 +57,7 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | Room settings & permissions | Done | History visibility (`world_readable`, `shared`, `invited`, `joined`), guest access, enable E2EE on existing rooms and fine-grained power levels. |
 | Knock approval queue | Done | Review, approve or reject pending knock requests for restricted rooms. |
 | Room upgrades & tombstones | Done | Upgrade room versions and follow `m.room.tombstone` links smoothly across upgraded rooms. |
-| Space ordering & suggested rooms | Planned | Reorder child rooms within a Space and mark rooms as suggested. |
+| Space ordering & suggested rooms | Done | Reorder child rooms within a Space and mark rooms as suggested. |
 
 ### Auth, accounts & E2EE
 
@@ -76,9 +76,9 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | --- | --- | --- |
 | Presence & custom status | Planned | Display and update user presence (`m.presence`: online, unavailable, offline) and status messages (SDK `v1.4.0` already exposes `matrix.presence`). |
 | Sliding Sync | Planned | Support Simplified Sliding Sync (MSC4186) for fast startup and low bandwidth on large accounts. |
-| Deep links | Planned | Handle `matrix:` URIs and `matrix.to` links from the OS to jump to rooms, users and events. |
+| Deep links | Done | Handle `matrix:` URIs and `matrix.to` links from the OS to jump to rooms, users and events. |
 | Cross-platform notifications | Planned | Add macOS and Windows notification adapters and support clicking a notification to open the target room. |
-| Breadcrumbs / recent rooms | Planned | Quick recent-room strip for hopping between active conversations. |
+| Breadcrumbs / recent rooms | Done | Quick recent-room strip for hopping between active conversations. |
 | Widgets & integrations | Planned | Evaluate native support or external handoff for room widgets and integrations without embedding a browser engine. |
 
 Target Linux, macOS and Windows on x86_64 and aarch64. Verify native binaries first. Progress to Linux tarballs, AppImage, Flatpak and AUR, macOS DMG and Homebrew, Windows portable, installer and WinGet. Review signing, notarization and third-party notices before distribution.

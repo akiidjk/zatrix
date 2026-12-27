@@ -70,6 +70,8 @@ fn row(app: *App, title: Text, in_list: bool) ?ui.access.Element {
     var elements: std.ArrayList(ui.access.Element) = .empty;
     ui.access.tree(&app.tester.ctx, app.tester.ctx.alloc(), &elements) catch return null;
     for (elements.items) |element| {
+        // The bar of recent rooms is above the list.
+        if (std.mem.startsWith(u8, element.label, "Go to ")) continue;
         if (element.role == .button and std.mem.find(u8, element.label, title) != null and (element.rect.x < 330) == in_list) return element;
     }
     return null;

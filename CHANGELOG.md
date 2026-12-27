@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Rooms in a Space follow the order that its moderators gave them, on the page of the Space and in the room list. Favourites and sections stay as you arranged them. With the right to change the Space, move a room up or down and mark it as suggested on that page; suggested rooms have a badge.
+- A bar above the room list has the last rooms you opened, up to eight. Turn it off with **Show recent rooms bar** under **Settings → Chat**. The rooms are forgotten when you sign out or close Zatrix.
+- Links to Matrix, `matrix:` and `https://matrix.to/#/`, open in Zatrix: in messages, from the command line and where the system hands them over. A link opens the room, message or chat if you have it, and otherwise only the dialog to join or write. Nothing is joined or created before you confirm. **Join a room** takes such a link too.
+- **Notifications** shows the pictures of rooms.
 - Polls: **Create poll** beside the text field, or in the command palette, asks a question with 2 to 20 options. The votes show while it is open or only once it ends. Click an option to vote and another to change your vote; click the chosen one again to take it back. Whoever made a poll can edit it while it is open and end it, and moderators can end it too. Works in encrypted rooms, where the server sees neither the question nor the votes.
 - Small pictures under a message show who read up to it, with the names in a tooltip. They start with what the server reports after you start Zatrix.
 - Spoilers are hidden until you click them, also those of `/spoiler`, and hidden again with another click. Quotes, notifications, search results and **Copy text** leave the hidden text out.
