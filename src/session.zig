@@ -58,6 +58,43 @@ const StoredRecord = struct {
     refresh_token: ?[]const u8 = null,
     /// Protects the crypto store of this device. Absent in records saved by older versions.
     crypto_passphrase: ?[]const u8 = null,
+    oauth_client_id: ?[]const u8 = null,
+    oauth_token_endpoint: ?[]const u8 = null,
+    oauth_revocation_endpoint: ?[]const u8 = null,
+
+    fn oauth(self: StoredRecord) ?OAuth {
+        return .{
+            .client_id = self.oauth_client_id orelse return null,
+            .token_endpoint = self.oauth_token_endpoint orelse return null,
+            .revocation_endpoint = self.oauth_revocation_endpoint,
+        };
+    }
+};
+
+/// What it takes to refresh and revoke the tokens of a session that began with OAuth 2.0. The SDK
+/// session does not carry it, so it travels beside. Null stands for a session of the legacy API.
+pub const OAuth = struct {
+    client_id: []const u8,
+    token_endpoint: []const u8,
+    revocation_endpoint: ?[]const u8 = null,
+
+    pub fn clone(self: OAuth, allocator: std.mem.Allocator) error{OutOfMemory}!OAuth {
+        const client_id = try allocator.dupe(u8, self.client_id);
+        errdefer allocator.free(client_id);
+        const token_endpoint = try allocator.dupe(u8, self.token_endpoint);
+        errdefer allocator.free(token_endpoint);
+        return .{
+            .client_id = client_id,
+            .token_endpoint = token_endpoint,
+            .revocation_endpoint = if (self.revocation_endpoint) |url| try allocator.dupe(u8, url) else null,
+        };
+    }
+
+    pub fn deinit(self: OAuth, allocator: std.mem.Allocator) void {
+        allocator.free(self.client_id);
+        allocator.free(self.token_endpoint);
+        if (self.revocation_endpoint) |url| allocator.free(url);
+    }
 };
 
 fn writeRecordJson(record: StoredRecord, writer: *std.Io.Writer) std.json.Stringify.Error!void {
@@ -77,9 +114,11 @@ fn writeRecordJson(record: StoredRecord, writer: *std.Io.Writer) std.json.String
         try w.objectField("refresh_token");
         try w.write(token);
     }
-    if (record.crypto_passphrase) |passphrase| {
-        try w.objectField("crypto_passphrase");
-        try w.write(passphrase);
+    inline for (.{ "crypto_passphrase", "oauth_client_id", "oauth_token_endpoint", "oauth_revocation_endpoint" }) |name| {
+        if (@field(record, name)) |value| {
+            try w.objectField(name);
+            try w.write(value);
+        }
     }
     try w.endObject();
 }
@@ -87,10 +126,10 @@ fn writeRecordJson(record: StoredRecord, writer: *std.Io.Writer) std.json.String
 /// Serializes a session into an exact-sized JSON buffer so no realloc leaves unzeroed copies.
 /// Caller must release the returned slice with `freeSecret`.
 pub fn encodeAlloc(allocator: std.mem.Allocator, s: *const auth.Session) error{ MissingDeviceId, OutOfMemory }![]u8 {
-    return encodeWithPassphrase(allocator, s, null);
+    return encodeRecord(allocator, s, null, null);
 }
 
-fn encodeWithPassphrase(allocator: std.mem.Allocator, s: *const auth.Session, passphrase: ?[]const u8) error{ MissingDeviceId, OutOfMemory }![]u8 {
+fn encodeRecord(allocator: std.mem.Allocator, s: *const auth.Session, passphrase: ?[]const u8, oauth: ?OAuth) error{ MissingDeviceId, OutOfMemory }![]u8 {
     const device_id = s.device_id orelse return error.MissingDeviceId;
     const record: StoredRecord = .{
         .v = 1,
@@ -100,6 +139,9 @@ fn encodeWithPassphrase(allocator: std.mem.Allocator, s: *const auth.Session, pa
         .access_token = s.access_token,
         .refresh_token = s.refresh_token,
         .crypto_passphrase = passphrase,
+        .oauth_client_id = if (oauth) |o| o.client_id else null,
+        .oauth_token_endpoint = if (oauth) |o| o.token_endpoint else null,
+        .oauth_revocation_endpoint = if (oauth) |o| o.revocation_endpoint else null,
     };
     var counter: std.Io.Writer.Discarding = .init(&.{});
     writeRecordJson(record, &counter.writer) catch unreachable;
@@ -138,27 +180,41 @@ pub fn decode(allocator: std.mem.Allocator, payload: []const u8) error{ InvalidP
     };
 }
 
+/// The OAuth 2.0 part of a stored payload that `decode` accepts. Null for a legacy session.
+pub fn decodeOAuth(allocator: std.mem.Allocator, payload: []const u8) error{ InvalidPayload, OutOfMemory }!?OAuth {
+    var zeroing: ZeroingAllocator = .{ .child = allocator };
+    const doc = std.json.parseFromSlice(StoredRecord, zeroing.allocator(), payload, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidPayload,
+    };
+    defer doc.deinit();
+    return if (doc.value.oauth()) |oauth| try oauth.clone(allocator) else null;
+}
+
 /// Saves a new sign-in. Keeps the crypto store passphrase if one is readable for the same device,
 /// but a new device has none yet, so an unreadable record does not matter.
-pub fn save(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError!void {
-    const passphrase = loadCryptoPassphrase(store, io, allocator, s) catch |err| switch (err) {
+pub fn save(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session, oauth: ?OAuth) SecretStore.StoreError!void {
+    const kept: Kept = loadKept(store, io, allocator, s) catch |err| switch (err) {
         error.OutOfMemory => return err,
-        else => null,
+        else => .{},
     };
-    defer if (passphrase) |bytes| freeSecret(allocator, bytes);
-    return saveWithPassphrase(store, io, allocator, s, passphrase);
+    defer kept.deinit(allocator);
+    return saveRecord(store, io, allocator, s, kept.passphrase, oauth);
 }
 
-/// Saves the rotated tokens of a remembered session. Fails without writing if the saved record
-/// cannot be read, because losing its passphrase would make the crypto store unreadable.
+/// Saves the rotated tokens of a remembered session, and keeps the rest of its record. Fails without
+/// writing if that cannot be read, because losing its passphrase would make the crypto store unreadable.
 pub fn saveRotated(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError!void {
-    const passphrase = try loadCryptoPassphrase(store, io, allocator, s);
-    defer if (passphrase) |bytes| freeSecret(allocator, bytes);
-    return saveWithPassphrase(store, io, allocator, s, passphrase);
+    const kept = try loadKept(store, io, allocator, s);
+    defer kept.deinit(allocator);
+    return saveRecord(store, io, allocator, s, kept.passphrase, kept.oauth);
 }
 
-fn saveWithPassphrase(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session, passphrase: ?[]const u8) SecretStore.StoreError!void {
-    const payload = encodeWithPassphrase(allocator, s, passphrase) catch |err| switch (err) {
+fn saveRecord(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session, passphrase: ?[]const u8, oauth: ?OAuth) SecretStore.StoreError!void {
+    const payload = encodeRecord(allocator, s, passphrase, oauth) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         error.MissingDeviceId => return error.InvalidPayload,
     };
@@ -166,11 +222,22 @@ fn saveWithPassphrase(store: SecretStore, io: std.Io, allocator: std.mem.Allocat
     try store.save(io, payload);
 }
 
-/// Null if no passphrase is saved for the device of `s`. Release the result with `freeSecret`.
-fn loadCryptoPassphrase(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError!?[]u8 {
+/// What a record holds besides the session.
+const Kept = struct {
+    passphrase: ?[]u8 = null,
+    oauth: ?OAuth = null,
+
+    fn deinit(self: Kept, allocator: std.mem.Allocator) void {
+        if (self.passphrase) |bytes| freeSecret(allocator, bytes);
+        if (self.oauth) |oauth| oauth.deinit(allocator);
+    }
+};
+
+/// Empty if nothing is saved for the device of `s`.
+fn loadKept(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError!Kept {
     const payload = switch (try store.load(io, allocator)) {
         .found => |payload| payload,
-        .empty => return null,
+        .empty => return .{},
         .unavailable => return error.Unavailable,
         .failed => return error.Failed,
     };
@@ -181,23 +248,27 @@ fn loadCryptoPassphrase(store: SecretStore, io: std.Io, allocator: std.mem.Alloc
         .allocate = .alloc_always,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return null,
+        else => return .{},
     };
     defer doc.deinit();
     const record = doc.value;
-    const device_id = s.device_id orelse return null;
+    const device_id = s.device_id orelse return .{};
     if (!std.mem.eql(u8, record.base_url, s.base_url) or
         !std.mem.eql(u8, record.user_id, s.user_id) or
-        !std.mem.eql(u8, record.device_id, device_id)) return null;
-    const passphrase = record.crypto_passphrase orelse return null;
-    return if (passphrase.len == 0) null else try allocator.dupe(u8, passphrase);
+        !std.mem.eql(u8, record.device_id, device_id)) return .{};
+    const oauth = if (record.oauth()) |oauth| try oauth.clone(allocator) else null;
+    errdefer if (oauth) |o| o.deinit(allocator);
+    const passphrase = record.crypto_passphrase orelse "";
+    return .{ .passphrase = if (passphrase.len == 0) null else try allocator.dupe(u8, passphrase), .oauth = oauth };
 }
 
 /// Returns the crypto store passphrase of the device of `s`. Creates one if none is saved, and
 /// saves it before returning, so that a store encrypted with it can always be opened again.
 /// Release the result with `freeSecret`.
 pub fn cryptoPassphrase(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError![]u8 {
-    if (try loadCryptoPassphrase(store, io, allocator, s)) |saved| return saved;
+    const kept = try loadKept(store, io, allocator, s);
+    defer if (kept.oauth) |oauth| oauth.deinit(allocator);
+    if (kept.passphrase) |saved| return saved;
     var random: [32]u8 = undefined;
     defer std.crypto.secureZero(u8, &random);
     io.randomSecure(&random) catch return error.Failed;
@@ -205,7 +276,7 @@ pub fn cryptoPassphrase(store: SecretStore, io: std.Io, allocator: std.mem.Alloc
     defer std.crypto.secureZero(u8, &hex);
     const passphrase = try allocator.dupe(u8, &hex);
     errdefer freeSecret(allocator, passphrase);
-    try saveWithPassphrase(store, io, allocator, s, passphrase);
+    try saveRecord(store, io, allocator, s, passphrase, kept.oauth);
     return passphrase;
 }
 
@@ -301,6 +372,17 @@ pub fn classifyRefreshFailure(reason: auth.RefreshFailure) AuthClass {
     };
 }
 
+/// Only an answer of the token endpoint that says so ends the session. Anything else may pass.
+fn classifyTokenFailure(reason: matrix.oauth.TokenFailure) AuthClass {
+    return switch (reason) {
+        .invalid_endpoint, .insecure_endpoint, .invalid_request => .invalid_session,
+        .oauth_error => |e| for ([_][]const u8{ "invalid_grant", "invalid_client", "unauthorized_client" }) |code| {
+            if (std.mem.eql(u8, e.info.err, code)) break .invalid_session;
+        } else .transient,
+        .http_status, .response_too_large, .invalid_response, .transport => .transient,
+    };
+}
+
 fn isAlreadyInvalidLogout(reason: auth.LogoutFailure) bool {
     return switch (reason) {
         .matrix_error => |e| e.value.status == 401 or
@@ -335,21 +417,42 @@ pub fn refreshAndSave(
     s: *auth.Session,
     store: SecretStore,
     remembered: bool,
+    oauth: ?OAuth,
 ) auth.RefreshError!RefreshResult {
     const deadline = matrix.HttpClient.default_timeout.toDeadline(io);
-    var out = try s.refresh(client, allocator, .{ .timeout = deadline });
+    if (oauth) |o| {
+        if (try refreshOAuth(client, allocator, s, o, deadline)) |class| return if (class == .invalid_session) .invalid else .offline;
+    } else {
+        var out = try s.refresh(client, allocator, .{ .timeout = deadline });
+        defer out.deinit(allocator);
+        if (out == .failed) return if (classifyRefreshFailure(out.failed) == .invalid_session) .invalid else .offline;
+    }
+    var save_failed = false;
+    if (remembered) {
+        saveRotated(store, io, allocator, s) catch {
+            save_failed = true;
+        };
+    }
+    return .{ .refreshed = .{ .save_failed = save_failed } };
+}
+
+/// Swaps the new tokens into `s`, as `Session.refresh` does. Returns null then, or the kind of failure.
+fn refreshOAuth(client: *matrix.HttpClient, allocator: std.mem.Allocator, s: *auth.Session, oauth: OAuth, deadline: std.Io.Timeout) auth.RefreshError!?AuthClass {
+    const refresh_token = s.refresh_token orelse return .invalid_session;
+    var out = try matrix.oauth.refreshOAuthToken(client, allocator, oauth.token_endpoint, .{
+        .client_id = oauth.client_id,
+        .refresh_token = refresh_token,
+    }, .{ .scheme_policy = s.scheme_policy, .timeout = deadline });
     defer out.deinit(allocator);
     switch (out) {
-        .refreshed => {
-            var save_failed = false;
-            if (remembered) {
-                saveRotated(store, io, allocator, s) catch {
-                    save_failed = true;
-                };
-            }
-            return .{ .refreshed = .{ .save_failed = save_failed } };
+        .tokens => |*tokens| {
+            // No allocation, so nothing can fail once the server has replaced the tokens. `out` wipes the old ones.
+            std.mem.swap([]u8, &s.access_token, &tokens.access_token);
+            if (tokens.refresh_token != null) std.mem.swap(?[]u8, &s.refresh_token, &tokens.refresh_token);
+            s.expires_in_ms = tokens.expiresInMs();
+            return null;
         },
-        .failed => |reason| return if (classifyRefreshFailure(reason) == .invalid_session) .invalid else .offline,
+        .failed => |reason| return classifyTokenFailure(reason),
     }
 }
 
@@ -367,6 +470,7 @@ pub fn verify(
     s: *auth.Session,
     store: SecretStore,
     remembered: bool,
+    oauth: ?OAuth,
 ) error{ Canceled, ConcurrencyUnavailable, OutOfMemory }!VerifyOutcome {
     const deadline = matrix.HttpClient.default_timeout.toDeadline(io);
     var first = try s.whoami(client, allocator, .{ .timeout = deadline });
@@ -378,7 +482,7 @@ pub fn verify(
             .{ .invalid = mismatched_session_message },
         .failed => |reason| {
             if (canRefreshAfter(reason) and s.refresh_token != null) {
-                switch (try refreshAndSave(client, io, allocator, s, store, remembered)) {
+                switch (try refreshAndSave(client, io, allocator, s, store, remembered, oauth)) {
                     .refreshed => |ref| {
                         var second = try s.whoami(client, allocator, .{ .timeout = deadline });
                         defer second.deinit(allocator);
@@ -411,6 +515,7 @@ pub const LogoutOutcome = union(enum) {
 };
 
 /// Signs out on the server (refreshing once if the access token expired) and clears saved credentials.
+/// With OAuth 2.0 that is a revocation, which ends the device and needs no valid access token.
 /// Caller must hold exclusive access to `s`.
 pub fn logout(
     client: *matrix.HttpClient,
@@ -419,15 +524,27 @@ pub fn logout(
     s: *auth.Session,
     store: SecretStore,
     remembered: bool,
+    oauth: ?OAuth,
 ) error{ Canceled, ConcurrencyUnavailable, OutOfMemory }!LogoutOutcome {
     const deadline = matrix.HttpClient.default_timeout.toDeadline(io);
+    if (oauth) |o| {
+        // Revoking either token ends both. Without the endpoint, only the local sign-out is left.
+        const endpoint = o.revocation_endpoint orelse return .{ .failed_transient = .{} };
+        var revoked = try matrix.oauth.revokeToken(client, allocator, endpoint, .{
+            .token = s.refresh_token orelse s.access_token,
+            .client_id = o.client_id,
+            .token_type_hint = if (s.refresh_token != null) .refresh_token else .access_token,
+        }, .{ .scheme_policy = s.scheme_policy, .timeout = deadline });
+        defer revoked.deinit(allocator);
+        return if (revoked == .revoked) clearAfterLogout(store, io, remembered) else .{ .failed_transient = .{} };
+    }
     var out = try s.logout(client, allocator, .{ .timeout = deadline });
     defer out.deinit(allocator);
     switch (out) {
         .logged_out => return clearAfterLogout(store, io, remembered),
         .failed => |reason| {
             if (canRefreshAfter(reason) and s.refresh_token != null) {
-                switch (try refreshAndSave(client, io, allocator, s, store, remembered)) {
+                switch (try refreshAndSave(client, io, allocator, s, store, remembered, oauth)) {
                     .refreshed => |ref| {
                         var retry = try s.logout(client, allocator, .{ .timeout = deadline });
                         defer retry.deinit(allocator);
@@ -679,7 +796,7 @@ test "crypto passphrase is created once, survives token saves, and is bound to i
     const first = try cryptoPassphrase(fake.store(), io, a, &s);
     defer freeSecret(a, first);
     try std.testing.expectEqual(64, first.len);
-    try save(fake.store(), io, a, &s);
+    try save(fake.store(), io, a, &s, null);
     try saveRotated(fake.store(), io, a, &s);
     const second = try cryptoPassphrase(fake.store(), io, a, &s);
     defer freeSecret(a, second);
@@ -750,28 +867,28 @@ test "verify matches identity, rejects mismatched device or user, and separates 
     defer session.deinit(a);
 
     server.mode.store(0, .release);
-    try std.testing.expect((try verify(&client, io, a, &session, .unavailable, false)) == .verified);
+    try std.testing.expect((try verify(&client, io, a, &session, .unavailable, false, null)) == .verified);
 
     server.mode.store(1, .release);
-    try std.testing.expectEqualStrings(mismatched_session_message, (try verify(&client, io, a, &session, .unavailable, false)).invalid);
+    try std.testing.expectEqualStrings(mismatched_session_message, (try verify(&client, io, a, &session, .unavailable, false, null)).invalid);
 
     server.mode.store(2, .release);
-    try std.testing.expectEqualStrings(mismatched_session_message, (try verify(&client, io, a, &session, .unavailable, false)).invalid);
+    try std.testing.expectEqualStrings(mismatched_session_message, (try verify(&client, io, a, &session, .unavailable, false, null)).invalid);
 
     server.mode.store(3, .release);
-    try std.testing.expectEqualStrings(mismatched_session_message, (try verify(&client, io, a, &session, .unavailable, false)).invalid);
+    try std.testing.expectEqualStrings(mismatched_session_message, (try verify(&client, io, a, &session, .unavailable, false, null)).invalid);
 
     server.mode.store(4, .release);
-    try std.testing.expect((try verify(&client, io, a, &session, .unavailable, false)) == .offline);
+    try std.testing.expect((try verify(&client, io, a, &session, .unavailable, false, null)) == .offline);
 
     server.mode.store(5, .release);
-    try std.testing.expect((try verify(&client, io, a, &session, .unavailable, false)) == .offline);
+    try std.testing.expect((try verify(&client, io, a, &session, .unavailable, false, null)) == .offline);
 
     server.mode.store(6, .release);
-    try std.testing.expectEqualStrings(invalid_session_message, (try verify(&client, io, a, &session, .unavailable, false)).invalid);
+    try std.testing.expectEqualStrings(invalid_session_message, (try verify(&client, io, a, &session, .unavailable, false, null)).invalid);
 
     server.mode.store(7, .release);
-    try std.testing.expectEqualStrings(invalid_session_message, (try verify(&client, io, a, &session, .unavailable, false)).invalid);
+    try std.testing.expectEqualStrings(invalid_session_message, (try verify(&client, io, a, &session, .unavailable, false, null)).invalid);
 }
 
 test "verify refreshes expired token, persists rotated tokens, and respects soft_logout" {
@@ -822,12 +939,12 @@ test "verify refreshes expired token, persists rotated tokens, and respects soft
 
     // soft_logout must NOT call /refresh.
     server.mode.store(1, .release);
-    try std.testing.expect((try verify(&client, io, a, &session, fake.store(), true)) == .invalid);
+    try std.testing.expect((try verify(&client, io, a, &session, fake.store(), true, null)) == .invalid);
     try std.testing.expectEqual(@as(usize, 0), server.refresh_calls.load(.acquire));
 
     // Normal expired access token refreshes, updates session in place, and persists rotated tokens.
     server.mode.store(0, .release);
-    const out = try verify(&client, io, a, &session, fake.store(), true);
+    const out = try verify(&client, io, a, &session, fake.store(), true, null);
     try std.testing.expect(out == .verified and out.verified.rotated and !out.verified.save_failed);
     try std.testing.expectEqualStrings("tok_rotated", session.access_token);
     try std.testing.expectEqualStrings("ref_2", session.refresh_token.?);
@@ -878,16 +995,16 @@ test "logout refreshes expired token before revoking and clears saved credential
         .refresh_token = "ref_old",
     });
     defer session.deinit(a);
-    try save(fake.store(), io, a, &session);
+    try save(fake.store(), io, a, &session, null);
 
     // Transient failure preserves saved credentials.
     server.mode.store(1, .release);
-    try std.testing.expect((try logout(&client, io, a, &session, fake.store(), true)) == .failed_transient);
+    try std.testing.expect((try logout(&client, io, a, &session, fake.store(), true, null)) == .failed_transient);
     try std.testing.expect(fake.hasSaved(io));
 
     // Expired token refreshes, completes logout, and clears saved credentials.
     server.mode.store(0, .release);
-    const out = try logout(&client, io, a, &session, fake.store(), true);
+    const out = try logout(&client, io, a, &session, fake.store(), true, null);
     try std.testing.expect(out == .logged_out and !out.logged_out.clear_failed);
     try std.testing.expect(!fake.hasSaved(io));
     try std.testing.expectEqual(@as(usize, 1), server.refresh_calls.load(.acquire));

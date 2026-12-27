@@ -477,6 +477,14 @@ pub const System = struct {
         }).clicked;
     }
 
+    /// The same size as `primary`, for the other choices beside or below it.
+    pub fn secondary(self: System, c: *ui.Context, label: []const u8, width: ui.Length) bool {
+        const hit = ui.button(c, label, .{ .width = width, .size = @max(self.control, 14), .focusable = true });
+        // The button has no option for it, and a label can hold a name that a server chose.
+        c.nodes.items[c.nodes.items.len - 1].content.text.style.truncate = .ellipsis;
+        return hit.clicked;
+    }
+
     pub fn field(self: System, c: *ui.Context, buf: *ui.TextBuffer, label: []const u8, hint: []const u8, secret: bool) bool {
         const group = ui.div(c).column().wFull().gap(6);
         defer group.end();

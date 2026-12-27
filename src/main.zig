@@ -93,6 +93,8 @@ pub fn main(init: nanoui.Init) !void {
 const matrix = @import("matrix");
 const Picture = @import("Picture.zig");
 const Preferences = @import("Preferences.zig");
+const BrowserAuth = @import("client/BrowserAuth.zig");
+const MessageText = @import("ui/MessageText.zig");
 const SoundHelper = @import("SoundHelper.zig");
 const auth = matrix.auth;
 const gpa = std.heap.c_allocator;
@@ -108,6 +110,7 @@ const PendingKind = enum {
     none,
     restore,
     sign_in,
+    browser,
     register,
     logout,
     local_logout,
@@ -118,9 +121,12 @@ const Result = union(enum) {
     restored_empty,
     restored_store_error: []const u8,
     restored_invalid: []const u8,
-    restored_online: struct { session: auth.Session, warning: ?[]const u8 = null },
-    restored_offline: struct { session: auth.Session, warning: ?[]const u8 = null },
-    signed_in: struct { session: auth.Session, remembered: bool, warning: ?[]const u8 = null },
+    restored_online: struct { session: auth.Session, oauth: ?session_mod.OAuth, warning: ?[]const u8 = null },
+    restored_offline: struct { session: auth.Session, oauth: ?session_mod.OAuth, warning: ?[]const u8 = null },
+    signed_in: struct { session: auth.Session, oauth: ?session_mod.OAuth, remembered: bool, warning: ?[]const u8 = null },
+    /// The server has no password sign-in, or the user asked for the browser.
+    offer: BrowserAuth.Offer,
+    canceled,
     signed_out: struct { warning: ?[]const u8 = null },
     logout_failed: []const u8,
     failure: []const u8,
@@ -146,7 +152,8 @@ const Credentials = struct {
 const Request = union(enum) {
     restore: SecretStore,
     authenticate: Credentials,
-    logout: struct { session: *auth.Session, store: SecretStore, remembered: bool },
+    browser: struct { server: []const u8, method: BrowserAuth.Method, handoff: *BrowserAuth.Handoff, remember: bool, store: SecretStore },
+    logout: struct { session: *auth.Session, oauth: ?session_mod.OAuth, store: SecretStore, remembered: bool },
     local_logout: struct { store: SecretStore, remembered: bool },
 
     fn run(req: Request, io: std.Io, done: *std.atomic.Value(bool)) Result {
@@ -157,33 +164,24 @@ const Request = union(enum) {
             .restore => |store| return restoreSession(&client, io, store),
             .authenticate => |fields| {
                 defer fields.deinit();
-                var session = if (fields.registering) blk: {
+                const result: BrowserAuth.Outcome = if (fields.registering) blk: {
                     const result = @import("registration.zig").create(&client, gpa, io, fields.server, fields.user, fields.password, fields.token) catch
                         return .{ .failure = "Could not complete registration." };
                     break :blk switch (result) {
-                        .success => |s| s,
-                        .failure => |message| return .{ .failure = message },
+                        .success => |s| .{ .signed_in = .{ .session = s } },
+                        .failure => |message| .{ .failure = message },
                     };
-                } else blk: {
-                    const result = signIn(&client, io, fields.server, fields.user, fields.password) catch
-                        return .{ .failure = "Could not complete sign-in." };
-                    break :blk switch (result) {
-                        .success => |s| s,
-                        .failure => |message| return .{ .failure = message },
-                    };
-                };
-                if (!fields.remember) return .{ .signed_in = .{ .session = session, .remembered = false } };
-                session_mod.save(fields.store, io, gpa, &session) catch {
-                    return .{ .signed_in = .{
-                        .session = session,
-                        .remembered = false,
-                        .warning = "Signed in, but could not save credentials to the system keyring. This session stays in memory only.",
-                    } };
-                };
-                return .{ .signed_in = .{ .session = session, .remembered = true } };
+                } else signIn(&client, io, fields.server, fields.user, fields.password) catch
+                    return .{ .failure = "Could not complete sign-in." };
+                return keep(result, io, fields.store, fields.remember);
+            },
+            .browser => |b| {
+                const result = BrowserAuth.run(&client, io, gpa, b.server, b.method, b.handoff, BrowserAuth.default_timeout) catch |err|
+                    return if (err == error.Canceled) .canceled else .{ .failure = "Could not complete sign-in." };
+                return keep(result, io, b.store, b.remember);
             },
             .logout => |ctx| {
-                const outcome = session_mod.logout(&client, io, gpa, ctx.session, ctx.store, ctx.remembered) catch
+                const outcome = session_mod.logout(&client, io, gpa, ctx.session, ctx.store, ctx.remembered, ctx.oauth) catch
                     return .{ .logout_failed = "Sign-out failed. Try again or sign out on this device." };
                 return switch (outcome) {
                     .logged_out => |info| .{ .signed_out = .{
@@ -211,6 +209,24 @@ const Request = union(enum) {
         }
     }
 
+    fn keep(result: BrowserAuth.Outcome, io: std.Io, store: SecretStore, remember: bool) Result {
+        const signed_in = switch (result) {
+            .signed_in => |signed_in| signed_in,
+            .offer => |offer| return .{ .offer = offer },
+            .failure => |message| return .{ .failure = message },
+        };
+        const is_saved = if (remember) if (session_mod.save(store, io, gpa, &signed_in.session, signed_in.oauth)) |_| true else |_| false else false;
+        return .{ .signed_in = .{
+            .session = signed_in.session,
+            .oauth = signed_in.oauth,
+            .remembered = is_saved,
+            .warning = if (remember and !is_saved)
+                "Signed in, but could not save credentials to the system keyring. This session stays in memory only."
+            else
+                null,
+        } };
+    }
+
     fn restoreSession(client: *matrix.HttpClient, io: std.Io, store: SecretStore) Result {
         return restoreSessionWithAllocator(client, io, gpa, store);
     }
@@ -232,42 +248,47 @@ const Request = union(enum) {
             },
             error.OutOfMemory => return .{ .restored_store_error = "Not enough memory to restore saved session. Sessions stay in memory." },
         };
-        const verified = session_mod.verify(client, io, allocator, &session, store, true) catch {
-            return .{ .restored_offline = .{ .session = session } };
+        const oauth = session_mod.decodeOAuth(allocator, payload) catch {
+            session.deinit(allocator);
+            return .{ .restored_store_error = "Not enough memory to restore saved session. Sessions stay in memory." };
+        };
+        const verified = session_mod.verify(client, io, allocator, &session, store, true, oauth) catch {
+            return .{ .restored_offline = .{ .session = session, .oauth = oauth } };
         };
         return switch (verified) {
             .verified => |v| .{ .restored_online = .{
                 .session = session,
+                .oauth = oauth,
                 .warning = if (v.save_failed) session_mod.save_warning_message else null,
             } },
             .offline => |o| .{ .restored_offline = .{
                 .session = session,
+                .oauth = oauth,
                 .warning = if (o.save_failed) session_mod.save_warning_message else null,
             } },
             .invalid => |msg| {
                 session.deinit(allocator);
+                if (oauth) |o| o.deinit(allocator);
                 store.clear(io) catch {};
                 return .{ .restored_invalid = msg };
             },
         };
     }
 
-    const SignInOutcome = union(enum) {
-        success: auth.Session,
-        failure: []const u8,
-    };
-
-    fn signIn(client: *matrix.HttpClient, io: std.Io, server: []const u8, user: []const u8, password: []const u8) !SignInOutcome {
+    fn signIn(client: *matrix.HttpClient, io: std.Io, server: []const u8, user: []const u8, password: []const u8) !BrowserAuth.Outcome {
         const deadline = matrix.HttpClient.default_timeout.toDeadline(io);
         const policy: auth.SchemePolicy = session_mod.scheme_policy;
         var flows = try auth.getLoginFlows(client, gpa, server, .{ .scheme_policy = policy, .timeout = deadline });
         defer flows.deinit(gpa);
         switch (flows) {
-            .flows => |f| if (!f.supportsPassword()) return .{ .failure = "This server does not offer password login." },
-            .failed => |err| return switch (err) {
-                .invalid_base_url, .insecure_base_url => .{ .failure = "Enter a valid HTTPS homeserver URL." },
-                else => .{ .failure = "Could not load sign-in methods." },
+            .flows => |f| if (!f.supportsPassword()) {
+                var metadata = try matrix.oauth.getAuthMetadata(client, gpa, server, .{ .scheme_policy = policy, .timeout = deadline });
+                defer metadata.deinit(gpa);
+                if (metadata == .metadata) return .{ .failure = "This server has no password sign-in. Continue in the browser." };
+                if (f.ssoFlow() == null) return .{ .failure = "This server does not offer password login." };
+                return .{ .offer = try .init(gpa, server, &flows) };
             },
+            .failed => |err| return .{ .failure = BrowserAuth.flowsFailure(err) },
         }
         var result = try auth.login(client, gpa, server, .{
             .credentials = .{ .password = .{ .identifier = .{ .user = user }, .password = password } },
@@ -276,7 +297,7 @@ const Request = union(enum) {
         }, .{ .scheme_policy = policy, .timeout = deadline });
         defer result.deinit(gpa);
         return switch (result) {
-            .authenticated => |session| .{ .success = try auth.Session.fromLogin(gpa, server, policy, session) },
+            .authenticated => |session| .{ .signed_in = .{ .session = try auth.Session.fromLogin(gpa, server, policy, session) } },
             .failed => |err| .{ .failure = if (err == .matrix_error and err.matrix_error.value.status == 403)
                 "Sign-in rejected. Check your credentials."
             else
@@ -312,6 +333,12 @@ pub const State = struct {
     show_password: bool = false,
     message: ?[]const u8 = null,
     session: ?auth.Session = null,
+    /// Of `session`, if it began with OAuth 2.0.
+    oauth: ?session_mod.OAuth = null,
+    /// What the server that the form names has besides passwords, once it was asked.
+    offer: ?BrowserAuth.Offer = null,
+    handoff: BrowserAuth.Handoff = .{},
+    browser: enum { waiting, opened, failed } = .waiting,
     pending: ?std.Io.Future(Result) = null,
     pending_kind: PendingKind = .none,
     done: std.atomic.Value(bool) = .init(false),
@@ -370,7 +397,8 @@ pub const State = struct {
         self.preferences.retry(self.io, self.data_root);
         self.workspace.deinit(self.io);
         if (self.pending) |*job| self.finish(job.cancel(self.io));
-        if (self.session) |*s| s.deinit(gpa);
+        self.dropSession();
+        self.setOffer(null);
         self.clearSecrets();
         self.password.deinit();
         self.token.deinit();
@@ -379,9 +407,33 @@ pub const State = struct {
         self.user.deinit();
     }
 
-    fn setSession(self: *State, next: auth.Session) void {
-        if (self.session) |*old| old.deinit(gpa);
+    fn setSession(self: *State, next: auth.Session, oauth: ?session_mod.OAuth) void {
+        self.dropSession();
         self.session = next;
+        self.oauth = oauth;
+        self.setOffer(null);
+    }
+
+    fn dropSession(self: *State) void {
+        if (self.session) |*s| s.deinit(gpa);
+        self.session = null;
+        if (self.oauth) |oauth| oauth.deinit(gpa);
+        self.oauth = null;
+    }
+
+    fn setOffer(self: *State, next: ?BrowserAuth.Offer) void {
+        if (self.offer) |*old| old.deinit(gpa);
+        self.offer = next;
+    }
+
+    /// Null once the form names another server.
+    fn currentOffer(self: *const State) ?BrowserAuth.Offer {
+        const offer = self.offer orelse return null;
+        return if (!self.registering and std.mem.eql(u8, offer.server, self.serverText())) offer else null;
+    }
+
+    pub fn serverText(self: *const State) []const u8 {
+        return std.mem.trim(u8, self.server.text(), " \t\r\n");
     }
 
     fn restoreWorkspaceSessionState(self: *State) void {
@@ -404,6 +456,7 @@ pub const State = struct {
     fn finish(self: *State, result: Result) void {
         self.pending = null;
         self.pending_kind = .none;
+        self.handoff.deinit(gpa);
         switch (result) {
             .restored_unavailable => {
                 self.store_state = .unavailable;
@@ -423,7 +476,7 @@ pub const State = struct {
             },
             .restored_online => |r| {
                 self.store_state = .available;
-                self.setSession(r.session);
+                self.setSession(r.session, r.oauth);
                 self.session_verified = true;
                 self.workspace_offline = false;
                 self.remembered = true;
@@ -432,7 +485,7 @@ pub const State = struct {
             },
             .restored_offline => |r| {
                 self.store_state = .available;
-                self.setSession(r.session);
+                self.setSession(r.session, r.oauth);
                 self.session_verified = false;
                 self.workspace_offline = true;
                 self.remembered = true;
@@ -441,7 +494,7 @@ pub const State = struct {
                 self.restoreWorkspaceSessionState();
             },
             .signed_in => |r| {
-                self.setSession(r.session);
+                self.setSession(r.session, r.oauth);
                 self.session_verified = true;
                 self.workspace_offline = false;
                 self.remembered = r.remembered;
@@ -450,8 +503,7 @@ pub const State = struct {
                 self.message = r.warning;
             },
             .signed_out => |r| {
-                if (self.session) |*s| s.deinit(gpa);
-                self.session = null;
+                self.dropSession();
                 self.session_verified = false;
                 self.workspace_offline = false;
                 self.remembered = false;
@@ -463,12 +515,14 @@ pub const State = struct {
                 self.message = msg;
                 self.restoreWorkspaceSessionState();
             },
+            .offer => |offer| self.setOffer(offer),
+            .canceled => {},
             .failure => |message| self.message = message,
         }
     }
 
     fn submit(self: *State) void {
-        const server = std.mem.trim(u8, self.server.text(), " \t\r\n");
+        const server = self.serverText();
         const user = std.mem.trim(u8, self.user.text(), " \t\r\n");
         const password = self.password.text();
         if (server.len == 0 or user.len == 0 or password.len == 0) {
@@ -507,6 +561,46 @@ pub const State = struct {
         } }, kind);
     }
 
+    /// `method` may borrow from the offer, which stays until the job ends.
+    fn submitBrowser(self: *State, method: BrowserAuth.Method) void {
+        const server = self.serverText();
+        if (server.len == 0 or server.len > 2048) {
+            self.message = if (server.len == 0) "Enter your homeserver." else "One of the fields is too long.";
+            return;
+        }
+        self.clearSecrets();
+        self.browser = .waiting;
+        self.start(.{ .browser = .{
+            .server = server,
+            .method = method,
+            .handoff = &self.handoff,
+            .remember = self.store_state == .available and self.remember,
+            .store = self.secret_store,
+        } }, .browser);
+    }
+
+    fn openBrowser(self: *State, url: []const u8) void {
+        self.browser = if (MessageText.open_url(url)) .opened else .failed;
+    }
+
+    fn waitingView(self: *State, c: *ui.Context, system: design.System) void {
+        const card = design.sectionCard(c, system);
+        defer card.end();
+        const url = self.handoff.get();
+        if (url) |address| if (self.browser == .waiting) self.openBrowser(address);
+        ui.text(c, if (url == null) "Asking the server how to sign in…" else "Waiting for sign-in in your browser…", .{ .size = 14, .weight = .medium, .wrap = true });
+        if (url) |address| {
+            const failed = self.browser == .failed;
+            ui.text(c, if (failed) "The browser could not be opened." else "Finish there and then come back. Zatrix goes on by itself.", .{ .size = 13, .color = if (failed) system.tokens.@"error" else c.theme.muted, .wrap = true });
+            if (system.primary(c, "Open browser again")) self.openBrowser(address);
+        }
+        if (system.secondary(c, "Cancel", .fill)) {
+            // A sign-in that was faster than the click still counts.
+            self.finish(self.pending.?.cancel(self.io));
+            c.changed = true;
+        }
+    }
+
     // The form stays hidden and its buffers remain alive until the job joins.
     fn start(self: *State, req: Request, kind: PendingKind) void {
         self.message = null;
@@ -540,10 +634,10 @@ pub const State = struct {
             }
         }
         if (self.pending == null) if (self.session) |*s| {
+            self.workspace.worker.oauth = self.oauth;
             if (self.workspace.pollWorker(self.io, self.data_root, s, self.secret_store, self.remembered)) |reason| {
                 self.workspace.resetSession(self.io, c);
-                s.deinit(gpa);
-                self.session = null;
+                self.dropSession();
                 self.session_verified = false;
                 self.workspace_offline = false;
                 self.remembered = false;
@@ -592,6 +686,7 @@ pub const State = struct {
                 if (self.session != null) {
                     self.beginLogout(c, .{ .logout = .{
                         .session = &self.session.?,
+                        .oauth = self.oauth,
                         .store = self.secret_store,
                         .remembered = self.remembered,
                     } }, .logout);
@@ -620,11 +715,12 @@ pub const State = struct {
         }
         if (self.pending != null) {
             c.animating = true;
+            if (self.pending_kind == .browser) return self.waitingView(c, system);
             const status = switch (self.pending_kind) {
                 .restore => "Restoring session…",
                 .register => "Creating account…",
                 .logout, .local_logout => "Signing out…",
-                .sign_in, .none => "Signing in…",
+                .sign_in, .browser, .none => "Signing in…",
             };
             const card = design.sectionCard(c, system);
             ui.text(c, status, .{ .size = 14, .weight = .medium });
@@ -641,11 +737,13 @@ pub const State = struct {
                 ui.text(c, if (self.registering) "Choose a username on your homeserver." else "Use your existing Matrix account.", .{ .color = c.theme.muted, .size = 13 });
             }
             const server_enter = system.field(c, &self.server, "Homeserver", "https://matrix.example.org", false);
-            const user_enter = system.field(c, &self.user, if (self.registering) "Username" else "Username or Matrix ID", if (self.registering) "name" else "@name:example.org", false);
-            const submitted = system.fieldSecret(c, &self.password, "Password", "Enter password", &self.show_password);
+            const offer = self.currentOffer();
+            const has_password = if (offer) |o| o.flows.supportsPassword() else true;
+            const user_enter = has_password and system.field(c, &self.user, if (self.registering) "Username" else "Username or Matrix ID", if (self.registering) "name" else "@name:example.org", false);
+            const submitted = has_password and system.fieldSecret(c, &self.password, "Password", "Enter password", &self.show_password);
             const token_submitted = self.registering and system.field(c, &self.token, "Registration token (optional)", "Invitation token", true);
             // Move focus after building all fields so Enter reaches only one field.
-            if (server_enter) self.user.focus();
+            if (server_enter and has_password) self.user.focus();
             if (user_enter) self.password.focus();
             if (self.registering and submitted) self.token.focus();
             if (server_enter or user_enter or (self.registering and submitted)) c.changed = true;
@@ -679,7 +777,23 @@ pub const State = struct {
             }
             ui.text(c, "Messages are cached unencrypted on this device, even after sign-out.", .{ .size = 12, .color = c.theme.muted, .wrap = true });
             storage.end();
-            if (system.primary(c, if (self.registering) "Create account" else "Sign in") or (submitted and !self.registering) or token_submitted) self.submit();
+            var wants_submit = false;
+            var wants_browser = false;
+            if (has_password) {
+                const buttons = ui.div(c).row().wFull().gap(8);
+                defer buttons.end();
+                wants_submit = system.primary(c, if (self.registering) "Create account" else "Sign in");
+                wants_browser = !self.registering and offer == null and system.secondary(c, "Continue in browser", .auto);
+            }
+            if (wants_submit or (submitted and !self.registering) or token_submitted) self.submit();
+            if (offer) |o| {
+                var chosen: ?BrowserAuth.Method = if (system.secondary(c, "Sign in with SSO", .fill)) .{ .sso = null } else null;
+                for (o.providers()) |provider| {
+                    ui.key(c, provider.id);
+                    if (system.secondary(c, c.print("Continue with {s}", .{design.clip(provider.name)}), .fill)) chosen = .{ .sso = provider.id };
+                }
+                if (chosen) |method| self.submitBrowser(method);
+            } else if (wants_browser) self.submitBrowser(.discover);
             if (self.message) |message| {
                 const err_box = ui.div(c).row().wFull().px(8).py(5).gap(6).itemsCenter().rounded(system.radius).bg(tk.error_container).border(tk.@"error").borderW(1);
                 design.icon(c, .warning, 13, tk.on_error_container);
@@ -734,6 +848,8 @@ test {
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
     _ = @import("encryption_test.zig");
+    _ = @import("client/BrowserAuth.zig");
+    _ = @import("oauth_test.zig");
     _ = @import("devices_test.zig");
     _ = @import("notifications_test.zig");
     _ = @import("moderation_test.zig");
@@ -1095,7 +1211,7 @@ fn waitText(state: *State, tester: *ui.Tester, text: []const u8) !void {
     return error.TextTimeout;
 }
 
-fn expectNoSecretsInDir(io: std.Io, root: []const u8, secrets: []const []const u8) !void {
+pub fn expectNoSecretsInDir(io: std.Io, root: []const u8, secrets: []const []const u8) !void {
     const dir_path = try std.fs.path.join(gpa, &.{ root, "zatrix" });
     defer gpa.free(dir_path);
     var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
@@ -1326,7 +1442,7 @@ test "locked keyring preserves saved credentials and Retry keyring restores once
         .access_token = "tok_locked",
     });
     defer seed_session.deinit(gpa);
-    try session_mod.save(fake.store(), io, gpa, &seed_session);
+    try session_mod.save(fake.store(), io, gpa, &seed_session, null);
 
     var state: State = .{ .io = io, .data_root = root, .secret_store = fake.store() };
     defer state.deinit();
@@ -1376,7 +1492,7 @@ test "invalid saved session clears credentials and returns to sign-in" {
         .refresh_token = "ref_revoked",
     });
     defer seed_session.deinit(gpa);
-    try session_mod.save(fake.store(), io, gpa, &seed_session);
+    try session_mod.save(fake.store(), io, gpa, &seed_session, null);
 
     {
         var state: State = .{ .io = io, .secret_store = fake.store() };
@@ -1393,7 +1509,7 @@ test "invalid saved session clears credentials and returns to sign-in" {
 
     // Mismatched device_id from whoami must also clear saved credentials and return to sign-in.
     server.mode.store(1, .release);
-    try session_mod.save(fake.store(), io, gpa, &seed_session);
+    try session_mod.save(fake.store(), io, gpa, &seed_session, null);
     {
         var state: State = .{ .io = io, .secret_store = fake.store() };
         defer state.deinit();
@@ -1449,7 +1565,7 @@ test "failed logout and task-start failure preserve offline unverified state and
         .access_token = "tok_offline_unverified",
     });
     defer seed_session.deinit(gpa);
-    try session_mod.save(fake.store(), io, gpa, &seed_session);
+    try session_mod.save(fake.store(), io, gpa, &seed_session, null);
 
     var state: State = .{ .io = io, .data_root = root, .secret_store = fake.store() };
     defer state.deinit();
@@ -1546,7 +1662,7 @@ test "remembered local logout retains session when keyring clear fails and succe
         .access_token = "tok_local_retry",
     });
     defer seed_session.deinit(gpa);
-    try session_mod.save(fake.store(), io, gpa, &seed_session);
+    try session_mod.save(fake.store(), io, gpa, &seed_session, null);
 
     var state: State = .{ .io = io, .data_root = root, .secret_store = fake.store() };
     defer state.deinit();
@@ -1598,7 +1714,7 @@ test "restoreSession clears only on InvalidPayload and never on OutOfMemory" {
         .refresh_token = "ref_oom",
     });
     defer seed_session.deinit(a);
-    try session_mod.save(fake.store(), io, a, &seed_session);
+    try session_mod.save(fake.store(), io, a, &seed_session, null);
 
     // Measure allocations used by store.load + session_mod.decode so we fail every single one.
     var probe = std.testing.FailingAllocator.init(a, .{});
@@ -2519,7 +2635,7 @@ test "single wheel scroll in idle offline room immediately shows Jump to latest"
         .access_token = "tok_idle_wheel",
     });
     defer seed_session.deinit(gpa);
-    try session_mod.save(fake.store(), io, gpa, &seed_session);
+    try session_mod.save(fake.store(), io, gpa, &seed_session, null);
     try seedVariableHeightTimeline(io, root, &seed_session, "!offline:matrix.test", 40);
 
     var state: State = .{ .io = io, .data_root = root, .secret_store = fake.store() };

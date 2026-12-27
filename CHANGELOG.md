@@ -7,6 +7,7 @@
 - The card of a person has **Favourite** for your direct chat with them.
 - Mark a room as a direct chat, or take that back, from its right-click menu.
 - Ignore a person from their card. Their messages, reactions, invites and notifications no longer show. **Settings → Privacy** lists who you ignore and ends it.
+- Sign in through the browser: **Continue in browser** uses OAuth 2.0 where the homeserver has it, and otherwise offers its single sign-on with the identity providers. The password sign-in stays as it was, and hides on servers that do not take one. Such sessions refresh, restore and sign out like others.
 - Ctrl+F in a conversation finds text and senders in the messages loaded there, marks them and steps through them with Enter and Shift+Enter. **All rooms** takes the text to the full search, which Ctrl+F still opens elsewhere.
 - **Export chat…** in the right-click menu of a room and in the command palette writes its messages to an HTML, text or JSON file, with or without IDs and times. Only messages stored on this device are exported, without attached files. The file of an encrypted room is not encrypted.
 - Slash commands in the composer: `/me`, `/shrug`, `/tableflip`, `/unflip`, `/plain`, `/spoiler`, `/nick`, `/topic`, `/join`, `/part`, `/leave`, `/invite`, `/kick`, `/ban`, `/unban` and `/help`, with suggestions while you type. Start with `//` to send a slash. An unknown command is not sent.

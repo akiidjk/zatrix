@@ -625,6 +625,7 @@ pub const Worker = struct {
         session: *Session,
         store: SecretStore,
         remembered: bool,
+        oauth: ?session_mod.OAuth,
         local_only: bool,
         cache_only: bool,
         need_verify: bool,
@@ -639,6 +640,8 @@ pub const Worker = struct {
         outbox_report: OutboxReport = .unchanged,
     };
 
+    /// Of the session that `poll` gets. The owner of the session lends it before the first poll.
+    oauth: ?session_mod.OAuth = null,
     http: ?matrix.HttpClient = null,
     client: ?matrix.SyncClient = null,
     last_key: ?OwnedCacheKey = null,
@@ -1225,7 +1228,7 @@ pub const Worker = struct {
 
     /// Refreshes the token once. Returns the result that ends the step if that failed.
     fn refreshSession(self: *Worker, io: std.Io, ctx: *const WorkContext, save_status: *SaveStatus) ?WorkResult {
-        const refreshed = session_mod.refreshAndSave(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered) catch return self.goOffline(save_status.*);
+        const refreshed = session_mod.refreshAndSave(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered, ctx.oauth) catch return self.goOffline(save_status.*);
         switch (refreshed) {
             .refreshed => |r| {
                 save_status.* = if (r.save_failed) .failed else .saved;
@@ -1672,7 +1675,7 @@ pub const Worker = struct {
         }
 
         if (ctx.need_verify) {
-            const verified = session_mod.verify(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered) catch {
+            const verified = session_mod.verify(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered, ctx.oauth) catch {
                 self.dropClient();
                 return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
             };
@@ -2015,6 +2018,7 @@ pub const Worker = struct {
                 .session = s,
                 .store = store,
                 .remembered = remembered,
+                .oauth = self.oauth,
                 .local_only = true,
                 .cache_only = self.offline,
                 .need_verify = !self.verified,
@@ -2062,6 +2066,7 @@ pub const Worker = struct {
                 .session = s,
                 .store = store,
                 .remembered = remembered,
+                .oauth = self.oauth,
                 .local_only = false,
                 .cache_only = false,
                 .need_verify = !self.verified,
@@ -2860,7 +2865,7 @@ test "sync serializes token refresh, saves rotated tokens, and separates transie
         .refresh_token = "ref_initial",
     });
     defer s.deinit(gpa);
-    try session_mod.save(fake.store(), io, gpa, &s);
+    try session_mod.save(fake.store(), io, gpa, &s, null);
 
     var worker: Worker = .{};
     defer worker.deinit(io);
@@ -3370,7 +3375,7 @@ test "sendText refreshes expired token serially and persists rotated tokens" {
         .refresh_token = "ref_send_old",
     });
     defer s.deinit(gpa);
-    try session_mod.save(fake.store(), io, gpa, &s);
+    try session_mod.save(fake.store(), io, gpa, &s, null);
     try seedCachedRoom(io, root, &s);
 
     var worker: Worker = .{};
