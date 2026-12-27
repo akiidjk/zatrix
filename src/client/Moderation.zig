@@ -592,6 +592,7 @@ fn setLevels(ctx: Context, room_id: Text, changes: []const LevelChange) !Action.
             continue;
         }
         const entry = try current.content.object.getOrPutValue(ctx.a, "notifications", .{ .object = .empty });
+        if (entry.value_ptr.* != .object) return .{ .failed = .{ .kind = .unusable_power_levels } };
         try entry.value_ptr.object.put(ctx.a, "room", level);
     }
     if (!is_new) return .done;

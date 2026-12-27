@@ -122,6 +122,8 @@ pub fn roomChanged(self: *Moderation) void {
     self.address.set("");
     self.invitee.set("");
     self.knock_reason.set("");
+    self.version.set("");
+    for (&self.level_fields) |*buffer| buffer.set("");
     self.access = null;
     self.history = null;
     self.levels = null;
