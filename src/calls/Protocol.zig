@@ -1,5 +1,6 @@
-//! The messages between Zatrix and its media helper, over two pipes. `native/rtc/common/protocol.h` has
-//! the same layout, so any change of `MediaEngine.Command` or `Event` needs a new `version`.
+//! The messages between Zatrix and its media helper, over two pipes. Both sides use this file, but the
+//! helper may be of another build, so any change of `MediaEngine.Command` or `Event` needs a new `version`.
+//! The C++ of the helper never sees a message, see `RtcHelperHost.zig`.
 //!
 //! A message is a header of 8 bytes and its payload. All numbers are little-endian:
 //!
@@ -16,7 +17,8 @@ pub const version = 1;
 pub const header_len = 8;
 /// The largest session description that fits in a Matrix event is smaller.
 pub const max_payload = 256 * 1024;
-const max_items = 256;
+/// In one list.
+pub const max_items = 256;
 
 pub const Kind = enum(u8) {
     command = 1,
@@ -24,6 +26,8 @@ pub const Kind = enum(u8) {
     /// The first message of the helper. Has no payload.
     hello = 3,
 };
+
+pub const hello = [header_len]u8{ 0, 0, 0, 0, version, @backingInt(Kind.hello), 0, 0 };
 
 pub const Header = struct { len: u32, kind: Kind, tag: u8 };
 pub const Error = error{ InvalidMessage, OutOfMemory };

@@ -38,7 +38,7 @@ A package can recommend, but need not require:
 ## Known gaps
 
 - Archives ship no third-party notices for the Rust crates statically linked into the encryption library, or for other bundled dependencies.
-- The archives have no calls. They are built with `-Dcalls=off`, the default, as the media helper in `native/rtc` is a scaffold. A release with calls has to ship `zatrix-rtc-peer` beside the binary, with a pinned WebRTC revision and its notices. For call rooms the same holds for `zatrix-rtc-sfu` from `native/rtc/livekit`, which nothing builds or starts yet.
+- The archives have no calls. They are built with `-Dcalls=off`, the default, as the adapter for WebRTC in `native/rtc` is a scaffold. A release with calls has to ship `zatrix-rtc-peer` beside the binary, with a pinned WebRTC revision and its notices. For call rooms the same holds for `zatrix-rtc-sfu` with the adapter in `native/rtc/livekit`, which no default build makes and nothing starts yet.
 - macOS and Windows binaries are not signed or notarized.
 - The macOS archives hold a bare binary and no app bundle, so they have no desktop notifications.
 

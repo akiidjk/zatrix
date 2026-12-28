@@ -8,15 +8,18 @@
 #include <livekit/room.h>
 #include <livekit/room_delegate.h>
 
+#include <algorithm>
 #include <map>
 
 #include "tracks.cpp"
 
 namespace zatrix {
 
+constexpr std::uint8_t kNoMailbox = 0xff;
+
 class Call : public livekit::RoomDelegate {
  public:
-  Call(std::uint64_t session, Audio& audio, std::vector<Mailbox>& mailboxes) : session_(session), audio_(audio), mailboxes_(mailboxes) {}
+  Call(const zrtc_host& host, std::uint64_t session, Audio& audio) : host_(host), session_(session), audio_(audio) {}
 
   ~Call() override {
     room_.setDelegate(nullptr);
@@ -35,7 +38,7 @@ class Call : public livekit::RoomDelegate {
     options.join_retries = 1;
     options.connect_timeout = std::chrono::seconds(10);
     if (!room_.connect(url, token, options)) return false;
-    send(ConnectionState::connected);
+    send(ZRTC_CONNECTION_CONNECTED);
     return true;
   }
 
@@ -58,7 +61,7 @@ class Call : public livekit::RoomDelegate {
     microphone_ = track;
   }
 
-  void setSubscribed(const std::string& participant, TrackKind kind, bool subscribed) {
+  void setSubscribed(const std::string& participant, zrtc_track_kind kind, bool subscribed) {
     std::shared_ptr<livekit::RemoteTrackPublication> publication;
     std::unique_ptr<VideoReader> old;
     {
@@ -76,20 +79,20 @@ class Call : public livekit::RoomDelegate {
   // The SDK calls all of these on threads of its own, which must not wait for the SFU.
 
   void onParticipantConnected(livekit::Room&, const livekit::ParticipantConnectedEvent& event) override {
-    if (event.participant) Message(EventTag::participant_joined).u64(session_).text(event.participant->identity()).send();
+    if (event.participant) host_.participant_joined(host_.ctx, session_, view(event.participant->identity()));
   }
 
   void onParticipantDisconnected(livekit::Room&, const livekit::ParticipantDisconnectedEvent& event) override {
-    if (event.participant) Message(EventTag::participant_left).u64(session_).text(event.participant->identity()).send();
+    if (event.participant) host_.participant_left(host_.ctx, session_, view(event.participant->identity()));
   }
 
   void onTrackPublished(livekit::Room&, const livekit::TrackPublishedEvent& event) override {
     if (!event.participant || !event.publication) return;
     Track track;
     switch (event.publication->source()) {
-      case livekit::TrackSource::SOURCE_MICROPHONE: track.kind = TrackKind::microphone; break;
-      case livekit::TrackSource::SOURCE_CAMERA: track.kind = TrackKind::camera; break;
-      case livekit::TrackSource::SOURCE_SCREENSHARE: track.kind = TrackKind::screen; break;
+      case livekit::TrackSource::SOURCE_MICROPHONE: track.kind = ZRTC_TRACK_MICROPHONE; break;
+      case livekit::TrackSource::SOURCE_CAMERA: track.kind = ZRTC_TRACK_CAMERA; break;
+      case livekit::TrackSource::SOURCE_SCREENSHARE: track.kind = ZRTC_TRACK_SCREEN; break;
       default: return;
     }
     track.participant = event.participant->identity();
@@ -97,13 +100,13 @@ class Call : public livekit::RoomDelegate {
     std::uint64_t id;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      track.mailbox = track.kind == TrackKind::microphone ? kNoMailbox : freeMailbox();
+      track.mailbox = track.kind == ZRTC_TRACK_MICROPHONE ? kNoMailbox : freeMailbox();
       // The app finds the mailbox in the low byte.
       id = track.id = ++last_track_ << 8 | track.mailbox;
       const std::string sid = event.publication->sid();
       tracks_[sid] = std::move(track);
     }
-    Message(EventTag::track_added).u64(session_).u64(id).tag(kindOf(event.publication->source())).text(event.participant->identity()).u8(0).text("").send();
+    host_.track_added(host_.ctx, session_, id, kindOf(event.publication->source()), view(event.participant->identity()), false, view(""));
   }
 
   void onTrackUnpublished(livekit::Room&, const livekit::TrackUnpublishedEvent& event) override {
@@ -115,7 +118,7 @@ class Call : public livekit::RoomDelegate {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto found = tracks_.find(event.publication->sid());
     if (found == tracks_.end() || !found->second.wanted || found->second.mailbox == kNoMailbox) return;
-    found->second.reader = std::make_unique<VideoReader>(event.track, mailboxes_[found->second.mailbox], session_, found->second.id);
+    found->second.reader = std::make_unique<VideoReader>(event.track, host_, session_, found->second.id);
   }
 
   void onTrackUnsubscribed(livekit::Room&, const livekit::TrackUnsubscribedEvent& event) override {
@@ -128,21 +131,20 @@ class Call : public livekit::RoomDelegate {
 
   void onActiveSpeakersChanged(livekit::Room&, const livekit::ActiveSpeakersChangedEvent& event) override {
     const std::size_t count = std::min<std::size_t>(event.speakers.size(), 10);
-    Message message(EventTag::active_speakers);
-    message.u64(session_).u32(static_cast<std::uint32_t>(count));
+    std::vector<zrtc_speaker> speakers;
     // The SDK gives an order and no level.
-    for (std::size_t i = 0; i < count; i++) message.text(event.speakers[i]->identity()).u8(static_cast<std::uint8_t>(100 - 9 * i));
-    message.send();
+    for (std::size_t i = 0; i < count; i++) speakers.push_back({view(event.speakers[i]->identity()), static_cast<std::uint8_t>(100 - 9 * i)});
+    host_.active_speakers(host_.ctx, session_, speakers.data(), speakers.size());
   }
 
-  void onReconnecting(livekit::Room&, const livekit::ReconnectingEvent&) override { send(ConnectionState::connecting); }
-  void onReconnected(livekit::Room&, const livekit::ReconnectedEvent&) override { send(ConnectionState::connected); }
-  void onDisconnected(livekit::Room&, const livekit::DisconnectedEvent&) override { send(ConnectionState::disconnected); }
+  void onReconnecting(livekit::Room&, const livekit::ReconnectingEvent&) override { send(ZRTC_CONNECTION_CONNECTING); }
+  void onReconnected(livekit::Room&, const livekit::ReconnectedEvent&) override { send(ZRTC_CONNECTION_CONNECTED); }
+  void onDisconnected(livekit::Room&, const livekit::DisconnectedEvent&) override { send(ZRTC_CONNECTION_DISCONNECTED); }
 
  private:
   struct Track {
     std::uint64_t id = 0;
-    TrackKind kind = TrackKind::microphone;
+    zrtc_track_kind kind = ZRTC_TRACK_MICROPHONE;
     std::uint8_t mailbox = kNoMailbox;
     bool wanted = false;
     std::string participant;
@@ -150,15 +152,15 @@ class Call : public livekit::RoomDelegate {
     std::unique_ptr<VideoReader> reader;
   };
 
-  static TrackKind kindOf(livekit::TrackSource source) {
-    if (source == livekit::TrackSource::SOURCE_CAMERA) return TrackKind::camera;
-    return source == livekit::TrackSource::SOURCE_SCREENSHARE ? TrackKind::screen : TrackKind::microphone;
+  static zrtc_track_kind kindOf(livekit::TrackSource source) {
+    if (source == livekit::TrackSource::SOURCE_CAMERA) return ZRTC_TRACK_CAMERA;
+    return source == livekit::TrackSource::SOURCE_SCREENSHARE ? ZRTC_TRACK_SCREEN : ZRTC_TRACK_MICROPHONE;
   }
 
   // ponytail: a track keeps its mailbox while it is published, so the ninth video has none and shows an
   // avatar. Give them out with the subscriptions once the app can learn of a new track ID.
   std::uint8_t freeMailbox() const {
-    for (std::uint8_t slot = 0; slot < kTrackSlots; slot++) {
+    for (std::uint8_t slot = 0; slot < ZRTC_TRACK_SLOTS; slot++) {
       bool used = false;
       for (const auto& [sid, track] : tracks_) used = used || track.mailbox == slot;
       if (!used) return slot;
@@ -177,14 +179,14 @@ class Call : public livekit::RoomDelegate {
       old.reader.reset();
       tracks_.erase(found);
     }
-    Message(EventTag::track_removed).u64(session_).u64(old.id).send();
+    host_.track_removed(host_.ctx, session_, old.id);
   }
 
-  void send(ConnectionState state) { Message(EventTag::connection).u64(session_).tag(state).send(); }
+  void send(zrtc_connection_state state) { host_.connection(host_.ctx, session_, state); }
 
+  const zrtc_host& host_;
   const std::uint64_t session_;
   Audio& audio_;
-  std::vector<Mailbox>& mailboxes_;
   std::mutex mutex_;
   std::map<std::string, Track> tracks_;
   std::uint64_t last_track_ = 0;

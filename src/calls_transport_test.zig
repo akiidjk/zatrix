@@ -7,6 +7,9 @@ const Protocol = @import("calls/Protocol.zig");
 const FakeEngine = @import("calls/FakeEngine.zig");
 const NativeEngine = @import("calls/NativeEngine.zig");
 const Devices = @import("calls/Devices.zig");
+const RtcHelperHost = @import("calls/RtcHelperHost.zig");
+const c = @import("rtc_adapter");
+const rtc_peer_exe = @import("build_options").rtc_peer_exe;
 const io = std.testing.io;
 const testing = std.testing;
 const Text = []const u8;
@@ -108,7 +111,7 @@ test "messages to the helper survive the way, and damaged ones are refused" {
         .{ .closed = .{ .session = 1 } },
     }) |event| try roundTrip(event);
 
-    // The layout is that of protocol.h.
+    // The layout must not change without a new version.
     const bytes = try Protocol.encode(testing.allocator, MediaEngine.Command{ .select_device = .{ .kind = .camera, .id = "ab" } });
     defer testing.allocator.free(bytes);
     try testing.expectEqualSlices(u8, "\x07\x00\x00\x00\x01\x01\x01\x00" ++ "\x02\x02\x00\x00\x00ab", bytes);
@@ -273,4 +276,301 @@ test "events of a helper arrive, and shutdown does not wait for one that hangs" 
     const before = std.Io.Timestamp.now(io, .awake);
     engine.shutdown(io);
     try testing.expect(before.durationTo(std.Io.Timestamp.now(io, .awake)).toMilliseconds() < 10_000);
+}
+
+/// The next message that the host wrote, taken off the front of `written`.
+fn nextEvent(arena: std.mem.Allocator, written: *Text) !MediaEngine.Event {
+    if (written.len < Protocol.header_len) return error.NoEvent;
+    const header = try Protocol.header(written.*[0..Protocol.header_len]);
+    try testing.expectEqual(.event, header.kind);
+    const payload = written.*[Protocol.header_len..][0..header.len];
+    written.* = written.*[Protocol.header_len + header.len ..];
+    return Protocol.decode(MediaEngine.Event, arena, header.tag, payload);
+}
+
+fn view(text: Text) c.zrtc_text {
+    return .{ .ptr = text.ptr, .len = text.len };
+}
+
+/// A host of a helper in this process.
+const TestHost = struct {
+    memory: *align(FrameMailbox.alignment) [FrameMailbox.shared_len]u8,
+    output: std.Io.Writer.Allocating,
+    host: RtcHelperHost,
+    callbacks: c.zrtc_host,
+
+    fn create() !*TestHost {
+        const self = try testing.allocator.create(TestHost);
+        errdefer testing.allocator.destroy(self);
+        // Fresh pages are zero and cost nothing until they are used, which `alloc` would do in Debug.
+        const memory = std.heap.page_allocator.rawAlloc(FrameMailbox.shared_len, .fromByteUnits(FrameMailbox.alignment), 0) orelse return error.OutOfMemory;
+        self.memory = @alignCast(memory[0..FrameMailbox.shared_len]);
+        self.output = .init(testing.allocator);
+        self.host = .{ .io = io, .output = &self.output.writer, .mailboxes = FrameMailbox.initShared(self.memory) };
+        @memset(&self.host.event_buffer, 0);
+        self.callbacks = self.host.host();
+        return self;
+    }
+
+    fn destroy(self: *TestHost) void {
+        self.output.deinit();
+        std.heap.page_allocator.rawFree(self.memory, .fromByteUnits(FrameMailbox.alignment), 0);
+        testing.allocator.destroy(self);
+    }
+
+    fn put(self: *TestHost, track: u64, shade: u8) !void {
+        const pixels = self.callbacks.reserve_frame.?(self.callbacks.ctx, track, 16, 8, 80);
+        if (pixels == null) return error.Dropped;
+        @memset(pixels[0 .. 80 * 8], shade);
+        self.callbacks.commit_frame.?(self.callbacks.ctx, 5, track);
+    }
+};
+
+test "pictures of an adapter reach the app, with one message until it looks" {
+    const helper = try TestHost.create();
+    defer helper.destroy();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // The app has a view of its own of the same memory.
+    var app = FrameMailbox.initShared(helper.memory);
+
+    try helper.put(0x103, 1);
+    try helper.put(0x103, 2);
+    var written: Text = helper.output.written();
+    const ready = (try nextEvent(arena.allocator(), &written)).frame_ready;
+    try testing.expectEqual(5, ready.session);
+    try testing.expectEqual(0x103, ready.track);
+    try testing.expectEqual(1, ready.generation);
+    try testing.expectError(error.NoEvent, nextEvent(arena.allocator(), &written));
+    var lease = app[3].acquire().?;
+    try testing.expectEqual(16, lease.width);
+    try testing.expectEqual(8, lease.height);
+    try testing.expectEqual(80, lease.stride);
+    try testing.expectEqual(80 * 8, lease.bgra.len);
+    try testing.expect(std.mem.allEqual(u8, lease.bgra, 2));
+    lease.release();
+
+    // It looked, so it has to hear of the next one.
+    helper.output.clearRetainingCapacity();
+    try helper.put(0x103, 3);
+    written = helper.output.written();
+    try testing.expectEqual(3, (try nextEvent(arena.allocator(), &written)).frame_ready.generation);
+    // Nobody will look at that picture any more, as another track has the mailbox now.
+    try helper.put(0x203, 4);
+    written = helper.output.written();
+    _ = try nextEvent(arena.allocator(), &written);
+    try testing.expectEqual(0x203, (try nextEvent(arena.allocator(), &written)).frame_ready.track);
+
+    // Without a mailbox, too large, damaged, and twice without a commit.
+    helper.output.clearRetainingCapacity();
+    const reserve = helper.callbacks.reserve_frame.?;
+    try testing.expect(reserve(helper.callbacks.ctx, FrameMailbox.shared_count, 16, 16, 64) == null);
+    try testing.expect(reserve(helper.callbacks.ctx, 0, 4096, 4096, 4096 * 4) == null);
+    try testing.expect(reserve(helper.callbacks.ctx, 0, 16, 16, 60) == null);
+    helper.callbacks.commit_frame.?(helper.callbacks.ctx, 5, 0);
+    helper.callbacks.commit_frame.?(helper.callbacks.ctx, 5, 0xff);
+    try testing.expect(reserve(helper.callbacks.ctx, 0, 16, 16, 64) != null);
+    try testing.expect(reserve(helper.callbacks.ctx, 0, 16, 16, 64) == null);
+    try testing.expectEqual(0, helper.output.written().len);
+}
+
+test "events of an adapter arrive whole, and what is damaged never leaves the helper" {
+    const helper = try TestHost.create();
+    defer helper.destroy();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const host = &helper.callbacks;
+    const none: c.zrtc_text = .{ .ptr = null, .len = 0 };
+
+    const long = try arena.allocator().alloc(u8, Protocol.max_payload);
+    @memset(long, 'a');
+    host.local_description.?(host.ctx, 5, c.ZRTC_DESCRIPTION_OFFER, view(long));
+    host.local_description.?(host.ctx, 5, 77, view("v=0"));
+    host.participant_joined.?(host.ctx, 5, view("\xff"));
+    host.local_candidate.?(host.ctx, 5, &.{ .candidate = view("a"), .sdp_mid = none, .sdp_m_line_index = std.math.maxInt(i64) });
+    try testing.expectEqual(0, helper.output.written().len);
+    try testing.expectEqual(null, std.mem.findScalar(u8, &helper.host.event_buffer, 'a'));
+
+    // The largest that fits.
+    host.local_description.?(host.ctx, 5, c.ZRTC_DESCRIPTION_ANSWER, view(long[0 .. Protocol.max_payload - 13]));
+    host.local_candidate.?(host.ctx, 5, &.{ .candidate = view("a"), .sdp_mid = none, .sdp_m_line_index = -1 });
+    host.local_candidate.?(host.ctx, 5, &.{ .candidate = none, .sdp_mid = view("0"), .sdp_m_line_index = 0 });
+    host.devices.?(host.ctx, &[_]c.zrtc_device{
+        .{ .kind = c.ZRTC_DEVICE_CAMERA, .id = view("\xff"), .name = none, .is_default = false },
+        .{ .kind = c.ZRTC_DEVICE_SPEAKER, .id = view("s"), .name = view("Lautsprecher ü"), .is_default = true },
+    }, 2);
+    host.active_speakers.?(host.ctx, 5, &[_]c.zrtc_speaker{.{ .participant = view("@bob:matrix.test"), .level = 255 }}, 1);
+    host.track_added.?(host.ctx, 5, 0x100, c.ZRTC_TRACK_SCREEN, view("@bob:matrix.test"), false, none);
+    host.failed.?(host.ctx, 5, 77);
+    var written: Text = helper.output.written();
+    try testing.expectEqual(Protocol.max_payload - 13, (try nextEvent(arena.allocator(), &written)).local_description.sdp.len);
+    for ([_]MediaEngine.Event{
+        .{ .local_candidate = .{ .session = 5, .candidate = "a" } },
+        .{ .local_candidate = .{ .session = 5, .candidate = "", .sdp_mid = "0", .sdp_m_line_index = 0 } },
+        .{ .devices = &.{.{ .kind = .speaker, .id = "s", .name = "Lautsprecher ü", .is_default = true }} },
+        .{ .active_speakers = .{ .session = 5, .speakers = &.{.{ .participant = "@bob:matrix.test", .level = 100 }} } },
+        .{ .track_added = .{ .session = 5, .track = 0x100, .kind = .screen, .participant = "@bob:matrix.test" } },
+        .{ .failed = .{ .session = 5, .reason = .unavailable } },
+    }) |expected| try testing.expectEqualDeep(expected, try nextEvent(arena.allocator(), &written));
+    try testing.expectError(error.NoEvent, nextEvent(arena.allocator(), &written));
+    try testing.expectEqual(null, std.mem.findScalar(u8, &helper.host.event_buffer, 'a'));
+}
+
+/// Writes down what the host calls.
+const Recorder = struct {
+    log: std.ArrayList(u8) = .empty,
+
+    fn note(ctx: ?*anyopaque, comptime format: Text, args: anytype) void {
+        const self: *Recorder = @ptrCast(@alignCast(ctx.?));
+        self.log.print(testing.allocator, format ++ "\n", args) catch @panic("OOM");
+    }
+
+    fn str(text: c.zrtc_text) Text {
+        return text.ptr[0..text.len];
+    }
+
+    fn openPeer(ctx: ?*anyopaque, session: u64, options: [*c]const c.zrtc_peer_options) callconv(.c) void {
+        const o = options.*;
+        note(ctx, "open {d} {} {} {} {}", .{ session, o.relay_only, o.microphone, o.camera, o.video });
+        for (o.ice_servers[0..o.ice_server_count]) |server| {
+            for (server.uris[0..server.uri_count]) |uri| note(ctx, "uri {s}", .{str(uri)});
+            note(ctx, "login {s} {s}", .{ str(server.username), str(server.credential) });
+        }
+    }
+
+    fn remoteCandidate(ctx: ?*anyopaque, session: u64, candidate: [*c]const c.zrtc_candidate) callconv(.c) void {
+        note(ctx, "candidate {d} {s} {} {d}", .{ session, str(candidate.*.candidate), candidate.*.sdp_mid.ptr == null, candidate.*.sdp_m_line_index });
+    }
+
+    fn installMediaKey(ctx: ?*anyopaque, session: u64, participant: c.zrtc_text, index: u8, key: c.zrtc_text) callconv(.c) void {
+        note(ctx, "key {d} {s} {d} {s}", .{ session, str(participant), index, str(key) });
+    }
+};
+
+test "an adapter gets decoded commands, and nothing of them stays in memory" {
+    const helper = try TestHost.create();
+    defer helper.destroy();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var recorder: Recorder = .{};
+    defer recorder.log.deinit(testing.allocator);
+    var adapter = std.mem.zeroes(c.zrtc_adapter);
+    adapter.ctx = &recorder;
+    adapter.open_peer = Recorder.openPeer;
+    adapter.remote_candidate = Recorder.remoteCandidate;
+    adapter.install_media_key = Recorder.installMediaKey;
+
+    // As many items as a message can have, to fill the buffer for decoding.
+    const uris: [256]Text = @splat("");
+    const many: [200]MediaEngine.IceServer = @splat(.{ .uris = &uris });
+    var input: std.ArrayList(u8) = .empty;
+    for ([_]MediaEngine.Command{
+        .{ .open_peer = .{ .session = 7, .ice_servers = &.{.{ .uris = &.{ "turn:a", "turn:b" }, .username = "user", .credential = "synthetic" }}, .relay_only = true, .camera = true } },
+        .{ .remote_candidate = .{ .session = 7, .candidate = "candidate:1", .sdp_m_line_index = 3 } },
+        .{ .install_media_key = .{ .session = 7, .participant = "@bob:matrix.test", .index = 255, .key = "synthetic" } },
+        // Without a function. Only the one that starts a call is answered.
+        .{ .create_offer = .{ .session = 7 } },
+        .{ .connect_sfu = .{ .session = 8, .url = "wss://sfu.example.org", .token = "synthetic" } },
+        .{ .restart_ice = .{ .session = 7, .ice_servers = &many } },
+    }) |command| try input.appendSlice(arena.allocator(), try Protocol.encode(arena.allocator(), command));
+    try tmp.dir.writeFile(io, .{ .sub_path = "commands", .data = input.items });
+    {
+        const file = try tmp.dir.openFile(io, "commands", .{});
+        defer file.close(io);
+        try helper.host.run(file, &adapter);
+    }
+    try testing.expectEqualStrings(
+        \\open 7 true true true false
+        \\uri turn:a
+        \\uri turn:b
+        \\login user synthetic
+        \\candidate 7 candidate:1 true 3
+        \\key 7 @bob:matrix.test 255 synthetic
+        \\
+    , recorder.log.items);
+    var written: Text = helper.output.written();
+    const failed = (try nextEvent(arena.allocator(), &written)).failed;
+    try testing.expectEqual(8, failed.session);
+    try testing.expectEqual(.unavailable, failed.reason);
+    try testing.expectError(error.NoEvent, nextEvent(arena.allocator(), &written));
+    try testing.expectEqual(null, std.mem.find(u8, &helper.host.payload, "synthetic"));
+    try testing.expectEqual(null, std.mem.find(u8, &helper.host.command_buffer, "synthetic"));
+
+    // An event, a command nobody knows, and one with a part missing.
+    for ([_]Text{ "\x00\x00\x00\x00\x01\x02\x00\x00", "\x00\x00\x00\x00\x01\x01\xff\x00", "\x01\x00\x00\x00\x01\x01\x04\x00x" }) |bad| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "commands", .data = bad });
+        const file = try tmp.dir.openFile(io, "commands", .{});
+        defer file.close(io);
+        try testing.expectError(error.InvalidMessage, helper.host.run(file, &adapter));
+    }
+}
+
+test "the real helper starts, lists devices, has no media yet, and ends with the app" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const path = try std.Io.Dir.cwd().realPathFileAlloc(io, rtc_peer_exe, testing.allocator);
+    defer testing.allocator.free(path);
+    var native: NativeEngine = .{ .io = io, .path = path };
+    defer native.deinit();
+    const engine = native.engine();
+    try engine.submit(.enumerate);
+    try testing.expectEqual(0, (try waitEvent(engine)).devices.len);
+    try engine.submit(.{ .open_peer = .{ .session = 5, .ice_servers = &.{.{ .uris = &.{"turn:turn.example.org"}, .username = "user", .credential = "synthetic" }} } });
+    const failed = (try waitEvent(engine)).failed;
+    try testing.expectEqual(5, failed.session);
+    try testing.expectEqual(.unavailable, failed.reason);
+    // It is the answer of the helper, which still runs, and not that of an engine without one.
+    try engine.submit(.{ .close = .{ .session = 5 } });
+    try engine.submit(.enumerate);
+    try testing.expectEqual(0, (try waitEvent(engine)).devices.len);
+    engine.shutdown(io);
+    try testing.expectError(error.NoEvent, take(engine));
+}
+
+test "the real helper refuses wrong arguments and damaged messages" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    const file: std.Io.File = .{ .handle = try std.posix.memfd_create("zatrix-test", linux.MFD.CLOEXEC), .flags = .{ .nonblocking = false } };
+    defer file.close(io);
+    try file.setLength(io, FrameMailbox.shared_len);
+    const small_file: std.Io.File = .{ .handle = try std.posix.memfd_create("zatrix-test", linux.MFD.CLOEXEC), .flags = .{ .nonblocking = false } };
+    defer small_file.close(io);
+    var buffers: [2][16]u8 = undefined;
+    const handle = try std.fmt.bufPrint(&buffers[0], "{d}", .{file.handle});
+    const small_handle = try std.fmt.bufPrint(&buffers[1], "{d}", .{small_file.handle});
+    const enumerate = "\x00\x00\x00\x00\x01\x01\x00\x00";
+    const devices = "\x04\x00\x00\x00\x01\x02\x00\x00" ++ "\x00\x00\x00\x00";
+    for ([_]struct { args: []const Text, input: Text = "", code: u8, output: Text = "" }{
+        .{ .args = &.{}, .code = 2 },
+        .{ .args = &.{ "2", handle }, .code = 2 },
+        .{ .args = &.{ "x", handle }, .code = 2 },
+        .{ .args = &.{ "1", handle, "more" }, .code = 2 },
+        .{ .args = &.{ "1", "x" }, .code = 3 },
+        .{ .args = &.{ "1", "0" }, .code = 3 },
+        .{ .args = &.{ "1", "987" }, .code = 3 },
+        .{ .args = &.{ "1", small_handle }, .code = 3 },
+        // The end of its input is the end of the app, also in the middle of a message.
+        .{ .args = &.{ "1", handle }, .input = enumerate, .code = 0, .output = Protocol.hello ++ devices },
+        .{ .args = &.{ "1", handle }, .input = enumerate ++ "\x09\x00", .code = 0, .output = Protocol.hello ++ devices },
+        .{ .args = &.{ "1", handle }, .input = "garbage garbage", .code = 4, .output = &Protocol.hello },
+        .{ .args = &.{ "1", handle }, .input = enumerate ++ "\x00\x00\x00\x00\x01\x01\x63\x00", .code = 4, .output = Protocol.hello ++ devices },
+    }) |case| {
+        var argv: std.ArrayList(Text) = .empty;
+        defer argv.deinit(testing.allocator);
+        try argv.append(testing.allocator, rtc_peer_exe);
+        try argv.appendSlice(testing.allocator, case.args);
+        var child = try std.process.spawn(io, .{ .argv = argv.items, .stdin = .pipe, .stdout = .pipe, .stderr = .inherit, .inherit_files = &.{ file, small_file } });
+        defer child.kill(io);
+        // One that has refused its arguments reads nothing.
+        child.stdin.?.writeStreamingAll(io, case.input) catch {};
+        child.stdin.?.close(io);
+        child.stdin = null;
+        var buffer: [256]u8 = undefined;
+        var reader = child.stdout.?.readerStreaming(io, &buffer);
+        const output = try reader.interface.allocRemaining(testing.allocator, .limited(1024));
+        defer testing.allocator.free(output);
+        try testing.expectEqualStrings(case.output, output);
+        try testing.expectEqual(std.process.Child.Term{ .exited = case.code }, try child.wait(io));
+    }
 }

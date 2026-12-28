@@ -1,7 +1,12 @@
 {
   "status": "scaffold",
   "protocol_version": 1,
-  "binary": "zatrix-rtc-peer",
+  "host": "src/calls/rtc_helper_main.zig",
+  "adapter_header": "native/rtc/common/adapter.h",
+  "binaries": {
+    "zatrix-rtc-peer": { "adapter": "zatrix-rtc-peer-adapter", "status": "scaffold" },
+    "zatrix-rtc-sfu": { "adapter": "zatrix-rtc-sfu-adapter", "status": "needs the LiveKit SDK for C++, not started by the app yet" }
+  },
   "webrtc": {
     "revision": null,
     "license": "BSD-3-Clause",
