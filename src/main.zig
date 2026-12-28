@@ -2766,6 +2766,8 @@ test "timeline preserves scroll and unread across room switches, compact resize,
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Room A");
     try waitText(&state, &tester, "Room B");
+    // This section comes with the first sync and moves the rooms down, maybe during the click.
+    try waitText(&state, &tester, "Direct messages");
     try tester.clickText("Room A");
     try waitText(&state, &tester, "RoomA msg 39");
 
