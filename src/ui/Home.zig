@@ -6,6 +6,7 @@ const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Workspace = @import("../Workspace.zig");
 const Avatars = @import("Avatars.zig");
+const RtcRoomBadge = @import("RtcRoomBadge.zig");
 const Text = []const u8;
 
 pub const Data = struct {
@@ -97,10 +98,10 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             if (waiting > max_waiting) continue;
             ui.key(c, c.print("home-new:{s}", .{room.id}));
             const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();
-            design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, detail(c, sys, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread, null);
+            design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, detail(c, sys, room), null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread, null, room.rtc);
             row.end();
             pick(c, row, room.id, data.is_live, &action);
-            design.describeRoom(c, sys, row, room.encrypted, room.marked_unread, false, null);
+            design.describeRoom(c, sys, row, room.encrypted, room.marked_unread, false, null, room.is_call);
         };
         if (waiting > max_waiting) ui.text(c, sys.fmt(c, "And {d} more, in the list of rooms", .{waiting - max_waiting}), .{ .size = 12, .color = tk.on_surface_variant });
         if (waiting == 0) {
@@ -131,6 +132,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
                 .mentions = room.highlight_count,
                 .marked = room.marked_unread,
                 .avatar_url = room.avatar_url,
+                .call = room.rtc,
             }, data, &action);
         };
         if (count == 0) ui.text(c, sys.t("Right-click a room and choose Add to favourites to keep it here."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
@@ -183,7 +185,7 @@ fn detail(c: *ui.Context, sys: design.System, room: Inbox.Room) Text {
     };
 }
 
-fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64, marked: bool, avatar_url: ?Text = null }, data: Data, action: *Action) void {
+fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64, marked: bool, avatar_url: ?Text = null, call: ?RtcRoomBadge.RtcSummary = null }, data: Data, action: *Action) void {
     const tk = sys.tokens;
     ui.key(c, c.print("home-card:{s}", .{of.id}));
     var box = ui.div(c).row().p(12).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
@@ -192,13 +194,19 @@ fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text
     if (!data.avatars.picture(c, mark, of.avatar_url, 34, sys.radius)) ui.text(c, Workspace.initial(of.title), .{ .size = 13, .weight = .bold });
     mark.end();
     const col = ui.div(c).column().grow().gap(2);
-    ui.text(c, design.clip(of.title), .{ .size = 13, .weight = .semibold, .truncate = .ellipsis });
+    {
+        const name = ui.div(c).row().wFull().itemsCenter().gap(6);
+        defer name.end();
+        if (of.call != null) RtcRoomBadge.icon(c, .call_room, 13, tk.on_surface_variant);
+        ui.text(c, design.clip(of.title), .{ .size = 13, .weight = .semibold, .truncate = .ellipsis });
+    }
     ui.text(c, of.about, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
     col.end();
+    if (of.call) |summary| RtcRoomBadge.pill(c, sys, summary);
     const count = if (of.mentions > 0) of.mentions else of.unread;
     if (count > 0) design.badge(c, c.print("{s}{d}", .{ if (of.mentions > 0) "@" else "", count }), if (of.mentions > 0) tk.mention else tk.surface_highest, if (of.mentions > 0) tk.on_mention else sys.theme.text, null) else if (of.marked) design.unreadDot(c, sys);
     box.end();
-    ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("{s}{s}", .{ design.clip(of.title), if (of.marked) sys.t(", " ++ design.marked_label) else "" }) });
+    ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("{s}{s}{s}", .{ design.clip(of.title), if (of.call) |summary| RtcRoomBadge.rowLabel(c, sys, summary) else "", if (of.marked) sys.t(", " ++ design.marked_label) else "" }) });
     pick(c, box, of.id, data.is_live, action);
 }
 

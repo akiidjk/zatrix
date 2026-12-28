@@ -2,6 +2,7 @@
 //! thread of the UI owns it. Requests go out as a `Task` that a worker performs, and their results come back
 //! through `complete`, so nothing here waits. `now_ms` is the time since the epoch.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const matrix = @import("matrix");
 const contracts = @import("RtcContracts.zig");
 const RtcAuth = @import("../client/RtcAuth.zig");
@@ -77,6 +78,8 @@ pub const Participant = struct {
     /// Of the member with that name. Null for a stranger, of whom nothing is played or shown.
     user_id: ?[]u8 = null,
     seen_ms: u64,
+    /// They are a stranger for so long that the user was told.
+    is_reported: bool = false,
     tracks: std.EnumArray(TrackKind, ?TrackId) = .initFill(null),
     /// What the engine was asked to receive.
     subscribed: std.EnumSet(TrackKind) = .empty,
@@ -92,14 +95,14 @@ pub const Notice = union(enum) {
     pub fn text(self: Notice) Text {
         return switch (self) {
             .permission_denied => |kind| switch (kind) {
-                .microphone => "Zatrix may not use the microphone. Allow it in the settings of the system.",
-                .camera => "Zatrix may not use the camera. Allow it in the settings of the system.",
-                .screen => "The screen is not shared.",
+                .microphone => i18n.mark("Zatrix may not use the microphone. Allow it in the settings of the system."),
+                .camera => i18n.mark("Zatrix may not use the camera. Allow it in the settings of the system."),
+                .screen => i18n.mark("The screen is not shared."),
             },
             .device_lost => |kind| switch (kind) {
-                .microphone => "The microphone is gone.",
-                .speaker => "The speaker is gone.",
-                .camera => "The camera is gone.",
+                .microphone => i18n.mark("The microphone is gone."),
+                .speaker => i18n.mark("The speaker is gone."),
+                .camera => i18n.mark("The camera is gone."),
             },
         };
     }
@@ -212,8 +215,8 @@ pub fn roomChanged(self: *RtcSession, room: Room, now_ms: u64) Allocator.Error!v
 
 /// Why Join is not possible, or null if it is.
 pub fn refusal(self: *const RtcSession) ?Text {
-    if (self.engine == null) return "This version of Zatrix has no support for calls.";
-    return if ((self.room orelse return "Open a room first.").access().refusal()) |reason| reason.text() else null;
+    if (self.engine == null) return i18n.mark("This version of Zatrix has no support for calls.");
+    return if ((self.room orelse return i18n.mark("Open a room first.")).access().refusal()) |reason| reason.text() else null;
 }
 
 pub fn join(self: *RtcSession, now_ms: u64) void {
@@ -483,6 +486,7 @@ pub fn update(self: *RtcSession, now_ms: u64) void {
     _ = self.roster.expire(now_ms);
     self.feed(.tick, now_ms);
     self.trust() catch {};
+    for (self.participants.items) |*participant| participant.is_reported = participant.user_id == null and now_ms >= participant.seen_ms + stranger_grace_ms;
 }
 
 fn handle(self: *RtcSession, event: MediaEngine.Event, now_ms: u64) Allocator.Error!void {
@@ -611,7 +615,7 @@ pub fn elsewhere(self: *const RtcSession) usize {
 pub fn nextDeadline(self: *const RtcSession) ?u64 {
     var next: ?u64 = null;
     var stranger: ?u64 = null;
-    for (self.participants.items) |participant| if (participant.user_id == null) {
+    for (self.participants.items) |participant| if (participant.user_id == null and !participant.is_reported) {
         stranger = @min(stranger orelse std.math.maxInt(u64), participant.seen_ms + stranger_grace_ms);
     };
     for ([_]?u64{

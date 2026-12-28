@@ -26,7 +26,7 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | --- | --- | --- |
 | Voice calls (1:1) | Experimental | Signaling and interface are there and tested with a fake media engine. No build has working media yet, see [ADR 3](adr/003-realtime-media.md). 1:1 audio calls using SDK VoIP signaling (`m.call.*`, TURN) with media transport, microphone/speaker selection, mute and hold. |
 | Video calls (1:1) | Experimental | The same state as voice calls. 1:1 video calls on top of voice calls with camera capture, video toggle, screen sharing and full-window or PiP layout. |
-| Video rooms | Planned | Persistent group voice/video rooms (MatrixRTC / Element Call: MSC3401, MSC4143 `m.call.member`) with participant grid and screen sharing. |
+| Video rooms | Experimental | Signaling and interface are there and tested with a fake media engine. No build has working media yet, and nothing was tried with a live Synapse, LiveKit or Element Call. Persistent group voice/video rooms (MatrixRTC / Element Call: MSC3401, MSC4143 `m.call.member`) with participant grid and screen sharing. Still missing: the media helper in the app, and end-to-end encryption of the media, without which encrypted rooms are refused. |
 
 ### Messaging & timeline
 

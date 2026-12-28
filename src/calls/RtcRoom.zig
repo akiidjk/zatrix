@@ -1,6 +1,7 @@
 //! What happens in a call, step by step: which state follows, and what the session has to do for it. It
 //! does nothing by itself, and the caller tells the time.
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const RtcRoom = @This();
 
 pub const State = enum { idle, preview, discovering, authorizing, joining, connected, reconnecting, leaving, failed };
@@ -21,18 +22,18 @@ pub const Reason = enum {
 
     pub fn text(self: Reason) []const u8 {
         return switch (self) {
-            .encryption_unavailable => "Calls in encrypted rooms are not available yet. Zatrix does not join them without end-to-end encryption.",
-            .not_in_room => "Join the room first.",
-            .no_permission => "You may not take part in calls in this room.",
-            .call_closed => "The call in this room is closed.",
-            .no_transport => "Your homeserver offers no server for calls.",
-            .untrusted_transport => "The call runs on a server that your homeserver does not know, so Zatrix does not connect to it.",
-            .authorization_refused => "The server for calls refused access.",
-            .network => "The server could not be reached.",
-            .media_failed => "The connection for audio and video failed.",
-            .membership_failed => "The room did not accept that you join the call.",
-            .kicked => "You were removed from the room.",
-            .timeout => "The server took too long to answer.",
+            .encryption_unavailable => i18n.mark("Calls in encrypted rooms are not available yet. Zatrix does not join them without end-to-end encryption."),
+            .not_in_room => i18n.mark("Join the room first."),
+            .no_permission => i18n.mark("You may not take part in calls in this room."),
+            .call_closed => i18n.mark("The call in this room is closed."),
+            .no_transport => i18n.mark("Your homeserver offers no server for calls."),
+            .untrusted_transport => i18n.mark("The call runs on a server that your homeserver does not know, so Zatrix does not connect to it."),
+            .authorization_refused => i18n.mark("The server for calls refused access."),
+            .network => i18n.mark("The server could not be reached."),
+            .media_failed => i18n.mark("The connection for audio and video failed."),
+            .membership_failed => i18n.mark("The room did not accept that you join the call."),
+            .kicked => i18n.mark("You were removed from the room."),
+            .timeout => i18n.mark("The server took too long to answer."),
         };
     }
 };

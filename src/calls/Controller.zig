@@ -72,12 +72,17 @@ is_previewing: bool = false,
 /// Of the own microphone in the preview, from 0 to 100.
 level: u8 = 0,
 is_leaving: bool = false,
+/// The call of a room has the engine, see `lend`. Only one of them may read its events.
+is_lent: bool = false,
+/// An incoming call was accepted while the lobby of a room had the engine. With video, or not.
+wants_accept: ?bool = null,
 /// Something that is shown changed.
 is_dirty: bool = false,
 
 /// Capture has stopped and no picture is left in memory when this returns. What the engine still says
-/// is lost. Keeps what does not belong to the session.
+/// is lost. Keeps what does not belong to the session. `takeBack` comes before.
 pub fn deinit(self: *Controller, io: std.Io) void {
+    std.debug.assert(!self.is_lent);
     self.stopMedia(io);
     self.ringtone.set(.none);
     self.call.deinit();
@@ -97,8 +102,10 @@ pub fn deinit(self: *Controller, io: std.Io) void {
 
 fn stopMedia(self: *Controller, io: std.Io) void {
     self.dropTracks(null, null);
-    if (self.engine) |engine| engine.shutdown(io);
-    self.engine = null;
+    if (!self.is_lent) {
+        if (self.engine) |engine| engine.shutdown(io);
+        self.engine = null;
+    }
     self.is_previewing = false;
     self.level = 0;
     self.is_dirty = true;
@@ -110,7 +117,32 @@ pub fn isAvailable(self: *const Controller) bool {
 
 /// The devices are, or will be, in use.
 pub fn isBusy(self: *const Controller) bool {
-    return self.call.isLive() and !self.call.isRinging();
+    return self.is_lent or self.call.isLive() and !self.call.isRinging();
+}
+
+/// Hands the engine to the call of a room, which then reads its events alone. Null while a direct call uses
+/// it, or without one. `last_session` is the last one of the engine so far, as none may come twice.
+pub fn lend(self: *Controller) ?struct { engine: MediaEngine, last_session: MediaEngine.SessionId } {
+    if (self.is_lent or self.isBusy()) return null;
+    self.setPreview(false);
+    const engine = self.ensureEngine() catch return null;
+    self.is_lent = true;
+    return .{ .engine = engine, .last_session = self.call.session };
+}
+
+/// The call of the room is over, holds no picture, and does not touch the engine any more.
+pub fn takeBack(self: *Controller, last_session: MediaEngine.SessionId) void {
+    if (!self.is_lent) return;
+    self.is_lent = false;
+    // Also for a call that rings, which got its number meanwhile.
+    if (self.call.session <= last_session) self.call.session = last_session + @intFromBool(self.call.isLive());
+    self.is_dirty = true;
+    const engine = self.engine orelse return;
+    // It had devices of its own.
+    for (std.enums.values(Kind)) |kind| engine.submit(.{ .select_device = .{ .kind = kind, .id = "" } }) catch {};
+    self.selected = .initFill(.{});
+    engine.submit(.enumerate) catch return self.stopMedia(self.env.?.io);
+    self.selectDevices();
 }
 
 /// There is a call to show, also one that just ended.
@@ -200,6 +232,7 @@ fn isMuted(self: *const Controller, room_id: Text) bool {
 }
 
 fn takeEvents(self: *Controller) void {
+    if (self.is_lent) return;
     var events: [32]MediaEngine.Event = undefined;
     // An engine that never stops talking must not stop the window.
     for (0..32) |_| {
@@ -346,11 +379,13 @@ fn submit(self: *Controller, wanted: MediaEngine.Command) MediaEngine.Error!void
         },
         else => {},
     }
+    if (self.is_lent) return if (wanted == .close) {} else error.Unavailable;
     const engine = self.engine orelse return if (wanted == .close) {} else error.Closed;
     engine.submit(wanted) catch |err| if (wanted != .close) return err;
 }
 
 fn ensureEngine(self: *Controller) MediaEngine.Error!MediaEngine {
+    if (self.is_lent) return error.Unavailable;
     if (self.engine) |engine| return engine;
     if (!self.isAvailable()) return error.Unavailable;
     const opener = self.opener.?;
@@ -368,6 +403,7 @@ fn ensureEngine(self: *Controller) MediaEngine.Error!MediaEngine {
 
 /// Tells the engine what the user wants, or the default while that is not there.
 fn selectDevices(self: *Controller) void {
+    if (self.is_lent) return;
     const engine = self.engine orelse return;
     for (std.enums.values(Kind)) |kind| {
         const id = self.choices.device(kind);
@@ -464,7 +500,7 @@ pub fn complete(self: *Controller, action: *const Inbox.Action) bool {
 }
 
 pub fn place(self: *Controller, room_id: Text, peer: Text, video: bool) void {
-    if (!self.isAvailable() or self.call.isLive()) return;
+    if (!self.isAvailable() or self.is_lent or self.call.isLive()) return;
     self.dismiss();
     const env = self.env.?;
     const call_id = matrix.calls.newId(env.io);
@@ -481,7 +517,11 @@ pub fn place(self: *Controller, room_id: Text, peer: Text, video: bool) void {
     }));
 }
 
+/// Waits for `takeBack` if a room has the engine.
 pub fn accept(self: *Controller, video: bool) void {
+    self.wants_accept = if (self.is_lent) video else null;
+    self.is_dirty = true;
+    if (self.is_lent) return;
     self.is_full = true;
     _ = self.call.accept(self.nowMs(), video) catch |err| return self.apply(err);
     self.apply({});

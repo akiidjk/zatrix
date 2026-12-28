@@ -37,31 +37,31 @@ pub fn view(self: *RtcLobby, c: *ui.Context, sys: design.System, session: *RtcSe
     }
     const refusal = session.refusal();
     if (refusal) |words| {
-        note(c, sys, "rtc-refusal", if (room.encryption == .none) .warning else .lock, words, .danger);
+        note(c, sys, "rtc-refusal", if (room.encryption == .none) .warning else .lock, sys.tr(words), .danger);
     } else {
-        if (session.machine.reason) |reason| note(c, sys, "rtc-failure", .warning, reason.text(), .danger);
-        note(c, sys, "rtc-security", .shield, "Not end-to-end encrypted. The connection to the call server is encrypted, but that server can hear and see the call.", .warning);
+        if (session.machine.reason) |reason| note(c, sys, "rtc-failure", .warning, sys.tr(reason.text()), .danger);
+        note(c, sys, "rtc-security", .shield, sys.t("Not end-to-end encrypted. The connection to the call server is encrypted, but that server can hear and see the call."), .warning);
     }
-    if (session.notice) |notice| note(c, sys, "rtc-notice", .warning, notice.text(), .warning);
+    if (session.notice) |notice| note(c, sys, "rtc-notice", .warning, sys.tr(notice.text()), .warning);
     viewPeople(c, sys, session);
     if (refusal == null and !busy) {
         self.viewPreview(c, sys, session, pictures);
-        // `checkbox` writes, and the session has to hear of it.
+        // `toggle` writes, and the session has to hear of it.
         var microphone = session.microphone;
-        if (ui.checkbox(c, "Join with the microphone on", &microphone)) session.setMicrophone(microphone);
+        if (design.toggle(c, sys.t("Join with the microphone on"), &microphone)) session.setMicrophone(microphone);
         var camera = session.camera;
-        if (ui.checkbox(c, "Join with the camera on", &camera)) session.setCamera(camera);
+        if (design.toggle(c, sys.t("Join with the camera on"), &camera)) session.setCamera(camera);
         self.viewDevices(c, sys, session);
     }
     const buttons = ui.div(c).row().wFull().itemsCenter().justifyEnd().gap(8);
     defer buttons.end();
-    const cancelled = session.machine.state != .leaving and ui.button(c, "Cancel", .{ .focusable = true }).clicked;
+    const cancelled = session.machine.state != .leaving and ui.button(c, sys.t("Cancel"), .{ .focusable = true }).clicked;
     if (cancelled) session.cancel(now_ms);
     const label: Text = switch (session.machine.state) {
-        .leaving => "Leaving…",
-        .discovering, .authorizing, .joining => "Joining…",
-        .failed => "Try again",
-        else => "Join",
+        .leaving => sys.t("Leaving…"),
+        .discovering, .authorizing, .joining => sys.t("Joining…"),
+        .failed => sys.t("Try again"),
+        else => sys.t("Join"),
     };
     if (ui.button(c, label, .{ .variant = .primary, .disabled = refusal != null or busy, .focusable = true }).clicked) session.join(now_ms);
     return cancelled;
@@ -84,16 +84,16 @@ fn viewPeople(c: *ui.Context, sys: design.System, session: *RtcSession) void {
     const box = ui.div(c).column().wFull().gap(6);
     defer box.end();
     const summary = session.roster.summary();
-    ui.text(c, badge.countText(c, summary) orelse "Who is in the call is not known yet", .{ .size = 13, .weight = .medium });
+    ui.text(c, badge.countText(c, sys, summary) orelse sys.t("Who is in the call is not known yet"), .{ .size = 13, .weight = .medium, .wrap = true });
     const list = ui.div(c).row().wFull().gap(6).wrapRows(6);
     defer list.end();
-    ui.access.describe(c, list.index, .{ .role = .list, .label = "People in the call" });
+    ui.access.describe(c, list.index, .{ .role = .list, .label = sys.t("People in the call") });
     const present = session.roster.present(c.alloc()) catch return;
     var shown: usize = 0;
     next: for (present, 0..) |member, index| {
         for (present[0..index]) |other| if (std.mem.eql(u8, other.sender, member.sender)) continue :next;
         if (shown == max_names) {
-            ui.text(c, c.print("and {d} more", .{summary.participant_count.? - shown}), .{ .size = 12, .color = sys.tokens.on_surface_variant });
+            ui.text(c, sys.fmt(c, "and {d} more", .{summary.participant_count.? - shown}), .{ .size = 12, .color = sys.tokens.on_surface_variant });
             break;
         }
         shown += 1;
@@ -106,15 +106,15 @@ fn viewPeople(c: *ui.Context, sys: design.System, session: *RtcSession) void {
 
 fn viewPreview(_: *RtcLobby, c: *ui.Context, sys: design.System, session: *RtcSession, pictures: *Pictures) void {
     var shown = session.preview;
-    if (ui.checkbox(c, "Show what my camera sees (only to me)", &shown)) session.setPreview(shown);
+    if (design.toggle(c, sys.t("Show what my camera sees (only to me)"), &shown)) session.setPreview(shown);
     if (!session.preview) return;
     ui.key(c, "rtc-preview");
     const box = ui.div(c).wFull().h(200).rounded(design.radii.md).bg(sys.tokens.surface_lowest).clip().center();
     defer box.end();
-    ui.access.describe(c, box.index, .{ .role = .image, .label = "Preview of your camera" });
+    ui.access.describe(c, box.index, .{ .role = .image, .label = sys.t("Preview of your camera") });
     const area = c.rects.get(box.id()) orelse ui.Rect{ .x = 0, .y = 0, .w = 200, .h = 200 };
     if (session.preview_track) |track| if (pictures.draw(c, session.engine.?, track, .{ .w = area.w, .h = area.h })) return;
-    ui.text(c, "Starting the camera…", .{ .size = 12, .color = sys.tokens.on_surface_variant });
+    ui.text(c, sys.t("Starting the camera…"), .{ .size = 12, .color = sys.tokens.on_surface_variant });
 }
 
 /// One row for each kind of device. A click opens the others under it.
@@ -123,13 +123,13 @@ pub fn viewDevices(self: *RtcLobby, c: *ui.Context, sys: design.System, session:
     defer box.end();
     for ([_]MediaEngine.DeviceKind{ .microphone, .camera, .speaker }) |kind| {
         const title: Text = switch (kind) {
-            .microphone => "Microphone",
-            .camera => "Camera",
-            .speaker => "Speaker",
+            .microphone => sys.t("Microphone"),
+            .camera => sys.t("Camera"),
+            .speaker => sys.t("Speaker"),
         };
         const current = session.selectedDevice(kind);
         const is_open = self.picker == kind;
-        const words = if (current) |device| device.name else "None found";
+        const words = if (current) |device| device.name else sys.t("None found");
         if (deviceRow(c, sys, c.print("rtc-device:{t}", .{kind}), c.print("{s}: {s}", .{ title, words }), .{ .button = is_open }) and current != null) self.picker = if (is_open) null else kind;
         if (!is_open) continue;
         const list = ui.div(c).column().wFull().pl(12).gap(4);

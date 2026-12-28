@@ -15,7 +15,7 @@ focus: u64 = 0,
 /// there. Where nothing else offers those, it has it all.
 pub const Offers = enum { all, rooms };
 
-pub const Choice = enum { message, room, space, join, explore, add_room, invite };
+pub const Choice = enum { message, room, call, space, join, explore, add_room, invite };
 
 pub const Data = struct {
     /// The Space that the room list shows, or null for Home.
@@ -48,10 +48,12 @@ pub fn view(self: *CreateMenu, c: *ui.Context, sys: design.System, data: Data) ?
     const general = data.space == null or (!can_add and (!all or !data.is_live));
     const offers = [_]struct { bool, Choice, design.MenuEntry }{
         .{ can_add, .room, .{ .label = sys.t("New room in this Space"), .icon = .plus } },
+        .{ can_add, .call, .{ .label = sys.t("New voice and video room in this Space"), .icon = .video } },
         .{ can_add, .add_room, .{ .label = sys.t("Add an existing room"), .icon = .link } },
         .{ all and data.space != null and data.is_live, .invite, .{ .label = sys.t("Invite people"), .icon = .users } },
         .{ all and data.is_live, .message, .{ .label = sys.t("Direct message"), .icon = .message_plus, .apart = data.space != null } },
         .{ general, .room, .{ .label = sys.t("New room"), .icon = .tag } },
+        .{ general, .call, .{ .label = sys.t("Voice and video room"), .icon = .video } },
         .{ all and general, .space, .{ .label = sys.t("New Space"), .icon = .spaces } },
         .{ general, .join, .{ .label = sys.t("Join a room by address"), .icon = .link, .apart = true } },
         .{ general, .explore, .{ .label = sys.t("Explore public rooms"), .icon = .search } },

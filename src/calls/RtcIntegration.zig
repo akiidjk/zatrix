@@ -1,5 +1,4 @@
-//! Where the rest of Zatrix meets the call rooms. `docs/rtc-rooms-integration.md` lists each line that calls
-//! this from `Inbox.zig`, `Workspace.zig`, `Create.zig`, `Home.zig`, `SpaceOverview.zig` and `Controller.zig`.
+//! Where the rest of Zatrix meets the call rooms.
 const std = @import("std");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
@@ -19,6 +18,7 @@ pub const RtcRoomBadge = @import("../ui/RtcRoomBadge.zig");
 pub const RtcSummary = contracts.RtcSummary;
 const rtc = contracts.rtc;
 const Text = []const u8;
+const gpa = std.heap.c_allocator;
 
 // Create.zig
 
@@ -125,33 +125,97 @@ fn isRoomCall(member: rtc.Membership) bool {
     return std.mem.eql(u8, member.slot_id, contracts.names.room_slot);
 }
 
-/// Says what the state of a room allows. `own_level` is the power level of the user.
-pub fn canTakePart(power_levels_content: ?std.json.Value, own_level: i64) bool {
-    // Without the event everybody may send state.
-    const content = power_levels_content orelse return true;
-    if (content != .object) return false;
-    const needed = level: {
-        if (content.object.get("events")) |events| if (events == .object) if (events.object.get(contracts.names.legacy_member_type)) |level| break :level level;
-        break :level content.object.get("state_default") orelse std.json.Value{ .integer = 50 };
+/// Whether the state of the room lets this device say that it is in the call. Where that is not known, the
+/// server decides.
+pub fn canTakePart(room: *const matrix.SyncStore.Room, user_id: Text, device_id: Text) std.mem.Allocator.Error!bool {
+    const own = matrix.UserId.parseHistorical(user_id) catch return false;
+    const key = rtc.legacyStateKeyAlloc(gpa, user_id, device_id, "") catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        error.InvalidRtc => return false,
     };
-    return needed == .integer and own_level >= needed.integer;
+    defer gpa.free(key);
+    return try matrix.permissions.check(gpa, room, own, own, .{ .send_state = .{ .event_type = contracts.names.legacy_member_type, .state_key = key } }) != .denied;
+}
+
+/// What a sync knows about a call room.
+pub const CallState = struct {
+    can_take_part: bool = true,
+    /// Null without one, and closed if it makes no sense.
+    slot: ?rtc.Slot = null,
+    /// The events that say who is in the call.
+    members: []const Text = &.{},
+    /// When the time of the next one of them is over.
+    ends_ms: ?u64 = null,
+};
+
+/// Everybody can write memberships, and the roster has an end too.
+const max_member_events = 1024;
+
+/// `a` is an arena.
+pub fn readState(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, user_id: Text, device_id: Text, now_ms: u64) std.mem.Allocator.Error!struct { CallState, RtcSummary } {
+    var members: std.ArrayList(Text) = .empty;
+    for (room.state.keys(), room.state.values()) |key, event| {
+        if (!std.mem.eql(u8, key.event_type, contracts.names.legacy_member_type) and !std.mem.eql(u8, key.event_type, "m.call.member")) continue;
+        if (members.items.len < max_member_events) try members.append(a, try a.dupe(u8, event.bytes));
+    }
+    // Their timeline is part of these.
+    for (room.sticky.items) |sticky| {
+        if (sticky.isActive(now_ms) and members.items.len < max_member_events) try members.append(a, try a.dupe(u8, sticky.event.bytes));
+    }
+    var roster = try rosterOf(gpa, members.items, now_ms);
+    defer roster.deinit();
+    return .{ .{
+        .can_take_part = try canTakePart(room, user_id, device_id),
+        .slot = try slotOf(a, room),
+        .members = members.items,
+        .ends_ms = roster.nextExpiry(),
+    }, roster.summary() };
+}
+
+fn slotOf(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) std.mem.Allocator.Error!?rtc.Slot {
+    const raw = room.stateEvent(contracts.names.slot_type, contracts.names.room_slot) orelse
+        room.stateEvent("org.matrix.msc4143.rtc.slot", contracts.names.room_slot) orelse return null;
+    const closed: rtc.Slot = .{ .id = contracts.names.room_slot };
+    // It borrows the event.
+    const doc = parseEvent(a, raw.bytes) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else closed;
+    return rtc.parseSlot(doc) catch |err| if (err == error.OutOfMemory) error.OutOfMemory else closed;
+}
+
+fn parseEvent(a: std.mem.Allocator, bytes: Text) !matrix.Event {
+    return .fromValue((try matrix.parseJson(a, bytes)).value);
+}
+
+/// Who is in a call by these events. For whoever is not named, nobody is there.
+pub fn rosterOf(allocator: std.mem.Allocator, members: []const Text, now_ms: u64) std.mem.Allocator.Error!RtcRoster {
+    var roster: RtcRoster = .init(allocator);
+    errdefer roster.deinit();
+    roster.known = true;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    for (members) |bytes| {
+        defer _ = arena.reset(.retain_capacity);
+        const event = parseEvent(arena.allocator(), bytes) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory else continue;
+        _ = try ingestEvent(&roster, event, now_ms);
+    }
+    _ = roster.expire(now_ms);
+    return roster;
 }
 
 // The worker
 
 /// Makes the request of a task, on the thread of the worker. The result goes to `Host.complete`.
-pub fn perform(io: std.Io, http: *matrix.HttpClient, allocator: std.mem.Allocator, session: *const matrix.auth.Session, policy: RtcDiscovery.Policy, task: *const RtcSession.Task) error{Canceled}!RtcSession.Result {
-    return performTask(io, http, allocator, session, policy, task) catch |err| switch (err) {
+pub fn perform(io: std.Io, http: *matrix.HttpClient, allocator: std.mem.Allocator, session: *const matrix.auth.Session, policy: RtcDiscovery.Policy, job: RtcSession.Task.Job) error{Canceled}!RtcSession.Result {
+    return performJob(io, http, allocator, session, policy, job) catch |err| switch (err) {
         error.Canceled => error.Canceled,
         error.OutOfMemory, error.ConcurrencyUnavailable => .failed,
     };
 }
 
-fn performTask(io: std.Io, http: *matrix.HttpClient, allocator: std.mem.Allocator, session: *const matrix.auth.Session, policy: RtcDiscovery.Policy, task: *const RtcSession.Task) contracts.Error!RtcSession.Result {
-    return switch (task.job) {
+fn performJob(io: std.Io, http: *matrix.HttpClient, allocator: std.mem.Allocator, session: *const matrix.auth.Session, policy: RtcDiscovery.Policy, job: RtcSession.Task.Job) contracts.Error!RtcSession.Result {
+    return switch (job) {
         .discover => .{ .discovered = try RtcDiscovery.discover(http, allocator, session, policy) },
         .authorize => |request| .{ .authorized = try RtcAuth.authorize(io, http, allocator, session, request) },
-        .membership => |job| .{ .membership = try RtcMembership.perform(io, http, allocator, session, job.profile, job.op) },
+        .membership => |member| .{ .membership = try RtcMembership.perform(io, http, allocator, session, member.profile, member.op) },
     };
 }
 
@@ -190,7 +254,7 @@ pub const Host = struct {
             const box = ui.div(c).column().wFull().grow().center().p(16);
             defer box.end();
             const other = if (self.session.room) |other| other.name else "";
-            RtcLobby.note(c, sys, "rtc-busy", .warning, c.print("Leave the call in {s} first.", .{other}), .warning);
+            RtcLobby.note(c, sys, "rtc-busy", .warning, sys.fmt(c, "Leave the call in {s} first.", .{other}), .warning);
             return false;
         };
         switch (self.session.machine.state) {
@@ -218,6 +282,33 @@ pub const Host = struct {
             .leave => self.session.leave(now_ms),
         }
         return null;
+    }
+
+    /// Opens the lobby of a room, unless another call runs. `state` is what the sync knows about it.
+    pub fn openRoom(self: *Host, room: RtcSession.Room, state: CallState, now_ms: u64) void {
+        if (self.session.isIn(room.id)) return;
+        self.session.open(room, now_ms) catch return;
+        self.readMembers(state.members, now_ms) catch {};
+    }
+
+    /// The rooms were synced. Null if the user is not in the room of the call any more.
+    pub fn roomSynced(self: *Host, room: ?RtcSession.Room, state: CallState, now_ms: u64) void {
+        var next = room orelse self.session.room orelse return;
+        next.in_room = room != null;
+        if (room != null) self.readMembers(state.members, now_ms) catch {};
+        // Without memory nobody can say that the call is still allowed.
+        self.session.roomChanged(next, now_ms) catch self.session.leave(now_ms);
+    }
+
+    /// Keeps what the session itself put into its roster.
+    fn readMembers(self: *Host, members: []const Text, now_ms: u64) !void {
+        const old = &self.session.roster;
+        var fresh = try rosterOf(self.session.allocator, members, now_ms);
+        fresh.has_screen_share = old.has_screen_share;
+        fresh.own = old.own;
+        old.own = null;
+        old.deinit();
+        old.* = fresh;
     }
 
     pub fn complete(self: *Host, id: u64, result: RtcSession.Result, now_ms: u64) void {

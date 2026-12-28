@@ -170,10 +170,10 @@ pub fn view(self: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSes
     ui.key(c, "rtc-grid");
     const page = ui.div(c).column().wFull().grow().p(gap).gap(gap);
     defer page.end();
-    if (session.machine.state == .reconnecting) RtcLobby.note(c, sys, "rtc-reconnecting", .wifi_off, "The connection was lost. Reconnecting…", .warning);
-    if (session.hasStranger(now_ms)) RtcLobby.note(c, sys, "rtc-stranger", .warning, "Someone is connected to the call server who is not in this call. Zatrix does not play or show what they send, but they may hear you.", .danger);
-    if (session.elsewhere() > 0) RtcLobby.note(c, sys, "rtc-elsewhere", .warning, c.print("{d} in this call use another call server. You cannot hear each other.", .{session.elsewhere()}), .warning);
-    if (session.notice) |notice| RtcLobby.note(c, sys, "rtc-notice", .warning, notice.text(), .warning);
+    if (session.machine.state == .reconnecting) RtcLobby.note(c, sys, "rtc-reconnecting", .wifi_off, sys.t("The connection was lost. Reconnecting…"), .warning);
+    if (session.hasStranger(now_ms)) RtcLobby.note(c, sys, "rtc-stranger", .warning, sys.t("Someone is connected to the call server who is not in this call. Zatrix does not play or show what they send, but they may hear you."), .danger);
+    if (session.elsewhere() > 0) RtcLobby.note(c, sys, "rtc-elsewhere", .warning, sys.fmt(c, "{d} in this call use another call server. You cannot hear each other.", .{session.elsewhere()}), .warning);
+    if (session.notice) |notice| RtcLobby.note(c, sys, "rtc-notice", .warning, sys.tr(notice.text()), .warning);
     self.viewTiles(c, sys, session, pictures, avatars, now_ms) catch {};
     if (self.show_devices) {
         const panel = ui.div(c).column().wFull().itemsCenter();
@@ -215,7 +215,7 @@ fn viewTiles(self: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSe
     ui.key(c, "rtc-tiles");
     const area = ui.div(c).column().wFull().grow().clip();
     defer area.end();
-    ui.access.describe(c, area.index, .{ .role = .list, .label = "People in the call" });
+    ui.access.describe(c, area.index, .{ .role = .list, .label = sys.t("People in the call") });
     const rect = c.rects.get(area.id()) orelse {
         // The size is known with the next frame.
         c.changed = true;
@@ -268,9 +268,9 @@ fn viewPage(self: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSes
     if (pages < 2) return;
     const pager = ui.div(c).row().wFull().h(32).itemsCenter().justifyCenter().gap(8);
     defer pager.end();
-    if (design.iconButton(c, "rtc-page-back", .chevron_left, false, sys, "Previous people") and self.page > 0) self.page -= 1;
-    ui.text(c, c.print("{d} of {d}", .{ self.page + 1, pages }), .{ .size = 12, .color = sys.tokens.on_surface_variant });
-    if (design.iconButton(c, "rtc-page-next", .chevron_right, false, sys, "More people") and self.page + 1 < pages) self.page += 1;
+    if (design.iconButton(c, "rtc-page-back", .chevron_left, false, sys, sys.t("Previous people")) and self.page > 0) self.page -= 1;
+    ui.text(c, sys.fmt(c, "{d} of {d}", .{ self.page + 1, pages }), .{ .size = 12, .color = sys.tokens.on_surface_variant });
+    if (design.iconButton(c, "rtc-page-next", .chevron_right, false, sys, sys.t("More people")) and self.page + 1 < pages) self.page += 1;
 }
 
 fn viewTile(_: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSession, pictures: *Pictures, avatars: ?*Avatars, tile: Tile, size: ui.Size) void {
@@ -279,8 +279,8 @@ fn viewTile(_: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSessio
     ui.key(c, tile.key);
     const box = ui.div(c).size(size.w, size.h).rounded(design.radii.md).bg(sys.tokens.surface_high).border(if (tile.is_speaking) accent else sys.tokens.outline_variant).borderW(if (tile.is_speaking) 2 else 1).clip().center();
     defer box.end();
-    const name = if (tile.is_local) "You" else design.localpart(tile.user_id);
-    ui.access.describe(c, box.index, .{ .role = .group, .label = if (tile.is_screen) c.print("Screen of {s}", .{name}) else c.print("{s}{s}{s}", .{ name, if (tile.is_muted) ", muted" else "", if (tile.is_speaking) ", speaking" else "" }) });
+    const name = if (tile.is_local) sys.t("You") else design.localpart(tile.user_id);
+    ui.access.describe(c, box.index, .{ .role = .group, .label = if (tile.is_screen) sys.fmt(c, "Screen of {s}", .{name}) else c.print("{s}{s}{s}", .{ name, if (tile.is_muted) sys.t(", muted") else "", if (tile.is_speaking) sys.t(", speaking") else "" }) });
     const drawn = if (tile.track) |track| pictures.draw(c, session.engine.?, track, size) else false;
     if (!drawn) {
         if (tile.is_screen) design.icon(c, .monitor, 32, sys.tokens.on_surface_variant) else {
@@ -294,15 +294,15 @@ fn viewTile(_: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSessio
     const label = ui.div(c).absolute().offset(6, size.h - 28).maxW(size.w - 12).row().itemsCenter().gap(4).px(6).py(3).rounded(design.radii.sm).bg(sys.tokens.surface_low);
     defer label.end();
     if (tile.is_muted) badge.icon(c, .microphone_off, 12, sys.tokens.on_surface_variant);
-    ui.text(c, if (tile.is_screen) c.print("Screen of {s}", .{name}) else name, .{ .size = 11, .weight = .medium, .truncate = .ellipsis });
+    ui.text(c, if (tile.is_screen) sys.fmt(c, "Screen of {s}", .{name}) else name, .{ .size = 11, .weight = .medium, .truncate = .ellipsis });
 }
 
 fn viewControls(self: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSession, now_ms: u64) void {
     const row = ui.div(c).row().wFull().justifyCenter().itemsCenter().gap(12);
     defer row.end();
     if (badge.microphoneButton(c, sys, "rtc-microphone", session.microphone, 44)) session.setMicrophone(!session.microphone);
-    if (badge.button(c, sys, "rtc-camera", .{ .call = if (session.camera) .camera else .camera_off }, if (session.camera) .on else .off, 44, if (session.camera) "Turn the camera off" else "Turn the camera on")) session.setCamera(!session.camera);
-    if (badge.button(c, sys, "rtc-share", .{ .app = .monitor }, if (session.sharing) .danger else .on, 44, if (session.sharing) "Stop sharing the screen" else "Share the screen")) session.setSharing(!session.sharing);
-    if (badge.button(c, sys, "rtc-devices", .{ .app = .settings }, .on, 44, if (self.show_devices) "Hide the devices" else "Choose the devices")) self.show_devices = !self.show_devices;
-    if (badge.button(c, sys, "rtc-leave", .{ .call = .hang_up }, .danger, 44, "Leave the call")) session.leave(now_ms);
+    if (badge.button(c, sys, "rtc-camera", .{ .call = if (session.camera) .camera else .camera_off }, if (session.camera) .on else .off, 44, if (session.camera) sys.t("Turn the camera off") else sys.t("Turn the camera on"))) session.setCamera(!session.camera);
+    if (badge.button(c, sys, "rtc-share", .{ .app = .monitor }, if (session.sharing) .danger else .on, 44, if (session.sharing) sys.t("Stop sharing the screen") else sys.t("Share the screen"))) session.setSharing(!session.sharing);
+    if (badge.button(c, sys, "rtc-devices", .{ .app = .settings }, .on, 44, if (self.show_devices) sys.t("Hide the devices") else sys.t("Choose the devices"))) self.show_devices = !self.show_devices;
+    if (badge.button(c, sys, "rtc-leave", .{ .call = .hang_up }, .danger, 44, sys.t("Leave the call"))) session.leave(now_ms);
 }

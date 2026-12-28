@@ -9,6 +9,8 @@ const Preferences = @import("Preferences.zig");
 const Settings = @import("ui/Settings.zig");
 const Workspace = @import("Workspace.zig");
 const App = @import("moderation_test.zig").App;
+const contracts = @import("calls/RtcContracts.zig");
+const rtc_rooms_test = @import("rtc_rooms_test.zig");
 const io = std.testing.io;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -18,6 +20,7 @@ const Text = []const u8;
 const room = "!room:matrix.test";
 const alice = "@alice:matrix.test";
 const bob = "@bob:matrix.test";
+const call_room = "!call:matrix.test";
 
 const escape: ui.Shortcut = .{ .key = ui.Shortcut.escape };
 const settings_key: ui.Shortcut = .{ .key = ',', .cmd = true };
@@ -209,6 +212,7 @@ const Screen = enum {
     leave,
     create_menu,
     create_room,
+    create_call,
     create_space,
     join,
     new_message,
@@ -225,10 +229,12 @@ const Screen = enum {
     manage_invite,
     manage_banned,
     member_card,
+    call_room,
+    call_messages,
 
     fn needsServer(self: Screen) bool {
         return switch (self) {
-            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_invite, .manage_banned, .member_card, .message_menu, .emoji_picker, .room_menu, .leave, .new_section, .poll, .export_chat, .report, .threads, .new_message, .sign_out => true,
+            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_invite, .manage_banned, .member_card, .message_menu, .emoji_picker, .room_menu, .leave, .new_section, .poll, .export_chat, .report, .threads, .new_message, .sign_out, .call_room, .call_messages => true,
             else => false,
         };
     }
@@ -273,6 +279,7 @@ const Screen = enum {
             .leave => ws.room_menu.askLeave(c, id, null),
             .create_menu => ws.create_menu.open(c, .all),
             .create_room => ws.create.open(c, .room, null),
+            .create_call => ws.create.open(c, .call, null),
             .create_space => ws.create.open(c, .space, null),
             .join => ws.create.open(c, .join, null),
             .new_message => ws.new_message.open(c, ""),
@@ -289,6 +296,12 @@ const Screen = enum {
             .manage_invite => ws.manage(id, .invite),
             .manage_banned => ws.manage(id, .banned),
             .member_card => ws.moderation.open(c, bob),
+            .call_room, .call_messages => {
+                ws.pending_select = std.heap.c_allocator.dupe(u8, call_room) catch null;
+                c.changed = true;
+                t.settle(0.2);
+                ws.show_messages = self == .call_messages;
+            },
         }
         c.changed = true;
         t.settle(0.2);
@@ -342,11 +355,16 @@ test "every control of the preview has a name, a stop for Tab, a place in the wi
 }
 
 test "every control of a room, its settings and the dialogs over it has a name, a stop for Tab and Italian" {
+    var engine: contracts.FakeSfuEngine = .{ .allocator = std.testing.allocator };
+    defer engine.deinit();
     var app: App = undefined;
     try app.start(alice, "{\"users\":{\"" ++ alice ++ "\":100}}");
     defer app.deinit();
     const ws = &app.state.workspace;
     const t = &app.tester;
+    ws.calls.opener = .{ .ctx = &engine, .open = contracts.FakeSfuEngine.open };
+    try rtc_rooms_test.addRoom(&app, call_room, false, "{\"room_version\":\"11\",\"type\":\"org.matrix.msc3401.call\"}", "{\"name\":\"Planning\"}");
+    try app.waitText("Planning");
     var found: usize = 0;
     for (std.enums.values(i18n.Locale)) |locale| {
         ws.settings.language = if (locale == .en) .en else .it;
@@ -355,6 +373,7 @@ test "every control of a room, its settings and the dialogs over it has a name, 
             app.frame();
             for (std.enums.values(Screen)) |screen| {
                 screen.show(ws, t);
+                if (screen == .call_room) try expect(ws.rtc.?.session.isIn(call_room));
                 var name: [64]u8 = undefined;
                 found += try audit(t, try std.fmt.bufPrint(&name, "{t} {t} {d}", .{ screen, locale, size[0] }), locale);
                 Screen.away(ws, t, room);

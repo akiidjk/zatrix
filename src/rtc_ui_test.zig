@@ -2,6 +2,7 @@
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("design.zig");
+const i18n = @import("i18n.zig");
 const contracts = @import("calls/RtcContracts.zig");
 const Dialog = @import("ui/Dialog.zig");
 const Integration = @import("calls/RtcIntegration.zig");
@@ -27,6 +28,7 @@ const Page = struct {
     host: Integration.Host = undefined,
     tester: ui.Tester = undefined,
     preset: usize = 0,
+    locale: i18n.Locale = .en,
     now: u64 = 1_000_000,
     room: RtcSession.Room = room,
     /// The page that is open. Null is one without a call.
@@ -49,7 +51,8 @@ const Page = struct {
     }
 
     fn draw(self: *Page, c: *ui.Context) void {
-        const sys = design.presets[self.preset];
+        var sys = design.presets[self.preset];
+        sys.locale = self.locale;
         sys.apply(c);
         self.host.update(self.now);
         const page = ui.div(c).column().sizeFull().bg(sys.tokens.surface);
@@ -66,7 +69,7 @@ const Page = struct {
             }
         } else {
             ui.spacer(c);
-            _ = design.composer(c, sys, &self.composer, "Message", 14);
+            _ = design.composer(c, sys, &self.composer, sys.t("Message"), 14);
         }
         body.end();
         if (self.host.viewBar(c, sys, self.shown, header_h, self.now)) |id| self.shown = id;
@@ -122,6 +125,14 @@ const Page = struct {
                 try expect(r.x + r.w <= o.x + 0.5 or o.x + o.w <= r.x + 0.5 or r.y + r.h <= o.y + 0.5 or o.y + o.h <= r.y + 0.5);
             }
         }
+    }
+
+    fn expectItalian(self: *Page) !void {
+        for (self.elements()) |element| for (i18n.all) |entry| {
+            if (!std.mem.eql(u8, entry.source, element.label) or std.mem.eql(u8, entry.italian, element.label)) continue;
+            std.debug.print("English: {s}\n", .{element.label});
+            return error.NotTranslated;
+        };
     }
 
     fn connect(self: *Page) !void {
@@ -199,6 +210,34 @@ test "rtc_ui: the lobby and the grid fit every window and theme" {
         try page.press("Choose the devices");
         try page.expectReachable();
     };
+}
+
+test "rtc_ui: the call fits in Italian too, and says nothing in English" {
+    for (sizes) |size| {
+        var page: Page = .{ .locale = .it };
+        try page.start(size);
+        defer page.deinit();
+        try page.others(3);
+        try page.expectReachable();
+        try page.expectItalian();
+        for ([_]Text{ "Entra", "Annulla", "Entra con il microfono attivo" }) |label| try expect(page.find(label) != null);
+        try expect(page.tester.hasText("3 in chiamata"));
+        try page.connect();
+        try page.others(3);
+        try page.expectReachable();
+        try page.expectItalian();
+        for ([_]Text{ "Disattiva il microfono", "Accendi la videocamera", "Condividi lo schermo", "Scegli i dispositivi", "Esci dalla chiamata" }) |label| {
+            const rect = (page.find(label) orelse return error.MissingButton).rect;
+            try expect(rect.y + rect.h <= size[1] + 0.5);
+        }
+        page.shown = null;
+        page.host.leaveRoom(page.now);
+        page.frame();
+        try page.expectReachable();
+        try page.expectItalian();
+        try page.press("Esci dalla chiamata");
+        try expect(page.host.session.machine.state != .connected);
+    }
 }
 
 test "rtc_ui: nothing starts in the lobby before the user asks for it" {

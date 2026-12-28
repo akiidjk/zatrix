@@ -1,7 +1,5 @@
-//! What the call rooms use from the SDK 1.5 (`matrix.rtc`, `matrix.openid`, `matrix.delayed_events`) and from
-//! the media layer of the 1:1 calls, until both are here. Once they are, `openid`, `rtc`, `delayed_events`,
-//! `FrameSlot`, `FrameLease` and `MediaEngine` become aliases of the real ones, and nothing else in
-//! `Rtc*.zig` changes. See docs/rtc-rooms-integration.md.
+//! What the call rooms use of the SDK and of the media layer of the 1:1 calls, in one place, and what the SDK
+//! does not export. Has an SFU in memory for the tests too.
 const std = @import("std");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
@@ -168,6 +166,12 @@ pub const FakeSfuEngine = struct {
 
     pub fn engine(self: *FakeSfuEngine) MediaEngine {
         return .{ .ctx = self, .vtable = &.{ .submit = submit, .drain = drain, .acquire = acquire, .shutdown = shutdown } };
+    }
+
+    /// For `Controller.Opener`.
+    pub fn open(ctx: *anyopaque, _: std.Io, _: MediaEngine.Wake) ?MediaEngine {
+        const self: *FakeSfuEngine = @ptrCast(@alignCast(ctx));
+        return self.engine();
     }
 
     pub fn count(self: *const FakeSfuEngine, kind: Seen) usize {

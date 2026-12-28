@@ -9,13 +9,22 @@ const Inbox = @import("../Inbox.zig");
 const Dialog = @import("Dialog.zig");
 const DeepLink = @import("../client/DeepLink.zig");
 const picture_note = @import("Moderation.zig").picture_note;
+const Rtc = @import("../calls/RtcIntegration.zig");
+const RtcLobby = @import("RtcLobby.zig");
 const Create = @This();
 const Access = Inbox.Moderation.Access;
 const Failure = Inbox.Action.Failure.Kind;
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
 
-pub const Kind = enum { room, space, join, add_rooms };
+pub const Kind = enum {
+    room,
+    /// A room for its voice and video call.
+    call,
+    space,
+    join,
+    add_rooms,
+};
 
 is_open: bool = false,
 kind: Kind = .room,
@@ -75,7 +84,7 @@ pub fn open(self: *Create, c: *ui.Context, kind: Kind, space: ?Text) void {
         self.space = copy;
         for (self.buffers()) |buffer| buffer.set("");
         self.kind = kind;
-        self.access = if (kind == .room and space != null) .spaces else .invite;
+        self.access = if ((kind == .room or kind == .call) and space != null) .spaces else .invite;
         self.encrypted = true;
         self.tried = false;
         self.failure = null;
@@ -150,7 +159,7 @@ pub fn complete(self: *Create, worker: *Inbox.Worker, action: *const Inbox.Actio
     const id = outcome.room_id;
     if (self.is_open) self.made = gpa.dupe(u8, id) catch null;
     if (self.made == null) self.is_open = false;
-    if (self.kind == .room) if (self.space) |space| {
+    if (self.kind == .room or self.kind == .call) if (self.space) |space| {
         self.linking = worker.submit(.{ .link_child = .{ .space_id = space, .room_id = id, .linked = true } });
         if (self.linking == null) return .{ .unlinked = .{ .room = id, .kind = .internal } };
     };
@@ -188,12 +197,14 @@ pub fn view(self: *Create, c: *ui.Context, sys: design.System, env: Env) void {
         .key = "create",
         .title = switch (self.kind) {
             .room => if (space) |s| sys.fmt(c, "New room in {s}", .{design.clip(s.title)}) else sys.t("New room"),
+            .call => if (space) |s| sys.fmt(c, "New voice and video room in {s}", .{design.clip(s.title)}) else sys.t("New voice and video room"),
             .space => sys.t("New Space"),
             .join => sys.t("Join a room"),
             .add_rooms => sys.fmt(c, "Add rooms to {s}", .{design.clip(space.?.title)}),
         },
         .subtitle = switch (self.kind) {
             .room => null,
+            .call => sys.t("Its call is always there. Everyone in the room can join it."),
             .space => sys.t("A Space keeps rooms and people together."),
             .join => sys.t("With the address or the ID that someone gave you."),
             .add_rooms => sys.t("Rooms you are in. Private chats are not listed."),
@@ -201,7 +212,7 @@ pub fn view(self: *Create, c: *ui.Context, sys: design.System, env: Env) void {
         .size = if (self.kind == .add_rooms) .medium else .compact,
         .busy = busy,
         .failure = if (self.failure) |kind| c.print("{s}: {s}.", .{ switch (self.kind) {
-            .room => sys.t("Could not create the room"),
+            .room, .call => sys.t("Could not create the room"),
             .space => sys.t("Could not create the Space"),
             .join => sys.t("Could not join the room"),
             .add_rooms => sys.t("Could not change the Space"),
@@ -211,14 +222,14 @@ pub fn view(self: *Create, c: *ui.Context, sys: design.System, env: Env) void {
     const send = switch (self.kind) {
         .add_rooms => return self.viewRooms(c, sys, env, space.?, &dialog),
         .join => self.viewAddress(c, sys),
-        .room, .space => self.viewForm(c, sys, space != null, busy),
+        .room, .call, .space => self.viewForm(c, sys, space != null, busy),
     };
     if (!env.is_live) ui.text(c, sys.t("This is a preview. Sign in to create and join rooms."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
 
     dialog.footer(c, sys);
     if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
     const label: Text = switch (self.kind) {
-        .room => if (busy) sys.t("Creating…") else if (space != null) sys.t("Create in this Space") else sys.t("Create room"),
+        .room, .call => if (busy) sys.t("Creating…") else if (space != null) sys.t("Create in this Space") else sys.t("Create room"),
         .space => if (busy) sys.t("Creating…") else sys.t("Create Space"),
         .join => if (busy) sys.t("Joining…") else sys.t("Join room"),
         .add_rooms => unreachable,
@@ -284,6 +295,17 @@ fn joinOf(a: std.mem.Allocator, text: Text) ?matrix.rooms.JoinRequest {
 fn request(self: *const Create, a: std.mem.Allocator, space: ?Inbox.Space, me: Text) !Inbox.Action.Request {
     if (self.kind == .join) return .{ .join_room = self.destination(a) orelse return error.InvalidAddress };
     const topic = trimmed(&self.topic);
+    // It has no encryption, as a call could not have it yet.
+    if (self.kind == .call) return .{ .create_room = .{
+        .options = try Rtc.createRequest(a, .{
+            .name = trimmed(&self.name),
+            .topic = if (topic.len > 0) topic else null,
+            .access = self.access,
+            .space_id = if (space) |s| s.id else null,
+            .user_id = me,
+        }),
+        .encrypted = false,
+    } };
     return .{
         .create_room = .{
             .options = .{
@@ -339,6 +361,7 @@ fn viewForm(self: *Create, c: *ui.Context, sys: design.System, in_space: bool, b
         _ = ui.checkbox(c, sys.t("Enable end-to-end encryption"), &self.encrypted);
         ui.text(c, sys.t("It cannot be turned off later."), .{ .size = 11, .color = sys.tokens.on_surface_variant });
     }
+    if (self.kind == .call) RtcLobby.note(c, sys, "new-call-security", .shield, sys.t("Calls and messages in this room are not end-to-end encrypted yet. The servers can hear, see and read them."), .warning);
     return by_name or by_topic;
 }
 
@@ -377,7 +400,7 @@ fn viewRooms(self: *Create, c: *ui.Context, sys: design.System, env: Env, space:
         ui.key(c, c.print("add:{s}", .{room.id}));
         const row = ui.div(c).row().wFull().itemsCenter().gap(10);
         defer row.end();
-        design.lockOr(c, sys, room.encrypted, .tag, 14);
+        design.roomIcon(c, sys, room.encrypted, room.is_call, 14);
         const title = ui.div(c).column().grow().minW(0);
         ui.text(c, design.clip(room.title), .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
         title.end();

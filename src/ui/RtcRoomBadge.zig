@@ -1,7 +1,7 @@
 //! Marks a room that is there for its call, with how many users are in it. Has the icons of calls too.
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
-const RtcSummary = @import("../calls/RtcContracts.zig").RtcSummary;
+pub const RtcSummary = @import("../calls/RtcContracts.zig").RtcSummary;
 const Text = []const u8;
 
 pub const Icon = enum {
@@ -31,26 +31,45 @@ pub fn icon(c: *ui.Context, kind: Icon, size: f32, color: ui.Color) void {
 pub fn mark(c: *ui.Context, sys: design.System, size: f32) void {
     const box = ui.div(c);
     defer box.end();
-    ui.access.describe(c, box.index, .{ .role = .image, .label = "Voice and video room" });
+    ui.access.describe(c, box.index, .{ .role = .image, .label = sys.t("Voice and video room") });
     icon(c, .call_room, size, sys.tokens.on_surface_variant);
 }
 
 /// "3 in the call", or null while nobody knows.
-pub fn countText(c: *ui.Context, summary: RtcSummary) ?Text {
+pub fn countText(c: *ui.Context, sys: design.System, summary: RtcSummary) ?Text {
     const count = summary.participant_count orelse return null;
-    return if (count == 0) "Nobody is in the call" else c.print("{d} in the call", .{count});
+    return if (count == 0) sys.t("Nobody is in the call") else sys.fmt(c, "{d} in the call", .{count});
+}
+
+/// What the label of a call room says after its name, where it is not made of what is in the row.
+pub fn rowLabel(c: *ui.Context, sys: design.System, summary: RtcSummary) Text {
+    const kind = sys.t("Voice and video room");
+    const count = if ((summary.participant_count orelse 0) > 0) countText(c, sys, summary) else null;
+    return if (count) |words| c.print(", {s}, {s}", .{ kind, words }) else c.print(", {s}", .{kind});
 }
 
 /// How many users are in the call. Draws nothing for an empty call, nor while nobody knows.
 pub fn view(c: *ui.Context, sys: design.System, summary: RtcSummary) void {
     const count = summary.participant_count orelse return;
     if (count == 0) return;
+    const box = ui.div(c);
+    defer box.end();
+    ui.access.describe(c, box.index, .{ .role = .static_text, .label = if (summary.joined_locally) sys.fmt(c, "{d} in the call, with you", .{count}) else countText(c, sys, summary).? });
+    pill(c, sys, summary);
+}
+
+/// The same for a row that is one button, whose label is what is in it.
+pub fn pill(c: *ui.Context, sys: design.System, summary: RtcSummary) void {
+    const count = summary.participant_count orelse return;
+    if (count == 0) return;
     const tone = design.toneColors(sys, if (summary.joined_locally) .success else .neutral);
     const box = ui.div(c).row().itemsCenter().gap(4).px(6).py(2).rounded(design.radii.sm).bg(tone.bg);
     defer box.end();
-    ui.access.describe(c, box.index, .{ .role = .static_text, .label = if (summary.joined_locally) c.print("{d} in the call, with you", .{count}) else countText(c, summary).? });
     design.icon(c, if (summary.has_screen_share) .monitor else .users, 12, tone.fg);
+    const number: u32 = @intCast(c.nodes.items.len);
     ui.text(c, if (count > 99) "99+" else c.print("{d}", .{count}), .{ .size = 11, .weight = .semibold, .color = tone.fg });
+    // A number alone tells a screen reader nothing.
+    c.node(number).content.text.whole = countText(c, sys, summary).?;
 }
 
 pub const Look = enum { on, off, danger };
@@ -78,5 +97,5 @@ pub fn button(c: *ui.Context, sys: design.System, key: Text, kind: Kind, look: L
 }
 
 pub fn microphoneButton(c: *ui.Context, sys: design.System, key: Text, is_on: bool, side: f32) bool {
-    return button(c, sys, key, if (is_on) .{ .app = .microphone } else .{ .call = .microphone_off }, if (is_on) .on else .off, side, if (is_on) "Mute the microphone" else "Turn the microphone on");
+    return button(c, sys, key, if (is_on) .{ .app = .microphone } else .{ .call = .microphone_off }, if (is_on) .on else .off, side, if (is_on) sys.t("Mute the microphone") else sys.t("Turn the microphone on"));
 }

@@ -505,7 +505,7 @@ pub const State = struct {
     fn leave(self: *State, c: *ui.Context, kind: PendingKind) void {
         // This frame was built with its pictures.
         c.changed = true;
-        if (!self.workspace.calls.leave()) return self.logOut(c, kind);
+        if (!self.workspace.leaveCalls(self.io)) return self.logOut(c, kind);
         self.message = null;
         self.pending_kind = kind;
         self.leaving = .{ .kind = kind, .until_ms = self.workspace.calls.nowMs() + CallController.leave_ms };
@@ -514,7 +514,7 @@ pub const State = struct {
     fn settleLeaving(self: *State, c: *ui.Context) void {
         const leaving = self.leaving orelse return;
         const calls = &self.workspace.calls;
-        if (self.session != null and calls.isSending() and calls.nowMs() < leaving.until_ms) return c.frameIn(0.02);
+        if (self.session != null and self.workspace.isLeavingCalls(self.io) and calls.nowMs() < leaving.until_ms) return c.frameIn(0.02);
         self.leaving = null;
         self.pending_kind = .none;
         if (self.session != null) self.logOut(c, leaving.kind);
@@ -543,7 +543,7 @@ pub const State = struct {
     fn mediaReady(ctx: ?*anyopaque) callconv(.c) void {
         const self: *State = @ptrCast(@alignCast(ctx.?));
         self.media_waits.store(false, .release);
-        self.workspace.calls.poll();
+        self.workspace.pollCalls(self.io);
         if (self.window) |c| c.requestFrameFromAnyThread();
     }
 
@@ -985,6 +985,10 @@ test {
     _ = @import("calls_transport_test.zig");
     _ = @import("calls_test.zig");
     _ = @import("calls_ui_test.zig");
+    _ = @import("rtc_rooms_test.zig");
+    _ = @import("rtc_membership_test.zig");
+    _ = @import("rtc_auth_test.zig");
+    _ = @import("rtc_ui_test.zig");
     _ = @import("Mp4Video.zig");
     _ = @import("Mp4Sound.zig");
     _ = @import("ui/Home.zig");

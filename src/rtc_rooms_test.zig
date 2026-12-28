@@ -10,6 +10,7 @@ const RtcSession = @import("calls/RtcSession.zig");
 const Speaker = @import("ui/RtcGrid.zig").Speaker;
 const Fake = contracts.FakeSfuEngine;
 const rtc = contracts.rtc;
+const ui = @import("nanoui").ui;
 const gpa = std.testing.allocator;
 const io = std.testing.io;
 const expect = std.testing.expect;
@@ -445,18 +446,248 @@ test "rtc_rooms: the mark of who speaks does not jump" {
     try expectEqual(null, speaker.update(null, 3_900));
 }
 
+/// A sync with the state of `!r:x`, where `@me:x` is.
+fn syncState(store: *matrix.SyncStore, state: Text) !void {
+    const body = try std.fmt.allocPrint(gpa, "{{\"next_batch\":\"s1\",\"rooms\":{{\"join\":{{\"!r:x\":{{\"state\":{{\"events\":[{s}]}}}}}}}}}}", .{state});
+    defer gpa.free(body);
+    const doc = try matrix.sync.parseBatch(gpa, body);
+    defer doc.deinit();
+    var changes = try store.apply(null, &doc.value);
+    changes.deinit();
+}
+
+const create_state = "{\"type\":\"m.room.create\",\"state_key\":\"\",\"sender\":\"@boss:x\",\"event_id\":\"$c\",\"content\":{\"room_version\":\"11\",\"type\":\"org.matrix.msc3401.call\"}}," ++
+    "{\"type\":\"m.room.member\",\"state_key\":\"@me:x\",\"sender\":\"@me:x\",\"event_id\":\"$m\",\"content\":{\"membership\":\"join\"}}";
+
 test "rtc_rooms: only those who may send the membership can join" {
+    const Case = struct { ?Text, bool };
+    for ([_]Case{
+        .{ null, true },
+        .{ "{}", false },
+        .{ "{\"users\":{\"@me:x\":50}}", true },
+        .{ "{\"events\":{\"org.matrix.msc3401.call.member\":0}}", true },
+        .{ "{\"events\":{\"org.matrix.msc3401.call.member\":51},\"users\":{\"@me:x\":50}}", false },
+        .{ "{\"state_default\":0}", true },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0] orelse "none"});
+        var store: matrix.SyncStore = .init(gpa);
+        defer store.deinit();
+        const levels = if (case[0]) |content| try std.fmt.allocPrint(gpa, ",{{\"type\":\"m.room.power_levels\",\"state_key\":\"\",\"sender\":\"@boss:x\",\"event_id\":\"$p\",\"content\":{s}}}", .{content}) else try gpa.dupe(u8, "");
+        defer gpa.free(levels);
+        const state = try std.mem.concat(gpa, u8, &.{ create_state, levels });
+        defer gpa.free(state);
+        try syncState(&store, state);
+        try expectEqual(case[1], try Integration.canTakePart(store.room("!r:x").?, "@me:x", "DEV"));
+    }
+}
+
+test "rtc_rooms: a sync gives the slot, who is in the call and when that ends" {
+    var store: matrix.SyncStore = .init(gpa);
+    defer store.deinit();
+    try syncState(&store, create_state ++
+        ",{\"type\":\"m.rtc.slot\",\"state_key\":\"m.call#ROOM\",\"sender\":\"@boss:x\",\"event_id\":\"$s\",\"content\":{}}" ++
+        ",{\"type\":\"org.matrix.msc3401.call.member\",\"state_key\":\"_@bob:x_D_m.call\",\"sender\":\"@bob:x\",\"event_id\":\"$b\",\"origin_server_ts\":1000000,\"content\":" ++
+        "{\"application\":\"m.call\",\"call_id\":\"\",\"scope\":\"m.room\",\"device_id\":\"D\",\"expires\":60000,\"focus_active\":{\"type\":\"livekit\",\"focus_selection\":\"oldest_membership\"},\"foci_preferred\":[{\"type\":\"livekit\",\"livekit_service_url\":\"https://jwt.example.org\",\"livekit_alias\":\"!r:x\"}]}}");
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const Case = struct { ?Text, i64, bool };
-    for ([_]Case{
-        .{ null, 0, true },
-        .{ "{}", 0, false },
-        .{ "{}", 50, true },
-        .{ "{\"events\":{\"org.matrix.msc3401.call.member\":0}}", 0, true },
-        .{ "{\"state_default\":0}", 0, true },
-    }) |case| {
-        const content = if (case[0]) |json| try std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), json, .{}) else null;
-        try expectEqual(case[2], Integration.canTakePart(content, case[1]));
+    const state, const summary = try Integration.readState(arena.allocator(), store.room("!r:x").?, "@me:x", "DEV", start_ms);
+    try expectEqual(1, summary.participant_count.?);
+    try expectEqual(1_060_000, state.ends_ms.?);
+    try expect(state.slot != null and state.slot.?.application == null);
+    const later = try Integration.readState(arena.allocator(), store.room("!r:x").?, "@me:x", "DEV", 1_060_001);
+    try expectEqual(0, later[1].participant_count.?);
+    try expectEqual(null, later[0].ends_ms);
+}
+
+// The whole app
+
+const App = @import("moderation_test.zig").App;
+const lastBody = @import("moderation_test.zig").lastBody;
+const alice = "@alice:matrix.test";
+const space = "!space:matrix.test";
+
+pub fn addRoom(app: *App, id: Text, encrypted: bool, create: Text, name: Text) !void {
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        try app.hub.rooms.append(app.hub.arena.allocator(), .{ .id = id, .encrypted = encrypted, .members = &.{alice} });
     }
+    try app.hub.setState(id, "m.room.create", "", alice, create);
+    try app.hub.setState(id, "m.room.member", alice, alice, "{\"membership\":\"join\"}");
+    try app.hub.setState(id, "m.room.power_levels", "", alice, "{\"users\":{\"" ++ alice ++ "\":100}}");
+    try app.hub.setState(id, "m.room.name", "", alice, name);
+}
+
+fn elementOf(app: *App, label: Text) !?ui.access.Element {
+    var found: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&app.tester.ctx, app.tester.ctx.alloc(), &found);
+    for (found.items) |element| if (std.mem.eql(u8, element.label, label)) return element;
+    return null;
+}
+
+fn waitFor(app: *App, label: Text) !ui.access.Element {
+    for (0..4000) |_| {
+        app.frame();
+        if (try elementOf(app, label)) |element| return element;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    std.debug.print("missing label: {s}\n", .{label});
+    return error.Timeout;
+}
+
+fn press(app: *App, label: Text) !void {
+    const rect = (try waitFor(app, label)).rect;
+    app.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+    app.frame();
+}
+
+/// Whether some label begins with the name and says that it is a call room.
+fn hasCallRow(app: *App, name: Text) !bool {
+    var found: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&app.tester.ctx, app.tester.ctx.alloc(), &found);
+    for (found.items) |element| {
+        if (std.mem.find(u8, element.label, name) != null and std.mem.find(u8, element.label, ", Voice and video room") != null) return true;
+    }
+    return false;
+}
+
+fn waitCallRow(app: *App, name: Text) !void {
+    for (0..4000) |_| {
+        app.frame();
+        if (try hasCallRow(app, name)) return;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    return error.Timeout;
+}
+
+test "rtc_rooms: the menu of a Space creates a call room, which every list marks and whose lobby opens" {
+    var fake: Fake = .{ .allocator = gpa };
+    defer fake.deinit();
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    ws.calls.opener = .{ .ctx = &fake, .open = Fake.open };
+    ws.side_panel_open = false;
+    try addRoom(&app, space, false, "{\"room_version\":\"11\",\"type\":\"m.space\"}", "{\"name\":\"Garden\"}");
+    try press(&app, "Garden");
+    try press(&app, "Create or join a room");
+    try app.click("New voice and video room in this Space");
+    try app.waitText("New voice and video room in Garden");
+    try expect(app.tester.containsText("not end-to-end encrypted yet"));
+    try expect(!app.tester.hasText("Enable end-to-end encryption"));
+    app.tester.typeText("Standup");
+    app.frame();
+    try app.click("Create in this Space");
+    for (0..4000) |_| {
+        app.frame();
+        if (!ws.create.is_open) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    const body = try lastBody(&app.hub, "createRoom");
+    for ([_]Text{ "org.matrix.msc3401.call\"}", "\"join_rule\":\"restricted\"", "m.space.parent", space, "org.matrix.msc3401.call.member" }) |part| {
+        errdefer std.debug.print("{s}\n", .{part});
+        try expect(std.mem.find(u8, body, part) != null);
+    }
+    try expect(std.mem.find(u8, body, "\"type\":\"m.room.encryption\"") == null);
+    try expectEqual(1, app.hub.count("PUT /_matrix/client/v3/rooms/%21space%3Amatrix.test/state/m.space.child/"));
+
+    // It opens with its lobby. Nothing is sent or captured before Join.
+    const join = try waitFor(&app, "Join");
+    try expect(join.enabled);
+    try expect(app.tester.hasText("Nobody is in the call"));
+    try waitCallRow(&app, "Standup");
+    try expect(!fake.previewing and fake.count(.connect_sfu) == 0);
+    try expectEqual(0, app.hub.count("call.member"));
+    try expect(ws.calls.is_lent);
+    // Nobody can call one person from here.
+    try expectEqual(null, try elementOf(&app, "Start a voice call"));
+
+    // Cancel shows the messages, and the engine is free again.
+    try press(&app, "Cancel");
+    _ = try waitFor(&app, "Show the call");
+    try expect(!ws.calls.is_lent and ws.rtc.?.session.machine.state == .idle);
+    try expectEqual(null, try elementOf(&app, "Join"));
+    try press(&app, "Show the call");
+    _ = try waitFor(&app, "Join");
+
+    ws.main_view = .home;
+    app.frame();
+    try expect(!ws.calls.is_lent);
+    try waitCallRow(&app, "Standup");
+    ws.main_view = .space_overview;
+    try waitCallRow(&app, "Standup");
+    // At rest there is nothing to wait for.
+    try expectEqual(.idle, ws.rtc.?.session.machine.state);
+}
+
+test "rtc_rooms: an encrypted call room refuses in both languages, and signing out leaves nothing behind" {
+    var fake: Fake = .{ .allocator = gpa };
+    defer fake.deinit();
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    ws.calls.opener = .{ .ctx = &fake, .open = Fake.open };
+    ws.side_panel_open = false;
+    const secret = "!secret:matrix.test";
+    const open_room = "!open:matrix.test";
+    const create = "{\"room_version\":\"11\",\"type\":\"org.matrix.msc3401.call\"}";
+    try addRoom(&app, secret, true, create, "{\"name\":\"Vault\"}");
+    try app.hub.setState(secret, "m.room.encryption", "", alice, "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}");
+    try addRoom(&app, open_room, false, create, "{\"name\":\"Standup\"}");
+    try waitCallRow(&app, "Vault");
+    try waitCallRow(&app, "Standup");
+    for (0..4000) |_| {
+        app.frame();
+        const is_known = for (ws.worker.rooms.items) |room| {
+            if (std.mem.eql(u8, room.id, secret)) break room.encrypted;
+        } else false;
+        if (is_known) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+
+    try app.open(secret);
+    const texts = [_][3]Text{
+        .{ "Join", "Calls in encrypted rooms are not available yet. Zatrix does not join them without end-to-end encryption.", "Cancel" },
+        .{ "Entra", "Le chiamate nelle stanze cifrate non sono ancora disponibili. Zatrix non vi partecipa senza crittografia end-to-end.", "Annulla" },
+    };
+    for (texts, [_]bool{ false, true }) |text, is_italian| for ([_]f32{ 1160, 375 }) |width| {
+        ws.settings.language = if (is_italian) .it else .en;
+        ws.show_room = true;
+        app.tester.resize(width, 800);
+        const join = try waitFor(&app, text[0]);
+        try expect(!join.enabled);
+        try expect(app.tester.containsText(text[1]));
+        try press(&app, text[0]);
+        try expectEqual(.preview, ws.rtc.?.session.machine.state);
+        try expect(fake.count(.connect_sfu) == 0 and !fake.previewing);
+    };
+    try expectEqual(0, app.hub.count("call.member") + app.hub.count("rtc/transports"));
+    ws.settings.language = .en;
+    app.tester.resize(1160, 900);
+
+    // With a picture of the own camera on the screen.
+    try app.open(open_room);
+    try press(&app, "Show what my camera sees (only to me)");
+    try fake.say(.{ .track_added = .{ .session = 0, .track = 9, .kind = .camera, .is_local = true } });
+    app.frame();
+    app.frame();
+    try expect(fake.leases() > 0);
+    ws.sign_out.scope = .device;
+    app.frame();
+    for (0..4000) |_| {
+        if (!app.tester.hasText("Still checking your devices and your key backup…")) break;
+        app.frame();
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try app.tester.clickText(if (app.tester.hasText("Sign out anyway")) "Sign out anyway" else "Sign out");
+    for (0..4000) |_| {
+        app.tester.settle(0.05);
+        if (app.state.session == null and app.state.pending == null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try expect(app.state.session == null and ws.rtc == null and !ws.calls.is_lent and ws.calls.engine == null);
+    try expectEqual(0, fake.leases());
+    try expect(!fake.previewing);
 }

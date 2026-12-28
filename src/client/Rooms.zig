@@ -3,6 +3,7 @@ const std = @import("std");
 const matrix = @import("matrix");
 const Store = @import("matrix_sqlite").Store;
 const Action = @import("Action.zig");
+const isCallRoom = @import("../calls/RtcIntegration.zig").isCallRoom;
 const SpaceChildren = @import("SpaceChildren.zig");
 const Text = []const u8;
 
@@ -243,6 +244,7 @@ fn hierarchy(
             .members = room.num_joined_members,
             .join_rule = room.join_rule,
             .is_space = room.isSpace(),
+            .is_call = isCallRoom(room.room_type),
             .avatar_url = room.avatar_url,
             .encrypted = room.encryption != null,
         });
@@ -289,6 +291,7 @@ fn publicRooms(
         .members = room.num_joined_members,
         .join_rule = room.join_rule,
         .is_space = room.isSpace(),
+        .is_call = isCallRoom(room.room_type),
         .avatar_url = room.avatar_url,
         .via = via,
     });

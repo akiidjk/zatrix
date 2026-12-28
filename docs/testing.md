@@ -72,8 +72,9 @@ No test opens a socket for media, a microphone, a camera or a window. `src/calls
 - `zig build test-fast -- calls_test.` runs the rules of a call with two and more devices, and the signaling against the loopback homeserver. Run it with `-Dcrypto=true` too, for encrypted rooms.
 - `zig build test-fast -- calls_transport_test.` runs the frame mailbox, the messages to the helper, and a helper that crashes, lies or hangs. The last part is for Linux only.
 - `zig build test-fast -- calls_ui_test.` runs the interface headlessly.
+- `zig build test-rtc` runs the call rooms alone: the states of a call, who is in it, the requests to the homeserver and the call server, and the interface. They are part of `zig build ci` too.
 
-A green run says nothing about real media. Before calls lose the label Experimental, check on real computers of each system: sound in both directions, echo, camera and screen, the permissions of the system, a call through TURN only, a change of the network, and calls with Element on the web and on a phone.
+A green run says nothing about real media. Before calls lose the label Experimental, check on real computers of each system: sound in both directions, echo, camera and screen, the permissions of the system, a call through TURN only, a change of the network, and calls with Element on the web and on a phone. For call rooms, check with a real Synapse, `lk-jwt-service` and LiveKit, with Element Call in the same room, and with a Zatrix that is killed during the call.
 
 ## Appearance
 

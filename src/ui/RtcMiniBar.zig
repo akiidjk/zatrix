@@ -25,14 +25,14 @@ pub fn view(c: *ui.Context, sys: design.System, session: *RtcSession, top: f32) 
         ui.key(c, "rtc-return");
         const words = ui.div(c).row().grow().minW(0).itemsCenter().gap(8).px(4).py(4).rounded(design.radii.sm).hover(tk.surface_high).control();
         defer words.end();
-        const count = badge.countText(c, session.roster.summary());
+        const count = badge.countText(c, sys, session.roster.summary());
         const status = switch (session.machine.state) {
-            .connected => count orelse "In the call",
-            .reconnecting => "Reconnecting…",
-            .leaving => "Leaving…",
-            else => "Joining…",
+            .connected => count orelse sys.t("In the call"),
+            .reconnecting => sys.t("Reconnecting…"),
+            .leaving => sys.t("Leaving…"),
+            else => sys.t("Joining…"),
         };
-        ui.access.describe(c, words.index, .{ .role = .button, .label = c.print("Return to the call in {s}, {s}", .{ room.name, status }) });
+        ui.access.describe(c, words.index, .{ .role = .button, .label = sys.fmt(c, "Return to the call in {s}, {s}", .{ room.name, status }) });
         if (c.interact(words.index, .{ .focusable = true }).clicked) action = .return_to_call;
         badge.icon(c, .call_room, 18, design.toneColors(sys, .success).fg);
         const lines = ui.div(c).column().grow().minW(0).gap(1);
@@ -41,6 +41,6 @@ pub fn view(c: *ui.Context, sys: design.System, session: *RtcSession, top: f32) 
         ui.text(c, status, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
     }
     if (badge.microphoneButton(c, sys, "rtc-mini-mute", session.microphone, 32)) session.setMicrophone(!session.microphone);
-    if (badge.button(c, sys, "rtc-mini-leave", .{ .call = .hang_up }, .danger, 32, "Leave the call")) action = .leave;
+    if (badge.button(c, sys, "rtc-mini-leave", .{ .call = .hang_up }, .danger, 32, sys.t("Leave the call"))) action = .leave;
     return action;
 }
