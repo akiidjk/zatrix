@@ -1155,13 +1155,14 @@ fn clickLocalSignOut(tester: *ui.Tester) !void {
 fn confirmSignOut(tester: *ui.Tester) !void {
     tester.settle(0.1);
     if (!tester.hasText("Sign out?")) return error.SignOutWithoutQuestion;
-    // Wait for the async device/backup risk check to settle so the confirm button does not shift mid-click.
+    // Wait briefly for the async device/backup risk check to settle so the confirm button does not shift
+    // mid-click. Minimal test servers return 404 for /devices, so `.checking` may stay and click "Sign out anyway".
     const io = std.Io.Threaded.global_single_threaded.io();
-    for (0..1000) |_| {
+    for (0..200) |_| {
         if (!tester.hasText("Still checking your devices and your key backup…")) break;
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
         tester.settle(0.05);
-    } else return error.Timeout;
+    }
     if (!tester.hasText("Sign out?")) return error.SignOutWithoutQuestion;
     try tester.clickText(if (tester.hasText("Sign out anyway")) "Sign out anyway" else "Sign out");
 }
@@ -2569,6 +2570,7 @@ test "timeline preserves scroll and unread across room switches, compact resize,
                     }
                     return .{ .status = "200 OK", .body = "{\"next_batch\":\"sw_2\"}" };
                 }
+                if (mode == 3) return .{ .status = "200 OK", .body = "{\"next_batch\":\"sw_2\"}" };
                 return .{ .status = "200 OK", .body = "{\"next_batch\":\"sw_1\"}" };
             }
             if (std.mem.endsWith(u8, target, "/logout")) {
@@ -2697,6 +2699,8 @@ test "timeline preserves scroll and unread across room switches, compact resize,
     while (states.next()) |visited| try tracked_ids.append(gpa, visited.scroll_id);
     try std.testing.expect(tracked_ids.items.len >= 3);
     for (tracked_ids.items) |id| try tester.ctx.overscroll.put(tester.ctx.gpa, id, -12.0);
+    // Release the single-threaded server's long-poll hold so sign-out risk checks and /logout can run.
+    server.mode.store(3, .release);
     try clickSignOut(&tester);
     try settleRequest(&state, &tester);
     for (tracked_ids.items) |id| {
