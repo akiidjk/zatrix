@@ -27,6 +27,8 @@ const place = struct {
     const suggest = 5;
     const add = 6;
     const ignore = 7;
+    // ISpellingError
+    const corrective_action = 5;
     // IEnumSpellingError and IEnumString
     const next = 3;
 };
@@ -34,7 +36,6 @@ const place = struct {
 fn call(object: *Object, comptime index: usize, args: anytype) Result {
     const types = @typeInfo(@TypeOf(args)).@"struct".field_types;
     const Method = switch (types.len) {
-        0 => fn (*Object) callconv(.winapi) Result,
         1 => fn (*Object, types[0]) callconv(.winapi) Result,
         2 => fn (*Object, types[0], types[1]) callconv(.winapi) Result,
         3 => fn (*Object, types[0], types[1], types[2]) callconv(.winapi) Result,
@@ -45,7 +46,8 @@ fn call(object: *Object, comptime index: usize, args: anytype) Result {
 }
 
 fn release(object: *Object) void {
-    _ = call(object, place.release, .{});
+    const method: *const fn (*Object) callconv(.winapi) u32 = @ptrCast(@alignCast(object.methods[place.release]));
+    _ = method(object);
 }
 
 const vtable: SpellChecker.VTable = .{ .check = check, .suggest = suggest, .add = add, .ignore = ignore, .deinit = close };
@@ -94,8 +96,11 @@ fn check(ctx: *anyopaque, word: Text) bool {
     var wrong: ?*Object = null;
     // Not an error and no object after the last one.
     if (call(list, place.next, .{@as(*?*Object, &wrong)}) < 0) return true;
-    release(wrong orelse return true);
-    return false;
+    const found = wrong orelse return true;
+    defer release(found);
+    // Zero if there is nothing to correct.
+    var action: u32 = 1;
+    return call(found, place.corrective_action, .{@as(*u32, &action)}) >= 0 and action == 0;
 }
 
 fn suggest(ctx: *anyopaque, a: std.mem.Allocator, word: Text, max: usize) error{OutOfMemory}![]const Text {

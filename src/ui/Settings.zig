@@ -17,6 +17,7 @@ const PushRules = @import("../client/PushRules.zig");
 const Sections = @import("Sections.zig");
 const CallSettings = @import("CallSettings.zig");
 const Spellcheck = @import("Spellcheck.zig");
+const shortcuts = @import("../shortcuts.zig");
 const Controller = @import("../calls/Controller.zig");
 const Palette = design.Palette;
 const Settings = @This();
@@ -991,7 +992,7 @@ fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
         .{ sys.t("Command palette"), sys.keys("Shift+P") },
         .{ sys.t("Find in the open room, or search messages"), sys.keys("F") },
         .{ sys.t("Commands (at the start of a message)"), "/" },
-        .{ sys.t("Correct the word at the cursor"), sys.keys(".") },
+        .{ sys.t("Correct the word at the cursor"), if (shortcuts.spellingKey(sys.os) == ';') sys.keys(";") else sys.keys(".") },
         .{ sys.t("Filter rooms"), sys.keys("Shift+F") },
         .{ sys.t("Open settings"), sys.keys(",") },
         .{ sys.t("Close what is open"), sys.t("Escape") },

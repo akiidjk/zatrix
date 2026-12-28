@@ -180,7 +180,8 @@ pub const Words = struct {
             const point = decode(text[self.at..]);
             const after = self.at + point.len;
             if (isLetter(point.value)) {
-                letters += 1;
+                // An accent of its own belongs to the letter before it.
+                if (point.value < 0x300 or point.value > 0x36f) letters += 1;
             } else if (point.value < 0x80 and (std.ascii.isDigit(@intCast(point.value)) or point.value == '_')) {
                 // Emphasis can have underscores around it.
                 if (point.value != '_') is_name = true;
@@ -245,7 +246,8 @@ fn proseLen(chunk: Text) usize {
         }
         if (i > 0 and std.ascii.isAlphanumeric(chunk[i - 1])) continue;
         switch (ch) {
-            '#' => if (rest.len > 1) return i,
+            // `$` begins the ID of an event.
+            '#', '$' => if (rest.len > 1) return i,
             // The ID of a room can have no server, and is long then.
             '!' => if (rest.len > 1 and std.ascii.isAlphanumeric(rest[1]) and (rest.len > 30 or std.mem.findScalar(u8, rest, ':') != null)) return i,
             else => for ([_]Text{ "matrix:", "mailto:", "www." }) |prefix| {
@@ -296,7 +298,7 @@ fn fence(line: Text) ?struct { mark: u8, len: usize, rest: Text } {
 /// Enchant 2, loaded at runtime, which finds the dictionaries of Hunspell, Aspell and others. The words
 /// of the user are in its own folder.
 const Enchant = struct {
-    api: Api,
+    api: *const Api,
     broker: *anyopaque,
     dictionary: *anyopaque,
 
@@ -319,13 +321,27 @@ const Enchant = struct {
 
     const vtable: SpellChecker.VTable = .{ .check = check, .suggest = suggest, .add = add, .ignore = ignore, .deinit = close };
 
-    fn open(language: Language) SpellChecker {
-        // It stays loaded, as GLib does not come out again.
-        const library = std.c.dlopen("libenchant-2.so.2", .{ .LAZY = true }) orelse return .unavailable;
-        var api: Api = undefined;
-        inline for (comptime std.meta.fieldNames(Api)) |name| {
-            @field(api, name) = @ptrCast(@alignCast(std.c.dlsym(library, name) orelse return .unavailable));
+    var mutex: std.atomic.Mutex = .unlocked;
+    /// Of the library, once it was found. It stays loaded, as GLib does not come out again.
+    var loaded: ?Api = null;
+
+    fn load() ?*const Api {
+        // One job opens dictionaries, so nobody waits here in the app.
+        while (!mutex.tryLock()) std.atomic.spinLoopHint();
+        defer mutex.unlock();
+        if (loaded == null) {
+            const library = std.c.dlopen("libenchant-2.so.2", .{ .LAZY = true }) orelse return null;
+            var api: Api = undefined;
+            inline for (comptime std.meta.fieldNames(Api)) |name| {
+                @field(api, name) = @ptrCast(@alignCast(std.c.dlsym(library, name) orelse return null));
+            }
+            loaded = api;
         }
+        return &loaded.?;
+    }
+
+    fn open(language: Language) SpellChecker {
+        const api = load() orelse return .unavailable;
         const broker = api.enchant_broker_init() orelse return .unavailable;
         var buffer: Language.Buffer = undefined;
         for (language.candidates(&buffer, '_')) |tag| {

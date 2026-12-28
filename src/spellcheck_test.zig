@@ -37,6 +37,8 @@ test "words are found with their accents and apostrophes, and without what is ar
     try expectWords("perché città\nnaïve e\u{301}te\u{301}", &.{ "perché", "città", "naïve", "e\u{301}te\u{301}" });
     try expectWords("well-known and/or привет 🎉party🎉", &.{ "well", "known", "and", "or", "привет", "party" });
     // One letter says nothing, and these scripts have no spaces between words.
+    // An accent of its own is no second one.
+    try expectWords("è e\u{300} o\u{302}\u{301}", &.{});
     try expectWords("a I x 日本語 ภาษา ×÷ … — «già»", &.{"già"});
     try expectWords("bro\xffken \xe2\x82", &.{ "bro", "ken" });
     try expectWords("**bold** _slanted_ ~~gone~~", &.{ "bold", "slanted", "gone" });
@@ -57,6 +59,7 @@ test "addresses, Matrix identifiers and commands are left out" {
     try expectWords("(@wrng) wrng.usr@srvr.test mailto:wrng www.wrng.test mxc://srvr/wrng", &.{});
     // The IDs of rooms of version 12 have no server.
     try expectWords("!31hneApxJ_1o-63DmFrpeqnkFfWppnzWso1JvH3ogLM good!", &.{"good"});
+    try expectWords("$wrng:srvr.test ($Wrng-evnt_id) and $-wrng costs", &.{ "and", "costs" });
     try expectWords("# Title", &.{"Title"});
     try expectWords("/topic Nwe things", &.{ "Nwe", "things" });
     try expectWords("//wrng /usr/lib text", &.{"text"});
@@ -124,6 +127,8 @@ const guesses = [_]spellcheck.Fake.Entry{
     .{ .word = "teh", .guesses = &.{ "the", "ten", "tea" } },
     .{ .word = "wrold", .guesses = &.{"world"} },
     .{ .word = "zatrix", .guesses = &.{} },
+    .{ .word = "perche", .guesses = &.{"perché"} },
+    .{ .word = "cittá", .guesses = &.{"città"} },
 };
 
 const Fixture = struct {
@@ -270,6 +275,97 @@ test "the keyboard corrects a word, and Escape closes the suggestions first" {
     f.app.frame();
     try expectEqualStrings("ten end", f.draft().text());
     try f.expectCaret(3, 3);
+}
+
+test "the shortcut brings back what Escape closed" {
+    var f: Fixture = undefined;
+    try f.start();
+    defer f.deinit();
+    f.typed("teh end");
+    f.select(1, 1);
+    f.app.escape();
+    try expect(!f.app.tester.hasText("the"));
+    _ = f.app.tester.shortcut(.{ .key = '.', .cmd = true });
+    f.app.frame();
+    try expect(f.app.tester.hasText("the"));
+    try expect(f.app.tester.ctx.focus != f.draft().last_id);
+    f.app.tester.key(.enter);
+    f.app.frame();
+    try expectEqualStrings("the end", f.draft().text());
+
+    // Not for a word that is right.
+    _ = f.app.tester.shortcut(.{ .key = '.', .cmd = true });
+    f.app.frame();
+    try expect(!f.app.tester.hasText("Add to dictionary"));
+}
+
+test "macOS has its own shortcut, as Cmd+. cancels there" {
+    var f: Fixture = undefined;
+    try f.start();
+    defer f.deinit();
+    f.app.state.os = .macos;
+    f.typed("teh end");
+    f.select(1, 1);
+    _ = f.app.tester.shortcut(.{ .key = '.', .cmd = true });
+    f.app.frame();
+    try f.expectCaret(1, 1);
+    _ = f.app.tester.shortcut(.{ .key = ';', .cmd = true });
+    f.app.frame();
+    try expect(f.app.tester.ctx.focus != f.draft().last_id);
+    f.app.tester.key(.enter);
+    f.app.frame();
+    try expectEqualStrings("the end", f.draft().text());
+}
+
+test "a replacement of another length in bytes keeps the caret and the selection" {
+    var f: Fixture = undefined;
+    try f.start();
+    defer f.deinit();
+    const before = "è perche sì";
+    const after = "è perché sì";
+    f.typed(before);
+    const start = "è ".len;
+    // Inside the word, the caret goes to its end.
+    f.select(start + 2, start + 2);
+    try f.press("Replace with perché");
+    try expectEqualStrings(after, f.draft().text());
+    try f.expectCaret(start + "perché".len, start + "perché".len);
+
+    f.draft().set(before);
+    f.select(start + "perche".len, start);
+    try f.press("Replace with perché");
+    try expectEqualStrings(after, f.draft().text());
+    try f.expectCaret(start + "perché".len, start);
+
+    f.draft().set("cittá è");
+    // A word that the caret is at the end of right away counts as not done.
+    f.select(0, 0);
+    f.select("cittá".len, "cittá".len);
+    try f.press("Replace with città");
+    try expectEqualStrings("città è", f.draft().text());
+    try f.expectCaret("città".len, "città".len);
+}
+
+test "an edit has suggestions too" {
+    var f: Fixture = undefined;
+    try f.start();
+    defer f.deinit();
+    const actions = &f.app.state.workspace.message_actions;
+    f.typed("teh end");
+    f.app.tester.key(.enter);
+    try f.app.waitText("teh end");
+    for (0..2000) |_| {
+        f.app.tester.key(.up);
+        f.app.frame();
+        if (actions.mode == .edit) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.NoEdit;
+    try f.expectMarked(&.{"teh"});
+    actions.edit_buffer.want_selection = .{ 1, 1 };
+    f.app.frame();
+    try f.press("Replace with the");
+    try expectEqualStrings("the end", actions.edit_buffer.text());
+    try expect(actions.mode == .edit);
 }
 
 test "a word is ignored until sign-out, or stays in the dictionary" {
@@ -432,9 +528,12 @@ test "Enchant checks with a dictionary of the user" {
 test "the dictionary of macOS and Windows knows English" {
     if (builtin.os.tag != .macos and builtin.os.tag != .windows) return error.SkipZigTest;
     // The app has it from NanoUI.
-    if (builtin.os.tag == .windows) _ = struct {
+    const com = struct {
         extern "ole32" fn OleInitialize(?*anyopaque) callconv(.winapi) i32;
-    }.OleInitialize(null);
+        extern "ole32" fn OleUninitialize() callconv(.winapi) void;
+    };
+    const has_com = builtin.os.tag == .windows and com.OleInitialize(null) >= 0;
+    defer if (has_com) com.OleUninitialize();
     const checker = spellcheck.open(.choose(.en, ""));
     if (!checker.isAvailable()) return error.SkipZigTest;
     defer checker.deinit();

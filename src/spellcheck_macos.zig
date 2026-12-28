@@ -89,6 +89,8 @@ fn ignore(ctx: *anyopaque, word: Text) void {
 
 fn close(ctx: *anyopaque) void {
     const self = of(ctx);
+    const pool: objc.Pool = .push();
+    defer pool.pop();
     objc.msg(void, self.shared, "closeSpellDocumentWithTag:", .{self.tag});
     if (self.language) |name| objc.release(name);
     gpa.destroy(self);

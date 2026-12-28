@@ -6,6 +6,7 @@ const std = @import("std");
 const ui = @import("nanoui").ui;
 const i18n = @import("../i18n.zig");
 const design = @import("../design.zig");
+const shortcuts = @import("../shortcuts.zig");
 const spellcheck = @import("../spellcheck.zig");
 const ByteRange = spellcheck.ByteRange;
 const Text = []const u8;
@@ -239,10 +240,19 @@ pub fn escape(self: *Spellcheck, c: *ui.Context) bool {
 /// Shows the suggestions for the word at the caret. Call it where they go, before the field.
 pub fn view(self: *Spellcheck, c: *ui.Context, sys: design.System, field: *ui.TextBuffer) void {
     if (!self.checker.isAvailable() or field.last_id == 0 or field.last_id != self.field) return;
-    const range = self.target orelse return;
+    if (self.target == null and self.dismissed == null) return;
     const text = field.text();
     // Changed since. The field says what holds now.
     if (hashOf(text) != self.hash) return;
+    const is_asked = c.focus == self.field and takeShortcut(c, sys.os);
+    if (is_asked and self.target == null) {
+        self.target = for (self.marks[0..self.count]) |marked| {
+            if (marked.start == self.dismissed) break marked;
+        } else null;
+        self.dismissed = null;
+    }
+    const range = self.target orelse return;
+    if (range.start > range.end or range.end > text.len) return;
     const has_focus = std.mem.findScalar(u64, self.buttons[0..self.button_count], c.focus) != null;
     // A press takes the keyboard from the field before the click is done.
     if (c.focus != self.field and !has_focus and !self.is_hovered) {
@@ -260,7 +270,7 @@ pub fn view(self: *Spellcheck, c: *ui.Context, sys: design.System, field: *ui.Te
     self.button_count = 0;
     ui.text(c, sys.t("Spelling:"), .{ .size = 11, .color = sys.tokens.on_surface_variant });
     var chosen: ?Text = null;
-    for (self.guesses) |guessed| {
+    for (self.guesses[0..@min(self.guesses.len, max_guesses)]) |guessed| {
         // A dictionary has no long words, but it is not ours.
         const shown = design.clipTo(guessed, 40);
         if (self.button(c, shown, sys.fmt(c, "Replace with {s}", .{shown}), .secondary)) chosen = guessed;
@@ -269,7 +279,7 @@ pub fn view(self: *Spellcheck, c: *ui.Context, sys: design.System, field: *ui.Te
     const is_added = self.button(c, sys.t("Add to dictionary"), sys.t("Add to dictionary"), .ghost);
     const is_ignored = self.button(c, sys.t("Ignore"), sys.t("Ignore"), .ghost);
     if (self.has_failed) ui.text(c, sys.t("Could not add the word to the dictionary."), .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
-    if (c.focus == self.field and c.shortcut(.{ .key = '.', .cmd = true })) {
+    if (is_asked) {
         c.focus = self.buttons[0];
         c.changed = true;
     }
@@ -287,6 +297,12 @@ pub fn view(self: *Spellcheck, c: *ui.Context, sys: design.System, field: *ui.Te
         self.checker.ignoreWord(word);
         self.learned(field);
     }
+}
+
+/// Some layouts have the semicolon on Shift.
+fn takeShortcut(c: *ui.Context, os: shortcuts.Os) bool {
+    const key = shortcuts.spellingKey(os);
+    return c.shortcut(.{ .key = key, .cmd = true }) or key == ';' and c.shortcut(.{ .key = key, .cmd = true, .shift = true });
 }
 
 fn button(self: *Spellcheck, c: *ui.Context, label: Text, name: Text, variant: @FieldType(ui.ButtonOptions, "variant")) bool {
