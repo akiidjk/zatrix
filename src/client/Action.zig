@@ -8,6 +8,7 @@ const Crypto = @import("Crypto.zig");
 const Recorder = @import("../Recorder.zig");
 pub const Relations = @import("Relations.zig");
 const EventSource = @import("EventSource.zig");
+const Locations = @import("Locations.zig");
 const PushRules = @import("PushRules.zig");
 const Moderation = @import("Moderation.zig");
 const Search = @import("Search.zig");
@@ -151,6 +152,9 @@ pub const Request = union(enum) {
     save_media: struct { source: matrix.media_events.Source, path: Text, overwrite: bool = false },
     send_media: SendMedia,
     send_relation: SendRelation,
+    start_live_location: Locations.Start,
+    /// Ends all that the user shares live in the room.
+    stop_live_location: struct { room_id: Text },
     redact_event: RedactEvent,
     /// An event of a call. Goes before everything that waits.
     send_call: CallSignaling.Send,
@@ -262,13 +266,18 @@ pub const SendMedia = struct {
     /// Content that is in no file and must not get into one, as a pasted picture.
     bytes: ?Text = null,
     msgtype: matrix.media_events.MediaMsgType = .file,
+    /// Empty if it is not known.
     content_type: Text = "application/octet-stream",
+    /// Known without the file only for a sticker.
+    size: ?u64 = null,
     caption: ?Text = null,
     width: ?u64 = null,
     height: ?u64 = null,
     duration_ms: ?u64 = null,
     /// Makes a sound a voice message.
     waveform: ?Recorder.Waveform = null,
+    /// Sends the picture at this `mxc:` address as a sticker. There is no `path` then.
+    sticker: ?Text = null,
     /// Set by the worker once the file is uploaded. A retried action then sends only the event.
     uploaded: ?matrix.media_events.MediaContent = null,
     transaction_id: [32]u8 = @splat('0'),
@@ -280,8 +289,10 @@ pub const SendMedia = struct {
 pub const SendRelation = struct {
     room_id: Text,
     kind: Relations.Kind,
-    /// Empty for reactions and polls.
+    /// Empty for reactions, polls and places.
     body: Text = "",
+    /// What the body looks like, if the sender knows more than its Markdown says.
+    html: ?Text = null,
     /// Set by the worker. A retried action keeps it, so the server drops a duplicate.
     transaction_id: ?[32]u8 = null,
 };
@@ -388,6 +399,8 @@ pub const Failure = struct {
         encryption_unknown,
         /// The verification is unknown or out of order, or another device holds the cross-signing identity.
         invalid_state,
+        /// The live share was stopped or replaced, or its time is over.
+        share_over,
         /// The room has no usable `m.room.power_levels` to change.
         unusable_power_levels,
         wrong_recovery_key,
@@ -423,6 +436,7 @@ pub const Failure = struct {
                 .encrypted_room => i18n.mark("the room is encrypted"),
                 .encryption_unknown => i18n.mark("the server did not say if the room is encrypted"),
                 .invalid_state => i18n.mark("not possible right now"),
+                .share_over => i18n.mark("this share is over"),
                 .unusable_power_levels => i18n.mark("the permissions of the room cannot be read"),
                 .wrong_recovery_key => i18n.mark("wrong recovery key"),
                 .hash_mismatch => i18n.mark("the file is damaged"),

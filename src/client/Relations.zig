@@ -2,6 +2,7 @@
 const std = @import("std");
 const matrix = @import("matrix");
 const Markdown = @import("Markdown.zig");
+const Locations = @import("Locations.zig");
 const Polls = @import("Polls.zig");
 const Text = []const u8;
 
@@ -11,12 +12,16 @@ pub const Target = struct { event_id: Text, sender: Text };
 pub const Kind = union(enum) {
     reply: Target,
     edit: Edit,
-    reaction: struct { event_id: Text, key: Text },
+    /// A custom emoji has its `mxc:` address as the key, and a name for clients that cannot show it.
+    reaction: struct { event_id: Text, key: Text, shortcode: ?Text = null },
     thread: Thread,
     poll_start: Polls.Draft,
     poll_edit: Polls.Edit,
     poll_response: Polls.Response,
     poll_end: Polls.End,
+    location: Locations.Draft,
+    /// Of a live share.
+    position: Locations.Position,
 
     pub const Edit = struct {
         /// The original event, never one of its edits.
@@ -37,12 +42,13 @@ pub const Kind = union(enum) {
 
     pub fn eventType(self: Kind) Text {
         return switch (self) {
-            .reply, .edit, .thread => "m.room.message",
+            .reply, .edit, .thread, .location => "m.room.message",
             .reaction => "m.reaction",
             .poll_start => |draft| Polls.eventType(.start, draft.unstable),
             .poll_edit => |edit| Polls.eventType(.start, edit.draft.unstable),
             .poll_response => |response| Polls.eventType(.response, response.unstable),
             .poll_end => |end| Polls.eventType(.end, end.unstable),
+            .position => Locations.position_type,
         };
     }
 };
@@ -50,20 +56,23 @@ pub const Kind = union(enum) {
 const InReplyTo = struct { event_id: Text };
 const Mentions = matrix.send.Mentions;
 
-/// Content JSON of `kind`. `body` is ignored for reactions and polls, and `me` is never added to the mentions. Pass an arena.
-pub fn content(a: std.mem.Allocator, kind: Kind, body: Text, me: Text) error{OutOfMemory}![]u8 {
+/// Content JSON of `kind`. `body` is ignored for reactions, polls and places, `formatted` replaces the HTML of its Markdown, and `me` is never added to the mentions. Pass an arena.
+pub fn content(a: std.mem.Allocator, kind: Kind, body: Text, formatted: ?Text, me: Text) error{OutOfMemory}![]u8 {
     switch (kind) {
         .reaction => |reaction| return stringify(a, .{
             .@"m.relates_to" = .{ .rel_type = "m.annotation", .event_id = reaction.event_id, .key = reaction.key },
+            .shortcode = reaction.shortcode,
         }),
         .poll_start => |draft| return Polls.startJson(a, draft),
         .poll_edit => |edit| return Polls.editJson(a, edit),
         .poll_response => |response| return Polls.responseJson(a, response),
         .poll_end => |end| return Polls.endJson(a, end),
+        .location => |draft| return Locations.json(a, draft),
+        .position => |position| return Locations.positionJson(a, position),
         .reply, .edit, .thread => {},
     }
     const document = try Markdown.parse(a, body);
-    const html = try Markdown.html(a, document, body);
+    const html = formatted orelse try Markdown.html(a, document, body);
     const format: ?Text = if (html == null) null else "org.matrix.custom.html";
     return switch (kind) {
         .reply => |to| stringify(a, .{
@@ -110,7 +119,7 @@ pub fn content(a: std.mem.Allocator, kind: Kind, body: Text, me: Text) error{Out
                 .@"m.relates_to" = .{ .rel_type = "m.replace", .event_id = edit.event_id },
             });
         },
-        .reaction, .poll_start, .poll_edit, .poll_response, .poll_end => unreachable,
+        .reaction, .poll_start, .poll_edit, .poll_response, .poll_end, .location, .position => unreachable,
     };
 }
 
@@ -141,7 +150,7 @@ const Decoded = struct {
         var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
         errdefer arena.deinit();
         const a = arena.allocator();
-        const json = try content(a, kind, body, "@me:x");
+        const json = try content(a, kind, body, null, "@me:x");
         const event = try std.fmt.allocPrint(a, "{{\"type\":\"{s}\",\"content\":{s}}}", .{ kind.eventType(), json });
         const value = try std.json.parseFromSliceLeaky(std.json.Value, a, event, .{});
         return .{ .arena = arena, .content = value.object.get("content").?, .relation = matrix.relations.decode(value) };

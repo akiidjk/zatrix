@@ -20,6 +20,8 @@ In an encrypted room a call event is encrypted or not sent. If that fails, or no
 
 A direct connection shows the other person the address of this device. **Always use a relay** under **Settings → Audio & Video** prevents that, and a call then fails if the homeserver offers no relay. Nothing contacts the other side before the user accepts a call, and the microphone and the camera stay off until then.
 
+Zatrix never reads the position of the device. A location is what the user types. The homeserver sees that somebody shares live and for how long, also in an encrypted room, where the positions are encrypted. **Open in map** gives the coordinates to openstreetmap.org, and nothing contacts it before.
+
 The media helper runs outside of the app and gets TURN credentials and session descriptions, but no Matrix access token. The app checks all it answers and trusts no size in the shared memory. The helper has no sandbox yet. It needs one before it takes media from other people.
 
 Call rooms are not end-to-end encrypted. The call server can hear and see everything, and the lobby and the dialog that creates such a room say so. In an encrypted room, or where nobody can say whether it is encrypted, Zatrix does not join. Zatrix only connects to call servers that the homeserver of the user offers, over HTTPS and never on a loopback or private address. The address is checked before the connection, so DNS rebinding between the two remains possible. The call server gets an OpenID token and no Matrix access token. Its tokens stay in memory, are never logged, and are wiped after the call. Who is connected there without being in the call of the room is neither played nor shown, and the user gets a warning, as they may listen.
