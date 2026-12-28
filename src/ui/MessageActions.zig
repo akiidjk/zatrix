@@ -128,6 +128,8 @@ pub const Wish = enum { source, report, edit_poll, end_poll, update_share, stop_
 
 pub const Sticker = struct {
     arena: std.heap.ArenaAllocator,
+    /// Where it was chosen. It goes to no other room.
+    room: Text,
     image: Inbox.Emotes.Image,
 
     pub fn deinit(self: *Sticker) void {
@@ -208,6 +210,11 @@ pub fn cancel(self: *MessageActions) void {
 pub fn roomChanged(self: *MessageActions) void {
     self.cancel();
     self.closeMenu();
+    // What was chosen for the old room is not for the next one.
+    if (self.insert) |insert| gpa.free(insert.text);
+    self.insert = null;
+    if (self.sticker) |*sticker| sticker.deinit();
+    self.sticker = null;
     self.revealed.clearRetainingCapacity();
     self.notice = null;
 }
@@ -875,15 +882,15 @@ pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void 
                 self.closeMenu();
             },
             .custom => |image| {
-                self.setInsert(pane, c.print(":{s}: ", .{image.shortcode}));
+                self.setInsert(pane, c.print(":{s}: ", .{Inbox.Emotes.typedName(c.alloc(), &env.packs, image) catch image.shortcode}));
                 self.closeMenu();
             },
             .sticker => |image| {
                 if (self.sticker) |*old| old.deinit();
                 self.sticker = null;
                 var kept: std.heap.ArenaAllocator = .init(gpa);
-                if (Inbox.Action.clone(kept.allocator(), image)) |copy| {
-                    self.sticker = .{ .arena = kept, .image = copy };
+                if (Inbox.Action.clone(kept.allocator(), .{ image, env.room })) |copy| {
+                    self.sticker = .{ .arena = kept, .image = copy[0], .room = copy[1] };
                 } else |_| kept.deinit();
                 self.closeMenu();
             },

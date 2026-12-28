@@ -187,8 +187,12 @@ fn untilOf(content: Value, sent: i64) ?i64 {
     const live = field(content, "live") orelse return null;
     if (live != .bool or !live.bool) return null;
     const timeout = integer(field(content, "timeout")) orelse return null;
-    // One from the future would never end.
-    return @min(integer(either(content, "ts")) orelse sent, sent) +| @max(0, timeout);
+    return startOf(content, sent) +| @max(0, timeout);
+}
+
+/// One from the future would never end.
+fn startOf(content: Value, sent: i64) i64 {
+    return @min(integer(either(content, "ts")) orelse sent, sent);
 }
 
 /// The live share that the state of the room has for a user.
@@ -198,6 +202,10 @@ pub const Share = struct {
     sent: i64,
     /// Null if it is stopped.
     until: ?i64,
+    event_type: Text = share_types[0],
+    /// As its content says.
+    ts: ?i64 = null,
+    timeout: ?i64 = null,
 
     pub fn isLive(self: Share, now: i64) bool {
         return now < self.until orelse return false;
@@ -218,11 +226,15 @@ pub fn ofRoom(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{Ou
         const event = doc.value;
         if (!std.mem.eql(u8, string(event, "sender") orelse continue, key.state_key)) continue;
         const sent = integer(field(event, "origin_server_ts")) orelse continue;
+        const content = field(event, "content") orelse .null;
         try shares.append(a, .{
+            .event_type = try a.dupe(u8, key.event_type),
+            .ts = integer(either(content, "ts")),
+            .timeout = integer(field(content, "timeout")),
             .user_id = try a.dupe(u8, key.state_key),
             .event_id = try a.dupe(u8, string(event, "event_id") orelse continue),
             .sent = sent,
-            .until = untilOf(field(event, "content") orelse .null, sent),
+            .until = untilOf(content, sent),
         });
     }
     return shares.items;
@@ -231,9 +243,10 @@ pub fn ofRoom(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{Ou
 /// The events of the timeline that belong to live shares.
 pub const Beacons = struct {
     by_share: std.StringHashMapUnmanaged(std.ArrayList(Beacon)) = .empty,
-    /// The last share of each user, by its place in the timeline.
-    last: std.StringHashMapUnmanaged(usize) = .empty,
+    /// The shares that each user started or stopped, by their places in the timeline.
+    changes: std.StringHashMapUnmanaged(std.ArrayList(usize)) = .empty,
 
+    /// `ts` is what the sender wrote.
     const Beacon = struct { sender: Text, sent: i64, ts: i64, order: usize, point: Point };
 
     /// `event` is decrypted, and a later one has a higher `order`. Skips what belongs to no share.
@@ -243,9 +256,8 @@ pub const Beacons = struct {
         if (isShare(kind)) {
             // Also a deleted one took the place of the one before.
             if (!std.mem.eql(u8, string(event, "state_key") orelse return, sender)) return;
-            const slot = try self.last.getOrPutValue(a, sender, order);
-            slot.value_ptr.* = @max(slot.value_ptr.*, order);
-            return;
+            const slot = try self.changes.getOrPutValue(a, sender, .empty);
+            return slot.value_ptr.append(a, order);
         }
         if (redacted or !contains(&beacon_types, kind)) return;
         const content = field(event, "content") orelse return;
@@ -255,7 +267,7 @@ pub const Beacons = struct {
         const sent = integer(field(event, "origin_server_ts")) orelse return;
         const point = parseUri(string(either(content, "location") orelse return, "uri") orelse return) orelse return;
         const slot = try self.by_share.getOrPutValue(a, share, .empty);
-        try slot.value_ptr.append(a, .{ .sender = sender, .sent = sent, .ts = @min(integer(either(content, "ts")) orelse sent, sent), .order = order, .point = point });
+        try slot.value_ptr.append(a, .{ .sender = sender, .sent = sent, .ts = integer(either(content, "ts")) orelse sent, .order = order, .point = point });
     }
 
     /// The share that the event at `order` started, with its last position. Null if it started none.
@@ -266,21 +278,30 @@ pub const Beacons = struct {
         const content = field(event, "content") orelse return null;
         const sent = integer(field(event, "origin_server_ts")) orelse return null;
         const until = untilOf(content, sent) orelse return null;
+        // Where the next change of the sender is in the timeline, and when one was that a gap hides.
+        var next: ?usize = null;
+        if (self.changes.get(sender)) |orders| for (orders.items) |at| {
+            if (at > order) next = @min(next orelse at, at);
+        };
+        var replaced: ?i64 = null;
+        for (shares) |share| {
+            if (std.mem.eql(u8, share.user_id, sender) and !std.mem.eql(u8, share.event_id, event_id) and share.sent > sent) replaced = @min(replaced orelse share.sent, share.sent);
+        }
+        const began = startOf(content, sent);
         var best: ?Beacon = null;
         if (self.by_share.get(event_id)) |list| for (list.items) |beacon| {
-            if (!std.mem.eql(u8, beacon.sender, sender) or beacon.sent > until) continue;
+            if (!std.mem.eql(u8, beacon.sender, sender) or beacon.sent > until or beacon.ts < began or beacon.ts > until) continue;
+            if (next) |at| if (beacon.order > at) continue;
+            if (replaced) |at| if (beacon.sent > at) continue;
             if (best) |old| if (beacon.ts < old.ts or (beacon.ts == old.ts and beacon.order < old.order)) continue;
             best = beacon;
         };
-        const ended = (self.last.get(sender) orelse order) > order or for (shares) |share| {
-            if (std.mem.eql(u8, share.user_id, sender) and !std.mem.eql(u8, share.event_id, event_id) and share.sent > sent) break true;
-        } else false;
         return .{
             .point = if (best) |beacon| beacon.point else null,
             .description = try described(a, content),
             .asset = assetOf(content),
             .ts = if (best) |beacon| beacon.ts else null,
-            .live = .{ .until = until, .ended = ended },
+            .live = .{ .until = until, .ended = next != null or replaced != null },
         };
     }
 };
@@ -297,9 +318,11 @@ pub const Start = struct {
     ts: i64,
     /// Of the first position.
     transaction_id: [32]u8,
-    /// The event that started it. Set by the worker, so that a second try does not start another one.
-    share: ?Text = null,
+    /// Set by the worker, so that a second try does not start another one.
+    started: ?Started = null,
 };
+/// A share by its event, and what that says.
+pub const Started = struct { share: Text, ts: i64, timeout_ms: i64 };
 
 pub const position_type = beacon_types[0];
 
@@ -338,8 +361,8 @@ fn stringify(a: std.mem.Allocator, value: anytype) error{OutOfMemory}![]u8 {
 
 /// Starts a share, unless an earlier try did. State events are never encrypted, so this one has no
 /// position. Null if it is started.
-pub fn start(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: *const matrix.auth.Session, request: *Start) !?Action.Outcome {
-    if (request.share != null) return null;
+pub fn start(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: *const matrix.auth.Session, rooms: *const matrix.SyncStore, request: *Start) !?Action.Failure {
+    if (request.started) |started| return refusal(io, a, http, session, rooms, request.room_id, started.share, started);
     const content = try stringify(a, .{
         .live = true,
         .timeout = request.timeout_ms,
@@ -347,10 +370,47 @@ pub fn start(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session
         .@"org.matrix.msc3488.asset" = .{ .type = "m.self" },
     });
     switch (try matrix.rooms.putState(http, a, session, .{ .room_id = request.room_id, .event_type = share_types[0], .state_key = session.user_id, .content = content }, .{})) {
-        .sent => |sent| request.share = sent.event_id,
-        .failed => |reason| return .{ .failed = .from(reason, io) },
+        .sent => |sent| request.started = .{ .share = sent.event_id, .ts = request.ts, .timeout_ms = request.timeout_ms },
+        .failed => |reason| return .from(reason, io),
     }
     return null;
+}
+
+/// Why the own share takes no more positions, or null if it does. The store can be behind, so the
+/// server is asked too. `started` stands for a share that no sync has brought yet.
+pub fn refusal(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: *const matrix.auth.Session, rooms: *const matrix.SyncStore, room_id: Text, share: Text, started: ?Started) !?Action.Failure {
+    const over: Action.Failure = .{ .kind = .share_over };
+    var event_type: Text = share_types[0];
+    var ts: ?i64 = if (started) |known| known.ts else null;
+    var timeout: ?i64 = if (started) |known| known.timeout_ms else null;
+    var until: ?i64 = if (started) |known| known.ts +| known.timeout_ms else null;
+    if (rooms.rooms.getPtr(room_id)) |room| {
+        const shares = try ofRoom(a, room);
+        const known: ?Share = for (shares) |other| {
+            if (std.mem.eql(u8, other.event_id, share) and std.mem.eql(u8, other.user_id, session.user_id)) break other;
+        } else null;
+        if (known) |own| {
+            // Clients with the stable and with the unstable name do not replace each other's state.
+            for (shares) |other| if (std.mem.eql(u8, other.user_id, own.user_id) and other.sent > own.sent) return over;
+            event_type, ts, timeout, until = .{ own.event_type, own.ts, own.timeout, own.until orelse return over };
+        }
+    }
+    if (std.Io.Clock.real.now(io).toMilliseconds() >= until orelse return over) return over;
+    const bytes = switch (try matrix.rooms.getState(http, a, session, .{ .room_id = room_id, .event_type = event_type, .state_key = session.user_id }, .{})) {
+        .content => |bytes| bytes,
+        .failed => |reason| {
+            const failure: Action.Failure = .from(reason, io);
+            return if (failure.kind == .not_found) over else failure;
+        },
+    };
+    const current = std.json.parseFromSliceLeaky(Value, a, bytes, .{ .parse_numbers = false }) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => .{ .kind = .invalid_response },
+    };
+    const live = field(current, "live") orelse return over;
+    // The answer does not name its event.
+    const is_same = integer(either(current, "ts")) == ts and integer(field(current, "timeout")) == timeout;
+    return if (live == .bool and live.bool and is_same) null else over;
 }
 
 /// Ends every live share of the user in the room, also one that another client started.
@@ -472,6 +532,38 @@ test "a live share has the last position of its sender, until it is stopped, rep
     // Deleted or not, the next one took its place.
     try beacons.add(a, try parsed(a, "{\"type\":\"m.beacon_info\",\"state_key\":\"@bob:x\",\"sender\":\"@bob:x\",\"origin_server_ts\":700,\"content\":{}}"), 20, true);
     try std.testing.expect(!(try beacons.location(a, info, "$s", 1, &.{})).?.isLive(500));
+}
+
+test "positions from before a share, after its end or after the next change do not count" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const info = try parsed(a, "{\"type\":\"m.beacon_info\",\"state_key\":\"@bob:x\",\"sender\":\"@bob:x\",\"origin_server_ts\":100,\"content\":{\"live\":true,\"timeout\":1000,\"m.ts\":100}}");
+    const Case = struct { sent: i64, ts: i64, counts: bool, order: usize = 2 };
+    for ([_]Case{
+        .{ .sent = 200, .ts = 100, .counts = true },
+        .{ .sent = 1100, .ts = 1100, .counts = true },
+        .{ .sent = 200, .ts = 99, .counts = false },
+        .{ .sent = 200, .ts = 1101, .counts = false },
+        .{ .sent = 1101, .ts = 1100, .counts = false },
+        // The share stops at 5 in the timeline, and at 700 by the state.
+        .{ .sent = 650, .ts = 650, .counts = false, .order = 6 },
+        .{ .sent = 701, .ts = 650, .counts = false, .order = 4 },
+        .{ .sent = 650, .ts = 650, .counts = true, .order = 4 },
+    }) |case| {
+        var beacons: Beacons = .{};
+        try beacons.add(a, info, 1, false);
+        const text = try std.fmt.allocPrint(a, "{{\"type\":\"m.beacon\",\"sender\":\"@bob:x\",\"origin_server_ts\":{d},\"content\":{{\"m.relates_to\":{{\"rel_type\":\"m.reference\",\"event_id\":\"$s\"}},\"m.location\":{{\"uri\":\"geo:1,1\"}},\"m.ts\":{d}}}}}", .{ case.sent, case.ts });
+        try beacons.add(a, try parsed(a, text), case.order, false);
+        var shares: []const Share = &.{};
+        if (case.order > 2) {
+            shares = &.{.{ .user_id = "@bob:x", .event_id = "$stop", .sent = 700, .until = null }};
+            for ([_]usize{ 9, 5 }) |order| try beacons.add(a, info, order, false);
+        }
+        const shared = (try beacons.location(a, info, "$s", 1, shares)).?;
+        try expectEqual(case.counts, shared.point != null);
+        try expectEqual(case.order > 2, shared.live.?.ended);
+    }
 }
 
 test "a share of somebody else, a stopped one and one from the future are not live" {

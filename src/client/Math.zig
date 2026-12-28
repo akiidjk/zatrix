@@ -275,6 +275,9 @@ const Typesetter = struct {
             },
             .not => {
                 t.blanks();
+                if (t.depth == max_depth) return line.put(t.s[start..t.i], .ord);
+                t.depth += 1;
+                defer t.depth -= 1;
                 var next: Line = .{ .a = t.a, .tight = true };
                 if (t.i < t.s.len and std.mem.findScalar(u8, "}&", t.s[t.i]) == null and !t.ends("\\\\") and !t.ends("\\end") and !t.ends("\\not")) try t.atom(&next);
                 try line.put(try std.mem.concat(t.a, u8, &.{ next.out.items, "\u{338}" }), .rel);
@@ -289,6 +292,9 @@ const Typesetter = struct {
                 var next: Line = .{ .a = t.a, .tight = true };
                 if (t.s[t.i] == '\\') {
                     if (t.ends("\\\\") or t.ends("\\end") or t.ends("\\left") or t.ends("\\right")) return;
+                    if (t.depth == max_depth) return line.put(t.s[start..t.i], .ord);
+                    t.depth += 1;
+                    defer t.depth -= 1;
                     try t.command(&next);
                 } else {
                     const len = std.unicode.utf8ByteSequenceLength(t.s[t.i]) catch 1;
@@ -690,8 +696,24 @@ test "lines of a formula in its own block stay lines" {
     try std.testing.expectEqualStrings("a = b; = c", try render(arena.allocator(), tex, false));
 }
 
+test "commands that nest without braces have the same limit" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]Text{ "\\not\\left", "\\left\\not", "\\not\\hat" }) |pair| {
+        for ([_]usize{ 10, 60 }) |count| {
+            var tex: std.ArrayList(u8) = .empty;
+            for (0..count) |_| try tex.appendSlice(a, pair);
+            try tex.appendSlice(a, " x");
+            // What is deeper shows as written.
+            const shown = try render(a, tex.items, true);
+            try std.testing.expectEqual(count == 60, std.mem.find(u8, shown, "\\") != null);
+        }
+    }
+}
+
 test "a hostile formula takes little time and memory" {
-    for ([_]Text{ "{", "\\frac{", "x^{", "\\sqrt[", "\\begin{matrix}", "}", "\\left", "^", "\\not", "\\hat", "\\text{", "&\\\\", "\\frac", "x_{\\sqrt{" }) |part| {
+    for ([_]Text{ "{", "\\frac{", "x^{", "\\sqrt[", "\\begin{matrix}", "}", "\\left", "^", "\\not", "\\hat", "\\text{", "&\\\\", "\\frac", "x_{\\sqrt{", "\\not\\left", "\\left\\not", "\\not\\hat\\left", "\\not{\\left" }) |part| {
         var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
         defer arena.deinit();
         var tex: [max_source]u8 = undefined;

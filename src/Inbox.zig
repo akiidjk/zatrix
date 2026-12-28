@@ -1617,13 +1617,16 @@ pub const Worker = struct {
         const http = &self.http.?;
         if (action.request == .send_media) return self.sendMediaEvent(io, a, ctx, action.request.send_media);
         switch (action.request) {
-            .send_relation => |*request| return self.sendRelation(io, a, ctx, request),
+            .send_relation => |*request| {
+                if (request.kind == .position) if (try Locations.refusal(io, a, http, ctx.session, &self.client.?.store, request.room_id, request.kind.position.share, null)) |failure| return .{ .failed = failure };
+                return self.sendRelation(io, a, ctx, request);
+            },
             .redact_event => |*request| return self.redactEvent(io, a, ctx, request),
             .start_live_location => |*request| {
-                if (try Locations.start(io, a, http, ctx.session, request)) |failed| return failed;
+                if (try Locations.start(io, a, http, ctx.session, &self.client.?.store, request)) |failure| return .{ .failed = failure };
                 var first: Action.SendRelation = .{
                     .room_id = request.room_id,
-                    .kind = .{ .position = .{ .share = request.share.?, .point = request.point, .ts = request.ts } },
+                    .kind = .{ .position = .{ .share = request.started.?.share, .point = request.point, .ts = request.ts } },
                     .transaction_id = request.transaction_id,
                 };
                 return self.sendRelation(io, a, ctx, &first);

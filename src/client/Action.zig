@@ -399,6 +399,8 @@ pub const Failure = struct {
         encryption_unknown,
         /// The verification is unknown or out of order, or another device holds the cross-signing identity.
         invalid_state,
+        /// The live share was stopped or replaced, or its time is over.
+        share_over,
         /// The room has no usable `m.room.power_levels` to change.
         unusable_power_levels,
         wrong_recovery_key,
@@ -434,6 +436,7 @@ pub const Failure = struct {
                 .encrypted_room => i18n.mark("the room is encrypted"),
                 .encryption_unknown => i18n.mark("the server did not say if the room is encrypted"),
                 .invalid_state => i18n.mark("not possible right now"),
+                .share_over => i18n.mark("this share is over"),
                 .unusable_power_levels => i18n.mark("the permissions of the room cannot be read"),
                 .wrong_recovery_key => i18n.mark("wrong recovery key"),
                 .hash_mismatch => i18n.mark("the file is damaged"),

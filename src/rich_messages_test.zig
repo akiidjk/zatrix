@@ -170,6 +170,69 @@ test "a sticker from the picker is sent as one, and shows without the look of a 
     try expect(!app.tester.hasText("A cat naps · image/png · 80 B"));
 }
 
+test "a sticker or emoji goes only to the room that it was chosen in" {
+    var app: App = undefined;
+    try app.start(1280);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    // Chosen in the frame before the room changes, or for a room that is not the open one.
+    for ([_]struct { chosen_in: Text, next: Text }{ .{ .chosen_in = plain, .next = other }, .{ .chosen_in = plain, .next = other }, .{ .chosen_in = other, .next = plain } }, 0..) |case, index| {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        const chosen_in = try arena.allocator().dupe(u8, case.chosen_in);
+        ws.message_actions.sticker = .{ .room = chosen_in, .image = .{ .shortcode = "nap", .url = "mxc://matrix.test/none", .body = "A cat naps" }, .arena = arena };
+        if (index != 1) {
+            ws.message_actions.insert = .{ .pane = .room, .text = try std.heap.c_allocator.dupe(u8, ":cat_wave: ") };
+            ws.pending_select = try std.heap.c_allocator.dupe(u8, case.next);
+        }
+        app.frame();
+        try std.testing.expectEqualStrings(case.next, ws.selected.?);
+        try expect(ws.message_actions.sticker == null and ws.message_actions.insert == null);
+        try std.testing.expectEqualStrings("", ws.draftFor(case.next).?.text());
+    }
+    ws.draftFor(plain).?.focus();
+    app.frame();
+    app.enter("done");
+    _ = try app.sent(2);
+    try expectEqual(0, app.hub.count("/send/m.sticker/"));
+}
+
+test "of two emojis with one name, the one that was chosen is sent" {
+    var app: App = undefined;
+    try app.start(1280);
+    defer app.deinit();
+    const t = &app.tester;
+    try app.hub.setState(plain, "im.ponies.room_emotes", "", bob, "{\"images\":{\"cat_wave\":{\"url\":\"mxc://matrix.test/none\"}}}");
+    try addPack(&app, "mxc://matrix.test/none2");
+    for (0..4000) |_| {
+        t.settle(0.05);
+        if (app.state.workspace.worker.rooms.items.len > 0) {
+            const ready = for (app.state.workspace.worker.rooms.items) |room| {
+                if (std.mem.eql(u8, room.id, plain)) break room.packs.len == 1;
+            } else false;
+            if (ready) break;
+        }
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.NoPacks;
+    for ([_]Text{ "none2", "none" }, 0..) |media, index| {
+        app.state.workspace.draftFor(plain).?.set("");
+        try press(t, "Insert emoji");
+        // The picker keeps its tab.
+        if (index == 0) try app.click("Custom emoji");
+        app.frame();
+        for (0..index) |_| {
+            t.key(.right);
+            app.frame();
+        }
+        t.key(.enter);
+        app.frame();
+        try app.click("Send");
+        const content = try app.sent(2 + index);
+        const wanted = try std.fmt.allocPrint(gpa, "<img data-mx-emoticon src=\\\"mxc://matrix.test/{s}\\\" alt=\\\":cat_wave:\\\"", .{media});
+        defer gpa.free(wanted);
+        try contains(content, wanted);
+    }
+}
+
 test "a sticker keeps its place while it loads, and one that is damaged shows what it says" {
     var app: App = undefined;
     try app.start(1280);

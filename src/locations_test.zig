@@ -155,13 +155,15 @@ test "share a live position from the composer, update it and stop" {
     try expectEqualStrings("", draft.text());
     try press(t, "My live position");
     try press(t, "1 hour");
+    // Stopping deletes nothing.
+    try expect(t.containsText("stays in the history of the room, also after you stop"));
     // The first position does not arrive, and the second try starts no other share.
     app.hub.fault = .{ .match = "send/" ++ position_type, .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"synthetic\"}" };
     try press(t, "Start sharing");
     try app.waitText("Could not share your live location: not allowed. Try again.");
     try press(t, "Start sharing");
     try waitFor(t, "Live location: 45.4642, 9.19");
-    try expectEqual(1, app.hub.count("/state/" ++ share_type));
+    try expectEqual(1, app.hub.count("PUT /_matrix/client/v3/rooms/%21plain%3Amatrix.test/state/" ++ share_type));
     const started = app.hub.events.items[1].value.object;
     try expectEqualStrings(alice, started.get("state_key").?.string);
     const content = try std.json.Stringify.valueAlloc(app.hub.arena.allocator(), started.get("content").?, .{});
@@ -184,6 +186,87 @@ test "share a live position from the composer, update it and stop" {
     try contains(try lastEvent(&app), "\"timeout\":3600000");
     try expect(!t.containsText("You share your live location until") and find(t, "Stop sharing") == null);
     try app.waitText("You no longer share your live location");
+}
+
+test "a share that is over, replaced or stopped takes no more positions" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    const refusal = "This share is over. Start a new one to go on.";
+    try share(&app.hub, alice, share_type, 0, true, 3_600_000);
+    try waitFor(t, "Live location: No position yet");
+    const id = try std.testing.allocator.dupe(u8, app.hub.events.items[1].value.object.get("event_id").?.string);
+    defer std.testing.allocator.free(id);
+
+    // Another device stopped it, and no sync has brought that yet.
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        const state = app.hub.state.items;
+        const event = &state[state.len - 1].value;
+        event.object = try event.object.clone(app.hub.arena.allocator());
+        try event.object.put(app.hub.arena.allocator(), "content", try std.json.parseFromSliceLeaky(std.json.Value, app.hub.arena.allocator(), "{\"live\":false,\"timeout\":3600000}", .{}));
+    }
+    try press(t, "Update position");
+    ws.locations.point.set("1, 2");
+    app.frame();
+    try press(t, "Update");
+    try app.waitText(refusal);
+    // A second try too.
+    try press(t, "Update");
+    try app.waitRequests("GET /_matrix/client/v3/rooms/%21plain%3Amatrix.test/state/" ++ share_type, 2);
+    try app.waitText(refusal);
+    try press(t, "Cancel");
+
+    // The next one takes its place.
+    try share(&app.hub, alice, share_type, 0, true, 2_000);
+    try waitFor(t, "Live location ended: No position yet");
+    ws.locations.update(&t.ctx, plain, id);
+    ws.locations.point.set("1, 2");
+    app.frame();
+    try press(t, "Update");
+    try app.waitText(refusal);
+    try press(t, "Cancel");
+
+    // And its time ends while the dialog is open.
+    const second = app.hub.events.items[2].value.object.get("event_id").?.string;
+    ws.locations.update(&t.ctx, plain, second);
+    ws.locations.point.set("1, 2");
+    app.frame();
+    try std.Io.sleep(io, .fromMilliseconds(2_100), .awake);
+    try press(t, "Update");
+    try app.waitText(refusal);
+    try expectEqual(0, app.hub.count("/send/"));
+}
+
+test "what is typed in the frame that sends is what is sent" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    ws.locations.create(&t.ctx, plain, "1, 2");
+    app.frame();
+    const digits: [200]u8 = @splat('0');
+    // Both fields get a new buffer in the same frame as Enter.
+    ws.locations.description.set("old");
+    app.frame();
+    ws.locations.point.focus();
+    app.frame();
+    t.ctx.input.chars = ".5";
+    t.key(.enter);
+    try contains(try app.sent(2), "\"geo_uri\":\"geo:1,2.5\"");
+    try waitFor(t, "Marked place: 1, 2.5");
+
+    ws.locations.create(&t.ctx, plain, "3, 4");
+    app.frame();
+    ws.locations.description.focus();
+    app.frame();
+    t.ctx.input.chars = "d" ++ digits;
+    t.key(.enter);
+    try contains(try app.sent(3), "\"body\":\"d" ++ digits ++ " (geo:3,4)\"");
 }
 
 test "a live share that the room does not allow is told in the dialog" {

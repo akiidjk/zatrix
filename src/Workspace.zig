@@ -5071,7 +5071,7 @@ fn viewPages(
         const editing = field_text != &draft.buffer;
         self.message_actions.takeFocus(c, field_text);
         if (self.message_actions.sticker) |*sticker| {
-            self.sendSticker(room, sticker.image);
+            if (std.mem.eql(u8, sticker.room, room.id)) self.sendSticker(room, sticker.image);
             sticker.deinit();
             self.message_actions.sticker = null;
         }

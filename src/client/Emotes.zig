@@ -69,13 +69,37 @@ pub fn ofRoom(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, room_id:
     return packs.items;
 }
 
-/// All emojis. The first one of a name wins, so pass the packs in that order.
+/// All emojis, each by a name of its own, so that a text says which one it means. The first one of a
+/// shortcode keeps it. Another picture gets a part that its address gives, like `:cat~1f2e3d4c:`, which
+/// stays the same when packs come and go.
 pub fn emojis(a: std.mem.Allocator, lists: []const []const Pack) error{OutOfMemory}![]const Markdown.Emote {
     var out: std.ArrayList(Markdown.Emote) = .empty;
+    var taken: std.StringHashMapUnmanaged(Text) = .empty;
     for (lists) |packs| for (packs) |pack| for (pack.images) |image| {
-        if (image.emoji) try out.append(a, .{ .shortcode = image.shortcode, .url = image.url });
+        if (!image.emoji) continue;
+        const first = try taken.getOrPut(a, image.shortcode);
+        if (!first.found_existing) {
+            first.value_ptr.* = image.url;
+            try out.append(a, .{ .shortcode = image.shortcode, .url = image.url });
+            continue;
+        }
+        if (std.mem.eql(u8, first.value_ptr.*, image.url)) continue;
+        const name = try std.fmt.allocPrint(a, "{s}~{x:0>8}", .{ image.shortcode, @as(u32, @truncate(std.hash.Wyhash.hash(0, image.url))) });
+        // A pack can have even that name. Then it is that one.
+        const other = try taken.getOrPut(a, name);
+        if (other.found_existing) continue;
+        other.value_ptr.* = image.url;
+        try out.append(a, .{ .shortcode = name, .url = image.url, .name = image.shortcode });
     };
     return out.items;
+}
+
+/// What stands for this emoji between two colons.
+pub fn typedName(a: std.mem.Allocator, lists: []const []const Pack, image: Image) error{OutOfMemory}!Text {
+    for (try emojis(a, lists)) |emote| {
+        if (std.mem.eql(u8, emote.url, image.url) and std.mem.eql(u8, emote.name orelse emote.shortcode, image.shortcode)) return emote.shortcode;
+    }
+    return image.shortcode;
 }
 
 fn add(a: std.mem.Allocator, packs: *std.ArrayList(Pack), room: *const matrix.SyncStore.Room, room_id: Text, state_key: Text) error{OutOfMemory}!void {
@@ -185,4 +209,21 @@ test "a pack gives its usable images with what each is for" {
     try std.testing.expectEqualStrings("wave", known[0].shortcode);
     for ([_]Text{ "{}", "[]", "{\"images\":[]}", "{\"images\":{\"a\":{\"url\":\"mxc://\"}}}" }) |bad|
         try std.testing.expectEqual(null, try parse(a, (try matrix.parseJson(a, bad)).value, "x", "Room"));
+}
+
+test "emojis with one name stay apart, and one picture in two packs is one emoji" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const first: Image = .{ .shortcode = "cat", .url = "mxc://x.test/1", .body = "cat" };
+    const second: Image = .{ .shortcode = "cat", .url = "mxc://x.test/2", .body = "cat" };
+    const packs: []const []const Pack = &.{ &.{.{ .id = "a", .name = null, .images = &.{first} }}, &.{.{ .id = "b", .name = null, .images = &.{ second, first } }} };
+    const all = try emojis(a, packs);
+    try std.testing.expectEqual(2, all.len);
+    try std.testing.expectEqualStrings("cat", try typedName(a, packs, first));
+    const typed = try typedName(a, packs, second);
+    try std.testing.expect(std.mem.startsWith(u8, typed, "cat~"));
+    const html = (try Markdown.author(a, try std.fmt.allocPrint(a, ":cat: :{s}:", .{typed}), all, true)).?;
+    try std.testing.expectEqualStrings("<img data-mx-emoticon src=\"mxc://x.test/1\" alt=\":cat:\" title=\":cat:\" height=\"32\"> " ++
+        "<img data-mx-emoticon src=\"mxc://x.test/2\" alt=\":cat:\" title=\":cat:\" height=\"32\">", html);
 }

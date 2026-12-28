@@ -17,7 +17,13 @@ pub const Run = struct {
     /// address. Only `author` and `RichText` make them.
     object: union(enum) { none, math: Text, emote: Text } = .none,
 };
-pub const Emote = struct { shortcode: Text, url: Text };
+pub const Emote = struct {
+    /// What is written between the colons.
+    shortcode: Text,
+    url: Text,
+    /// What others see, if that is another name.
+    name: ?Text = null,
+};
 pub const Block = struct {
     /// Code has the language that its fence names, or an empty one. Math has its LaTeX source.
     kind: union(enum) { text, heading: usize, quote, code: Text, math: Text },
@@ -295,7 +301,9 @@ const Parser = struct {
                 plain = i;
                 if (doubled and p.open and !p.quoting and look == Look{}) {
                     // It gets a line of its own.
-                    p.out.items.len = std.mem.trimEnd(u8, p.out.items, " \n").len;
+                    // The text of a run stays whole, or the run would end behind it.
+                    const styled = if (p.runs.items.len > 0) p.runs.items[p.runs.items.len - 1].end else 0;
+                    p.out.items.len = @max(styled, std.mem.trimEnd(u8, p.out.items, " \n").len);
                     if (p.out.items.len > 0) try p.finish();
                     try p.displayMath(tex);
                     p.open = std.mem.trim(u8, s[i..], " \r").len > 0;
@@ -306,7 +314,7 @@ const Parser = struct {
             if (ch == ':') if (p.emotes) |emotes| if (emoteAt(emotes, s[i..])) |emote| {
                 try p.emit(s[plain..i], look, null);
                 const len = emote.shortcode.len + 2;
-                try p.emitObject(s[i..][0..len], look, .{ .emote = emote.url });
+                try p.emitObject(if (emote.name) |name| try std.mem.concat(p.a, u8, &.{ ":", name, ":" }) else s[i..][0..len], look, .{ .emote = emote.url });
                 i += len;
                 plain = i;
                 continue;
@@ -353,7 +361,7 @@ fn closingDollar(s: Text, from: usize) ?usize {
 
 fn emoteAt(emotes: []const Emote, s: Text) ?Emote {
     // No shortcode is longer.
-    const end = std.mem.findScalarPos(u8, s[0..@min(s.len, 102)], 1, ':') orelse return null;
+    const end = std.mem.findScalarPos(u8, s[0..@min(s.len, 111)], 1, ':') orelse return null;
     for (emotes) |emote| if (std.mem.eql(u8, emote.shortcode, s[1..end])) return emote;
     return null;
 }
@@ -732,6 +740,10 @@ test "formulas between dollar signs are sent as math, and amounts of money are n
     try expectAuthored("$$x^2$$", "<div data-mx-maths=\"x^2\"><code>x^2</code></div>");
     try expectAuthored("a $$x$$ b", "<p>a</p><div data-mx-maths=\"x\"><code>x</code></div><p> b</p>");
     try expectAuthored("a\n$$\nx\n+y\n$$\nb", "<p>a</p><div data-mx-maths=\"x\n+y\"><code>x\n+y</code></div><p>b</p>");
+    // What a run ends with stays, as code with a blank does.
+    try expectAuthored("`x ` $$y$$", "<p><code>x </code></p><div data-mx-maths=\"y\"><code>y</code></div>");
+    try expectAuthored("` `$$y$$ z", "<p><code> </code></p><div data-mx-maths=\"y\"><code>y</code></div><p> z</p>");
+    try expectAuthored("**a** `b` \n $$y$$", "<p><strong>a</strong> <code>b</code></p><div data-mx-maths=\"y\"><code>y</code></div>");
     try expectAuthored("> $$x$$", "<blockquote><span data-mx-maths=\"x\"><code>x</code></span></blockquote>");
     for ([_]Text{ "$5 and $10", "it costs 5$ or 6 $", "$ x $", "$$", "$$$$", "$", "$$a\nb", "$HOME", "`$x$`", "```\n$x$\n```", "\\$x\\$", "$x$2" }) |plain| try expectAuthored(plain, null);
 }

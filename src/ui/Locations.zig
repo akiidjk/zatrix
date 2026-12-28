@@ -29,7 +29,7 @@ description: ui.TextBuffer = .{},
 what: usize = 0,
 duration: usize = 0,
 /// The share that a failed try left without a position, and its duration.
-started: ?struct { share: Text, timeout_ms: i64 } = null,
+started: ?Client.Started = null,
 sending: ?u64 = null,
 failure: ?Inbox.Action.Failure.Kind = null,
 /// Of the last request, and what it said. The same request again keeps its ID, so the server cannot
@@ -91,8 +91,10 @@ pub fn complete(self: *Locations, action: *const Inbox.Action) bool {
         return true;
     }
     self.failure = action.outcome.?.failed.kind;
-    if (action.request == .start_live_location) if (action.request.start_live_location.share) |share| {
-        self.started = .{ .share = self.arena.allocator().dupe(u8, share) catch return true, .timeout_ms = action.request.start_live_location.timeout_ms };
+    self.started = null;
+    // One that is over is not tried again.
+    if (action.request == .start_live_location and self.failure != .share_over) if (action.request.start_live_location.started) |started| {
+        self.started = Inbox.Action.clone(self.arena.allocator(), started) catch null;
     };
     return true;
 }
@@ -109,18 +111,15 @@ pub fn view(self: *Locations, c: *ui.Context, sys: design.System, env: Env) void
         .title = if (open.update != null) sys.t("Update live location") else sys.t("Share location"),
         .size = .medium,
         .busy = busy,
-        .failure = if (self.failure) |kind| sys.fmt(c, "Could not {s}: {s}. Try again.", .{ goal, sys.tr(kind.text()) }) else null,
+        .failure = if (self.failure) |kind| if (kind == .share_over) sys.t("This share is over. Start a new one to go on.") else sys.fmt(c, "Could not {s}: {s}. Try again.", .{ goal, sys.tr(kind.text()) }) else null,
     });
     defer dialog.end();
     if (open.update == null) _ = design.segmented(c, &.{ sys.t("A place"), sys.t("My position"), sys.t("My live position") }, &self.what);
-    const typed = std.mem.trim(u8, self.point.text(), " \t\r\n");
-    const point = Client.parsePoint(typed);
-    var entered = Dialog.field(c, sys, &self.point, sys.t("Coordinates"), "45.4642, 9.19", if (typed.len > 0 and point == null) sys.t("Write latitude and longitude in degrees with a decimal point, like 45.4642, 9.19.") else null);
+    const is_wrong = trimmed(&self.point).len > 0 and Client.parsePoint(trimmed(&self.point)) == null;
+    var entered = Dialog.field(c, sys, &self.point, sys.t("Coordinates"), "45.4642, 9.19", if (is_wrong) sys.t("Write latitude and longitude in degrees with a decimal point, like 45.4642, 9.19.") else null);
     say(c, sys, sys.t("Zatrix does not read the position of this device. Copy the coordinates from a map."));
-    const description = std.mem.trim(u8, self.description.text(), " \t\r\n");
-    const too_long = what != .live and description.len > Client.max_description;
     if (what != .live) {
-        if (Dialog.field(c, sys, &self.description, sys.t("Description (optional)"), "", if (too_long) sys.t("This description is too long.") else null)) entered = true;
+        if (Dialog.field(c, sys, &self.description, sys.t("Description (optional)"), "", if (isTooLong(self)) sys.t("This description is too long.") else null)) entered = true;
     } else {
         if (open.update == null) {
             const group = ui.div(c).column().wFull().gap(6);
@@ -129,20 +128,31 @@ pub fn view(self: *Locations, c: *ui.Context, sys: design.System, env: Env) void
             ui.key(c, "location-duration");
             _ = design.segmented(c, &.{ sys.t("15 minutes"), sys.t("1 hour"), sys.t("8 hours") }, &self.duration);
         }
-        say(c, sys, sys.t("Everyone in the room sees your last position until the time is over or you stop. It changes only when you update it."));
+        say(c, sys, sys.t("Everyone in the room sees each position that you share. It changes only when you update it. What you shared stays in the history of the room, also after you stop or the time is over."));
         say(c, sys, sys.t("Your homeserver always sees that you share and for how long. Only in an encrypted room it does not see where."));
     }
     dialog.footer(c, sys);
     if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
-    const valid = point != null and !too_long;
+    // The fields can move their text while they are drawn, so it is read only here.
+    const point = Client.parsePoint(trimmed(&self.point));
+    const valid = point != null and (what == .live or !isTooLong(self));
     const label: Text = if (busy) sys.t("Sending…") else if (open.update != null) sys.t("Update") else if (what == .live) sys.t("Start sharing") else sys.t("Share");
     const pressed = ui.button(c, label, .{ .variant = .primary, .size = 13, .focusable = true, .disabled = !valid or busy }).clicked;
     if (dialog.closed) {
         self.close();
         c.changed = true;
-    } else if (valid and !busy and (pressed or entered)) self.submit(c, env, what, point.?, description) catch {
+    } else if (valid and !busy and (pressed or entered)) self.submit(c, env, what, point.?, trimmed(&self.description)) catch {
         self.failure = .internal;
     };
+}
+
+/// Valid until the buffer changes.
+fn trimmed(buffer: *ui.TextBuffer) Text {
+    return std.mem.trim(u8, buffer.text(), " \t\r\n");
+}
+
+fn isTooLong(self: *Locations) bool {
+    return trimmed(&self.description).len > Client.max_description;
 }
 
 fn say(c: *ui.Context, sys: design.System, text: Text) void {
@@ -163,7 +173,7 @@ fn submit(self: *Locations, c: *ui.Context, env: Env, what: What, point: Client.
         .point = point,
         .ts = ts,
         .transaction_id = self.transaction_id,
-        .share = if (self.started) |started| if (started.timeout_ms == timeout_ms) started.share else null else null,
+        .started = if (self.started) |started| if (started.timeout_ms == timeout_ms) started else null else null,
     } } else .{ .send_relation = .{
         .room_id = open.room,
         .kind = if (open.update) |share|
