@@ -97,19 +97,22 @@ jobs:
         with:
           version: '0.17.1'
           cache-size-limit: 4096
-      - name: Install the Rust toolchain pinned by the SDK
+      - name: Install the Rust toolchains pinned by the SDK and for formulas
         shell: bash
         run: |
           zig build --fetch -Dcrypto=true
-          cd zig-pkg/matrix_sdk-*/crypto/ffi
-          rustup toolchain install --no-self-update
+          (cd zig-pkg/matrix_sdk-*/crypto/ffi && rustup toolchain install --no-self-update)
+          (cd native/ratex && rustup toolchain install --no-self-update)
       - name: Install the decoders
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
       - env:
           # Avoid unoptimized Rust PBKDF2/Argon2 bottlenecks during Zig Debug test runs.
           CARGO_PROFILE_DEV_OPT_LEVEL: '1'
-        run: zig build ci -Dcrypto=true -Drequire-decoders=true
+        run: zig build ci -Dcrypto=true -Dmath=true -Drequire-decoders=true
+      - name: Test the library that draws formulas
+        working-directory: native/ratex
+        run: cargo test --locked
 
   crypto-release:
     needs: changes
@@ -128,16 +131,16 @@ jobs:
         with:
           version: '0.17.1'
           cache-size-limit: 4096
-      - name: Install the Rust toolchain pinned by the SDK
+      - name: Install the Rust toolchains pinned by the SDK and for formulas
         shell: bash
         run: |
           zig build --fetch -Dcrypto=true
-          cd zig-pkg/matrix_sdk-*/crypto/ffi
-          rustup toolchain install --no-self-update
+          (cd zig-pkg/matrix_sdk-*/crypto/ffi && rustup toolchain install --no-self-update)
+          (cd native/ratex && rustup toolchain install --no-self-update)
       - name: Install the decoders
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-      - run: zig build ci -Dcrypto=true -Doptimize=ReleaseSafe -Drequire-decoders=true
+      - run: zig build ci -Dcrypto=true -Dmath=true -Doptimize=ReleaseSafe -Drequire-decoders=true
 
   # The only check that main requires. It always runs, because a check that never reports blocks a merge.
   passed:

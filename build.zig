@@ -1,9 +1,14 @@
 const std = @import("std");
+const math_ffi = @import("native/ratex/build_ffi.zig");
+
+/// A shared library that has to be beside the program.
+const Sidecar = struct { name: []const u8, path: std.Build.LazyPath };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const crypto_enabled = b.option(bool, "crypto", "Enable E2EE via matrix_crypto") orelse false;
+    const math_enabled = b.option(bool, "math", "Draw formulas with RaTeX, which needs Rust. Without it they are lines of Unicode text") orelse false;
     const fuzz_rounds = b.option(usize, "fuzz-rounds", "Damaged sound files to try in the tests") orelse 300;
     const require_decoders = b.option(bool, "require-decoders", "Fail tests that need the decoders of the system instead of skipping them") orelse false;
     const calls = b.option(enum { off, native }, "calls", "Voice and video calls: off, or native with the media helper zatrix-rtc-peer") orelse .off;
@@ -17,13 +22,21 @@ pub fn build(b: *std.Build) void {
     const build_options = b.addOptions();
     build_options.addOption(bool, "crypto_enabled", crypto_enabled);
     build_options.addOption(bool, "calls_native", calls == .native);
+    build_options.addOption(bool, "math_enabled", math_enabled);
     const build_options_mod = build_options.createModule();
+    // The probes have no use for pictures of formulas.
+    const probe_options = b.addOptions();
+    probe_options.addOption(bool, "crypto_enabled", crypto_enabled);
+    probe_options.addOption(bool, "calls_native", calls == .native);
+    probe_options.addOption(bool, "math_enabled", false);
+    const probe_options_mod = probe_options.createModule();
     // The tests start the program, so they are a module of their own. The fast ones do without it.
     const test_options = b.addOptions();
     const fast_options = b.addOptions();
     for ([_]*std.Build.Step.Options{ test_options, fast_options }) |options| {
         options.addOption(bool, "crypto_enabled", crypto_enabled);
         options.addOption(bool, "calls_native", calls == .native);
+        options.addOption(bool, "math_enabled", math_enabled);
         options.addOption(usize, "fuzz_rounds", fuzz_rounds);
         options.addOption(bool, "require_decoders", require_decoders);
     }
@@ -38,6 +51,9 @@ pub fn build(b: *std.Build) void {
     }
     const webp = buildWebp(b, target, optimize);
     const sound = buildSound(b, target, optimize);
+    var sidecars: std.ArrayList(Sidecar) = .empty;
+    const math: ?Math = if (math_enabled) buildMath(b, target, optimize) orelse return else null;
+    if (math) |built| sidecars.append(b.allocator, built.sidecar) catch @panic("OOM");
     var modules: [3]*std.Build.Module = undefined;
     for (&modules, [_]*std.Build.Module{ build_options_mod, test_options.createModule(), fast_options.createModule() }) |*module, options| {
         module.* = b.createModule(.{
@@ -56,6 +72,10 @@ pub fn build(b: *std.Build) void {
         linkSecretStore(module.*, target.result.os.tag);
         module.*.linkLibrary(webp);
         module.*.linkLibrary(sound);
+        if (math) |built| {
+            module.*.addObjectFile(built.linked);
+            for (built.rpaths) |rpath| module.*.addRPathSpecial(rpath);
+        }
     }
     const crypto_lib_name: []const u8 = switch (target.result.os.tag) {
         .macos => "libmatrix_crypto.dylib",
@@ -64,13 +84,13 @@ pub fn build(b: *std.Build) void {
     };
     const crypto_lib: ?std.Build.LazyPath = if (crypto_enabled) blk: {
         const lib = sdk.namedLazyPath("matrix_crypto_library");
-        if (target.result.os.tag == .windows) {
-            b.getInstallStep().dependOn(&b.addInstallBinFile(lib, crypto_lib_name).step);
-        } else {
-            b.getInstallStep().dependOn(&b.addInstallLibFile(lib, crypto_lib_name).step);
-        }
+        sidecars.append(b.allocator, .{ .name = crypto_lib_name, .path = lib }) catch @panic("OOM");
         break :blk lib;
     } else null;
+    for (sidecars.items) |sidecar| b.getInstallStep().dependOn(if (target.result.os.tag == .windows)
+        &b.addInstallBinFile(sidecar.path, sidecar.name).step
+    else
+        &b.addInstallLibFile(sidecar.path, sidecar.name).step);
     const exe = b.addExecutable(.{ .name = "zatrix", .root_module = modules[0] });
     if (target.result.os.tag == .windows) exe.subsystem = .windows;
     b.installArtifact(exe);
@@ -81,11 +101,7 @@ pub fn build(b: *std.Build) void {
         installRtcHelper(b, buildRtcHelper(b, "zatrix-rtc-sfu", rtc_adapter, target, optimize, rtc_prefix), rtc_prefix)
     else
         &b.addFail("rtc-sfu needs -Drtc-prefix, see native/rtc/CMakeLists.txt").step);
-    const run_bin = if (crypto_lib) |lib| blk: {
-        const run_files = b.addWriteFiles();
-        _ = run_files.addCopyFile(lib, crypto_lib_name);
-        break :blk run_files.addCopyFile(exe.getEmittedBin(), b.fmt("zatrix{s}", .{target.result.exeFileExt()}));
-    } else exe.getEmittedBin();
+    const run_bin = withSidecars(b, sidecars.items, exe, "zatrix");
     test_options.addOptionPath("helper_exe", run_bin);
     if (target.result.os.tag == .windows) {
         const sandbox_probe = b.addExecutable(.{ .name = "zatrix-sandbox-probe", .root_module = b.createModule(.{
@@ -98,11 +114,11 @@ pub fn build(b: *std.Build) void {
         sandbox_probe.subsystem = .windows;
         for ([_]*std.Build.Step.Options{ test_options, fast_options }) |options| options.addOptionPath("sandbox_probe", sandbox_probe.getEmittedBin());
     }
-    const run = if (crypto_enabled) b.addRunFile(run_bin) else b.addRunArtifact(exe);
+    const run = if (sidecars.items.len > 0) b.addRunFile(run_bin) else b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("run", "Open Zatrix").dependOn(&run.step);
     const check = b.step("check", "Check formatting and compile Zatrix");
-    const fmt = b.addFmt(.{ .paths = &.{ b.path("src"), b.path("build.zig"), b.path("build.zig.zon") }, .check = true });
+    const fmt = b.addFmt(.{ .paths = &.{ b.path("src"), b.path("build.zig"), b.path("build.zig.zon"), b.path("native/ratex/build_ffi.zig") }, .check = true });
     check.dependOn(&fmt.step);
     check.dependOn(&exe.step);
     const tests = b.addTest(.{ .root_module = modules[1], .filters = test_filters });
@@ -112,20 +128,13 @@ pub fn build(b: *std.Build) void {
         .root_module = modules[2],
         .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .simple },
     });
-    const run_fast = if (crypto_lib) |lib| blk: {
-        const fast_files = b.addWriteFiles();
-        _ = fast_files.addCopyFile(lib, crypto_lib_name);
-        break :blk b.addRunFile(fast_files.addCopyFile(fast_tests.getEmittedBin(), b.fmt("zatrix-test{s}", .{target.result.exeFileExt()})));
-    } else b.addRunArtifact(fast_tests);
+    const run_fast = if (sidecars.items.len > 0) b.addRunFile(withSidecars(b, sidecars.items, fast_tests, "zatrix-test")) else b.addRunArtifact(fast_tests);
     run_fast.has_side_effects = true;
     run_fast.addArgs(test_filters);
     run_fast.addPassthruArgs();
     b.step("test-fast", "Run the tests that need no helper program, filtered by the arguments after --").dependOn(&run_fast.step);
-    if (crypto_lib) |lib| {
-        const test_files = b.addWriteFiles();
-        _ = test_files.addCopyFile(lib, crypto_lib_name);
-        const test_bin = test_files.addCopyFile(tests.getEmittedBin(), b.fmt("zatrix-test{s}", .{target.result.exeFileExt()}));
-        const run_tests = b.addRunFile(test_bin);
+    if (sidecars.items.len > 0) {
+        const run_tests = b.addRunFile(withSidecars(b, sidecars.items, tests, "zatrix-test"));
         run_tests.enableTestRunnerMode();
         test_step.dependOn(&run_tests.step);
     } else {
@@ -137,7 +146,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "nanoui", .module = nanoui.module("nanoui") },
-            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "build_options", .module = probe_options_mod },
             .{ .name = "matrix", .module = sdk.module("matrix") },
             .{ .name = "matrix_sqlite", .module = sdk.module("matrix_sqlite") },
         },
@@ -164,7 +173,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "nanoui", .module = nanoui.module("nanoui") },
-                .{ .name = "build_options", .module = build_options_mod },
+                .{ .name = "build_options", .module = probe_options_mod },
                 .{ .name = "matrix", .module = sdk.module("matrix") },
                 .{ .name = "matrix_sqlite", .module = sdk.module("matrix_sqlite") },
                 .{ .name = "matrix_crypto", .module = sdk.module("matrix_crypto") },
@@ -215,6 +224,7 @@ pub fn build(b: *std.Build) void {
     // The call rooms alone, which are part of `test` too. The root is a file of its own, so it needs its own module.
     const rtc_options = b.addOptions();
     rtc_options.addOption(bool, "crypto_enabled", crypto_enabled);
+    rtc_options.addOption(bool, "math_enabled", false);
     rtc_options.addOption(usize, "fuzz_rounds", fuzz_rounds);
     rtc_options.addOption(bool, "require_decoders", require_decoders);
     rtc_options.addOption(?[]const u8, "helper_exe", null);
@@ -235,6 +245,48 @@ pub fn build(b: *std.Build) void {
     rtc_mod.linkLibrary(sound);
     const rtc_tests = b.addTest(.{ .name = "test-rtc", .root_module = rtc_mod, .filters = &.{"rtc_"} });
     b.step("test-rtc", "Run the tests of the call rooms").dependOn(&b.addRunArtifact(rtc_tests).step);
+}
+
+/// The program in a folder with the libraries that it loads.
+fn withSidecars(b: *std.Build, sidecars: []const Sidecar, program: *std.Build.Step.Compile, name: []const u8) std.Build.LazyPath {
+    if (sidecars.len == 0) return program.getEmittedBin();
+    const files = b.addWriteFiles();
+    for (sidecars) |sidecar| _ = files.addCopyFile(sidecar.path, sidecar.name);
+    return files.addCopyFile(program.getEmittedBin(), b.fmt("{s}{s}", .{ name, program.rootModuleTarget().exeFileExt() }));
+}
+
+const Math = struct { sidecar: Sidecar, linked: std.Build.LazyPath, rpaths: []const []const u8 };
+
+/// RaTeX behind a C ABI, from `native/ratex`. Null where it cannot be built, and then the build fails.
+fn buildMath(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) ?Math {
+    const spec = math_ffi.resolve(b.graph.host.result, target.result) orelse {
+        const fail = b.addFail(math_ffi.unsupported);
+        b.getInstallStep().dependOn(&fail.step);
+        for ([_][]const u8{ "ci", "check", "test", "test-fast", "run" }) |name| b.step(name, math_ffi.unsupported).dependOn(&fail.step);
+        return null;
+    };
+    const cargo = b.addRunArtifact(b.addExecutable(.{ .name = "build-zatrix-math", .root_module = b.createModule(.{
+        .root_source_file = b.path("native/ratex/build_ffi.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+    }) }));
+    cargo.setName("build zatrix_math with Cargo");
+    cargo.setCwd(b.path("native/ratex"));
+    cargo.addArgs(&.{ spec.rust_target, if (optimize == .debug) "dev" else "release", spec.link_arg });
+    cargo.addDirectoryArg2(.cache_root, .{ .make_absolute = true });
+    cargo.addArg(spec.library);
+    const library = cargo.addOutputFileArg2(spec.library, .{ .make_absolute = true });
+    const linked = if (spec.import_library) |name| linked: {
+        cargo.addArg(name);
+        break :linked cargo.addOutputFileArg2(name, .{ .make_absolute = true });
+    } else library;
+    for ([_][]const u8{ "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src/lib.rs" }) |file| {
+        cargo.addFileInput(b.path(b.fmt("native/ratex/{s}", .{file})));
+    }
+    for ([_][]const u8{ "NOTICE.txt", "OFL.txt" }) |file| {
+        b.getInstallStep().dependOn(&b.addInstallFile(b.path(b.fmt("native/ratex/licenses/{s}", .{file})), b.fmt("share/licenses/katex-fonts/{s}", .{file})).step);
+    }
+    return .{ .sidecar = .{ .name = spec.library, .path = library }, .linked = linked, .rpaths = spec.rpaths };
 }
 
 /// The host in Zig with an adapter in C++: a shared library in `prefix`, or else the scaffold for direct calls.

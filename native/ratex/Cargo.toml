@@ -1,0 +1,27 @@
+[package]
+name = "zatrix-math"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+name = "zatrix_math"
+crate-type = ["cdylib"]
+
+# Without `mhchem`, which is no part of KaTeX itself.
+[dependencies]
+ab_glyph = "0.2"
+png = "0.17"
+ratex-font = "=0.1.16"
+ratex-font-loader = { version = "=0.1.16", features = ["embed-fonts"] }
+ratex-layout = { version = "=0.1.16", default-features = false }
+ratex-parser = { version = "=0.1.16", default-features = false }
+ratex-render = { version = "=0.1.16", default-features = false, features = ["embed-fonts"] }
+ratex-types = "=0.1.16"
+
+[profile.dev]
+debug = 0
+# Drawing without it takes seconds.
+opt-level = 1

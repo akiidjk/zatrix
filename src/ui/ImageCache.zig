@@ -20,6 +20,8 @@ pub const Entry = struct {
     /// Set for `bytes` that are decoded pixels.
     width: u32 = 0,
     height: u32 = 0,
+    /// Of a formula, see `MathCache`.
+    baseline: f32 = 0,
     last_used: u64,
 };
 

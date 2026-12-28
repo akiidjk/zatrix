@@ -148,7 +148,7 @@ fn mathLines(line: Text) ?Text {
 }
 
 /// The length of the formula before a `$$` that ends a line.
-fn closingMath(rest: Text) ?usize {
+pub fn closingMath(rest: Text) ?usize {
     const end = std.mem.find(u8, rest, "$$") orelse return null;
     const after = rest[end + 2 ..];
     const line = after[0 .. std.mem.findScalar(u8, after, '\n') orelse after.len];
@@ -350,7 +350,7 @@ const Parser = struct {
 };
 
 /// The dollar sign that ends a formula, as opposed to one that starts an amount.
-fn closingDollar(s: Text, from: usize) ?usize {
+pub fn closingDollar(s: Text, from: usize) ?usize {
     var at = from;
     while (std.mem.findScalarPos(u8, s, at, '$')) |end| : (at = end + 1) {
         if (end == from or s[end - 1] == ' ' or s[end - 1] == '\\') continue;

@@ -5,6 +5,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const i18n = @import("i18n.zig");
+const Markdown = @import("client/Markdown.zig");
 const Macos = @import("spellcheck_macos.zig");
 const Windows = @import("spellcheck_windows.zig");
 pub const ByteRange = @import("nanoui").ui.text_spell.ByteRange;
@@ -133,13 +134,15 @@ pub const Language = struct {
 };
 
 /// Goes through the words of a message that a dictionary can know: no addresses, Matrix identifiers,
-/// commands, code, names of files or anything with a digit.
+/// commands, code, formulas, shortcodes of emojis, names of files or anything with a digit.
 pub const Words = struct {
     text: Text,
     at: usize = 0,
     /// Up to here, there are words. What follows up to `chunk_end` is an address.
     prose_end: usize = 0,
     chunk_end: usize = 0,
+    /// Up to here, no dollar sign ends a formula, so none is looked for again.
+    no_formula: usize = 0,
 
     const space = " \t\r\n";
 
@@ -152,7 +155,7 @@ pub const Words = struct {
         }
     }
 
-    /// Skips white space or code, or finds the next chunk without either.
+    /// Skips white space, code, a formula or a shortcode, or finds the next chunk without either.
     fn advance(self: *Words) void {
         const text = self.text;
         if (self.at == 0 or text[self.at - 1] == '\n') if (fenceEnd(text, self.at)) |end| {
@@ -164,10 +167,49 @@ pub const Words = struct {
             self.at += 1;
         } else if (ch == '`') {
             self.at = codeEnd(text, self.at);
+        } else if (self.objectEnd(self.at)) |end| {
+            self.at = end;
         } else {
             self.chunk_end = std.mem.findAnyPos(u8, text, self.at, space ++ "`") orelse text.len;
             self.prose_end = self.at + proseLen(text[self.at..self.chunk_end]);
+            // One that begins within the chunk ends it.
+            for (self.at + 1..@min(self.prose_end + 1, self.chunk_end)) |i| if (self.objectEnd(i) != null) {
+                self.prose_end = i;
+                self.chunk_end = i;
+                break;
+            };
         }
+    }
+
+    fn objectEnd(self: *Words, at: usize) ?usize {
+        return switch (self.text[at]) {
+            '$' => self.formulaEnd(at),
+            ':' => shortcodeEnd(self.text, at),
+            else => null,
+        };
+    }
+
+    /// Where the formula ends that begins at `at`, by the rules of `Markdown.author`.
+    fn formulaEnd(self: *Words, at: usize) ?usize {
+        const text = self.text;
+        // A longer text is sent without formulas, and would take long here.
+        if (text.len > Markdown.max_shown or at > 0 and text[at - 1] == '\\') return null;
+        const line_end = at + lineAt(text, at).len;
+        const line = text[at..line_end];
+        if (std.mem.startsWith(u8, line, "$$")) {
+            if (std.mem.find(u8, line[2..], "$$")) |len| return if (std.mem.trim(u8, line[2..][0..len], " ").len > 0) at + 2 + len + 2 else null;
+            const line_start = if (std.mem.findScalarLast(u8, text[0..at], '\n')) |last| last + 1 else 0;
+            if (std.mem.trim(u8, text[line_start..at], " ").len > 0) return null;
+            if (line_end < text.len) if (Markdown.closingMath(text[line_end + 1 ..])) |len| return line_end + 1 + len + 2;
+            // Still being written.
+            return std.mem.findPos(u8, text, at, "\n\n") orelse text.len;
+        }
+        if (line.len < 3 or line[1] == ' ' or at < self.no_formula or isEventId(line[1..])) return null;
+        const end = Markdown.closingDollar(line, 1) orelse {
+            self.no_formula = line_end;
+            return null;
+        };
+        return at + end + 1;
     }
 
     /// Moves over one word, or over one character that is in none.
@@ -192,6 +234,12 @@ pub const Words = struct {
                 if (point.value == '.') is_name = true;
             }
             self.at = after;
+        }
+        // A command of LaTeX, in a formula that is still being written.
+        if (self.at == start and text[start] == '\\') {
+            self.at += 1;
+            while (self.at < text.len and std.ascii.isAlphabetic(text[self.at])) self.at += 1;
+            return null;
         }
         if (self.at == start) {
             self.at += decode(text[start..]).len;
@@ -256,6 +304,25 @@ fn proseLen(chunk: Text) usize {
         }
     }
     return chunk.len;
+}
+
+/// Where the `:shortcode:` ends that begins at `at`, whether or not there is such an emoji.
+fn shortcodeEnd(text: Text, at: usize) ?usize {
+    // `Emotes` takes none that is longer than 100, and may add a part of 9.
+    const rest = text[at + 1 .. @min(text.len, at + 111)];
+    const len = std.mem.findAny(u8, rest, ": \t\r\n`/") orelse return null;
+    if (len == 0 or rest[len] != ':') return null;
+    const end = at + 1 + len + 1;
+    // Colons between words, or a time.
+    const is_between = at > 0 and end < text.len and std.ascii.isAlphanumeric(text[at - 1]) and std.ascii.isAlphanumeric(text[end]);
+    return if (is_between) null else end;
+}
+
+/// The part of an event ID behind its `$`, in rooms that name the server in it.
+fn isEventId(text: Text) bool {
+    const colon = std.mem.findScalar(u8, text[0..@min(text.len, 255)], ':') orelse return false;
+    for (text[0..colon]) |ch| if (!std.ascii.isAlphanumeric(ch) and std.mem.findScalar(u8, "-_.=+/", ch) == null) return false;
+    return colon > 0 and colon + 1 < text.len and std.ascii.isAlphanumeric(text[colon + 1]);
 }
 
 /// Where the code ends that the backticks at `at` begin, or these end if they begin none.

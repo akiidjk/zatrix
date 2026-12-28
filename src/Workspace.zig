@@ -37,6 +37,7 @@ const Rtc = @import("calls/RtcIntegration.zig");
 const Avatars = @import("ui/Avatars.zig");
 const Breadcrumbs = @import("ui/Breadcrumbs.zig");
 const LinkPreviews = @import("ui/LinkPreviews.zig");
+const MathCache = @import("ui/MathCache.zig");
 const NewMessage = @import("ui/NewMessage.zig");
 const DeepLink = @import("client/DeepLink.zig");
 const RoomMenu = @import("ui/RoomMenu.zig");
@@ -459,6 +460,7 @@ image_cache: ImageCache = .{},
 picture_viewer: PictureViewer = .{},
 playback: Playback = .{},
 avatars: Avatars = .{},
+math: MathCache = .{},
 link_previews: LinkPreviews = .{},
 new_message: NewMessage = .{},
 create: Create = .{},
@@ -1305,6 +1307,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.image_cache.deinit();
     self.picture_viewer.deinit();
     self.avatars.deinit();
+    self.math.deinit();
     self.link_previews.deinit();
     self.breadcrumbs.deinit();
     self.link.clear();
@@ -1386,6 +1389,7 @@ pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     const calls = self.calls;
     // Closed, with what belongs to this computer.
     const spelling = self.spelling;
+    const math = self.math;
     self.* = .{
         .session_generation = next_gen,
         .customization = saved_cust,
@@ -1393,6 +1397,7 @@ pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         .notifications = kept,
         .calls = calls,
         .spelling = spelling,
+        .math = math,
     };
     // They belong to the user of this computer, not to the account.
     self.settings.choose(choices);
@@ -3950,6 +3955,8 @@ pub fn view(
         system.matrix_links = &self.link;
         system.pictures = &self.avatars;
     }
+    system.math = &self.math;
+    self.math.update(c, .{ look.theme.text, look.tokens.on_surface_variant });
     system.spelling = &self.spelling;
     // Borrows the frame's room and messages, so it never outlives the frame.
     self.system = system;
