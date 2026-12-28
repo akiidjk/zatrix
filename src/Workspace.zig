@@ -25,10 +25,13 @@ const Playback = @import("ui/Playback.zig");
 const player_view = @import("ui/MediaPlayer.zig");
 const VoiceRecording = @import("ui/VoiceRecording.zig");
 const CallController = @import("calls/Controller.zig");
+const MediaEngine = @import("calls/MediaEngine.zig");
+const RtcLobby = @import("ui/RtcLobby.zig");
 const CallView = @import("ui/CallView.zig");
 const CallBanner = @import("ui/CallBanner.zig");
 const CallOverlay = @import("ui/CallOverlay.zig");
 const CallCard = @import("ui/CallCard.zig");
+const Rtc = @import("calls/RtcIntegration.zig");
 const Avatars = @import("ui/Avatars.zig");
 const Breadcrumbs = @import("ui/Breadcrumbs.zig");
 const LinkPreviews = @import("ui/LinkPreviews.zig");
@@ -433,6 +436,12 @@ voices: VoiceRecording = .{},
 calls: CallController = .{},
 call_view: CallView = .{},
 call_overlay: CallOverlay = .{},
+/// The call of a room. From the first frame of a session to its end.
+rtc: ?Rtc.Host = null,
+/// The rooms that it knows, as `Worker.room_changes`.
+rtc_rooms: u64 = 0,
+/// The messages of a call room are shown instead of its call.
+show_messages: bool = false,
 /// The call that the system was told about.
 rung: u64 = 0,
 /// The composer and what is over it, as of the last frame with one. The small picture stays between.
@@ -1179,9 +1188,16 @@ fn submitSilentAction(self: *Workspace, id: ?u64) void {
 
 fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     // First of all: nothing captures from here on. A frame that was built already may have its pictures.
-    if (c) |ctx| if (self.calls.tracks.items.len > 0) {
+    if (c) |ctx| if (self.calls.tracks.items.len > 0 or self.rtc != null and self.rtc.?.pictures.current.items.len > 0) {
         ctx.changed = true;
     };
+    if (self.rtc) |*host| {
+        host.signOut(wallMs(io));
+        host.deinit();
+        self.rtc = null;
+        // It gave back all pictures, and the engine stops right below.
+        self.calls.is_lent = false;
+    }
     self.calls.deinit(io);
     self.playback.deinit();
     self.search.deinit();
@@ -1363,6 +1379,7 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     if (!std.mem.eql(u8, self.selected orelse "", id orelse "")) {
         // The call goes on beside the other room.
         self.calls.is_full = false;
+        self.show_messages = false;
         self.voices.finish();
         if (self.staged_attachment) |att| if (att.voice != null) if (self.selected) |old| {
             self.voices.keep(old, att, false);
@@ -1914,6 +1931,16 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         };
+        if (act.request == .rtc_task) {
+            // The session takes over the answer, which can hold a token.
+            if (self.rtc) |*host| {
+                act.outcome = null;
+                host.complete(act.request.rtc_task.id, if (outcome == .rtc) outcome.rtc else .failed, wallMs(io));
+            }
+            act.deinit();
+            idx += 1;
+            continue;
+        }
         if (self.calls.complete(&act)) {
             act.deinit();
             idx += 1;
@@ -2669,7 +2696,7 @@ fn viewCreateMenu(self: *Workspace, c: *ui.Context, sys: design.System, space: ?
     if (self.quick_switcher_open or self.command_palette_open or self.hasDialog()) return self.create_menu.close(c);
     switch (self.create_menu.view(c, sys, .{ .space = space, .is_live = is_live }) orelse return) {
         .message => self.new_message.open(c, ""),
-        .room => self.create.open(c, .room, if (space) |s| if (s.can_add) s.id else null else null),
+        .room, .call => |kind| self.create.open(c, if (kind == .room) .room else .call, if (space) |s| if (s.can_add) s.id else null else null),
         .space => self.create.open(c, .space, null),
         .join => self.create.open(c, .join, null),
         .add_room => self.create.open(c, .add_rooms, space.?.id),
@@ -2938,7 +2965,7 @@ fn viewSidePanel(
             ui.text(c, sys.t("Room"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
             const card = design.sectionCard(c, sys);
             const t_row = ui.div(c).row().wFull().itemsCenter().gap(8);
-            design.lockOr(c, sys, room.encrypted, .tag, 16);
+            design.roomIcon(c, sys, room.encrypted, room.is_call, 16);
             ui.text(c, room.title, .{ .size = 15, .weight = .bold, .truncate = .ellipsis });
             t_row.end();
             ui.text(c, room.id, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
@@ -3234,7 +3261,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
         ui.key(c, c.print("qs:{s}", .{room.id}));
         const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).bg(if (current) tk.surface_highest else tk.surface_low).hover(tk.surface_high).control();
         if (moved and current) scrollIntoView(c, list, row);
-        design.icon(c, if (room.encrypted) .lock else .tag, 14, if (room.encrypted) tk.lock else tk.on_surface_variant);
+        if (room.is_call) Rtc.RtcRoomBadge.icon(c, .call_room, 14, tk.on_surface_variant) else design.icon(c, if (room.encrypted) .lock else .tag, 14, if (room.encrypted) tk.lock else tk.on_surface_variant);
         ui.text(c, room.title, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
         ui.spacer(c);
         if (room.highlight_count > 0) {
@@ -3243,7 +3270,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
             design.badge(c, c.print("{d}", .{room.notification_count}), tk.surface_high, sys.theme.text, tk.outline_variant);
         } else if (room.marked_unread) design.unreadDot(c, sys);
         row.end();
-        design.describeRoom(c, sys, row, room.encrypted, room.marked_unread, current, null);
+        design.describeRoom(c, sys, row, room.encrypted, room.marked_unread, current, null, room.is_call);
         // Enter never sends a message to a room nobody named.
         if (c.interact(row.index, .{ .focusable = true }).clicked or (field.submitted and current and (forward == null or q.len > 0 or index != null))) {
             if (forward) |f| {
@@ -3848,7 +3875,11 @@ pub fn view(
         self.settleVoice(c, rooms, if (active) |room| room.id else null);
         if (active) |room| self.settleAttachment(c, room);
     }
-    if (session != null) self.settleCall(c, io, user_id);
+    const call_room: ?Inbox.Room = if (active) |room| if (session != null and self.showsCall(room, compact)) room else null else null;
+    if (session) |s| {
+        self.settleRtc(c, io, s, call_room);
+        self.settleCall(c, io, user_id);
+    }
     self.playback.posters = &self.image_cache;
     if (session != null) self.playback.begin(c, io, &self.worker);
     self.avatars.worker = if (session != null) &self.worker else null;
@@ -3930,6 +3961,7 @@ pub fn view(
     const visible: ?Text = if (self.main_view == .timeline and !self.hasDialog() and c.input.window_active and (!compact or self.show_room)) blk: {
         const id = self.selected orelse break :blk null;
         const rs = self.room_states.getPtr(id) orelse break :blk null;
+        if (call_room != null) break :blk null;
         break :blk if (rs.following) id else null;
     } else null;
     self.notifications.receive(&self.worker.notices, &self.settings, visible);
@@ -3977,6 +4009,14 @@ pub fn view(
 
     // Over the pages, the last one on top.
     if (self.calls.isShown() and !self.calls.is_full and has_picture) self.call_overlay.view(c, system, &self.calls, call_area.?);
+    if (self.rtc) |*host| {
+        const top = if (call_area) |area| area.y else 48;
+        if (host.viewBar(c, system, if (call_room) |room| room.id else null, top, wallMs(io))) |id| {
+            self.goToRoom(id);
+            self.show_messages = false;
+            c.changed = true;
+        }
+    }
     const over: u32 = @intCast(c.nodes.items.len);
     if (self.calls.isShown() and self.calls.is_full) self.call_view.view(c, system, &self.calls, &self.settings.calls) else self.call_view.devices_at = null;
     if (self.main_view == .timeline and !self.isModal()) self.message_actions.floating(c, system);
@@ -4038,7 +4078,7 @@ pub fn view(
         var under = c.node(c.node(body.index).parent).first_child;
         while (under < over) : (under = c.node(under).next) ui.access.hide(c, under);
     }
-    if (session != null) CallBanner.view(c, system, &self.calls);
+    if (session != null) CallBanner.view(c, system, &self.calls, if (self.rtc) |*host| if (host.session.isActive()) host.session.room.?.name else null else null);
     self.settleSetup(c, io);
     return action;
 }
@@ -4047,7 +4087,8 @@ pub fn view(
 fn settleCall(self: *Workspace, c: *ui.Context, io: std.Io, me: Text) void {
     const calls = &self.calls;
     calls.begin(c, io, &self.worker, me, self.settings.calls);
-    const is_busy = calls.isBusy();
+    // A lobby alone hears and plays nothing.
+    const is_busy = calls.call.isLive() and !calls.call.isRinging() or self.rtc != null and self.rtc.?.session.isActive();
     self.voices.is_blocked = is_busy;
     self.playback.is_blocked = is_busy;
     if (is_busy) {
@@ -4072,6 +4113,144 @@ fn settleCall(self: *Workspace, c: *ui.Context, io: std.Io, me: Text) void {
     });
 }
 
+/// The clock of the call rooms, whose events have times of servers.
+fn wallMs(io: std.Io) u64 {
+    return @intCast(@max(0, std.Io.Clock.real.now(io).toMilliseconds()));
+}
+
+/// Whether the call of a room is on the screen, or would be under a dialog.
+fn showsCall(self: *const Workspace, room: Inbox.Room, compact: bool) bool {
+    return room.is_call and !self.show_messages and self.main_view == .timeline and (!compact or self.show_room);
+}
+
+/// The session knows more about its own call than the last sync does.
+fn callSummary(self: *const Workspace, room: Inbox.Room) ?Rtc.RtcSummary {
+    const known = room.rtc orelse return null;
+    const host = if (self.rtc) |*host| host else return known;
+    return if (host.session.isActive() and host.session.isIn(room.id)) host.session.roster.summary() else known;
+}
+
+fn rtcRoom(room: Inbox.Room) Rtc.RtcSession.Room {
+    const state: Rtc.CallState = room.call orelse .{};
+    return .{
+        .id = room.id,
+        .name = room.title,
+        // What the room is comes from its first event. Without that nothing about it is certain.
+        .encryption = if (room.encrypted) .encrypted else if (room.is_call) .none else .unknown,
+        .can_take_part = state.can_take_part,
+        .slot = state.slot,
+    };
+}
+
+/// Lets the call of a room go on, or its lobby end. `shown` is the call room on the screen. Before
+/// `settleCall`, as only one of the two may read what the engine says.
+fn settleRtc(self: *Workspace, c: *ui.Context, io: std.Io, session: *const matrix.auth.Session, shown: ?Inbox.Room) void {
+    const now = wallMs(io);
+    if (self.worker.expireCalls(now)) |at| c.frameIn(@max(1, @as(f32, @floatFromInt(at -| now)) / 1000));
+    if (self.rtc == null) self.rtc = .init(gpa, io, null, session.user_id, session.device_id orelse return);
+    const host = &self.rtc.?;
+    if (self.rtc_rooms != self.worker.room_changes) {
+        self.rtc_rooms = self.worker.room_changes;
+        if (host.session.machine.state != .idle) {
+            const room = findRoom(self.worker.rooms.items, host.session.room.?.id);
+            host.roomSynced(if (room) |found| rtcRoom(found) else null, if (room) |found| found.call orelse .{} else .{}, now);
+        }
+    }
+    if (shown == null or !host.session.isIn(shown.?.id)) host.leaveRoom(now);
+    if (self.calls.wants_accept) |video| {
+        // Nobody knows of a lobby. A call that runs has to be left first.
+        if (host.session.machine.state == .preview or host.session.machine.state == .failed) host.session.cancel(now);
+        self.takeEngineBack(host);
+        if (self.calls.is_lent) self.calls.wants_accept = null else self.calls.accept(video);
+    }
+    host.update(now);
+    self.takeEngineBack(host);
+    if (self.calls.is_lent) {
+        if (!self.calls.devices.is_known and host.session.devices.items.len > 0) self.calls.devices.update(host.session.devices.items);
+        // Until the lobby has another choice, that of the settings counts.
+        for (std.enums.values(MediaEngine.DeviceKind)) |kind| if (host.session.selected.get(kind) == null) host.session.selectDevice(kind, self.settings.calls.device(kind).text());
+    }
+    self.sendRtc(host, now);
+    if (host.session.machine.state == .idle) return;
+    if (host.session.nextDeadline()) |at| c.frameIn(@max(0.01, @as(f32, @floatFromInt(at -| now)) / 1000));
+}
+
+/// Gives the requests that are due to the worker.
+fn sendRtc(self: *Workspace, host: *Rtc.Host, now_ms: u64) void {
+    while (host.session.takeTask(now_ms) catch null) |task| {
+        const id = task.id;
+        self.worker.submitRtc(task) catch host.complete(id, .failed, now_ms);
+    }
+}
+
+/// Once neither a call nor a lobby needs it.
+fn takeEngineBack(self: *Workspace, host: *Rtc.Host) void {
+    if (!self.calls.is_lent or host.session.machine.state != .idle) return;
+    host.pictures.release();
+    host.session.engine = null;
+    self.calls.takeBack(host.session.last_media);
+}
+
+/// The engine has news, and a hidden window may draw no frame.
+pub fn pollCalls(self: *Workspace, io: std.Io) void {
+    self.calls.poll();
+    if (!self.calls.is_lent) return;
+    const host = &self.rtc.?;
+    const now = wallMs(io);
+    host.session.update(now);
+    self.sendRtc(host, now);
+}
+
+/// Signing out: all media stops now. True while the others are still told, for at most
+/// `CallController.leave_ms`.
+pub fn leaveCalls(self: *Workspace, io: std.Io) bool {
+    if (self.rtc) |*host| {
+        host.pictures.release();
+        host.session.cancel(wallMs(io));
+        host.session.engine = null;
+        self.calls.is_lent = false;
+    }
+    const is_sending = self.calls.leave();
+    return self.isLeavingRtc(io) or is_sending;
+}
+
+pub fn isLeavingCalls(self: *Workspace, io: std.Io) bool {
+    return self.isLeavingRtc(io) or self.calls.isSending();
+}
+
+fn isLeavingRtc(self: *Workspace, io: std.Io) bool {
+    const host = if (self.rtc) |*host| host else return false;
+    const now = wallMs(io);
+    host.session.update(now);
+    self.sendRtc(host, now);
+    return host.session.machine.state == .leaving;
+}
+
+/// The call of the room, its lobby, or why there is none now.
+fn viewCallRoom(self: *Workspace, c: *ui.Context, sys: design.System, io: std.Io, room: Inbox.Room) void {
+    const host = if (self.rtc) |*host| host else return;
+    const now = wallMs(io);
+    const state = host.session.machine.state;
+    if (!host.session.isIn(room.id) and (state == .idle or state == .failed)) {
+        if (self.calls.call.isLive() and !self.calls.call.isRinging()) {
+            const box = ui.div(c).column().wFull().grow().center().p(16);
+            defer box.end();
+            return RtcLobby.note(c, sys, "rtc-busy", .warning, sys.fmt(c, "End the call with {s} first.", .{design.clip(self.calls.title())}), .warning);
+        }
+        if (self.calls.lend()) |lent| {
+            host.session.engine = lent.engine;
+            host.session.last_media = @max(host.session.last_media, lent.last_session);
+            host.session.selected = .{};
+        }
+        host.openRoom(rtcRoom(room), room.call orelse .{}, now);
+        c.frameIn(0);
+    }
+    if (host.viewRoom(c, sys, rtcRoom(room), &self.avatars, now)) {
+        self.show_messages = true;
+        c.changed = true;
+    }
+}
+
 /// Who a call in the room would reach. Null if there is not exactly one, or a call cannot be sent.
 fn callee(self: *const Workspace, room: Inbox.Room) ?Text {
     if (!self.calls.isAvailable() or room.tombstone != null) return null;
@@ -4082,9 +4261,13 @@ fn callee(self: *const Workspace, room: Inbox.Room) ?Text {
 /// False if there are none.
 fn viewCallButtons(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox.Room, is_live: bool) bool {
     if (!is_live) return false;
+    if (room.is_call) {
+        if (design.iconButton(c, "hdr-rtc", if (self.show_messages) .video else .forum, false, sys, if (self.show_messages) sys.t("Show the call") else sys.t("Show the messages"))) self.show_messages = !self.show_messages;
+        return true;
+    }
     const peer = self.callee(room) orelse return false;
     // One call at a time. The other rooms have the picture or the bar for it.
-    if (self.calls.call.isLive()) return false;
+    if (self.calls.call.isLive() or self.rtc != null and self.rtc.?.session.isActive()) return false;
     if (design.iconButton(c, "hdr-call", .phone, false, sys, sys.t("Start a voice call"))) self.calls.place(room.id, peer, false);
     if (!self.calls.call.isLive() and design.iconButton(c, "hdr-video", .video, false, sys, sys.t("Start a video call"))) self.calls.place(room.id, peer, true);
     return true;
@@ -4094,7 +4277,8 @@ fn viewCallButtons(self: *Workspace, c: *ui.Context, sys: design.System, room: I
 /// that has none. As of the last frame.
 fn callArea(self: *const Workspace, c: *const ui.Context, compact: bool) ?ui.Rect {
     const has_composer = self.main_view == .timeline and (!compact or self.show_room) and self.selected != null;
-    if (!has_composer) return .{ .x = 0, .y = 48, .w = c.size.w, .h = @max(0, c.size.h - 48) };
+    const room = findRoom(self.worker.rooms.items, self.selected orelse "");
+    if (!has_composer or room != null and self.showsCall(room.?, compact)) return .{ .x = 0, .y = 48, .w = c.size.w, .h = @max(0, c.size.h - 48) };
     const chat = c.rects.get(self.chat_id) orelse return null;
     const composer = c.rects.get(self.composer_id) orelse return null;
     const top = chat.y + 49;
@@ -4248,9 +4432,10 @@ fn viewPages(
                     current,
                     room.marked_unread,
                     if (presence) |entry| entry.presence else null,
+                    self.callSummary(room),
                 );
                 row.end();
-                design.describeRoom(c, system, row, room.encrypted, room.marked_unread, current, if (presence) |entry| system.tr(Presence.label(entry)) else null);
+                design.describeRoom(c, system, row, room.encrypted, room.marked_unread, current, if (presence) |entry| system.tr(Presence.label(entry)) else null, room.is_call);
                 if (session != null and row.secondaryClicked()) self.openRoomMenu(c, room.id);
                 if (c.interact(row.index, .{ .focusable = true }).clicked) {
                     if (!current) self.queueSelect(room.id) else self.opened(room.id);
@@ -4505,7 +4690,7 @@ fn viewPages(
     self.chat_id = c.node(chat.index).id;
     if (session != null and active != null) {
         // Nothing goes to a room that was replaced.
-        const covered = self.isCovered() or active.?.tombstone != null;
+        const covered = self.isCovered() or active.?.tombstone != null or self.showsCall(active.?, compact);
         if (!covered) c.acceptDrop(chat.index);
         if (!covered) self.takePaste(c, io);
         if (if (covered) null else c.dropAt(chat.index)) |drop| {
@@ -4621,6 +4806,8 @@ fn viewPages(
             c.changed = true;
         }
     }
+
+    if (session != null and self.showsCall(room, compact)) return self.viewCallRoom(c, system, io, room);
 
     var messages: []const Inbox.Message = if (session != null) self.reader.messages.items else if (std.mem.eql(u8, room.id, "design")) &sample_messages else &.{.{ .sender = "@morgan:example.org", .time = "10:24", .body = system.t("Encrypted message") }};
     if (session != null) self.maybeSendReadReceipt(c, io, room.id, messages);

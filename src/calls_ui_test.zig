@@ -408,6 +408,11 @@ test "signing out does not wait for a server that is slow with the hangup" {
     calls.sends.append(std.heap.c_allocator, .{ .id = 999_999, .session = calls.call.session, .is_critical = false }) catch unreachable;
     state.workspace.sign_out.scope = .device;
     app.base.frame();
+    for (0..4000) |_| {
+        if (!app.t().hasText("Still checking your devices and your key backup…")) break;
+        app.base.frame();
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
     try app.t().clickText(if (app.t().hasText("Sign out anyway")) "Sign out anyway" else "Sign out");
     try expect(state.leaving != null and app.t().hasText("Signing out…"));
     app.base.frame();
@@ -584,4 +589,54 @@ test "a ringtone starts loud, and stays silent when the user wants it so" {
     tone.enabled = false;
     tone.settle();
     try expectEqual(.none, tone.playing);
+}
+
+test "a direct call and the call of a room never have the engine at the same time" {
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    const t = app.t();
+    const ws = &app.base.state.workspace;
+    const standup = "!standup:matrix.test";
+    {
+        const hub = &app.base.hub;
+        hub.mutex.lockUncancelable(io);
+        defer hub.mutex.unlock(io);
+        try hub.rooms.append(hub.arena.allocator(), .{ .id = standup, .encrypted = false, .members = &.{alice} });
+    }
+    try app.base.hub.setState(standup, "m.room.create", "", alice, "{\"room_version\":\"11\",\"type\":\"org.matrix.msc3401.call\"}");
+    try app.base.hub.setState(standup, "m.room.member", alice, alice, "{\"membership\":\"join\"}");
+    try app.base.hub.setState(standup, "m.room.name", "", alice, "{\"name\":\"Standup\"}");
+    try app.base.waitText("Standup");
+
+    // A direct call runs: the room says so, and takes nothing.
+    try app.place("Start a voice call");
+    try press(t, "Back to the chat (Escape)");
+    try app.base.open(standup);
+    app.base.frame();
+    try expect(t.containsText("End the call with") and !has(t, "Join"));
+    try expect(!ws.calls.is_lent and app.calls().call.state == .active);
+    app.calls().hangup();
+    app.base.frame();
+    app.base.frame();
+    try expect(has(t, "Join") and ws.calls.is_lent);
+
+    // It rings over the lobby, which gives way.
+    try app.invite("one", "microphone");
+    try expect(ws.calls.is_lent and ws.calls.call.isRinging());
+    try app.take("one", "Accept audio");
+    try expect(!ws.calls.is_lent and app.fake.session.?.microphone and ws.rtc.?.session.machine.state == .idle);
+    app.calls().hangup();
+    app.base.frame();
+    app.base.frame();
+    try expect(ws.calls.is_lent);
+
+    // A call that runs has to be left by the user.
+    ws.rtc.?.session.machine.state = .connected;
+    try app.invite("two", "microphone");
+    try expect(!t.hasText("Accept audio") and t.hasText("Decline") and t.containsText("Leave the call in Standup first."));
+    app.calls().accept(false);
+    app.base.frame();
+    try expect(app.calls().call.state == .incoming_ringing and ws.rtc.?.session.machine.state == .connected);
+    ws.rtc.?.session.machine.state = .preview;
 }

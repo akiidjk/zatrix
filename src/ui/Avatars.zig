@@ -49,9 +49,10 @@ pub fn space(self: *Avatars, c: *ui.Context, sys: design.System, url: ?Text, tit
 
 /// What stands before the name of a room: its picture and then the lock, or an icon if it has none.
 pub fn roomMark(self: *Avatars, c: *ui.Context, sys: design.System, room_shown: Inbox.Room, side: f32) void {
-    if (room_shown.avatar_url == null) return design.lockOr(c, sys, room_shown.encrypted, .tag, 16);
+    if (room_shown.avatar_url == null) return design.roomIcon(c, sys, room_shown.encrypted, room_shown.is_call, 16);
     self.space(c, sys, room_shown.avatar_url, room_shown.title, side);
     if (room_shown.encrypted) design.lock(c, sys, 14);
+    if (room_shown.is_call) design.roomIcon(c, sys, false, true, 14);
 }
 
 /// False while there is no picture to draw.

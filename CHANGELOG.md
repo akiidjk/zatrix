@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Experimental groundwork for voice and video calls in direct chats: signaling, the interface and settings under **Audio & Video**. No build can carry sound or video yet, so the call buttons stay hidden. Calls that others start show as one line in the timeline.
+- Experimental groundwork for voice and video rooms, whose call is always there: create one at Home or in a Space, see in the room list who is in the call, and open its lobby. No build can carry sound or video yet, so nobody can join. These rooms are not end-to-end encrypted.
 - Zatrix speaks Italian. It takes the language of the system, and **Settings → Appearance → Language** chooses English or Italian at once. Names, Matrix IDs, slash commands, emoji names, notifications, the tray and exported files stay as they were.
 - **Follow the system** under **Settings → Appearance** uses Mono while the system is dark and Paper while it is light. Choosing a theme ends it.
 - Shortcuts read `Cmd+…` on macOS and `Ctrl+…` elsewhere. On macOS, **Settings…** (`Cmd+,`) in the menu bar opens the settings.

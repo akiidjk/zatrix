@@ -71,6 +71,15 @@ Calls between two people are split so that each part can be tested alone ([ADR 3
 
 `src/ui/CallView.zig`, `CallOverlay.zig`, `CallBanner.zig` and `CallSettings.zig` draw it, with `VideoTile.zig` for each picture. `src/client/CallHistory.zig` makes one row of the timeline out of the events of a call.
 
+Call rooms (MatrixRTC) have a call that is always there. The app meets them only in `src/calls/RtcIntegration.zig`:
+
+- `src/calls/RtcRoom.zig` has the states of a call as a pure state machine, and `RtcRoster.zig` who is in it, from state events and sticky events. `RtcSession.zig` connects both with the engine and makes the requests as tasks.
+- The worker runs a task as `Action.Request.rtc_task`: `src/client/RtcDiscovery.zig` finds the call server, `RtcAuth.zig` trades an OpenID token for one of that server, and `RtcMembership.zig` tells the room who is there. Tasks and results have tokens, so they move with their memory and are never copied or logged.
+- `Workspace.rtc` lives from sign-in to sign-out. The snapshot of the rooms brings the state of each call room, and `Workspace.settleRtc` hands on what changed, once per frame. Without a call or a lobby there is no deadline.
+- One engine serves direct calls and call rooms. `Controller.lend` hands it over and `takeBack` returns it, so only one side reads its events. A lobby gives way to a direct call that is accepted. A call that runs has to be left first.
+
+`src/ui/RtcLobby.zig`, `RtcGrid.zig`, `RtcMiniBar.zig` and `RtcRoomBadge.zig` draw it. The media helper for these calls is the program `zatrix-rtc-sfu` in `native/rtc/livekit`, which `zig build` does not build. `NativeEngine.zig` does not start it yet and refuses `connect_sfu`, `disconnect_sfu` and `set_subscription`. The helper speaks version 1 of the protocol, captures neither camera nor screen, and has pictures for 8 tracks, while the grid shows up to 16 people.
+
 Link previews (`src/client/LinkPreview.zig`, `src/ui/LinkPreviews.zig`) are transfers like media. The view asks for a page once it is in view, one request at a time, and keeps the answers in memory until sign-out. Which addresses may be asked about is in [security](SECURITY.md#links-from-other-people). Direct chats (`src/client/Direct.zig`, `src/ui/NewMessage.zig`) follow `m.direct` of the account data: `Inbox.Room.direct_user` comes from the synced event, and starting or accepting a chat reads the event from the server, adds the room and writes it back. Marking a room by hand uses the same read and write. The requests for previews and for the user directory are built here only because the SDK has none yet.
 
 `src/client/SpaceChildren.zig` owns the `order` of rooms in a Space: comparing, a new one between two others, and the action `update_space_children`, which reads each `m.space.child` event from the server and writes it back with only the change. A snapshot lists the children of a Space with their order, `src/ui/SpaceOverview.zig` arranges its listing by them, and `Workspace.listed` uses them within a section. `src/ui/Echoes.zig` shows a change until a sync has it or the server refuses it.

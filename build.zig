@@ -204,6 +204,30 @@ pub fn build(b: *std.Build) void {
     const ci = b.step("ci", "Run all foundation checks");
     ci.dependOn(check);
     ci.dependOn(test_step);
+
+    // The call rooms alone, which are part of `test` too. The root is a file of its own, so it needs its own module.
+    const rtc_options = b.addOptions();
+    rtc_options.addOption(bool, "crypto_enabled", crypto_enabled);
+    rtc_options.addOption(usize, "fuzz_rounds", fuzz_rounds);
+    rtc_options.addOption(bool, "require_decoders", require_decoders);
+    rtc_options.addOption(?[]const u8, "helper_exe", null);
+    const rtc_mod = b.createModule(.{
+        .root_source_file = b.path("src/rtc_test_root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "nanoui", .module = nanoui.module("nanoui") },
+            .{ .name = "build_options", .module = rtc_options.createModule() },
+            .{ .name = "matrix", .module = sdk.module("matrix") },
+            .{ .name = "matrix_sqlite", .module = sdk.module("matrix_sqlite") },
+        },
+    });
+    if (crypto_enabled) rtc_mod.addImport("matrix_crypto", sdk.module("matrix_crypto"));
+    linkSecretStore(rtc_mod, target.result.os.tag);
+    rtc_mod.linkLibrary(webp);
+    rtc_mod.linkLibrary(sound);
+    const rtc_tests = b.addTest(.{ .name = "test-rtc", .root_module = rtc_mod, .filters = &.{"rtc_"} });
+    b.step("test-rtc", "Run the tests of the call rooms").dependOn(&b.addRunArtifact(rtc_tests).step);
 }
 
 /// The decoder of libwebp. Files for other processors compile to nothing.

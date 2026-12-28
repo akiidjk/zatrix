@@ -4,7 +4,8 @@ const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Controller = @import("../calls/Controller.zig");
 
-pub fn view(c: *ui.Context, sys: design.System, calls: *Controller) void {
+/// `joined` is the room whose call has to be left before this one can be accepted.
+pub fn view(c: *ui.Context, sys: design.System, calls: *Controller, joined: ?[]const u8) void {
     if (!calls.call.isRinging()) return;
     const tk = sys.tokens;
     const call = &calls.call;
@@ -28,10 +29,11 @@ pub fn view(c: *ui.Context, sys: design.System, calls: *Controller) void {
         ui.text(c, kind, .{ .size = 12, .color = tk.on_surface_variant });
         words.end();
     }
+    if (joined) |room| ui.text(c, sys.fmt(c, "Leave the call in {s} first.", .{design.clip(room)}), .{ .size = 12, .color = tk.warning, .wrap = true });
     const buttons = ui.div(c).row().wFull().gap(8).wrapRows(8);
     defer buttons.end();
-    if (ui.button(c, sys.t("Accept audio"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) calls.accept(false);
-    if (call.isRinging() and ui.button(c, sys.t("Accept video"), .{ .variant = if (call.video) .primary else .secondary, .size = 13, .focusable = true }).clicked) calls.accept(true);
+    if (joined == null and ui.button(c, sys.t("Accept audio"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) calls.accept(false);
+    if (joined == null and call.isRinging() and ui.button(c, sys.t("Accept video"), .{ .variant = if (call.video) .primary else .secondary, .size = 13, .focusable = true }).clicked) calls.accept(true);
     if (call.isRinging() and ui.button(c, sys.t("Decline"), .{ .variant = .danger, .size = 13, .focusable = true }).clicked) calls.hangup();
     if (calls.ringtone.isAudible() and ui.button(c, sys.t("Silence"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) {
         calls.ringtone.silence();

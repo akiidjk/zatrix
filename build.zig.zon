@@ -7,8 +7,8 @@
             .hash = "nanoui-0.16.3-we0KMerFkQAksWCRRfHag2m4HdjLwiJ00yV4nt-fG8vi",
         },
         .matrix_sdk = .{
-            .url = "https://github.com/akiidjk/matrix-sdk-zig/archive/refs/tags/v1.4.0.tar.gz",
-            .hash = "matrix_sdk-1.4.0-Q1Eocwi1MAAobWxHqBRQKjlDZNoYIiNRARfS1tN8_I8h",
+            .url = "git+https://github.com/akiidjk/matrix-sdk-zig#a50eb75396f644407a0e9999fc7b65cc3dc21d8f",
+            .hash = "matrix_sdk-1.4.0-Q1Eoc8IbMwDRswok0_giVqAh-TChIW-k6WFYFCw2zN6K",
         },
         // v1.6.0, BSD-3-Clause. Only the decoder is compiled.
         .libwebp = .{

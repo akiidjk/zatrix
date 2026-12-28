@@ -37,7 +37,7 @@ pub fn placeIn(queue: []const Action) usize {
 }
 
 pub fn isUrgent(request: Action.Request) bool {
-    return request == .send_call or request == .get_turn;
+    return request == .send_call or request == .get_turn or request == .rtc_task;
 }
 
 const max_attempts = 3;

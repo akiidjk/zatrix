@@ -19,6 +19,7 @@ const Devices = @import("Devices.zig");
 const Account = @import("Account.zig");
 const Presence = @import("Presence.zig");
 const CallSignaling = @import("CallSignaling.zig");
+const RtcSession = @import("../calls/RtcSession.zig");
 const Action = @This();
 const Text = []const u8;
 
@@ -155,6 +156,8 @@ pub const Request = union(enum) {
     send_call: CallSignaling.Send,
     /// Credentials for a relay of calls.
     get_turn,
+    /// One request of the call of a room. Only `Worker.submitRtc` makes it.
+    rtc_task: struct { id: u64, job: RtcSession.Task.Job },
     /// The stored JSON of an event, without keys.
     event_source: struct { room_id: Text, event_id: Text, position: i64 },
     /// Tells the administrators of the homeserver about a message or a user.
@@ -218,6 +221,8 @@ pub const DirectoryRoom = struct {
     members: u64 = 0,
     join_rule: matrix.community_events.JoinRule = .public,
     is_space: bool = false,
+    /// Its purpose is a call.
+    is_call: bool = false,
     avatar_url: ?Text = null,
     /// False does not prove that the room is unencrypted.
     encrypted: bool = false,
@@ -340,6 +345,8 @@ pub const Outcome = union(enum) {
     link_preview: ?LinkPreview.Preview,
     source: EventSource,
     turn: CallSignaling.Turn,
+    /// Can hold a token, and is not in the arena. Whoever takes it sets `outcome` to null.
+    rtc: RtcSession.Result,
     sent: struct { event_id: Text },
     failed: Failure,
 };
@@ -521,6 +528,7 @@ pub fn init(id: u64, request: Request) error{OutOfMemory}!Action {
 }
 
 pub fn deinit(self: *Action) void {
+    if (self.outcome) |*outcome| if (outcome.* == .rtc) outcome.rtc.deinit(std.heap.c_allocator);
     self.arena.deinit();
     self.* = undefined;
 }
@@ -558,6 +566,8 @@ pub fn hasSecrets(self: *const Action) bool {
 /// Deep copy of plain data: slices, optionals, structs and tagged unions.
 pub fn clone(a: std.mem.Allocator, value: anytype) error{OutOfMemory}!@TypeOf(value) {
     const T = @TypeOf(value);
+    // It moves with its arena instead.
+    if (T == RtcSession.Task.Job) unreachable;
     switch (@typeInfo(T)) {
         .pointer => |pointer| {
             comptime std.debug.assert(pointer.size == .slice);

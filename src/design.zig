@@ -5,6 +5,7 @@ pub const Palette = @import("Palette.zig");
 const Avatars = @import("ui/Avatars.zig");
 const shortcuts = @import("shortcuts.zig");
 const Presence = @import("ui/Presence.zig");
+const RtcRoomBadge = @import("ui/RtcRoomBadge.zig");
 const DeepLink = @import("client/DeepLink.zig");
 const ui = @import("nanoui").ui;
 const Color = ui.Color;
@@ -203,7 +204,10 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
     for (entries, 0..) |entry, index| h += entry_h + @as(f32, if (entry.apart and index > 0) 9 else 0);
     // What is behind cannot be reached with Tab.
     c.focusable_ids.clearRetainingCapacity();
-    const pop = popover(c, sys, key, anchor, 264, h);
+    var w: f32 = 264;
+    // With its icon and what is around both.
+    for (entries) |entry| w = @max(w, @ceil(ui.measureText(c, entry.label, .{ .size = 13, .weight = .medium }, null).w) + 66);
+    const pop = popover(c, sys, key, anchor, @min(w, c.size.w - 16), h);
     defer pop.end();
     _ = pop.panel.p(6);
     {
@@ -1121,6 +1125,11 @@ pub fn lockOr(c: *ui.Context, sys: System, encrypted: bool, other: Icon, size: f
     if (encrypted) lock(c, sys, size) else icon(c, other, size, sys.tokens.on_surface_variant);
 }
 
+/// What stands before the name of a room without a picture.
+pub fn roomIcon(c: *ui.Context, sys: System, encrypted: bool, is_call: bool, size: f32) void {
+    if (is_call) RtcRoomBadge.mark(c, sys, size) else lockOr(c, sys, encrypted, .tag, size);
+}
+
 pub const marked_label = "Marked as unread";
 
 /// Tells that the user marked a room as unread. The button it is in has to say so too.
@@ -1131,10 +1140,10 @@ pub fn unreadDot(c: *ui.Context, sys: System) void {
 
 /// For a finished `row` that is one button and has a plain lock icon in it: a `lock` would be an
 /// element of its own, and the row no button anymore for screen readers. The same goes for the dots.
-pub fn describeRoom(c: *ui.Context, sys: System, row: ui.Div, encrypted: bool, marked: bool, selected: bool, presence: ?[]const u8) void {
-    if (!encrypted and !marked and !selected and presence == null) return;
+pub fn describeRoom(c: *ui.Context, sys: System, row: ui.Div, encrypted: bool, marked: bool, selected: bool, presence: ?[]const u8, is_call: bool) void {
+    if (!encrypted and !marked and !selected and presence == null and !is_call) return;
     const label = ui.access.textOf(c, c.alloc(), row.index) catch return;
-    ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}{s}{s}{s}{s}", .{ label, if (presence != null) ", " else "", presence orelse "", if (marked) sys.t(", " ++ marked_label) else "", if (encrypted) sys.t(", Encrypted") else "" }), .selected = selected });
+    ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}{s}{s}{s}{s}{s}", .{ label, if (is_call) c.print(", {s}", .{sys.t("Voice and video room")}) else "", if (presence != null) ", " else "", presence orelse "", if (marked) sys.t(", " ++ marked_label) else "", if (encrypted) sys.t(", Encrypted") else "" }), .selected = selected });
 }
 
 pub fn hLine(c: *ui.Context, color: Color) void {
@@ -1545,6 +1554,8 @@ pub fn roomRow(
     marked: bool,
     /// Of the other person in a direct chat.
     presence: ?Presence.State,
+    /// Who is in the call of a room that is there for it. Null for other rooms.
+    call: ?RtcRoomBadge.RtcSummary,
 ) void {
     const tk = sys.tokens;
     const row = ui.div(c).row().wFull().itemsCenter().gap(10);
@@ -1559,6 +1570,7 @@ pub fn roomRow(
     {
         const top = ui.div(c).row().wFull().itemsCenter().gap(6);
         if (encrypted) icon(c, .lock, 11, tk.lock);
+        if (call != null) RtcRoomBadge.icon(c, .call_room, 13, tk.on_surface_variant);
         ui.text(c, title, .{
             .size = sys.scaleFont(13),
             .weight = if (unread > 0 or highlight > 0 or marked or selected) .semibold else .medium,
@@ -1566,6 +1578,7 @@ pub fn roomRow(
             .truncate = .ellipsis,
         });
         ui.spacer(c);
+        if (call) |summary| RtcRoomBadge.pill(c, sys, summary);
         if (timestamp) |ts| {
             ui.text(c, ts, .{ .size = 11, .color = tk.on_surface_variant });
         }

@@ -23,6 +23,7 @@ pub const Receipts = @import("client/Receipts.zig");
 pub const EventSource = @import("client/EventSource.zig");
 pub const CallSignaling = @import("client/CallSignaling.zig");
 pub const CallHistory = @import("client/CallHistory.zig");
+const Rtc = @import("calls/RtcIntegration.zig");
 const player_view = @import("ui/MediaPlayer.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
@@ -81,6 +82,12 @@ pub const Room = struct {
     tombstone: ?Tombstone = null,
     /// The room that this one replaced. Always a valid ID.
     predecessor: ?Text = null,
+    /// It is there for its call.
+    is_call: bool = false,
+    /// Who is in the call. Null for other rooms.
+    rtc: ?Rtc.RtcSummary = null,
+    /// What a call in it needs. Null for other rooms.
+    call: ?Rtc.CallState = null,
 
     pub fn isUnread(self: Room) bool {
         return self.notification_count > 0 or self.highlight_count > 0 or self.marked_unread;
@@ -358,6 +365,12 @@ fn isSpace(room: *const matrix.SyncStore.Room) !bool {
     defer doc.deinit();
     const content = field(doc.value, "content") orelse return false;
     return std.mem.eql(u8, string(content, "type") orelse "", "m.space");
+}
+
+fn isCallRoom(room: *const matrix.SyncStore.Room) !bool {
+    const doc = try stateDoc(room, "m.room.create", "") orelse return false;
+    defer doc.deinit();
+    return Rtc.isCallRoom(string(field(doc.value, "content") orelse return false, "type"));
 }
 
 /// The address of the picture of the room, or null without a valid one.
@@ -807,6 +820,8 @@ pub const Worker = struct {
     rooms: Rooms = .{},
     /// Syncs applied to `rooms`.
     syncs: u64 = 0,
+    /// Grows whenever `rooms` is replaced.
+    room_changes: u64 = 0,
     typing_rooms: std.StringHashMapUnmanaged([][]u8) = .empty,
     receipts: Receipts = .{},
     presence: Presence = .{},
@@ -876,6 +891,33 @@ pub const Worker = struct {
         };
         self.next_request_id += 1;
         return action.id;
+    }
+
+    /// Takes over `task`, also if this fails. Its result comes with the ID that the session gave it.
+    pub fn submitRtc(self: *Worker, task: Rtc.RtcSession.Task) error{Refused}!void {
+        var action: Action = .{ .id = self.next_request_id, .arena = task.arena, .request = .{ .rtc_task = .{ .id = task.id, .job = task.job } } };
+        errdefer action.deinit();
+        if (self.storage_failed or self.invalid_reason != null) return error.Refused;
+        self.enqueueAction(action) catch return error.Refused;
+        self.next_request_id += 1;
+    }
+
+    /// Takes everyone off the counts whose time in a call is over. No sync tells that. Returns when to ask
+    /// again.
+    pub fn expireCalls(self: *Worker, now_ms: u64) ?u64 {
+        var next: ?u64 = null;
+        // The rooms are in the arena of this worker.
+        for (@constCast(self.rooms.items)) |*room| if (room.call) |*call| {
+            if ((call.ends_ms orelse continue) <= now_ms) {
+                var roster = Rtc.rosterOf(gpa, call.members, now_ms) catch continue;
+                defer roster.deinit();
+                call.ends_ms = roster.nextExpiry();
+                room.rtc = roster.summary();
+            }
+            const at = call.ends_ms orelse continue;
+            next = @min(next orelse at, at);
+        };
+        return next;
     }
 
     fn enqueueAction(self: *Worker, action: Action) !void {
@@ -1167,7 +1209,8 @@ pub const Worker = struct {
         return .done;
     }
 
-    fn snapshotRooms(self: *const Worker) !Rooms {
+    fn snapshotRooms(self: *const Worker, io: std.Io) !Rooms {
+        const now_ms: u64 = @intCast(@max(0, std.Io.Clock.real.now(io).toMilliseconds()));
         const sync_client = &self.client.?;
         var result: Rooms = .{};
         errdefer result.deinit();
@@ -1196,7 +1239,7 @@ pub const Worker = struct {
             const other = direct.get(id);
             const peer: Peer = if (other) |user| try directPeer(a, entry.value_ptr, user) else .{};
             const tags = try RoomActions.tags(a, entry.value_ptr);
-            const room: Room = .{
+            var room: Room = .{
                 .id = id,
                 .title = try givenTitle(a, entry.value_ptr) orelse peer.name orelse try title(a, entry.value_ptr, id),
                 .aliases = try aliasesOf(a, entry.value_ptr),
@@ -1220,6 +1263,12 @@ pub const Worker = struct {
                 .tombstone = try tombstone(a, entry.value_ptr),
                 .predecessor = try predecessorOf(a, entry.value_ptr),
             };
+            if (try isCallRoom(entry.value_ptr)) {
+                const state, const summary = try Rtc.readState(a, entry.value_ptr, sync_client.session.user_id, sync_client.session.device_id orelse "", now_ms);
+                room.is_call = true;
+                room.call = state;
+                room.rtc = summary;
+            }
             if (try isSpace(entry.value_ptr)) {
                 // ponytail: one walk per space, O(spaces x tree). Cache by sync position if accounts with many spaces lag.
                 var tree = try matrix.spaces.walk(gpa, &sync_client.store, id, .{ .max_depth = max_space_depth });
@@ -1506,7 +1555,7 @@ pub const Worker = struct {
         }
         ctx.outbox_report = .{ .finished = waiting };
         if (!outbox_changed) return null;
-        const rooms = self.snapshotRooms() catch return .{ .kind = .storage_failed, .save_status = save_status.* };
+        const rooms = self.snapshotRooms(io) catch return .{ .kind = .storage_failed, .save_status = save_status.* };
         return .{
             .kind = .{ .rooms = .{ .snapshot = rooms, .synced = false, .verified = true, .outbox_changed = true } },
             .save_status = save_status.*,
@@ -1539,6 +1588,7 @@ pub const Worker = struct {
             .redact_event => |*request| return self.redactEvent(io, a, ctx, request),
             .send_call => |*request| return CallSignaling.send(io, a, &self.client.?, &self.crypto, http, ctx.session, request),
             .get_turn => return CallSignaling.fetchTurn(io, a, http, ctx.session),
+            .rtc_task => |task| return .{ .rtc = try Rtc.perform(io, http, gpa, ctx.session, .public, task.job) },
             .set_room_notifications => |r| return PushRules.set(io, a, http, ctx.session, &self.client.?.store, r.room_id, r.mode),
             .focus_moderation => |focus| return self.focusModeration(action.id, focus),
             .count_messages => |request| return Moderation.countMessages(io, db, request),
@@ -1767,7 +1817,7 @@ pub const Worker = struct {
         if (ctx.local_only) self.runLocalActions(io, ctx, &db);
         if (is_new_client) {
             if (ctx.local_only or ctx.cache_only or !self.loaded) {
-                const rooms = self.snapshotRooms() catch {
+                const rooms = self.snapshotRooms(io) catch {
                     if (ctx.sync_update != null) self.dropClient();
                     return .{
                         .kind = .storage_failed,
@@ -1820,7 +1870,7 @@ pub const Worker = struct {
             else
                 .empty;
             self.notify_armed = true;
-            const rooms = self.snapshotRooms() catch {
+            const rooms = self.snapshotRooms(io) catch {
                 var owned_tu = typing_updates;
                 for (owned_tu.items) |*tu| tu.deinit();
                 owned_tu.deinit(gpa);
@@ -1849,7 +1899,7 @@ pub const Worker = struct {
         }
 
         if (ctx.local_only or ctx.cache_only or ctx.commands.items.len > 0) {
-            const rooms = self.snapshotRooms() catch return .{
+            const rooms = self.snapshotRooms(io) catch return .{
                 .kind = .storage_failed,
                 .save_status = save_status,
                 .outbox_dirty_update = outbox_dirty_update,
@@ -1915,7 +1965,7 @@ pub const Worker = struct {
             return owned;
         }
 
-        const rooms = self.snapshotRooms() catch return .{
+        const rooms = self.snapshotRooms(io) catch return .{
             .kind = .storage_failed,
             .save_status = save_status,
             .reconcile_needed_update = reconcile_needed_update,
@@ -2067,6 +2117,7 @@ pub const Worker = struct {
             .rooms => |r| {
                 self.rooms.deinit();
                 self.rooms = r.snapshot;
+                self.room_changes += 1;
                 if (r.synced) self.syncs += 1;
                 self.loaded = true;
                 self.verified = r.verified;
