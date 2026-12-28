@@ -155,7 +155,7 @@ const confused = i18n.mark("The other device sent something unexpected. Try agai
 const unsupported = i18n.mark("This server does not support sign-in with a QR code.");
 const refused = i18n.mark("The sign-in was refused.");
 const unfinished = i18n.mark("The server did not finish the sign-in. Try again.");
-/// A canceled login holds up the window for this long at most, twice.
+/// A canceled login holds up the window for this long at most.
 const farewell_timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } };
 /// How long the new device may take to be known to the server.
 const exists_tries = 10;
@@ -197,7 +197,7 @@ const Link = struct {
         const before = self.io.swapCancelProtection(.blocked);
         defer _ = self.io.swapCancelProtection(before);
         if (self.rendezvous == null) return;
-        const options: qr.Options = .{ .scheme_policy = scheme_policy, .timeout = farewell_timeout };
+        const options: qr.Options = .{ .scheme_policy = scheme_policy, .timeout = farewell_timeout.toDeadline(self.io) };
         if (message) |reason| if (self.channel) |*channel| said: {
             const payload = channel.seal(a, reason) catch break :said;
             defer a.free(payload);
@@ -516,7 +516,7 @@ fn resolve(self: *Link, homeserver: Text) Stop![]u8 {
 /// What the code or the first message says: the server name, as the specification wants, if it leads to
 /// the address of the session, and else that address.
 fn homeserverName(self: *Link, base_url: Text, user_id: Text) Stop![]u8 {
-    const name = user_id[(std.mem.findScalar(u8, user_id, ':') orelse 0) + 1 ..];
+    const name = if (std.mem.findScalar(u8, user_id, ':')) |colon| user_id[colon + 1 ..] else "";
     if (std.mem.startsWith(u8, base_url, "https:")) if (matrix.ServerName.parse(name)) |_| {
         if (resolve(self, name)) |found| {
             defer a.free(found);

@@ -86,6 +86,9 @@ pub fn draw(c: *ui.Context, sys: design.System, code: *const Code) void {
 
 /// What another device shows. The payload is owned by the caller: see `wipe`.
 pub fn view(self: *QrView, c: *ui.Context, sys: design.System, io: std.Io, is_busy: bool) ?[]u8 {
+    // Growing while the user types or pastes would leave copies in freed memory.
+    self.text.buf.ensureTotalCapacityPrecise(gpa, max_text) catch return null;
+    self.text.secret = true;
     ui.key(c, "qr-entry");
     const group = ui.div(c).column().wFull().gap(8);
     defer group.end();
@@ -107,15 +110,15 @@ pub fn view(self: *QrView, c: *ui.Context, sys: design.System, io: std.Io, is_bu
     }
     if (picked) {
         c.changed = true;
-        return self.pick(io);
+        return self.pick(sys, io);
     }
     return null;
 }
 
-fn pick(self: *QrView, io: std.Io) ?[]u8 {
+fn pick(self: *QrView, sys: design.System, io: std.Io) ?[]u8 {
     self.problem = null;
     const path = if (self.dialog_path) |path| gpa.dupe(u8, path) catch return null else blk: {
-        const paths = nanoui.dialog.open(gpa, .{ .title = i18n.mark("Open a code"), .files = true, .multiple = false }) catch {
+        const paths = nanoui.dialog.open(gpa, .{ .title = sys.t("Open a code"), .files = true, .multiple = false }) catch {
             self.problem = i18n.mark("The dialog to open files is not available on this system.");
             return null;
         } orelse return null;

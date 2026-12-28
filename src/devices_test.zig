@@ -104,6 +104,7 @@ const Stage = struct {
             .removal => if (self.removal.isOpen()) self.removal.view(c, sys, .{ .worker = &self.worker, .user_id = alice }),
             .verification => {
                 const env: Verification.Env = .{ .worker = &self.worker, .devices = devices };
+                self.verification.poll(&self.worker);
                 self.verification.banner(c, sys, env);
                 if (self.verification.is_open) self.verification.view(c, sys, io, env);
             },
@@ -1099,6 +1100,26 @@ test "a verification asks from any screen, names the device and speaks in words"
         try s.click("Enter a code…");
         try s.fits("Use code");
         try s.fits("Choose file…");
+        // Typing and pasting never move the text, and what was entered goes with the dialog.
+        const entry = &s.verification.entry.text;
+        try expect(entry.secret and entry.buf.capacity >= 4096);
+        entry.set("synthetic");
+        _ = s.tester.shortcut(.{ .key = ui.Shortcut.escape });
+        s.frame();
+        try expect(!s.verification.is_open);
+        try expect(std.mem.find(u8, entry.buf.allocatedSlice(), "synthetic") == null);
+        // The code is a secret until the flow is over, whether the dialog is open or not.
+        try expectEqual(Inbox.Crypto.enabled, s.verification.code != null);
+        for ([_]bool{ false, true }) |is_open| {
+            s.verification.is_open = is_open;
+            s.verification.code = QrView.Code.init(std.heap.c_allocator, "MATRIX synthetic") catch null;
+            entry.set("synthetic");
+            flow.phase = if (is_open) .cancelled else .done;
+            s.worker.verifications.items = &.{flow};
+            s.frame();
+            try expectEqual(null, s.verification.code);
+            try expectEqualStrings("", entry.text());
+        }
         s.verification.deinit();
     }
 

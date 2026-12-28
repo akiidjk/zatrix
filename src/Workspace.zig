@@ -3906,6 +3906,7 @@ pub fn view(
     if (session) |signed_in| {
         self.setup.poll(&self.worker, signed_in.user_id);
         self.link_device.poll(io, &self.worker);
+        self.verification.poll(&self.worker);
     }
     // Closed in any way, the room picker forgets the message.
     if (!self.quick_switcher_open) {

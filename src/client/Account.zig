@@ -108,7 +108,9 @@ fn proveContact(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, sess
         var random: [16]u8 = undefined;
         defer std.crypto.secureZero(u8, &random);
         io.random(&random);
-        break :made try a.dupe(u8, &std.fmt.bytesToHex(random, .lower));
+        var hex = std.fmt.bytesToHex(random, .lower);
+        defer std.crypto.secureZero(u8, &hex);
+        break :made try a.dupe(u8, &hex);
     };
     const outcome = switch (request.contact) {
         .email => |email| try matrix.account.requestEmailToken(http, a, session, .{ .client_secret = client_secret, .email = email, .send_attempt = request.send_attempt }, .{}),

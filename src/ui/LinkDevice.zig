@@ -46,13 +46,16 @@ fn endJob(self: *LinkDevice) void {
 fn begin(self: *LinkDevice, io: std.Io, session: *const matrix.auth.Session) void {
     self.failure = null;
     self.done.store(false, .monotonic);
-    self.base_url = gpa.dupe(u8, session.base_url) catch &.{};
-    self.user_id = gpa.dupe(u8, session.user_id) catch &.{};
-    self.job = io.concurrent(run, .{ self, io, self.login.start(self.base_url) }) catch {
+    self.launch(io, session) catch {
         self.endJob();
         self.failure = i18n.mark("Cannot start a background task.");
-        return;
     };
+}
+
+fn launch(self: *LinkDevice, io: std.Io, session: *const matrix.auth.Session) !void {
+    self.base_url = try gpa.dupe(u8, session.base_url);
+    self.user_id = try gpa.dupe(u8, session.user_id);
+    self.job = try io.concurrent(run, .{ self, io, self.login.start(self.base_url) });
 }
 
 fn run(self: *LinkDevice, io: std.Io, start: Client.Start) ?Text {

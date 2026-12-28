@@ -10,6 +10,7 @@ const design = @import("design.zig");
 const ui = @import("nanoui").ui;
 const encryption = @import("encryption_test.zig");
 const gpa = std.heap.c_allocator;
+const zeroing_gpa = @import("session.zig").zeroing_gpa;
 const io = std.testing.io;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -37,6 +38,8 @@ const Pair = struct {
     expires: bool = false,
     /// Who presses Cancel instead of going to the page.
     canceler: ?enum { new, existing } = null,
+    /// The server stops answering before that.
+    stalls: bool = false,
 
     signed_in: QrLogin.Error!QrLogin.Outcome = error.Canceled,
     linked: QrLogin.Error!?Text = error.Canceled,
@@ -122,7 +125,16 @@ const Pair = struct {
                     self.hub.decide(self.decision);
                     continue;
                 } == .new;
+                if (self.stalls) {
+                    self.hub.hold_target = "/rendezvous/";
+                    self.hub.hold_request.store(true, .release);
+                }
+                defer self.hub.hold_request.store(false, .release);
+                const before = std.Io.Clock.awake.now(io);
                 if (is_new == new_shows) showing.cancel(io) else scanning.cancel(io);
+                // This holds up the window.
+                try expect(before.durationTo(std.Io.Clock.awake.now(io)).toMilliseconds() < 3000);
+                if (self.stalls) return;
             }
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
         }
@@ -267,6 +279,28 @@ test "a side that cancels tells the other one" {
     }
 }
 
+test "a canceled login does not wait long for a server that is stuck" {
+    var pair: Pair = undefined;
+    try pair.start();
+    defer pair.deinit();
+    pair.canceler = .existing;
+    pair.stalls = true;
+    try pair.run(true);
+}
+
+test "a user ID without a server name does not end the link in a crash" {
+    var client: matrix.HttpClient = .init(gpa, io);
+    defer client.deinit();
+    for ([_]Text{ "", "synthetic", "@synthetic:" }) |user_id| {
+        var progress: QrLogin.Progress = .{};
+        defer progress.deinit();
+        try expectEqualStrings(
+            "This is not a code to sign in with. Take the one that the other device shows right now.",
+            (try QrLogin.link(&client, io, "https://matrix.test", user_id, .{ .scan = "MATRIX synthetic" }, &progress, quick)).?,
+        );
+    }
+}
+
 test "a code that is none, or of the wrong side, and a server without the grant are refused" {
     var pair: Pair = undefined;
     try pair.start();
@@ -405,9 +439,9 @@ test "every step fits a narrow window, in every theme and in both languages" {
     defer tester.deinit();
     const progress = &stage.login.progress;
     progress.digits = "42".*;
-    progress.user_code = try gpa.dupe(u8, "SYNTH-CODE");
-    progress.page = try gpa.dupe(u8, "https://matrix.test/link");
-    progress.code = try gpa.dupe(u8, "MATRIX synthetic");
+    progress.user_code = try zeroing_gpa.dupe(u8, "SYNTH-CODE");
+    progress.page = try zeroing_gpa.dupe(u8, "https://matrix.test/link");
+    progress.code = try zeroing_gpa.dupe(u8, "MATRIX synthetic");
     for (design.presets) |preset| for ([_]@TypeOf(preset.locale){ .en, .it }) |locale| for ([_]QrPage.Side{ .new, .existing }) |side| for (std.enums.values(QrLogin.Step)) |step| {
         stage.system = preset;
         stage.system.locale = locale;

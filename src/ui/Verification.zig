@@ -90,6 +90,17 @@ pub fn complete(self: *Verification, action: *const Inbox.Action) bool {
     return true;
 }
 
+/// Forgets the codes once their flow left `ready`. Called in every frame, also while the dialog is closed.
+pub fn poll(self: *Verification, worker: *const Inbox.Worker) void {
+    for (worker.verifications.items) |flow| {
+        if (flow.phase == .ready and std.mem.eql(u8, flow.flow_id, self.flow_id orelse "")) return;
+    }
+    if (self.code) |*code| code.deinit(gpa);
+    self.code = null;
+    self.entry.deinit();
+    self.is_entering = false;
+}
+
 /// The newest flow that is not over.
 pub fn pending(flows: []const Flow) ?Flow {
     var index = flows.len;
@@ -194,6 +205,7 @@ pub fn view(self: *Verification, c: *ui.Context, sys: design.System, io: std.Io,
     if (dialog.closed) {
         self.is_open = false;
         self.failed = null;
+        self.entry.clear();
         c.changed = true;
     }
 }
