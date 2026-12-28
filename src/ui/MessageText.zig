@@ -157,7 +157,7 @@ fn draw(c: *ui.Context, sys: design.System, blocks: []const Block, plain: ui.Tex
                 const place = c.rects.get(c.node(box.index).id);
                 // Drawn once the next frame knows that it is seen.
                 if (place == null and sys.math != null) c.frameIn(0);
-                const picture = if (sys.math) |math| math.find(c, tex, true, plain.size * 1.2, plain.color orelse sys.theme.text, isSeen(c, place)) else null;
+                const picture = if (sys.math) |math| math.find(c, tex, true, plain.size * 1.2 * c.text.zoom, plain.color orelse sys.theme.text, isSeen(c, place)) else null;
                 var bigger = plain;
                 bigger.size *= 1.2;
                 bigger.family = math_fonts;
@@ -171,7 +171,7 @@ fn draw(c: *ui.Context, sys: design.System, blocks: []const Block, plain: ui.Tex
                     const source = ui.div(c).absolute().size(room, drawn.h * shrink).clip();
                     const lines: f32 = @floatFromInt(std.mem.countScalar(u8, tex, '\n') + 1);
                     const fitting = plain.size * drawn.w * shrink / @max(1, c.text.width(tex, .{ .size = plain.size }));
-                    ui.text(c, tex, .{ .size = std.math.clamp(@floor(fitting), 1, plain.size), .color = .transparent, .wrap = true, .text_align = .center, .line_height = drawn.h * shrink / lines });
+                    ui.text(c, tex, .{ .size = std.math.clamp(@floor(fitting), 1, plain.size), .color = .transparent, .wrap = true, .text_align = .center, .line_height = drawn.h * shrink / lines / c.text.zoom });
                     source.end();
                     ui.div(c).w((room - drawn.w * shrink) / 2).end();
                     drawn.show(c, shrink);
@@ -256,8 +256,8 @@ fn withObjects(c: *ui.Context, sys: design.System, block: Block, wanted: ui.Text
         const name = block.text[run.start..run.end];
         // Within a link, it stays text that can be clicked.
         if (run.object == .math and run.url == null and blank_w > 0) if (sys.math) |math| {
-            const drawn = math.find(c, run.object.math, false, style.size * 1.1, style.color orelse sys.theme.text, seen);
-            if (drawn) |picture| if ((old == null or picture.w <= old.?.w) and picture.h <= style.size * max_inline_height) {
+            const drawn = math.find(c, run.object.math, false, style.size * 1.1 * c.text.zoom, style.color orelse sys.theme.text, seen);
+            if (drawn) |picture| if ((old == null or picture.w <= old.?.w) and picture.h <= style.size * max_inline_height * c.text.zoom) {
                 for (0..@intFromFloat(@ceil(picture.w / blank_w))) |_| try text.appendSlice(a, blank);
                 next.end = text.items.len;
                 next.url = run.object.math;

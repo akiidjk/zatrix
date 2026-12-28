@@ -153,21 +153,23 @@ pub fn find(self: *MathCache, c: *ui.Context, tex: Text, display: bool, size: f3
             .baseline = entry.baseline / request.scale,
         };
     }
-    if (seen) self.want(key, request) catch return null;
-    if (seen) c.frameIn(0);
+    // While a job runs, `update` looks again after a pause, and starts the next one then.
+    if (seen and (self.want(key, request) catch false) and self.job == null) c.frameIn(0);
     return null;
 }
 
-fn want(self: *MathCache, key: Text, request: MathRender.Request) !void {
-    if (self.wanted.items.len == max_wanted) return;
+/// Whether it is a new one.
+fn want(self: *MathCache, key: Text, request: MathRender.Request) !bool {
+    if (self.wanted.items.len == max_wanted) return false;
     for ([_][]const Item{ self.wanted.items, if (self.job) |job| job.items else &.{} }) |items| {
-        for (items) |item| if (std.mem.eql(u8, item.key, key)) return;
+        for (items) |item| if (std.mem.eql(u8, item.key, key)) return false;
     }
     try self.wanted.ensureUnusedCapacity(z, 1);
     var item: Item = .{ .key = try z.dupe(u8, key), .request = request };
     errdefer z.free(item.key);
     item.request.tex = try z.dupe(u8, request.tex);
     self.wanted.appendAssumeCapacity(item);
+    return true;
 }
 
 /// NanoUI knows the picture by it too. A strong hash, as others choose the formulas.

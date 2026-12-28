@@ -180,6 +180,43 @@ fn the_size_has_limits() {
     unsafe { zatrix_math_free(out.pixels, out.len) };
 }
 
+#[test]
+fn decoded_pictures_keep_the_limits() {
+    assert!(is_sound(10, 20, 800, 10));
+    for (width, height, len, max_width) in [
+        (0, 20, 0, 10),
+        (10, 0, 0, 10),
+        (11, 20, 880, 10),
+        (10, 20, 799, 10),
+        (10, 20, 804, 10),
+        (1, MAX_SIDE + 1, 4 * (MAX_SIDE as usize + 1), 10),
+        (2048, 2048, 2048 * 2048 * 4, 2048),
+    ] {
+        assert!(!is_sound(width, height, len, max_width), "{width}x{height}");
+    }
+}
+
+#[test]
+fn the_baseline_stays_in_the_picture() {
+    for tex in [
+        r"\raisebox{-3em}{x}",
+        r"\raisebox{3em}{x}",
+        r"\raisebox{-3em}{$\frac{a}{b}$}",
+        r"\rule[-3em]{1em}{1em}",
+        r"\rule[3em]{1em}{1em}",
+    ] {
+        let (status, out) = call(tex.as_bytes(), false, 16.0, 2.0, BLACK, 2048);
+        assert_eq!(status, Status::Ok as i32, "{tex}");
+        let baseline = out.baseline_px;
+        unsafe { zatrix_math_free(out.pixels, out.len) };
+        assert!(
+            (0.0..=out.height as f32).contains(&baseline),
+            "{tex}: {baseline} of {}",
+            out.height
+        );
+    }
+}
+
 /// Not a stack overflow either, which nothing could catch.
 #[test]
 fn hostile_sources_end_soon() {

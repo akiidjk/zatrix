@@ -59,6 +59,10 @@ jobs:
           zig build ci -Dcrypto=true -Dmath=true
           zig build ci -Dcrypto=true -Dmath=true -Doptimize=ReleaseSafe
 
+      - name: Test the library that draws formulas
+        working-directory: native/ratex
+        run: cargo test --locked
+
   # The encryption library only builds natively, so each target needs its own runner.
   build:
     name: Build ${{ matrix.os }} ${{ matrix.arch }}

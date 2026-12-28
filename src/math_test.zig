@@ -21,8 +21,12 @@ const Fake = struct {
     var drawn: std.atomic.Value(usize) = .init(0);
     /// While set, the thread waits.
     var is_held: std.atomic.Value(bool) = .init(false);
+    /// Calls that run. Nobody else waits for the threads of `MathCache`.
+    var active: std.atomic.Value(usize) = .init(0);
 
     fn draw(gpa: std.mem.Allocator, request: MathRender.Request) MathRender.Error!MathRender.Picture {
+        _ = active.fetchAdd(1, .acq_rel);
+        defer _ = active.fetchSub(1, .acq_rel);
         while (is_held.load(.acquire)) std.Thread.yield() catch {};
         _ = drawn.fetchAdd(1, .monotonic);
         if (std.mem.eql(u8, request.tex, "bad")) return error.Unsupported;
@@ -35,8 +39,14 @@ const Fake = struct {
     }
 
     fn reset() void {
+        finish();
         drawn.store(0, .monotonic);
+    }
+
+    /// Lets go of the threads and waits until they have drawn.
+    fn finish() void {
         is_held.store(false, .release);
+        while (active.load(.acquire) > 0) std.Thread.yield() catch {};
     }
 };
 
@@ -56,6 +66,7 @@ const Scene = struct {
         Fake.is_held.store(false, .release);
         self.tester.deinit();
         self.math.deinit();
+        Fake.finish();
     }
 
     fn view(self: *Scene, c: *ui.Context) void {
@@ -127,6 +138,45 @@ test "a formula is text until its picture is there, and stays text if none can b
     t.drag(at.x + 1, at.y + at.h / 2, at.x + at.w - 1, at.y + at.h / 2);
     scene.frame();
     try expectEqualStrings("\\frac{a}{b}", t.ctx.selection.text.items);
+}
+
+test "waiting for a picture does not draw frames without a pause" {
+    const both = [_]Markdown.Block{ .{ .kind = .{ .math = "x" }, .text = "x" }, .{ .kind = .{ .math = "yy" }, .text = "y" } };
+    var scene: Scene = .{ .blocks = both[0..1] };
+    try scene.start(300, 300);
+    defer scene.deinit();
+    Fake.is_held.store(true, .release);
+    for (0..20) |_| {
+        if (scene.math.job != null) break;
+        scene.frame();
+    }
+    try expect(scene.math.job != null);
+    for ([_][]const Markdown.Block{ both[0..1], &both }) |blocks| {
+        scene.blocks = blocks;
+        // A new one has to be seen first.
+        for (0..3) |_| scene.frame();
+        try expectEqual(blocks.len - 1, scene.math.wanted.items.len);
+        try expect(scene.tester.ctx.frame_in.? > 0);
+    }
+    Fake.is_held.store(false, .release);
+    try scene.waitPictures(2);
+}
+
+test "formulas grow with the zoom of the text" {
+    const line = inlineMath("so x² holds", 3, 6, "x^2");
+    defer std.testing.allocator.free(line.runs);
+    var scene: Scene = .{ .blocks = &.{ line, .{ .kind = .{ .math = "y" }, .text = "y" } } };
+    try scene.start(600, 400);
+    defer scene.deinit();
+    try scene.waitPictures(2);
+    var before: [2]f32 = undefined;
+    for (&before, pictures(&scene.tester)) |*h, place| h.* = place.h;
+    scene.tester.ctx.setZoom(2);
+    try scene.waitPictures(2);
+    const line_rect = polls.find(&scene.tester, "Formula: x^2").?.rect;
+    const after = pictures(&scene.tester);
+    for (before, after) |h, place| try std.testing.expectApproxEqAbs(2 * h, place.h, 1);
+    try expect(after[0].y >= line_rect.y - 1 and after[0].y + after[0].h <= line_rect.y + line_rect.h + 1);
 }
 
 test "a wide formula gets smaller on its own, and stays text in a line" {
@@ -204,7 +254,7 @@ test "signing out forgets formulas, also those that are being drawn" {
     try expect(polls.find(&app.tester, "Formula: x^2") != null);
 
     Fake.is_held.store(true, .release);
-    defer Fake.is_held.store(false, .release);
+    defer Fake.finish();
     try app.hub.receiveMessage(relations.plain, relations.bob,
         \\{"msgtype":"m.text","body":"$$y$$","format":"org.matrix.custom.html","formatted_body":"<div data-mx-maths=\"y\">y</div>"}
     );

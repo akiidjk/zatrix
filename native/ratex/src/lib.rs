@@ -3,6 +3,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{Ordering, compiler_fence};
 
 use ab_glyph::{Font, FontVec};
 use ratex_font::{FontId, katex_ttf_glyph_char};
@@ -26,9 +27,11 @@ unsafe impl GlobalAlloc for Wiping {
     // `realloc` allocates, copies and ends here too.
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe {
-            ptr.write_bytes(0, layout.size());
-            // Or the compiler leaves it out.
-            std::hint::black_box(ptr);
+            // Volatile, or the compiler may leave it out.
+            for i in 0..layout.size() {
+                ptr.add(i).write_volatile(0);
+            }
+            compiler_fence(Ordering::SeqCst);
             System.dealloc(ptr, layout)
         }
     }
@@ -231,6 +234,14 @@ fn render(
     if (info.color_type, info.bit_depth) != (png::ColorType::Rgba, png::BitDepth::Eight) {
         return Err(Status::Unsupported);
     }
+    bgra.truncate(info.buffer_size());
+    if !is_sound(info.width, info.height, bgra.len(), max_width) {
+        return Err(Status::TooLarge);
+    }
+    let baseline = (list.height * f64::from(em)) as f32 + PADDING as f32;
+    if !baseline.is_finite() {
+        return Err(Status::Unsupported);
+    }
     for pixel in bgra.chunks_exact_mut(4) {
         let alpha = u32::from(pixel[3]);
         let part = |value: u8| ((u32::from(value) * alpha + 127) / 255) as u8;
@@ -240,8 +251,16 @@ fn render(
         bgra,
         width: info.width,
         height: info.height,
-        baseline: (list.height * f64::from(em)) as f32 + PADDING as f32,
+        baseline: baseline.clamp(0.0, info.height as f32),
     })
+}
+
+/// Whether what came out of the PNG keeps the limits, whatever was planned.
+fn is_sound(width: u32, height: u32, len: usize, max_width: u32) -> bool {
+    (1..=max_width).contains(&width)
+        && (1..=MAX_SIDE).contains(&height)
+        && u64::from(width) * u64::from(height) <= MAX_PIXELS
+        && len == width as usize * height as usize * 4
 }
 
 /// For a sign that the KaTeX fonts lack, RaTeX reads fonts of the system from the disk, and it looks
