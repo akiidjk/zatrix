@@ -50,9 +50,11 @@ const Devices = @import("ui/Devices.zig");
 const OwnDevices = @import("ui/OwnDevices.zig");
 const RemoveDevices = @import("ui/RemoveDevices.zig");
 const AccountSecurity = @import("ui/AccountSecurity.zig");
+const Contacts = @import("ui/Contacts.zig");
 const Presence = @import("ui/Presence.zig");
 const SignOut = @import("ui/SignOut.zig");
 const Verification = @import("ui/Verification.zig");
+const LinkDevice = @import("ui/LinkDevice.zig");
 const Notifications = @import("ui/Notifications.zig");
 const NotificationsPage = @import("ui/NotificationsPage.zig");
 const MessageActions = @import("ui/MessageActions.zig");
@@ -510,8 +512,10 @@ setup: EncryptionSetup = .{},
 sign_out: SignOut = .{},
 remove_devices: RemoveDevices = .{},
 account_security: AccountSecurity = .{},
+contacts: Contacts = .{},
 presence: Presence = .{},
 verification: Verification = .{},
+link_device: LinkDevice = .{},
 action_notice: ?Notice = null,
 /// Failures nobody read yet, at most one for each place. `action_notice` has its place not in here.
 waiting_failures: std.ArrayList(Notice) = .empty,
@@ -1236,6 +1240,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.search.deinit();
     if (c) |ctx| purgeEditId(ctx, self.find.query.last_id);
     self.find.deinit();
+    self.link_device.close(io);
     // Its job reads with the crypto of the worker.
     self.export_chat.close(io);
     self.commands.deinit(gpa);
@@ -1329,6 +1334,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.own_devices.deinit();
     self.remove_devices.deinit();
     self.account_security.deinit();
+    self.contacts.deinit();
     self.presence.deinit();
     self.verification.deinit();
     if (self.pending_select) |id| gpa.free(id);
@@ -1996,12 +2002,20 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
-        if (act.request == .change_password or act.request == .deactivate_account) {
-            self.accountChanged(&act);
+        if (self.contacts.complete(&act)) {
             any = true;
-            act.deinit();
             idx += 1;
             continue;
+        }
+        switch (act.request) {
+            .change_password, .deactivate_account, .prove_contact, .add_contact, .remove_contact => {
+                self.accountChanged(&act);
+                any = true;
+                act.deinit();
+                idx += 1;
+                continue;
+            },
+            else => {},
         }
         // Before the settings of a room, which take every answer about a picture.
         const made = self.create.complete(&self.worker, &act);
@@ -2082,6 +2096,12 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             continue;
         }
         if (self.verification.complete(&act)) {
+            any = true;
+            act.deinit();
+            idx += 1;
+            continue;
+        }
+        if (self.link_device.complete(io, &act)) {
             any = true;
             act.deinit();
             idx += 1;
@@ -2305,10 +2325,16 @@ fn deviceChanged(self: *Workspace, act: *const Inbox.Action) void {
 fn accountChanged(self: *Workspace, act: *const Inbox.Action) void {
     const outcome = act.outcome.?;
     const is_told = self.account_security.complete(act);
+    // After an answer that got lost, the server knows better too.
+    if (act.request == .add_contact or act.request == .remove_contact) self.contacts.wanted = true;
     if (outcome == .done) {
         // The others may be signed out.
-        self.own_devices.wanted = true;
-        self.setNotice(.settings, .done, self.t("Password changed"));
+        if (act.request == .change_password) self.own_devices.wanted = true;
+        self.setNotice(.settings, .done, switch (act.request) {
+            .change_password => self.t("Password changed"),
+            .add_contact => self.t("Added to your account"),
+            else => self.t("Removed from your account"),
+        });
     } else if (outcome == .failed and outcome.failed.kind != .canceled and !is_told) self.failNotice(.settings, outcome.failed.kind);
 }
 
@@ -2338,9 +2364,10 @@ fn readDevices(self: *Workspace, user_id: Text, place: Notice.Place) void {
 
 /// Reads the devices of the user while something shows them. What the crypto store knows can change with each sync.
 fn readOwnDevices(self: *Workspace, user_id: Text) void {
-    const is_shown = self.settings.is_open or self.sign_out.scope != null or self.verification.is_open or
+    const is_shown = self.settings.is_open or self.sign_out.scope != null or self.verification.is_open or self.link_device.is_open or
         Verification.pending(self.worker.verifications.items) != null;
     self.own_devices.poll(&self.worker, user_id, is_shown, self.settings.is_open and self.settings.tab == .devices, self.settings.is_open and self.settings.tab == .account);
+    self.contacts.poll(&self.worker, self.settings.is_open and self.settings.tab == .account and self.own_devices.management() == .here);
 }
 
 /// Asks before the session ends. A recovery key that is shown or on its way would be lost.
@@ -2393,7 +2420,7 @@ fn dropPages(self: *Workspace) void {
 
 /// Whether a dialog covers the workspace.
 fn hasDialog(self: *const Workspace) bool {
-    return self.settings.is_open or self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or
+    return self.settings.is_open or self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.link_device.is_open or
         self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
         self.polls.open != null or self.locations.open != null or self.report.user_id != null or self.source.is_open;
 }
@@ -2503,7 +2530,7 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (!self.hasDialog() and self.call_view.keys(c, &self.calls)) return;
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
     // The dialog takes Escape itself, and what was typed there is not lost to another shortcut.
-    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
+    if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.link_device.is_open or self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
         self.polls.open != null or self.locations.open != null or self.report.user_id != null or self.source.is_open) return;
     if (self.create_menu.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.create_menu.close(c);
     if (self.room_menu.id != null and c.shortcut(.{ .key = ui.Shortcut.escape })) {
@@ -3752,12 +3779,15 @@ fn viewSettings(
         .avatars = &self.avatars,
         .calls = if (session != null) &self.calls else null,
         .presence = if (session != null) &self.presence else null,
+        .contacts = if (session != null) &self.contacts else null,
         .notice = self.noticeAt(.settings),
         .notice_failed = if (self.action_notice) |notice| notice.kind == .failed else false,
         .rooms = rooms,
         .devices = self.own_devices.devices(),
         .device_id = if (session) |s| s.device_id orelse "" else "",
         .management = self.own_devices.management(),
+        // Without the identity there are no keys to give.
+        .can_link = self.worker.crypto.getStatus() == .ready and (self.setup.holds_identity orelse false) and self.own_devices.canLink(),
         .devices_failure = self.own_devices.failure,
         .now_ms = now_ms,
         .connection = .{
@@ -3783,6 +3813,12 @@ fn viewSettings(
                 .change_password => self.account_security.open(.password),
                 .deactivate => self.account_security.open(.deactivation),
                 .retry => self.own_devices.wants_account = true,
+                .contact => |contact| switch (contact) {
+                    .none => {},
+                    .add_email => self.account_security.open(.email),
+                    .add_phone => self.account_security.open(.phone),
+                    .remove => |entry| self.account_security.openRemoval(entry.medium, entry.address),
+                },
                 .open_page, .open_deactivation_page => {
                     const url = self.own_devices.accountUrl(c.alloc(), if (asked == .open_page) null else "org.matrix.account_deactivate", null);
                     if (url == null or !MessageText.open_url(url.?)) self.setNotice(.settings, .failed, "The browser could not be opened.");
@@ -3816,6 +3852,10 @@ fn viewSettings(
             .verify => |id| self.verification.start(&self.worker, .{ .request_verification = .{ .user_id = user_id, .device_id = id } }),
             .set_blocked => |b| _ = self.submitFrom(.settings, .{ .set_device_trust = .{ .user_id = user_id, .device_id = b.device_id, .trust = if (b.blocked) .blacklisted else .unset } }),
             .open_encryption => self.openSettings(c, .encryption),
+            .link => {
+                self.link_device.is_open = true;
+                c.changed = true;
+            },
             .sign_out => self.askSignOut(c, .account),
         },
         .close => self.closeSettings(c),
@@ -3863,7 +3903,11 @@ pub fn view(
     self.spelling.update(c, io, self.settings.spellcheck, self.settings.language);
     self.holdRecoveryKey(c, io);
     self.settleFocus(c);
-    if (session) |signed_in| self.setup.poll(&self.worker, signed_in.user_id);
+    if (session) |signed_in| {
+        self.setup.poll(&self.worker, signed_in.user_id);
+        self.link_device.poll(io, &self.worker);
+        self.verification.poll(&self.worker);
+    }
     // Closed in any way, the room picker forgets the message.
     if (!self.quick_switcher_open) {
         self.message_actions.endForward();
@@ -4112,7 +4156,11 @@ pub fn view(
         self.account_security.view(c, system, .{ .io = io, .worker = &self.worker, .user_id = user_id });
         for (self.account_security.buffers()) |buffer| self.trackEditId(buffer.last_id);
     } else if (self.verification.is_open and session != null) {
-        self.verification.view(c, system, .{ .worker = &self.worker, .devices = self.own_devices.checked() });
+        self.verification.view(c, system, io, .{ .worker = &self.worker, .devices = self.own_devices.checked() });
+        self.trackEditId(self.verification.entry.text.last_id);
+    } else if (self.link_device.is_open and session != null) {
+        self.link_device.view(c, system, io, session.?);
+        for ([_]u64{ self.link_device.login.digits.last_id, self.link_device.login.entry.text.last_id }) |id| self.trackEditId(id);
     } else if (self.new_message.is_open and session != null) {
         self.viewNewMessage(c, system, io, user_id);
     } else if (self.source.is_open and session != null) {

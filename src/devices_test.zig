@@ -8,6 +8,7 @@ const ui = @import("nanoui").ui;
 const design = @import("design.zig");
 const desktop = @import("main.zig");
 const Inbox = @import("Inbox.zig");
+const QrView = @import("ui/QrView.zig");
 const EncryptionSetup = @import("ui/EncryptionSetup.zig");
 const Devices = @import("ui/Devices.zig");
 const OwnDevices = @import("ui/OwnDevices.zig");
@@ -103,8 +104,9 @@ const Stage = struct {
             .removal => if (self.removal.isOpen()) self.removal.view(c, sys, .{ .worker = &self.worker, .user_id = alice }),
             .verification => {
                 const env: Verification.Env = .{ .worker = &self.worker, .devices = devices };
+                self.verification.poll(&self.worker);
                 self.verification.banner(c, sys, env);
-                if (self.verification.is_open) self.verification.view(c, sys, env);
+                if (self.verification.is_open) self.verification.view(c, sys, io, env);
             },
         }
     }
@@ -1040,6 +1042,8 @@ test "a verification asks from any screen, names the device and speaks in words"
         .{ .accepted, "Preparing the emojis", null, "Cancel" },
         .{ .keys_exchanged, "Compare the emojis", "They match", "They don't match" },
         .{ .confirmed, "Waiting for the other side", null, "Cancel" },
+        .{ .qr_scanned, "Your code was scanned", "Yes, it worked", "No, cancel" },
+        .{ .qr_reciprocated, "Waiting for the other side", null, "Cancel" },
     };
     for (0..design.presets.len) |preset| for (sizes) |size| {
         s.preset = preset;
@@ -1073,6 +1077,52 @@ test "a verification asks from any screen, names the device and speaks in words"
         }
     };
 
+    // A code to scan or to enter, beside the emojis.
+    for (sizes) |size| {
+        s.tester.resize(size[0], size[1]);
+        var flow = flowIn(.ready);
+        flow.can_show_qr = true;
+        flow.can_scan_qr = true;
+        s.worker.verifications.items = &.{flow};
+        defer s.worker.verifications.items = &.{};
+        const before = s.worker.actions.items.len;
+        s.verification.show("flow");
+        s.frame();
+        s.frame();
+        // Asked for once.
+        try expectEqual(before + 1, s.worker.actions.items.len);
+        try expect(s.worker.actions.items[before].request == .verification_qr);
+        s.verification.running = null;
+        s.verification.code = QrView.Code.init(std.heap.c_allocator, "MATRIX synthetic") catch null;
+        s.frame();
+        try s.fits("Compare emojis");
+        if (Inbox.Crypto.enabled) try s.fits("Copy as text");
+        try s.click("Enter a code…");
+        try s.fits("Use code");
+        try s.fits("Choose file…");
+        // Typing and pasting never move the text, and what was entered goes with the dialog.
+        const entry = &s.verification.entry.text;
+        try expect(entry.secret and entry.buf.capacity >= 4096);
+        entry.set("synthetic");
+        _ = s.tester.shortcut(.{ .key = ui.Shortcut.escape });
+        s.frame();
+        try expect(!s.verification.is_open);
+        try expect(std.mem.find(u8, entry.buf.allocatedSlice(), "synthetic") == null);
+        // The code is a secret until the flow is over, whether the dialog is open or not.
+        try expectEqual(Inbox.Crypto.enabled, s.verification.code != null);
+        for ([_]bool{ false, true }) |is_open| {
+            s.verification.is_open = is_open;
+            s.verification.code = QrView.Code.init(std.heap.c_allocator, "MATRIX synthetic") catch null;
+            entry.set("synthetic");
+            flow.phase = if (is_open) .cancelled else .done;
+            s.worker.verifications.items = &.{flow};
+            s.frame();
+            try expectEqual(null, s.verification.code);
+            try expectEqualStrings("", entry.text());
+        }
+        s.verification.deinit();
+    }
+
     // Each button sends its step once.
     for ([_]struct { Flow.Phase, Text, Inbox.Crypto.VerificationAction }{
         .{ .received, "Accept", .accept_request },
@@ -1081,6 +1131,8 @@ test "a verification asks from any screen, names the device and speaks in words"
         .{ .start_received, "Compare emojis", .accept_sas },
         .{ .keys_exchanged, "They match", .confirm },
         .{ .keys_exchanged, "They don't match", .mismatch },
+        .{ .qr_scanned, "Yes, it worked", .confirm_scanning },
+        .{ .qr_scanned, "No, cancel", .cancel },
     }) |case| {
         s.worker.verifications.items = &.{flowIn(case[0])};
         defer s.worker.verifications.items = &.{};

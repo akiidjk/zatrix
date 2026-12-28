@@ -17,7 +17,7 @@ const Direct = @import("Direct.zig");
 const SpaceChildren = @import("SpaceChildren.zig");
 const Ignored = @import("Ignored.zig");
 const Devices = @import("Devices.zig");
-const Account = @import("Account.zig");
+pub const Account = @import("Account.zig");
 const Presence = @import("Presence.zig");
 const CallSignaling = @import("CallSignaling.zig");
 const RtcSession = @import("../calls/RtcSession.zig");
@@ -113,11 +113,19 @@ pub const Request = union(enum) {
     request_verification: struct { user_id: Text, device_id: ?Text = null },
     request_room_verification: struct { user_id: Text, room_id: Text },
     verification_action: struct { user_id: Text, flow_id: Text, action: Crypto.VerificationAction },
+    /// The code that the other device of a `ready` flow can scan.
+    verification_qr: struct { user_id: Text, flow_id: Text },
+    /// The bytes of a code that the other device shows.
+    scan_verification_qr: struct { user_id: Text, flow_id: Text, payload: Text },
     backup_status,
     enable_backup: Crypto.EnableBackup,
     back_up_room_keys,
     disable_backup,
     recover: struct { recovery_key: Text },
+    /// The keys of the identity and of the backup, for a new device of the user.
+    export_secrets,
+    /// Those that the other device sent with a sign-in by QR code.
+    import_secrets: matrix.qr_login.Secrets,
     export_room_keys: struct { path: Text, passphrase: Text, room_id: ?Text = null },
     import_room_keys: struct { path: Text, passphrase: Text },
     /// Writes a new file that only the user can read, and never replaces one.
@@ -130,9 +138,16 @@ pub const Request = union(enum) {
     /// Other users can see the name.
     rename_device: struct { device_id: Text, name: Text },
     remove_devices: Devices.Remove,
+    /// Whether the account has this device. Any failure means that nobody knows.
+    device_exists: struct { device_id: Text },
     change_password: Account.ChangePassword,
     /// Cannot be undone, and ends the session.
     deactivate_account: Account.Deactivate,
+    /// The email addresses and phone numbers of the account.
+    list_contacts,
+    prove_contact: Account.ProveContact,
+    add_contact: Account.AddContact,
+    remove_contact: Account.RemoveContact,
 
     /// Whether a user is online, for one that no sync told about.
     get_presence: struct { user_id: Text },
@@ -188,7 +203,7 @@ pub const Request = union(enum) {
     /// Needs no server, so it also runs while offline.
     pub fn isLocal(self: Request) bool {
         return switch (self) {
-            .cross_signing_status, .user_devices, .export_room_keys, .import_room_keys, .disable_backup, .save_recovery_key, .search_history, .focus_moderation, .count_messages, .event_source => true,
+            .cross_signing_status, .user_devices, .verification_qr, .export_secrets, .export_room_keys, .import_room_keys, .disable_backup, .save_recovery_key, .search_history, .focus_moderation, .count_messages, .event_source => true,
             .user_identity => |r| !r.fetch,
             else => false,
         };
@@ -324,17 +339,25 @@ pub const Outcome = union(enum) {
     identity: ?Crypto.UserIdentity,
     devices: []const Crypto.Device,
     server_devices: []const matrix.devices.Device,
+    exists: bool,
     account: Devices.Account,
     /// Nothing was removed or changed yet. Repeat the request with `auth`.
     challenge: Devices.Challenge,
     /// The account is gone, and the session with it.
     deactivated: matrix.account.UnbindResult,
+    contacts: []const matrix.account.ThreePid,
+    /// The server sent its message.
+    validation: Account.Validation,
     presence: matrix.presence.Status,
     /// Repeat the request with the account password.
     password_required: struct { wrong_password: bool },
     /// The server asks for a login stage other than the password.
     unsupported_uia,
     verification: struct { flow_id: Text },
+    /// Lets whoever has it confirm the verification.
+    qr_payload: Text,
+    /// They give access to all encrypted messages of the account.
+    login_secrets: matrix.qr_login.Secrets,
     backup: Crypto.BackupStatus,
     backup_enabled: struct {
         version: Text,
@@ -399,6 +422,8 @@ pub const Failure = struct {
         encryption_unknown,
         /// The verification is unknown or out of order, or another device holds the cross-signing identity.
         invalid_state,
+        /// The keys in a scanned code are not those that this device knows.
+        key_mismatch,
         /// The live share was stopped or replaced, or its time is over.
         share_over,
         /// The room has no usable `m.room.power_levels` to change.
@@ -410,6 +435,12 @@ pub const Failure = struct {
         address_taken,
         /// The server refused a new password.
         weak_password,
+        /// Another account has the email address or phone number.
+        contact_in_use,
+        contact_denied,
+        /// The user did not do yet what the message to the address says.
+        contact_unproven,
+        wrong_code,
         no_thumbnail,
         internal,
 
@@ -430,12 +461,17 @@ pub const Failure = struct {
                 .storage => i18n.mark("storage error"),
                 .address_taken => i18n.mark("another room has this address"),
                 .weak_password => i18n.mark("the password is too weak"),
+                .contact_in_use => i18n.mark("an account has it already"),
+                .contact_denied => i18n.mark("the server does not accept it"),
+                .contact_unproven => i18n.mark("it is not confirmed yet"),
+                .wrong_code => i18n.mark("the code is wrong or too old"),
                 .crypto_disabled => i18n.mark("this build has no encryption"),
                 .crypto_unavailable => i18n.mark("the encryption keys are not open"),
                 .crypto => i18n.mark("encryption error"),
                 .encrypted_room => i18n.mark("the room is encrypted"),
                 .encryption_unknown => i18n.mark("the server did not say if the room is encrypted"),
                 .invalid_state => i18n.mark("not possible right now"),
+                .key_mismatch => i18n.mark("the keys in the code are not the right ones"),
                 .share_over => i18n.mark("this share is over"),
                 .unusable_power_levels => i18n.mark("the permissions of the room cannot be read"),
                 .wrong_recovery_key => i18n.mark("wrong recovery key"),
@@ -552,7 +588,7 @@ pub fn fail(self: *Action, kind: Failure.Kind) void {
 }
 
 /// Secrets that the request carries. They live in this action's arena.
-fn secrets(self: *const Action) [2]?Text {
+fn secrets(self: *const Action) [4]?Text {
     return .{ switch (self.request) {
         .bootstrap_cross_signing => |r| r.password,
         .enable_backup => |r| r.recovery_key,
@@ -560,14 +596,27 @@ fn secrets(self: *const Action) [2]?Text {
         .save_recovery_key => |r| r.recovery_key,
         inline .export_room_keys, .import_room_keys => |r| r.passphrase,
         .change_password => |r| r.new_password,
+        .scan_verification_qr => |r| r.payload,
+        .prove_contact => |r| r.client_secret,
+        .add_contact => |r| r.validation.client_secret,
+        .import_secrets => |r| r.master_key,
         else => null,
     }, switch (self.request) {
-        inline .remove_devices, .change_password, .deactivate_account => |r| if (r.auth) |auth| Devices.password(auth) else null,
+        inline .remove_devices, .change_password, .deactivate_account, .add_contact => |r| if (r.auth) |auth| Devices.password(auth) else null,
+        .import_secrets => |r| r.self_signing_key,
+        else => null,
+    }, switch (self.request) {
+        .add_contact => |r| r.code,
+        .import_secrets => |r| r.user_signing_key,
+        else => null,
+    }, switch (self.request) {
+        .add_contact => |r| r.validation.sid,
+        .import_secrets => |r| if (r.backup) |backup| backup.key else null,
         else => null,
     } };
 }
 
-/// Wipes passwords, passphrases and recovery keys as soon as they were used.
+/// Wipes passwords, passphrases, recovery keys and codes as soon as they were used.
 pub fn wipeSecrets(self: *Action) void {
     for (self.secrets()) |secret| if (secret) |bytes| std.crypto.secureZero(u8, @constCast(bytes));
 }

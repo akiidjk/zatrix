@@ -7,6 +7,7 @@ const desktop = @import("main.zig");
 const Inbox = @import("Inbox.zig");
 const SecretStore = @import("SecretStore.zig");
 const AccountSecurity = @import("ui/AccountSecurity.zig");
+const Contacts = @import("ui/Contacts.zig");
 const MessageText = @import("ui/MessageText.zig");
 const OwnDevices = @import("ui/OwnDevices.zig");
 const Live = @import("devices_test.zig").Live;
@@ -286,11 +287,11 @@ test "a server with OAuth 2.0 changes passwords and ends accounts on its own pag
             try live.click("Deactivate in browser");
             try expectEqualStrings(end, opened[0..opened_len]);
         } else {
-            try app.waitText("Your server manages your account on its own page, but does not say where. Look on the website of your homeserver to change your password or to deactivate your account.");
+            try app.waitText("Your server manages your account on its own page, but does not say where. Look on the website of your homeserver to change your password, your email addresses and phone numbers, or to deactivate your account.");
             try expect(!live.has("Deactivate in browser") and !live.has("Manage account in browser"));
         }
-        for ([_]Text{ "Change password…", "Deactivate account…" }) |label| try expect(!live.has(label));
-        try expectEqual(0, app.hub.count("/account/password") + app.hub.count("/account/deactivate"));
+        for ([_]Text{ "Change password…", "Deactivate account…", "Add email address…", "Add phone number…" }) |label| try expect(!live.has(label));
+        try expectEqual(0, app.hub.count("/account/password") + app.hub.count("/account/deactivate") + app.hub.count("/account/3pid"));
     }
 }
 
@@ -323,6 +324,7 @@ const Stage = struct {
     management: ?OwnDevices.Management = null,
     worker: Inbox.Worker = .{},
     security: AccountSecurity = .{},
+    contacts: Contacts = .{},
     asked: AccountSecurity.Asked = .none,
     tester: ui.Tester = undefined,
 
@@ -332,7 +334,7 @@ const Stage = struct {
         const root = ui.div(c).column().sizeFull().scrollY().p(14).gap(20).bg(c.theme.background);
         defer root.end();
         if (self.management) |management| {
-            const asked = AccountSecurity.cards(c, sys, management, false);
+            const asked = AccountSecurity.cards(c, sys, management, &self.contacts, false);
             if (asked != .none) self.asked = asked;
         }
         if (self.security.isOpen()) self.security.view(c, sys, .{ .io = io, .worker = &self.worker, .user_id = alice });
@@ -363,7 +365,7 @@ test "each step fits in every preset and width, and only a legacy account has th
         s.preset = preset;
         s.tester.resize(size[0], size[1]);
         s.management = .here;
-        try s.fit(&.{ "Password", "Change password…", "Deactivate account", "Deactivate account…" });
+        try s.fit(&.{ "Password", "Change password…", "Deactivate account", "Deactivate account…", "Add email address…", "Add phone number…" });
         s.management = .browser;
         try s.fit(&.{ "Manage account in browser", "Deactivate in browser" });
         s.management = .failed;
@@ -383,6 +385,137 @@ test "each step fits in every preset and width, and only a legacy account has th
         try s.fit(&.{"This server asks for a step that Zatrix does not support. Use another Matrix client, or the website of your homeserver."});
         s.security.open(.deactivation);
         try s.fit(&.{ "Deactivate your account?", "This cannot be undone", "Erase my message history", alice, "Your Matrix ID", "Cancel", "Deactivate account" });
+        s.security.open(.phone);
+        try s.fit(&.{ "Add phone number", "Country, as two letters", "Phone number", "Continue" });
+        s.security.address.set("+39 333 0000000");
+        s.security.validation = .{ .client_secret = "s", .sid = "s", .submit_url = "https://matrix.test/submit" };
+        s.security.stage = .message;
+        try s.fit(&.{ "The server sent a message to +39 333 0000000.", "Code", "Send again", "Continue" });
+        s.security.openRemoval("msisdn", "393330000000");
+        try s.fit(&.{ "Remove phone number?", "+393330000000", "Remove" });
         s.security.close();
     };
+}
+
+const add_path = "POST /_matrix/client/v3/account/3pid/add";
+const email_path = "POST /_matrix/client/v3/account/3pid/email/requestToken";
+const phone_path = "POST /_matrix/client/v3/account/3pid/msisdn/requestToken";
+const email = "alice@example.org";
+
+/// The user follows the link of the message.
+fn prove(live: *Live) void {
+    const hub = &live.app.hub;
+    hub.mutex.lockUncancelable(io);
+    defer hub.mutex.unlock(io);
+    hub.unproven.?.proven = true;
+}
+
+test "an email address is added once its link was followed and the password is right, and removed again" {
+    var live: Live = undefined;
+    try start(&live);
+    defer live.app.deinit();
+    const app = &live.app;
+    const security = &app.state.workspace.account_security;
+    try app.waitText("There are none yet.");
+    try live.click("Add email address…");
+    try typeInto(&live, "name@example.org", "alice");
+    try confirm(&live, "Continue");
+    try expectEqual(0, app.hub.count(email_path));
+    security.address.focus();
+    app.frame();
+    app.tester.typeText("@example.org");
+    app.frame();
+    app.tester.key(.enter);
+    try app.waitText("The server sent a message to alice@example.org.");
+    const first = try lastBody(&app.hub, email_path);
+    try expect(std.mem.find(u8, first, "\"email\":\"" ++ email ++ "\",\"send_attempt\":1") != null);
+
+    // Too early. The server has no reason to believe it.
+    try confirm(&live, "Continue");
+    try typeInto(&live, "Password of your account", old_password);
+    try confirm(&live, "Add");
+    try app.waitText("It is not confirmed yet. Do what the message says, and then continue.");
+    try expect(isWiped(&security.current));
+    try live.click("Send again");
+    try live.wait(isIdle);
+    const again = try lastBody(&app.hub, email_path);
+    try expect(std.mem.find(u8, again, "\"send_attempt\":2") != null);
+    // The same attempt, or the link of the first message would be worth nothing.
+    try expectEqualStrings(first[0..std.mem.find(u8, first, "\"email\"").?], again[0..std.mem.find(u8, again, "\"email\"").?]);
+
+    prove(&live);
+    app.frame();
+    try confirm(&live, "Continue");
+    try app.waitText("The server asks for your password first.");
+    try typeInto(&live, "Password of your account", "wrong");
+    try confirm(&live, "Add");
+    try app.waitText("Wrong password. Enter it again.");
+    app.tester.typeText(old_password);
+    app.frame();
+    try confirm(&live, "Add");
+    try app.waitText("Added to your account");
+    try expectClosed(security);
+    try app.waitText(email);
+    try expect(app.hub.contacts.contains(email));
+
+    try live.click("Remove…");
+    try expect(live.has("Remove email address?"));
+    try confirm(&live, "Remove");
+    try app.waitText("There are none yet.");
+    try expectEqualStrings("{\"medium\":\"email\",\"address\":\"" ++ email ++ "\"}", try lastBody(&app.hub, "POST /_matrix/client/v3/account/3pid/delete"));
+}
+
+test "a phone number needs the code of its message, which goes out once and without the access token" {
+    var live: Live = undefined;
+    try start(&live);
+    defer live.app.deinit();
+    const app = &live.app;
+    const security = &app.state.workspace.account_security;
+    app.hub.removal_stage = "m.login.dummy";
+    try live.click("Add phone number…");
+    try typeInto(&live, "Number", "333 not a number");
+    security.country.set("it");
+    app.frame();
+    try confirm(&live, "Continue");
+    try expectEqual(0, app.hub.count(phone_path));
+    security.address.set("3330000000");
+    app.frame();
+    try confirm(&live, "Continue");
+    try app.waitText("The server sent a message to 3330000000.");
+    try expect(std.mem.find(u8, try lastBody(&app.hub, phone_path), "\"country\":\"IT\",\"phone_number\":\"3330000000\"") != null);
+    try confirm(&live, "Continue");
+    try expectEqual(0, app.hub.count("/sms/submit"));
+
+    try typeInto(&live, "Code in the message", "000000");
+    try confirm(&live, "Continue");
+    try app.waitText("This code is wrong or too old. Enter it again, or ask for another message.");
+    try expect(isWiped(&security.code));
+    try expectEqual(0, app.hub.count(add_path));
+    app.tester.typeText("123456");
+    app.frame();
+    app.tester.key(.enter);
+    try app.waitText("Added to your account");
+    try app.waitText("+393330000000");
+    try expectEqual(2, app.hub.count("/sms/submit"));
+    try expectClosed(security);
+}
+
+test "an address of another account is refused in words, and closing the dialog forgets the attempt" {
+    var live: Live = undefined;
+    try start(&live);
+    defer live.app.deinit();
+    const app = &live.app;
+    const security = &app.state.workspace.account_security;
+    try app.hub.contacts.put(app.hub.arena.allocator(), email, "email");
+    try live.click("Add email address…");
+    try typeInto(&live, "name@example.org", email);
+    try confirm(&live, "Continue");
+    try app.waitText("An account of this server has it already.");
+    try expect(security.stage == .form and app.state.session != null);
+    app.hub.contacts.clearRetainingCapacity();
+    try confirm(&live, "Continue");
+    try app.waitText("The server sent a message to " ++ email ++ ".");
+    app.escape();
+    try expectClosed(security);
+    try expect(security.validation == null);
 }

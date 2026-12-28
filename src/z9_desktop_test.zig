@@ -227,6 +227,10 @@ const Screen = enum {
     export_chat,
     report,
     sign_out,
+    add_email,
+    add_phone,
+    link_device,
+    link_code,
     manage_general,
     manage_advanced,
     manage_members,
@@ -240,7 +244,7 @@ const Screen = enum {
 
     fn needsServer(self: Screen) bool {
         return switch (self) {
-            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_invite, .manage_banned, .member_card, .message_menu, .spelling, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .poll, .location, .live_location, .export_chat, .report, .threads, .new_message, .sign_out, .call_room, .call_messages => true,
+            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_invite, .manage_banned, .member_card, .message_menu, .spelling, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .poll, .location, .live_location, .export_chat, .report, .threads, .new_message, .sign_out, .add_email, .add_phone, .link_device, .link_code, .call_room, .call_messages => true,
             else => false,
         };
     }
@@ -313,6 +317,12 @@ const Screen = enum {
             .export_chat => ws.export_chat.open(io, c, id, true),
             .report => ws.report.openUser(c, bob),
             .sign_out => ws.askSignOut(c, .account),
+            .add_email => ws.account_security.open(.email),
+            .add_phone => ws.account_security.open(.phone),
+            .link_device, .link_code => {
+                ws.link_device.is_open = true;
+                ws.link_device.login.is_entering = self == .link_code;
+            },
             .manage_general => ws.manage(id, .general),
             .manage_advanced => ws.manage(id, .advanced),
             .manage_members => ws.manage(id, .members),
@@ -436,6 +446,18 @@ test "the sign-in form has names, stops for Tab and Italian too" {
         t.settle(0.2);
         try expect(t.hasText(if (registering) locale.t("Create a Matrix account") else locale.t("Sign in to Matrix")));
         found += try audit(&t, "sign-in", locale);
+    };
+    // With a QR code, by showing one and by entering that of the other device.
+    state.registering = false;
+    state.is_qr = true;
+    for ([_]bool{ false, true }) |is_entering| for ([_]f32{ 1040, 375 }) |width| for (std.enums.values(i18n.Locale)) |locale| {
+        state.qr.is_entering = is_entering;
+        state.system_locale = locale;
+        t.resize(width, 720);
+        t.ctx.changed = true;
+        t.settle(0.2);
+        try expect(t.hasText(locale.t("Sign in with a QR code")));
+        found += try audit(&t, "sign-in with a QR code", locale);
     };
     try expectEqual(0, found);
 }

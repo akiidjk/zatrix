@@ -18,7 +18,7 @@ const passphrase = "synthetic passphrase";
 
 const set_up_banner = "Encryption is not set up for your account.";
 const not_held = "This device does not hold your encryption identity.";
-const ready = "Cross-signing and key backup are ready.";
+pub const ready = "Cross-signing and key backup are ready.";
 const backup_exists = "A key backup exists on the server, but this device does not use it. Connect to it with its recovery key, or replace it.";
 
 /// Devices `A` and `C` of alice and `B` of bob.
@@ -37,8 +37,8 @@ pub const Device = struct {
     state: desktop.State,
     tester: ui.Tester,
 
-    /// Signs in as the registered device at `index`.
-    pub fn start(self: *Device, hub: *TestHomeserver, index: usize) !void {
+    /// Opens the app at its sign-in form.
+    pub fn launch(self: *Device, hub: *TestHomeserver) !void {
         self.hub = hub;
         self.tmp = std.testing.tmpDir(.{ .iterate = true });
         self.root = try self.tmp.dir.realPathFileAlloc(io, ".", gpa);
@@ -48,6 +48,12 @@ pub const Device = struct {
         try desktop.settleRequest(&self.state, &self.tester);
         var url: [64]u8 = undefined;
         self.state.server.set(try hub.server.baseUrl(&url));
+    }
+
+    /// Signs in as the registered device at `index`.
+    pub fn start(self: *Device, hub: *TestHomeserver, index: usize) !void {
+        try self.launch(hub);
+        errdefer self.deinit();
         self.state.user.set("alice");
         self.state.password.set(login_password);
         hub.login_device = index;
@@ -152,7 +158,7 @@ pub const Device = struct {
         self.frame();
     }
 
-    fn openDevices(self: *Device) void {
+    pub fn openDevices(self: *Device) void {
         self.state.workspace.settings.is_open = true;
         self.state.workspace.settings.tab = .devices;
         self.frame();
@@ -193,7 +199,7 @@ fn expectPasswordOnlyInUia(hub: *TestHomeserver) !void {
     }
 }
 
-fn skipWithoutCrypto() !void {
+pub fn skipWithoutCrypto() !void {
     if (!Inbox.Crypto.enabled) return error.SkipZigTest;
 }
 
@@ -763,7 +769,7 @@ test "a member's device is blocked and unblocked" {
 }
 
 /// Runs both devices until the text shows on `one`.
-fn waitBoth(one: *Device, other: *Device, text: Text) !void {
+pub fn waitBoth(one: *Device, other: *Device, text: Text) !void {
     for (0..3000) |_| {
         one.tester.settle(0.02);
         other.tester.settle(0.02);
@@ -818,6 +824,8 @@ test "the settings list the own devices, and one of them is verified or blocked"
     try std.testing.expect(!c.tester.hasText(comptime "With " ++ alice));
     try c.click("Accept");
     try waitBoth(&a, &c, "Ready to compare");
+    // The dialog grows with the code, and the button moves.
+    try waitBoth(&a, &c, "Copy as text");
     try a.click("Compare emojis");
     try waitBoth(&c, &a, "The other side waits for you to compare.");
     try c.click("Compare emojis");
@@ -838,6 +846,56 @@ test "the settings list the own devices, and one of them is verified or blocked"
     try c.click("Done");
     c.openDevices();
     try waitBoth(&c, &a, "2 devices");
+}
+
+test "a device shows its QR code, and the other one takes it as text" {
+    try skipWithoutCrypto();
+    var hub: TestHomeserver = undefined;
+    try startHub(&hub);
+    defer hub.deinit();
+    var c: Device = undefined;
+    try c.start(&hub, 2);
+    defer c.deinit();
+    c.openDevices();
+    try c.waitText("You are signed in nowhere else.");
+    var a: Device = undefined;
+    try a.start(&hub, 0);
+    defer a.deinit();
+    gpa.free(try a.setUpAll());
+    a.openDevices();
+    try a.waitText("2 devices · 1 unverified");
+    try waitBoth(&c, &a, "2 devices · 2 unverified");
+    c.state.workspace.settings.is_open = false;
+    c.frame();
+    try a.click("C");
+    try a.click("Verify");
+    try waitBoth(&c, &a, "Verification request from A");
+    try c.click("Review");
+    try c.click("Accept");
+    try waitBoth(&a, &c, "Scan this code with C, or compare emojis.");
+    try waitBoth(&a, &c, "Copy as text");
+    try std.testing.expect(a.tester.hasText("Compare emojis"));
+    try a.click("Copy as text");
+    const verification = &c.state.workspace.verification;
+    try waitBoth(&c, &a, "Enter a code…");
+    try c.click("Enter a code…");
+    verification.entry.text.set("synthetic");
+    try c.click("Use code");
+    try c.waitText("This is not the text of a QR code.");
+    try std.testing.expectEqualStrings("", verification.entry.text.text());
+    // As a file, with the text or with the bytes in it.
+    const path = try std.fs.path.join(gpa, &.{ c.root, "code.txt" });
+    defer gpa.free(path);
+    try c.tmp.dir.writeFile(io, .{ .sub_path = "code.txt", .data = a.tester.clipboard.items });
+    verification.entry.dialog_path = path;
+    try c.click("Choose file…");
+    try waitBoth(&c, &a, "Waiting for the other side");
+    try waitBoth(&a, &c, "Your code was scanned");
+    try a.click("Yes, it worked");
+    try waitBoth(&a, &c, "Both devices trust each other now.");
+    try waitBoth(&c, &a, "Both devices trust each other now.");
+    try a.click("Done");
+    try waitBoth(&a, &c, "2 devices");
 }
 
 test "signing out asks about the keys of the device, and leads to what keeps them" {
