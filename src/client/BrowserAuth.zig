@@ -114,13 +114,7 @@ fn runOAuth(client: *HttpClient, io: std.Io, a: Allocator, server: Text, metadat
     var listener = Listener.open(io, callback_path) catch return .{ .failure = Listener.failure };
     defer listener.deinit(io, a);
 
-    var registered = try oauth.registerClient(client, a, registration_endpoint, .{
-        .client_uri = client_uri,
-        .client_name = "Zatrix",
-        .application_type = .native,
-        // Without the port, which the server has to ignore for a loopback address.
-        .redirect_uris = &.{loopback ++ callback_path},
-    }, .{ .scheme_policy = scheme_policy });
+    var registered = try register(client, a, registration_endpoint, false);
     defer registered.deinit(a);
     if (registered == .failed) return .{ .failure = i18n.mark("The server did not accept Zatrix as an app.") };
     const client_id = registered.registration.client_id;
@@ -129,9 +123,7 @@ fn runOAuth(client: *HttpClient, io: std.Io, a: Allocator, server: Text, metadat
     defer pkce.deinit();
     var state = nonce(io);
     defer std.crypto.secureZero(u8, &state);
-    var device_id: [10]u8 = undefined;
-    io.random(&device_id);
-    for (&device_id) |*byte| byte.* = 'A' + byte.* % 26;
+    const device_id = newDeviceId(io);
     const scope = oauth.buildMatrixScope(a, &device_id) catch return error.OutOfMemory;
     defer a.free(scope);
     const redirect_uri = try listener.redirectUri(a);
@@ -171,14 +163,7 @@ fn runOAuth(client: *HttpClient, io: std.Io, a: Allocator, server: Text, metadat
 
     const outcome = try identify(client, a, server, tokens, &device_id);
     if (outcome == .failure) {
-        // Best effort, so that no device stays behind that nobody uses.
-        if (metadata.revocation_endpoint) |endpoint| {
-            var revoked = try oauth.revokeToken(client, a, endpoint, .{
-                .token = tokens.refresh_token orelse tokens.access_token,
-                .client_id = client_id,
-            }, .{ .scheme_policy = scheme_policy });
-            revoked.deinit(a);
-        }
+        try revoke(client, a, metadata, client_id, tokens);
         return outcome;
     }
     var session = outcome.signed_in.session;
@@ -190,8 +175,36 @@ fn runOAuth(client: *HttpClient, io: std.Io, a: Allocator, server: Text, metadat
     }).clone(a) } };
 }
 
+/// Every sign-in is a client of its own, as nothing of the last one is kept.
+pub fn register(client: *HttpClient, a: Allocator, endpoint: Text, device_authorization: bool) Error!oauth.RegistrationOutcome {
+    return oauth.registerClient(client, a, endpoint, .{
+        .client_uri = client_uri,
+        .client_name = "Zatrix",
+        .application_type = .native,
+        // Without the port, which the server has to ignore for a loopback address.
+        .redirect_uris = &.{loopback ++ callback_path},
+        .device_authorization = device_authorization,
+    }, .{ .scheme_policy = scheme_policy });
+}
+
+pub fn newDeviceId(io: std.Io) [10]u8 {
+    var device_id: [10]u8 = undefined;
+    io.random(&device_id);
+    for (&device_id) |*byte| byte.* = 'A' + byte.* % 26;
+    return device_id;
+}
+
+/// Best effort, so that no device stays behind that nobody uses.
+pub fn revoke(client: *HttpClient, a: Allocator, metadata: oauth.AuthMetadata, client_id: Text, tokens: oauth.OAuthTokens) Error!void {
+    var revoked = try oauth.revokeToken(client, a, metadata.revocation_endpoint orelse return, .{
+        .token = tokens.refresh_token orelse tokens.access_token,
+        .client_id = client_id,
+    }, .{ .scheme_policy = scheme_policy });
+    revoked.deinit(a);
+}
+
 /// The tokens say nothing about the user, so the homeserver has to.
-fn identify(client: *HttpClient, a: Allocator, server: Text, tokens: oauth.OAuthTokens, device_id: Text) Error!Outcome {
+pub fn identify(client: *HttpClient, a: Allocator, server: Text, tokens: oauth.OAuthTokens, device_id: Text) Error!Outcome {
     var who = try auth.whoami(client, a, server, tokens.access_token, .{ .scheme_policy = scheme_policy });
     defer who.deinit(a);
     if (who == .failed) return .{ .failure = unfinished };

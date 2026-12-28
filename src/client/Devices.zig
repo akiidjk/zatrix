@@ -55,6 +55,10 @@ pub fn run(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: 
                 return .{ .failed = failure };
             },
         },
+        .device_exists => |r| return switch (try matrix.devices.exists(http, a, session, r.device_id, .{})) {
+            .exists => |exists| .{ .exists = exists },
+            .failed => |reason| .{ .failed = .from(reason, io) },
+        },
         .remove_devices => |*r| return try remove(io, a, http, session, r),
         else => return null,
     }

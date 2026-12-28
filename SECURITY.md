@@ -12,6 +12,12 @@ A new recovery key is shown once and stored nowhere by Zatrix. It leaves the app
 
 Saved sessions and crypto store passphrases are protected by the OS for the current user, not against other programs that run as that user. This applies to DPAPI on Windows in particular. See [architecture](ARCHITECTURE.md#read-only-workspace-and-session-restoration).
 
+## QR codes
+
+The code of a verification and the text of it let whoever has them confirm that verification, so they are secrets until it is over. Zatrix wipes them then, but a copy in the clipboard stays there.
+
+Linking a device gives it the account and the keys of all encrypted messages. The two digits show that nobody else scanned the code, the homeserver has to say that the new device did not exist before, and it has to say that it does before the keys leave. If it says neither, the login ends. The device that shows the page of the homeserver got its address from the other device, so compare the code on it. The homeserver keeps the rendezvous and sees only ciphertext there.
+
 ## Calls
 
 Session descriptions and candidates have the network addresses of both sides. They are never logged, left out of **View source**, exports and notifications, and wiped from the memory of a call when it ends. The events themselves are in the database like all others, as the server sent them: in an encrypted room that is ciphertext.

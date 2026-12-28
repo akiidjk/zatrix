@@ -177,6 +177,13 @@ pub fn management(self: *const OwnDevices) Management {
     };
 }
 
+/// Whether the server lets one device sign in another one.
+pub fn canLink(self: *const OwnDevices) bool {
+    const action = self.account orelse return false;
+    const account = action.outcome.?.account;
+    return account == .oauth and account.oauth.supportsDeviceAuthorization();
+}
+
 /// The page on which the user removes the device, or manages all of them. If the server does not offer
 /// that one, the start page of the account. In the memory of `a`.
 pub fn pageUrl(self: *const OwnDevices, a: std.mem.Allocator, device_id: ?Text) ?Text {

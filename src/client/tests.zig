@@ -837,6 +837,74 @@ test "two users verify each other with emojis, and can cancel a room verificatio
     try std.testing.expect(!canceled.cancel_info.?.cancelled_by_us);
 }
 
+test "a QR code verifies both users, and one with wrong keys cancels for both" {
+    if (!Crypto.enabled) return;
+    var hub: TestHomeserver = undefined;
+    try hub.start(&rooms);
+    defer hub.deinit();
+    var a: Party = undefined;
+    var b: Party = undefined;
+    try startAll(&hub, &.{ .{ &a, alice, "A" }, .{ &b, bob, "B" } });
+    defer a.deinit();
+    defer b.deinit();
+    try a.sync(1);
+    try b.sync(1);
+    for ([_]*Party{ &a, &b }) |party| try party.expectOutcome(.{ .bootstrap_cross_signing = .{} }, .done);
+    for ([_]*Party{ &a, &b, &a }) |party| try party.sync(2);
+
+    for ([_]bool{ false, true }) |is_right| {
+        const flow = blk: {
+            var action = try a.act(.{ .request_verification = .{ .user_id = bob, .device_id = "B" } });
+            defer action.deinit();
+            break :blk try gpa.dupe(u8, action.outcome.?.verification.flow_id);
+        };
+        defer gpa.free(flow);
+        try b.sync(2);
+        try b.expectOutcome(.{ .verification_action = .{ .user_id = alice, .flow_id = flow, .action = .accept_request } }, .done);
+        try a.sync(2);
+        for ([_]*Party{ &a, &b }) |party| {
+            const ready = try party.verification();
+            try std.testing.expectEqual(.ready, ready.phase);
+            try std.testing.expect(ready.can_show_qr and ready.can_scan_qr);
+        }
+        const payload = blk: {
+            var action = try a.act(.{ .verification_qr = .{ .user_id = bob, .flow_id = flow } });
+            defer action.deinit();
+            break :blk try gpa.dupe(u8, action.outcome.?.qr_payload);
+        };
+        defer gpa.free(payload);
+        // What is not a code changes nothing.
+        _ = try b.expectFailure(.{ .scan_verification_qr = .{ .user_id = alice, .flow_id = flow, .payload = "MATRIX synthetic" } }, .invalid_request);
+        try std.testing.expectEqual(.ready, (try b.verification()).phase);
+        if (!is_right) {
+            // The first key is after the prefix, the version, the mode and the flow ID.
+            // The other key takes its place, as changed bytes may be no key at all.
+            const keys = payload["MATRIX".len + 4 + flow.len ..];
+            @memcpy(keys[0..32], keys[32..64]);
+            _ = try b.expectFailure(.{ .scan_verification_qr = .{ .user_id = alice, .flow_id = flow, .payload = payload } }, .key_mismatch);
+            try a.sync(2);
+            for ([_]*Party{ &a, &b }) |party| {
+                const over = try party.verification();
+                try std.testing.expectEqual(.cancelled, over.phase);
+                try std.testing.expectEqualStrings("m.key_mismatch", over.cancel_info.?.code);
+            }
+            continue;
+        }
+        try b.expectOutcome(.{ .scan_verification_qr = .{ .user_id = alice, .flow_id = flow, .payload = payload } }, .done);
+        try std.testing.expectEqual(.qr_reciprocated, (try b.verification()).phase);
+        try a.sync(2);
+        try std.testing.expectEqual(.qr_scanned, (try a.verification()).phase);
+        try a.expectOutcome(.{ .verification_action = .{ .user_id = bob, .flow_id = flow, .action = .confirm_scanning } }, .done);
+        for ([_]*Party{ &b, &a, &b, &a }) |party| try party.sync(2);
+        for ([_]*Party{ &a, &b }) |party| try std.testing.expectEqual(.done, (try party.verification()).phase);
+    }
+    for ([_]struct { *Party, Text }{ .{ &a, bob }, .{ &b, alice } }) |case| {
+        var identity = try case[0].act(.{ .user_identity = .{ .user_id = case[1] } });
+        defer identity.deinit();
+        try std.testing.expect(identity.outcome.?.identity.?.is_verified);
+    }
+}
+
 test "an identity is replaced only with the account password" {
     if (!Crypto.enabled) return;
     var hub: TestHomeserver = undefined;

@@ -11,6 +11,7 @@ const ConnectionStates = @import("ConnectionStates.zig");
 const Devices = @import("Devices.zig");
 const Presence = @import("Presence.zig");
 const AccountSecurity = @import("AccountSecurity.zig");
+const Contacts = @import("Contacts.zig");
 const OwnDevices = @import("OwnDevices.zig");
 const Verification = @import("Verification.zig");
 const PushRules = @import("../client/PushRules.zig");
@@ -96,6 +97,8 @@ pub const E2EEState = struct {
     avatars: ?*Avatars = null,
     /// Set for a signed-in session.
     presence: ?*Presence = null,
+    /// Set for a signed-in session.
+    contacts: ?*Contacts = null,
     notice: ?[]const u8 = null,
     notice_failed: bool = false,
     rooms: []const Inbox.Room = &.{},
@@ -103,6 +106,7 @@ pub const E2EEState = struct {
     devices: ?[]const Device = null,
     device_id: []const u8 = "",
     management: OwnDevices.Management = .checking,
+    can_link: bool = false,
     devices_failure: ?Inbox.Action.Failure.Kind = null,
     now_ms: i64 = 0,
     connection: ConnectionStates.Status = .{},
@@ -327,6 +331,7 @@ pub fn view(
                 .setup = e2ee.setup,
                 .now_ms = e2ee.now_ms,
                 .management = e2ee.management,
+                .can_link = e2ee.can_link,
                 .failure = e2ee.devices_failure,
             });
             if (asked != .none) action = .{ .devices = asked };
@@ -760,7 +765,7 @@ fn viewAccount(
     card.end();
     if (e2ee.presence) |presence| {
         presence.view(c, sys, e2ee.worker.?, user_id);
-        const asked = AccountSecurity.cards(c, sys, e2ee.management, e2ee.worker.?.offline);
+        const asked = AccountSecurity.cards(c, sys, e2ee.management, e2ee.contacts.?, e2ee.worker.?.offline);
         if (asked != .none) action = .{ .account = asked };
     }
 
