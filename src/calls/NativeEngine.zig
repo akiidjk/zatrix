@@ -156,6 +156,8 @@ fn shutdown(ctx: *anyopaque, _: Io) void {
 fn start(self: *NativeEngine) Error!void {
     if (builtin.os.tag != .linux) return error.Unavailable;
     const io = self.io;
+    // `std.process.spawn` of Zig 0.17.1 does not reap the child whose exec fails, so it must not get that far.
+    Io.Dir.cwd().access(io, self.path.?, .{ .execute = true }) catch return error.Unavailable;
     const file = sharedFile(io, FrameMailbox.shared_len) catch return error.Unavailable;
     defer file.close(io);
     var memory = file.createMemoryMap(io, .{ .len = FrameMailbox.shared_len, .populate = false }) catch return error.OutOfMemory;

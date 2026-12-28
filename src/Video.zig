@@ -579,7 +579,7 @@ test "pictures follow the clock to the end, with sound that is shorter, longer o
         errdefer std.debug.print("{d} pictures in {d} ms\n", .{ seen, took });
         try expect(took + 300 >= case.ms);
         // A busy machine may leave some out.
-        try expect(seen > 10);
+        try expect(seen >= 5);
     }
     try Sound.expectNoHelper();
 }

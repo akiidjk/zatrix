@@ -435,7 +435,10 @@ test "a click that comes before the call for its notification has returned still
     try list.append(session_mod.zeroing_gpa, try testNotice("!a:x", 1, false));
     desk.notifications.receive(&list, &desk.settings, null);
     desk.notifications.pump(io);
-    while (!desk.notifications.done.load(.acquire)) try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    for (0..10_000) |_| {
+        if (desk.notifications.done.load(.acquire)) break;
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    } else return error.Timeout;
     // The system knows it, and the dispatcher not yet.
     try std.testing.expectEqual(0, desk.notifications.ids.count());
     desk.notifications.done.store(false, .release);
@@ -618,7 +621,7 @@ test "the room details change the mode of the room" {
     for (0..4000) |_| {
         try app.step();
         if (app.script.logged("DELETE /_matrix/client/v3/pushrules/global/override/%21muted") == 1) break;
-    }
+    } else return error.Timeout;
     try std.testing.expectEqual(1, app.script.logged("PUT /_matrix/client/v3/pushrules/global/room/%21muted%3Amatrix.test {\"actions\":[]}"));
     try std.testing.expectEqual(1, app.script.logged("DELETE /_matrix/client/v3/pushrules/global/override/%21muted"));
 }
@@ -645,7 +648,7 @@ test "the open room of a focused window notifies nothing, and a background windo
     for (0..4000) |_| {
         try app.step();
         if (app.script.logged("/read_markers") > 0) break;
-    }
+    } else return error.Timeout;
     for (0..30) |_| try app.step();
     try std.testing.expectEqual(0, app.fake.shown.items.len);
     const read_while_focused = app.script.logged("/read_markers");
@@ -657,7 +660,7 @@ test "the open room of a focused window notifies nothing, and a background windo
     for (0..4000) |_| {
         try app.step();
         if (app.fake.shown.items.len > 0 and app.tester.hasText("while you were away")) break;
-    }
+    } else return error.Timeout;
     for (0..30) |_| try app.step();
     try std.testing.expectEqual(1, app.fake.shown.items.len);
     try std.testing.expectEqual(read_while_focused, app.script.logged("/read_markers"));
@@ -667,7 +670,7 @@ test "the open room of a focused window notifies nothing, and a background windo
     for (0..4000) |_| {
         try app.step();
         if (app.fake.closed.items.len == 1 and app.script.logged("/read_markers") > read_while_focused) break;
-    }
+    } else return error.Timeout;
     try std.testing.expectEqual(1, app.fake.closed.items.len);
     try std.testing.expect(app.script.logged("/read_markers") > read_while_focused);
 }
@@ -744,7 +747,7 @@ test "a click leads into no room that was left, and after signing out nowhere" {
     for (0..4000) |_| {
         try app.step();
         if (!app.tester.hasText("other")) break;
-    }
+    } else return error.Timeout;
     try std.testing.expect(!app.tester.hasText("other"));
     app.fake.activate(1);
     for (0..20) |_| try app.step();
@@ -755,10 +758,11 @@ test "a click leads into no room that was left, and after signing out nowhere" {
     app.fake.activate(2);
     workspace.resetSession(io, &app.tester.ctx);
     app.fake.activate(2);
-    for (0..100) |_| {
+    for (0..4000) |_| {
         workspace.notifications.pump(io);
+        if (!workspace.notifications.isBusy()) break;
         try std.Io.sleep(io, .fromMilliseconds(1), .awake);
-    }
+    } else return error.Timeout;
     try std.testing.expect(workspace.notifications.target == null and !workspace.notifications.wants_window);
 }
 
@@ -774,10 +778,10 @@ test "clicking the summary of many rooms opens the notifications page" {
     try waitShown(&app, 1);
     try std.testing.expectEqualStrings("Zatrix", app.fake.shown.items[0].summary);
     app.fake.activate(1);
-    for (0..100) |_| {
+    for (0..4000) |_| {
         try app.step();
         if (workspace.main_view == .notifications) break;
-    }
+    } else return error.Timeout;
     try std.testing.expectEqual(.notifications, workspace.main_view);
     try std.testing.expect(workspace.notifications.wants_window);
 }
@@ -819,7 +823,7 @@ test "the notifications view follows the counts of the server and says when noth
     for (0..4000) |_| {
         try app.step();
         if (!app.tester.hasText("You're all caught up")) break;
-    }
+    } else return error.Timeout;
     var entries: usize = 0;
     for (app.tester.ctx.nodes.items) |n| if (n.content == .text and n.rect.x > 330) {
         entries += @intFromBool(std.mem.eql(u8, n.content.text.str, "other"));
@@ -996,7 +1000,7 @@ test "settings change the mode of a room even where the system shows no notifica
     for (0..4000) |_| {
         try app.step();
         if (app.script.logged("PUT /_matrix/client/v3/pushrules/global/room/") > 0) break;
-    }
+    } else return error.Timeout;
     try std.testing.expect(app.script.logged("PUT /_matrix/client/v3/pushrules/global/room/") > 0);
 }
 
