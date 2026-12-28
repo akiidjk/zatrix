@@ -576,7 +576,13 @@ test "a call rings in every account, and only one at a time has the devices" {
 
     try app.show(bob);
     // The call goes on, and bob cannot start one beside it.
-    try expect(app.slot(alice).workspace.calls.isBusy() and engine.session != null);
+    // The media starts once the server answered about its relay.
+    try app.wait("the media", &engine, struct {
+        fn call(_: *App, fake: *FakeEngine) bool {
+            return fake.session != null;
+        }
+    }.call);
+    try expect(app.slot(alice).workspace.calls.isBusy());
     try expect(!app.slot(bob).workspace.calls.isAvailable());
     const note = alice ++ " is in a call. Another one can start after it.";
     try app.waitText(note);

@@ -172,8 +172,10 @@ pub fn poll(self: *Media, io: std.Io, ctx: PollContext) Finished {
     const http = ctx.http orelse return finished;
     for (&self.slots) |*optional| {
         if (optional.* != null) continue;
-        if (self.queue.items.len == 0) break;
-        const item = self.queue.orderedRemove(0);
+        const next = for (self.queue.items, 0..) |*queued, at| {
+            if (!self.isFetching(&queued.action)) break at;
+        } else break;
+        const item = self.queue.orderedRemove(next);
         var action = item.action;
         self.start(io, ctx, http, session, optional, item) catch {
             optional.* = null;
@@ -182,6 +184,24 @@ pub fn poll(self: *Media, io: std.Io, ctx: PollContext) Finished {
         };
     }
     return finished;
+}
+
+/// Whether the file is on its way for another transfer. It is in the cache after that, as for a video
+/// that starts to play while its cover is made.
+fn isFetching(self: *const Media, action: *const Action) bool {
+    const wanted = fetched(action) orelse return false;
+    for (&self.slots) |*optional| if (optional.*) |*slot| {
+        if (std.mem.eql(u8, fetched(&slot.action) orelse continue, wanted)) return true;
+    };
+    return false;
+}
+
+fn fetched(action: *const Action) ?Text {
+    if (action.request != .fetch_media) return null;
+    return switch (action.request.fetch_media.source) {
+        .plain => |uri| uri.bytes,
+        .encrypted => |file| file.url,
+    };
 }
 
 fn start(self: *Media, io: std.Io, ctx: PollContext, http: *matrix.HttpClient, session: *const Session, optional: *?Slot, item: Queued) !void {

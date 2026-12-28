@@ -549,6 +549,34 @@ test "a transfer is canceled before and while it runs" {
     try std.testing.expect(!a.worker.media.isBusy());
 }
 
+test "a file that is on its way is not fetched a second time" {
+    var hub: TestHomeserver = undefined;
+    try hub.start(&rooms);
+    defer hub.deinit();
+    var a: Party = undefined;
+    try startAll(&hub, &.{.{ &a, alice, "A" }});
+    defer a.deinit();
+    try a.sync(1);
+    const request: Action.Request = .{ .fetch_media = .{ .source = .{ .plain = try .parse(try hub.addMedia("slow")) } } };
+    const other: Action.Request = .{ .fetch_media = .{ .source = .{ .plain = try .parse(try hub.addMedia("other")) } } };
+    hub.hold_media.store(true, .release);
+    defer hub.hold_media.store(false, .release);
+    const first = a.worker.submit(request).?;
+    const second = a.worker.submit(request).?;
+    const third = a.worker.submit(other).?;
+    a.poll();
+    // It waits, and holds up nothing else.
+    try std.testing.expect(a.worker.media.progress(first) != null and a.worker.media.progress(second) == null);
+    try std.testing.expect(a.worker.media.progress(third) != null);
+    hub.hold_media.store(false, .release);
+    for ([_]u64{ first, second, third }, [_]Text{ "slow", "slow", "other" }) |id, bytes| {
+        var action = try a.finish(id);
+        defer action.deinit();
+        try std.testing.expectEqualStrings(bytes, action.outcome.?.media.bytes);
+    }
+    try std.testing.expectEqual(2, hub.count("/media/download/"));
+}
+
 test "the media cache stays within its bound and evicts the least recently used file" {
     var hub: TestHomeserver = undefined;
     try hub.start(&rooms);
