@@ -220,7 +220,7 @@ pub fn messages(self: *Echoes, a: std.mem.Allocator, room: Text, me: Text, offli
             freeSent(self.sent.orderedRemove(index));
             continue;
         }
-        list.append(a, .{
+        var echo: Inbox.Message = .{
             .sender = me,
             .body = a.dupe(u8, s.body) catch return raw,
             .time = clock(a, s.at_ms),
@@ -228,9 +228,10 @@ pub fn messages(self: *Echoes, a: std.mem.Allocator, room: Text, me: Text, offli
             .delivery = if (offline) .queued_offline else .pending,
             .transaction_id = a.dupe(u8, &s.transaction_id) catch return raw,
             .msgtype = if (s.is_emote) "m.emote" else null,
-            .literal = s.literal,
-            .segments = if (s.html) |html| Inbox.Spoilers.parse(a, html) catch return raw else &.{},
-        }) catch return raw;
+        };
+        if (s.html) |html| echo.setHtml(a, html) catch return raw;
+        echo.literal = s.literal;
+        list.append(a, echo) catch return raw;
         index += 1;
     }
     return list.items;

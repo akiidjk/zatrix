@@ -532,6 +532,23 @@ fn upload(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request: *A
         else => return refuse(.crypto_unavailable),
     };
 
+    if (request.sticker) |url| {
+        const uri = matrix.MxcUri.parse(url) catch return refuse(.invalid_request);
+        if (!encrypted) {
+            request.transaction_id = matrix.send.newTransactionId(io);
+            request.uploaded = describe(request.*, .{ .plain = uri }, request.size);
+            return null;
+        }
+        // The address in the pack would tell the server which sticker it is.
+        switch (try self.fetch(a, slot, job, .{ .plain = uri }, null, ImageCache.max_entry_bytes)) {
+            .media => |media| {
+                request.bytes = media.bytes;
+                if (request.content_type.len == 0) request.content_type = media.content_type orelse "";
+            },
+            else => |outcome| return outcome,
+        }
+    }
+
     const file = if (request.bytes == null) std.Io.Dir.cwd().openFile(io, request.path, .{}) catch |err| return try fileFailure(err) else null;
     defer if (file) |f| f.close(io);
     const size = if (file) |f| size: {
@@ -571,17 +588,17 @@ fn upload(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request: *A
     return null;
 }
 
-fn describe(request: Action.SendMedia, source: events.Source, size: u64) events.MediaContent {
+fn describe(request: Action.SendMedia, source: events.Source, size: ?u64) events.MediaContent {
     const visual = request.msgtype == .image or request.msgtype == .video;
     const timed = request.msgtype == .audio or request.msgtype == .video;
     const name = std.fs.path.basename(request.path);
     return .{
         .msgtype = request.msgtype,
         .body = request.caption orelse name,
-        .filename = if (request.caption != null) name else null,
+        .filename = if (request.caption != null and request.sticker == null) name else null,
         .source = source,
         .info = .{
-            .mimetype = request.content_type,
+            .mimetype = if (request.content_type.len > 0) request.content_type else null,
             .size = size,
             .w = if (visual) request.width else null,
             .h = if (visual) request.height else null,

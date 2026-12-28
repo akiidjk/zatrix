@@ -8,10 +8,19 @@ const Text = []const u8;
 pub const max_shown = 16 * 1024;
 
 pub const Look = packed struct { bold: bool = false, italic: bool = false, strike: bool = false, code: bool = false };
-pub const Run = struct { start: usize, end: usize, look: Look, url: ?Text = null };
+pub const Run = struct {
+    start: usize,
+    end: usize,
+    look: Look,
+    url: ?Text = null,
+    /// What stands for this text: a formula with its LaTeX source, or a custom emoji with its `mxc:`
+    /// address. Only `author` and `RichText` make them.
+    object: union(enum) { none, math: Text, emote: Text } = .none,
+};
+pub const Emote = struct { shortcode: Text, url: Text };
 pub const Block = struct {
-    /// Code has the language that its fence names, or an empty one.
-    kind: union(enum) { text, heading: usize, quote, code: Text },
+    /// Code has the language that its fence names, or an empty one. Math has its LaTeX source.
+    kind: union(enum) { text, heading: usize, quote, code: Text, math: Text },
     /// Without markers.
     text: Text,
     /// In order and apart from each other. Text between them has no style.
@@ -28,7 +37,31 @@ pub const Document = struct {
 
 /// The result borrows from `body`. Pass an arena.
 pub fn parse(a: std.mem.Allocator, body: Text) error{OutOfMemory}!Document {
-    var p: Parser = .{ .a = a };
+    return parseWith(a, body, null);
+}
+
+/// The HTML of a text by the user with formulas between dollar signs or with one of `emotes` by its
+/// `:shortcode:`, or null if it has none of them. `flat` is for a text that follows a name. Pass an arena.
+pub fn author(a: std.mem.Allocator, body: Text, emotes: []const Emote, flat: bool) error{OutOfMemory}!?Text {
+    if (body.len > max_shown or std.mem.findAny(u8, body, "$:") == null) return null;
+    const document = try parseWith(a, body, emotes);
+    const has_object = found: for (document.blocks) |block| {
+        if (block.kind == .math) break true;
+        for (block.runs) |run| if (run.object != .none) break :found true;
+    } else false;
+    if (!has_object) return null;
+    const text = try html(a, document, body) orelse return null;
+    return if (flat and document.blocks.len == 1 and document.blocks[0].kind == .text) unwrapped(text) else text;
+}
+
+/// The HTML of a single paragraph without its tag.
+pub fn unwrapped(paragraph: Text) Text {
+    return paragraph["<p>".len .. paragraph.len - "</p>".len];
+}
+
+/// Dollar signs mean math only in what the user writes, so prices in what others wrote stay prices.
+fn parseWith(a: std.mem.Allocator, body: Text, emotes: ?[]const Emote) error{OutOfMemory}!Document {
+    var p: Parser = .{ .a = a, .emotes = emotes };
     var lines = std.mem.splitScalar(u8, body, '\n');
     while (lines.next()) |line| {
         if (!p.endless_fence and fence(line)) if (closingFence(lines.rest())) |code_len| {
@@ -41,6 +74,18 @@ pub fn parse(a: std.mem.Allocator, body: Text) error{OutOfMemory}!Document {
             continue;
         } else {
             p.endless_fence = true;
+        };
+        if (emotes != null and !p.endless_math) if (mathLines(line)) |first| if (closingMath(lines.rest())) |tex_len| {
+            try p.finish();
+            const start = @intFromPtr(first.ptr) - @intFromPtr(body.ptr);
+            const end = lines.index.? + tex_len;
+            try p.displayMath(body[start..end]);
+            lines.index = end + "$$".len;
+            // The rest of the line, which is empty.
+            _ = lines.next();
+            continue;
+        } else {
+            p.endless_math = true;
         };
         if (headingLevel(line)) |level| {
             try p.finish();
@@ -90,6 +135,20 @@ fn closingFence(rest: Text) ?usize {
     return null;
 }
 
+/// What follows `$$` in a line that starts with it and does not close it.
+fn mathLines(line: Text) ?Text {
+    const rest = std.mem.cutPrefix(u8, std.mem.trimStart(u8, line, " "), "$$") orelse return null;
+    return if (std.mem.find(u8, rest, "$$") == null) rest else null;
+}
+
+/// The length of the formula before a `$$` that ends a line.
+fn closingMath(rest: Text) ?usize {
+    const end = std.mem.find(u8, rest, "$$") orelse return null;
+    const after = rest[end + 2 ..];
+    const line = after[0 .. std.mem.findScalar(u8, after, '\n') orelse after.len];
+    return if (std.mem.trim(u8, line, " \r").len == 0) end else null;
+}
+
 fn headingLevel(line: Text) ?usize {
     const level = std.mem.findNone(u8, line, "#") orelse return null;
     return if (level >= 1 and level <= 6 and line[level] == ' ' and std.mem.trim(u8, line[level..], " \r").len > 0) level else null;
@@ -106,6 +165,9 @@ const Parser = struct {
     quoting: bool = false,
     /// No fence closes any more, so none is looked for again.
     endless_fence: bool = false,
+    endless_math: bool = false,
+    /// Not null in a text by the user, where formulas and these emojis count.
+    emotes: ?[]const Emote = null,
     /// What `inlineText` got, also while it is in a part of it.
     line: Text = "",
 
@@ -126,6 +188,18 @@ const Parser = struct {
         try p.runs.append(p.a, .{ .start = start, .end = p.out.items.len, .look = look, .url = url });
     }
 
+    fn emitObject(p: *Parser, text: Text, look: Look, object: @FieldType(Run, "object")) !void {
+        const start = p.out.items.len;
+        try p.out.appendSlice(p.a, text);
+        try p.runs.append(p.a, .{ .start = start, .end = p.out.items.len, .look = look, .object = object });
+    }
+
+    fn displayMath(p: *Parser, source: Text) !void {
+        const tex = std.mem.trim(u8, source, " \t\r\n");
+        if (tex.len == 0) return;
+        try p.blocks.append(p.a, .{ .kind = .{ .math = tex }, .text = tex });
+    }
+
     fn mention(p: *Parser, user: Text) !void {
         // More do not fit into an event.
         if (p.user_ids.items.len == 2048) return;
@@ -138,12 +212,12 @@ const Parser = struct {
         if (look == Look{}) p.line = s;
         // A marker without an end has none for later ones either, so a long line is not searched
         // again and again.
-        var endless: [6]bool = @splat(false);
+        var endless: [8]bool = @splat(false);
         var plain: usize = 0;
         var i: usize = 0;
         while (i < s.len) {
             const ch = s[i];
-            if (ch == '\\' and i + 1 < s.len and std.mem.findScalar(u8, "\\`*_~[", s[i + 1]) != null) {
+            if (ch == '\\' and i + 1 < s.len and std.mem.findScalar(u8, "\\`*_~[$", s[i + 1]) != null) {
                 try p.emit(s[plain..i], look, null);
                 plain = i + 1;
                 i += 2;
@@ -204,6 +278,39 @@ const Parser = struct {
                 if (!p.quoting and namesRoom(s[i..])) p.room = true;
             }
             const doubled = i + 1 < s.len and s[i + 1] == ch;
+            if (ch == '$' and p.emotes != null and !endless[if (doubled) 7 else 6]) {
+                const len: usize = if (doubled) 2 else 1;
+                const end = (if (doubled) std.mem.findPos(u8, s, i + 2, "$$") else closingDollar(s, i + 1)) orelse {
+                    endless[if (doubled) 7 else 6] = true;
+                    i += len;
+                    continue;
+                };
+                const tex = std.mem.trim(u8, s[i + len .. end], " ");
+                if (tex.len == 0 or (!doubled and s[i + 1] == ' ')) {
+                    i += len;
+                    continue;
+                }
+                try p.emit(s[plain..i], look, null);
+                i = end + len;
+                plain = i;
+                if (doubled and p.open and !p.quoting and look == Look{}) {
+                    // It gets a line of its own.
+                    p.out.items.len = std.mem.trimEnd(u8, p.out.items, " \n").len;
+                    if (p.out.items.len > 0) try p.finish();
+                    try p.displayMath(tex);
+                    p.open = std.mem.trim(u8, s[i..], " \r").len > 0;
+                    if (!p.open) return;
+                } else try p.emitObject(tex, look, .{ .math = tex });
+                continue;
+            }
+            if (ch == ':') if (p.emotes) |emotes| if (emoteAt(emotes, s[i..])) |emote| {
+                try p.emit(s[plain..i], look, null);
+                const len = emote.shortcode.len + 2;
+                try p.emitObject(s[i..][0..len], look, .{ .emote = emote.url });
+                i += len;
+                plain = i;
+                continue;
+            };
             const marker: ?struct { len: usize, slot: usize, look: Look } = switch (ch) {
                 '*', '_' => if (doubled)
                     .{ .len = 2, .slot = if (ch == '*') 1 else 2, .look = .{ .bold = true } }
@@ -233,6 +340,23 @@ const Parser = struct {
         try p.emit(s[plain..], look, null);
     }
 };
+
+/// The dollar sign that ends a formula, as opposed to one that starts an amount.
+fn closingDollar(s: Text, from: usize) ?usize {
+    var at = from;
+    while (std.mem.findScalarPos(u8, s, at, '$')) |end| : (at = end + 1) {
+        if (end == from or s[end - 1] == ' ' or s[end - 1] == '\\') continue;
+        if (end + 1 == s.len or !(std.ascii.isDigit(s[end + 1]) or s[end + 1] == '$')) return end;
+    }
+    return null;
+}
+
+fn emoteAt(emotes: []const Emote, s: Text) ?Emote {
+    // No shortcode is longer.
+    const end = std.mem.findScalarPos(u8, s[0..@min(s.len, 102)], 1, ':') orelse return null;
+    for (emotes) |emote| if (std.mem.eql(u8, emote.shortcode, s[1..end])) return emote;
+    return null;
+}
 
 /// The length of the Matrix ID that `s` starts with, without the punctuation of the sentence.
 fn userLength(s: Text) usize {
@@ -315,7 +439,7 @@ fn closes(s: Text, from: usize, marker: Text) ?usize {
 
 /// The length of the web address or Matrix URI that `s` starts with, without the punctuation of the
 /// sentence.
-fn urlLength(s: Text) usize {
+pub fn urlLength(s: Text) usize {
     const scheme: usize = for ([_]Text{ "https://", "http://", "matrix:r/", "matrix:roomid/", "matrix:u/" }) |start| {
         if (std.mem.startsWith(u8, s, start)) break start.len;
     } else return 0;
@@ -367,7 +491,7 @@ fn honest(label: Text) bool {
 
 /// The host of a web address, without a user name, which could pose as one. A Matrix URI has none, so it
 /// shows whole.
-fn host(url: Text) Text {
+pub fn host(url: Text) Text {
     const rest = url[(std.mem.find(u8, url, "://") orelse return url) + 3 ..];
     const authority = rest[0 .. std.mem.findAny(u8, rest, "/?#\\") orelse rest.len];
     return authority[if (std.mem.findScalarLast(u8, authority, '@')) |at| at + 1 else 0..];
@@ -482,7 +606,7 @@ fn jsonSize(text: Text) usize {
 fn isPlain(blocks: []const Block, body: Text) bool {
     if (blocks.len != 1 or blocks[0].kind != .text or !std.mem.eql(u8, blocks[0].text, body)) return false;
     // Other clients find web addresses themselves.
-    for (blocks[0].runs) |run| if (run.look != Look{}) return false;
+    for (blocks[0].runs) |run| if (run.look != Look{} or run.object != .none) return false;
     return true;
 }
 
@@ -514,6 +638,13 @@ fn writeHtml(w: *std.Io.Writer, blocks: []const Block) std.Io.Writer.Error!void 
             try escape(w, block.text, false);
             try w.writeAll("</code></pre>");
         },
+        .math => |tex| {
+            try w.writeAll("<div data-mx-maths=\"");
+            try escape(w, tex, false);
+            try w.writeAll("\"><code>");
+            try escape(w, tex, false);
+            try w.writeAll("</code></div>");
+        },
     };
 }
 
@@ -530,7 +661,25 @@ fn writeRuns(w: *std.Io.Writer, block: Block) std.Io.Writer.Error!void {
         if (run.look.italic) try w.writeAll("<em>");
         if (run.look.strike) try w.writeAll("<del>");
         if (run.look.code) try w.writeAll("<code>");
-        try escape(w, block.text[run.start..run.end], !run.look.code);
+        switch (run.object) {
+            .none => try escape(w, block.text[run.start..run.end], !run.look.code),
+            .math => |tex| {
+                try w.writeAll("<span data-mx-maths=\"");
+                try escape(w, tex, false);
+                try w.writeAll("\"><code>");
+                try escape(w, tex, false);
+                try w.writeAll("</code></span>");
+            },
+            .emote => |url| {
+                try w.writeAll("<img data-mx-emoticon src=\"");
+                try escape(w, url, false);
+                for ([_]Text{ "\" alt=\"", "\" title=\"" }) |attribute| {
+                    try w.writeAll(attribute);
+                    try escape(w, block.text[run.start..run.end], false);
+                }
+                try w.writeAll("\" height=\"32\">");
+            },
+        }
         if (run.look.code) try w.writeAll("</code>");
         if (run.look.strike) try w.writeAll("</del>");
         if (run.look.italic) try w.writeAll("</em>");
@@ -567,6 +716,30 @@ test "literal and spoiler HTML escape everything, and only literal HTML counts a
     const long: [max_shown + 1]u8 = @splat('<');
     try std.testing.expectEqual(null, try literalHtml(a, &long));
     try std.testing.expectEqual(null, try spoilerHtml(a, "", &long));
+}
+
+fn expectAuthored(body: Text, expected: ?Text) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const emotes: []const Emote = &.{ .{ .shortcode = "cat_wave", .url = "mxc://x.test/cat" }, .{ .shortcode = "a<b", .url = "mxc://x.test/a\"b" } };
+    const got = try author(arena.allocator(), body, emotes, false);
+    if (expected) |wanted| try std.testing.expectEqualStrings(wanted, got orelse return error.NoHtml) else try std.testing.expectEqual(null, got);
+}
+
+test "formulas between dollar signs are sent as math, and amounts of money are not" {
+    try expectAuthored("so $a<b$, **ok**", "<p>so <span data-mx-maths=\"a&lt;b\"><code>a&lt;b</code></span>, <strong>ok</strong></p>");
+    try expectAuthored("*$x_1*y*2$*", "<p><em><span data-mx-maths=\"x_1*y*2\"><code>x_1*y*2</code></span></em></p>");
+    try expectAuthored("$$x^2$$", "<div data-mx-maths=\"x^2\"><code>x^2</code></div>");
+    try expectAuthored("a $$x$$ b", "<p>a</p><div data-mx-maths=\"x\"><code>x</code></div><p> b</p>");
+    try expectAuthored("a\n$$\nx\n+y\n$$\nb", "<p>a</p><div data-mx-maths=\"x\n+y\"><code>x\n+y</code></div><p>b</p>");
+    try expectAuthored("> $$x$$", "<blockquote><span data-mx-maths=\"x\"><code>x</code></span></blockquote>");
+    for ([_]Text{ "$5 and $10", "it costs 5$ or 6 $", "$ x $", "$$", "$$$$", "$", "$$a\nb", "$HOME", "`$x$`", "```\n$x$\n```", "\\$x\\$", "$x$2" }) |plain| try expectAuthored(plain, null);
+}
+
+test "known shortcodes are sent as custom emojis, and nothing else is" {
+    try expectAuthored("hi :cat_wave:", "<p>hi <img data-mx-emoticon src=\"mxc://x.test/cat\" alt=\":cat_wave:\" title=\":cat_wave:\" height=\"32\"></p>");
+    try expectAuthored(":a<b:", "<p><img data-mx-emoticon src=\"mxc://x.test/a&quot;b\" alt=\":a&lt;b:\" title=\":a&lt;b:\" height=\"32\"></p>");
+    for ([_]Text{ ":cat:", "at 10:30:15", ":cat_wave", "`:cat_wave:`", "::", ":" }) |plain| try expectAuthored(plain, null);
 }
 
 fn expectBlocks(body: Text, expected: Text) !void {
@@ -676,11 +849,12 @@ test "web addresses are links without the punctuation around them" {
 test "a long hostile text is parsed in time" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    for ([_]Text{ "*a ", "_a ", "**a ", "[", "`a", "~~a ", "> ", "```\n", "```a\n", "http://(", "http://a(", "[a](", "\\", "[a](http://a", "@", "@a", "@a:b ", "@a:", "@a:b@" }) |part| {
+    for ([_]Text{ "*a ", "_a ", "**a ", "[", "`a", "~~a ", "> ", "```\n", "```a\n", "http://(", "http://a(", "[a](", "\\", "[a](http://a", "@", "@a", "@a:b ", "@a:", "@a:b@", "$a ", "$a", "$$a\n", "$$", ":a" }) |part| {
         var body: [max_shown]u8 = undefined;
         for (&body, 0..) |*ch, index| ch.* = part[index % part.len];
         const start = std.Io.Clock.awake.now(std.testing.io);
         _ = try parse(arena.allocator(), &body);
+        _ = try author(arena.allocator(), &body, &.{.{ .shortcode = "b", .url = "mxc://x/y" }}, false);
         // What grows with the square of the length takes seconds here.
         try std.testing.expect(start.durationTo(std.Io.Clock.awake.now(std.testing.io)).toMilliseconds() < 500);
     }

@@ -13,6 +13,7 @@ const session_mod = @import("../session.zig");
 const Relations = Inbox.Action.Relations;
 const Emoji = @import("Emoji.zig");
 const MessageText = @import("MessageText.zig");
+const Markdown = @import("../client/Markdown.zig");
 const EmojiPicker = @import("EmojiPicker.zig");
 const MessageActions = @This();
 const Text = []const u8;
@@ -33,6 +34,8 @@ pub const Env = struct {
     pinned: []const Text = &.{},
     members: []const Inbox.RoomMember = &.{},
     avatars: ?*@import("Avatars.zig") = null,
+    /// Custom emojis, those that win first.
+    packs: [2][]const Inbox.Emotes.Pack = .{ &.{}, &.{} },
     messages: []const Inbox.Message,
     /// `messages` as the user sees them, after `project`.
     shown: []const Inbox.Message = &.{},
@@ -123,6 +126,16 @@ const Pane = enum { room, thread };
 
 pub const Wish = enum { source, report, edit_poll, end_poll };
 
+pub const Sticker = struct {
+    arena: std.heap.ArenaAllocator,
+    image: Inbox.Emotes.Image,
+
+    pub fn deinit(self: *Sticker) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+};
+
 pub const Forward = struct {
     body: []u8,
     /// The message came encrypted.
@@ -150,6 +163,8 @@ picker: EmojiPicker = .{},
 picker_for: ?Pane = null,
 /// The emoji on its way there.
 insert: ?struct { pane: Pane, text: []u8 } = null,
+/// Set for the owner to send this sticker to the room.
+sticker: ?Sticker = null,
 ops: std.ArrayList(Op) = .empty,
 /// Text of a message to forward, for the owner to ask for the room.
 forward: ?Forward = null,
@@ -178,6 +193,7 @@ pub fn deinit(self: *MessageActions) void {
     self.edit_buffer.deinit();
     self.picker.deinit();
     if (self.insert) |insert| gpa.free(insert.text);
+    if (self.sticker) |*sticker| sticker.deinit();
 }
 
 /// Leaves the composer mode. Room drafts are untouched, so the one of the room is back.
@@ -308,6 +324,7 @@ pub fn project(self: *const MessageActions, a: std.mem.Allocator) []const Inbox.
                 m.body = a.dupe(u8, op.body) catch return raw;
                 m.edited = true;
                 m.literal = false;
+                m.rich = if (htmlOf(env, a, m.body, .{ .thread = .{ .root = "", .latest = "" } })) |html| Inbox.RichText.parse(a, html) catch return raw else &.{};
             },
             .vote => if (m.poll) |poll| if (!poll.ended) {
                 const chosen = std.json.parseFromSliceLeaky([]const Text, a, op.body, .{ .allocate = .alloc_always }) catch return raw;
@@ -339,9 +356,11 @@ fn addMessage(self: *const MessageActions, a: std.mem.Allocator, list: *std.Arra
         if (std.mem.eql(u8, m.event_id orelse continue, root)) m.thread_reply_count += 1;
     };
     const quoted = if (op.kind == .reply) find(list.items, op.target) else null;
+    const html = htmlOf(env, a, op.body, .{ .thread = .{ .root = "", .latest = "" } });
     try list.append(a, .{
         .sender = env.me,
         .body = try a.dupe(u8, op.body),
+        .rich = if (html) |text| try Inbox.RichText.parse(a, text) else &.{},
         .time = Echoes.clock(a, op.at_ms),
         .timestamp_ms = op.at_ms,
         .delivery = switch (op.state) {
@@ -416,7 +435,7 @@ fn flip(self: *MessageActions, io: std.Io, worker: *Inbox.Worker, index: usize) 
     const op = &self.ops.items[index];
     const transaction_id = matrix.send.newTransactionId(io);
     const request: ?Inbox.Action.Request = if (op.kind == .unreact)
-        .{ .send_relation = .{ .room_id = op.room, .kind = .{ .reaction = .{ .event_id = op.target, .key = op.key } }, .body = "", .transaction_id = transaction_id } }
+        .{ .send_relation = .{ .room_id = op.room, .kind = .{ .reaction = .{ .event_id = op.target, .key = op.key, .shortcode = customName(self.env, op.key) } }, .body = "", .transaction_id = transaction_id } }
     else if (op.event_id) |event_id|
         .{ .redact_event = .{ .room_id = op.room, .event_id = event_id, .transaction_id = transaction_id } }
     else
@@ -649,8 +668,10 @@ fn queue(self: *MessageActions, kind: Op.Kind, target: Text, key: Text, relation
         op.root = try gpa.dupe(u8, value.thread.root);
     };
     try self.ops.ensureUnusedCapacity(gpa, 1);
+    var arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa);
+    defer arena.deinit();
     const request: Inbox.Action.Request = if (relation) |value|
-        .{ .send_relation = .{ .room_id = env.room, .kind = value, .body = body, .transaction_id = op.transaction_id } }
+        .{ .send_relation = .{ .room_id = env.room, .kind = value, .body = body, .html = htmlOf(env, arena.allocator(), body, relation), .transaction_id = op.transaction_id } }
     else
         .{ .redact_event = .{
             .room_id = env.room,
@@ -659,6 +680,16 @@ fn queue(self: *MessageActions, kind: Op.Kind, target: Text, key: Text, relation
         } };
     op.id = env.worker.submit(request) orelse return error.Refused;
     self.ops.appendAssumeCapacity(op);
+}
+
+/// The formulas and custom emojis in what the user typed.
+fn htmlOf(env: Env, a: std.mem.Allocator, body: Text, relation: ?Relations.Kind) ?Text {
+    const flat = switch (relation orelse return null) {
+        .reply, .thread => false,
+        .edit => |edit| std.mem.eql(u8, edit.msgtype, "m.emote"),
+        else => return null,
+    };
+    return Markdown.author(a, body, Inbox.Emotes.emojis(a, &env.packs) catch &.{}, flat) catch null;
 }
 
 fn ownReaction(env: Env, target: Text, key: Text) ?Text {
@@ -692,7 +723,7 @@ fn toggle(self: *MessageActions, m: Inbox.Message, key: Text) void {
     if (reacted(m, key)) {
         _ = self.send(.unreact, target, key, null, "");
     } else if (self.env.?.can_send) {
-        _ = self.send(.reaction, target, key, .{ .reaction = .{ .event_id = target, .key = key } }, "");
+        _ = self.send(.reaction, target, key, .{ .reaction = .{ .event_id = target, .key = key, .shortcode = customName(self.env, key) } }, "");
     }
 }
 
@@ -834,13 +865,26 @@ pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void 
         // A thread panel can close by itself.
         if (pane == .thread and env.open_root == null) return self.closeMenu();
         env.seen_edit_ids.put(gpa, self.picker.query.last_id, {}) catch {};
-        switch (self.picker.view(c, sys, self.menu_at)) {
+        // A file cannot answer a message or change one, and the panel of a thread sends none either.
+        const offer: EmojiPicker.Offer = .{ .packs = &env.packs, .stickers = pane == .room and self.mode == .none };
+        switch (self.picker.view(c, sys, self.menu_at, offer)) {
             .none => {},
             .close => self.closeMenu(),
             .chosen => |text| {
-                if (self.insert) |old| gpa.free(old.text);
-                self.insert = null;
-                if (gpa.dupe(u8, text)) |copy| self.insert = .{ .pane = pane, .text = copy } else |_| {}
+                self.setInsert(pane, text);
+                self.closeMenu();
+            },
+            .custom => |image| {
+                self.setInsert(pane, c.print(":{s}: ", .{image.shortcode}));
+                self.closeMenu();
+            },
+            .sticker => |image| {
+                if (self.sticker) |*old| old.deinit();
+                self.sticker = null;
+                var kept: std.heap.ArenaAllocator = .init(gpa);
+                if (Inbox.Action.clone(kept.allocator(), image)) |copy| {
+                    self.sticker = .{ .arena = kept, .image = copy };
+                } else |_| kept.deinit();
                 self.closeMenu();
             },
         }
@@ -854,10 +898,11 @@ pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void 
         .actions => self.actionsPage(c, sys, m),
         .react => react: {
             env.seen_edit_ids.put(gpa, self.picker.query.last_id, {}) catch {};
-            switch (self.picker.view(c, sys, self.menu_at)) {
+            switch (self.picker.view(c, sys, self.menu_at, .{ .packs = &env.packs })) {
                 .none => break :react false,
-                .close => {},
+                .close, .sticker => {},
                 .chosen => |key| self.react(m, key),
+                .custom => |image| self.react(m, image.url),
             }
             break :react true;
         },
@@ -867,6 +912,12 @@ pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void 
         self.closeMenu();
         c.changed = true;
     }
+}
+
+fn setInsert(self: *MessageActions, pane: Pane, text: Text) void {
+    if (self.insert) |old| gpa.free(old.text);
+    self.insert = null;
+    self.insert = .{ .pane = pane, .text = gpa.dupe(u8, text) catch return };
 }
 
 /// Choosing a reaction that is already there keeps it.
@@ -1106,8 +1157,19 @@ pub fn pills(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbox
     for (m.reactions) |r| {
         const enabled = if (self.env) |env| actionable(m) and (env.can_send or r.reacted_by_me) else false;
         ui.key(c, r.key);
-        if (design.reactionPill(c, sys, c.print("{s} {d}", .{ design.clip(r.key), r.count }), r.reacted_by_me, enabled)) self.toggle(m, r.key);
+        const is_custom = std.mem.startsWith(u8, r.key, "mxc://");
+        const name = if (is_custom) customName(self.env, r.key) orelse sys.t("Unknown emoji") else design.clip(r.key);
+        if (design.reactionPill(c, sys, c.print("{s} {d}", .{ name, r.count }), if (is_custom) r.key else null, c.print("{d}", .{r.count}), r.reacted_by_me, enabled)) self.toggle(m, r.key);
     }
+}
+
+/// The shortcode of a custom emoji in one of the known packs.
+fn customName(from: ?Env, url: Text) ?Text {
+    const env = from orelse return null;
+    for (env.packs) |packs| for (packs) |pack| for (pack.images) |image| {
+        if (std.mem.eql(u8, image.url, url)) return image.shortcode;
+    };
+    return null;
 }
 
 /// What the composer is doing, with a way out.

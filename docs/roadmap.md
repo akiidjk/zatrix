@@ -40,8 +40,8 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | Spoilers | Done | Render and reveal spoiler spans (`data-mx-spoiler`) inline alongside `/spoiler` composition. |
 | Event source & reporting | Done | Inspect raw event JSON ("View Source") and report abusive messages or users to the homeserver. |
 | Mark room as unread | Done | Toggle unread state per room (`m.marked_unread`, MSC2867) synced across clients. |
-| LaTeX math | Planned | Render and compose LaTeX math expressions. |
-| Stickers & custom emoji | Planned | Send and display stickers (`m.sticker`) and custom emoji packs (MSC2545). |
+| LaTeX math | Done | Render `data-mx-maths` as native text, and compose with `$…$` and `$$…$$` (MSC2191). |
+| Stickers & custom emoji | Done | Send and display stickers (`m.sticker`) and custom emojis from the packs of the account and of rooms (MSC2545), also as reactions. |
 | Location sharing | Planned | Share and preview static or live locations (`m.location`, MSC3488). |
 | Composer spellcheck | Planned | Native spellchecking and correction suggestions in the message composer. |
 

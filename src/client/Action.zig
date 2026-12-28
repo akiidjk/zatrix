@@ -262,13 +262,18 @@ pub const SendMedia = struct {
     /// Content that is in no file and must not get into one, as a pasted picture.
     bytes: ?Text = null,
     msgtype: matrix.media_events.MediaMsgType = .file,
+    /// Empty if it is not known.
     content_type: Text = "application/octet-stream",
+    /// Known without the file only for a sticker.
+    size: ?u64 = null,
     caption: ?Text = null,
     width: ?u64 = null,
     height: ?u64 = null,
     duration_ms: ?u64 = null,
     /// Makes a sound a voice message.
     waveform: ?Recorder.Waveform = null,
+    /// Sends the picture at this `mxc:` address as a sticker. There is no `path` then.
+    sticker: ?Text = null,
     /// Set by the worker once the file is uploaded. A retried action then sends only the event.
     uploaded: ?matrix.media_events.MediaContent = null,
     transaction_id: [32]u8 = @splat('0'),
@@ -282,6 +287,8 @@ pub const SendRelation = struct {
     kind: Relations.Kind,
     /// Empty for reactions and polls.
     body: Text = "",
+    /// What the body looks like, if the sender knows more than its Markdown says.
+    html: ?Text = null,
     /// Set by the worker. A retried action keeps it, so the server drops a duplicate.
     transaction_id: ?[32]u8 = null,
 };

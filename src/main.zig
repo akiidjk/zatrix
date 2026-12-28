@@ -1020,6 +1020,10 @@ test {
     _ = Inbox.Receipts;
     _ = Inbox.EventSource;
     _ = @import("polls_test.zig");
+    _ = @import("client/Math.zig");
+    _ = @import("client/RichText.zig");
+    _ = @import("client/Emotes.zig");
+    _ = @import("rich_messages_test.zig");
     _ = @import("receipts_spoilers_report_test.zig");
     _ = @import("encryption_test.zig");
     _ = @import("client/BrowserAuth.zig");

@@ -781,7 +781,7 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
     var account: std.ArrayList(Value) = .empty;
     if (is_first) if (self.push_rules) |rules| try account.append(a, try toValue(a, .{ .type = "m.push_rules", .content = try parse(a, rules) }));
     // In every sync, as the position does not count account data.
-    for ([_]Text{ "m.direct", "m.ignored_user_list" }) |kind| {
+    for ([_]Text{ "m.direct", "m.ignored_user_list", "im.ponies.user_emotes", "im.ponies.emote_rooms", "m.image_pack.rooms" }) |kind| {
         const key = try std.fmt.allocPrint(a, "user/{f}/account_data/{s}", .{ std.fmt.alt(std.Uri.Component{ .raw = user }, .formatEscaped), kind });
         if (self.account_data.get(key)) |content| try account.append(a, try toValue(a, .{ .type = kind, .content = content }));
     }

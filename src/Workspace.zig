@@ -57,6 +57,7 @@ const NotificationsPage = @import("ui/NotificationsPage.zig");
 const MessageActions = @import("ui/MessageActions.zig");
 const Tray = @import("ui/Tray.zig");
 const MessageText = @import("ui/MessageText.zig");
+const Markdown = @import("client/Markdown.zig");
 const Polls = @import("ui/Polls.zig");
 const Report = @import("ui/Report.zig");
 const SeenBy = @import("ui/SeenBy.zig");
@@ -1060,6 +1061,27 @@ fn upload(self: *Workspace, room: Inbox.Room, att: ImageCache.StagedAttachment, 
     return id;
 }
 
+fn sendSticker(self: *Workspace, room: Inbox.Room, image: Inbox.Emotes.Image) void {
+    if (self.uploadRefusal(room)) |text| return self.setStagedNotice(text);
+    const id = self.worker.submit(.{
+        .send_media = .{
+            .room_id = room.id,
+            .path = "sticker",
+            .sticker = image.url,
+            .msgtype = .image,
+            .content_type = image.mimetype orelse "",
+            .size = image.size,
+            // Its name in a message, not of a file.
+            .caption = image.body,
+            .width = image.w,
+            .height = image.h,
+        },
+    }) orelse return self.setStagedNotice(self.t("Could not send the sticker."));
+    self.trackTransfer(id, .upload, image.body, null, .ofRoom(room.id));
+    self.unmark(room.id);
+    self.follow_sent = true;
+}
+
 /// Sends the attachment with the draft as its caption, which stays if that does not work. A voice
 /// message has none, as others show only its sound, so the draft stays too.
 fn sendWithDraft(self: *Workspace, room: Inbox.Room, draft: *Draft) void {
@@ -1082,7 +1104,10 @@ fn sendTyped(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, dra
         return;
     };
     switch (parsed) {
-        .message => |message| {
+        .message => |typed| {
+            var message = typed;
+            // What a command wrote stays as it is.
+            if (message.style.html == null) message.style.html = Markdown.author(c.alloc(), message.body, Inbox.Emotes.emojis(c.alloc(), &.{ self.worker.rooms.packs, room.packs }) catch &.{}, message.style.msgtype == .emote) catch null;
             self.send_error = !self.echoes.send(io, &self.worker, room.id, message);
             if (self.send_error) return;
             self.follow_sent = true;
@@ -3791,7 +3816,10 @@ pub fn view(
     preset: *usize,
 ) Action {
     var system = look;
-    if (session != null) system.matrix_links = &self.link;
+    if (session != null) {
+        system.matrix_links = &self.link;
+        system.pictures = &self.avatars;
+    }
     // Borrows the frame's room and messages, so it never outlives the frame.
     self.system = system;
     self.message_actions.env = null;
@@ -4821,6 +4849,7 @@ fn viewPages(
             .can_send = room.tombstone == null and (!room.encrypted or ready),
             .members = room.members,
             .avatars = &self.avatars,
+            .packs = .{ self.worker.rooms.packs, room.packs },
             .messages = messages,
             .compact = compact,
             .can_redact_others = if (self.moderation.state()) |found| found.redact_others != .denied else false,
@@ -5012,6 +5041,11 @@ fn viewPages(
         const field_text = self.message_actions.buffer(&draft.buffer);
         const editing = field_text != &draft.buffer;
         self.message_actions.takeFocus(c, field_text);
+        if (self.message_actions.sticker) |*sticker| {
+            self.sendSticker(room, sticker.image);
+            sticker.deinit();
+            self.message_actions.sticker = null;
+        }
         // Typing with nothing else in use writes to the room, from the first letter on. Space presses
         // a focused button.
         if (field_text.last_id != 0 and !c.focus_is_text and !self.message_actions.isFloating() and !self.isCovered() and self.moderation.confirm == .none and
@@ -5416,11 +5450,13 @@ fn renderMessageContent(
     } else {
         // Muted until the server has it.
         const members = if (self.message_actions.env) |env| env.members else &.{};
-        MessageText.message(c, sys, .{
+        // The picture says it all.
+        if (!m.sticker or m.media == null) MessageText.message(c, sys, .{
             .body = m.body,
             .name = Inbox.nameOf(members, m.sender) orelse design.localpart(m.sender),
             .msgtype = m.msgtype,
             .literal = m.literal,
+            .rich = m.rich,
             .spoilers = .{ .segments = m.segments, .message = m.event_id orelse m.transaction_id orelse "", .revealed = if (self.message_actions.env != null) &self.message_actions.revealed else null },
         }, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null }, 4);
         if (grouped and m.edited) {
@@ -5430,7 +5466,7 @@ fn renderMessageContent(
     self.link_previews.view(c, sys, m, room_encrypted);
     if (self.playback.canPlay(m)) {
         if (self.playback.view(c, sys, m)) self.openSaveDialogAndSave(m.media.?.source, m.media.?.filename orelse m.media.?.body);
-    } else if (m.media) |media_content| self.renderMediaAttachment(c, sys, io, room_id, media_content);
+    } else if (m.media) |media_content| if (m.sticker) self.renderSticker(c, sys, media_content) else self.renderMediaAttachment(c, sys, io, room_id, media_content);
     self.message_actions.pills(c, sys, m);
     if (m.thread_reply_count > 0) {
         if (m.event_id) |eid| {
@@ -5455,6 +5491,51 @@ fn renderMessageContent(
         }
         trow.end();
     }
+}
+
+/// The largest side of a sticker.
+const sticker_side = 192;
+
+/// A sticker in the place that its size asks for, so nothing moves when it is there.
+fn renderSticker(self: *Workspace, c: *ui.Context, sys: design.System, content: matrix.media_events.MediaContent) void {
+    var key_buf: [256]u8 = undefined;
+    const key = ImageCache.sourceKey(&key_buf, content.source) orelse return;
+    const bytes = self.image_cache.peek(key);
+    const real = if (bytes) |b| ui.imageSize(c, key, b) else null;
+    const box = if (real) |size|
+        ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), sticker_side, sticker_side)
+    else if (content.info != null and content.info.?.w != null and content.info.?.h != null)
+        ImageCache.fittedBox(content.info.?.w, content.info.?.h, sticker_side, sticker_side)
+    else
+        ui.Size{ .w = 128, .h = 128 };
+    ui.key(c, "sticker");
+    const wrap = ui.div(c).size(box.w, box.h).center().rounded(design.radii.sm).tooltip(design.clip(content.body), .{});
+    defer wrap.end();
+    ui.access.describe(c, wrap.index, .{ .role = .image, .label = sys.fmt(c, "Sticker: {s}", .{content.body}) });
+    _ = c.interact(wrap.index, .{});
+    // As of the last frame. A row that was not in it asks for another one.
+    const last = c.rects.get(c.node(wrap.index).id);
+    if (last == null) c.frameIn(0);
+    const in_view = if (last) |r| r.y < c.size.h and r.y + r.h > 0 else false;
+    if (in_view) _ = self.image_cache.get(key);
+    if (real != null) {
+        _ = ui.image(c, .{ .key = key, .bytes = bytes.?, .box = box });
+        return;
+    }
+    _ = wrap.bg(sys.tokens.surface_low);
+    if (bytes == null) {
+        if (!in_view) self.forgetFetched(key) else if (sys.chat.auto_pictures and self.hasActiveTransferForKey(key) == null) {
+            self.autoFetch(content.source, if (content.info) |info| info.mimetype else null, if (content.info) |info| info.size else null, key, content.body);
+        }
+        if (!sys.chat.auto_pictures and self.hasActiveTransferForKey(key) == null) {
+            if (ui.button(c, sys.t("Load preview"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                _ = self.requestFetchMedia(content.source, if (content.info) |info| info.mimetype else null, content.body);
+                c.changed = true;
+            }
+            return;
+        }
+    }
+    ui.text(c, content.body, .{ .size = 11, .color = sys.tokens.on_surface_variant, .wrap = true, .text_align = .center });
 }
 
 fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, io: std.Io, room_id: Text, content: matrix.media_events.MediaContent) void {

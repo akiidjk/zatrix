@@ -1,5 +1,6 @@
 //! The pictures of users, as small as they are drawn. A user without one, or whose picture is not
-//! loaded, has an initial instead.
+//! loaded, has an initial instead. Custom emojis and the stickers to choose from are small and public
+//! pictures too, so they load here as well.
 const std = @import("std");
 const matrix = @import("matrix");
 const ui = @import("nanoui").ui;
@@ -61,7 +62,6 @@ pub fn picture(self: *Avatars, c: *ui.Context, box: ui.Div, url: ?Text, side: f3
     // As of the last frame. Lists draw every row, and only what is seen may load.
     const rect = c.rects.get(c.node(box.index).id);
     const seen = if (rect) |r| r.y < c.size.h and r.y + r.h > 0 else false;
-    // A message can show the same file in full.
     const key = c.print("avatar:{s}", .{uri.bytes});
     if (self.cache.entries.get(key)) |entry| {
         if (seen) _ = self.cache.get(key);
@@ -79,6 +79,32 @@ pub fn picture(self: *Avatars, c: *ui.Context, box: ui.Div, url: ?Text, side: f3
     return false;
 }
 
+/// A custom emoji or a sticker, whole, as large as fits into `w` and `h`. False while there is no
+/// picture to draw. `seen` is whether it is in view, and only then it loads.
+pub fn emote(self: *Avatars, c: *ui.Context, url: Text, w: f32, h: f32, seen: bool) bool {
+    const entry = self.emoteEntry(c, url, seen) orelse return false;
+    const pw: f32 = @floatFromInt(entry.width);
+    const ph: f32 = @floatFromInt(entry.height);
+    const scale = @min(w / pw, h / ph);
+    return ui.image(c, .{
+        .key = c.print("emote:{s}", .{url}),
+        .source = .{ .pixels = .{ .bgra = entry.bytes, .width = entry.width, .height = entry.height } },
+        .box = .{ .w = @max(1, @round(pw * scale)), .h = @max(1, @round(ph * scale)) },
+    });
+}
+
+/// The picture of a custom emoji once it is loaded. Null too if it cannot be shown.
+pub fn emoteEntry(self: *Avatars, c: *ui.Context, url: Text, seen: bool) ?ImageCache.Entry {
+    const uri = matrix.MxcUri.parse(url) catch return null;
+    const key = c.print("emote:{s}", .{uri.bytes});
+    if (self.cache.entries.get(key)) |entry| {
+        if (seen) _ = self.cache.get(key);
+        return if (entry.bytes.len > 0 and entry.width > 0 and entry.height > 0) entry else null;
+    }
+    if (seen and self.load) self.request(uri, key);
+    return null;
+}
+
 fn request(self: *Avatars, uri: matrix.MxcUri, key: Text) void {
     const worker = self.worker orelse return;
     // What failed with the connection may load once it is back.
@@ -88,13 +114,16 @@ fn request(self: *Avatars, uri: matrix.MxcUri, key: Text) void {
     if (self.loading.count() >= max_loading) return;
     const seen = self.asked.getOrPut(gpa, std.hash.Wyhash.hash(0, key)) catch return;
     if (seen.found_existing) return;
-    const id = worker.submit(.{ .fetch_thumbnail = .{
-        .content = .{ .msgtype = .image, .body = "", .source = .{ .plain = uri } },
-        .width = pixels,
-        .height = pixels,
-        .method = .crop,
-        .still = pixels,
-    } }) orelse return;
+    const id = worker.submit(.{
+        .fetch_thumbnail = .{
+            .content = .{ .msgtype = .image, .body = "", .source = .{ .plain = uri } },
+            .width = pixels,
+            .height = pixels,
+            // Only a user has a picture that may lose its edges.
+            .method = if (std.mem.startsWith(u8, key, "avatar:")) .crop else .scale,
+            .still = pixels,
+        },
+    }) orelse return;
     self.loading.put(gpa, id, {}) catch {};
 }
 
@@ -106,7 +135,8 @@ pub fn complete(self: *Avatars, action: *Inbox.Action) bool {
     const broken = outcome == .failed and outcome.failed.kind == .no_thumbnail;
     if (outcome != .still and !broken) return true;
     var buffer: [512]u8 = undefined;
-    const key = std.fmt.bufPrint(&buffer, "avatar:{s}", .{action.request.fetch_thumbnail.content.source.plain.bytes}) catch return true;
+    // The same file can be both, and be shown in full by a message.
+    const key = std.fmt.bufPrint(&buffer, "{s}:{s}", .{ if (action.request.fetch_thumbnail.method == .crop) "avatar" else "emote", action.request.fetch_thumbnail.content.source.plain.bytes }) catch return true;
     // Evicted later, it may load again.
     _ = self.asked.remove(std.hash.Wyhash.hash(0, key));
     if (broken or !self.cache.putPixels(key, outcome.still.bgra, outcome.still.width, outcome.still.height)) self.cache.putBroken(key);

@@ -8,6 +8,7 @@ const MessageText = @import("MessageText.zig");
 const Polls = @import("Polls.zig");
 const Playback = @import("Playback.zig");
 const LinkPreviews = @import("LinkPreviews.zig");
+const Markdown = @import("../client/Markdown.zig");
 const MediaContent = @import("matrix").media_events.MediaContent;
 const ThreadView = @This();
 
@@ -22,6 +23,7 @@ pub const Reply = struct {
     name: []const u8 = "",
     msgtype: ?[]const u8 = null,
     literal: bool = false,
+    rich: []const Markdown.Block = &.{},
     spoilers: MessageText.Spoilers = .{},
     poll: ?struct { message: Inbox.Message, actions: ?*MessageActions } = null,
 };
@@ -338,6 +340,7 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
         },
         .msgtype = m.msgtype,
         .literal = m.literal,
+        .rich = m.rich,
         .spoilers = .{ .segments = m.segments, .message = m.event_id orelse m.transaction_id orelse "", .revealed = if (actions) |a| &a.revealed else null },
         .poll = if (m.poll != null) .{ .message = m, .actions = actions } else null,
     }, if (actions) |a| (if (a.env) |env| env.avatars else null) else null);
@@ -397,7 +400,7 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         else if (rep.poll) |poll|
             Polls.card(c, sys, poll.message, poll.message.poll.?, poll.actions)
         else
-            MessageText.message(c, sys, .{ .body = rep.body, .name = rep.name, .msgtype = rep.msgtype, .literal = rep.literal, .spoilers = rep.spoilers }, .{ .size = sys.scaleFont(12), .color = sys.theme.text }, 2);
+            MessageText.message(c, sys, .{ .body = rep.body, .name = rep.name, .msgtype = rep.msgtype, .literal = rep.literal, .rich = rep.rich, .spoilers = rep.spoilers }, .{ .size = sys.scaleFont(12), .color = sys.theme.text }, 2);
         col.end();
     }
     row.end();

@@ -379,6 +379,8 @@ pub const System = struct {
     chat: Chat = .{},
     /// Takes a clicked link to a room or a person, which opens here. Without it, the browser does.
     matrix_links: ?*DeepLink.Pending = null,
+    /// Loads custom emojis. Without it, their names show.
+    pictures: ?*Avatars = null,
     locale: i18n.Locale = .en,
     /// Whose keys the hints name.
     os: shortcuts.Os = shortcuts.native,
@@ -1459,11 +1461,19 @@ pub fn segmented(c: *ui.Context, options: []const []const u8, selected: *usize) 
 }
 
 /// A reaction and its count, over whatever is behind it. The own reaction has the stronger border.
-pub fn reactionPill(c: *ui.Context, sys: System, label: []const u8, own: bool, enabled: bool) bool {
+/// `emote` is the address of a custom emoji, which stands before `count` once it is loaded.
+pub fn reactionPill(c: *ui.Context, sys: System, label: []const u8, emote: ?[]const u8, count: []const u8, own: bool, enabled: bool) bool {
     const box = ui.div(c).row().px(8).py(3).center().roundedFull().border(if (own) sys.theme.text else sys.tokens.outline_variant).borderW(1).opacity(if (enabled) 1 else 0.6);
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .button, .label = label, .enabled = enabled, .selected = own });
-    ui.text(c, label, .{ .size = 12, .weight = if (own) .semibold else .medium, .color = if (own) sys.theme.text else sys.tokens.on_surface_variant });
+    const drawn = if (emote) |url| if (sys.pictures) |pictures| drawn: {
+        const rect = c.rects.get(c.node(box.index).id);
+        if (rect == null) c.frameIn(0);
+        const seen = if (rect) |r| r.y < c.size.h and r.y + r.h > 0 else false;
+        _ = box.gap(4).tooltip(label, .{});
+        break :drawn pictures.emote(c, url, 32, 16, seen);
+    } else false else false;
+    ui.text(c, if (drawn) count else label, .{ .size = 12, .weight = if (own) .semibold else .medium, .color = if (own) sys.theme.text else sys.tokens.on_surface_variant });
     if (!enabled) return false;
     _ = box.hover(sys.tokens.surface_high).control();
     const clicked = c.interact(box.index, .{ .focusable = true }).clicked;

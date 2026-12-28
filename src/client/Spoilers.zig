@@ -51,20 +51,13 @@ pub fn parse(a: std.mem.Allocator, html: Text) error{OutOfMemory}![]const Segmen
                 depth += 1;
             } else if (tag.attribute("data-mx-spoiler")) |value| {
                 try flush(a, &parts, &out, null);
-                var why: std.ArrayList(u8) = .empty;
-                var at: usize = 0;
-                while (at < value.len) {
-                    if (value[at] == '&') {
-                        at += try entity(a, &why, value[at..]);
-                    } else {
-                        try why.append(a, value[at]);
-                        at += 1;
-                    }
-                }
-                reason = std.mem.trim(u8, why.items, " \t\r\n");
+                reason = std.mem.trim(u8, try decoded(a, value), " \t\r\n");
                 depth = 1;
                 found = true;
             }
+        } else if (tag.is("img")) {
+            // A custom emoji has only this text.
+            if (tag.attribute("alt")) |value| try out.appendSlice(a, try decoded(a, value));
         } else if (tag.is("br") or (tag.closing and tag.isBlock())) {
             try out.append(a, '\n');
         }
@@ -86,14 +79,14 @@ fn flush(a: std.mem.Allocator, parts: *std.ArrayList(Segment), out: *std.ArrayLi
     try parts.append(a, .{ .text = try out.toOwnedSlice(a), .spoiler = spoiler });
 }
 
-const Tag = struct {
+pub const Tag = struct {
     /// With its brackets.
     len: usize,
     closing: bool = false,
     name: Text = "",
     rest: Text = "",
 
-    fn init(html: Text) Tag {
+    pub fn init(html: Text) Tag {
         var quote: u8 = 0;
         const end = for (html[1..], 1..) |ch, i| {
             if (quote != 0) {
@@ -109,18 +102,18 @@ const Tag = struct {
         return .{ .len = end + 1, .closing = closing, .name = name, .rest = body[name.len..] };
     }
 
-    fn is(self: Tag, name: Text) bool {
+    pub fn is(self: Tag, name: Text) bool {
         return std.ascii.eqlIgnoreCase(self.name, name);
     }
 
-    fn isBlock(self: Tag) bool {
+    pub fn isBlock(self: Tag) bool {
         return for ([_]Text{ "p", "div", "li", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "tr" }) |name| {
             if (self.is(name)) break true;
         } else false;
     }
 
     /// The raw value, empty for an attribute without one. Null if it is not there.
-    fn attribute(self: Tag, wanted: Text) ?Text {
+    pub fn attribute(self: Tag, wanted: Text) ?Text {
         const blanks = " \t\r\n/";
         var rest = self.rest;
         while (true) {
@@ -146,7 +139,7 @@ const Tag = struct {
 };
 
 /// Appends the character that `html` starts with as an entity, or `&` if it is none. Returns its length.
-fn entity(a: std.mem.Allocator, out: *std.ArrayList(u8), html: Text) !usize {
+pub fn entity(a: std.mem.Allocator, out: *std.ArrayList(u8), html: Text) !usize {
     const end = std.mem.findScalar(u8, html[0..@min(html.len, 12)], ';') orelse {
         try out.append(a, '&');
         return 1;
@@ -168,6 +161,21 @@ fn entity(a: std.mem.Allocator, out: *std.ArrayList(u8), html: Text) !usize {
     }
     try out.appendSlice(a, buffer[0..len]);
     return end + 1;
+}
+
+/// The value of an attribute.
+pub fn decoded(a: std.mem.Allocator, value: Text) error{OutOfMemory}!Text {
+    var out: std.ArrayList(u8) = .empty;
+    var at: usize = 0;
+    while (at < value.len) {
+        if (value[at] == '&') {
+            at += try entity(a, &out, value[at..]);
+        } else {
+            try out.append(a, value[at]);
+            at += 1;
+        }
+    }
+    return out.items;
 }
 
 /// The message with a word in the place of each hidden text, for everything that shows it in short.
@@ -201,6 +209,7 @@ test "spoiler spans are found with and without a reason, and entities stay text"
     try expectSegments("<SPAN class='x' data-mx-spoiler='the &quot;end&quot;' >&lt;i&gt;b&lt;/i&gt; &amp;amp;</SPAN>", "{the \"end\"|<i>b</i> &amp;}");
     try expectSegments("<p>x <span data-mx-spoiler=\"a>b\"><span style=\"y\">in</span> <b>bold</b></span></p><p>z&#33;&#x21;</p>", "x {a>b|in bold}\nz!!");
     try expectSegments("<mx-reply><span data-mx-spoiler>q</span></mx-reply>a<span data-mx-spoiler>s</span><br>t", "a{|s}\nt");
+    try expectSegments("<span data-mx-spoiler><img alt=':cat:' src='mxc://a/b'></span>", "{|:cat:}");
     // Whatever is damaged hides more, not less.
     try expectSegments("a <span data-mx-spoiler>b <span>c</span> d", "a {|b c d}");
     try expectSegments("a <span data-mx-spoiler=>b</span>&bogus; &", "a {|b}&bogus; &");

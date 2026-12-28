@@ -19,6 +19,8 @@ const Direct = @import("client/Direct.zig");
 pub const Ignored = @import("client/Ignored.zig");
 pub const Polls = @import("client/Polls.zig");
 pub const Spoilers = @import("client/Spoilers.zig");
+pub const RichText = @import("client/RichText.zig");
+pub const Emotes = @import("client/Emotes.zig");
 pub const Receipts = @import("client/Receipts.zig");
 pub const EventSource = @import("client/EventSource.zig");
 pub const CallSignaling = @import("client/CallSignaling.zig");
@@ -84,6 +86,8 @@ pub const Room = struct {
     predecessor: ?Text = null,
     /// It is there for its call.
     is_call: bool = false,
+    /// Its custom emojis and stickers.
+    packs: []const Emotes.Pack = &.{},
     /// Who is in the call. Null for other rooms.
     rtc: ?Rtc.RtcSummary = null,
     /// What a call in it needs. Null for other rooms.
@@ -205,6 +209,8 @@ pub const Message = struct {
     trust_state: Crypto.Trust = .none,
     /// Set for images, files, audio and video. Pass its source to `Action.Request.fetch_media`.
     media: ?matrix.media_events.MediaContent = null,
+    /// `media` is a sticker, and `body` says what it shows.
+    sticker: bool = false,
     /// Of a voice message.
     waveform: ?player_view.Waveform = null,
     /// Reconciled M9 relationship metadata.
@@ -225,6 +231,8 @@ pub const Message = struct {
     has_rel_type: bool = false,
     /// The parts of a text that hides some of them. Then only `preview` may show in place of `body`.
     segments: []const Spoilers.Segment = &.{},
+    /// Set for a text with formulas or custom emojis, which shows them instead of its body.
+    rich: []const Markdown.Block = &.{},
     /// Set for a poll, whose `body` is the question.
     poll: ?Polls.Poll = null,
     /// The events after it that show no message of their own, for the receipts that name them.
@@ -237,6 +245,14 @@ pub const Message = struct {
     /// A message that the server has, not one on its way or a line about pins or a call.
     pub fn isStored(self: Message) bool {
         return self.delivery == .synced and self.event_id != null and self.pin == null and self.call == null;
+    }
+
+    /// Takes over what the HTML adds to the body.
+    pub fn setHtml(self: *Message, a: std.mem.Allocator, html: Text) error{OutOfMemory}!void {
+        self.literal = Markdown.isLiteral(html);
+        self.segments = try Spoilers.parse(a, html);
+        // Shown as they are, spoilers would hide nothing.
+        self.rich = if (self.segments.len > 0) &.{} else try RichText.parse(a, html);
     }
 
     /// The text without what it hides, in the memory of `a`.
@@ -290,6 +306,8 @@ const Rooms = struct {
     spaces: []const Space = &.{},
     /// Users whose messages and invites are hidden, sorted.
     ignored: []const Text = &.{},
+    /// Custom emojis and stickers for every room.
+    packs: []const Emotes.Pack = &.{},
     moderation: ?Moderation.State = null,
     /// Action ID of the `focus_moderation` that produced `moderation`.
     moderation_focus_id: u64 = 0,
@@ -513,10 +531,7 @@ fn messageWithContent(a: std.mem.Allocator, event: std.json.Value, content: std.
     result.media = try Media.parse(a, content);
     if (result.media != null and result.media.?.msgtype == .audio) result.waveform = waveform(content);
     if (string(content, "msgtype")) |msgtype| result.msgtype = try a.dupe(u8, msgtype);
-    if (string(content, "formatted_body")) |html| {
-        result.literal = Markdown.isLiteral(html);
-        result.segments = try Spoilers.parse(a, html);
-    }
+    if (string(content, "formatted_body")) |html| try result.setHtml(a, html);
     if (field(content, "m.mentions")) |mentions| {
         if (field(mentions, "room")) |room| result.mentions_room = room == .bool and room.bool;
         if (field(mentions, "user_ids")) |ids| if (ids == .array) {
@@ -526,6 +541,15 @@ fn messageWithContent(a: std.mem.Allocator, event: std.json.Value, content: std.
         };
     }
     return result;
+}
+
+/// The picture of a sticker, whose content is that of an image without the type.
+fn stickerMedia(a: std.mem.Allocator, content: std.json.Value) !?matrix.media_events.MediaContent {
+    if (content != .object) return null;
+    var image: std.json.Value = .{ .object = try content.object.clone(a) };
+    try image.object.put(a, "msgtype", .{ .string = "m.image" });
+    if (string(content, "body") == null) try image.object.put(a, "body", .{ .string = "Sticker" });
+    return Media.parse(a, image);
 }
 
 /// The SDK keeps numbers as their text, which `parseWaveform` does not know.
@@ -1222,6 +1246,7 @@ pub const Worker = struct {
         defer rules_arena.deinit();
         const rules = try PushRules.ruleset(rules_arena.allocator(), &sync_client.store);
         result.ignored = try Ignored.list(a, &sync_client.store);
+        result.packs = try Emotes.everywhere(a, &sync_client.store);
         const direct = try Direct.rooms(rules_arena.allocator(), &sync_client.store);
         var iter = sync_client.store.rooms.iterator();
         while (iter.next()) |entry| {
@@ -1262,6 +1287,7 @@ pub const Worker = struct {
                 .marked_unread = try RoomActions.isMarkedUnread(entry.value_ptr),
                 .tombstone = try tombstone(a, entry.value_ptr),
                 .predecessor = try predecessorOf(a, entry.value_ptr),
+                .packs = try Emotes.ofRoom(a, entry.value_ptr, id),
             };
             if (try isCallRoom(entry.value_ptr)) {
                 const state, const summary = try Rtc.readState(a, entry.value_ptr, sync_client.session.user_id, sync_client.session.device_id orelse "", now_ms);
@@ -1609,7 +1635,8 @@ pub const Worker = struct {
 
     fn sendMediaEvent(self: *Worker, io: std.Io, a: std.mem.Allocator, ctx: *const WorkContext, media: Action.SendMedia) !Action.Outcome {
         const content = media.uploaded.?;
-        if (media.waveform) |*heights| return self.sendMessageEvent(io, a, ctx, media, try voiceContent(a, content, heights));
+        if (media.waveform) |*heights| return self.sendMessageEvent(io, a, ctx, media, "m.room.message", try voiceContent(a, content, heights));
+        if (media.sticker != null) return self.sendMessageEvent(io, a, ctx, media, "m.sticker", try stickerContent(a, content));
         if (content.source == .encrypted) switch (try self.crypto.sendMedia(io, &self.http.?, ctx.session, media.room_id, &media.transaction_id, content)) {
             .sent => |event_id| {
                 defer gpa.free(event_id);
@@ -1626,8 +1653,7 @@ pub const Worker = struct {
     }
 
     /// Like `sendMediaEvent`, for content that the SDK has no type for.
-    fn sendMessageEvent(self: *Worker, io: std.Io, a: std.mem.Allocator, ctx: *const WorkContext, media: Action.SendMedia, content: Text) !Action.Outcome {
-        const event_type = "m.room.message";
+    fn sendMessageEvent(self: *Worker, io: std.Io, a: std.mem.Allocator, ctx: *const WorkContext, media: Action.SendMedia, event_type: Text, content: Text) !Action.Outcome {
         // What has the key of an encrypted file must never go out as it is.
         if (media.uploaded.?.source == .encrypted) return switch (try self.crypto.sendEvent(io, &self.http.?, ctx.session, media.room_id, &media.transaction_id, event_type, content)) {
             .sent => |event_id| {
@@ -1644,6 +1670,12 @@ pub const Worker = struct {
         };
     }
 
+    /// Like the content of a picture, but the type of the event says what it is.
+    fn stickerContent(a: std.mem.Allocator, content: matrix.media_events.MediaContent) !Text {
+        const plain = try matrix.media_events.toJsonAlloc(a, content);
+        return std.mem.concat(a, u8, &.{ "{", std.mem.cutPrefix(u8, plain, "{\"msgtype\":\"m.image\",") orelse return error.InvalidMediaEvent });
+    }
+
     /// Marks the sound as a voice message (MSC3245), with its waveform (MSC1767 and MSC3246).
     fn voiceContent(a: std.mem.Allocator, content: matrix.media_events.MediaContent, heights: []const u16) !Text {
         const plain = try matrix.media_events.toJsonAlloc(a, content);
@@ -1657,7 +1689,7 @@ pub const Worker = struct {
         if (request.transaction_id == null) request.transaction_id = matrix.send.newTransactionId(io);
         const transaction_id: Text = &request.transaction_id.?;
         const event_type = request.kind.eventType();
-        const content = try Action.Relations.content(a, request.kind, request.body, ctx.session.user_id);
+        const content = try Action.Relations.content(a, request.kind, request.body, request.html, ctx.session.user_id);
         const client = &self.client.?;
         const room = client.store.rooms.getPtr(request.room_id);
         if (!Crypto.enabled or room == null or !Crypto.isEncrypted(room.?)) {
@@ -2823,7 +2855,8 @@ pub const Reader = struct {
             const is_message = std.mem.eql(u8, kind, "m.room.message");
             const is_undecrypted = row.encrypted and !row.decrypted;
             const is_poll = Polls.typeOf(kind) == .start;
-            if (!is_message and !is_undecrypted and !is_poll) continue;
+            const is_sticker = std.mem.eql(u8, kind, "m.sticker");
+            if (!is_message and !is_undecrypted and !is_poll and !is_sticker) continue;
 
             const is_redacted = rel_view.redacted.contains(row.event_id);
             var msg: Message = if (is_redacted) blk: {
@@ -2845,6 +2878,14 @@ pub const Reader = struct {
                     env.poll = f.poll;
                     env.edited = f.edited;
                 }
+                break :blk env;
+            } else if (is_sticker) blk: {
+                // It is no file that somebody shared.
+                if (options.filter == .media) continue;
+                const content = field(row.value, "content") orelse continue;
+                var env = try messageEnvelope(a, row.value, string(content, "body") orelse "Sticker") orelse continue;
+                env.sticker = true;
+                env.media = try stickerMedia(a, content);
                 break :blk env;
             } else blk: {
                 const eff = rel_view.content(row.event_id) orelse field(row.value, "content") orelse continue;
@@ -2890,7 +2931,7 @@ pub const Reader = struct {
                 .sent => .sent,
                 .failed => .failed,
             };
-            try list.append(a, .{
+            var queued: Message = .{
                 .sender = try a.dupe(u8, key.user_id),
                 .body = try a.dupe(u8, entry.body),
                 .time = "",
@@ -2898,9 +2939,9 @@ pub const Reader = struct {
                 .delivery = delivery,
                 .transaction_id = try a.dupe(u8, entry.transaction_id),
                 .msgtype = if (entry.msgtype == .emote) "m.emote" else null,
-                .literal = if (entry.formatted_body) |html| Markdown.isLiteral(html) else false,
-                .segments = if (entry.formatted_body) |html| try Spoilers.parse(a, html) else &.{},
-            });
+            };
+            if (entry.formatted_body) |html| try queued.setHtml(a, html);
+            try list.append(a, queued);
         };
         result.items = list.items;
         const gap = RoomActions.newestGap((try db.gaps(a, id)).items);
