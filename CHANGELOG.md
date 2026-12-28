@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Several accounts** in one window: **Accounts** at the bottom of the left rail, below the room list in a narrow window, or **Switch account** in the command palette shows who is signed in and what is new there, and **Add account** signs in to another one. All of them, up to eight, keep syncing and notify you. Each keeps its drafts, open room and place in the timeline, and signing out ends only the account on the screen. A click on a notification goes to its account. If you go back to an older version of Zatrix afterwards, it deletes the saved sign-ins.
 - **QR sign-in** on the sign-in form, and **Link a new device…** under **Settings → Devices**: either device shows the code, two digits prove that it was yours that scanned it, and you approve the sign-in on the page of your homeserver. The new device then has your encryption identity and key backup without a recovery key. This needs a build with encryption and a homeserver with OAuth 2.0 and the device authorization grant. Zatrix uses no camera: **Copy as text** and **Enter a code…** take the place of a scan.
 - Verify a device or a person with a QR code instead of emojis. Zatrix shows its code for the other side to scan, and takes the other code as text or from a file. A code with wrong keys ends the verification on both sides.
 - Add and remove email addresses and phone numbers under **Settings → Account**. The homeserver sends a link or a code first, and then asks for your password. If it manages accounts on its own page, that page opens instead.

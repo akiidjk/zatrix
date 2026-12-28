@@ -195,6 +195,12 @@ pub const MenuEntry = struct {
     /// Starts a new group.
     apart: bool = false,
     danger: bool = false,
+    /// A letter in a circle before the label.
+    monogram: ?[]const u8 = null,
+    /// How much is new there.
+    badge: ?[]const u8 = null,
+    /// One of the entries is where the user is now.
+    is_current: bool = false,
 };
 
 /// Draws a menu at `anchor`, which the arrow keys go through. `note` is a line of text over the entries.
@@ -207,7 +213,12 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
     c.focusable_ids.clearRetainingCapacity();
     var w: f32 = 264;
     // With its icon and what is around both.
-    for (entries) |entry| w = @max(w, @ceil(ui.measureText(c, entry.label, .{ .size = 13, .weight = .medium }, null).w) + 66);
+    for (entries) |entry| {
+        var needed = @ceil(ui.measureText(c, entry.label, .{ .size = 13, .weight = .medium }, null).w) + 66;
+        if (entry.monogram != null) needed += 32;
+        if (entry.badge) |text| needed += @ceil(ui.measureText(c, text, .{ .size = 11, .weight = .semibold }, null).w) + 22;
+        w = @max(w, needed);
+    }
     const pop = popover(c, sys, key, anchor, @min(w, c.size.w - 16), h);
     defer pop.end();
     _ = pop.panel.p(6);
@@ -233,9 +244,20 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
         ui.key(c, c.print("entry:{d}:{s}", .{ index, entry.label }));
         const row = ui.div(c).row().wFull().h(entry_h).px(8).gap(10).itemsCenter().rounded(radii.sm).bg(tk.surface_low).hover(if (entry.danger) tk.error_container else tk.surface_highest).control();
         defer row.end();
-        ui.access.describe(c, row.index, .{ .role = .button, .label = entry.label });
+        ui.access.describe(c, row.index, .{
+            .role = .button,
+            .label = if (entry.badge) |text| c.print("{s}, {s}", .{ entry.label, text }) else entry.label,
+            .selected = entry.is_current,
+        });
+        if (entry.monogram) |letter| {
+            const mark = ui.div(c).size(22, 22).roundedFull().bg(tk.surface_highest).border(tk.outline_variant).borderW(1).center();
+            ui.text(c, letter, .{ .size = 11, .weight = .semibold, .color = color });
+            mark.end();
+        }
+        const words = ui.div(c).row().grow().minW(0);
         ui.text(c, entry.label, .{ .size = 13, .weight = .medium, .color = color, .truncate = .ellipsis });
-        ui.spacer(c);
+        words.end();
+        if (entry.badge) |text| badge(c, text, sys.theme.accent, sys.theme.accent_text, null);
         icon(c, entry.icon, 16, if (entry.danger) color else tk.on_surface_variant);
         const it = c.interact(row.index, .{ .focusable = true });
         id.* = it.id;

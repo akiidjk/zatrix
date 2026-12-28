@@ -9,7 +9,8 @@ const Gallery = @import("Gallery.zig");
 const shortcuts = @import("shortcuts.zig");
 const rtl = @import("rtl.zig");
 const Inbox = @import("Inbox.zig");
-const Tray = @import("ui/Tray.zig").Tray(nanoui.App, nanoui.Tray);
+const Accounts = @import("Accounts.zig");
+pub const Tray = @import("ui/Tray.zig").Tray(nanoui.App, nanoui.Tray);
 pub const Notify = @import("notify.zig");
 pub const SecretStore = @import("SecretStore.zig");
 pub const session_mod = @import("session.zig");
@@ -49,7 +50,8 @@ pub fn main(init: nanoui.Init) !void {
     }
     const app = try nanoui.App.create(init, .{ .name = "Zatrix" });
     defer app.destroy();
-    var state: State = .{ .io = app.io };
+    var accounts: Accounts = .{ .io = app.io };
+    const state = try accounts.addFirst();
     const env = if (nanoui.Init == std.process.Init) init.minimal.environ else init.environ;
     var vars = try env.createMap(gpa);
     defer vars.deinit();
@@ -57,6 +59,7 @@ pub fn main(init: nanoui.Init) !void {
     const fallback = if (state.data_root.len == 0) try std.fs.path.join(gpa, &.{ vars.get("HOME") orelse "", ".local", "share" }) else null;
     defer if (fallback) |path| gpa.free(path);
     if (fallback) |path| state.data_root = path;
+    accounts.data_root = state.data_root;
     var iter = try args.iterateAllocator(gpa);
     defer iter.deinit();
     while (iter.next()) |arg| {
@@ -64,11 +67,11 @@ pub fn main(init: nanoui.Init) !void {
         if (std.mem.eql(u8, arg, "--paper")) state.forced_theme = 1;
         if (std.mem.eql(u8, arg, "--components")) state.components = true;
         // NanoUI hands over only what has a `//`, and on macOS nothing of the command line.
-        if (DeepLink.isLink(arg)) state.workspace.link.hold(arg);
+        if (DeepLink.isLink(arg)) accounts.link.hold(arg);
     }
-    app.options.ctx = &state;
-    app.options.on_open_urls = State.openUrls;
-    app.options.on_settings = State.askSettings;
+    app.options.ctx = &accounts;
+    app.options.on_open_urls = Accounts.openUrls;
+    app.options.on_settings = Accounts.askSettings;
     // The one that is there was made before anything answered Settings….
     if (builtin.os.tag == .macos) try app.setMenu(&nanoui.App.default_menu);
     state.is_dark = nanoui.isDark;
@@ -83,13 +86,13 @@ pub fn main(init: nanoui.Init) !void {
         state.workspace.customization = choices.look;
         state.workspace.settings.choose(choices.app);
         const has_session_bus = hasLinuxSessionBus(&vars, app.io);
-        state.secret_store = SecretStore.platform(has_session_bus, &state.data_root);
-        Notify.events.listen(.{ .ctx = &state, .call = State.wakeForNotification });
+        state.secret_store = SecretStore.platform(has_session_bus, &accounts.data_root);
+        Notify.events.listen(.{ .ctx = &accounts, .call = Accounts.wakeForNotification });
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
         if (NativeEngine.findHelper(app.io, gpa)) |path| {
-            state.native = .{ .io = app.io, .path = path };
-            state.workspace.calls.opener = .{ .ctx = &state.native, .open = NativeEngine.open };
-            state.workspace.calls.wake = .{ .ctx = &state, .func = State.wakeForMedia };
+            accounts.native = .{ .io = app.io, .path = path };
+            state.workspace.calls.opener = .{ .ctx = &accounts.native, .open = NativeEngine.open };
+            state.workspace.calls.wake = .{ .ctx = &accounts, .func = Accounts.wakeForMedia };
         }
         with_tray = builtin.os.tag != .linux or has_session_bus;
     }
@@ -99,17 +102,13 @@ pub fn main(init: nanoui.Init) !void {
         state.workspace.customization.palette = null;
         state.workspace.customization.follow_system_theme = false;
     }
-    defer {
-        state.deinit();
-        state.native.deinit();
-        if (state.native.path) |path| gpa.free(path);
-    }
-    defer Notify.events.listen(null);
+    // While what the slots borrow is still there.
+    defer accounts.deinit();
     _ = try app.newWindow(.{
         .title = "Zatrix",
         .width = 1040,
         .height = 720,
-        .content = .{ .view = state.uiView() },
+        .content = .{ .view = accounts.uiView() },
     });
     var tray: Tray = .{ .app = app, .io = app.io, .setup = &state.workspace.setup };
     if (with_tray) tray.start();
@@ -191,19 +190,20 @@ const Credentials = struct {
 };
 
 const Request = union(enum) {
-    restore: SecretStore,
+    /// The other saved accounts go to `others`.
+    restore: struct { store: SecretStore, others: *session_mod.Accounts },
     authenticate: Credentials,
     browser: struct { server: []const u8, method: BrowserAuth.Method, handoff: *BrowserAuth.Handoff, remember: bool, store: SecretStore },
     qr: struct { start: QrClient.Start, progress: *QrClient.Progress, remember: bool, store: SecretStore },
     logout: struct { session: *auth.Session, oauth: ?session_mod.OAuth, store: SecretStore, remembered: bool },
-    local_logout: struct { store: SecretStore, remembered: bool },
+    local_logout: struct { session: *const auth.Session, store: SecretStore, remembered: bool },
 
     fn run(req: Request, io: std.Io, done: *std.atomic.Value(bool)) Result {
         defer done.store(true, .release);
         var client = matrix.HttpClient.init(gpa, io);
         defer client.deinit();
         switch (req) {
-            .restore => |store| return restoreSession(&client, io, store),
+            .restore => |r| return restoreSession(&client, io, gpa, r.store, r.others),
             .authenticate => |fields| {
                 defer fields.deinit();
                 const result: BrowserAuth.Outcome = if (fields.registering) blk: {
@@ -253,7 +253,7 @@ const Request = union(enum) {
             },
             .local_logout => |ctx| {
                 if (ctx.remembered) {
-                    ctx.store.clear(io) catch {
+                    session_mod.forget(ctx.store, io, gpa, ctx.session) catch {
                         return .{ .logout_failed = i18n.mark("Could not remove saved credentials from the system keyring. Try again.") };
                     };
                 }
@@ -282,31 +282,29 @@ const Request = union(enum) {
         } };
     }
 
-    fn restoreSession(client: *matrix.HttpClient, io: std.Io, store: SecretStore) Result {
-        return restoreSessionWithAllocator(client, io, gpa, store);
-    }
-
-    fn restoreSessionWithAllocator(client: *matrix.HttpClient, io: std.Io, allocator: std.mem.Allocator, store: SecretStore) Result {
-        const loaded = store.load(io, allocator) catch return .{ .restored_store_error = i18n.mark("Could not read saved session from the system keyring. Sessions stay in memory.") };
+    /// Verifies the active account. The workers of the others do that for them.
+    fn restoreSession(client: *matrix.HttpClient, io: std.Io, allocator: std.mem.Allocator, store: SecretStore, others: *session_mod.Accounts) Result {
+        const read_failed: Result = .{ .restored_store_error = i18n.mark("Could not read saved session from the system keyring. Sessions stay in memory.") };
+        const loaded = store.load(io, allocator) catch return read_failed;
         const payload = switch (loaded) {
             .unavailable => return .restored_unavailable,
             .empty => return .restored_empty,
-            .failed => return .{ .restored_store_error = i18n.mark("Could not read saved session from the system keyring. Sessions stay in memory.") },
+            .failed => return read_failed,
             .found => |bytes| bytes,
         };
         defer session_mod.freeSecret(allocator, payload);
 
-        var session = session_mod.decode(allocator, payload) catch |err| switch (err) {
+        others.* = session_mod.decodeAll(allocator, payload) catch |err| switch (err) {
             error.InvalidPayload => {
                 store.clear(io) catch {};
                 return .{ .restored_invalid = session_mod.corrupt_session_message };
             },
+            error.UnsupportedVersion => return read_failed,
             error.OutOfMemory => return .{ .restored_store_error = i18n.mark("Not enough memory to restore saved session. Sessions stay in memory.") },
         };
-        const oauth = session_mod.decodeOAuth(allocator, payload) catch {
-            session.deinit(allocator);
-            return .{ .restored_store_error = i18n.mark("Not enough memory to restore saved session. Sessions stay in memory.") };
-        };
+        const active = others.list.orderedRemove(0);
+        var session = active.session;
+        const oauth = active.oauth;
         const verified = session_mod.verify(client, io, allocator, &session, store, true, oauth) catch {
             return .{ .restored_offline = .{ .session = session, .oauth = oauth } };
         };
@@ -322,9 +320,9 @@ const Request = union(enum) {
                 .warning = if (o.save_failed) session_mod.save_warning_message else null,
             } },
             .invalid => |msg| {
+                session_mod.forget(store, io, allocator, &session) catch {};
                 session.deinit(allocator);
                 if (oauth) |o| o.deinit(allocator);
-                store.clear(io) catch {};
                 return .{ .restored_invalid = msg };
             },
         };
@@ -361,8 +359,22 @@ const Request = union(enum) {
     }
 };
 
+/// One account: its session and workspace, or the form to sign in to one. `Accounts` has several.
 pub const State = struct {
     io: std.Io,
+    /// Tells the accounts apart, also for the IDs of NanoUI. Zero without `Accounts`.
+    serial: u32 = 0,
+    /// The form adds an account to those that are signed in, so there is a way back to them.
+    is_adding: bool = false,
+    wants_back: bool = false,
+    /// The session began here and now, so it takes the place of an older one of the same device.
+    is_new_login: bool = false,
+    /// Saved accounts besides `session`, for `Accounts`. The restore job writes it.
+    others: session_mod.Accounts = .{},
+    /// What became of another account.
+    farewell: ?struct { user_id: ?[]u8, text: []const u8 } = null,
+    /// The user of the session that ended last.
+    last_user: ?[]u8 = null,
     workspace: @import("Workspace.zig") = .{},
     secret_store: SecretStore = .unavailable,
     store_state: StoreState = .unknown,
@@ -406,11 +418,6 @@ pub const State = struct {
     done: std.atomic.Value(bool) = .init(false),
     /// Null in tests.
     tray: ?*Tray = null,
-    /// Of calls, in a build and on a system that has them.
-    native: NativeEngine = .{ .io = undefined },
-    /// `mediaReady` is on its way.
-    media_waits: std.atomic.Value(bool) = .init(false),
-    window: ?*ui.Context = null,
     /// Signs out once the peer of a call knows, or at this time.
     leaving: ?struct { kind: PendingKind, until_ms: u64 } = null,
     /// English in tests and previews.
@@ -422,8 +429,6 @@ pub const State = struct {
     wants_settings: bool = false,
     /// What had the keyboard in the last frame.
     focused: u64 = 0,
-    /// A timer for `notified` runs.
-    is_asking_again: bool = false,
 
     pub fn uiView(self: *State) ui.View {
         var v = ui.View.init(self, State.view);
@@ -447,7 +452,7 @@ pub const State = struct {
         return .{ .theme = theme, .look = look, .app = self.workspace.settings.choices() };
     }
 
-    fn afterFrame(self: *State, c: *ui.Context) void {
+    pub fn afterFrame(self: *State, c: *ui.Context) void {
         if (c.focus != self.focused) {
             self.focused = c.focus;
             design.revealFocus(c);
@@ -466,7 +471,11 @@ pub const State = struct {
         if (!self.components and (self.preview or self.session != null)) {
             self.workspace.afterFrame(c);
         }
-        if (self.tray) |tray| tray.update(self.workspace.counts, c.input.window_active);
+        if (self.tray) |tray| {
+            var counts = self.workspace.accounts.others;
+            counts.add(self.workspace.counts.unread, self.workspace.counts.mentions);
+            tray.update(counts, c.input.window_active);
+        }
     }
 
     fn clearSecrets(self: *State) void {
@@ -485,6 +494,9 @@ pub const State = struct {
         self.workspace.deinit(self.io);
         if (self.pending) |*job| self.finish(job.cancel(self.io));
         self.dropSession();
+        self.others.deinit(gpa);
+        self.clearFarewell();
+        if (self.last_user) |user| gpa.free(user);
         self.setOffer(null);
         if (self.secrets) |*secrets| secrets.deinit();
         self.qr.deinit();
@@ -504,11 +516,57 @@ pub const State = struct {
     }
 
     fn dropSession(self: *State) void {
-        if (self.session) |*s| s.deinit(gpa);
+        if (self.session) |*s| {
+            if (self.last_user) |old| gpa.free(old);
+            self.last_user = gpa.dupe(u8, s.user_id) catch null;
+            s.deinit(gpa);
+        }
         self.session = null;
         if (self.oauth) |oauth| oauth.deinit(gpa);
         self.oauth = null;
         self.sync_presence = null;
+    }
+
+    /// Takes over a saved account. Its worker shows what is stored, and then asks the server.
+    pub fn resumeAccount(self: *State, account: session_mod.Account) void {
+        self.restore_checked = true;
+        self.setSession(account.session, account.oauth);
+        self.session_verified = false;
+        self.remembered = true;
+        self.workspace.worker.verified = false;
+    }
+
+    pub fn setFarewell(self: *State, user_id: ?[]const u8, text: []const u8) void {
+        self.clearFarewell();
+        self.farewell = .{ .user_id = if (user_id) |id| gpa.dupe(u8, id) catch null else null, .text = text };
+    }
+
+    fn clearFarewell(self: *State) void {
+        if (self.farewell) |old| if (old.user_id) |user| gpa.free(user);
+        self.farewell = null;
+    }
+
+    /// Whether another account may take the window. A dialog may hold something that was typed.
+    pub fn canLeave(self: *const State) bool {
+        return self.pending == null and self.leaving == null and !self.workspace.hasDialog() and !self.workspace.setup.blocksSignOut();
+    }
+
+    /// Neither has a session nor does anything to get one.
+    pub fn isVacant(self: *const State) bool {
+        return self.session == null and self.pending == null and !self.is_adding;
+    }
+
+    /// Ends the sign-in that runs. One that was faster still counts.
+    pub fn cancelRequest(self: *State) void {
+        if (self.pending) |*job| self.finish(job.cancel(self.io));
+    }
+
+    /// Before the slot goes: NanoUI keeps what was typed in a field, for undo.
+    pub fn forgetView(self: *State, c: *ui.Context) void {
+        self.workspace.resetSession(self.io, c);
+        for ([_]*const ui.TextBuffer{ &self.server, &self.user, &self.password, &self.token, &self.qr.entry.text }) |field| {
+            @TypeOf(self.workspace).purgeEditId(c, field.last_id);
+        }
     }
 
     fn setOffer(self: *State, next: ?BrowserAuth.Offer) void {
@@ -557,6 +615,7 @@ pub const State = struct {
 
     fn logOut(self: *State, c: *ui.Context, kind: PendingKind) void {
         self.beginLogout(c, if (kind == .local_logout) .{ .local_logout = .{
+            .session = &self.session.?,
             .store = self.secret_store,
             .remembered = self.remembered,
         } } else .{ .logout = .{
@@ -565,21 +624,6 @@ pub const State = struct {
             .store = self.secret_store,
             .remembered = self.remembered,
         } }, kind);
-    }
-
-    /// From any thread. Many events make one call.
-    fn wakeForMedia(ctx: ?*anyopaque) void {
-        const self: *State = @ptrCast(@alignCast(ctx.?));
-        if (self.media_waits.swap(true, .acq_rel)) return;
-        if (!nanoui.App.onMain(ctx, mediaReady)) self.media_waits.store(false, .release);
-    }
-
-    /// The engine of a call has news. A hidden window may draw no frame, and the call goes on there too.
-    fn mediaReady(ctx: ?*anyopaque) callconv(.c) void {
-        const self: *State = @ptrCast(@alignCast(ctx.?));
-        self.media_waits.store(false, .release);
-        self.workspace.pollCalls(self.io);
-        if (self.window) |c| c.requestFrameFromAnyThread();
     }
 
     fn beginLogout(self: *State, c: ?*ui.Context, req: Request, kind: PendingKind) void {
@@ -636,6 +680,7 @@ pub const State = struct {
                 self.setSession(r.session, r.oauth);
                 self.secrets = r.secrets;
                 self.is_qr = false;
+                self.is_new_login = true;
                 self.session_verified = true;
                 self.workspace_offline = false;
                 self.remembered = r.remembered;
@@ -798,56 +843,24 @@ pub const State = struct {
         };
     }
 
-    /// Links that the system asks the app to open. The latest one counts.
-    pub fn openUrls(ctx: ?*anyopaque, urls: []const []const u8) void {
-        const self: *State = @ptrCast(@alignCast(ctx.?));
-        for (urls) |url| if (DeepLink.isLink(url)) {
-            self.workspace.link.hold(url);
-            if (self.tray) |tray| tray.raise();
-        };
-    }
-
-    /// Settings… of the menu bar on macOS.
-    pub fn askSettings(ctx: ?*anyopaque) void {
-        const self: *State = @ptrCast(@alignCast(ctx.?));
-        self.wants_settings = true;
-        if (self.tray) |tray| tray.raise();
-    }
-
-    /// From any thread.
-    fn wakeForNotification(ctx: *anyopaque) void {
-        _ = nanoui.App.onMain(ctx, notified);
-    }
-
-    /// A covered or hidden window may draw no frame, so a click on a notification does not wait for one.
-    pub fn notified(ctx: ?*anyopaque) callconv(.c) void {
-        const self: *State = @ptrCast(@alignCast(ctx.?));
-        const notifications = &self.workspace.notifications;
-        // Asks again once the running call is over.
-        if (!notifications.settle(self.io)) {
-            if (!self.is_asking_again) nanoui.App.after(50, ctx, struct {
-                fn call(again: ?*anyopaque) callconv(.c) void {
-                    const state: *State = @ptrCast(@alignCast(again.?));
-                    state.is_asking_again = false;
-                    notified(again);
-                }
-            }.call);
-            self.is_asking_again = true;
-            return;
-        }
-        if (!notifications.wants_window) return;
-        notifications.wants_window = false;
-        if (self.tray) |tray| tray.raise();
-    }
-
     pub fn view(self: *State, c: *ui.Context) void {
-        self.window = c;
-        // Nobody reads in a hidden window, and not every system says at once that it is not active.
         const window_active = c.input.window_active;
         defer c.input.window_active = window_active;
+        self.hideInput(c);
+        self.settleRequests();
+        self.step(c);
+        self.draw(c);
+    }
+
+    /// Nobody reads in a hidden window, and not every system says at once that it is not active.
+    pub fn hideInput(self: *State, c: *ui.Context) void {
         if (self.tray) |tray| if (tray.isHidden()) {
             c.input.window_active = false;
         };
+    }
+
+    /// Takes the result of the job that ended, and begins to restore the saved accounts.
+    pub fn settleRequests(self: *State) void {
         if (self.pending) |*job| if (self.done.load(.acquire)) {
             self.finish(job.await(self.io));
         };
@@ -857,9 +870,15 @@ pub const State = struct {
                 self.store_state = .unavailable;
                 self.remember = false;
             } else {
-                self.start(.{ .restore = self.secret_store }, .restore);
+                self.others.deinit(gpa);
+                self.others = .{};
+                self.start(.{ .restore = .{ .store = self.secret_store, .others = &self.others } }, .restore);
             }
         }
+    }
+
+    /// Lets the session go on, on the screen or not.
+    pub fn step(self: *State, c: *ui.Context) void {
         if (self.pending == null) if (self.session) |*s| {
             if (self.secrets) |secrets| self.workspace.setup.receive(secrets);
             self.secrets = null;
@@ -884,7 +903,9 @@ pub const State = struct {
         // Here, so that signing out still closes what is shown.
         self.workspace.notifications.pump(self.io);
         if (self.workspace.notifications.isBusy()) c.frameIn(0.05);
+    }
 
+    pub fn draw(self: *State, c: *ui.Context) void {
         if (self.is_dark) |isDark| design.followSystem(isDark(), &self.gallery.preset, &self.workspace.customization);
         var look = self.workspace.customization;
         look.high_contrast = look.high_contrast or c.access.increase_contrast;
@@ -893,6 +914,8 @@ pub const State = struct {
         system.os = self.os;
         system.apply(c);
         const tk = system.tokens;
+        // Fields, lists and their undo history belong to one account only.
+        if (self.serial > 0) ui.key(c, c.print("account:{d}", .{self.serial}));
         const root = ui.div(c).column().sizeFull().bg(c.theme.background);
         // After the end of it.
         defer if (system.rtl) rtl.mirror(c, root.index);
@@ -911,10 +934,21 @@ pub const State = struct {
                 self.components = false;
                 self.clearSecrets();
             }
+            if (self.is_adding and design.link(c, system.t("Back to accounts"))) {
+                self.wants_back = true;
+                c.changed = true;
+            }
         }
         if (!in_workspace) design.hLine(c, tk.outline_variant);
         if (!in_workspace and !self.components) self.workspace.viewLink(c, system);
         if (self.components) return self.gallery.view(c, system, &self.workspace.customization);
+        if (self.farewell) |about| {
+            const words = if (about.user_id) |user| c.print("{s}: {s}", .{ design.clip(user), system.tr(about.text) }) else system.tr(about.text);
+            if (design.statusBanner(c, system, .warning, words, system.t("Dismiss"), .warning)) {
+                self.clearFarewell();
+                c.changed = true;
+            }
+        }
         if (in_workspace) {
             if (self.message != null or self.logout_offline_failed) {
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(6).bg(tk.warning_container);
@@ -1073,6 +1107,7 @@ test {
     _ = session_mod;
     _ = Inbox;
     _ = @import("Workspace.zig");
+    _ = @import("multi_account_test.zig");
     _ = @import("Mp4.zig");
     _ = @import("calls_transport_test.zig");
     _ = @import("calls_test.zig");
@@ -1253,7 +1288,7 @@ fn clickLocalSignOut(tester: *ui.Tester) !void {
     try confirmSignOut(tester);
 }
 
-fn confirmSignOut(tester: *ui.Tester) !void {
+pub fn confirmSignOut(tester: *ui.Tester) !void {
     tester.settle(0.1);
     if (!tester.hasText("Sign out?")) return error.SignOutWithoutQuestion;
     // Wait briefly for the async device/backup risk check to settle so the confirm button does not shift
@@ -1712,7 +1747,7 @@ test "locked keyring preserves saved credentials and Retry keyring restores once
 
     var url_buf: [64]u8 = undefined;
     const base_url = try server.baseUrl(&url_buf);
-    var fake: SecretStore.Fake = .{ .fail_load = true };
+    var fake: SecretStore.Fake = .{};
     defer fake.deinit();
 
     var seed_session = try auth.Session.init(gpa, .{
@@ -1724,6 +1759,7 @@ test "locked keyring preserves saved credentials and Retry keyring restores once
     });
     defer seed_session.deinit(gpa);
     try session_mod.save(fake.store(), io, gpa, &seed_session, null);
+    fake.fail_load = true;
 
     var state: State = .{ .io = io, .data_root = root, .secret_store = fake.store() };
     defer state.deinit();
@@ -2009,7 +2045,8 @@ test "restoreSession clears only on InvalidPayload and never on OutOfMemory" {
 
     for (0..decode_alloc_count) |fail_idx| {
         var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_idx });
-        const result = Request.restoreSessionWithAllocator(&client, io, failing.allocator(), fake.store());
+        var others: session_mod.Accounts = .{};
+        const result = Request.restoreSession(&client, io, failing.allocator(), fake.store(), &others);
         switch (result) {
             .restored_store_error => {},
             .restored_online => |r| {
@@ -2030,7 +2067,8 @@ test "restoreSession clears only on InvalidPayload and never on OutOfMemory" {
 
     // Corrupt payload must still be cleared and reported as invalid.
     try fake.seed(io, "{}");
-    const invalid = Request.restoreSessionWithAllocator(&client, io, a, fake.store());
+    var others: session_mod.Accounts = .{};
+    const invalid = Request.restoreSession(&client, io, a, fake.store(), &others);
     try std.testing.expect(invalid == .restored_invalid);
     try std.testing.expectEqual(@as(usize, 1), fake.clear_calls);
     try std.testing.expect(!fake.hasSaved(io));

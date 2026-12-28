@@ -74,6 +74,8 @@ level: u8 = 0,
 is_leaving: bool = false,
 /// The call of a room has the engine, see `lend`. Only one of them may read its events.
 is_lent: bool = false,
+/// The call of another account has the devices, so no other can start here.
+is_elsewhere: bool = false,
 /// An incoming call was accepted while the lobby of a room had the engine. With video, or not.
 wants_accept: ?bool = null,
 /// Something that is shown changed.
@@ -112,7 +114,12 @@ fn stopMedia(self: *Controller, io: std.Io) void {
 }
 
 pub fn isAvailable(self: *const Controller) bool {
-    return self.opener != null and self.env != null and !self.is_leaving;
+    return self.opener != null and self.env != null and !self.is_leaving and !self.is_elsewhere;
+}
+
+/// Gives the devices back unless a call needs them. Another account may want them next.
+pub fn release(self: *Controller, io: std.Io) void {
+    if (self.engine != null and !self.isBusy()) self.stopMedia(io);
 }
 
 /// The devices are, or will be, in use.
@@ -202,8 +209,8 @@ pub fn nextDeadline(self: *const Controller) ?u64 {
 fn takeSignals(self: *Controller, env: Env) void {
     for (env.worker.calls.items) |*batch| {
         defer batch.deinit();
-        // Without an engine a call could not be answered.
-        if (!self.isAvailable()) continue;
+        // Without an engine a call could not be answered. One that rings already still has to end.
+        if (!self.isAvailable() and !(self.is_elsewhere and self.call.isLive())) continue;
         const waited: i64 = if (batch.at) |at| @max(0, at.untilNow(env.io, .awake).toMilliseconds()) else 0;
         for (batch.items) |item| {
             const was_ringing = self.call.isRinging();
@@ -519,6 +526,7 @@ pub fn place(self: *Controller, room_id: Text, peer: Text, video: bool) void {
 
 /// Waits for `takeBack` if a room has the engine.
 pub fn accept(self: *Controller, video: bool) void {
+    if (self.is_elsewhere) return;
     self.wants_accept = if (self.is_lent) video else null;
     self.is_dirty = true;
     if (self.is_lent) return;

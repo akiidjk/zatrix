@@ -21,8 +21,8 @@ const zeroing_instance: ZeroingAllocator = .{ .child = std.heap.c_allocator };
 /// C allocator that wipes every buffer before freeing it.
 pub const zeroing_gpa: std.mem.Allocator = @constCast(&zeroing_instance).allocator();
 
-const StoredRecord = struct {
-    v: u32,
+/// One remembered account. A record of version 1 is one of these with a `v`.
+const StoredAccount = struct {
     base_url: []const u8,
     user_id: []const u8,
     device_id: []const u8,
@@ -34,12 +34,70 @@ const StoredRecord = struct {
     oauth_token_endpoint: ?[]const u8 = null,
     oauth_revocation_endpoint: ?[]const u8 = null,
 
-    fn oauth(self: StoredRecord) ?OAuth {
+    fn init(s: *const auth.Session, crypto_passphrase: ?[]const u8, o: ?OAuth) error{MissingDeviceId}!StoredAccount {
+        return .{
+            .base_url = s.base_url,
+            .user_id = s.user_id,
+            .device_id = s.device_id orelse return error.MissingDeviceId,
+            .access_token = s.access_token,
+            .refresh_token = s.refresh_token,
+            .crypto_passphrase = crypto_passphrase,
+            .oauth_client_id = if (o) |v| v.client_id else null,
+            .oauth_token_endpoint = if (o) |v| v.token_endpoint else null,
+            .oauth_revocation_endpoint = if (o) |v| v.revocation_endpoint else null,
+        };
+    }
+
+    fn oauth(self: StoredAccount) ?OAuth {
         return .{
             .client_id = self.oauth_client_id orelse return null,
             .token_endpoint = self.oauth_token_endpoint orelse return null,
             .revocation_endpoint = self.oauth_revocation_endpoint,
         };
+    }
+
+    fn passphrase(self: StoredAccount) ?[]const u8 {
+        const bytes = self.crypto_passphrase orelse return null;
+        return if (bytes.len == 0) null else bytes;
+    }
+
+    fn toSession(self: StoredAccount, allocator: std.mem.Allocator) error{ InvalidPayload, OutOfMemory }!auth.Session {
+        if (self.device_id.len == 0) return error.InvalidPayload;
+        return auth.Session.init(allocator, .{
+            .base_url = self.base_url,
+            .scheme_policy = scheme_policy,
+            .user_id = self.user_id,
+            .access_token = self.access_token,
+            .device_id = self.device_id,
+            .refresh_token = self.refresh_token,
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.InvalidPayload,
+        };
+    }
+};
+
+const StoredRecord = struct {
+    v: u32 = 2,
+    /// Index of the account that is shown first.
+    active: usize = 0,
+    accounts: []const StoredAccount,
+};
+
+/// What tells one account from another. The server is part of it, as in the path of the stores, so that
+/// no server can claim the place of an account elsewhere.
+pub const Identity = struct {
+    base_url: []const u8,
+    user_id: []const u8,
+    device_id: []const u8,
+
+    /// Null for a session without a device, which is not kept.
+    pub fn of(s: *const auth.Session) ?Identity {
+        return .{ .base_url = s.base_url, .user_id = s.user_id, .device_id = s.device_id orelse return null };
+    }
+
+    pub fn eql(a: Identity, b: Identity) bool {
+        return std.mem.eql(u8, a.base_url, b.base_url) and std.mem.eql(u8, a.user_id, b.user_id) and std.mem.eql(u8, a.device_id, b.device_id);
     }
 };
 
@@ -69,178 +127,262 @@ pub const OAuth = struct {
     }
 };
 
-fn writeRecordJson(record: StoredRecord, writer: *std.Io.Writer) std.json.Stringify.Error!void {
-    var w: std.json.Stringify = .{ .writer = writer };
-    try w.beginObject();
-    try w.objectField("v");
-    try w.write(record.v);
-    try w.objectField("base_url");
-    try w.write(record.base_url);
-    try w.objectField("user_id");
-    try w.write(record.user_id);
-    try w.objectField("device_id");
-    try w.write(record.device_id);
-    try w.objectField("access_token");
-    try w.write(record.access_token);
-    if (record.refresh_token) |token| {
-        try w.objectField("refresh_token");
-        try w.write(token);
-    }
-    inline for (.{ "crypto_passphrase", "oauth_client_id", "oauth_token_endpoint", "oauth_revocation_endpoint" }) |name| {
-        if (@field(record, name)) |value| {
-            try w.objectField(name);
-            try w.write(value);
-        }
-    }
-    try w.endObject();
-}
-
-/// Serializes a session into an exact-sized JSON buffer so no realloc leaves unzeroed copies.
+/// Serializes the only account of a record into an exact-sized JSON buffer.
 /// Caller must release the returned slice with `freeSecret`.
 pub fn encodeAlloc(allocator: std.mem.Allocator, s: *const auth.Session) error{ MissingDeviceId, OutOfMemory }![]u8 {
-    return encodeRecord(allocator, s, null, null);
+    return encodeRecord(allocator, .{ .accounts = &.{try .init(s, null, null)} });
 }
 
-fn encodeRecord(allocator: std.mem.Allocator, s: *const auth.Session, passphrase: ?[]const u8, oauth: ?OAuth) error{ MissingDeviceId, OutOfMemory }![]u8 {
-    const device_id = s.device_id orelse return error.MissingDeviceId;
-    const record: StoredRecord = .{
-        .v = 1,
-        .base_url = s.base_url,
-        .user_id = s.user_id,
-        .device_id = device_id,
-        .access_token = s.access_token,
-        .refresh_token = s.refresh_token,
-        .crypto_passphrase = passphrase,
-        .oauth_client_id = if (oauth) |o| o.client_id else null,
-        .oauth_token_endpoint = if (oauth) |o| o.token_endpoint else null,
-        .oauth_revocation_endpoint = if (oauth) |o| o.revocation_endpoint else null,
-    };
+/// Counts first, so that no reallocation leaves copies that are not wiped.
+fn encodeRecord(allocator: std.mem.Allocator, record: StoredRecord) error{OutOfMemory}![]u8 {
+    const options: std.json.Stringify.Options = .{ .emit_null_optional_fields = false };
     var counter: std.Io.Writer.Discarding = .init(&.{});
-    writeRecordJson(record, &counter.writer) catch unreachable;
+    std.json.Stringify.value(record, options, &counter.writer) catch unreachable;
     const out = try allocator.alloc(u8, @intCast(counter.fullCount()));
-    errdefer freeSecret(allocator, out);
     var fixed: std.Io.Writer = .fixed(out);
-    writeRecordJson(record, &fixed) catch unreachable;
+    std.json.Stringify.value(record, options, &fixed) catch unreachable;
     std.debug.assert(fixed.end == out.len);
     return out;
 }
 
-/// Parses and validates a stored credential payload through `auth.Session.init`.
-pub fn decode(allocator: std.mem.Allocator, payload: []const u8) error{ InvalidPayload, OutOfMemory }!auth.Session {
+const DecodeError = error{
+    InvalidPayload,
+    /// Written by a newer version, which can still read it.
+    UnsupportedVersion,
+    OutOfMemory,
+};
+
+/// Reads a record of any known version. The result lives in `arena`, which must wipe its memory.
+fn parseRecord(arena: std.mem.Allocator, payload: []const u8) DecodeError!StoredRecord {
     if (payload.len == 0 or payload.len > SecretStore.max_secret_bytes) return error.InvalidPayload;
-    var zeroing: ZeroingAllocator = .{ .child = allocator };
-    const doc = std.json.parseFromSlice(StoredRecord, zeroing.allocator(), payload, .{
+    switch ((try parseJson(struct { v: u32 }, arena, payload)).v) {
+        0 => return error.InvalidPayload,
+        1 => {
+            const accounts = try arena.alloc(StoredAccount, 1);
+            accounts[0] = try parseJson(StoredAccount, arena, payload);
+            return .{ .accounts = accounts };
+        },
+        2 => {
+            var record = try parseJson(StoredRecord, arena, payload);
+            if (record.accounts.len == 0) return error.InvalidPayload;
+            if (record.active >= record.accounts.len) record.active = 0;
+            return record;
+        },
+        else => return error.UnsupportedVersion,
+    }
+}
+
+fn parseJson(comptime T: type, arena: std.mem.Allocator, payload: []const u8) error{ InvalidPayload, OutOfMemory }!T {
+    return std.json.parseFromSliceLeaky(T, arena, payload, .{
         .ignore_unknown_fields = true,
         .allocate = .alloc_always,
     }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidPayload,
     };
-    defer doc.deinit();
-    const raw = doc.value;
-    if (raw.v != 1 or raw.device_id.len == 0) return error.InvalidPayload;
-    return auth.Session.init(allocator, .{
-        .base_url = raw.base_url,
-        .scheme_policy = scheme_policy,
-        .user_id = raw.user_id,
-        .access_token = raw.access_token,
-        .device_id = raw.device_id,
-        .refresh_token = raw.refresh_token,
-    }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.InvalidPayload,
-    };
 }
 
-/// The OAuth 2.0 part of a stored payload that `decode` accepts. Null for a legacy session.
-pub fn decodeOAuth(allocator: std.mem.Allocator, payload: []const u8) error{ InvalidPayload, OutOfMemory }!?OAuth {
-    var zeroing: ZeroingAllocator = .{ .child = allocator };
-    const doc = std.json.parseFromSlice(StoredRecord, zeroing.allocator(), payload, .{
-        .ignore_unknown_fields = true,
-        .allocate = .alloc_always,
-    }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.InvalidPayload,
-    };
-    defer doc.deinit();
-    return if (doc.value.oauth()) |oauth| try oauth.clone(allocator) else null;
-}
-
-/// Saves a new sign-in. Keeps the crypto store passphrase if one is readable for the same device,
-/// but a new device has none yet, so an unreadable record does not matter.
-pub fn save(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session, oauth: ?OAuth) SecretStore.StoreError!void {
-    const kept: Kept = loadKept(store, io, allocator, s) catch |err| switch (err) {
-        error.OutOfMemory => return err,
-        else => .{},
-    };
-    defer kept.deinit(allocator);
-    return saveRecord(store, io, allocator, s, kept.passphrase, oauth);
-}
-
-/// Saves the rotated tokens of a remembered session, and keeps the rest of its record. Fails without
-/// writing if that cannot be read, because losing its passphrase would make the crypto store unreadable.
-pub fn saveRotated(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError!void {
-    const kept = try loadKept(store, io, allocator, s);
-    defer kept.deinit(allocator);
-    return saveRecord(store, io, allocator, s, kept.passphrase, kept.oauth);
-}
-
-fn saveRecord(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session, passphrase: ?[]const u8, oauth: ?OAuth) SecretStore.StoreError!void {
-    const payload = encodeRecord(allocator, s, passphrase, oauth) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.MissingDeviceId => return error.InvalidPayload,
-    };
-    defer freeSecret(allocator, payload);
-    try store.save(io, payload);
-}
-
-/// What a record holds besides the session.
-const Kept = struct {
-    passphrase: ?[]u8 = null,
+pub const Account = struct {
+    session: auth.Session,
     oauth: ?OAuth = null,
 
-    fn deinit(self: Kept, allocator: std.mem.Allocator) void {
-        if (self.passphrase) |bytes| freeSecret(allocator, bytes);
+    pub fn deinit(self: *Account, allocator: std.mem.Allocator) void {
+        self.session.deinit(allocator);
         if (self.oauth) |oauth| oauth.deinit(allocator);
     }
 };
 
-/// Empty if nothing is saved for the device of `s`.
-fn loadKept(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError!Kept {
-    const payload = switch (try store.load(io, allocator)) {
-        .found => |payload| payload,
-        .empty => return .{},
-        .unavailable => return error.Unavailable,
-        .failed => return error.Failed,
-    };
-    defer freeSecret(allocator, payload);
+/// All accounts of a record, the active one first and the others in their order.
+pub const Accounts = struct {
+    list: std.ArrayList(Account) = .empty,
+
+    pub fn deinit(self: *Accounts, allocator: std.mem.Allocator) void {
+        for (self.list.items) |*account| account.deinit(allocator);
+        self.list.deinit(allocator);
+    }
+};
+
+/// Parses a stored payload and validates each account through `auth.Session.init`. Leaves out those
+/// that are not valid or are there twice, and fails if none is left.
+pub fn decodeAll(allocator: std.mem.Allocator, payload: []const u8) DecodeError!Accounts {
     var zeroing: ZeroingAllocator = .{ .child = allocator };
-    const doc = std.json.parseFromSlice(StoredRecord, zeroing.allocator(), payload, .{
-        .ignore_unknown_fields = true,
-        .allocate = .alloc_always,
-    }) catch |err| switch (err) {
+    var arena: std.heap.ArenaAllocator = .init(zeroing.allocator());
+    defer arena.deinit();
+    const record = try parseRecord(arena.allocator(), payload);
+    var out: Accounts = .{};
+    errdefer out.deinit(allocator);
+    try out.list.ensureTotalCapacityPrecise(allocator, record.accounts.len);
+    try appendValid(&out, allocator, record.accounts[record.active]);
+    for (record.accounts) |account| try appendValid(&out, allocator, account);
+    if (out.list.items.len == 0) return error.InvalidPayload;
+    return out;
+}
+
+fn appendValid(out: *Accounts, allocator: std.mem.Allocator, stored: StoredAccount) error{OutOfMemory}!void {
+    var s = stored.toSession(allocator) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return .{},
+        error.InvalidPayload => return,
     };
-    defer doc.deinit();
-    const record = doc.value;
-    const device_id = s.device_id orelse return .{};
-    if (!std.mem.eql(u8, record.base_url, s.base_url) or
-        !std.mem.eql(u8, record.user_id, s.user_id) or
-        !std.mem.eql(u8, record.device_id, device_id)) return .{};
-    const oauth = if (record.oauth()) |oauth| try oauth.clone(allocator) else null;
-    errdefer if (oauth) |o| o.deinit(allocator);
-    const passphrase = record.crypto_passphrase orelse "";
-    return .{ .passphrase = if (passphrase.len == 0) null else try allocator.dupe(u8, passphrase), .oauth = oauth };
+    errdefer s.deinit(allocator);
+    const id = Identity.of(&s).?;
+    for (out.list.items) |*account| if (id.eql(Identity.of(&account.session).?)) return s.deinit(allocator);
+    const oauth = if (stored.oauth()) |o| try o.clone(allocator) else null;
+    out.list.appendAssumeCapacity(.{ .session = s, .oauth = oauth });
+}
+
+fn decodeActive(allocator: std.mem.Allocator, payload: []const u8) error{ InvalidPayload, OutOfMemory }!Account {
+    var all = decodeAll(allocator, payload) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidPayload,
+    };
+    defer all.deinit(allocator);
+    return all.list.orderedRemove(0);
+}
+
+/// The session of the active account of a stored payload.
+pub fn decode(allocator: std.mem.Allocator, payload: []const u8) error{ InvalidPayload, OutOfMemory }!auth.Session {
+    const account = try decodeActive(allocator, payload);
+    if (account.oauth) |oauth| oauth.deinit(allocator);
+    return account.session;
+}
+
+/// The OAuth 2.0 part of what `decode` returns. Null for a legacy session.
+pub fn decodeOAuth(allocator: std.mem.Allocator, payload: []const u8) error{ InvalidPayload, OutOfMemory }!?OAuth {
+    var account = try decodeActive(allocator, payload);
+    account.session.deinit(allocator);
+    return account.oauth;
+}
+
+/// All accounts share one item of the store, and the worker of each changes its own part.
+var record_mutex: std.Io.Mutex = .init;
+
+/// The saved accounts between reading and writing them. Holds `record_mutex` from `open` to `close`.
+const Editor = struct {
+    store: SecretStore,
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    zeroing: ZeroingAllocator,
+    arena: std.heap.ArenaAllocator,
+    accounts: std.ArrayList(StoredAccount),
+    active: usize,
+
+    /// Fails if there is something that cannot be read. It must not be overwritten then, because
+    /// losing a passphrase makes the crypto store of that account unreadable.
+    fn open(self: *Editor, store: SecretStore, io: std.Io, allocator: std.mem.Allocator) SecretStore.StoreError!void {
+        record_mutex.lockUncancelable(io);
+        self.* = .{
+            .store = store,
+            .io = io,
+            .allocator = allocator,
+            .zeroing = .{ .child = allocator },
+            .arena = undefined,
+            .accounts = .empty,
+            .active = 0,
+        };
+        self.arena = .init(self.zeroing.allocator());
+        errdefer self.close();
+        const payload = switch (try store.load(io, allocator)) {
+            .found => |payload| payload,
+            .empty => return,
+            .unavailable => return error.Unavailable,
+            .failed => return error.Failed,
+        };
+        defer freeSecret(allocator, payload);
+        const record = parseRecord(self.arena.allocator(), payload) catch |err| switch (err) {
+            error.UnsupportedVersion => return error.Failed,
+            else => |e| return e,
+        };
+        try self.accounts.appendSlice(self.arena.allocator(), record.accounts);
+        self.active = record.active;
+    }
+
+    fn close(self: *Editor) void {
+        self.arena.deinit();
+        record_mutex.unlock(self.io);
+    }
+
+    fn find(self: *const Editor, id: ?Identity) ?usize {
+        const wanted = id orelse return null;
+        for (self.accounts.items, 0..) |account, i| {
+            if (wanted.eql(.{ .base_url = account.base_url, .user_id = account.user_id, .device_id = account.device_id })) return i;
+        }
+        return null;
+    }
+
+    fn put(self: *Editor, s: *const auth.Session, passphrase: ?[]const u8, oauth: ?OAuth) SecretStore.StoreError!usize {
+        const account = StoredAccount.init(s, passphrase, oauth) catch return error.InvalidPayload;
+        if (self.find(.of(s))) |i| {
+            self.accounts.items[i] = account;
+            return i;
+        }
+        try self.accounts.append(self.arena.allocator(), account);
+        return self.accounts.items.len - 1;
+    }
+
+    fn write(self: *Editor) SecretStore.StoreError!void {
+        const payload = try encodeRecord(self.allocator, .{ .active = self.active, .accounts = self.accounts.items });
+        defer freeSecret(self.allocator, payload);
+        try self.store.save(self.io, payload);
+    }
+};
+
+/// Saves a new sign-in beside the other accounts and makes it the active one. Keeps the crypto store
+/// passphrase if there is one for the same device.
+pub fn save(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session, oauth: ?OAuth) SecretStore.StoreError!void {
+    var editor: Editor = undefined;
+    try editor.open(store, io, allocator);
+    defer editor.close();
+    const passphrase = if (editor.find(.of(s))) |i| editor.accounts.items[i].passphrase() else null;
+    editor.active = try editor.put(s, passphrase, oauth);
+    try editor.write();
+}
+
+/// Saves the rotated tokens of a remembered session, and keeps everything else.
+pub fn saveRotated(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError!void {
+    var editor: Editor = undefined;
+    try editor.open(store, io, allocator);
+    defer editor.close();
+    const kept: ?StoredAccount = if (editor.find(.of(s))) |i| editor.accounts.items[i] else null;
+    _ = try editor.put(s, if (kept) |k| k.passphrase() else null, if (kept) |k| k.oauth() else null);
+    try editor.write();
+}
+
+/// Makes a saved account the one that is shown after the next start. Nothing happens if it is not saved.
+pub fn saveActive(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, id: Identity) SecretStore.StoreError!void {
+    var editor: Editor = undefined;
+    try editor.open(store, io, allocator);
+    defer editor.close();
+    const index = editor.find(id) orelse return;
+    if (index == editor.active) return;
+    editor.active = index;
+    try editor.write();
+}
+
+/// Removes one account and keeps the others. With the last one, the whole record goes.
+pub fn forget(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError!void {
+    var editor: Editor = undefined;
+    editor.open(store, io, allocator) catch |err| switch (err) {
+        // Nothing in it can be used, but there may be a token of this account.
+        error.InvalidPayload => return store.clear(io),
+        else => |e| return e,
+    };
+    defer editor.close();
+    if (editor.find(.of(s))) |i| {
+        _ = editor.accounts.orderedRemove(i);
+        if (editor.active > i or editor.active == editor.accounts.items.len) editor.active -|= 1;
+    } else if (editor.accounts.items.len > 0) return;
+    return if (editor.accounts.items.len == 0) store.clear(io) else editor.write();
 }
 
 /// Returns the crypto store passphrase of the device of `s`. Creates one if none is saved, and
 /// saves it before returning, so that a store encrypted with it can always be opened again.
 /// Release the result with `freeSecret`.
 pub fn cryptoPassphrase(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError![]u8 {
-    const kept = try loadKept(store, io, allocator, s);
-    defer if (kept.oauth) |oauth| oauth.deinit(allocator);
-    if (kept.passphrase) |saved| return saved;
+    var editor: Editor = undefined;
+    try editor.open(store, io, allocator);
+    defer editor.close();
+    const kept: ?StoredAccount = if (editor.find(.of(s))) |i| editor.accounts.items[i] else null;
+    if (kept) |k| if (k.passphrase()) |saved| return allocator.dupe(u8, saved);
     var random: [32]u8 = undefined;
     defer std.crypto.secureZero(u8, &random);
     io.randomSecure(&random) catch return error.Failed;
@@ -248,7 +390,8 @@ pub fn cryptoPassphrase(store: SecretStore, io: std.Io, allocator: std.mem.Alloc
     defer std.crypto.secureZero(u8, &hex);
     const passphrase = try allocator.dupe(u8, &hex);
     errdefer freeSecret(allocator, passphrase);
-    try saveRecord(store, io, allocator, s, passphrase, kept.oauth);
+    _ = try editor.put(s, passphrase, if (kept) |k| k.oauth() else null);
+    try editor.write();
     return passphrase;
 }
 
@@ -486,7 +629,7 @@ pub const LogoutOutcome = union(enum) {
     failed_transient: struct { save_failed: bool = false },
 };
 
-/// Signs out on the server (refreshing once if the access token expired) and clears saved credentials.
+/// Signs out on the server (refreshing once if the access token expired) and forgets the saved account.
 /// With OAuth 2.0 that is a revocation, which ends the device and needs no valid access token.
 /// Caller must hold exclusive access to `s`.
 pub fn logout(
@@ -508,12 +651,12 @@ pub fn logout(
             .token_type_hint = if (s.refresh_token != null) .refresh_token else .access_token,
         }, .{ .scheme_policy = s.scheme_policy, .timeout = deadline });
         defer revoked.deinit(allocator);
-        return if (revoked == .revoked) clearAfterLogout(store, io, remembered) else .{ .failed_transient = .{} };
+        return if (revoked == .revoked) clearAfterLogout(store, io, allocator, s, remembered) else .{ .failed_transient = .{} };
     }
     var out = try s.logout(client, allocator, .{ .timeout = deadline });
     defer out.deinit(allocator);
     switch (out) {
-        .logged_out => return clearAfterLogout(store, io, remembered),
+        .logged_out => return clearAfterLogout(store, io, allocator, s, remembered),
         .failed => |reason| {
             if (canRefreshAfter(reason) and s.refresh_token != null) {
                 switch (try refreshAndSave(client, io, allocator, s, store, remembered, oauth)) {
@@ -521,27 +664,27 @@ pub fn logout(
                         var retry = try s.logout(client, allocator, .{ .timeout = deadline });
                         defer retry.deinit(allocator);
                         return switch (retry) {
-                            .logged_out => clearAfterLogout(store, io, remembered),
+                            .logged_out => clearAfterLogout(store, io, allocator, s, remembered),
                             .failed => |reason2| if (isAlreadyInvalidLogout(reason2))
-                                clearAfterLogout(store, io, remembered)
+                                clearAfterLogout(store, io, allocator, s, remembered)
                             else
                                 .{ .failed_transient = .{ .save_failed = ref.save_failed } },
                         };
                     },
-                    .invalid => return clearAfterLogout(store, io, remembered),
+                    .invalid => return clearAfterLogout(store, io, allocator, s, remembered),
                     .offline => return .{ .failed_transient = .{} },
                 }
             }
-            if (isAlreadyInvalidLogout(reason)) return clearAfterLogout(store, io, remembered);
+            if (isAlreadyInvalidLogout(reason)) return clearAfterLogout(store, io, allocator, s, remembered);
             return .{ .failed_transient = .{} };
         },
     }
 }
 
-fn clearAfterLogout(store: SecretStore, io: std.Io, remembered: bool) LogoutOutcome {
+fn clearAfterLogout(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session, remembered: bool) LogoutOutcome {
     var clear_failed = false;
     if (remembered) {
-        store.clear(io) catch {
+        forget(store, io, allocator, s) catch {
             clear_failed = true;
         };
     }
@@ -732,6 +875,144 @@ test "session encode and decode roundtrip through Session.init and reject invali
     try std.testing.expectError(error.InvalidPayload, decode(a,
         \\{"v":1,"base_url":"https://matrix.example.org","user_id":"@a:e.org","device_id":"","access_token":"tok"}
     ));
+}
+
+fn testSession(user: []const u8, device: []const u8, token: []const u8) !auth.Session {
+    return .init(std.testing.allocator, .{
+        .base_url = "https://matrix.example.org",
+        .scheme_policy = scheme_policy,
+        .user_id = user,
+        .device_id = device,
+        .access_token = token,
+    });
+}
+
+fn savedAccounts(fake: *SecretStore.Fake) !Accounts {
+    const a = std.testing.allocator;
+    const payload = (try fake.readCopyAlloc(std.testing.io, a)).?;
+    defer freeSecret(a, payload);
+    return decodeAll(a, payload);
+}
+
+test "a record of version 1 becomes the first of several accounts, with its passphrase and OAuth data" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var fake: SecretStore.Fake = .{ .allocator = a };
+    defer fake.deinit();
+    try fake.seed(io,
+        \\{"v":1,"base_url":"https://matrix.example.org","user_id":"@alice:example.org","device_id":"DEV1","access_token":"tok_a","refresh_token":"ref_a","crypto_passphrase":"synthetic-passphrase","oauth_client_id":"client","oauth_token_endpoint":"https://id.example.org/token"}
+    );
+    var alice = try testSession("@alice:example.org", "DEV1", "tok_a");
+    defer alice.deinit(a);
+    var bob = try testSession("@bob:example.org", "DEV1", "tok_b");
+    defer bob.deinit(a);
+    try save(fake.store(), io, a, &bob, null);
+
+    var all = try savedAccounts(&fake);
+    defer all.deinit(a);
+    try std.testing.expectEqual(2, all.list.items.len);
+    // The new sign-in is the active one.
+    try std.testing.expectEqualStrings("@bob:example.org", all.list.items[0].session.user_id);
+    const migrated = &all.list.items[1];
+    try std.testing.expectEqualStrings("ref_a", migrated.session.refresh_token.?);
+    try std.testing.expectEqualStrings("client", migrated.oauth.?.client_id);
+    const passphrase = try cryptoPassphrase(fake.store(), io, a, &alice);
+    defer freeSecret(a, passphrase);
+    try std.testing.expectEqualStrings("synthetic-passphrase", passphrase);
+    // The same device id of another user has a passphrase of its own.
+    const other = try cryptoPassphrase(fake.store(), io, a, &bob);
+    defer freeSecret(a, other);
+    try std.testing.expect(!std.mem.eql(u8, passphrase, other));
+}
+
+test "saving, rotating and forgetting one account leaves the others alone" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var fake: SecretStore.Fake = .{ .allocator = a };
+    defer fake.deinit();
+    const store = fake.store();
+    var sessions: [3]auth.Session = undefined;
+    for (&sessions, [_][]const u8{ "@alice:example.org", "@bob:example.org", "@carol:example.org" }) |*s, user| {
+        s.* = try testSession(user, "DEV1", "tok_1");
+    }
+    defer for (&sessions) |*s| s.deinit(a);
+    for (&sessions) |*s| try save(store, io, a, s, null);
+    const passphrase = try cryptoPassphrase(store, io, a, &sessions[0]);
+    defer freeSecret(a, passphrase);
+
+    // Again the same device: updated in place.
+    var again = try testSession("@bob:example.org", "DEV1", "tok_2");
+    defer again.deinit(a);
+    try saveRotated(store, io, a, &again);
+    {
+        var all = try savedAccounts(&fake);
+        defer all.deinit(a);
+        try std.testing.expectEqual(3, all.list.items.len);
+        try std.testing.expectEqualStrings("@carol:example.org", all.list.items[0].session.user_id);
+        try std.testing.expectEqualStrings("tok_1", all.list.items[1].session.access_token);
+        try std.testing.expectEqualStrings("tok_2", all.list.items[2].session.access_token);
+    }
+
+    try saveActive(store, io, a, Identity.of(&sessions[0]).?);
+    try forget(store, io, a, &sessions[1]);
+    try forget(store, io, a, &sessions[1]);
+    {
+        var all = try savedAccounts(&fake);
+        defer all.deinit(a);
+        try std.testing.expectEqual(2, all.list.items.len);
+        try std.testing.expectEqualStrings("@alice:example.org", all.list.items[0].session.user_id);
+        try std.testing.expectEqualStrings("@carol:example.org", all.list.items[1].session.user_id);
+        const kept = try cryptoPassphrase(store, io, a, &sessions[0]);
+        defer freeSecret(a, kept);
+        try std.testing.expectEqualStrings(passphrase, kept);
+    }
+    try std.testing.expectEqual(0, fake.clear_calls);
+    try forget(store, io, a, &sessions[0]);
+    try std.testing.expect(fake.hasSaved(io));
+    try forget(store, io, a, &sessions[2]);
+    try std.testing.expect(!fake.hasSaved(io));
+}
+
+test "a record that cannot be read is never overwritten" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var fake: SecretStore.Fake = .{ .allocator = a };
+    defer fake.deinit();
+    const store = fake.store();
+    var s = try testSession("@alice:example.org", "DEV1", "tok_1");
+    defer s.deinit(a);
+    // Damaged, and of a version that is still to come.
+    for ([_][]const u8{ "{\"v\":2,\"accounts\":", "{\"v\":3,\"vault\":\"synthetic\"}" }) |payload| {
+        try fake.seed(io, payload);
+        try std.testing.expect(std.meta.isError(save(store, io, a, &s, null)));
+        try std.testing.expect(std.meta.isError(saveRotated(store, io, a, &s)));
+        try std.testing.expect(std.meta.isError(saveActive(store, io, a, Identity.of(&s).?)));
+        try std.testing.expect(std.meta.isError(cryptoPassphrase(store, io, a, &s)));
+        const kept = (try fake.readCopyAlloc(io, a)).?;
+        defer freeSecret(a, kept);
+        try std.testing.expectEqualStrings(payload, kept);
+    }
+    try std.testing.expectError(error.Failed, forget(store, io, a, &s));
+    fake.fail_load = true;
+    try std.testing.expectError(error.Failed, save(store, io, a, &s, null));
+    try std.testing.expectError(error.Failed, forget(store, io, a, &s));
+    fake.fail_load = false;
+    try std.testing.expect(fake.hasSaved(io));
+}
+
+test "an account that is not valid does not hide the others" {
+    const a = std.testing.allocator;
+    var all = try decodeAll(a,
+        \\{"v":2,"active":0,"accounts":[
+        \\{"base_url":"http://matrix.example.org","user_id":"@a:e.org","device_id":"D1","access_token":"tok"},
+        \\{"base_url":"https://matrix.example.org","user_id":"@b:e.org","device_id":"D1","access_token":"tok"},
+        \\{"base_url":"https://matrix.example.org","user_id":"@b:e.org","device_id":"D1","access_token":"twice"}]}
+    );
+    defer all.deinit(a);
+    try std.testing.expectEqual(1, all.list.items.len);
+    try std.testing.expectEqualStrings("tok", all.list.items[0].session.access_token);
+    try std.testing.expectError(error.InvalidPayload, decodeAll(a, "{\"v\":2,\"accounts\":[]}"));
+    try std.testing.expectError(error.UnsupportedVersion, decodeAll(a, "{\"v\":3}"));
 }
 
 test "a record with long tokens is kept whole" {

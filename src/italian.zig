@@ -1800,4 +1800,14 @@ pub const texts = .{
     .@"Link a new device…" = "Collega un nuovo dispositivo…",
     .@"The new device is signed in, and it can read your encrypted messages." = "Il nuovo dispositivo ha effettuato l'accesso e può leggere i tuoi messaggi cifrati.",
     .@"This signs in another device with your account, and gives it the keys of your encrypted messages. Do it only with a device that is yours and in front of you. Nobody else ever needs a code from you." = "Questo fa accedere un altro dispositivo al tuo account e gli dà le chiavi dei tuoi messaggi cifrati. Fallo solo con un dispositivo che è tuo e che hai davanti. Nessun altro ha mai bisogno di un tuo codice.",
+    // src/ui/AccountMenu.zig
+    .Accounts = "Account",
+    .@"Add account" = "Aggiungi account",
+    .@"Switch account" = "Cambia account",
+    .@"Back to accounts" = "Torna agli account",
+    .@"Mentions: {d}" = "Menzioni: {d}",
+    .@"Unread: {d}" = "Non letti: {d}",
+    .@"Zatrix keeps up to {d} accounts signed in." = "Zatrix mantiene l'accesso a un massimo di {d} account.",
+    .@"Incoming call for {s}" = "Chiamata in arrivo per {s}",
+    .@"{s} is in a call. Another one can start after it." = "{s} è in una chiamata. Un'altra può iniziare dopo.",
 };

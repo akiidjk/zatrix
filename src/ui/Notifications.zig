@@ -44,6 +44,9 @@ pub const Target = union(enum) {
 };
 
 adapter: Notify = .unavailable,
+/// Several accounts share the adapter: their owner hands each of them every event here, and stops it.
+is_shared: bool = false,
+events: Notify.Events = .{},
 /// The last notification could not be shown.
 failed: bool = false,
 queue: std.ArrayList(Job) = .empty,
@@ -77,7 +80,7 @@ fn finish(self: *Notifications, io: std.Io) void {
 
 pub fn deinit(self: *Notifications, io: std.Io) void {
     self.finish(io);
-    self.adapter.stop(io);
+    if (!self.is_shared) self.adapter.stop(io);
     self.forgetTarget();
     for (self.queue.items) |*job| job.deinit();
     self.queue.deinit(gpa);
@@ -85,7 +88,11 @@ pub fn deinit(self: *Notifications, io: std.Io) void {
     while (keys.next()) |key| gpa.free(key.*);
     self.ids.deinit(gpa);
     if (self.ringing) |old| gpa.free(old);
-    self.* = .{ .adapter = self.adapter };
+    self.* = .{ .adapter = self.adapter, .is_shared = self.is_shared };
+}
+
+fn nextEvent(self: *Notifications) ?Notify.Event {
+    return if (self.is_shared) self.events.pop() else self.adapter.poll();
 }
 
 /// Consumes `notices`. `visible` is the room that the user looks at, at its latest message.
@@ -203,7 +210,7 @@ fn close(self: *Notifications, room_id: Text) void {
 /// uses `self`, so it can be moved.
 pub fn signOut(self: *Notifications, io: std.Io) void {
     self.finish(io);
-    while (self.adapter.poll()) |_| {}
+    while (self.nextEvent()) |_| {}
     self.forgetTarget();
     self.wants_window = false;
     self.forgetRinging();
@@ -226,8 +233,15 @@ pub fn forgetTarget(self: *Notifications) void {
 pub fn settle(self: *Notifications, io: std.Io) bool {
     if (self.running != null and !self.done.load(.acquire)) return false;
     self.finish(io);
-    while (self.adapter.poll()) |event| self.take(event);
+    while (self.nextEvent()) |event| self.take(event);
     return true;
+}
+
+/// Whether a click asked for the window since the last call. Null if that is not known yet, as in `settle`.
+pub fn takeWindowWish(self: *Notifications, io: std.Io) ?bool {
+    if (!self.settle(io)) return null;
+    defer self.wants_window = false;
+    return self.wants_window;
 }
 
 fn take(self: *Notifications, event: Notify.Event) void {

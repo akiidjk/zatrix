@@ -4,7 +4,7 @@ const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Controller = @import("../calls/Controller.zig");
 
-/// `joined` is the room whose call has to be left before this one can be accepted.
+/// `joined` is the room, or the other account, whose call has to be left before this one can be accepted.
 pub fn view(c: *ui.Context, sys: design.System, calls: *Controller, joined: ?[]const u8) void {
     if (!calls.call.isRinging()) return;
     const tk = sys.tokens;

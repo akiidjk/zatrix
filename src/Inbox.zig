@@ -1361,7 +1361,7 @@ pub const Worker = struct {
 
     fn invalidate(self: *Worker, io: std.Io, ctx: *const WorkContext, reason: Text, save_status: SaveStatus) WorkResult {
         self.dropClient();
-        if (ctx.remembered) ctx.store.clear(io) catch {};
+        if (ctx.remembered) session_mod.forget(ctx.store, io, gpa, ctx.session) catch {};
         return .{ .kind = .{ .session_invalid = reason }, .save_status = save_status };
     }
 

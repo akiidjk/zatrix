@@ -1,0 +1,538 @@
+//! Several signed-in accounts in one window without a screen, against the loopback homeserver.
+const std = @import("std");
+const matrix = @import("matrix");
+const ui = @import("nanoui").ui;
+const desktop = @import("main.zig");
+const session_mod = @import("session.zig");
+const SecretStore = @import("SecretStore.zig");
+const Notify = @import("notify.zig");
+const Accounts = @import("Accounts.zig");
+const FakeEngine = @import("calls/FakeEngine.zig");
+const Preferences = @import("Preferences.zig");
+const TestHomeserver = @import("client/TestHomeserver.zig");
+const playback = @import("playback_test.zig");
+const press = playback.press;
+const has = playback.has;
+const audit = @import("z9_desktop_test.zig").audit;
+const io = std.testing.io;
+const gpa = std.heap.c_allocator;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
+const Text = []const u8;
+
+const alice = "@alice:matrix.test";
+const bob = "@bob:matrix.test";
+const carol = "@carol:matrix.test";
+const alices = "!alices:matrix.test";
+const alices_second = "!second:matrix.test";
+const bobs = "!bobs:matrix.test";
+const shared = "!shared:matrix.test";
+const notify_all =
+    \\{"global":{"underride":[{"rule_id":".m.rule.message","default":true,"enabled":true,"actions":["notify"],"conditions":[{"kind":"event_match","key":"type","pattern":"m.room.message"}]}]}}
+;
+
+const App = struct {
+    hub: TestHomeserver,
+    tmp: std.testing.TmpDir,
+    root: [:0]u8,
+    keyring: SecretStore.Fake = .{},
+    notes: Notify.Fake = .{},
+    accounts: Accounts,
+    tester: ui.Tester,
+
+    /// `record` is what the keyring has, where `{s}` stands for the address of the server.
+    fn start(self: *App, record: ?Text) !void {
+        self.* = .{ .hub = undefined, .tmp = undefined, .root = undefined, .accounts = .{ .io = io }, .tester = undefined };
+        try self.hub.start(&.{
+            .{ .id = alices, .encrypted = false, .members = &.{ alice, carol } },
+            .{ .id = alices_second, .encrypted = false, .members = &.{ alice, carol } },
+            .{ .id = bobs, .encrypted = false, .members = &.{ bob, carol } },
+            .{ .id = shared, .encrypted = false, .members = &.{ alice, bob, carol } },
+        });
+        self.hub.push_rules = notify_all;
+        try self.hub.register(alice, "ALICEDEV");
+        try self.hub.register(bob, "BOBDEV");
+        try self.hub.receiveMessage(alices, carol, "{\"msgtype\":\"m.text\",\"body\":\"hello alice\"}");
+        try self.hub.receiveMessage(bobs, carol, "{\"msgtype\":\"m.text\",\"body\":\"hello bob\"}");
+        self.tmp = std.testing.tmpDir(.{});
+        self.root = try self.tmp.dir.realPathFileAlloc(io, ".", gpa);
+        if (record) |text| {
+            var url: [64]u8 = undefined;
+            const payload = try std.mem.replaceOwned(u8, gpa, text, "{s}", try self.hub.server.baseUrl(&url));
+            defer gpa.free(payload);
+            try self.keyring.seed(io, payload);
+        }
+        const state = try self.accounts.addFirst();
+        state.data_root = self.root;
+        state.secret_store = self.keyring.store();
+        state.workspace.notifications.adapter = self.notes.notify();
+        try self.tester.init(std.testing.allocator, self.accounts.uiView(), .{ .width = 1160, .height = 900 });
+        try self.settle();
+    }
+
+    fn deinit(self: *App) void {
+        self.tester.deinit();
+        self.accounts.deinit();
+        self.hub.deinit();
+        self.keyring.deinit();
+        self.notes.deinit();
+        gpa.free(self.root);
+        self.tmp.cleanup();
+    }
+
+    fn frame(self: *App) void {
+        self.tester.ctx.changed = true;
+        self.tester.settle(0.05);
+    }
+
+    /// Until `isDone` says so.
+    fn wait(self: *App, comptime what: Text, arg: anytype, isDone: *const fn (*App, @TypeOf(arg)) bool) !void {
+        // Generous: the machine that runs the tests may be busy.
+        for (0..4000) |_| {
+            self.frame();
+            if (isDone(self, arg)) return;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        std.debug.print("timeout: " ++ what ++ "\n", .{});
+        return error.Timeout;
+    }
+
+    fn settle(self: *App) !void {
+        try self.wait("a request", {}, struct {
+            fn call(app: *App, _: void) bool {
+                for (app.accounts.slots.items) |state| if (state.pending != null) return false;
+                return true;
+            }
+        }.call);
+        for (self.accounts.slots.items) |state| state.workspace.setup.banner_dismissed = true;
+    }
+
+    fn waitText(self: *App, text: Text) !void {
+        self.wait("text", text, struct {
+            fn call(app: *App, wanted: Text) bool {
+                return app.tester.hasText(wanted);
+            }
+        }.call) catch |err| {
+            std.debug.print("missing text: {s}\n", .{text});
+            return err;
+        };
+    }
+
+    fn waitUser(self: *App, user_id: Text) !void {
+        try self.wait("the account on the screen", user_id, struct {
+            fn call(app: *App, wanted: Text) bool {
+                return if (app.accounts.current().session) |s| std.mem.eql(u8, s.user_id, wanted) else false;
+            }
+        }.call);
+        self.accounts.current().workspace.setup.banner_dismissed = true;
+        self.frame();
+    }
+
+    /// With the form of the account on the screen.
+    fn signIn(self: *App, device: usize) !void {
+        self.hub.login_device = device;
+        const state = self.accounts.current();
+        var url: [64]u8 = undefined;
+        state.server.set(try self.hub.server.baseUrl(&url));
+        state.user.set("synthetic");
+        state.password.set("synthetic");
+        state.remember = true;
+        self.frame();
+        try press(&self.tester, "Sign in");
+        try self.settle();
+    }
+
+    /// Alice and then bob, who has the window.
+    fn startBoth(self: *App) !void {
+        try self.start(null);
+        errdefer self.deinit();
+        try self.signIn(0);
+        try self.waitText(alices_second);
+        try self.addAccount();
+        try self.signIn(1);
+        try self.waitUser(bob);
+        try self.waitText(bobs);
+    }
+
+    fn addAccount(self: *App) !void {
+        try press(&self.tester, "Accounts");
+        try press(&self.tester, "Add account");
+        try self.waitText("Back to accounts");
+    }
+
+    fn slot(self: *App, user_id: Text) *desktop.State {
+        return for (self.accounts.slots.items) |state| {
+            if (state.session) |s| if (std.mem.eql(u8, s.user_id, user_id)) break state;
+        } else unreachable;
+    }
+
+    /// As the menu does, whatever its button says of new messages.
+    fn show(self: *App, user_id: Text) !void {
+        self.accounts.current().workspace.accounts.request = .{ .show = self.slot(user_id).serial };
+        try self.waitUser(user_id);
+    }
+
+    fn open(self: *App, room: Text) !void {
+        const workspace = &self.accounts.current().workspace;
+        workspace.pending_select = try gpa.dupe(u8, room);
+        workspace.main_view = .timeline;
+        self.frame();
+        self.frame();
+        try expectEqualStrings(room, workspace.selected.?);
+    }
+
+    fn waitRecord(self: *App, users: []const Text) !void {
+        try self.wait("the saved record", users, struct {
+            fn call(app: *App, wanted: []const Text) bool {
+                const payload = (app.keyring.readCopyAlloc(io, gpa) catch return false) orelse return wanted.len == 0;
+                defer session_mod.freeSecret(gpa, payload);
+                var all = session_mod.decodeAll(gpa, payload) catch return false;
+                defer all.deinit(gpa);
+                if (all.list.items.len != wanted.len) return false;
+                for (all.list.items, wanted) |account, user| if (!std.mem.eql(u8, account.session.user_id, user)) return false;
+                return true;
+            }
+        }.call);
+    }
+};
+
+test "a saved session of version 1 stays when a second account is added, and both come back" {
+    var app: App = undefined;
+    try app.start(
+        \\{"v":1,"base_url":"{s}","user_id":"@alice:matrix.test","device_id":"ALICEDEV","access_token":"tok-ALICEDEV"}
+    );
+    defer app.deinit();
+    try app.waitUser(alice);
+    try app.waitText("hello alice");
+    try app.addAccount();
+    // Alice goes on meanwhile.
+    try expectEqualStrings(alice, app.slot(alice).session.?.user_id);
+    try app.signIn(1);
+    try app.waitUser(bob);
+    try app.waitText("hello bob");
+    try expect(!app.tester.hasText(alices));
+    // The active one comes first.
+    try app.waitRecord(&.{ bob, alice });
+    try app.show(alice);
+    try app.waitRecord(&.{ alice, bob });
+
+    // The next start.
+    app.tester.deinit();
+    app.accounts.deinit();
+    app.accounts = .{ .io = io };
+    const state = try app.accounts.addFirst();
+    state.data_root = app.root;
+    state.secret_store = app.keyring.store();
+    try app.tester.init(std.testing.allocator, app.accounts.uiView(), .{ .width = 1160, .height = 900 });
+    try app.settle();
+    try app.waitUser(alice);
+    try app.wait("both accounts", {}, struct {
+        fn call(a: *App, _: void) bool {
+            for (a.accounts.slots.items) |s| if (!s.workspace.worker.ready) return false;
+            return a.accounts.slots.items.len == 2;
+        }
+    }.call);
+    // Each keeps what it stores in files of its own.
+    const Inbox = @import("Inbox.zig");
+    var paths: [2][]u8 = undefined;
+    for (&paths, [_]Text{ alice, bob }) |*path, user| {
+        const s = &app.slot(user).session.?;
+        path.* = try (try Inbox.CacheKey.fromSession(app.root, s)).path(".sqlite");
+        try std.Io.Dir.cwd().access(io, path.*, .{});
+    }
+    defer for (paths) |path| gpa.free(path);
+    try expect(!std.mem.eql(u8, paths[0], paths[1]));
+}
+
+test "switching keeps the draft, the room and the place in the timeline of each account" {
+    var app: App = undefined;
+    try app.startBoth();
+    defer app.deinit();
+    for (0..60) |i| {
+        var body: [96]u8 = undefined;
+        try app.hub.receiveMessage(alices, carol, try std.fmt.bufPrint(&body, "{{\"msgtype\":\"m.text\",\"body\":\"line {d}\"}}", .{i}));
+    }
+    // It arrives while bob has the window.
+    try app.wait("the sync of alice", {}, struct {
+        fn call(a: *App, _: void) bool {
+            return a.slot(alice).workspace.worker.syncs > 1;
+        }
+    }.call);
+    app.accounts.current().workspace.draftFor(app.accounts.current().workspace.selected.?).?.set("draft of bob");
+
+    try app.show(alice);
+    try app.open(alices);
+    try app.waitText("line 59");
+    const workspace = &app.slot(alice).workspace;
+    workspace.draftFor(alices).?.set("draft of alice");
+    app.frame();
+    const list = workspace.room_states.getPtr(alices).?.scroll_id;
+    for (0..2) |_| {
+        app.tester.scroll(700, 400, 150);
+        app.frame();
+    }
+    try app.wait("the timeline to rest", workspace, struct {
+        fn call(_: *App, ws: *@import("Workspace.zig")) bool {
+            return ws.reader.job == null and !ws.room_states.getPtr(alices).?.list.following();
+        }
+    }.call);
+    const top = app.tester.ctx.scroll.get(list).?;
+    try expect(top > 0);
+
+    try app.show(bob);
+    try expect(app.tester.hasText("draft of bob") and !app.tester.hasText("draft of alice"));
+    try app.show(alice);
+    try expectEqualStrings(alices, workspace.selected.?);
+    try expect(app.tester.hasText("draft of alice") and !app.tester.hasText("draft of bob"));
+    try expectEqual(list, workspace.room_states.getPtr(alices).?.scroll_id);
+    try std.testing.expectApproxEqAbs(top, app.tester.ctx.scroll.get(list).?, 1);
+}
+
+test "adding an account can be given up, and the same device takes one slot only" {
+    var app: App = undefined;
+    try app.start(null);
+    defer app.deinit();
+    // Nowhere to go back to.
+    try expect(!app.tester.hasText("Back to accounts"));
+    try app.signIn(0);
+    try app.waitUser(alice);
+    try app.waitText(alices);
+    try app.addAccount();
+    try expect(!app.tester.hasText(alices));
+    app.accounts.current().password.set("synthetic");
+    try press(&app.tester, "Back to accounts");
+    try app.waitUser(alice);
+    try expect(app.tester.hasText(alices));
+    app.frame();
+    try expectEqual(1, app.accounts.slots.items.len);
+
+    // The server gives the same device again.
+    try app.addAccount();
+    try app.signIn(0);
+    try app.waitUser(alice);
+    try app.waitText(alices);
+    try expectEqual(1, app.accounts.slots.items.len);
+    try app.waitRecord(&.{alice});
+}
+
+test "signing out of one account leaves the others signed in, and the last one leads to the form" {
+    var app: App = undefined;
+    try app.startBoth();
+    defer app.deinit();
+    const workspace = &app.accounts.current().workspace;
+    workspace.draftFor(bobs).?.set("draft of bob");
+    app.frame();
+    try app.waitRecord(&.{ bob, alice });
+    workspace.askSignOut(&app.tester.ctx, .device);
+    app.frame();
+    try desktop.confirmSignOut(&app.tester);
+    try app.waitUser(alice);
+    try app.waitRecord(&.{alice});
+    try expect(app.hub.count("/logout") == 0);
+    // Says whose end that was.
+    try expect(app.tester.hasText(bob ++ ": Signed out on this device. Could not notify the server."));
+    try expect(!app.tester.hasText("draft of bob") and !app.tester.hasText(bobs));
+    try app.wait("the end of the slot", {}, struct {
+        fn call(a: *App, _: void) bool {
+            return a.accounts.slots.items.len == 1;
+        }
+    }.call);
+    // Alice still syncs.
+    try app.hub.receiveMessage(alices, carol, "{\"msgtype\":\"m.text\",\"body\":\"still here\"}");
+    try app.open(alices);
+    try app.waitText("still here");
+
+    app.accounts.current().workspace.askSignOut(&app.tester.ctx, .device);
+    app.frame();
+    try desktop.confirmSignOut(&app.tester);
+    try app.waitText("Sign in to Matrix");
+    try app.waitRecord(&.{});
+}
+
+test "a session that the server ended goes alone" {
+    var app: App = undefined;
+    try app.startBoth();
+    defer app.deinit();
+    app.slot(alice).workspace.worker.invalid_reason = session_mod.invalid_session_message;
+    try app.wait("the end of the slot", {}, struct {
+        fn call(a: *App, _: void) bool {
+            return a.accounts.slots.items.len == 1;
+        }
+    }.call);
+    try app.waitUser(bob);
+    try expect(app.tester.hasText(bobs));
+}
+
+test "a saved account that the server refuses does not take the others with it" {
+    var app: App = undefined;
+    try app.start(
+        \\{"v":2,"active":1,"accounts":[
+        \\{"base_url":"{s}","user_id":"@alice:matrix.test","device_id":"ALICEDEV","access_token":"tok-ALICEDEV"},
+        \\{"base_url":"{s}","user_id":"@bob:matrix.test","device_id":"GONE","access_token":"tok-GONE"}]}
+    );
+    defer app.deinit();
+    try app.waitUser(alice);
+    try expect(app.tester.hasText(session_mod.invalid_session_message) or app.tester.hasText(session_mod.mismatched_session_message));
+    try app.waitText("hello alice");
+    try app.waitRecord(&.{alice});
+}
+
+test "a click on a notification shows its account, and those of an account that signed out lead nowhere" {
+    var app: App = undefined;
+    try app.startBoth();
+    defer app.deinit();
+    // Bob has the window, so nobody reads what alice gets.
+    try app.hub.receiveMessage(alices_second, carol, "{\"msgtype\":\"m.text\",\"body\":\"news\"}");
+    const waitShown = struct {
+        fn call(a: *App, n: usize) bool {
+            a.notes.mutex.lockUncancelable(io);
+            defer a.notes.mutex.unlock(io);
+            return a.notes.shown.items.len >= n;
+        }
+    }.call;
+    try app.wait("a notification", @as(usize, 1), waitShown);
+    const first = app.notes.shown.items[0].id;
+    // Something that was typed there stays.
+    const settings = &app.accounts.current().workspace.settings;
+    settings.is_open = true;
+    app.notes.activate(first);
+    for (0..20) |_| app.frame();
+    try expect(settings.is_open);
+    try expectEqualStrings(bob, app.accounts.current().session.?.user_id);
+    settings.is_open = false;
+    try app.waitUser(alice);
+    try app.waitText("news");
+    try expectEqualStrings(alices_second, app.accounts.current().workspace.selected.?);
+
+    try app.show(bob);
+    try app.hub.receiveMessage(alices_second, carol, "{\"msgtype\":\"m.text\",\"body\":\"more\"}");
+    try app.wait("another notification", @as(usize, 2), waitShown);
+    const second = app.notes.shown.items[1].id;
+    try app.show(alice);
+    app.accounts.current().workspace.askSignOut(&app.tester.ctx, .device);
+    app.frame();
+    try desktop.confirmSignOut(&app.tester);
+    try app.waitUser(bob);
+    app.notes.activate(second);
+    for (0..20) |_| app.frame();
+    try expectEqualStrings(bob, app.accounts.current().session.?.user_id);
+    try expectEqual(null, app.accounts.current().workspace.notifications.target);
+}
+
+test "a link from outside opens in the only account that is in its room" {
+    var app: App = undefined;
+    try app.startBoth();
+    defer app.deinit();
+    Accounts.openUrls(&app.accounts, &.{"matrix:roomid/second:matrix.test"});
+    try app.waitUser(alice);
+    try app.wait("the room", {}, struct {
+        fn call(a: *App, _: void) bool {
+            return std.mem.eql(u8, a.accounts.current().workspace.selected orelse "", alices_second);
+        }
+    }.call);
+    // Both are in this one, so nothing changes hands.
+    Accounts.openUrls(&app.accounts, &.{"matrix:roomid/shared:matrix.test"});
+    try app.wait("the shared room", {}, struct {
+        fn call(a: *App, _: void) bool {
+            return std.mem.eql(u8, a.accounts.current().workspace.selected orelse "", shared);
+        }
+    }.call);
+    try expectEqualStrings(alice, app.accounts.current().session.?.user_id);
+    // Neither is here: the account on the screen asks.
+    Accounts.openUrls(&app.accounts, &.{"matrix:roomid/unknown:matrix.test"});
+    try app.wait("the question", {}, struct {
+        fn call(a: *App, _: void) bool {
+            return a.accounts.current().workspace.create.is_open;
+        }
+    }.call);
+    try expectEqualStrings(alice, app.accounts.current().session.?.user_id);
+}
+
+test "a call rings in every account, and only one at a time has the devices" {
+    var app: App = undefined;
+    var engine: FakeEngine = .{};
+    try engine.start();
+    defer engine.deinit();
+    try app.startBoth();
+    defer app.deinit();
+    for (app.accounts.slots.items) |state| state.workspace.calls.opener = .{ .ctx = &engine, .open = FakeEngine.open };
+    app.frame();
+    const invite = "{\"call_id\":\"one\",\"version\":\"1\",\"party_id\":\"CAROL\",\"lifetime\":90000,\"offer\":{\"type\":\"offer\",\"sdp\":\"v=0 fake offer 1 microphone\"}}";
+    try app.hub.receiveAt(std.Io.Clock.real.now(io).toMilliseconds(), alices, carol, "m.call.invite", invite);
+    try app.waitText("Incoming call for " ++ alice);
+    try app.tester.clickText("Switch account");
+    try app.waitUser(alice);
+    try press(&app.tester, "Accept audio");
+    try expect(app.slot(alice).workspace.calls.isBusy());
+
+    try app.show(bob);
+    // The call goes on, and bob cannot start one beside it.
+    try expect(app.slot(alice).workspace.calls.isBusy() and engine.session != null);
+    try expect(!app.slot(bob).workspace.calls.isAvailable());
+    try app.waitText(alice ++ " is in a call. Another one can start after it.");
+    app.slot(alice).workspace.calls.hangup();
+    app.frame();
+    app.frame();
+    try expect(app.slot(bob).workspace.calls.isAvailable());
+    try expectEqual(null, app.slot(alice).workspace.calls.engine);
+}
+
+test "the menu lists the accounts for the keyboard and screen readers, with what waits in them" {
+    var app: App = undefined;
+    try app.startBoth();
+    defer app.deinit();
+    app.hub.unread = .{ .room = alices, .count = 3 };
+    try app.hub.receiveMessage(alices, carol, "{\"msgtype\":\"m.text\",\"body\":\"news\"}");
+    const t = &app.tester;
+    try app.wait("the badge", {}, struct {
+        fn call(a: *App, _: void) bool {
+            return has(&a.tester, "Accounts, Unread: 3");
+        }
+    }.call);
+    const workspace = &app.accounts.current().workspace;
+    try press(t, "Accounts, Unread: 3");
+    try expect(has(t, alice ++ ", Unread: 3") and has(t, bob) and has(t, "Add account"));
+    for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, bob)) try expect(item.selected);
+    _ = t.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try expect(workspace.accounts.at == null and !has(t, "Add account"));
+
+    // Also from the command palette, in Italian, and in a narrow window.
+    workspace.settings.language = .it;
+    for ([_][2]f32{ .{ 1160, 900 }, .{ 375, 640 } }) |size| {
+        t.resize(size[0], size[1]);
+        workspace.show_room = false;
+        app.frame();
+        _ = t.shortcut(.{ .key = 'p', .cmd = true, .shift = true });
+        workspace.command_query.set("Cambia account");
+        app.frame();
+        try press(t, "Cambia account, Account");
+        app.frame();
+        try expect(has(t, "Aggiungi account") and has(t, alice ++ ", Non letti: 3"));
+        try expectEqual(0, try audit(t, "accounts", .it));
+        _ = t.shortcut(.{ .key = ui.Shortcut.escape });
+        app.frame();
+    }
+    try expect(has(t, "Account, Non letti: 3"));
+}
+
+test "a choice in the settings holds for every account, and is written once" {
+    var app: App = undefined;
+    try app.startBoth();
+    defer app.deinit();
+    const state = app.accounts.current();
+    _ = state.preferences.load(io, app.root);
+    state.workspace.settings.show_typing = false;
+    state.workspace.settings.desktop_notifications = false;
+    app.frame();
+    try expect(!app.slot(alice).workspace.settings.desktop_notifications);
+    try app.show(alice);
+    try expect(!app.accounts.current().workspace.settings.show_typing);
+    app.accounts.current().workspace.settings.send_read_receipts = false;
+    app.frame();
+    app.frame();
+    var stored: Preferences = .{};
+    const choices = stored.load(io, app.root);
+    try expect(!choices.app.show_typing and !choices.app.send_read_receipts and !choices.app.desktop_notifications);
+}

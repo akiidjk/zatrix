@@ -11,6 +11,7 @@ const session_mod = @import("session.zig");
 const SpaceOverview = @import("ui/SpaceOverview.zig");
 const Create = @import("ui/Create.zig");
 const CreateMenu = @import("ui/CreateMenu.zig");
+const AccountMenu = @import("ui/AccountMenu.zig");
 const Search = @import("ui/Search.zig");
 const TimelineFind = @import("ui/TimelineFind.zig");
 const ExportChat = @import("ui/ExportChat.zig");
@@ -465,6 +466,7 @@ room_menu: RoomMenu = .{},
 /// The dialog for a new section of the room list.
 sections: Sections = .{},
 create_menu: CreateMenu = .{},
+accounts: AccountMenu = .{},
 /// What had the keyboard before a dialog opened, while one is.
 dialog_focus: ?u64 = null,
 /// The open room was marked as unread while the user looks at it, so it stays so until they come back.
@@ -551,7 +553,7 @@ pub fn draftFor(self: *Workspace, room_id: Text) ?*ui.TextBuffer {
     return &entry.buffer;
 }
 
-fn purgeEditId(c: *ui.Context, id: u64) void {
+pub fn purgeEditId(c: *ui.Context, id: u64) void {
     if (id == 0) return;
     if (c.focus == id) c.focus = 0;
     if (c.edits.fetchRemove(id)) |kv| {
@@ -784,7 +786,7 @@ fn sendVoice(self: *Workspace, rooms: []const Inbox.Room, taken: VoiceRecording.
 const not_in_call = i18n.mark("Not possible during a call.");
 
 fn toggleVoice(self: *Workspace, room: Text) void {
-    if (self.calls.isBusy()) return self.setStagedNotice(self.tr(not_in_call));
+    if (self.calls.isBusy() or self.calls.is_elsewhere) return self.setStagedNotice(self.tr(not_in_call));
     if (self.voices.recorder == null) {
         if (self.staged_attachment != null) return self.setStagedNotice(self.attachRefusal() orelse self.t("Send or remove the attachment first."));
         if (self.message_actions.active()) return self.setStagedNotice(self.t("Send or cancel the reply or edit first."));
@@ -2418,8 +2420,50 @@ fn dropPages(self: *Workspace) void {
     self.pages.clearRetainingCapacity();
 }
 
+/// Another account takes the window. What is typed, open and scrolled stays for the way back.
+pub fn leaveView(self: *Workspace, c: *ui.Context) void {
+    self.voices.finish();
+    self.playback.shrink(c);
+    self.playback.stop();
+    self.picture_viewer.close(c);
+    self.room_menu.close(c);
+    self.create_menu.close(c);
+    self.accounts.close(c);
+    self.quick_switcher_open = false;
+    self.command_palette_open = false;
+    self.settleFocus(c);
+    if (self.selected) |room| self.clearLocalTyping(room);
+    c.selection.clear();
+}
+
+/// In place of `view` while another account has the window: calls, notifications and what is on its way
+/// to a room go on.
+pub fn background(self: *Workspace, c: *ui.Context, io: std.Io, session: *const matrix.auth.Session) void {
+    const rooms = self.echoes.rooms(c.alloc(), self.worker.rooms.items, self.worker.syncs);
+    self.setup.poll(&self.worker, session.user_id);
+    self.settleVoice(c, rooms, self.selected);
+    if (findRoom(rooms, self.selected orelse "")) |room| self.settleAttachment(c, room);
+    self.settleRtc(c, io, session, null);
+    self.settleCall(c, io, session.user_id, false);
+    self.notifications.receive(&self.worker.notices, &self.settings, null);
+    self.countUnread(rooms);
+    if (self.worker.hasPendingCommands() or self.worker.hasPendingActions() or !self.worker.loaded) c.frameIn(0.05) else if (self.worker.isBusy()) c.frameIn(0.25);
+}
+
+fn countUnread(self: *Workspace, rooms: []const Inbox.Room) void {
+    self.counts = .{};
+    for (rooms) |r| self.counts.add(r.notification_count, r.highlight_count);
+}
+
+/// Whether the user is in the room or Space with this ID or alias.
+pub fn knowsRoom(self: *const Workspace, id: Text) bool {
+    for (self.worker.rooms.items) |room| if (isAt(room, id)) return true;
+    for (self.worker.rooms.spaces) |space| if (isAt(space.room, id) or std.mem.eql(u8, space.id, id)) return true;
+    return false;
+}
+
 /// Whether a dialog covers the workspace.
-fn hasDialog(self: *const Workspace) bool {
+pub fn hasDialog(self: *const Workspace) bool {
     return self.settings.is_open or self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.link_device.is_open or
         self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
         self.polls.open != null or self.locations.open != null or self.report.user_id != null or self.source.is_open;
@@ -2431,7 +2475,7 @@ fn isModal(self: *const Workspace) bool {
 
 /// Whether anything does that takes the keyboard and the pointer from the conversation.
 fn isCovered(self: *const Workspace) bool {
-    return self.isModal() or self.room_menu.id != null or self.create_menu.at != null or
+    return self.isModal() or self.room_menu.id != null or self.create_menu.at != null or self.accounts.at != null or
         self.calls.is_full or self.picture_viewer.shown != null or self.playback.expanded or self.moderation.member != null;
 }
 
@@ -2533,6 +2577,7 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.link_device.is_open or self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
         self.polls.open != null or self.locations.open != null or self.report.user_id != null or self.source.is_open) return;
     if (self.create_menu.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.create_menu.close(c);
+    if (self.accounts.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.accounts.close(c);
     if (self.room_menu.id != null and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         _ = self.room_menu.escape(c);
         return;
@@ -2885,7 +2930,7 @@ fn viewSpacesRail(
 
     {
         // Scrolls, so many Spaces cannot push the buttons below off the window.
-        const list = ui.div(c).column().maxH(@max(36, c.size.h - 220)).scrollY().itemsCenter().gap(8);
+        const list = ui.div(c).column().maxH(@max(36, c.size.h - @as(f32, if (self.accounts.entries.len > 0) 264 else 220))).scrollY().itemsCenter().gap(8);
         defer list.end();
         for (spaces, 0..) |space, index| {
             if (!space.top_level and !space.favourite) continue;
@@ -2923,6 +2968,10 @@ fn viewSpacesRail(
         self.main_view = if (self.main_view == .notifications) .timeline else .notifications;
     }
     if (design.railButton(c, "rail-add-space", .plus, null, self.create.is_open and self.create.kind == .space, 0, true, sys, sys.t("New Space"))) self.create.open(c, .space, null);
+    if (self.accounts.entries.len > 0) {
+        ui.spacer(c);
+        if (design.railButton(c, "rail-accounts", .users, null, false, self.accounts.others.mentions, false, sys, self.accounts.label(c, sys))) self.accounts.open(c);
+    }
 }
 
 fn showsSide(self: *const Workspace, tab: SideTab) bool {
@@ -3407,12 +3456,14 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
         .{ .label = sys.t("Share location…"), .hint = sys.t("Room"), .id = 14 },
         .{ .label = sys.t("New message"), .hint = sys.t("Direct"), .id = 9 },
         .{ .label = sys.t("Notifications"), .hint = sys.t("Unread"), .id = 10 },
+        .{ .label = sys.t("Switch account"), .hint = sys.t("Accounts"), .id = 15 },
     };
 
     const q = c.print("{s}", .{std.mem.trim(u8, self.command_query.text(), " ")});
     var shown: std.ArrayList(Cmd) = .empty;
     for (cmds) |cmd| {
         if (cmd.id == 11 and self.selected == null) continue;
+        if (cmd.id == 15 and self.accounts.entries.len == 0) continue;
         if ((cmd.id == 13 or cmd.id == 14) and !self.canPoll()) continue;
         if (cmd.id == 12 and (self.selected == null or !self.worker.loaded)) continue;
         if (q.len > 0 and std.ascii.findIgnoreCase(cmd.label, q) == null) continue;
@@ -3482,6 +3533,11 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
                 12 => self.openExport(c, io, self.selected.?),
                 13 => self.polls.create(c, self.selected.?),
                 14 => self.locations.create(c, self.selected.?, ""),
+                15 => {
+                    // Before the menu, which gives the keyboard back to where it was.
+                    self.settleFocus(c);
+                    self.accounts.open(c);
+                },
                 else => {},
             }
             c.changed = true;
@@ -3986,7 +4042,7 @@ pub fn view(
     const call_room: ?Inbox.Room = if (active) |room| if (session != null and self.showsCall(room, compact)) room else null else null;
     if (session) |s| {
         self.settleRtc(c, io, s, call_room);
-        self.settleCall(c, io, user_id);
+        self.settleCall(c, io, user_id, c.input.window_active);
     }
     self.playback.posters = &self.image_cache;
     if (session != null) self.playback.begin(c, io, &self.worker);
@@ -4078,8 +4134,7 @@ pub fn view(
     if (visible) |id| for (self.worker.rooms.items) |room| if (std.mem.eql(u8, room.id, id)) {
         if (self.echoes.markRead(room)) c.frameIn(0);
     };
-    self.counts = .{};
-    for (rooms) |r| self.counts.add(r.notification_count, r.highlight_count);
+    self.countUnread(rooms);
     const total_mentions = self.counts.mentions;
 
     // Persistent status alert banners
@@ -4092,6 +4147,7 @@ pub fn view(
         }
     }
     if (session != null) self.viewLink(c, system);
+    self.accounts.banner(c, system);
     if (self.worker.save_warning) {
         _ = design.statusBanner(c, system, .warning, system.tr(session_mod.save_warning_message), null, .warning);
     }
@@ -4138,6 +4194,7 @@ pub fn view(
         self.viewRoomMenu(c, io, system, s.user_id);
     }
     self.viewCreateMenu(c, system, space, session != null);
+    if (self.isModal()) self.accounts.close(c) else self.accounts.view(c, system);
     if (session != null) {
         self.messagePerson(c);
         self.reportPerson(c);
@@ -4195,17 +4252,22 @@ pub fn view(
         var under = c.node(c.node(body.index).parent).first_child;
         while (under < over) : (under = c.node(under).next) ui.access.hide(c, under);
     }
-    if (session != null) CallBanner.view(c, system, &self.calls, if (self.rtc) |*host| if (host.session.isActive()) host.session.room.?.name else null else null);
+    if (session != null) {
+        const joined: ?Text = if (self.rtc) |*host| if (host.session.isActive()) host.session.room.?.name else null else null;
+        const elsewhere: ?Text = if (self.calls.is_elsewhere) if (self.accounts.call) |call| call.user_id else "" else null;
+        CallBanner.view(c, system, &self.calls, joined orelse elsewhere);
+    }
     self.settleSetup(c, io);
     return action;
 }
 
-/// Lets the call go on, and keeps apart what cannot run beside it.
-fn settleCall(self: *Workspace, c: *ui.Context, io: std.Io, me: Text) void {
+/// Lets the call go on, and keeps apart what cannot run beside it. `is_seen` says whether the user looks
+/// at this account.
+fn settleCall(self: *Workspace, c: *ui.Context, io: std.Io, me: Text, is_seen: bool) void {
     const calls = &self.calls;
     calls.begin(c, io, &self.worker, me, self.settings.calls);
     // A lobby alone hears and plays nothing.
-    const is_busy = calls.call.isLive() and !calls.call.isRinging() or self.rtc != null and self.rtc.?.session.isActive();
+    const is_busy = calls.is_elsewhere or calls.call.isLive() and !calls.call.isRinging() or self.rtc != null and self.rtc.?.session.isActive();
     self.voices.is_blocked = is_busy;
     self.playback.is_blocked = is_busy;
     if (is_busy) {
@@ -4219,7 +4281,7 @@ fn settleCall(self: *Workspace, c: *ui.Context, io: std.Io, me: Text) void {
     // Only while the user looks at it.
     if (calls.is_previewing and !(self.settings.is_open and self.settings.tab == .calls)) calls.setPreview(false);
     if (!calls.call.isRinging()) return self.notifications.stopRinging();
-    if (self.rung == calls.call.session or c.input.window_active or calls.ringtone.is_silenced) return;
+    if (self.rung == calls.call.session or is_seen or calls.ringtone.is_silenced) return;
     self.rung = calls.call.session;
     self.notifications.ring(&self.settings, .{
         .room_id = calls.call.room_id,
@@ -4644,6 +4706,7 @@ fn viewPages(
             if (compact) {
                 if (design.iconButton(c, "sb-spaces-m", .spaces, false, system, system.t("Spaces"))) self.main_view = .space_overview;
                 if (design.iconButton(c, "sb-notifications-m", .bell, false, system, system.t("Notifications"))) self.main_view = .notifications;
+                if (self.accounts.entries.len > 0 and design.iconButton(c, "sb-accounts-m", .users, false, system, self.accounts.label(c, system))) self.accounts.open(c);
                 if (design.iconButton(c, "sb-settings-m", .settings, false, system, system.t("Settings"))) self.openSettings(c, null);
             } else {
                 if (design.iconButton(c, "dock-theme", .contrast, false, system, system.t("Next theme"))) {
