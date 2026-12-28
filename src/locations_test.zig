@@ -70,6 +70,7 @@ test "share a place, copy its coordinates and open it in a map" {
     const t = &app.tester;
     const ws = &app.state.workspace;
 
+    try press(t, "More to send");
     try press(t, "Share location");
     try expect(t.hasText("A place"));
     try press(t, "Share");
@@ -327,7 +328,7 @@ test "the card and the dialog fit every theme and width" {
         t.resize(width, 720);
         ws.show_room = true;
         app.frame();
-        for ([_]Text{ "Live location: -45.464212, -109.190012", "Copy coordinates", "Open in map", "Update position", "Stop sharing", "Create poll" }) |label| {
+        for ([_]Text{ "Live location: -45.464212, -109.190012", "Copy coordinates", "Open in map", "Update position", "Stop sharing", "More to send" }) |label| {
             const rect = (find(t, label) orelse return error.Missing).rect;
             try expect(rect.w > 0 and rect.x >= 0 and rect.x + rect.w <= width);
         }
@@ -362,13 +363,15 @@ test "a place and a live position go to an encrypted room only as ciphertext" {
         try io.sleep(.fromMilliseconds(5), .awake);
     } else return error.Timeout;
 
-    try waitFor(t, "Share location");
+    try waitFor(t, "More to send");
+    try press(t, "More to send");
     try press(t, "Share location");
     ws.locations.point.set("12.345678, 87.654321");
     ws.locations.description.set("Hidden harbour");
     a.frame();
     try press(t, "Share");
     try waitFor(t, "Marked place: 12.345678, 87.654321");
+    try press(t, "More to send");
     try press(t, "Share location");
     ws.locations.point.set("23.456789, 76.543219");
     ws.locations.what = 2;

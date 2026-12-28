@@ -19,7 +19,7 @@ known: ?Inbox.Action = null,
 name: ui.TextBuffer = .{},
 /// The running request.
 running: ?u64 = null,
-/// Asked for since the settings opened.
+/// Asked for since the settings or the card of the user opened.
 asked: bool = false,
 notice: ?[]u8 = null,
 /// Of the last frame, for the texts that are kept.
@@ -76,12 +76,16 @@ pub fn complete(self: *Profile, worker: *Inbox.Worker, action: *Inbox.Action) bo
     return true;
 }
 
+/// Asks the server once, until `asked` is taken back.
+pub fn load(self: *Profile, worker: *Inbox.Worker) void {
+    if (self.asked or !worker.ready or worker.offline) return;
+    self.asked = true;
+    self.submit(worker, .own_profile);
+}
+
 pub fn view(self: *Profile, c: *ui.Context, sys: design.System, worker: *Inbox.Worker, avatars: *Avatars, user_id: Text) void {
     self.locale = sys.locale;
-    if (!self.asked and worker.ready and !worker.offline) {
-        self.asked = true;
-        self.submit(worker, .own_profile);
-    }
+    self.load(worker);
     const tk = sys.tokens;
     const known = if (self.known) |action| action.outcome.?.profile else null;
     const idle = self.running == null and known != null and !worker.offline;

@@ -90,6 +90,7 @@ test "create a poll, vote, change the vote and take it back with a second click"
     const t = &app.tester;
     const ws = &app.state.workspace;
 
+    try press(t, "More to send");
     try press(t, "Create poll");
     try expect(t.hasText("Create a poll"));
     // Without a question and two options, there is nothing to send.
@@ -248,6 +249,7 @@ test "the dialog keeps what was typed when the server refuses, and a second try 
     defer app.deinit();
     const t = &app.tester;
     const ws = &app.state.workspace;
+    try press(t, "More to send");
     try press(t, "Create poll");
     fill(ws, "Lunch?", &.{ "Pizza", "Soup" });
     app.frame();
@@ -290,6 +292,7 @@ test "the poll card and dialog fit every theme and width" {
             try expect(rect.w > 0 and rect.x >= 0 and rect.x + rect.w <= width);
         }
         // By the button of the composer, which a narrow window has too.
+        try press(t, "More to send");
         try press(t, "Create poll");
         fill(ws, "Which of these?", &.{ "One", "Two", "Three" });
         app.frame();
@@ -353,7 +356,8 @@ test "a poll in an encrypted room is made, voted on, edited and ended only as ci
         try io.sleep(.fromMilliseconds(5), .awake);
     } else return error.Timeout;
 
-    try waitFor(t, "Create poll");
+    try waitFor(t, "More to send");
+    try press(t, "More to send");
     try press(t, "Create poll");
     fill(ws, "Hidden question?", &.{ "Secret tea", "Secret milk" });
     a.frame();

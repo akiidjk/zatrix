@@ -192,7 +192,7 @@ test "the rooms of a Space follow its order, and the suggested ones have a badge
     try expect(t.findText("Aspen").?.y < t.findText("Cedar").?.y);
     try overview(&app);
     try expect(isListed(&app, &.{ "Cedar", "Aspen" }));
-    try expect(t.hasText("Suggested"));
+    try expect(labelled(&app, "Do not suggest Cedar") != null);
     // The list beside it has the same order.
     const spaces = app.state.workspace.worker.rooms.spaces;
     const shown = app.state.workspace.listed(t.ctx.alloc(), app.state.workspace.worker.rooms.items, spaces[0]);
@@ -246,7 +246,7 @@ test "a moderator suggests and moves a room, and the rest of its entry stays" {
     try expect(labelled(&app, "Move Aspen up") == null and labelled(&app, "Move Cedar down") == null);
 
     try app.clickLabel("Suggest Cedar");
-    try expect(app.tester.hasText("Suggested"));
+    try expect(labelled(&app, "Do not suggest Cedar") != null);
     try wait(&app, {}, struct {
         fn ready(x: *App, _: void) bool {
             return content(x, room).?.suggested;
@@ -275,7 +275,7 @@ test "a moderator suggests and moves a room, and the rest of its entry stays" {
             return !content(x, room).?.suggested;
         }
     }.ready);
-    try expect(!app.tester.hasText("Suggested"));
+    try expect(labelled(&app, "Do not suggest Cedar") == null);
 
     // Places among hidden rooms would surprise.
     app.state.workspace.spaces.filter.set("Cedar");
@@ -317,7 +317,8 @@ test "only who may change the Space has the controls" {
     defer app.deinit();
     try addSpace(&app, "{\"users\":{\"" ++ bob ++ "\":100}}", &.{.{ .id = room, .content = "{" ++ via ++ ",\"suggested\":true}" }});
     try overview(&app);
-    try expect(app.tester.hasText("Suggested"));
+    // They see the star too.
+    try expect(labelled(&app, "Suggested") != null);
     for (app.tester.ctx.a11y_items.items) |item| {
         for ([_]Text{ "Suggest ", "Do not suggest ", "Move " }) |start| try expect(!std.mem.startsWith(u8, item.label, start));
     }

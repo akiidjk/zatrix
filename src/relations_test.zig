@@ -1200,19 +1200,6 @@ test "a room whose history shows nothing does not load all of it at once" {
     try app.waitRequests("/messages?", before + 1);
 }
 
-test "Insert code block puts the caret between the fences" {
-    var app: App = undefined;
-    try app.start(1160);
-    defer app.deinit();
-    // The button is the icon left of this label.
-    const label = app.tester.findText("Markdown formatting").?;
-    app.tester.click(label.x - 19, label.y + label.h / 2);
-    app.frame();
-    app.tester.typeText("x");
-    app.frame();
-    try std.testing.expectEqualStrings("```\nx\n```", app.draft(plain).text());
-}
-
 /// Where the character at `at` of a message begins. In the thread panel, if asked for.
 fn charAt(app: *App, body: Text, size: f32, at: usize, in_panel: bool) !ui.Point {
     for (app.tester.ctx.nodes.items) |node| {

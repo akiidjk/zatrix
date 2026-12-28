@@ -303,6 +303,79 @@ test "the thumbnail of a video comes without a click only where pictures do" {
     try expect(has(&app.tester, "Play"));
 }
 
+test "a small video without a thumbnail gets a cover from its own pictures" {
+    _ = try Sound.testSound();
+    var app: App = undefined;
+    var fake: MediaPlayer.Fake = undefined;
+    try startVideo(&app, &fake, 1040);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    ws.customization.chat.auto_pictures = false;
+    const size = std.fmt.comptimePrint(",\"size\":{d}", .{count_mp4.len});
+    try sendVideo(&app, "film.mp4", size);
+    try sendVideo(&app, "large.mp4", std.fmt.comptimePrint(",\"size\":{d}", .{Playback.max_cover_bytes + 1}));
+    try app.waitText("large.mp4");
+    try quiet(&app);
+    try expectEqual(0, app.hub.count("/media/download/"));
+    try expect(!app.tester.containsText("0:03"));
+    ws.customization.chat.auto_pictures = true;
+    for (0..4000) |_| {
+        app.frame();
+        if (ws.image_cache.entries.count() > 0) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    const cover = ws.image_cache.entries.values()[0].bytes;
+    // The system may have no decoder. Then it is not tried again.
+    if (cover.len == 0 and !@import("build_options").require_decoders) return error.SkipZigTest;
+    try expectEqualStrings("image/png", @import("ui/ImageCache.zig").contentType(cover).?);
+    try quiet(&app);
+    try expectEqual(1, app.hub.count("/media/download/"));
+    try expectEqual(null, ws.action_notice);
+    try expectEqual(0, playbackOf(&app).covers.items.len);
+    // It tells the length too, which the message does not.
+    try expect(app.tester.containsText("0:03"));
+    // The player takes the file that is here.
+    try press(&app.tester, "Play");
+    try until(&app, .playing);
+    try expectEqual(1, app.hub.count("/media/download/"));
+}
+
+test "a video that is attached goes out with its cover, size and length" {
+    _ = try Sound.testSound();
+    var app: App = undefined;
+    var fake: MediaPlayer.Fake = undefined;
+    try startVideo(&app, &fake, 1040);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "film.mp4", .data = count_mp4 });
+    const path = try tmp.dir.realPathFileAlloc(io, "film.mp4", std.testing.allocator);
+    defer std.testing.allocator.free(path);
+    try expect(ws.stageAttachment(io, path));
+    // Sent before it is ready, it waits.
+    try press(&app.tester, "Send");
+    for (0..4000) |_| {
+        app.frame();
+        if (app.hub.count("/v3/upload") > 0 and app.hub.count("/send/m.room.message/") > 0) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try app.waitText("film.mp4");
+    if (app.hub.media.items.len < 2 and !@import("build_options").require_decoders) return error.SkipZigTest;
+    try expectEqual(2, app.hub.media.items.len);
+    for (0..4000) |_| {
+        app.frame();
+        for (ws.reader.messages.items) |m| if (m.media) |media| {
+            const info = media.info.?;
+            try expectEqual([2]?u64{ 128, 96 }, .{ info.w, info.h });
+            try std.testing.expectApproxEqAbs(@as(f32, 3000), @as(f32, @floatFromInt(info.duration.?)), 45);
+            return expect(info.thumbnail_source != null);
+        };
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    return error.Timeout;
+}
+
 test "a video fills the window and goes back without starting again" {
     var app: App = undefined;
     var fake: MediaPlayer.Fake = undefined;
@@ -585,6 +658,7 @@ test "the media panel stays open for the next room, and loads older files on req
     for (0..51) |i| try app.hub.receiveMessage(flows.plain, flows.bob, try std.fmt.allocPrint(a, "{{\"msgtype\":\"m.file\",\"body\":\"file{d}.pdf\",\"url\":\"mxc://matrix.test/f{d}\"}}", .{ i, i }));
     try app.waitText("file50.pdf");
 
+    try press(&app.tester, "More about this room");
     try press(&app.tester, "Media and files");
     try app.waitText("Load older");
     const list = &ws.media_reader.messages;

@@ -9,6 +9,8 @@ const Avatars = @import("Avatars.zig");
 const Dialog = @import("Dialog.zig");
 const ConnectionStates = @import("ConnectionStates.zig");
 const Devices = @import("Devices.zig");
+const Dropdown = @import("Dropdown.zig");
+const Notifications = @import("Notifications.zig");
 const Presence = @import("Presence.zig");
 const AccountSecurity = @import("AccountSecurity.zig");
 const Contacts = @import("Contacts.zig");
@@ -135,6 +137,8 @@ pub const Action = union(enum) {
 is_open: bool = false,
 tab: Tab = .appearance,
 devices: Devices = .{},
+/// What notifies in a room, by its ID.
+room_mode: Dropdown = .{},
 desktop_notifications: bool = true,
 notification_sounds: bool = true,
 notification_mode: usize = 0,
@@ -147,7 +151,6 @@ send_read_receipts: bool = true,
 show_typing: bool = true,
 show_link_previews: bool = true,
 encrypted_link_previews: bool = false,
-show_breadcrumbs: bool = true,
 sections: Sections.Choices = .{},
 themes: Palette.Saved = .{},
 calls: CallSettings.Choices = .{},
@@ -177,7 +180,6 @@ pub const Choices = struct {
     show_typing: bool = true,
     show_link_previews: bool = true,
     encrypted_link_previews: bool = false,
-    show_breadcrumbs: bool = true,
     sections: Sections.Choices = .{},
     themes: Palette.Saved = .{},
     calls: CallSettings.Choices = .{},
@@ -214,13 +216,13 @@ pub fn view(
     const compact = c.size.w < design.space.compact_breakpoint;
     var action: Action = .none;
 
-    // What is open over the themes goes first.
+    // What is open over the page goes first.
+    if (self.room_mode.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) self.room_mode.close(c);
     if (self.theme_form != .none and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         self.theme_form = .none;
         c.changed = true;
     }
     var dialog = Dialog.begin(c, sys, .{ .key = "settings", .title = sys.fmt(c, "Settings / {s}", .{sys.tr(self.tab.label())}), .size = .wide, .scroll = false });
-    defer dialog.end();
 
     if (compact) {
         const tabs_bar = ui.div(c).row().wFull().px(10).py(8).gap(6).wrapRows(6).bg(tk.surface_low);
@@ -337,7 +339,7 @@ pub fn view(
             if (asked != .none) action = .{ .devices = asked };
         },
         .notifications => {
-            action = self.viewNotifications(c, sys, e2ee.rooms, action);
+            self.viewNotifications(c, sys, e2ee.rooms);
         },
         .calls => CallSettings.view(c, sys, &self.calls, e2ee.calls),
         .accessibility => self.viewAccessibility(c, sys, custom),
@@ -349,11 +351,6 @@ pub fn view(
         .chat => {
             self.viewChat(c, sys, &custom.chat, compact);
             Sections.settings(c, sys, &self.sections);
-            const card = design.sectionCard(c, sys);
-            defer card.end();
-            ui.text(c, sys.t("Recent rooms"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-            _ = design.toggle(c, sys.t("Show recent rooms bar"), &self.show_breadcrumbs);
-            hint(c, sys, sys.t("The last rooms you opened, above the room list. They are forgotten when Zatrix closes."));
         },
         .connection => if (ConnectionStates.view(c, sys, e2ee.connection)) {
             action = .retry_connection;
@@ -381,7 +378,30 @@ pub fn view(
     }
     if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
     if (dialog.closed and action == .none) action = .close;
+    dialog.end();
+    if (dialog.closed or self.tab != .notifications) self.room_mode.close(c);
+    if (self.viewRoomMode(c, sys, e2ee.rooms, dialog.backdrop.index)) |asked| action = asked;
     return action;
+}
+
+/// The menu of the room whose button is open, over the dialog.
+fn viewRoomMode(self: *Settings, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, under: u32) ?Action {
+    if (self.room_mode.at == null) return null;
+    const room = for (rooms) |room| {
+        if (room.notify_mode != null and self.room_mode.isOpenFor(room.id)) break room;
+    } else {
+        self.room_mode.close(c);
+        return null;
+    };
+    const modes = std.enums.values(PushRules.Mode);
+    var entries: [modes.len]design.MenuEntry = undefined;
+    for (&entries, modes) |*entry, mode| {
+        const is_current = mode == room.notify_mode.?;
+        entry.* = .{ .label = Notifications.modeLabel(sys, mode), .icon = if (is_current) .check_circle else null, .is_current = is_current };
+    }
+    ui.access.hide(c, under);
+    const mode = modes[self.room_mode.view(c, sys, design.clip(room.title), &entries) orelse return null];
+    return if (mode == room.notify_mode.?) null else .{ .set_room_notifications = .{ .room_id = room.id, .mode = mode } };
 }
 
 fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *usize, custom: *design.ThemeCustomization, compact: bool) void {
@@ -826,9 +846,8 @@ fn viewEncryption(
     return action;
 }
 
-fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, existing: Action) Action {
+fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room) void {
     const tk = sys.tokens;
-    var action = existing;
     system: {
         const card = design.sectionCard(c, sys);
         defer card.end();
@@ -895,26 +914,15 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
             if (shown > 0) design.hLine(c, tk.outline_variant);
             shown += 1;
             ui.key(c, c.print("rmode:{s}", .{room.id}));
-            const row = ui.div(c).row().wFull().px(14).py(10).itemsCenter().justifyBetween().gap(10).wrapRows(6);
+            const row = ui.div(c).row().wFull().px(14).py(8).itemsCenter().gap(10);
+            const name = ui.div(c).row().grow().minW(0);
             ui.text(c, design.clip(room.title), .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
-            const pills = ui.div(c).row().gap(4).wrapRows(4);
-            for (std.enums.values(PushRules.Mode)) |mode| {
-                const label: []const u8 = switch (mode) {
-                    .default => sys.t("Default"),
-                    .all => sys.t("All messages"),
-                    .mentions => sys.t("Mentions only"),
-                    .mute => sys.t("Muted"),
-                };
-                if (design.filterPill(c, c.print("rm:{s}:{s}", .{ room.id, @tagName(mode) }), label, mode == current, sys) and mode != current) {
-                    action = .{ .set_room_notifications = .{ .room_id = room.id, .mode = mode } };
-                }
-            }
-            pills.end();
+            name.end();
+            self.room_mode.button(c, sys, room.id, design.clip(room.title), Notifications.modeLabel(sys, current));
             row.end();
         }
         table.end();
     }
-    return action;
 }
 
 fn viewAccessibility(_: *Settings, c: *ui.Context, sys: design.System, custom: *design.ThemeCustomization) void {

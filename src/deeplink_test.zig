@@ -276,7 +276,7 @@ test "a link to a person opens their chat, or only offers one" {
     }.ready);
     follow(&app, "matrix:u/dave:elsewhere.test?action=chat");
     try expect(workspace.new_message.is_open);
-    try expectEqualStrings(dave, workspace.new_message.query.text());
+    try expectEqualStrings(dave, workspace.new_message.search.query.text());
     app.tester.settle(0.5);
     try expectEqual(0, app.hub.count(create_path));
     try expectEqual(0, app.hub.count(join_path));

@@ -536,7 +536,7 @@ fn upload(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request: *A
         const uri = matrix.MxcUri.parse(url) catch return refuse(.invalid_request);
         if (!encrypted) {
             request.transaction_id = matrix.send.newTransactionId(io);
-            request.uploaded = describe(request.*, .{ .plain = uri }, request.size);
+            request.uploaded = describe(request.*, .{ .plain = uri }, request.size, null);
             return null;
         }
         // The address in the pack would tell the server which sticker it is.
@@ -584,11 +584,24 @@ fn upload(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request: *A
         .failed => |reason| return .{ .failed = .from(reason, io) },
     };
     request.transaction_id = matrix.send.newTransactionId(io);
-    request.uploaded = describe(request.*, source, size);
+    request.uploaded = describe(request.*, source, size, if (request.cover) |png| try uploadCover(a, slot, job, png, encrypted, limit) else null);
     return null;
 }
 
-fn describe(request: Action.SendMedia, source: events.Source, size: ?u64) events.MediaContent {
+/// Null if that fails, as the video is worth sending without it.
+fn uploadCover(a: std.mem.Allocator, slot: *Slot, job: Job, png: Text, encrypted: bool, limit: ?u64) !?events.ThumbnailSource {
+    var reader: std.Io.Reader = .fixed(png);
+    if (encrypted) return switch (try matrix.media.uploadEncrypted(job.http, a, &slot.session, &reader, png.len, .{ .max_upload_size = limit })) {
+        .uploaded => |file| .{ .encrypted = file },
+        .failed => null,
+    };
+    return switch (try matrix.media.upload(job.http, a, &slot.session, &reader, png.len, .{ .content_type = "image/png", .max_upload_size = limit })) {
+        .uploaded => |uri| .{ .plain = matrix.MxcUri.parse(uri) catch return null },
+        .failed => null,
+    };
+}
+
+fn describe(request: Action.SendMedia, source: events.Source, size: ?u64, cover: ?events.ThumbnailSource) events.MediaContent {
     const visual = request.msgtype == .image or request.msgtype == .video;
     const timed = request.msgtype == .audio or request.msgtype == .video;
     const name = std.fs.path.basename(request.path);
@@ -603,6 +616,14 @@ fn describe(request: Action.SendMedia, source: events.Source, size: ?u64) events
             .w = if (visual) request.width else null,
             .h = if (visual) request.height else null,
             .duration = if (timed) request.duration_ms else null,
+            .thumbnail_source = cover,
+            .thumbnail_info = if (cover != null) .{
+                .mimetype = "image/png",
+                .size = request.cover.?.len,
+                // Where every PNG has them.
+                .w = std.mem.readInt(u32, request.cover.?[16..20], .big),
+                .h = std.mem.readInt(u32, request.cover.?[20..24], .big),
+            } else null,
         },
     };
 }

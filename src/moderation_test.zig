@@ -338,6 +338,16 @@ pub const App = struct {
         self.frame();
     }
 
+    pub fn waitLabel(self: *App, label: Text) !void {
+        for (0..4000) |_| {
+            self.tester.settle(0.05);
+            for (self.tester.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) return;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        std.debug.print("no element: {s}\n", .{label});
+        return error.LabelTimeout;
+    }
+
     pub fn escape(self: *App) void {
         _ = self.tester.shortcut(.{ .key = ui.Shortcut.escape });
         self.frame();
@@ -417,8 +427,13 @@ test "denied actions are hidden" {
     try std.testing.expect(!app.tester.hasText("Pin"));
     app.state.workspace.side_panel_tab = .details;
     app.frame();
-    try app.waitText("Join rule: Invite only");
-    for ([_]Text{ "Edit name", "Edit topic", "Make public" }) |label| try std.testing.expect(!app.tester.hasText(label));
+    try app.waitText("Invite only");
+    try std.testing.expect(!app.tester.hasText("Make public"));
+    // Their settings are only told.
+    app.state.workspace.manage(room, .general);
+    app.frame();
+    try app.waitText("Topic: none");
+    try std.testing.expectEqual(0, app.state.workspace.moderation.topic.last_id);
 }
 
 test "unknown permissions are shown and left to the server" {
@@ -523,10 +538,10 @@ test "a message is pinned from its menu, shown from the panel and unpinned" {
     try app.waitText("Pin");
     try app.click("Pin");
     app.state.workspace.side_panel_tab = .pinned;
-    try app.waitText("Unpin");
-    try app.click("Show message");
+    try app.waitLabel("Unpin");
+    try app.clickLabel("Show message");
     try std.testing.expect(app.state.workspace.search.isTarget("$event0"));
-    try app.click("Unpin");
+    try app.clickLabel("Unpin");
     try app.waitText("No pinned messages in this room.");
     try std.testing.expectEqual(2, app.hub.count("PUT "));
 }
@@ -548,9 +563,9 @@ test "the timeline says who pinned which message, marks it, and leads to it" {
     try std.testing.expect(app.state.workspace.search.isTarget("$event0"));
     app.state.workspace.side_panel_tab = .details;
     try app.click("All pinned messages");
-    try app.waitText("Unpin");
+    try app.waitLabel("Unpin");
     // Taking the pin back adds no line.
-    try app.click("Unpin");
+    try app.clickLabel("Unpin");
     try app.waitText("No pinned messages in this room.");
     for (0..20) |_| {
         app.tester.settle(0.05);
@@ -587,18 +602,55 @@ test "making someone Admin warns that it cannot be undone, and name and join rul
     try app.waitText("Role: Admin");
     app.escape();
 
-    app.state.workspace.side_panel_tab = .details;
+    const ws = &app.state.workspace;
+    ws.manage(room, .general);
     app.frame();
-    try app.waitText("Edit name");
-    try app.click("Edit name");
-    app.state.workspace.moderation.name.set("Lobby");
+    // The field has the name from the start, and nothing to save.
+    try app.waitText("Topic");
+    try std.testing.expect(!app.tester.hasText("Save name") and !app.tester.hasText("Cancel"));
+    ws.moderation.name.set("Attic");
+    app.frame();
+    try std.testing.expect(app.tester.hasText("Save name"));
+    try app.click("Cancel");
+    app.frame();
+    try std.testing.expect(ws.moderation.name.text().len == 0 and !app.tester.hasText("Save name"));
+    ws.moderation.name.set("Lobby");
     app.frame();
     try app.click("Save name");
-    try app.waitText("Name: Lobby");
+    try app.waitText("Lobby");
+    for (0..4000) |_| {
+        app.frame();
+        if (std.mem.eql(u8, ws.moderation.state().?.name, "Lobby")) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    app.frame();
+    try std.testing.expect(!app.tester.hasText("Save name"));
+    // A change from elsewhere shows, but not over what is being typed.
+    ws.moderation.topic.set("half a topic");
+    app.frame();
+    try app.hub.setState(room, "m.room.name", "", alice, "{\"name\":\"Hall\"}");
+    try app.hub.setState(room, "m.room.topic", "", alice, "{\"topic\":\"theirs\"}");
+    for (0..4000) |_| {
+        app.frame();
+        if (std.mem.eql(u8, ws.moderation.name.text(), "Hall") and std.mem.eql(u8, ws.moderation.state().?.topic, "theirs")) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try std.testing.expectEqualStrings("half a topic", ws.moderation.topic.text());
+    // Escape forgets it, and only the next one closes the dialog.
+    app.escape();
+    app.frame();
+    try std.testing.expectEqualStrings("theirs", ws.moderation.topic.text());
+    try std.testing.expect(ws.managed_id != null);
+    app.escape();
+    try std.testing.expect(ws.managed_id == null);
+
+    ws.side_panel_tab = .details;
+    app.frame();
+    try app.waitText("Make public");
     try app.click("Make public");
     try std.testing.expect(app.tester.hasText("Anyone will be able to join this room. Make it public?"));
     try app.click("Confirm public");
-    try app.waitText("Join rule: Public");
+    try app.waitText("Make invite only");
 }
 
 test "the room settings open in a dialog, switch pages and leave the conversation as it was" {
@@ -653,15 +705,21 @@ test "the room settings name a restricted join rule and never calls an unloaded 
     try app.waitText("Banned users (1)");
     app.state.workspace.side_panel_tab = .details;
     app.frame();
-    try app.waitText("Join rule: Restricted");
+    try app.waitText("Restricted");
     app.state.workspace.side_panel_open = false;
     app.state.workspace.manage(room, .general);
     app.frame();
     try std.testing.expect(app.tester.hasText("Who can join"));
     // The card of that rule is the active one, and no other.
-    const active = app.tester.findText("Active").?;
-    const card = app.tester.findText("Space members").?;
-    try std.testing.expect(active.x > card.x and active.x < app.tester.findText("Invite only").?.x);
+    try app.waitText("Space members");
+    var cards: usize = 0;
+    for (app.tester.ctx.a11y_items.items) |item| {
+        for ([_]Text{ "Space members", "Public", "Ask to join", "Invite only" }) |label| if (std.mem.eql(u8, item.label, label)) {
+            cards += 1;
+            try std.testing.expectEqual(std.mem.eql(u8, label, "Space members"), item.selected);
+        };
+    }
+    try std.testing.expect(cards > 1);
     try app.click("Banned users");
     try std.testing.expect(!app.tester.hasText("No banned users in this room."));
     try app.waitText("Unban");

@@ -9,6 +9,7 @@ const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const MediaPlayer = @import("../MediaPlayer.zig");
+const Cover = @import("../Cover.zig");
 const Sound = @import("../Sound.zig");
 const Video = @import("../Video.zig");
 const ImageCache = @import("ImageCache.zig");
@@ -69,6 +70,10 @@ drawn: std.ArrayList(struct { id: u64, is_narrow: bool = false, video_width: ?f3
 posters: ?*ImageCache = null,
 /// The videos of this frame without theirs, for the owner to fetch. Borrowed for the frame.
 missing: std.ArrayList(Missing) = .empty,
+/// The covers to make, one after the other from the first on.
+covers: std.ArrayList(*CoverJob) = .empty,
+/// How long the videos are whose message does not say it, by clip source.
+lengths: std.AutoHashMapUnmanaged(u64, u64) = .empty,
 /// A call has the speaker.
 is_blocked: bool = false,
 /// The user wanted to play something meanwhile.
@@ -77,9 +82,42 @@ was_refused: bool = false,
 pub const Missing = struct { content: matrix.media_events.MediaContent, in_view: bool };
 const Playing = struct { source: matrix.media_events.Source, label: Text, is_video: bool };
 
+/// A video without a thumbnail has to be loaded for one, which a larger one is not worth.
+pub const max_cover_bytes = 16 * 1024 * 1024;
+const cover_prefix = "cover:";
+
+/// Makes a cover on its own thread. The action holds the video.
+const CoverJob = struct {
+    io: std.Io,
+    action: Inbox.Action,
+    key: []u8,
+    thread: ?std.Thread = null,
+    cancel: MediaPlayer.MediaBackend.Cancel = .init(false),
+    done: std.atomic.Value(bool) = .init(false),
+    result: ?Cover = null,
+
+    fn run(self: *CoverJob) void {
+        self.result = Cover.make(zeroing_gpa, self.io, self.action.outcome.?.media.bytes, &self.cancel) catch null;
+        self.done.store(true, .release);
+    }
+
+    fn deinit(self: *CoverJob) void {
+        self.cancel.store(true, .release);
+        if (self.thread) |thread| thread.join();
+        if (self.result) |cover| zeroing_gpa.free(cover.png);
+        self.action.deinit();
+        gpa.free(self.key);
+        gpa.destroy(self);
+    }
+};
+
 /// Stops the sound, waits for its helper and leaves nothing in memory. Before the worker goes away.
 pub fn deinit(self: *Playback) void {
     if (self.player) |*player| player.deinit();
+    for (self.covers.items) |job| job.cancel.store(true, .release);
+    for (self.covers.items) |job| job.deinit();
+    self.covers.deinit(gpa);
+    self.lengths.deinit(gpa);
     self.drawn.deinit(gpa);
     self.levels.deinit(gpa);
     self.missing.deinit(gpa);
@@ -100,6 +138,7 @@ pub fn begin(self: *Playback, c: *ui.Context, io: std.Io, worker: *Inbox.Worker)
         self.video = .{ .sound = &self.sound.?, .exe = self.sound.?.exe };
         self.videos = self.video.?.backend();
     }
+    self.takeCovers(c);
     const player = &self.player.?;
     if (self.room.w > 0) player.setFrameSize(pixels(c, self.room.w), pixels(c, self.room.h));
     self.room = .{ .w = 0, .h = 0 };
@@ -109,6 +148,37 @@ pub fn begin(self: *Playback, c: *ui.Context, io: std.Io, worker: *Inbox.Worker)
     self.seen = false;
     // Its row may not be there to ask for it.
     if (player.next_frame_s) |seconds| c.frameIn(seconds);
+}
+
+fn takeCovers(self: *Playback, c: *ui.Context) void {
+    while (self.covers.items.len > 0) {
+        const job = self.covers.items[0];
+        if (job.thread == null) job.thread = std.Thread.spawn(.{}, CoverJob.run, .{job}) catch null;
+        if (job.thread != null and !job.done.load(.acquire)) return c.frameIn(0.05);
+        if (self.posters) |cache| if (job.result) |cover| {
+            if (!cache.put(job.key, cover.png, "image/png")) cache.putBroken(job.key);
+            if (cover.duration_ms) |ms| self.lengths.put(gpa, hashOf(job.action.request.fetch_media.source), ms) catch {};
+        } else cache.putBroken(job.key);
+        _ = self.covers.orderedRemove(0);
+        job.deinit();
+        c.changed = true;
+    }
+}
+
+/// Whether what was loaded under this key is a video to take the cover from.
+pub fn isForCover(key: Text) bool {
+    return std.mem.startsWith(u8, key, cover_prefix);
+}
+
+/// Takes the action that loaded the video.
+pub fn makeCover(self: *Playback, io: std.Io, key: Text, action: Inbox.Action) void {
+    var owned = action;
+    const job = gpa.create(CoverJob) catch return owned.deinit();
+    job.* = .{ .io = io, .action = owned, .key = gpa.dupe(u8, key) catch {
+        gpa.destroy(job);
+        return owned.deinit();
+    } };
+    self.covers.append(gpa, job) catch job.deinit();
 }
 
 fn pixels(c: *const ui.Context, points: f32) u16 {
@@ -288,17 +358,17 @@ pub fn view(self: *Playback, c: *ui.Context, sys: design.System, m: Inbox.Messag
         const result = player_view.video(c, sys, now, .{
             .key = "player",
             .label = content.filename orelse content.body,
-            .duration_ms = if (info) |i| i.duration else null,
+            .duration_ms = (if (info) |i| i.duration else null) orelse self.lengths.get(hashOf(content.source)),
             .width = claimed[0],
             .height = claimed[1],
             .max = max,
             .poster = self.posterOf(&key, content),
             .volume_at = self.volume_at,
         });
-        if (self.posterSource(content)) |source| {
-            const cached = if (ImageCache.sourceKey(&key, source)) |k| if (result.visible) self.posters.?.get(k) else self.posters.?.peek(k) else "";
+        if (self.posters) |cache| if (posterKey(&key, content)) |k| {
+            const cached = if (result.visible) cache.get(k) else cache.peek(k);
             if (cached == null) self.missing.append(gpa, .{ .content = content, .in_view = result.visible }) catch {};
-        }
+        };
         if (is_active and result.visible) {
             self.see(c);
             if (!self.expanded) self.room = .{ .w = @max(self.room.w, stage.w), .h = @max(self.room.h, stage.h) };
@@ -420,8 +490,15 @@ fn see(self: *Playback, c: *ui.Context) void {
     if (!self.was_seen) c.frameIn(0);
 }
 
-fn posterSource(self: *const Playback, content: matrix.media_events.MediaContent) ?matrix.media_events.Source {
-    return if (self.posters == null) null else thumbnailOf(content);
+/// Where the picture of a video is in the cache. Null if it gets none.
+pub fn posterKey(buffer: []u8, content: matrix.media_events.MediaContent) ?Text {
+    if (thumbnailOf(content)) |source| return ImageCache.sourceKey(buffer, source);
+    // Of unknown size, it could be any.
+    const size = if (content.info) |info| info.size orelse return null else return null;
+    if (size > max_cover_bytes) return null;
+    @memcpy(buffer[0..cover_prefix.len], cover_prefix);
+    const key = ImageCache.sourceKey(buffer[cover_prefix.len..], content.source) orelse return null;
+    return buffer[0 .. cover_prefix.len + key.len];
 }
 
 /// The thumbnail that comes with a video.
@@ -434,8 +511,9 @@ pub fn thumbnailOf(content: matrix.media_events.MediaContent) ?matrix.media_even
 }
 
 fn posterOf(self: *const Playback, buffer: []u8, content: matrix.media_events.MediaContent) ?player_view.Video.Poster {
-    const key = ImageCache.sourceKey(buffer, self.posterSource(content) orelse return null) orelse return null;
-    const bytes = self.posters.?.peek(key) orelse return null;
+    const cache = self.posters orelse return null;
+    const key = posterKey(buffer, content) orelse return null;
+    const bytes = cache.peek(key) orelse return null;
     return if (bytes.len == 0) null else .{ .key = key, .bytes = bytes };
 }
 

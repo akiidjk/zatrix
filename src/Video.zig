@@ -28,6 +28,11 @@ pub fn backend(self: *Video) MediaBackend {
     return .{ .ctx = self, .vtable = &.{ .open = open, .step = step, .seek = seek, .output = setOutput, .position = position, .close = close } };
 }
 
+/// The same without the sound, which stays out of reach.
+pub fn silent(self: *Video) MediaBackend {
+    return .{ .ctx = self, .vtable = &.{ .open = openSilent, .step = step, .seek = seek, .output = setOutput, .position = position, .close = close } };
+}
+
 /// Nobody wanted pictures for so long that the way to the one of the clock is not worth it.
 const away_ms = 1000;
 
@@ -136,6 +141,11 @@ fn open(ctx: ?*anyopaque, bytes: Text, cancel: *const MediaBackend.Cancel) Error
     clip.sound = if (heard) |sound| sound.handle else null;
     const sound_ms = if (heard) |sound| sound.info.duration_ms orelse 0 else 0;
     return .{ .handle = clip, .info = .{ .has_audio = heard != null, .has_video = true, .duration_ms = if (length == 0) null else @max(length, sound_ms) } };
+}
+
+fn openSilent(ctx: ?*anyopaque, bytes: Text, cancel: *const MediaBackend.Cancel) Error!MediaBackend.Clip {
+    const clip, const length = try openPictures(@ptrCast(@alignCast(ctx.?)), bytes, cancel);
+    return .{ .handle = clip, .info = .{ .has_video = true, .duration_ms = if (length == 0) null else length } };
 }
 
 fn openPictures(self: *Video, bytes: Text, cancel: *const MediaBackend.Cancel) Error!struct { *Clip, u64 } {

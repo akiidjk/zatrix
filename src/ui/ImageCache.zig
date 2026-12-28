@@ -3,6 +3,8 @@
 //! so decrypted bytes are wiped on eviction and sign-out.
 const std = @import("std");
 const matrix = @import("matrix");
+const Cover = @import("../Cover.zig");
+const MediaPlayer = @import("../MediaPlayer.zig");
 const Recorder = @import("../Recorder.zig");
 const ui = @import("nanoui").ui;
 const session_mod = @import("../session.zig");
@@ -41,9 +43,11 @@ pub const StagedAttachment = struct {
     content_type: Text,
     width: ?u64 = null,
     height: ?u64 = null,
+    /// Of a video.
+    duration_ms: ?u64 = null,
     /// Of a voice message.
     voice: ?struct { duration_ms: u64, waveform: Recorder.Waveform } = null,
-    /// The file, for a preview. Null if it is no picture that can be shown.
+    /// The file or the cover of a video, for a preview. Null if it is nothing that can be shown.
     picture: ?[]u8 = null,
     /// Set while the picture is read and converted.
     loading: ?*Loading = null,
@@ -56,7 +60,10 @@ pub const StagedAttachment = struct {
 
     pub fn deinit(self: *StagedAttachment, gpa: std.mem.Allocator) void {
         for ([_]?[]u8{ self.bytes, self.picture }) |kept| if (kept) |bytes| session_mod.zeroing_gpa.free(bytes);
-        if (self.loading) |job| job.leave();
+        if (self.loading) |job| {
+            job.cancel.store(true, .release);
+            job.leave();
+        }
         gpa.free(self.path);
         gpa.free(self.filename);
         self.* = undefined;
@@ -64,7 +71,7 @@ pub const StagedAttachment = struct {
 
     /// Reads the picture on its own thread, as a disk can be slow. It comes through `poll`.
     pub fn loadPicture(self: *StagedAttachment, io: std.Io) void {
-        self.loading = Loading.start(io, self.path);
+        self.loading = Loading.start(io, self.path, self.msgtype == .video);
     }
 
     /// What the composer shows of it.
@@ -83,6 +90,7 @@ pub const StagedAttachment = struct {
         if (job.converted) {
             self.width = job.width;
             self.height = job.height;
+            self.duration_ms = job.duration_ms;
             self.converted = true;
         }
         job.leave();
@@ -92,23 +100,26 @@ pub const StagedAttachment = struct {
 };
 
 /// Reads a picture on its own thread, which nobody has to wait for, and converts one that NanoUI
-/// cannot draw.
+/// cannot draw. Of a video it makes the cover.
 const Loading = struct {
     io: std.Io,
     path: []u8,
+    is_video: bool,
+    cancel: MediaPlayer.MediaBackend.Cancel = .init(false),
     picture: ?[]u8 = null,
     converted: bool = false,
     width: ?u64 = null,
     height: ?u64 = null,
+    duration_ms: ?u64 = null,
     done: std.atomic.Value(bool) = .init(false),
     /// The thread and the attachment. The last to leave frees it.
     users: std.atomic.Value(u8) = .init(2),
 
     const z = session_mod.zeroing_gpa;
 
-    fn start(io: std.Io, path: Text) ?*Loading {
+    fn start(io: std.Io, path: Text, is_video: bool) ?*Loading {
         const self = z.create(Loading) catch return null;
-        self.* = .{ .io = io, .path = z.dupe(u8, path) catch {
+        self.* = .{ .io = io, .is_video = is_video, .path = z.dupe(u8, path) catch {
             z.destroy(self);
             return null;
         } };
@@ -128,6 +139,17 @@ const Loading = struct {
     }
 
     fn load(self: *Loading) !void {
+        if (self.is_video) {
+            const bytes = try std.Io.Dir.cwd().readFileAlloc(self.io, self.path, z, .limited(MediaPlayer.max_bytes));
+            defer z.free(bytes);
+            const cover = try Cover.make(z, self.io, bytes, &self.cancel);
+            self.picture = cover.png;
+            self.width = cover.width;
+            self.height = cover.height;
+            self.duration_ms = cover.duration_ms;
+            self.converted = true;
+            return;
+        }
         const bytes = try std.Io.Dir.cwd().readFileAlloc(self.io, self.path, z, .limited(max_entry_bytes));
         if (contentType(bytes) != null) {
             self.picture = bytes;

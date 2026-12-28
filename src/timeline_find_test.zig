@@ -152,7 +152,7 @@ test "All rooms takes the query to the full search, which is not sent before Ent
     try expectEqual(composer(&app), app.tester.ctx.focus);
 }
 
-test "another room starts without the find of the last one, and header and palette open it" {
+test "another room starts without the find of the last one, and the shortcut and the palette open it" {
     var app: App = undefined;
     try start(&app);
     defer app.deinit();
@@ -163,7 +163,8 @@ test "another room starts without the find of the last one, and header and palet
     try expect(!workspace.find.is_open);
     try expectEqualStrings("", workspace.find.query.text());
 
-    try app.clickLabel("Find in this room (Ctrl+F)");
+    _ = app.tester.shortcut(.{ .key = 'f', .cmd = true });
+    app.frame();
     try expect(workspace.find.is_open);
     try expectEqual(workspace.find.query.last_id, app.tester.ctx.focus);
     app.escape();

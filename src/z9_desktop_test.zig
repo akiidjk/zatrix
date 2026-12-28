@@ -236,15 +236,18 @@ const Screen = enum {
     manage_members,
     manage_permissions,
     manage_requests,
-    manage_invite,
     manage_banned,
+    invite,
+    header_menu,
+    composer_menu,
+    profile_card,
     member_card,
     call_room,
     call_messages,
 
     fn needsServer(self: Screen) bool {
         return switch (self) {
-            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_invite, .manage_banned, .member_card, .message_menu, .spelling, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .poll, .location, .live_location, .export_chat, .report, .threads, .new_message, .sign_out, .add_email, .add_phone, .link_device, .link_code, .call_room, .call_messages => true,
+            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_banned, .invite, .composer_menu, .member_card, .message_menu, .spelling, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .poll, .location, .live_location, .export_chat, .report, .threads, .new_message, .sign_out, .add_email, .add_phone, .link_device, .link_code, .call_room, .call_messages => true,
             else => false,
         };
     }
@@ -328,7 +331,14 @@ const Screen = enum {
             .manage_members => ws.manage(id, .members),
             .manage_permissions => ws.manage(id, .permissions),
             .manage_requests => ws.manage(id, .requests),
-            .manage_invite => ws.manage(id, .invite),
+            .invite => ws.invite.open(c, id),
+            .header_menu => ws.more_menu.open(c, "hdr-more"),
+            .composer_menu => ws.more_menu.open(c, "cmp-more"),
+            .profile_card => {
+                // A narrow window has the button below the room list.
+                if (c.size.w < design.space.compact_breakpoint) ws.show_room = false;
+                ws.profile_card.open(c);
+            },
             .manage_banned => ws.manage(id, .banned),
             .member_card => ws.moderation.open(c, bob),
             .call_room, .call_messages => {
@@ -351,6 +361,7 @@ const Screen = enum {
             t.settle(0.1);
         }
         ws.main_view = .timeline;
+        ws.show_room = true;
         ws.room_filter = .all;
         ws.pending_select = std.heap.c_allocator.dupe(u8, home) catch null;
         ws.side_panel_open = false;
@@ -744,7 +755,7 @@ test "from right to left, the window is turned around at every width, and nothin
         t.resize(width, 720);
         p.frame();
         // Of the shell, the header, and a message.
-        const labels = [_]Text{ "Media and files", "Next theme", "@sam:example.org" };
+        const labels = [_]Text{ if (width < design.space.compact_breakpoint) "Media and files" else "More about this room", "Next theme", "@sam:example.org" };
         var before: [labels.len]ui.Rect = undefined;
         for (labels, &before) |label, *rect| rect.* = (try find(t, label)).rect;
         const text = t.findText("They follow the notes from yesterday.").?;
