@@ -1,8 +1,8 @@
 # Release Procedure
 
-Zatrix publishes archives with end-to-end encryption (`-Dcrypto=true`) for Linux, Windows and macOS through GitHub Actions (`.github/workflows/release.yml`).
+Zatrix publishes archives with end-to-end encryption (`-Dcrypto=true`) and drawn formulas (`-Dmath=true`) for Linux, Windows and macOS through GitHub Actions (`.github/workflows/release.yml`).
 
-The encryption library is a Rust `cdylib` that only builds natively, so each target builds in `ReleaseSafe` mode on its own runner:
+The encryption library and the one for formulas (`native/ratex`) are Rust `cdylib`s that only build natively, so each target builds in `ReleaseSafe` mode on its own runner:
 
 | Target | Runner | Archive |
 | --- | --- | --- |
@@ -13,9 +13,9 @@ The encryption library is a Rust `cdylib` that only builds natively, so each tar
 | macOS Apple Silicon | `macos-latest` | `zatrix_<version>_darwin_arm64.tar.gz` |
 | macOS Intel | `macos-15-intel` | `zatrix_<version>_darwin_amd64.tar.gz` |
 
-Each archive holds the binary, the encryption library beside it, `LICENSE`, `README.md` and `CHANGELOG.md`. `licenses` (`share/licenses` in the build) has the notices of libwebp, libopus, miniaudio and the Unicode emoji data, which are part of the binary.
+Each archive holds the binary, the two libraries beside it, `LICENSE`, `README.md` and `CHANGELOG.md`. `licenses` (`share/licenses` in the build) has the notices of libwebp, libopus, miniaudio and the Unicode emoji data, which are part of the binary, and of the KaTeX fonts (SIL Open Font License), which are part of the library for formulas.
 
-To decode sound, Zatrix starts its own binary again with `--decode-sound`, so there is no second program to package. For MP4 and WebM files the arguments are `--decode-system-sound` and, for pictures, `--decode-system-video`. The helper needs what the binary needs to start: the encryption library has to be found without environment variables such as `LD_LIBRARY_PATH`, because the helper gets none. A package that confines Zatrix must allow it to start itself and to add seccomp filters. On Linux, sound comes out through PulseAudio (also that of PipeWire) or ALSA, whose libraries are loaded when the first clip plays. Each job unpacks its archive, removes the build directories and renders one frame with the unpacked binary.
+To decode sound, Zatrix starts its own binary again with `--decode-sound`, so there is no second program to package. For MP4 and WebM files the arguments are `--decode-system-sound` and, for pictures, `--decode-system-video`. The helper needs what the binary needs to start: both libraries have to be found without environment variables such as `LD_LIBRARY_PATH`, because the helper gets none. A package that confines Zatrix must allow it to start itself and to add seccomp filters. On Linux, sound comes out through PulseAudio (also that of PipeWire) or ALSA, whose libraries are loaded when the first clip plays. Each job unpacks its archive, removes the build directories and renders one frame with the unpacked binary.
 
 Linux archives are built on Ubuntu 22.04 and support glibc 2.35 or later. Each Linux job logs the newest glibc symbol version it needs. When GitHub retires those runners, a newer image raises this minimum: update this page and the release notes text.
 
@@ -39,7 +39,7 @@ A package can recommend, but need not require:
 
 ## Known gaps
 
-- Archives ship no third-party notices for the Rust crates statically linked into the encryption library, or for other bundled dependencies.
+- Archives ship no third-party notices for the Rust crates statically linked into the two libraries, or for other bundled dependencies.
 - The archives have no calls. They are built with `-Dcalls=off`, the default, as the adapter for WebRTC in `native/rtc` is a scaffold. A release with calls has to ship `zatrix-rtc-peer` beside the binary, with a pinned WebRTC revision and its notices. For call rooms the same holds for `zatrix-rtc-sfu` with the adapter in `native/rtc/livekit`, which no default build makes and nothing starts yet.
 - macOS and Windows binaries are not signed or notarized.
 - The macOS archives hold a bare binary and no app bundle, so they have no desktop notifications.

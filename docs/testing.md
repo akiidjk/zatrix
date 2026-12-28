@@ -84,6 +84,10 @@ Headless tests cover the dark default, switching presets, keeping the username a
 
 Tests and previews never open the dictionary of the system for the app: `Spellcheck.opener` is null there, or a `spellcheck.Fake`. One test opens Enchant with a dictionary in a temporary `ENCHANT_CONFIG_DIR`, so it neither reads nor changes the words of the user, and is skipped without the library or its provider for Hunspell. Another asks the dictionary of macOS or Windows, where there is one, and adds no word. Check by hand on each system: the marks, a suggestion, and that an added word is known to other programs.
 
+## Formulas
+
+`src/math_test.zig` checks when formulas are drawn, kept and forgotten, with a drawer of its own, so it needs no Rust. `zig build ci -Dmath=true` builds `native/ratex` with Cargo and also draws with the real library. It needs `rustup` and a native build for Linux with glibc, macOS or Windows. The default build leaves it out to stay fast. Tests of the app show formulas as text unless they set `Workspace.math.draw`. Run `cargo test --locked` in `native/ratex` for the limits, bad arguments and hostile sources. Look at real formulas on each system, on a dense and on an ordinary screen.
+
 ## Languages, native behavior and accessibility
 
 `src/z9_desktop_test.zig` opens every main screen, settings page, menu and dialog in both languages and several widths. It fails on a control without a name or a stop for Tab, a text left in English, and one that is cut off. Add a new screen to `Screen` there. A new text needs a line in `src/italian.zig`, or the build fails.

@@ -6,6 +6,7 @@ const design = @import("../design.zig");
 const Markdown = @import("../client/Markdown.zig");
 const DeepLink = @import("../client/DeepLink.zig");
 const Highlight = @import("Highlight.zig");
+const MathCache = @import("MathCache.zig");
 const Segment = @import("../client/Spoilers.zig").Segment;
 const Block = Markdown.Block;
 const Text = []const u8;
@@ -151,14 +152,31 @@ fn draw(c: *ui.Context, sys: design.System, blocks: []const Block, plain: ui.Tex
                 box.end();
             },
             .math => |tex| {
-                ui.key(c, "math");
-                const box = ui.div(c).wFull().px(10).py(8).rounded(design.radii.sm).bg(sys.tokens.surface_low);
+                ui.key(c, c.print("math:{d}", .{index}));
+                const box = ui.div(c).column().wFull().px(10).py(8).rounded(design.radii.sm).bg(sys.tokens.surface_low);
+                const place = c.rects.get(c.node(box.index).id);
+                // Drawn once the next frame knows that it is seen.
+                if (place == null and sys.math != null) c.frameIn(0);
+                const picture = if (sys.math) |math| math.find(c, tex, true, plain.size * 1.2, plain.color orelse sys.theme.text, isSeen(c, place)) else null;
                 var bigger = plain;
                 bigger.size *= 1.2;
                 bigger.family = math_fonts;
                 bigger.text_align = .center;
                 bigger.leading = 1.3;
-                ui.text(c, block.text, bigger);
+                if (picture) |drawn| {
+                    const room = if (place) |r| @max(1, r.w - 20) else drawn.w;
+                    const shrink = @min(1, room / drawn.w);
+                    const inner = ui.div(c).row().wFull().h(drawn.h * shrink);
+                    // Lies unseen behind the picture and as large, so that selecting that copies the source.
+                    const source = ui.div(c).absolute().size(room, drawn.h * shrink).clip();
+                    const lines: f32 = @floatFromInt(std.mem.countScalar(u8, tex, '\n') + 1);
+                    const fitting = plain.size * drawn.w * shrink / @max(1, c.text.width(tex, .{ .size = plain.size }));
+                    ui.text(c, tex, .{ .size = std.math.clamp(@floor(fitting), 1, plain.size), .color = .transparent, .wrap = true, .text_align = .center, .line_height = drawn.h * shrink / lines });
+                    source.end();
+                    ui.div(c).w((room - drawn.w * shrink) / 2).end();
+                    drawn.show(c, shrink);
+                    inner.end();
+                } else ui.text(c, block.text, bigger);
                 box.end();
                 // The source is what a screen reader can spell out.
                 ui.access.describe(c, box.index, .{ .role = .group, .label = sys.fmt(c, "Formula: {s}", .{tex}) });
@@ -197,9 +215,17 @@ fn code(c: *ui.Context, sys: design.System, language: Text, text: Text, style: u
 /// A text of custom emojis alone shows them larger.
 const large = 2;
 
-/// The text of a block with room for its custom emojis, whose pictures go over it. NanoUI has none in
-/// a text. One that is not loaded shows its name.
-fn withEmotes(c: *ui.Context, sys: design.System, block: Block, wanted: ui.TextStyle) error{OutOfMemory}!void {
+fn isSeen(c: *ui.Context, place: ?ui.Rect) bool {
+    const r = place orelse return false;
+    return r.y < c.size.h and r.y + r.h > 0;
+}
+
+/// A taller formula in a line shows as text.
+const max_inline_height = 8;
+
+/// The text of a block with room for its custom emojis and formulas, whose pictures go over it. NanoUI
+/// has none in a text. An emoji that is not loaded shows its name, and a formula its signs.
+fn withObjects(c: *ui.Context, sys: design.System, block: Block, wanted: ui.TextStyle) error{OutOfMemory}!void {
     const a = c.alloc();
     var style = wanted;
     const box = ui.div(c).column().wFull();
@@ -207,11 +233,18 @@ fn withEmotes(c: *ui.Context, sys: design.System, block: Block, wanted: ui.TextS
     // As of the last frame. A row that was not in it asks for another one.
     const old = c.rects.get(c.node(box.index).id);
     if (old == null) c.frameIn(0);
-    const seen = if (old) |r| r.y < c.size.h and r.y + r.h > 0 else false;
+    const seen = isSeen(c, old);
+    const base = c.text.font(style);
+    const blank = "\u{a0}";
+    // Many together, as their distance is rounded.
+    const blank_w = c.text.width(std.mem.asBytes(&@as([16][blank.len]u8, @splat(blank.*))), style) / 16;
+    // How far pictures of formulas reach above and below the line that the text stands on.
+    var above = base.ascent;
+    var below = base.descent;
 
     var text: std.ArrayList(u8) = .empty;
     var runs: std.ArrayList(Markdown.Run) = .empty;
-    var pictures: std.ArrayList(struct { url: Text, name: Text, start: usize }) = .empty;
+    var pictures: std.ArrayList(struct { url: Text, name: Text, start: usize, math: ?MathCache.Picture = null }) = .empty;
     var at: usize = 0;
     var alone = true;
     for (block.runs) |run| {
@@ -221,6 +254,22 @@ fn withEmotes(c: *ui.Context, sys: design.System, block: Block, wanted: ui.TextS
         var next = run;
         next.start = text.items.len;
         const name = block.text[run.start..run.end];
+        // Within a link, it stays text that can be clicked.
+        if (run.object == .math and run.url == null and blank_w > 0) if (sys.math) |math| {
+            const drawn = math.find(c, run.object.math, false, style.size * 1.1, style.color orelse sys.theme.text, seen);
+            if (drawn) |picture| if ((old == null or picture.w <= old.?.w) and picture.h <= style.size * max_inline_height) {
+                for (0..@intFromFloat(@ceil(picture.w / blank_w))) |_| try text.appendSlice(a, blank);
+                next.end = text.items.len;
+                next.url = run.object.math;
+                next.look = .{};
+                try pictures.append(a, .{ .url = "", .name = sys.fmt(c, "Formula: {s}", .{run.object.math}), .start = next.start, .math = picture });
+                try text.appendSlice(a, "\u{200a}");
+                try runs.append(a, next);
+                above = @max(above, picture.baseline);
+                below = @max(below, picture.h - picture.baseline);
+                continue;
+            };
+        };
         const loaded = if (run.object == .emote) if (sys.pictures) |from| from.emoteEntry(c, run.object.emote, seen) != null else false else false;
         // Blanks that no line breaks between.
         try text.appendSlice(a, if (loaded) "\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}" else name);
@@ -237,11 +286,14 @@ fn withEmotes(c: *ui.Context, sys: design.System, block: Block, wanted: ui.TextS
     try text.appendSlice(a, block.text[at..]);
     if (std.mem.trim(u8, block.text[at..], " \n").len > 0) alone = false;
     if (alone) style.size *= large;
+    // What a line has more than its font goes half above and half below.
+    const more = @max(above - base.ascent, below - base.descent - base.leading / 2);
+    const line_height = base.lineHeight() + 2 * @ceil(@max(0, more));
+    if (more > 0) style.line_height = line_height / c.text.zoom;
 
     const index: u32 = @intCast(c.nodes.items.len);
     styled(c, sys, .{ .kind = block.kind, .text = text.items, .runs = runs.items }, style);
     if (old == null) return;
-    const from = sys.pictures orelse return;
     for (c.node(index).content.text.links) |link| {
         const picture = for (pictures.items) |picture| {
             if (picture.start == link.start) break picture;
@@ -257,17 +309,30 @@ fn withEmotes(c: *ui.Context, sys: design.System, block: Block, wanted: ui.TextS
             c.frameIn(0);
             continue;
         };
+        if (picture.math) |drawn| {
+            const baseline = place.y + (line_height - base.lineHeight()) / 2 + base.leading / 2 + base.ascent;
+            ui.key(c, c.print("math:{d}", .{link.start}));
+            const over = ui.div(c).absolute().offset(place.x - old.?.x + (place.w - drawn.w) / 2, baseline - drawn.baseline - old.?.y).size(drawn.w, drawn.h);
+            drawn.show(c, 1);
+            over.end();
+            continue;
+        }
         const h = @min(place.h * 1.1, style.size * 1.6);
         ui.key(c, c.print("emote:{d}", .{link.start}));
         const over = ui.div(c).absolute().offset(place.x - old.?.x, place.y - old.?.y + (place.h - h) / 2).size(place.w, h).center();
-        _ = from.emote(c, picture.url, place.w, h, seen);
+        _ = sys.pictures.?.emote(c, picture.url, place.w, h, seen);
         over.end();
     }
 }
 
 fn rich(c: *ui.Context, sys: design.System, block: Block, style: ui.TextStyle) void {
-    for (block.runs) |run| if (run.object == .emote) return withEmotes(c, sys, block, style) catch ui.text(c, block.text, style);
+    for (block.runs) |run| if (run.object == .emote or run.object == .math and sys.math != null) return withObjects(c, sys, block, style) catch ui.text(c, block.text, style);
     styled(c, sys, block, style);
+}
+
+/// A formula with its own source for a link, which leads nowhere.
+fn isDrawn(run: Markdown.Run) bool {
+    return run.object == .math and run.url != null and run.url.?.ptr == run.object.math.ptr;
 }
 
 fn styled(c: *ui.Context, sys: design.System, block: Block, style: ui.TextStyle) void {
@@ -283,12 +348,12 @@ fn styled(c: *ui.Context, sys: design.System, block: Block, style: ui.TextStyle)
         .strike = run.look.strike,
         .mono = run.look.code,
         .background = if (run.look.code) sys.tokens.surface_highest else null,
-        .underline = run.url != null and run.object != .emote,
+        .underline = run.url != null and run.object != .emote and !isDrawn(run),
         .color = if (run.url != null) link_color else null,
-        .family = if (run.object == .math) math_fonts else null,
+        .family = if (run.object == .math and !isDrawn(run)) math_fonts else null,
         .link = run.url,
     };
-    if (ui.richTextInteractive(c, block.text, list, style, .{ .tooltip = .{} }).clicked) |index| if (block.runs[index].object != .emote) follow(c, sys, block.runs[index].url.?);
+    if (ui.richTextInteractive(c, block.text, list, style, .{ .tooltip = .{} }).clicked) |index| if (block.runs[index].object != .emote and !isDrawn(block.runs[index])) follow(c, sys, block.runs[index].url.?);
 }
 
 /// Opens a link that was clicked, in the app if it leads to somewhere in Matrix.

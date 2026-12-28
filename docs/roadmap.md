@@ -40,10 +40,10 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | Spoilers | Done | Render and reveal spoiler spans (`data-mx-spoiler`) inline alongside `/spoiler` composition. |
 | Event source & reporting | Done | Inspect raw event JSON ("View Source") and report abusive messages or users to the homeserver. |
 | Mark room as unread | Done | Toggle unread state per room (`m.marked_unread`, MSC2867) synced across clients. |
-| LaTeX math | Done | Render `data-mx-maths` as native text, and compose with `$…$` and `$$…$$` (MSC2191). |
+| LaTeX math | Done | Render `data-mx-maths` with RaTeX and the KaTeX fonts (`-Dmath=true`) or as Unicode text, and compose with `$…$` and `$$…$$` (MSC2191). |
 | Stickers & custom emoji | Done | Send and display stickers (`m.sticker`) and custom emojis from the packs of the account and of rooms (MSC2545), also as reactions. |
 | Location sharing | Done | Share and show places and live locations (`m.location`, MSC3488, MSC3489, MSC3672) in plain and encrypted rooms. |
-| Composer spellcheck | Done | Misspelled words underlined in the message, edit and thread composers with suggestions, add to dictionary and ignore, using Enchant, NSSpellChecker or the Windows spell checker (not yet tried on a real macOS or Windows desktop). |
+| Composer spellcheck | Done | Misspelled words underlined in the message, edit and thread composers with suggestions, add to dictionary and ignore, leaving out formulas and `:shortcodes:`, using Enchant, NSSpellChecker or the Windows spell checker (not yet tried on a real macOS or Windows desktop). |
 
 ### Rooms, Spaces & safety
 
