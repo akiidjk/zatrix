@@ -1157,11 +1157,11 @@ fn confirmSignOut(tester: *ui.Tester) !void {
     if (!tester.hasText("Sign out?")) return error.SignOutWithoutQuestion;
     // Wait for the async device/backup risk check to settle so the confirm button does not shift mid-click.
     const io = std.Io.Threaded.global_single_threaded.io();
-    for (0..200) |_| {
+    for (0..1000) |_| {
         if (!tester.hasText("Still checking your devices and your key backup…")) break;
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
         tester.settle(0.05);
-    }
+    } else return error.Timeout;
     if (!tester.hasText("Sign out?")) return error.SignOutWithoutQuestion;
     try tester.clickText(if (tester.hasText("Sign out anyway")) "Sign out anyway" else "Sign out");
 }
@@ -2225,7 +2225,7 @@ test "UI send enqueues, sends, reconciles without duplicates, and handles failed
         tester.settle(0.05);
         if (!tester.hasText("Will fail")) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
-    }
+    } else return error.Timeout;
     try std.testing.expect(!tester.hasText("Will fail"));
 }
 
@@ -2480,7 +2480,7 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
         if (state.workspace.reader.messages.items.len == 70) frames_after += 1;
         if (frames_after == 10) break;
         try std.Io.sleep(io, .fromMilliseconds(3), .awake);
-    }
+    } else return error.Timeout;
     tester.settle(0.2);
     try std.testing.expectEqual(@as(usize, 70), state.workspace.reader.messages.items.len);
     const anchor_after_prepend = tester.findText("Msg 20") orelse return error.TextNotFound;
@@ -2514,7 +2514,7 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
         tester.settle(0.05);
         if (state.workspace.reader.messages.items.len == 72) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
-    }
+    } else return error.Timeout;
     tester.settle(0.2);
     try std.testing.expectEqual(@as(usize, 72), state.workspace.reader.messages.items.len);
     const anchor_after_live = tester.findText(anchor_lbl) orelse return error.TextNotFound;
@@ -2563,7 +2563,7 @@ test "timeline preserves scroll and unread across room switches, compact resize,
                 if (mode == 2) {
                     // Hold steady as an idle long-poll after sw_2 so worker does not spin db.save
                     // while the test injects a Reader-only cache failure on room return.
-                    for (0..300) |_| {
+                    for (0..1200) |_| {
                         if (s.stopping.load(.acquire) or s.mode.load(.acquire) != 2) break;
                         std.Io.sleep(s.io, .fromMilliseconds(50), .awake) catch break;
                     }
@@ -2650,7 +2650,7 @@ test "timeline preserves scroll and unread across room switches, compact resize,
         tester.settle(0.05);
         if (state.workspace.reader.messages.items.len == 43) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
-    }
+    } else return error.Timeout;
     tester.settle(0.2);
     try std.testing.expect(rs_a.rows.unreadRow() != null);
     try std.testing.expect(tester.hasText("Jump to latest (2 new)"));
@@ -2658,20 +2658,24 @@ test "timeline preserves scroll and unread across room switches, compact resize,
     // Resize into compact mode (< 700) and back (>= 700): scroll_id and reading state stay intact.
     state.workspace.show_room = true;
     tester.resize(620, 500);
+    tester.ctx.changed = true;
     tester.settle(0.2);
     try std.testing.expectEqual(scroll_id_a, state.workspace.room_states.getPtr("!rooma:matrix.test").?.scroll_id);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id_a));
     try std.testing.expect(tester.hasText("Jump to latest (2 new)"));
 
     tester.resize(1040, 500);
+    tester.ctx.changed = true;
     tester.settle(0.2);
     try std.testing.expectEqual(scroll_id_a, state.workspace.room_states.getPtr("!rooma:matrix.test").?.scroll_id);
     try std.testing.expect(!ui.scrollAtEnd(&tester.ctx, scroll_id_a));
 
     // Switch to Room B, then let the first read back in Room A fail; Reload must restore
     // Room A's saved scroll offset and unread boundary intact.
+    try waitText(&state, &tester, "Room B");
     try tester.clickText("Room B");
     try waitText(&state, &tester, "RoomB hello");
+    try waitText(&state, &tester, "Room A");
     state.data_root = "relative/bad/path";
     try tester.clickText("Room A");
     try waitText(&state, &tester, "Could not refresh messages");
@@ -2788,7 +2792,7 @@ test "live sync burst of 55 messages keeps scrolled-up anchor without eviction a
         tester.settle(0.05);
         if (state.workspace.reader.messages.items.len >= 100) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
-    }
+    } else return error.Timeout;
     tester.settle(0.2);
     const anchor_after = tester.findText("Msg 20") orelse return error.TextNotFound;
     try std.testing.expect(@abs(anchor_after.y - anchor_before.y) <= 2.0);
@@ -2959,7 +2963,7 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
         tester.settle(0.05);
         if (state.workspace.reader.messages.items.len >= 55) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
-    }
+    } else return error.Timeout;
     tester.settle(0.2);
     try std.testing.expect(rs.rows.unreadRow() != null);
     try std.testing.expect(tester.hasText("Jump to latest (55 new)"));
@@ -2975,7 +2979,7 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
         tester.settle(0.05);
         if (state.workspace.reader.messages.items.len >= 110) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
-    }
+    } else return error.Timeout;
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Jump to latest (110 new)"));
 }
@@ -3650,7 +3654,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         if (state.workspace.staged_attachment.?.width != null) break;
         tester.settle(0.05);
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-    }
+    } else return error.Timeout;
     // The size goes with the message, so others can keep room for the picture.
     try std.testing.expectEqual(@as(?u64, png_width), state.workspace.staged_attachment.?.width);
     try std.testing.expectEqual(@as(?u64, png_height), state.workspace.staged_attachment.?.height);
@@ -3712,7 +3716,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         }
         if (state.workspace.image_cache.contains("mxc://matrix.test/z7img") and saw_image) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
-    }
+    } else return error.Timeout;
     try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
     try std.testing.expect(saw_image);
     try std.testing.expect(tester.hasText("Download finished"));
@@ -3725,7 +3729,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         tester.settle(0.05);
         if (tmp.dir.access(io, "downloaded.png", .{})) |_| break else |_| {}
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
-    }
+    } else return error.Timeout;
     const disk_bytes = try tmp.dir.readFileAlloc(io, "downloaded.png", gpa, .limited(16384));
     defer gpa.free(disk_bytes);
     try std.testing.expectEqualSlices(u8, png_bytes, disk_bytes);
@@ -3739,7 +3743,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         try std.testing.expect(!tester.hasText("Downloading…"));
         if (state.workspace.image_cache.contains("mxc://matrix.test/z7img")) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-    }
+    } else return error.Timeout;
     try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
     state.workspace.settings.show_typing = false;
 
@@ -3761,7 +3765,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         tester.settle(0.05);
         if (state.workspace.image_cache.contains("mxc://matrix.test/z7img")) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-    }
+    } else return error.Timeout;
     try std.testing.expect(state.workspace.image_cache.contains("mxc://matrix.test/z7img"));
 
     // 6. Sign out wipes image cache and transfer list.
@@ -3788,7 +3792,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         if (state.workspace.staged_attachment.?.width != null) break;
         tester.settle(0.05);
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-    }
+    } else return error.Timeout;
     try std.testing.expectEqual(@as(?u64, 20), state.workspace.staged_attachment.?.width);
     try std.testing.expectEqual(@as(?u64, 60), state.workspace.staged_attachment.?.height);
 
@@ -3801,7 +3805,7 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
         tester.settle(0.05);
         if (state.workspace.staged_attachment.?.picture != null) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-    }
+    } else return error.Timeout;
     tester.ctx.changed = true;
     tester.settle(0.1);
     const staged = state.workspace.staged_attachment.?;
@@ -3904,7 +3908,7 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
         tester.settle(0.05);
         if (stats.read_markers.load(.acquire) >= 1) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
-    }
+    } else return error.Timeout;
     try std.testing.expectEqual(@as(usize, 1), stats.read_markers.load(.acquire));
 
     // Toggle show_typing off -> hides typing indicator and suppresses outgoing typing.
@@ -3926,7 +3930,7 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
         tester.settle(0.05);
         if (stats.typing_true.load(.acquire) >= 1) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
-    }
+    } else return error.Timeout;
     try std.testing.expectEqual(@as(usize, 1), stats.typing_true.load(.acquire));
     draft.set("");
     tester.ctx.changed = true;
@@ -3934,7 +3938,7 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
         tester.settle(0.05);
         if (stats.typing_false.load(.acquire) >= 1) break;
         try std.Io.sleep(io, .fromMilliseconds(15), .awake);
-    }
+    } else return error.Timeout;
     try std.testing.expectEqual(@as(usize, 1), stats.typing_false.load(.acquire));
 
     // Live Pinned tab displays resolved pinned message body.
@@ -3972,7 +3976,7 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
         tester.settle(0.05);
         if (stats.leaves.load(.acquire) > 0) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-    }
+    } else return error.Timeout;
     try std.testing.expectEqual(@as(usize, 1), stats.leaves.load(.acquire));
 }
 
@@ -4606,9 +4610,15 @@ test "a failed Space listing can be retried, and a late one is ignored" {
     try s.wait("Loading rooms…");
     s.home();
     s.explore();
+    // The work step that runs has the late listing, which `hasPendingActions` no longer counts.
+    const worker = &s.state.workspace.worker;
+    try std.testing.expect(worker.active_job == .work);
     s.hub.hold.store(false, .release);
-    s.tester.settle(1);
-    try std.Io.sleep(s.state.io, .fromMilliseconds(200), .awake);
+    for (0..4000) |_| {
+        s.tester.settle(0.05);
+        if (!worker.hasPendingActions() and worker.active_job != .work) break;
+        try std.Io.sleep(s.state.io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
     s.tester.settle(0.5);
     try std.testing.expect(!s.has("Open lab"));
     try std.testing.expectEqual(0, s.state.workspace.spaces.listing.rooms.items.len);

@@ -270,7 +270,7 @@ test "a voice call has a bar in the other rooms, and keeps recordings and clips 
         app.base.frame();
         if (ws.voices.recorder == null) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-    }
+    } else return error.Timeout;
     try press(t, "Record a voice message");
     try expect(ws.voices.recorder == null and t.hasText("Not possible during a call."));
     try expect(ws.playback.is_blocked and !ws.voices.toggle(room));
@@ -337,7 +337,7 @@ test "a notification of a call names nobody unless the user wants that, and goes
             app.base.frame();
             if (app.notes.shown.items.len == n and !app.base.state.workspace.notifications.isBusy()) break;
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-        }
+        } else return error.Timeout;
         try expectEqual(n, app.notes.shown.items.len);
         const note = app.notes.shown.items[n - 1];
         try expectEqualStrings(want.summary, note.summary);
@@ -349,7 +349,7 @@ test "a notification of a call names nobody unless the user wants that, and goes
             app.base.frame();
             if (app.notes.closed.items.len == n) break;
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-        }
+        } else return error.Timeout;
         try expectEqual(n, app.notes.closed.items.len);
     }
     t.ctx.input.window_active = true;
@@ -377,7 +377,7 @@ test "signing out stops the capture at once, tells the peer, and hears nothing m
         if (!t.hasText("Still checking your devices and your key backup…")) break;
         app.base.frame();
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-    }
+    } else return error.Timeout;
     try t.clickText(if (t.hasText("Sign out anyway")) "Sign out anyway" else "Sign out");
     try expect(!app.fake.isCapturing() and !app.fake.hasPixels() and app.fake.is_closed);
     try expect(app.calls().engine == null and app.calls().tracks.items.len == 0);
@@ -388,7 +388,7 @@ test "signing out stops the capture at once, tells the peer, and hears nothing m
         t.settle(0.05);
         if (state.session == null and state.pending == null) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-    }
+    } else return error.Timeout;
     try expect(state.session == null and state.leaving == null);
     try expectEqual(1, app.base.hub.count("/send/m.call.hangup/"));
     try expectEqual(1, app.base.hub.count("/logout"));
@@ -412,7 +412,7 @@ test "signing out does not wait for a server that is slow with the hangup" {
         if (!app.t().hasText("Still checking your devices and your key backup…")) break;
         app.base.frame();
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
-    }
+    } else return error.Timeout;
     try app.t().clickText(if (app.t().hasText("Sign out anyway")) "Sign out anyway" else "Sign out");
     try expect(state.leaving != null and app.t().hasText("Signing out…"));
     app.base.frame();
@@ -431,11 +431,11 @@ test "a quiet app has no engine, no deadline and nothing to redraw" {
     try expect(calls.engine == null and calls.nextDeadline() == null and app.fake.log.items.len == 0);
     try app.place("Start a video call");
     // Only what the call still has to send could be due.
-    for (0..100) |_| {
+    for (0..1000) |_| {
         if (calls.nextDeadline() == null) break;
         app.base.frame();
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
-    }
+    } else return error.Timeout;
     try expectEqual(null, calls.nextDeadline());
     const asked = app.fake.log.items.len;
     for (0..50) |_| {

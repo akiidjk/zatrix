@@ -8,6 +8,7 @@ const FakeEngine = @import("calls/FakeEngine.zig");
 const NativeEngine = @import("calls/NativeEngine.zig");
 const Devices = @import("calls/Devices.zig");
 const RtcHelperHost = @import("calls/RtcHelperHost.zig");
+const Sound = @import("Sound.zig");
 const c = @import("rtc_adapter");
 const rtc_peer_exe = @import("build_options").rtc_peer_exe;
 const io = std.testing.io;
@@ -196,6 +197,7 @@ test "without a helper native calls are unavailable, and closing twice is fine" 
     try testing.expectEqual(null, engine.acquire(1));
     native.path = "/nonexistent/zatrix-rtc-peer";
     try testing.expectError(error.Unavailable, engine.submit(.{ .open_peer = .{ .session = 1 } }));
+    try Sound.expectNoHelper();
     engine.shutdown(io);
     engine.shutdown(io);
     try testing.expectError(error.Closed, engine.submit(.enumerate));
