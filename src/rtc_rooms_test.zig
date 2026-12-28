@@ -581,7 +581,7 @@ test "rtc_rooms: the menu of a Space creates a call room, which every list marks
     try app.click("Create in this Space");
     for (0..4000) |_| {
         app.frame();
-        if (!ws.create.is_open) break;
+        if (!ws.create.is_open and ws.create.linking == null) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
     } else return error.Timeout;
     const body = try lastBody(&app.hub, "createRoom");

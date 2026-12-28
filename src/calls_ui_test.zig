@@ -408,6 +408,11 @@ test "signing out does not wait for a server that is slow with the hangup" {
     calls.sends.append(std.heap.c_allocator, .{ .id = 999_999, .session = calls.call.session, .is_critical = false }) catch unreachable;
     state.workspace.sign_out.scope = .device;
     app.base.frame();
+    for (0..4000) |_| {
+        if (!app.t().hasText("Still checking your devices and your key backup…")) break;
+        app.base.frame();
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
     try app.t().clickText(if (app.t().hasText("Sign out anyway")) "Sign out anyway" else "Sign out");
     try expect(state.leaving != null and app.t().hasText("Signing out…"));
     app.base.frame();
