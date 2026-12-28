@@ -362,6 +362,114 @@ test "a session that the server ended goes alone" {
     }.call);
     try app.waitUser(bob);
     try expect(app.tester.hasText(bobs));
+    // Bob is told why alice is gone.
+    try expect(app.tester.hasText(alice ++ ": " ++ session_mod.invalid_session_message));
+    try app.tester.clickText("Dismiss");
+    app.frame();
+    try expect(!app.tester.hasText(alice ++ ": " ++ session_mod.invalid_session_message));
+}
+
+test "two hidden accounts that end at once are both told of" {
+    var app: App = undefined;
+    try app.startBoth();
+    defer app.deinit();
+    try app.hub.register(carol, "CAROLDEV");
+    try app.addAccount();
+    try app.signIn(2);
+    try app.waitUser(carol);
+    for ([_]Text{ alice, bob }) |user| app.slot(user).workspace.worker.invalid_reason = session_mod.invalid_session_message;
+    for (0..2) |_| {
+        try app.wait("a farewell", {}, struct {
+            fn call(a: *App, _: void) bool {
+                return a.accounts.current().farewell != null;
+            }
+        }.call);
+        app.frame();
+        const user = if (app.tester.hasText(alice ++ ": " ++ session_mod.invalid_session_message)) alice else bob;
+        try expectEqualStrings(user, app.accounts.current().farewell.?.user_id.?);
+        try app.tester.clickText("Dismiss");
+    }
+    try app.wait("the end of the slots", {}, struct {
+        fn call(a: *App, _: void) bool {
+            return a.accounts.slots.items.len == 1;
+        }
+    }.call);
+    try expectEqual(null, app.accounts.current().farewell);
+}
+
+test "the keyring on another try gives no account a second slot" {
+    var app: App = undefined;
+    try app.startBoth();
+    defer app.deinit();
+    try app.waitRecord(&.{ bob, alice });
+    try app.addAccount();
+    // As after a start with a locked keyring.
+    app.accounts.current().store_state = .read_failed;
+    app.frame();
+    const hidden = [_]u32{ app.slot(alice).serial, app.slot(bob).serial };
+    try app.tester.clickText("Retry keyring");
+    for (0..4000) |_| {
+        app.frame();
+        // At no time do two workers have the files of one account.
+        for ([_]Text{ alice, bob }) |user| {
+            var n: usize = 0;
+            for (app.accounts.slots.items) |state| if (state.session) |s| {
+                n += @intFromBool(std.mem.eql(u8, s.user_id, user));
+            };
+            try expectEqual(1, n);
+        }
+        if (app.accounts.current().session != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try app.waitUser(bob);
+    try expectEqual(2, app.accounts.slots.items.len);
+    try expectEqual(hidden[0], app.slot(alice).serial);
+    try expect(hidden[1] != app.slot(bob).serial);
+    try app.waitText(bobs);
+    try app.waitRecord(&.{ bob, alice });
+}
+
+test "there are at most eight accounts, and hidden ones word their notices in the chosen language" {
+    var app: App = undefined;
+    try app.start(null);
+    defer app.deinit();
+    var url: [64]u8 = undefined;
+    const base_url = try app.hub.server.baseUrl(&url);
+    var record: std.Io.Writer.Allocating = .init(gpa);
+    defer record.deinit();
+    try record.writer.writeAll("{\"v\":2,\"accounts\":[");
+    inline for (0..Accounts.max + 1) |i| {
+        const user_id = std.fmt.comptimePrint("@user{d}:matrix.test", .{i});
+        const device_id = std.fmt.comptimePrint("DEV{d}", .{i});
+        try app.hub.register(user_id, device_id);
+        if (i > 0) try record.writer.writeByte(',');
+        try record.writer.print("{f}", .{std.json.fmt(.{ .base_url = base_url, .user_id = user_id, .device_id = device_id, .access_token = "tok-" ++ device_id }, .{})});
+    }
+    try record.writer.writeAll("]}");
+    try app.keyring.seed(io, record.written());
+    const first = app.accounts.current();
+    first.store_state = .read_failed;
+    first.workspace.settings.language = .it;
+    app.frame();
+    try app.tester.clickText("Riprova con il portachiavi");
+    try app.wait("the accounts", {}, struct {
+        fn call(a: *App, _: void) bool {
+            return a.accounts.slots.items.len == Accounts.max and a.accounts.current().session != null;
+        }
+    }.call);
+    for (app.accounts.slots.items[1..]) |state| {
+        try expect(state.workspace.system == null);
+        try expectEqual(.it, state.workspace.locale());
+    }
+    // Neither the menu nor a request makes a ninth.
+    const menu = &app.accounts.current().workspace.accounts;
+    menu.open(&app.tester.ctx);
+    app.frame();
+    try expect(app.tester.hasText("Zatrix mantiene l'accesso a un massimo di 8 account."));
+    try expect(!app.tester.hasText("Aggiungi account"));
+    menu.request = .add;
+    app.frame();
+    try expectEqual(Accounts.max, app.accounts.slots.items.len);
 }
 
 test "a saved account that the server refuses does not take the others with it" {
@@ -470,7 +578,31 @@ test "a call rings in every account, and only one at a time has the devices" {
     // The call goes on, and bob cannot start one beside it.
     try expect(app.slot(alice).workspace.calls.isBusy() and engine.session != null);
     try expect(!app.slot(bob).workspace.calls.isAvailable());
-    try app.waitText(alice ++ " is in a call. Another one can start after it.");
+    const note = alice ++ " is in a call. Another one can start after it.";
+    try app.waitText(note);
+    const workspace = &app.slot(bob).workspace;
+    // Nor join one in a room, or try the devices, and both say why.
+    try app.hub.setState(bobs, "m.room.create", "", carol, "{\"room_version\":\"11\",\"type\":\"org.matrix.msc3401.call\"}");
+    try app.wait("the call room", workspace, struct {
+        fn call(_: *App, ws: *@import("Workspace.zig")) bool {
+            for (ws.worker.rooms.items) |room| if (std.mem.eql(u8, room.id, bobs)) return room.is_call;
+            return false;
+        }
+    }.call);
+    try app.open(bobs);
+    try expectEqual(.idle, workspace.rtc.?.session.machine.state);
+    var notes: usize = 0;
+    for (app.tester.ctx.nodes.items) |node| {
+        if (node.content == .text) notes += @intFromBool(std.mem.eql(u8, node.content.text.str, note));
+    }
+    try expectEqual(2, notes);
+    workspace.settings.tab = .calls;
+    workspace.settings.is_open = true;
+    app.frame();
+    try expect(app.tester.hasText("The preview is not available during a call."));
+    workspace.calls.setPreview(true);
+    try expect(!workspace.calls.is_previewing and workspace.calls.engine == null);
+    workspace.settings.is_open = false;
     app.slot(alice).workspace.calls.hangup();
     app.frame();
     app.frame();
@@ -515,6 +647,20 @@ test "the menu lists the accounts for the keyboard and screen readers, with what
         app.frame();
     }
     try expect(has(t, "Account, Non letti: 3"));
+
+    // Right to left, the rail and its menu are on the other side.
+    t.resize(1160, 900);
+    workspace.customization.rtl = true;
+    app.frame();
+    try press(t, "Account, Non letti: 3");
+    app.frame();
+    const row = for (t.ctx.a11y_items.items) |item| {
+        if (std.mem.eql(u8, item.label, "Aggiungi account")) break t.ctx.rects.get(item.id).?;
+    } else return error.NoMenu;
+    try expect(row.x > 1160 / 2 and row.x + row.w <= 1160);
+    try expectEqual(0, try audit(t, "accounts right to left", .it));
+    try press(t, alice ++ ", Non letti: 3");
+    try app.waitUser(alice);
 }
 
 test "a choice in the settings holds for every account, and is written once" {

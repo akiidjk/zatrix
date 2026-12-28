@@ -392,7 +392,7 @@ fn submit(self: *Controller, wanted: MediaEngine.Command) MediaEngine.Error!void
 }
 
 fn ensureEngine(self: *Controller) MediaEngine.Error!MediaEngine {
-    if (self.is_lent) return error.Unavailable;
+    if (self.is_lent or self.is_elsewhere) return error.Unavailable;
     if (self.engine) |engine| return engine;
     if (!self.isAvailable()) return error.Unavailable;
     const opener = self.opener.?;
@@ -558,7 +558,7 @@ pub fn setSharing(self: *Controller, on: bool) void {
 
 /// Shows the camera and the level of the microphone, and only here. Not during a call.
 pub fn setPreview(self: *Controller, on: bool) void {
-    if (on == self.is_previewing or on and self.isBusy()) return;
+    if (on == self.is_previewing or on and (self.isBusy() or self.is_elsewhere)) return;
     if (on) {
         const engine = self.ensureEngine() catch return self.fail();
         engine.submit(.{ .preview = .{ .enabled = true } }) catch return self.fail();

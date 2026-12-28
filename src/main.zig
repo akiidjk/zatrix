@@ -284,23 +284,14 @@ const Request = union(enum) {
 
     /// Verifies the active account. The workers of the others do that for them.
     fn restoreSession(client: *matrix.HttpClient, io: std.Io, allocator: std.mem.Allocator, store: SecretStore, others: *session_mod.Accounts) Result {
-        const read_failed: Result = .{ .restored_store_error = i18n.mark("Could not read saved session from the system keyring. Sessions stay in memory.") };
-        const loaded = store.load(io, allocator) catch return read_failed;
-        const payload = switch (loaded) {
-            .unavailable => return .restored_unavailable,
+        const restored = session_mod.restore(store, io, allocator) catch
+            return .{ .restored_store_error = i18n.mark("Not enough memory to restore saved session. Sessions stay in memory.") };
+        others.* = switch (restored) {
+            .found => |accounts| accounts,
             .empty => return .restored_empty,
-            .failed => return read_failed,
-            .found => |bytes| bytes,
-        };
-        defer session_mod.freeSecret(allocator, payload);
-
-        others.* = session_mod.decodeAll(allocator, payload) catch |err| switch (err) {
-            error.InvalidPayload => {
-                store.clear(io) catch {};
-                return .{ .restored_invalid = session_mod.corrupt_session_message };
-            },
-            error.UnsupportedVersion => return read_failed,
-            error.OutOfMemory => return .{ .restored_store_error = i18n.mark("Not enough memory to restore saved session. Sessions stay in memory.") },
+            .unavailable => return .restored_unavailable,
+            .failed => return .{ .restored_store_error = i18n.mark("Could not read saved session from the system keyring. Sessions stay in memory.") },
+            .damaged => return .{ .restored_invalid = session_mod.corrupt_session_message },
         };
         const active = others.list.orderedRemove(0);
         var session = active.session;
@@ -367,7 +358,7 @@ pub const State = struct {
     /// The form adds an account to those that are signed in, so there is a way back to them.
     is_adding: bool = false,
     wants_back: bool = false,
-    /// The session began here and now, so it takes the place of an older one of the same device.
+    /// The session is new in this slot, so it takes the place of the slot that has the same device.
     is_new_login: bool = false,
     /// Saved accounts besides `session`, for `Accounts`. The restore job writes it.
     others: session_mod.Accounts = .{},
@@ -660,6 +651,7 @@ pub const State = struct {
             .restored_online => |r| {
                 self.store_state = .available;
                 self.setSession(r.session, r.oauth);
+                self.is_new_login = true;
                 self.session_verified = true;
                 self.workspace_offline = false;
                 self.remembered = true;
@@ -669,6 +661,7 @@ pub const State = struct {
             .restored_offline => |r| {
                 self.store_state = .available;
                 self.setSession(r.session, r.oauth);
+                self.is_new_login = true;
                 self.session_verified = false;
                 self.workspace_offline = true;
                 self.remembered = true;
@@ -879,6 +872,7 @@ pub const State = struct {
 
     /// Lets the session go on, on the screen or not.
     pub fn step(self: *State, c: *ui.Context) void {
+        self.workspace.system_locale = self.system_locale;
         if (self.pending == null) if (self.session) |*s| {
             if (self.secrets) |secrets| self.workspace.setup.receive(secrets);
             self.secrets = null;

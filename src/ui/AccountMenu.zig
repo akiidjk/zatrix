@@ -82,10 +82,17 @@ pub fn view(self: *AccountMenu, c: *ui.Context, sys: design.System) void {
     } else if (!self.entries[index].is_current) self.request = .{ .show = self.entries[index].serial };
 }
 
+/// Why no call can start here. Null while no other account is in one.
+pub fn callNote(self: *const AccountMenu, c: *ui.Context, sys: design.System) ?Text {
+    const call = self.call orelse return null;
+    if (call.is_ringing) return null;
+    return sys.fmt(c, "{s} is in a call. Another one can start after it.", .{design.clip(call.user_id)});
+}
+
 /// What goes on in another account, with a way there.
 pub fn banner(self: *AccountMenu, c: *ui.Context, sys: design.System) void {
     const call = self.call orelse return;
-    const words = if (call.is_ringing) sys.fmt(c, "Incoming call for {s}", .{design.clip(call.user_id)}) else sys.fmt(c, "{s} is in a call. Another one can start after it.", .{design.clip(call.user_id)});
+    const words = self.callNote(c, sys) orelse sys.fmt(c, "Incoming call for {s}", .{design.clip(call.user_id)});
     if (!design.statusBanner(c, sys, .phone, words, sys.t("Switch account"), .info)) return;
     self.request = .{ .show = call.serial };
     c.changed = true;

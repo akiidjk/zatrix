@@ -269,6 +269,13 @@ const Editor = struct {
     /// Fails if there is something that cannot be read. It must not be overwritten then, because
     /// losing a passphrase makes the crypto store of that account unreadable.
     fn open(self: *Editor, store: SecretStore, io: std.Io, allocator: std.mem.Allocator) SecretStore.StoreError!void {
+        self.lock(store, io, allocator);
+        errdefer self.close();
+        try self.read();
+    }
+
+    /// The first half of `open`, for what goes on after a failed `read`.
+    fn lock(self: *Editor, store: SecretStore, io: std.Io, allocator: std.mem.Allocator) void {
         record_mutex.lockUncancelable(io);
         self.* = .{
             .store = store,
@@ -280,14 +287,16 @@ const Editor = struct {
             .active = 0,
         };
         self.arena = .init(self.zeroing.allocator());
-        errdefer self.close();
-        const payload = switch (try store.load(io, allocator)) {
+    }
+
+    fn read(self: *Editor) SecretStore.StoreError!void {
+        const payload = switch (try self.store.load(self.io, self.allocator)) {
             .found => |payload| payload,
             .empty => return,
             .unavailable => return error.Unavailable,
             .failed => return error.Failed,
         };
-        defer freeSecret(allocator, payload);
+        defer freeSecret(self.allocator, payload);
         const record = parseRecord(self.arena.allocator(), payload) catch |err| switch (err) {
             error.UnsupportedVersion => return error.Failed,
             else => |e| return e,
@@ -326,6 +335,38 @@ const Editor = struct {
     }
 };
 
+pub const Restored = union(enum) {
+    /// Never empty. Release it with `Accounts.deinit`.
+    found: Accounts,
+    empty,
+    unavailable,
+    /// It cannot be read now, or not by this version, and stays.
+    failed,
+    /// Nothing in it could be used, so it is gone.
+    damaged,
+};
+
+/// Reads the saved accounts at the start.
+pub fn restore(store: SecretStore, io: std.Io, allocator: std.mem.Allocator) error{OutOfMemory}!Restored {
+    record_mutex.lockUncancelable(io);
+    defer record_mutex.unlock(io);
+    const payload = switch (try store.load(io, allocator)) {
+        .found => |payload| payload,
+        .empty => return .empty,
+        .unavailable => return .unavailable,
+        .failed => return .failed,
+    };
+    defer freeSecret(allocator, payload);
+    return .{ .found = decodeAll(allocator, payload) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.UnsupportedVersion => return .failed,
+        error.InvalidPayload => {
+            store.clear(io) catch {};
+            return .damaged;
+        },
+    } };
+}
+
 /// Saves a new sign-in beside the other accounts and makes it the active one. Keeps the crypto store
 /// passphrase if there is one for the same device.
 pub fn save(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session, oauth: ?OAuth) SecretStore.StoreError!void {
@@ -361,12 +402,13 @@ pub fn saveActive(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, 
 /// Removes one account and keeps the others. With the last one, the whole record goes.
 pub fn forget(store: SecretStore, io: std.Io, allocator: std.mem.Allocator, s: *const auth.Session) SecretStore.StoreError!void {
     var editor: Editor = undefined;
-    editor.open(store, io, allocator) catch |err| switch (err) {
+    editor.lock(store, io, allocator);
+    defer editor.close();
+    editor.read() catch |err| switch (err) {
         // Nothing in it can be used, but there may be a token of this account.
         error.InvalidPayload => return store.clear(io),
         else => |e| return e,
     };
-    defer editor.close();
     if (editor.find(.of(s))) |i| {
         _ = editor.accounts.orderedRemove(i);
         if (editor.active > i or editor.active == editor.accounts.items.len) editor.active -|= 1;
@@ -993,11 +1035,82 @@ test "a record that cannot be read is never overwritten" {
         try std.testing.expectEqualStrings(payload, kept);
     }
     try std.testing.expectError(error.Failed, forget(store, io, a, &s));
+    try std.testing.expect(try restore(store, io, a) == .failed);
     fake.fail_load = true;
     try std.testing.expectError(error.Failed, save(store, io, a, &s, null));
     try std.testing.expectError(error.Failed, forget(store, io, a, &s));
     fake.fail_load = false;
     try std.testing.expect(fake.hasSaved(io));
+}
+
+test "signing out and starting delete a damaged record, and leave the lock open" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var fake: SecretStore.Fake = .{ .allocator = a };
+    defer fake.deinit();
+    const store = fake.store();
+    var s = try testSession("@alice:example.org", "DEV1", "tok_1");
+    defer s.deinit(a);
+    try fake.seed(io, "{\"v\":2,\"accounts\":[{\"access_token\":\"tok_1\"");
+    try forget(store, io, a, &s);
+    try std.testing.expect(!fake.hasSaved(io));
+    try fake.seed(io, "{\"v\":2,\"accounts\":");
+    try std.testing.expect(try restore(store, io, a) == .damaged);
+    try std.testing.expect(!fake.hasSaved(io));
+    // A system that refuses says so.
+    try fake.seed(io, "[]");
+    fake.fail_clear = true;
+    try std.testing.expectError(error.Failed, forget(store, io, a, &s));
+    fake.fail_clear = false;
+    try forget(store, io, a, &s);
+    try save(store, io, a, &s, null);
+    var restored = try restore(store, io, a);
+    defer restored.found.deinit(a);
+    try std.testing.expectEqual(1, restored.found.list.items.len);
+}
+
+test "accounts that change the record at the same time lose nothing of each other" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    // The record is used on several threads.
+    const shared = std.heap.c_allocator;
+    var fake: SecretStore.Fake = .{ .allocator = shared };
+    defer fake.deinit();
+    var sessions: [6]auth.Session = undefined;
+    for (&sessions, 0..) |*s, i| {
+        var user: [32]u8 = undefined;
+        s.* = try testSession(try std.fmt.bufPrint(&user, "@user{d}:example.org", .{i}), "DEV1", "tok_1");
+    }
+    defer for (&sessions) |*s| s.deinit(a);
+    const work = struct {
+        fn call(store: SecretStore, task_io: std.Io, s: *const auth.Session, stays: bool) SecretStore.StoreError!void {
+            for (0..30) |_| {
+                try save(store, task_io, shared, s, null);
+                const first = try cryptoPassphrase(store, task_io, shared, s);
+                defer freeSecret(shared, first);
+                try saveRotated(store, task_io, shared, s);
+                const second = try cryptoPassphrase(store, task_io, shared, s);
+                defer freeSecret(shared, second);
+                if (!std.mem.eql(u8, first, second)) return error.Failed;
+                if (!stays) try forget(store, task_io, shared, s);
+            }
+        }
+    }.call;
+    var jobs: [sessions.len]std.Io.Future(SecretStore.StoreError!void) = undefined;
+    for (&jobs, &sessions, 0..) |*job, *s, i| job.* = try io.concurrent(work, .{ fake.store(), io, s, i % 2 == 0 });
+    var failed = false;
+    for (&jobs) |*job| job.await(io) catch {
+        failed = true;
+    };
+    try std.testing.expect(!failed);
+    var all = try savedAccounts(&fake);
+    defer all.deinit(a);
+    try std.testing.expectEqual(3, all.list.items.len);
+    for (all.list.items) |*account| {
+        for ([_]usize{ 0, 2, 4 }) |i| {
+            if (Identity.of(&account.session).?.eql(Identity.of(&sessions[i]).?)) break;
+        } else return error.WrongAccount;
+    }
 }
 
 test "an account that is not valid does not hide the others" {

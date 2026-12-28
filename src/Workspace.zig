@@ -398,6 +398,8 @@ attachment_notice: bool = false,
 spaces: SpaceOverview = .{},
 search: Search = .{},
 find: TimelineFind = .{},
+/// That of the system, as this also words notices before the first `view`.
+system_locale: i18n.Locale = .en,
 /// The theme that `view` draws with.
 system: ?design.System = null,
 export_chat: ExportChat = .{},
@@ -686,8 +688,8 @@ fn settleNotice(self: *Workspace, c: *ui.Context) void {
 }
 
 /// Of the last frame. Work between two frames leaves texts too.
-fn locale(self: *const Workspace) i18n.Locale {
-    return if (self.system) |system| system.locale else .en;
+pub fn locale(self: *const Workspace) i18n.Locale {
+    return self.settings.language.resolve(self.system_locale);
 }
 
 fn t(self: *const Workspace, comptime source: Text) Text {
@@ -4422,6 +4424,11 @@ fn viewCallRoom(self: *Workspace, c: *ui.Context, sys: design.System, io: std.Io
             const box = ui.div(c).column().wFull().grow().center().p(16);
             defer box.end();
             return RtcLobby.note(c, sys, "rtc-busy", .warning, sys.fmt(c, "End the call with {s} first.", .{design.clip(self.calls.title())}), .warning);
+        }
+        if (self.calls.is_elsewhere) {
+            const box = ui.div(c).column().wFull().grow().center().p(16);
+            defer box.end();
+            return RtcLobby.note(c, sys, "rtc-elsewhere", .warning, self.accounts.callNote(c, sys) orelse sys.tr(not_in_call), .warning);
         }
         if (self.calls.lend()) |lent| {
             host.session.engine = lent.engine;

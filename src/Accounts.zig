@@ -181,12 +181,13 @@ fn adoptRestored(self: *Accounts, c: *ui.Context) void {
     }
 }
 
-/// The server can give a device that is signed in here already, and its old tokens end with that.
+/// The server, or the keyring on another try, can give a device that is signed in here already. Before
+/// `step`, as two workers must never have the same files.
 fn replaceOlderLogins(self: *Accounts, c: *ui.Context) void {
-    for (0..self.slots.items.len) |i| {
-        // Removing one moves the others.
-        if (i >= self.slots.items.len) return;
+    var i: usize = 0;
+    while (i < self.slots.items.len) {
         const state = self.slots.items[i];
+        i += 1;
         if (state.session != null) state.is_adding = false;
         if (!state.is_new_login) continue;
         state.is_new_login = false;
@@ -198,6 +199,8 @@ fn replaceOlderLogins(self: *Accounts, c: *ui.Context) void {
         }
         old.cancelRequest();
         self.remove(c, old_at);
+        // The next one moved here.
+        if (old_at < i) i -= 1;
     }
 }
 
@@ -217,11 +220,14 @@ fn removeVacant(self: *Accounts, c: *ui.Context) void {
     if (state.wants_back) {
         state.wants_back = false;
         state.cancelRequest();
-        if (state.session == null) state.is_adding = false;
+        if (state.session == null) {
+            state.is_adding = false;
+            // Why it did not work matters no more.
+            state.message = null;
+        }
     }
     if (state.isVacant()) if (self.findShown()) |next| {
         const to = self.slots.items[next];
-        if (state.message) |message| to.setFarewell(state.last_user, message);
         if (state.workspace.link.get()) |text| to.workspace.link.hold(text);
         self.show(c, next);
     };
@@ -229,8 +235,16 @@ fn removeVacant(self: *Accounts, c: *ui.Context) void {
     while (i > 0) {
         i -= 1;
         const slot = self.slots.items[i];
+        if (i == self.active or !slot.isVacant()) continue;
+        if (slot.message) |message| {
+            // One at a time, so that none is missed. The next waits in its slot.
+            if (self.current().farewell != null) continue;
+            self.current().setFarewell(slot.last_user, message);
+            slot.message = null;
+            c.changed = true;
+        }
         // First its notifications are closed.
-        if (i != self.active and slot.isVacant() and !slot.workspace.notifications.isBusy()) self.remove(c, i);
+        if (!slot.workspace.notifications.isBusy()) self.remove(c, i);
     }
 }
 
@@ -257,6 +271,7 @@ fn show(self: *Accounts, c: *ui.Context, index: usize) void {
     if (from.is_adding) {
         from.cancelRequest();
         from.is_adding = false;
+        from.message = null;
     }
     self.previous = from.serial;
     self.active = index;

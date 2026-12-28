@@ -37,15 +37,18 @@ pub const Choices = struct {
 
 pub fn view(c: *ui.Context, sys: design.System, choices: *Choices, calls: ?*Controller) void {
     const tk = sys.tokens;
-    const active = if (calls) |found| if (found.isAvailable()) found else null else null;
+    const active = if (calls) |found| if (found.isAvailable() or found.is_elsewhere) found else null else null;
     {
         const card = design.sectionCard(c, sys);
         defer card.end();
         ui.text(c, sys.t("Devices"), .{ .size = sys.scaleFont(16), .weight = .semibold });
         if (active) |controller| {
-            controller.findDevices();
-            for (std.enums.values(Kind)) |kind| deviceList(c, sys, controller, choices, kind);
-            design.hLine(c, tk.outline_variant);
+            // Another account uses the devices, so nobody can look for them.
+            if (!controller.is_elsewhere) {
+                controller.findDevices();
+                for (std.enums.values(Kind)) |kind| deviceList(c, sys, controller, choices, kind);
+                design.hLine(c, tk.outline_variant);
+            }
             preview(c, sys, controller);
         } else hint(c, sys, sys.t("Calls need the media component, which this build or system does not have. Your choices below stay saved."));
     }
@@ -104,7 +107,7 @@ fn choice(c: *ui.Context, sys: design.System, key: []const u8, label: []const u8
 }
 
 fn preview(c: *ui.Context, sys: design.System, calls: *Controller) void {
-    if (calls.isBusy()) return hint(c, sys, sys.t("The preview is not available during a call."));
+    if (calls.isBusy() or calls.is_elsewhere) return hint(c, sys, sys.t("The preview is not available during a call."));
     ui.key(c, "call-preview");
     if (ui.button(c, if (calls.is_previewing) sys.t("Stop preview") else sys.t("Test microphone and camera"), .{ .size = 13, .focusable = true }).clicked) {
         calls.setPreview(!calls.is_previewing);
