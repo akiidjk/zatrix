@@ -707,7 +707,7 @@ test "clicking a notification opens its room, whatever is open, and waits for a 
     try std.testing.expectEqualStrings("!other:matrix.test", workspace.selected.?);
     // The callback that raises the window did not run in this test.
     try std.testing.expect(workspace.notifications.wants_window);
-    State.notified(&app.state);
+    try std.testing.expectEqual(true, workspace.notifications.takeWindowWish(io));
     try std.testing.expect(!workspace.notifications.wants_window);
 
     // From another page with the quick switcher open.

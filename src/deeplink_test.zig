@@ -141,7 +141,7 @@ test "random links never crash, and what they give is valid" {
 }
 
 fn follow(app: *App, link: Text) void {
-    desktop.State.openUrls(&app.state, &.{ "https://a.example/", link });
+    _ = app.state.workspace.link.holdLast(&.{ "https://a.example/", link });
     app.frame();
     app.frame();
 }
@@ -370,15 +370,15 @@ test "a link waits for the sign-in and the first sync, and one at most" {
     try desktop.settleRequest(&state, &tester);
 
     const waiting = "A Matrix link opens once your rooms are here.";
-    desktop.State.openUrls(&state, &.{"matrix:r/dropped:elsewhere.test"});
+    try std.testing.expect(state.workspace.link.holdLast(&.{"matrix:r/dropped:elsewhere.test"}));
     tester.settle(0.1);
     try expect(tester.hasText(waiting));
     try tester.clickText("Cancel");
     tester.settle(0.1);
     try expect(!tester.hasText(waiting) and state.workspace.link.get() == null);
 
-    desktop.State.openUrls(&state, &.{"matrix:r/replaced:elsewhere.test"});
-    desktop.State.openUrls(&state, &.{"matrix:roomid/other:matrix.test"});
+    try std.testing.expect(state.workspace.link.holdLast(&.{"matrix:r/replaced:elsewhere.test"}));
+    try std.testing.expect(state.workspace.link.holdLast(&.{"matrix:roomid/other:matrix.test"}));
     var url: [64]u8 = undefined;
     state.server.set(try hub.server.baseUrl(&url));
     state.user.set("alice");

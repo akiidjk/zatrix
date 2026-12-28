@@ -162,6 +162,16 @@ pub const Pending = struct {
         @memcpy(self.buffer[0..self.len], link[0..self.len]);
     }
 
+    /// Of what the system asks the app to open, the latest link counts. False if there is none.
+    pub fn holdLast(self: *Pending, urls: []const Text) bool {
+        var found = false;
+        for (urls) |url| if (isLink(url)) {
+            self.hold(url);
+            found = true;
+        };
+        return found;
+    }
+
     pub fn get(self: *const Pending) ?Text {
         return if (self.len > 0) self.buffer[0..self.len] else null;
     }

@@ -85,7 +85,7 @@ fn press(t: *ui.Tester, label: Text) !void {
 }
 
 /// What is wrong on the screen for someone who does not see it, uses only the keyboard, or reads Italian.
-fn audit(t: *ui.Tester, name: Text, locale: i18n.Locale) !usize {
+pub fn audit(t: *ui.Tester, name: Text, locale: i18n.Locale) !usize {
     const c = &t.ctx;
     var found: usize = 0;
     for (try elements(t)) |element| {
@@ -638,15 +638,15 @@ test "the menu bar opens the settings, and closes nothing else" {
     try p.start(1040, 720);
     defer p.deinit();
     const ws = &p.state.workspace;
-    desktop.State.askSettings(&p.state);
+    p.state.wants_settings = true;
     p.frame();
     try expect(ws.settings.is_open);
-    desktop.State.askSettings(&p.state);
+    p.state.wants_settings = true;
     p.frame();
     try expect(!ws.settings.is_open);
     ws.create.open(&p.tester.ctx, .room, null);
     p.frame();
-    desktop.State.askSettings(&p.state);
+    p.state.wants_settings = true;
     p.frame();
     try expect(ws.create.is_open and !ws.settings.is_open);
 }
