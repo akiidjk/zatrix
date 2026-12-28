@@ -48,16 +48,20 @@ jobs:
           zig build ci
           zig build ci -Doptimize=ReleaseSafe
 
-      - name: Install the Rust toolchain pinned by the SDK
+      - name: Install the Rust toolchains pinned by the SDK and for formulas
         run: |
           zig build --fetch -Dcrypto=true
-          cd zig-pkg/matrix_sdk-*/crypto/ffi
-          rustup toolchain install --no-self-update
+          (cd zig-pkg/matrix_sdk-*/crypto/ffi && rustup toolchain install --no-self-update)
+          (cd native/ratex && rustup toolchain install --no-self-update)
 
-      - name: Run CI checks with encryption
+      - name: Run CI checks with encryption and drawn formulas
         run: |
-          zig build ci -Dcrypto=true
-          zig build ci -Dcrypto=true -Doptimize=ReleaseSafe
+          zig build ci -Dcrypto=true -Dmath=true
+          zig build ci -Dcrypto=true -Dmath=true -Doptimize=ReleaseSafe
+
+      - name: Test the library that draws formulas
+        working-directory: native/ratex
+        run: cargo test --locked
 
   # The encryption library only builds natively, so each target needs its own runner.
   build:
@@ -95,11 +99,11 @@ jobs:
           # A release build starts from an empty cache.
           use-cache: false
 
-      - name: Install the Rust toolchain pinned by the SDK
+      - name: Install the Rust toolchains pinned by the SDK and for formulas
         run: |
           zig build --fetch -Dcrypto=true
-          cd zig-pkg/matrix_sdk-*/crypto/ffi
-          rustup toolchain install --no-self-update
+          (cd zig-pkg/matrix_sdk-*/crypto/ffi && rustup toolchain install --no-self-update)
+          (cd native/ratex && rustup toolchain install --no-self-update)
 
       - name: Build and package
         run: |
@@ -109,11 +113,11 @@ jobs:
           NAME="zatrix_${VERSION}_${OS}_${ARCH}"
           # Link the MSVC runtime statically: users need no Visual C++ redistributable.
           if [ "$OS" = windows ]; then export RUSTFLAGS="-C target-feature=+crt-static"; fi
-          zig build -Doptimize=ReleaseSafe -Dcrypto=true "$FLAGS"
+          zig build -Doptimize=ReleaseSafe -Dcrypto=true -Dmath=true "$FLAGS"
           mkdir -p "dist/stage/$NAME"
           case "$OS" in
-            linux) cp zig-out/bin/zatrix zig-out/lib/libmatrix_crypto.so "dist/stage/$NAME/" ;;
-            darwin) cp zig-out/bin/zatrix zig-out/lib/libmatrix_crypto.dylib "dist/stage/$NAME/" ;;
+            linux) cp zig-out/bin/zatrix zig-out/lib/libmatrix_crypto.so zig-out/lib/libzatrix_math.so "dist/stage/$NAME/" ;;
+            darwin) cp zig-out/bin/zatrix zig-out/lib/libmatrix_crypto.dylib zig-out/lib/libzatrix_math.dylib "dist/stage/$NAME/" ;;
             windows) cp zig-out/bin/zatrix.exe zig-out/bin/*.dll "dist/stage/$NAME/" ;;
           esac
           cp LICENSE README.md CHANGELOG.md "dist/stage/$NAME/"
@@ -142,11 +146,13 @@ jobs:
               # By absolute path: with ./zatrix, older ldd prints the library as <dir>/./<name>.
               ldd "$PWD/zatrix"
               ldd "$PWD/zatrix" | grep -F "libmatrix_crypto.so => $PWD/libmatrix_crypto.so"
-              echo "Requires $(objdump -T zatrix libmatrix_crypto.so | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1)"
+              ldd "$PWD/zatrix" | grep -F "libzatrix_math.so => $PWD/libzatrix_math.so"
+              echo "Requires $(objdump -T zatrix libmatrix_crypto.so libzatrix_math.so | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1)"
               ;;
             darwin)
               otool -L zatrix
               otool -L zatrix | grep -F '@rpath/libmatrix_crypto.dylib'
+              otool -L zatrix | grep -F '@rpath/libzatrix_math.dylib'
               ;;
           esac
           # Fails before main if a library is missing.

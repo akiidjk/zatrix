@@ -3,6 +3,7 @@ const i18n = @import("i18n.zig");
 const Clock = @import("Clock.zig");
 pub const Palette = @import("Palette.zig");
 const Avatars = @import("ui/Avatars.zig");
+const MathCache = @import("ui/MathCache.zig");
 const shortcuts = @import("shortcuts.zig");
 const Presence = @import("ui/Presence.zig");
 const RtcRoomBadge = @import("ui/RtcRoomBadge.zig");
@@ -385,6 +386,8 @@ pub const System = struct {
     matrix_links: ?*DeepLink.Pending = null,
     /// Loads custom emojis. Without it, their names show.
     pictures: ?*Avatars = null,
+    /// Draws formulas. Without it, they are Unicode text.
+    math: ?*MathCache = null,
     /// Marks wrong words in the composers. Without it, they have no marks.
     spelling: ?*Spellcheck = null,
     locale: i18n.Locale = .en,

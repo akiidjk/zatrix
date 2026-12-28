@@ -37,7 +37,7 @@
 
 ## Quick start
 
-Requires **Zig 0.17.0+** (GTK 3 or 4 on Linux, platform SDK on macOS, Win32 on Windows). Add [rustup](https://rustup.rs) only when building with `-Dcrypto=true`, which builds for the host system only. Without it, encrypted rooms are read-only.
+Requires **Zig 0.17.0+** (GTK 3 or 4 on Linux, platform SDK on macOS, Win32 on Windows). Add [rustup](https://rustup.rs) only when building with `-Dcrypto=true` or `-Dmath=true`, which build for the host system only. Without the first, encrypted rooms are read-only. Without the second, LaTeX formulas are Unicode text instead of pictures.
 
 ```sh
 git clone https://github.com/akiidjk/zatrix.git
@@ -83,6 +83,7 @@ Zatrix is **experimental** and under active development. Track implemented capab
 zig build test                # Offline headless UI & client tests (no display or keyring)
 zig build ci                  # Format check, build and tests
 zig build ci -Dcrypto=true    # Full CI suite with E2EE
+zig build ci -Dmath=true      # Full CI suite with drawn formulas
 zig build test-secret-store   # Live secret store test (Linux needs D-Bus + gnome-keyring)
 ```
 

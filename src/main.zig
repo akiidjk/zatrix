@@ -1086,6 +1086,8 @@ test {
     _ = @import("ui/Home.zig");
     _ = @import("ui/Highlight.zig");
     _ = @import("ui/MessageText.zig");
+    _ = @import("client/MathRender.zig");
+    _ = @import("math_test.zig");
     _ = @import("client/LinkPreview.zig");
     _ = @import("link_preview_test.zig");
     _ = @import("client/Direct.zig");
