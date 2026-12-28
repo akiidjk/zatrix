@@ -185,8 +185,8 @@ fn emit(self: *RtcHelperHost, event: MediaEngine.Event) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
     var fixed: std.heap.FixedBufferAllocator = .init(&self.event_buffer);
-    const bytes = Protocol.encode(fixed.allocator(), event) catch return std.crypto.secureZero(u8, &self.event_buffer);
-    defer std.crypto.secureZero(u8, bytes);
+    defer std.crypto.secureZero(u8, self.event_buffer[0..fixed.end_index]);
+    const bytes = Protocol.encode(fixed.allocator(), event) catch return;
     self.write(bytes);
 }
 
