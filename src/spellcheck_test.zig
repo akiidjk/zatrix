@@ -5,6 +5,7 @@ const builtin = @import("builtin");
 const ui = @import("nanoui").ui;
 const i18n = @import("i18n.zig");
 const spellcheck = @import("spellcheck.zig");
+const Markdown = @import("client/Markdown.zig");
 const Spellcheck = @import("ui/Spellcheck.zig");
 const moderation_test = @import("moderation_test.zig");
 const App = moderation_test.App;
@@ -75,9 +76,43 @@ test "code is left out, inline and in blocks" {
     try expectWords("before\n```\nwrng never closed", &.{"before"});
 }
 
+test "formulas are left out, and amounts of money are not formulas" {
+    try expectWords("so $\\frac{wrng}{cll} + teh$ holds", &.{ "so", "holds" });
+    try expectWords("a$$wrng = cll$$good ($teh$) fine", &.{ "good", "fine" });
+    try expectWords("before\n$$\nwrng\n\n+ cll\n$$\nafter", &.{ "before", "after" });
+    try expectWords("it costs $5 or teh $6 there", &.{ "it", "costs", "or", "teh", "there" });
+    try expectWords("one $ sign and teh other $ sign", &.{ "one", "sign", "and", "teh", "other", "sign" });
+    try expectWords("not over $x lines\nwrng $y", &.{ "not", "over", "lines", "wrng" });
+    try expectWords("see https://wrng.test/$x teh$ end", &.{ "see", "teh", "end" });
+    // Not finished yet.
+    try expectWords("so $\\alpha + \\frac{x}{y}", &.{"so"});
+    try expectWords("before\n$$\nwrng + cll", &.{"before"});
+    try expectWords("before\n$$ wrng\n\nteh next", &.{ "before", "teh", "next" });
+}
+
+test "shortcodes of custom emojis are left out" {
+    try expectWords("hi :wrng: and :teh-cll::blobcat: there", &.{ "hi", "and", "there" });
+    try expectWords("(:wrng:) good:teh: :cat~1f2e3d4c:! :perchè:fine", &.{ "good", "fine" });
+    try expectWords("note: teh thing: here", &.{ "note", "teh", "thing", "here" });
+    try expectWords("either:or:neither :teh :: end", &.{ "either", "or", "neither", "teh", "end" });
+}
+
+test "many dollar signs take no long search each" {
+    var text: [600_000]u8 = undefined;
+    for ([_]Text{ "$a ", "$$a ", ":a ", "$a:" }) |part| {
+        for (&text, 0..) |*ch, i| ch.* = part[i % part.len];
+        for ([_]usize{ Markdown.max_shown, text.len }) |len| {
+            var words: spellcheck.Words = .{ .text = text[0..len] };
+            const start = std.Io.Clock.awake.now(io);
+            while (words.next() != null) {}
+            try expect(start.untilNow(io, .awake).toSeconds() < 5);
+        }
+    }
+}
+
 test "any text gives words that are in it, in order" {
     var random: std.Random.DefaultPrng = .init(7);
-    const parts = [_]Text{ "teh", " ", "`", "```", "\n", "~~~", "@", "#", "!", ":", "/", "://", "'", "’", "é", "\xff", "\xe2\x80", "🎉", ".", "_", "9", "matrix:", "日" };
+    const parts = [_]Text{ "teh", " ", "`", "```", "\n", "~~~", "@", "#", "!", ":", "/", "://", "'", "’", "é", "\xff", "\xe2\x80", "🎉", ".", "_", "9", "matrix:", "日", "$", "$$", "\\" };
     var buffer: [512]u8 = undefined;
     for (0..3000) |_| {
         var text: std.ArrayList(u8) = .initBuffer(&buffer);
