@@ -65,11 +65,11 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | --- | --- | --- |
 | OAuth 2.0 & legacy SSO login | Done | Browser-based OAuth 2.0 (PKCE, dynamic registration, refresh/revoke) and legacy SSO with identity providers (not yet verified against a live server). |
 | Device & session management | Done | List, inspect, rename and remotely sign out devices with UIA and OAuth account-management handoff, plus sign-out confirmation. |
-| QR login | Planned | Sign in with a QR code. |
+| QR login | Done | Sign in with a QR code (MSC4108 of 2024 with the device authorization grant), or link a new device from this one, in both directions and with the keys of the account. Codes are scanned by the other device, or go over as text or a file: no camera and no pictures of codes (not yet verified against a live server or another client). |
 | Multi-account support | Planned | Switch between and persist multiple isolated Matrix accounts in one window. |
-| QR code device verification | Planned | Scan and display QR codes alongside existing SAS verification. |
+| QR code device verification | Done | Show a QR code alongside SAS, or enter that of the other side as text or from a file. No camera (not yet verified against another client). |
 | Account management | Done | Change the password and deactivate the account with UIA, or hand off to the account page of an OAuth 2.0 server. |
-| Email addresses & phone numbers | Planned | List, add and remove the 3PIDs of the account. |
+| Email addresses & phone numbers | Done | List, add and remove the 3PIDs of the account with UIA, or hand off to the account page of an OAuth 2.0 server (not yet verified against a live server). |
 
 ### Sync, presence & desktop
 

@@ -89,6 +89,18 @@ turn_server: Text = "{}",
 login_flows: Text = "[{\"type\":\"m.login.password\"}]",
 /// The sign-in that the user allowed in the browser, whose code the token endpoint takes once.
 grant: ?struct { code: Text, challenge: Text, redirect_uri: Text, device: Text } = null,
+/// The sign-in of a device that another one approves (RFC 8628).
+device_login: ?DeviceLogin = null,
+/// How often a poll for its tokens is told to slow down first.
+slow_downs: usize = 0,
+/// Where two devices meet for a QR code (MSC4108).
+rendezvous: ?struct { payload: Text = "", revision: usize = 0 } = null,
+/// The email addresses and phone numbers of the account, by address, with their medium.
+contacts: std.StringArrayHashMapUnmanaged(Text) = .empty,
+/// The address that waits until its user has shown that it is theirs.
+unproven: ?struct { client_secret: Text, medium: Text, address: Text, proven: bool = false } = null,
+/// Whether a phone number needs the code of a message. Without it, the server has a page for that.
+sends_codes: bool = true,
 /// Counts the refresh tokens of OAuth 2.0. Only the latest one, `ref-<device>-<count>`, is valid.
 rotation: usize = 0,
 
@@ -214,14 +226,52 @@ pub fn expectNeverReceived(self: *TestHomeserver, secret: Text) !void {
     for (self.log.items) |line| try std.testing.expect(std.mem.find(u8, line, secret) == null);
 }
 
+pub const DeviceLogin = struct { device: Text, state: enum { waiting, allowed, denied } = .waiting };
+
+pub const user_code = "SYNTH-CODE";
+pub const link_page = "https://matrix.test/link";
+
+/// What the user does on the page.
+pub fn decide(self: *TestHomeserver, state: @FieldType(DeviceLogin, "state")) void {
+    self.mutex.lockUncancelable(self.server.io);
+    defer self.mutex.unlock(self.server.io);
+    self.device_login.?.state = state;
+}
+
+fn meet(self: *TestHomeserver, request: TestServer.Request, bytes: Text) !TestServer.Reply {
+    const a = self.arena.allocator();
+    // Whoever has the address could read them.
+    if (request.auth.len > 0) return error.UnexpectedCredentials;
+    if (bytes.len > 4096) return error.PayloadTooLarge;
+    if (std.mem.eql(u8, request.method, "POST")) {
+        self.rendezvous = .{ .payload = bytes };
+        var url: [64]u8 = undefined;
+        const address = try std.fmt.allocPrint(a, "{{\"url\":\"{s}/rendezvous/synthetic\"}}", .{try self.server.baseUrl(&url)});
+        return .{ .status = "201 Created", .body = address, .etag = "\"0\"" };
+    }
+    const session = if (self.rendezvous) |*session| session else return not_found;
+    if (std.mem.eql(u8, request.method, "DELETE")) {
+        self.rendezvous = null;
+        return .{ .status = "204 No Content", .body = "" };
+    }
+    const etag = try std.fmt.allocPrint(a, "\"{d}\"", .{session.revision});
+    if (std.mem.eql(u8, request.method, "GET")) {
+        if (std.mem.eql(u8, request.if_none_match, etag)) return .{ .status = "304 Not Modified", .body = "", .etag = etag };
+        return .{ .status = "200 OK", .body = session.payload, .content_type = "text/plain", .etag = etag };
+    }
+    if (!std.mem.eql(u8, request.if_match, etag)) return .{ .status = "412 Precondition Failed", .body = "{}", .etag = etag };
+    session.* = .{ .payload = bytes, .revision = session.revision + 1 };
+    return .{ .status = "202 Accepted", .body = "", .etag = try std.fmt.allocPrint(a, "\"{d}\"", .{session.revision}) };
+}
+
 /// Makes this a server with OAuth 2.0. Its own address has all the endpoints.
 pub fn enableOAuth(self: *TestHomeserver) !void {
     var url: [64]u8 = undefined;
     const base = try self.server.baseUrl(&url);
     self.auth_metadata = try std.fmt.allocPrint(self.arena.allocator(),
         \\{{"issuer":"{0s}/","authorization_endpoint":"{0s}/oauth/authorize","token_endpoint":"{0s}/oauth/token",
-        \\"revocation_endpoint":"{0s}/oauth/revoke","registration_endpoint":"{0s}/oauth/register",
-        \\"response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"]}}
+        \\"revocation_endpoint":"{0s}/oauth/revoke","registration_endpoint":"{0s}/oauth/register","device_authorization_endpoint":"{0s}/oauth/device",
+        \\"response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token","urn:ietf:params:oauth:grant-type:device_code"],"code_challenge_methods_supported":["S256"]}}
     , .{base});
 }
 
@@ -231,7 +281,29 @@ fn oauth(self: *TestHomeserver, endpoint: Text, bytes: Text) !TestServer.Reply {
     if (std.mem.eql(u8, endpoint, "revoke")) return empty;
     const bad_grant: TestServer.Reply = .{ .status = "400 Bad Request", .body = "{\"error\":\"invalid_grant\"}" };
     if (!std.mem.eql(u8, try formValue(a, bytes, "client_id"), "synthetic-client")) return .{ .status = "401 Unauthorized", .body = "{\"error\":\"invalid_client\"}" };
-    const device = if (std.mem.eql(u8, try formValue(a, bytes, "grant_type"), "authorization_code")) device: {
+    if (std.mem.eql(u8, endpoint, "device")) {
+        const scope = try formValue(a, bytes, "scope");
+        self.device_login = .{ .device = scope[(std.mem.findLast(u8, scope, ":") orelse return error.NoDevice) + 1 ..] };
+        return .{ .status = "200 OK", .body = "{\"device_code\":\"synthetic-device-code\",\"user_code\":\"" ++ user_code ++ "\",\"verification_uri\":\"" ++ link_page ++
+            "\",\"verification_uri_complete\":\"" ++ link_page ++ "?code=" ++ user_code ++ "\",\"expires_in\":600,\"interval\":1}" };
+    }
+    const grant_type = try formValue(a, bytes, "grant_type");
+    const device = if (std.mem.eql(u8, grant_type, "urn:ietf:params:oauth:grant-type:device_code")) device: {
+        const waiting = self.device_login orelse return bad_grant;
+        if (!std.mem.eql(u8, try formValue(a, bytes, "device_code"), "synthetic-device-code")) return bad_grant;
+        if (self.slow_downs > 0) {
+            self.slow_downs -= 1;
+            return .{ .status = "400 Bad Request", .body = "{\"error\":\"slow_down\"}" };
+        }
+        switch (waiting.state) {
+            .waiting => return .{ .status = "400 Bad Request", .body = "{\"error\":\"authorization_pending\"}" },
+            .denied => return .{ .status = "400 Bad Request", .body = "{\"error\":\"access_denied\"}" },
+            .allowed => {},
+        }
+        self.device_login = null;
+        try self.register(self.users.values()[0], waiting.device);
+        break :device waiting.device;
+    } else if (std.mem.eql(u8, grant_type, "authorization_code")) device: {
         const grant = self.grant orelse return bad_grant;
         self.grant = null;
         const challenge = try @import("matrix").oauth.pkceChallenge(try formValue(a, bytes, "code_verifier"));
@@ -313,6 +385,7 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
         return reply(a, .{ .access_token = try std.mem.concat(a, u8, &.{ "tok-", old["ref-".len..] }), .refresh_token = old });
     }
     if (std.mem.cutPrefix(u8, target, "/oauth/")) |endpoint| return self.oauth(endpoint, bytes);
+    if (std.mem.eql(u8, target, "/_matrix/client/unstable/org.matrix.msc4108/rendezvous") or std.mem.eql(u8, target, "/rendezvous/synthetic")) return self.meet(request, bytes);
     if (is_get and std.mem.endsWith(u8, target, "/login")) return reply(a, .{ .flows = try parse(a, self.login_flows) });
     if (std.mem.endsWith(u8, target, "/login")) {
         // The password sign-in of the UI tests.
@@ -325,6 +398,16 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     }
     if (std.mem.eql(u8, target, "/_matrix/client/v1/auth_metadata")) {
         return if (self.auth_metadata) |body| .{ .status = "200 OK", .body = body } else .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_UNRECOGNIZED\",\"error\":\"none\"}" };
+    }
+    if (std.mem.cutPrefix(u8, target, "/_matrix/client/v3/account/3pid/")) |rest| if (std.mem.endsWith(u8, rest, "/requestToken")) return self.requestToken(request, rest, bytes);
+    if (std.mem.eql(u8, target, "/sms/submit")) {
+        if (request.auth.len > 0) return error.UnexpectedCredentials;
+        const sent = (try parse(a, bytes)).object;
+        const waiting = if (self.unproven) |*waiting| waiting else return error.NothingToProve;
+        if (!std.mem.eql(u8, sent.get("sid").?.string, "synthetic-sid") or !std.mem.eql(u8, sent.get("client_secret").?.string, waiting.client_secret)) return error.OtherValidation;
+        if (!std.mem.eql(u8, sent.get("token").?.string, "123456")) return .{ .status = "400 Bad Request", .body = "{\"errcode\":\"M_NO_VALID_SESSION\",\"error\":\"synthetic\"}" };
+        waiting.proven = true;
+        return .{ .status = "200 OK", .body = "{\"success\":true}" };
     }
     const prefix = "Bearer tok-";
     if (!std.mem.startsWith(u8, request.auth, prefix)) return error.MissingToken;
@@ -363,6 +446,7 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     if (std.mem.startsWith(u8, path, "devices/")) {
         const id = std.Uri.percentDecodeInPlace(try a.dupe(u8, path["devices/".len..]));
         if (!std.mem.eql(u8, self.users.get(id) orelse "", user)) return not_found;
+        if (is_get) return reply(a, .{ .device_id = id });
         var info = if (self.device_info.get(id)) |known| (try parse(a, known)).object else ObjectMap.empty;
         try info.put(a, "display_name", body.object.get("display_name").?);
         try self.device_info.put(a, id, try std.json.Stringify.valueAlloc(a, Value{ .object = info }, .{}));
@@ -370,6 +454,7 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     }
     if (std.mem.eql(u8, path, "delete_devices")) return self.removeDevices(user, body);
     if (std.mem.eql(u8, path, "account/password")) return self.changePassword(user, device, body);
+    if (std.mem.startsWith(u8, path, "account/3pid")) return self.changeContacts(path, body);
     if (std.mem.eql(u8, path, "account/deactivate")) {
         if (try self.askUser(body)) |asked| return asked;
         self.signOut(user, null);
@@ -488,6 +573,46 @@ fn changePassword(self: *TestHomeserver, user: Text, device: Text, body: Value) 
     if (try self.askUser(body)) |asked| return asked;
     self.password = password;
     if (body.object.get("logout_devices").?.bool) self.signOut(user, device);
+    return empty;
+}
+
+fn requestToken(self: *TestHomeserver, request: TestServer.Request, path: Text, bytes: Text) !TestServer.Reply {
+    const a = self.arena.allocator();
+    if (request.auth.len > 0) return error.UnexpectedCredentials;
+    const body = (try parse(a, bytes)).object;
+    const is_email = std.mem.startsWith(u8, path, "email/");
+    const address = if (is_email) body.get("email").?.string else number: {
+        // `+39` is all that this server knows.
+        if (!std.mem.eql(u8, body.get("country").?.string, "IT")) return error.UnknownCountry;
+        break :number try std.mem.concat(a, u8, &.{ "39", body.get("phone_number").?.string });
+    };
+    if (self.contacts.contains(address)) return .{ .status = "400 Bad Request", .body = "{\"errcode\":\"M_THREEPID_IN_USE\",\"error\":\"synthetic\"}" };
+    self.unproven = .{ .client_secret = body.get("client_secret").?.string, .medium = if (is_email) "email" else "msisdn", .address = address };
+    if (is_email or !self.sends_codes) return .{ .status = "200 OK", .body = "{\"sid\":\"synthetic-sid\"}" };
+    var url: [64]u8 = undefined;
+    return reply(a, .{ .sid = "synthetic-sid", .submit_url = try std.mem.concat(a, u8, &.{ try self.server.baseUrl(&url), "/sms/submit" }) });
+}
+
+fn changeContacts(self: *TestHomeserver, path: Text, body: Value) !TestServer.Reply {
+    const a = self.arena.allocator();
+    if (std.mem.eql(u8, path, "account/3pid")) {
+        var list: std.ArrayList(Value) = .empty;
+        for (self.contacts.keys(), self.contacts.values()) |address, medium| {
+            try list.append(a, try toValue(a, .{ .medium = medium, .address = address, .validated_at = 1, .added_at = 1 }));
+        }
+        return reply(a, .{ .threepids = list.items });
+    }
+    if (std.mem.eql(u8, path, "account/3pid/delete")) {
+        _ = self.contacts.orderedRemove(body.object.get("address").?.string);
+        return reply(a, .{ .id_server_unbind_result = self.unbind_result });
+    }
+    if (!std.mem.eql(u8, path, "account/3pid/add")) return error.UnexpectedTarget;
+    if (try self.askUser(body)) |asked| return asked;
+    const waiting = self.unproven orelse return error.NothingToProve;
+    if (!std.mem.eql(u8, body.object.get("client_secret").?.string, waiting.client_secret) or !std.mem.eql(u8, body.object.get("sid").?.string, "synthetic-sid")) return error.OtherValidation;
+    if (!waiting.proven) return .{ .status = "400 Bad Request", .body = "{\"errcode\":\"M_THREEPID_AUTH_FAILED\",\"error\":\"synthetic\"}" };
+    self.unproven = null;
+    try self.contacts.put(a, waiting.address, waiting.medium);
     return empty;
 }
 

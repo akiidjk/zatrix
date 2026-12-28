@@ -16,36 +16,7 @@ pub fn freeSecret(allocator: std.mem.Allocator, bytes: []u8) void {
     allocator.free(bytes);
 }
 
-/// Zeroes every freed buffer so intermediate JSON copies of tokens do not linger in memory.
-const ZeroingAllocator = struct {
-    child: std.mem.Allocator,
-
-    fn allocator(self: *ZeroingAllocator) std.mem.Allocator {
-        return .{ .ptr = self, .vtable = &.{
-            .alloc = alloc,
-            .resize = resize,
-            .remap = std.mem.Allocator.noRemap,
-            .free = free,
-        } };
-    }
-
-    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
-        const self: *ZeroingAllocator = @ptrCast(@alignCast(ctx));
-        return self.child.rawAlloc(len, alignment, ret_addr);
-    }
-
-    fn resize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
-        const self: *ZeroingAllocator = @ptrCast(@alignCast(ctx));
-        return new_len >= memory.len and self.child.rawResize(memory, alignment, new_len, ret_addr);
-    }
-
-    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
-        const self: *ZeroingAllocator = @ptrCast(@alignCast(ctx));
-        std.crypto.secureZero(u8, memory);
-        self.child.rawFree(memory, alignment, ret_addr);
-    }
-};
-
+const ZeroingAllocator = matrix.ZeroingAllocator;
 const zeroing_instance: ZeroingAllocator = .{ .child = std.heap.c_allocator };
 /// C allocator that wipes every buffer before freeing it.
 pub const zeroing_gpa: std.mem.Allocator = @constCast(&zeroing_instance).allocator();
@@ -598,8 +569,16 @@ pub const TestServer = struct {
         status: []const u8,
         body: []const u8,
         content_type: []const u8 = "application/json",
+        etag: ?[]const u8 = null,
     };
-    pub const Request = struct { method: []const u8, target: []const u8, auth: []const u8, body: []const u8 };
+    pub const Request = struct {
+        method: []const u8,
+        target: []const u8,
+        auth: []const u8,
+        body: []const u8,
+        if_match: []const u8 = "",
+        if_none_match: []const u8 = "",
+    };
     /// Alternative to `Handler` that also sees the method.
     pub const RequestHandler = *const fn (*TestServer, Request) Reply;
     pub const Handler = *const fn (*TestServer, []const u8, []const u8, []const u8) Reply;
@@ -683,6 +662,8 @@ pub const TestServer = struct {
         const method = parts.next() orelse return;
         const target = parts.next() orelse return;
         var auth_header: []const u8 = "";
+        var if_match: []const u8 = "";
+        var if_none_match: []const u8 = "";
         var content_len: usize = 0;
         var lines = std.mem.splitSequence(u8, head[first_line_end + 2 .. head_len - 4], "\r\n");
         while (lines.next()) |line| {
@@ -690,6 +671,8 @@ pub const TestServer = struct {
             const name = line[0..colon];
             const val = std.mem.trim(u8, line[colon + 1 ..], " \t");
             if (std.ascii.eqlIgnoreCase(name, "authorization")) auth_header = val;
+            if (std.ascii.eqlIgnoreCase(name, "if-match")) if_match = val;
+            if (std.ascii.eqlIgnoreCase(name, "if-none-match")) if_none_match = val;
             if (std.ascii.eqlIgnoreCase(name, "content-length")) content_len = std.fmt.parseInt(usize, val, 10) catch 0;
         }
         if (content_len > 4 * 1024 * 1024) return;
@@ -697,13 +680,16 @@ pub const TestServer = struct {
         defer std.heap.c_allocator.free(body);
         reader.interface.readSliceAll(body) catch return;
         const reply = if (self.request_handler) |handle|
-            handle(self, .{ .method = method, .target = target, .auth = auth_header, .body = body })
+            handle(self, .{ .method = method, .target = target, .auth = auth_header, .body = body, .if_match = if_match, .if_none_match = if_none_match })
         else
             self.handler(self, target, auth_header, body);
-        try writer.interface.print("HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{
+        try writer.interface.print("HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nConnection: close\r\n{s}{s}{s}\r\n{s}", .{
             reply.status,
             reply.content_type,
             reply.body.len,
+            if (reply.etag != null) "ETag: " else "",
+            reply.etag orelse "",
+            if (reply.etag != null) "\r\n" else "",
             reply.body,
         });
         try writer.interface.flush();

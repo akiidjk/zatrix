@@ -42,7 +42,7 @@ pub const Status = enum(u8) {
 
 pub const LocalTrust = if (enabled) mc.verification.LocalTrust else enum { verified, blacklisted, ignored, unset };
 pub const UserTrust = if (enabled) mc.verification.UserTrust else enum { verify, pin, withdraw };
-pub const VerificationAction = if (enabled) mc.verification.Action else enum { accept_request, start_sas, accept_sas, confirm, cancel, mismatch };
+pub const VerificationAction = if (enabled) mc.verification.Action else enum { accept_request, start_sas, accept_sas, confirm, cancel, mismatch, confirm_scanning };
 pub const CrossSigningStatus = if (enabled) mc.verification.CrossSigningStatus else struct {
     has_master: bool,
     has_self_signing: bool,
@@ -81,11 +81,30 @@ pub const Verification = if (enabled) mc.verification.State else struct {
     emojis: ?[7]Emoji,
     decimals: ?[3]u16,
     cancel_info: ?struct { code: Text, reason: Text, cancelled_by_us: bool },
+    can_show_qr: bool = false,
+    can_scan_qr: bool = false,
 
     pub const Emoji = struct { index: u8, symbol: Text, description: Text };
-    pub const Phase = enum { requested, received, ready, started, start_received, accepted, keys_exchanged, confirmed, done, cancelled };
+    pub const Phase = enum { requested, received, ready, started, start_received, accepted, keys_exchanged, qr_scanned, qr_reciprocated, confirmed, done, cancelled };
+};
+/// What a scanner sees. Draw it with `ui/QrView.zig`.
+pub const QrCode = if (enabled) mc.verification.QrCode else struct {
+    payload: []u8,
+    modules: []u8,
+    width: usize,
+
+    pub fn init(_: std.mem.Allocator, _: Text) error{CryptoDisabled}!QrCode {
+        return error.CryptoDisabled;
+    }
+
+    pub fn deinit(_: *QrCode, _: std.mem.Allocator) void {}
+
+    pub fn isDark(_: QrCode, _: usize, _: usize) bool {
+        return false;
+    }
 };
 pub const ImportResult = if (enabled) mc.backup.ImportResult else struct { imported: usize, total: usize, failed: usize };
+const backup_algorithm = "m.megolm_backup.v1.curve25519-aes-sha2";
 pub const RecoverState = if (enabled) mc.backup.Recovered.State else enum { recovered, missing, mismatched };
 
 pub const BackupStatus = struct {
@@ -248,7 +267,7 @@ fn openLocked(self: *Crypto, io: std.Io, ctx: OpenContext) Status {
         break :blk mc.Machine.openSqlite(path, passphrase, key.user_id, key.device_id) catch return .failed;
     } else mc.Machine.openMemory(key.user_id, key.device_id) catch return .failed;
     self.engine = .{ .machine = machine, .client = .init(gpa, machine) };
-    self.catchUp(io, ctx) catch {
+    self.prepare(io, ctx) catch {
         self.engine.?.client.deinit();
         machine.deinit() catch {};
         self.engine = null;
@@ -256,6 +275,11 @@ fn openLocked(self: *Crypto, io: std.Io, ctx: OpenContext) Status {
     };
     self.flush_needed = true;
     return .ready;
+}
+
+fn prepare(self: *Crypto, io: std.Io, ctx: OpenContext) !void {
+    try self.engine.?.client.setQrMethods(io, .{ .show = true, .scan = true });
+    try self.catchUp(io, ctx);
 }
 
 /// Processes to-device messages saved while the machine was not open, and asks for the devices of
@@ -680,6 +704,20 @@ fn runLocked(self: *Crypto, ctx: RunContext, request: Action.Request) !Action.Ou
         .cross_signing_status => return .{ .cross_signing = try client.crossSigningStatus(io) },
         .user_identity => |r| if (!r.fetch) return .{ .identity = (try client.userIdentity(io, a, r.user_id)).value },
         .user_devices => |r| return .{ .devices = (try client.userDevices(io, a, r.user_id)).value },
+        // The payload is a secret, and the arena of the action wipes it.
+        .verification_qr => |r| return .{ .qr_payload = (try client.verificationQrCode(io, a, r.user_id, r.flow_id)).payload },
+        // Secrets too.
+        .export_secrets => {
+            const machine = self.engine.?.machine;
+            const version = (try client.backupStatus(io, a)).value.version;
+            const backup_key = if (version != null) try machine.exportSecret(a, .backup_key) else null;
+            return .{ .login_secrets = .{
+                .master_key = try machine.exportSecret(a, .master) orelse return refuse(.invalid_state),
+                .self_signing_key = try machine.exportSecret(a, .self_signing) orelse return refuse(.invalid_state),
+                .user_signing_key = try machine.exportSecret(a, .user_signing) orelse return refuse(.invalid_state),
+                .backup = if (backup_key) |key| .{ .algorithm = backup_algorithm, .key = key, .version = version.? } else null,
+            } };
+        },
         .disable_backup => {
             try client.disableBackup(io);
             return .done;
@@ -748,6 +786,14 @@ fn runLocked(self: *Crypto, ctx: RunContext, request: Action.Request) !Action.Ou
             try client.verificationAction(io, r.user_id, r.flow_id, r.action);
             return self.sendQueued(io, http, session);
         },
+        .scan_verification_qr => |r| {
+            defer self.clearCache(io);
+            const result = try client.scanVerificationQrCode(io, r.user_id, r.flow_id, r.payload);
+            // Tells the other side in both cases.
+            const sent = try self.sendQueued(io, http, session);
+            if (sent != .done) return sent;
+            return if (result == .accepted) .done else refuse(.key_mismatch);
+        },
         .bootstrap_cross_signing => |r| return self.bootstrap(ctx, http, r),
         .backup_status => {
             const status = (try client.backupStatus(io, a)).value;
@@ -780,6 +826,7 @@ fn runLocked(self: *Crypto, ctx: RunContext, request: Action.Request) !Action.Ou
             .failed => |reason| return .{ .failed = .from(reason, io) },
         },
         .recover => |r| return self.recover(ctx, http, r.recovery_key),
+        .import_secrets => |r| return self.importSecrets(ctx, http, r),
         else => unreachable,
     }
 }
@@ -924,8 +971,58 @@ fn recover(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, recovery_ke
         .no_secret_storage => return .no_secret_storage,
         .failed => |reason| return .{ .failed = .from(reason, io) },
     };
-    var out: Recovered = .{ .backup = states.backup, .cross_signing = states.cross_signing, .keys = .{ .imported = 0, .total = 0, .failed = 0 } };
-    if (states.backup != .recovered) return .{ .recovered = out };
+    const out: Recovered = .{ .backup = states.backup, .cross_signing = states.cross_signing, .keys = .{ .imported = 0, .total = 0, .failed = 0 } };
+    return self.restoreKeys(ctx, http, out);
+}
+
+/// What `recover` does, with the keys themselves instead of the one that opens them on the server.
+fn importSecrets(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, secrets: matrix.qr_login.Secrets) !Action.Outcome {
+    const io = ctx.io;
+    const a = ctx.a;
+    const client = &self.engine.?.client;
+    const machine = self.engine.?.machine;
+    defer self.clearCache(io);
+    // The server has to know the keys of this device before their signature, and this device the identity.
+    const users = try std.json.Stringify.valueAlloc(a, &[_]Text{ctx.session.user_id}, .{});
+    try machine.updateTrackedUsers(users);
+    if (try self.flushLocked(io, http, ctx.session)) |failure| return .{ .failed = failure };
+    try client.queueRequests(io, try machine.queryKeys(a, users));
+    const queried = try self.sendQueued(io, http, ctx.session);
+    if (queried != .done) return queried;
+
+    var out: Recovered = .{ .backup = .missing, .cross_signing = .missing, .keys = .{ .imported = 0, .total = 0, .failed = 0 } };
+    if (machine.importCrossSigning(.{ .master = secrets.master_key, .self_signing = secrets.self_signing_key, .user_signing = secrets.user_signing_key })) {
+        const uploads = try machine.prepareCrossSigning(a, false);
+        const signature = uploads.value.signature_upload orelse return refuse(.crypto);
+        try client.queueRequests(io, try std.json.Stringify.valueAlloc(a, &.{signature}, .{}));
+        const signed = try self.sendQueued(io, http, ctx.session);
+        if (signed != .done) return signed;
+        out.cross_signing = .recovered;
+    } else |err| switch (err) {
+        error.InvalidState, error.InvalidArgument => out.cross_signing = .mismatched,
+        else => return err,
+    }
+    if (secrets.backup) |backup| switch (try client.serverBackup(io, a, http, ctx.session, .{})) {
+        .found => |found| {
+            const is_same = std.mem.eql(u8, backup.version, found.version.fields().version) and std.mem.eql(u8, backup.algorithm, backup_algorithm);
+            out.backup = if (!is_same) .mismatched else if (machine.enableBackup(found.version.info_json, backup.version, backup.key)) .recovered else |err| switch (err) {
+                error.InvalidState, error.InvalidArgument, error.InvalidJson => .mismatched,
+                else => return err,
+            };
+        },
+        .no_backup => {},
+        .failed => |reason| return .{ .failed = .from(reason, io) },
+    };
+    return self.restoreKeys(ctx, http, out);
+}
+
+/// Fetches the room keys if the backup is open.
+fn restoreKeys(self: *Crypto, ctx: RunContext, http: *matrix.HttpClient, states: Recovered) !Action.Outcome {
+    const io = ctx.io;
+    const a = ctx.a;
+    const client = &self.engine.?.client;
+    var out = states;
+    if (out.backup != .recovered) return .{ .recovered = out };
     self.backup_replaced = false;
     self.dropUnfinished();
     switch (try client.restoreRoomKeys(io, a, http, ctx.session, .{})) {

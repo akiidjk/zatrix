@@ -59,6 +59,8 @@ pub const Env = struct {
     setup: ?*const EncryptionSetup,
     now_ms: i64,
     management: OwnDevices.Management = .checking,
+    /// This device and the server can sign in another one with a QR code.
+    can_link: bool = false,
     /// Why the server did not list the devices the last time.
     failure: ?Inbox.Action.Failure.Kind = null,
 };
@@ -78,6 +80,7 @@ pub const Action = union(enum) {
     /// Opens the page of the account, for this device or for all.
     open_page: ?Text,
     open_encryption,
+    link,
     sign_out,
 };
 
@@ -315,6 +318,11 @@ fn viewOthers(self: *Devices, c: *ui.Context, sys: design.System, env: Env, othe
             .unverified => sys.t("All of them are verified."),
             .inactive => sys.t("None of them is known to be inactive."),
         });
+    }
+    if (env.can_link and !self.is_selecting) {
+        const row = ui.div(c).row().wFull();
+        defer row.end();
+        if (ui.button(c, sys.t("Link a new device…"), .{ .variant = .secondary, .size = 12, .focusable = true, .disabled = env.is_offline }).clicked) action.* = .link;
     }
     self.viewManagement(c, sys, env, others, can_remove, action);
 }

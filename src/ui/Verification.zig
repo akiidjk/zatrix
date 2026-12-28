@@ -1,4 +1,4 @@
-//! Verifies a device or a person by comparing emojis: a line over whatever is open for a request
+//! Verifies a device or a person with a QR code or by comparing emojis: a line over whatever is open for a request
 //! that came in or was left, and the dialog that leads through it. It submits its own worker actions
 //! and consumes their outcomes.
 const std = @import("std");
@@ -7,6 +7,7 @@ const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Dialog = @import("Dialog.zig");
+const QrView = @import("QrView.zig");
 const Device = @import("Devices.zig").Device;
 const Verification = @This();
 const Flow = Inbox.Crypto.Verification;
@@ -27,8 +28,16 @@ asked_device_id: ?[]u8 = null,
 /// The request or the step that is on its way.
 running: ?u64 = null,
 failed: ?Inbox.Action.Failure.Kind = null,
+/// The code of this device, once the flow is ready. It is asked for once.
+code: ?QrView.Code = null,
+is_code_asked: bool = false,
+/// The code of the other device, while the form for it is open.
+entry: QrView = .{},
+is_entering: bool = false,
 
 pub fn deinit(self: *Verification) void {
+    if (self.code) |*code| code.deinit(gpa);
+    self.entry.deinit();
     if (self.flow_id) |id| gpa.free(id);
     if (self.asked_device_id) |id| gpa.free(id);
     self.* = .{};
@@ -71,10 +80,25 @@ pub fn complete(self: *Verification, action: *const Inbox.Action) bool {
             if (self.asked_device_id) |old| gpa.free(old);
             self.asked_device_id = if (asked) |id| gpa.dupe(u8, id) catch null else null;
         },
-        .failed => |failure| self.failed = failure.kind,
+        .qr_payload => |payload| self.code = QrView.Code.init(gpa, payload) catch null,
+        // Without a code there still are the emojis.
+        .failed => |failure| if (action.request != .verification_qr) {
+            self.failed = failure.kind;
+        },
         else => {},
     }
     return true;
+}
+
+/// Forgets the codes once their flow left `ready`. Called in every frame, also while the dialog is closed.
+pub fn poll(self: *Verification, worker: *const Inbox.Worker) void {
+    for (worker.verifications.items) |flow| {
+        if (flow.phase == .ready and std.mem.eql(u8, flow.flow_id, self.flow_id orelse "")) return;
+    }
+    if (self.code) |*code| code.deinit(gpa);
+    self.code = null;
+    self.entry.deinit();
+    self.is_entering = false;
 }
 
 /// The newest flow that is not over.
@@ -140,14 +164,15 @@ fn phaseLabel(phase: Flow.Phase) Text {
         .received => i18n.mark("New request"),
         .ready, .start_received => i18n.mark("Ready to compare"),
         .started, .accepted => i18n.mark("Preparing the emojis"),
+        .qr_scanned => i18n.mark("Your code was scanned"),
         .keys_exchanged => i18n.mark("Compare the emojis"),
-        .confirmed => i18n.mark("Waiting for the other side"),
+        .confirmed, .qr_reciprocated => i18n.mark("Waiting for the other side"),
         .done => i18n.mark("Verified"),
         .cancelled => i18n.mark("Not verified"),
     };
 }
 
-pub fn view(self: *Verification, c: *ui.Context, sys: design.System, env: Env) void {
+pub fn view(self: *Verification, c: *ui.Context, sys: design.System, io: std.Io, env: Env) void {
     const found: ?Flow = for (env.worker.verifications.items) |flow| {
         if (std.mem.eql(u8, flow.flow_id, self.flow_id orelse "")) break flow;
     } else null;
@@ -155,7 +180,10 @@ pub fn view(self: *Verification, c: *ui.Context, sys: design.System, env: Env) v
         .key = "verification",
         .title = if (found) |flow| if (flow.is_self_verification) sys.t("Verify a device of yours") else sys.t("Verify a person") else sys.t("Verification"),
         .subtitle = if (found) |flow| sys.fmt(c, "With {s}", .{self.nameOf(c, sys, flow, env.devices)}) else null,
-        .failure = if (self.failed) |kind| sys.fmt(c, "That did not work: {s}.", .{sys.tr(kind.text())}) else null,
+        .failure = if (self.failed) |kind| if (kind == .invalid_request and self.is_entering)
+            sys.t("This is not a code for this verification. Take the one that the other device shows right now.")
+        else
+            sys.fmt(c, "That did not work: {s}.", .{sys.tr(kind.text())}) else null,
     });
     defer dialog.end();
     if (found) |flow| {
@@ -166,6 +194,7 @@ pub fn view(self: *Verification, c: *ui.Context, sys: design.System, env: Env) v
         } });
         ui.text(c, explain(c, sys, flow, self.nameOf(c, sys, flow, env.devices)), .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
         if (flow.phase == .keys_exchanged) viewCompared(c, sys, flow);
+        if (flow.phase == .ready) self.viewCodes(c, sys, io, env.worker, flow);
     } else if (self.failed == null) ui.text(c, sys.t("Sending the request…"), .{ .size = 13, .color = sys.tokens.on_surface_variant });
 
     dialog.footer(c, sys);
@@ -176,7 +205,26 @@ pub fn view(self: *Verification, c: *ui.Context, sys: design.System, env: Env) v
     if (dialog.closed) {
         self.is_open = false;
         self.failed = null;
+        self.entry.clear();
         c.changed = true;
+    }
+}
+
+fn viewCodes(self: *Verification, c: *ui.Context, sys: design.System, io: std.Io, worker: *Inbox.Worker, flow: Flow) void {
+    if (flow.can_show_qr and !self.is_code_asked and self.running == null) {
+        self.is_code_asked = true;
+        self.submit(worker, .{ .verification_qr = .{ .user_id = flow.other_user_id, .flow_id = flow.flow_id } });
+    }
+    if (flow.can_show_qr) if (self.code) |*code| if (!self.is_entering) QrView.draw(c, sys, code);
+    if (!flow.can_scan_qr) return;
+    if (!self.is_entering) {
+        if (ui.button(c, sys.t("Enter a code…"), .{ .variant = .secondary, .size = 13, .focusable = true }).clicked) {
+            self.is_entering = true;
+            c.changed = true;
+        }
+    } else if (self.entry.view(c, sys, io, self.running != null)) |payload| {
+        defer QrView.wipe(payload);
+        self.submit(worker, .{ .scan_verification_qr = .{ .user_id = flow.other_user_id, .flow_id = flow.flow_id, .payload = payload } });
     }
 }
 
@@ -186,6 +234,7 @@ fn viewSteps(self: *Verification, c: *ui.Context, sys: design.System, worker: *I
         .done, .cancelled => null,
         .received => .{ sys.t("Decline"), .cancel },
         .keys_exchanged => .{ sys.t("They don't match"), .mismatch },
+        .qr_scanned => .{ sys.t("No, cancel"), .cancel },
         else => .{ sys.t("Cancel"), .cancel },
     };
     const next: ?Step = switch (flow.phase) {
@@ -193,6 +242,7 @@ fn viewSteps(self: *Verification, c: *ui.Context, sys: design.System, worker: *I
         .ready => .{ sys.t("Compare emojis"), .start_sas },
         .start_received => .{ sys.t("Compare emojis"), .accept_sas },
         .keys_exchanged => .{ sys.t("They match"), .confirm },
+        .qr_scanned => .{ sys.t("Yes, it worked"), .confirm_scanning },
         else => null,
     };
     const is_busy = self.running != null;
@@ -225,10 +275,12 @@ fn explain(c: *ui.Context, sys: design.System, flow: Flow, who: Text) Text {
     return switch (flow.phase) {
         .requested => if (flow.is_self_verification) sys.fmt(c, "Accept the request on {s}.", .{who}) else sys.fmt(c, "{s} has to accept the request.", .{who}),
         .received => sys.t("Accept only if you, or the person you want to verify, started this just now."),
-        .ready => sys.t("Both sides are ready. Have both screens in view, or talk to each other in a way that you trust."),
+        .ready => if (flow.can_show_qr) sys.fmt(c, "Scan this code with {s}, or compare emojis.", .{who}) else if (flow.can_scan_qr) sys.fmt(c, "Enter the code that {s} shows, or compare emojis.", .{who}) else sys.t("Both sides are ready. Have both screens in view, or talk to each other in a way that you trust."),
         .start_received => sys.t("The other side waits for you to compare."),
         .started, .accepted => sys.t("The other side has to agree to compare."),
         .keys_exchanged => sys.fmt(c, "Does {s} show the same, in the same order?", .{who}),
+        .qr_scanned => sys.fmt(c, "Does {s} say that the scan worked?", .{who}),
+        .qr_reciprocated => sys.fmt(c, "The code is right. Say on {s} that the scan worked.", .{who}),
         .confirmed => sys.t("You said that they match. The other side has to say so too."),
         .done => if (flow.is_self_verification) sys.t("Both devices trust each other now.") else sys.fmt(c, "You know now that you write to {s}.", .{who}),
         .cancelled => sys.tr(why(flow)),
@@ -239,6 +291,7 @@ fn explain(c: *ui.Context, sys: design.System, flow: Flow, who: Text) Text {
 fn why(flow: Flow) Text {
     const info = flow.cancel_info orelse return i18n.mark("The verification was cancelled.");
     if (std.mem.eql(u8, info.code, "m.mismatched_sas")) return i18n.mark("The two sides did not show the same. Somebody may be listening in: do not trust the other side, and try again over another network.");
+    if (std.mem.eql(u8, info.code, "m.key_mismatch")) return i18n.mark("The keys in the code are not the ones of the other side. Somebody may be listening in: do not trust the other side, and try again over another network.");
     if (std.mem.eql(u8, info.code, "m.timeout")) return i18n.mark("It took too long. Try again.");
     if (std.mem.eql(u8, info.code, "m.accepted")) return i18n.mark("Another device of yours answered the request.");
     if (std.mem.eql(u8, info.code, "m.user")) return if (info.cancelled_by_us) i18n.mark("You cancelled the verification.") else i18n.mark("The other side cancelled the verification.");

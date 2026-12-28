@@ -13,6 +13,7 @@ const Inbox = @import("../Inbox.zig");
 const session_mod = @import("../session.zig");
 const EncryptionSetup = @This();
 const Action = Inbox.Action;
+const OwnedSecrets = @import("../client/QrLogin.zig").OwnedSecrets;
 const Text = []const u8;
 
 const gpa = std.heap.c_allocator;
@@ -36,6 +37,8 @@ backup_id: ?u64 = null,
 has_identity: ?bool = null,
 /// This device holds all private cross-signing keys.
 holds_identity: ?bool = null,
+/// See `receive`.
+received: ?OwnedSecrets = null,
 backup: ?Backup = null,
 /// The last question about the backup was answered.
 is_backup_known: bool = false,
@@ -92,6 +95,8 @@ pub fn deinit(self: *EncryptionSetup) void {
         buffer.deinit();
     }
     self.forgetKey();
+    if (self.received) |*secrets| secrets.deinit();
+    self.received = null;
 }
 
 fn forgetKey(self: *EncryptionSetup) void {
@@ -145,6 +150,12 @@ pub fn backUp(self: *EncryptionSetup, worker: *Inbox.Worker) void {
     if (self.running == null) self.submit(worker, .back_up, .back_up_room_keys);
 }
 
+/// Takes over the keys that came with a sign-in by QR code, and gives them to the store once that is open.
+pub fn receive(self: *EncryptionSetup, secrets: OwnedSecrets) void {
+    if (self.received) |*old| old.deinit();
+    self.received = secrets;
+}
+
 /// Asks for the state of the account once the worker can reach the server.
 pub fn poll(self: *EncryptionSetup, worker: *Inbox.Worker, user_id: Text) void {
     var done: usize = 0;
@@ -159,6 +170,11 @@ pub fn poll(self: *EncryptionSetup, worker: *Inbox.Worker, user_id: Text) void {
         self.expected = .{ .sync = worker.syncs, .tries = self.expected.tries - 1 };
         self.stale = true;
     }
+    if (self.received) |*secrets| if (self.running == null and !worker.offline and worker.ready and worker.crypto.getStatus() == .ready) {
+        self.submit(worker, .recover, .{ .import_secrets = secrets.value });
+        secrets.deinit();
+        self.received = null;
+    };
     if (!self.stale or worker.offline or !worker.ready or worker.crypto.getStatus() != .ready) return;
     self.stale = false;
     if (self.failure) |failure| {

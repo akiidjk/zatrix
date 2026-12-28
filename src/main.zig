@@ -123,6 +123,8 @@ const Picture = @import("Picture.zig");
 const Preferences = @import("Preferences.zig");
 const BrowserAuth = @import("client/BrowserAuth.zig");
 const MessageText = @import("ui/MessageText.zig");
+const QrClient = @import("client/QrLogin.zig");
+const QrLogin = @import("ui/QrLogin.zig");
 const DeepLink = @import("client/DeepLink.zig");
 const SoundHelper = @import("SoundHelper.zig");
 const NativeEngine = @import("calls/NativeEngine.zig");
@@ -142,6 +144,7 @@ const PendingKind = enum {
     restore,
     sign_in,
     browser,
+    qr,
     register,
     logout,
     local_logout,
@@ -154,7 +157,14 @@ const Result = union(enum) {
     restored_invalid: []const u8,
     restored_online: struct { session: auth.Session, oauth: ?session_mod.OAuth, warning: ?[]const u8 = null },
     restored_offline: struct { session: auth.Session, oauth: ?session_mod.OAuth, warning: ?[]const u8 = null },
-    signed_in: struct { session: auth.Session, oauth: ?session_mod.OAuth, remembered: bool, warning: ?[]const u8 = null },
+    signed_in: struct {
+        session: auth.Session,
+        oauth: ?session_mod.OAuth,
+        remembered: bool,
+        warning: ?[]const u8 = null,
+        /// From the device that approved a sign-in with a QR code.
+        secrets: ?QrClient.OwnedSecrets = null,
+    },
     /// The server has no password sign-in, or the user asked for the browser.
     offer: BrowserAuth.Offer,
     canceled,
@@ -184,6 +194,7 @@ const Request = union(enum) {
     restore: SecretStore,
     authenticate: Credentials,
     browser: struct { server: []const u8, method: BrowserAuth.Method, handoff: *BrowserAuth.Handoff, remember: bool, store: SecretStore },
+    qr: struct { start: QrClient.Start, progress: *QrClient.Progress, remember: bool, store: SecretStore },
     logout: struct { session: *auth.Session, oauth: ?session_mod.OAuth, store: SecretStore, remembered: bool },
     local_logout: struct { store: SecretStore, remembered: bool },
 
@@ -210,6 +221,19 @@ const Request = union(enum) {
                 const result = BrowserAuth.run(&client, io, gpa, b.server, b.method, b.handoff, BrowserAuth.default_timeout) catch |err|
                     return if (err == error.Canceled) .canceled else .{ .failure = i18n.mark("Could not complete sign-in.") };
                 return keep(result, io, b.store, b.remember);
+            },
+            .qr => |b| {
+                const outcome = QrClient.signIn(&client, io, b.start, b.progress, .{}) catch |err|
+                    return if (err == error.Canceled) .canceled else .{ .failure = i18n.mark("Could not complete sign-in.") };
+                const signed_in = switch (outcome) {
+                    .signed_in => |signed_in| signed_in,
+                    .failure => |message| return .{ .failure = message },
+                };
+                var result = keep(.{ .signed_in = .{ .session = signed_in.session, .oauth = signed_in.oauth } }, io, b.store, b.remember);
+                result.signed_in.secrets = signed_in.secrets;
+                if (signed_in.secrets == null and result.signed_in.warning == null)
+                    result.signed_in.warning = i18n.mark("Signed in, but the other device did not send the keys of your messages. Verify this device to read them.");
+                return result;
             },
             .logout => |ctx| {
                 const outcome = session_mod.logout(&client, io, gpa, ctx.session, ctx.store, ctx.remembered, ctx.oauth) catch
@@ -372,6 +396,11 @@ pub const State = struct {
     offer: ?BrowserAuth.Offer = null,
     handoff: BrowserAuth.Handoff = .{},
     browser: enum { waiting, opened, failed } = .waiting,
+    /// The sign-in with a QR code, while its page takes the place of the form.
+    qr: QrLogin = .{},
+    is_qr: bool = false,
+    /// Until the workspace takes them over.
+    secrets: ?QrClient.OwnedSecrets = null,
     pending: ?std.Io.Future(Result) = null,
     pending_kind: PendingKind = .none,
     done: std.atomic.Value(bool) = .init(false),
@@ -457,6 +486,8 @@ pub const State = struct {
         if (self.pending) |*job| self.finish(job.cancel(self.io));
         self.dropSession();
         self.setOffer(null);
+        if (self.secrets) |*secrets| secrets.deinit();
+        self.qr.deinit();
         self.clearSecrets();
         self.password.deinit();
         self.token.deinit();
@@ -564,6 +595,7 @@ pub const State = struct {
         self.pending = null;
         self.pending_kind = .none;
         self.handoff.deinit(gpa);
+        self.qr.endJob();
         switch (result) {
             .restored_unavailable => {
                 self.store_state = .unavailable;
@@ -602,6 +634,8 @@ pub const State = struct {
             },
             .signed_in => |r| {
                 self.setSession(r.session, r.oauth);
+                self.secrets = r.secrets;
+                self.is_qr = false;
                 self.session_verified = true;
                 self.workspace_offline = false;
                 self.remembered = r.remembered;
@@ -684,6 +718,49 @@ pub const State = struct {
             .remember = self.store_state == .available and self.remember,
             .store = self.secret_store,
         } }, .browser);
+    }
+
+    fn submitQr(self: *State) void {
+        const server = self.serverText();
+        if (self.qr.payload == null and (server.len == 0 or server.len > 2048)) {
+            self.message = if (server.len == 0) i18n.mark("Enter your homeserver.") else i18n.mark("One of the fields is too long.");
+            return;
+        }
+        self.start(.{ .qr = .{
+            .start = self.qr.start(server),
+            .progress = &self.qr.progress,
+            .remember = self.store_state == .available and self.remember,
+            .store = self.secret_store,
+        } }, .qr);
+        if (self.pending == null) self.qr.endJob();
+    }
+
+    /// In place of the form.
+    fn qrView(self: *State, c: *ui.Context, system: design.System) void {
+        const card = design.sectionCard(c, system);
+        defer card.end();
+        system.heading(c, system.t("Sign in with a QR code"));
+        const is_running = self.pending != null;
+        if (is_running) {
+            self.qr.view(c, system, self.io, .new);
+        } else {
+            ui.text(c, system.t("Another device of yours, which is signed in, approves this one and gives it the keys of your encrypted messages."), .{ .size = 13, .color = c.theme.muted, .wrap = true });
+            // The code of the other device names it.
+            if (!self.qr.is_entering) _ = system.field(c, &self.server, system.t("Homeserver"), "https://matrix.example.org", false);
+            if (self.store_state == .available) _ = ui.checkbox(c, system.t("Remember this device"), &self.remember);
+            if (self.qr.choose(c, system, self.io)) {
+                self.submitQr();
+                c.changed = true;
+            }
+            if (self.message) |message| ui.text(c, system.tr(message), .{ .size = 13, .color = system.tokens.@"error", .wrap = true });
+        }
+        if (!system.secondary(c, if (is_running) system.t("Cancel") else system.t("Back"), .fill)) return;
+        c.changed = true;
+        // Tells the other device, which can take a moment. A sign-in that was faster than the click still counts.
+        if (is_running) return self.finish(self.pending.?.cancel(self.io));
+        self.message = null;
+        if (self.qr.is_entering) self.qr.is_entering = false else self.is_qr = false;
+        self.qr.entry.clear();
     }
 
     fn openBrowser(self: *State, url: []const u8) void {
@@ -784,6 +861,8 @@ pub const State = struct {
             }
         }
         if (self.pending == null) if (self.session) |*s| {
+            if (self.secrets) |secrets| self.workspace.setup.receive(secrets);
+            self.secrets = null;
             self.workspace.worker.oauth = self.oauth;
             if (self.workspace.pollWorker(self.io, self.data_root, s, self.secret_store, self.remembered)) |reason| {
                 self.workspace.resetSession(self.io, c);
@@ -875,17 +954,19 @@ pub const State = struct {
         if (self.pending != null or self.leaving != null) {
             c.animating = true;
             if (self.pending_kind == .browser) return self.waitingView(c, system);
+            if (self.pending_kind == .qr) return self.qrView(c, system);
             const status = switch (self.pending_kind) {
                 .restore => system.t("Restoring session…"),
                 .register => system.t("Creating account…"),
                 .logout, .local_logout => system.t("Signing out…"),
-                .sign_in, .browser, .none => system.t("Signing in…"),
+                .sign_in, .browser, .qr, .none => system.t("Signing in…"),
             };
             const card = design.sectionCard(c, system);
             ui.text(c, status, .{ .size = 14, .weight = .medium });
             card.end();
             return;
         }
+        if (self.is_qr) return self.qrView(c, system);
         {
             const form_card = ui.div(c).column().wFull().p(if (c.size.w < 460) 16 else 22).gap(system.gap).rounded(system.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
             defer form_card.end();
@@ -970,6 +1051,13 @@ pub const State = struct {
                 self.details = false;
                 self.clearSecrets();
             }
+            // Without encryption, the other device has nothing to give.
+            if (Inbox.Crypto.enabled and !self.registering and self.pending == null and design.link(c, system.t("QR sign-in"))) {
+                self.is_qr = true;
+                self.message = null;
+                self.clearSecrets();
+                c.changed = true;
+            }
             if (design.link(c, if (self.details) system.t("Close") else system.t("About this build"))) self.details = !self.details;
         }
         if (self.details) ui.text(c, if (self.store_state == .available)
@@ -1047,6 +1135,8 @@ test {
     _ = @import("profile_test.zig");
     _ = @import("search_tests.zig");
     _ = @import("ui/ExportChat.zig");
+    _ = @import("ui/QrView.zig");
+    _ = @import("qr_login_test.zig");
     _ = @import("timeline_find_test.zig");
     _ = @import("export_chat_test.zig");
     _ = @import("slash_commands_test.zig");
