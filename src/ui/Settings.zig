@@ -16,6 +16,7 @@ const Verification = @import("Verification.zig");
 const PushRules = @import("../client/PushRules.zig");
 const Sections = @import("Sections.zig");
 const CallSettings = @import("CallSettings.zig");
+const Spellcheck = @import("Spellcheck.zig");
 const Controller = @import("../calls/Controller.zig");
 const Palette = design.Palette;
 const Settings = @This();
@@ -134,6 +135,9 @@ notification_sounds: bool = true,
 notification_mode: usize = 0,
 /// Set by the workspace from the notification adapter.
 system_notifications: enum { available, unavailable, failing } = .unavailable,
+/// Set by the workspace from the dictionary.
+system_spelling: Spellcheck.Status = .opening,
+spellcheck: bool = true,
 send_read_receipts: bool = true,
 show_typing: bool = true,
 show_link_previews: bool = true,
@@ -163,6 +167,7 @@ pub const Choices = struct {
     desktop_notifications: bool = true,
     notification_sounds: bool = true,
     notification_mode: usize = 0,
+    spellcheck: bool = true,
     send_read_receipts: bool = true,
     show_typing: bool = true,
     show_link_previews: bool = true,
@@ -336,7 +341,7 @@ pub fn view(
             if (viewIgnored(c, sys, if (e2ee.worker) |worker| worker.rooms.ignored else &.{}, is_preview)) |user| action = .{ .unignore = user };
         },
         .chat => {
-            viewChat(c, sys, &custom.chat, compact);
+            self.viewChat(c, sys, &custom.chat, compact);
             Sections.settings(c, sys, &self.sections);
             const card = design.sectionCard(c, sys);
             defer card.end();
@@ -915,7 +920,7 @@ fn viewAccessibility(_: *Settings, c: *ui.Context, sys: design.System, custom: *
     if (design.toggle(c, sys.t("Right-to-left (RTL) layout"), &custom.rtl)) c.changed = true;
 }
 
-fn viewChat(c: *ui.Context, sys: design.System, chat: *design.Chat, compact: bool) void {
+fn viewChat(self: *Settings, c: *ui.Context, sys: design.System, chat: *design.Chat, compact: bool) void {
     const before = chat.*;
     defer if (!std.meta.eql(before, chat.*)) {
         c.changed = true;
@@ -926,6 +931,11 @@ fn viewChat(c: *ui.Context, sys: design.System, chat: *design.Chat, compact: boo
         ui.text(c, sys.t("Writing"), .{ .size = sys.scaleFont(16), .weight = .semibold });
         _ = design.toggle(c, sys.t("Enter sends the message"), &chat.enter_sends);
         hint(c, sys, if (chat.enter_sends) sys.t("Shift+Enter starts a new line.") else sys.fmt(c, "{s} sends. Enter starts a new line.", .{sys.keys("Enter")}));
+        _ = design.toggle(c, sys.t("Check spelling"), &self.spellcheck);
+        hint(c, sys, if (self.spellcheck and self.system_spelling == .unavailable)
+            sys.t("There is no dictionary for your language on this computer, so spelling is not checked.")
+        else
+            sys.t("Underlines wrong words while you write, with the dictionary of this computer."));
     }
     {
         const card = design.sectionCard(c, sys);
@@ -981,6 +991,7 @@ fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
         .{ sys.t("Command palette"), sys.keys("Shift+P") },
         .{ sys.t("Find in the open room, or search messages"), sys.keys("F") },
         .{ sys.t("Commands (at the start of a message)"), "/" },
+        .{ sys.t("Correct the word at the cursor"), sys.keys(".") },
         .{ sys.t("Filter rooms"), sys.keys("Shift+F") },
         .{ sys.t("Open settings"), sys.keys(",") },
         .{ sys.t("Close what is open"), sys.t("Escape") },

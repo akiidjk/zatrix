@@ -43,7 +43,7 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | LaTeX math | Planned | Render and compose LaTeX math expressions. |
 | Stickers & custom emoji | Planned | Send and display stickers (`m.sticker`) and custom emoji packs (MSC2545). |
 | Location sharing | Planned | Share and preview static or live locations (`m.location`, MSC3488). |
-| Composer spellcheck | Planned | Native spellchecking and correction suggestions in the message composer. |
+| Composer spellcheck | Done | Misspelled words underlined in the message, edit and thread composers with suggestions, add to dictionary and ignore, using Enchant, NSSpellChecker or the Windows spell checker (not yet tried on a real macOS or Windows desktop). |
 
 ### Rooms, Spaces & safety
 

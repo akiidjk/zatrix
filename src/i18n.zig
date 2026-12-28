@@ -98,28 +98,49 @@ pub fn parseLocaleTag(tag: Text) ?Locale {
     return null;
 }
 
+/// A tag has letters, digits and what joins them. It becomes a part of file names elsewhere.
+pub const max_tag = 35;
+
+/// The tag in the name of a POSIX locale, as `it_IT` of `it_IT.UTF-8`, or a BCP 47 tag as it is. Empty
+/// for `C`, which is no language, and for anything that is no tag.
+pub fn cleanTag(name: Text) Text {
+    const tag = name[0 .. std.mem.findAny(u8, name, ".@") orelse name.len];
+    if (tag.len < 2 or tag.len > max_tag or std.mem.eql(u8, tag, "POSIX")) return "";
+    for (tag) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '_' and ch != '-') return "";
+    return tag;
+}
+
+/// The tag of the system with its region, also of a language that the interface does not have. Empty
+/// if the system does not say.
+pub fn detectSystemTag(environ: *const std.process.Environ.Map, buffer: *[max_tag]u8) Text {
+    var name: [windows.max_name * 3]u8 = undefined;
+    const tag = cleanTag(if (builtin.os.tag == .windows) windows.localeName(&name) else variable(environ));
+    @memcpy(buffer[0..tag.len], tag);
+    return buffer[0..tag.len];
+}
+
 /// The language of the system: on Windows the one of the user, elsewhere the first of the variables
 /// that POSIX names for messages. English if there is no translation.
 pub fn detectSystemLocale(environ: *const std.process.Environ.Map) Locale {
     if (builtin.os.tag == .windows) {
-        var wide: [windows.max_name]u16 = undefined;
-        const len = windows.GetUserDefaultLocaleName(&wide, wide.len);
-        if (len > 1) {
-            var name: [windows.max_name * 3]u8 = undefined;
-            const end = std.unicode.wtf16LeToWtf8(&name, wide[0..@intCast(len - 1)]);
-            return parseLocaleTag(name[0..end]) orelse .en;
-        }
+        var name: [windows.max_name * 3]u8 = undefined;
+        const tag = windows.localeName(&name);
+        if (tag.len > 0) return parseLocaleTag(tag) orelse .en;
     }
     return fromVariables(environ);
 }
 
 pub fn fromVariables(environ: *const std.process.Environ.Map) Locale {
+    return parseLocaleTag(variable(environ)) orelse .en;
+}
+
+fn variable(environ: *const std.process.Environ.Map) Text {
     for ([_]Text{ "LC_ALL", "LC_MESSAGES", "LANG" }) |name| {
         const value = environ.get(name) orelse continue;
         // An empty one counts as not set, and any other one hides those after it.
-        if (value.len > 0) return parseLocaleTag(value) orelse .en;
+        if (value.len > 0) return value;
     }
-    return .en;
+    return "";
 }
 
 const windows = struct {
@@ -127,4 +148,11 @@ const windows = struct {
     const max_name = 85;
 
     extern "kernel32" fn GetUserDefaultLocaleName(name: [*]u16, len: c_int) callconv(.winapi) c_int;
+
+    fn localeName(out: *[max_name * 3]u8) Text {
+        var wide: [max_name]u16 = undefined;
+        const len = GetUserDefaultLocaleName(&wide, wide.len);
+        if (len <= 1) return "";
+        return out[0..std.unicode.wtf16LeToWtf8(out, wide[0..@intCast(len - 1)])];
+    }
 };

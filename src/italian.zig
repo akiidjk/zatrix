@@ -1636,4 +1636,15 @@ pub const texts = .{
     .@"The server took too long to answer." = "Il server ha impiegato troppo tempo a rispondere.",
     .@"This version of Zatrix has no support for calls." = "Questa versione di Zatrix non supporta le chiamate.",
     .@"You were removed from the room." = "Non fai più parte della stanza.",
+    // src/ui/Spellcheck.zig
+    .@"Spelling:" = "Ortografia:",
+    .@"Replace with {s}" = "Sostituisci con {s}",
+    .@"No suggestions" = "Nessun suggerimento",
+    .@"Add to dictionary" = "Aggiungi al dizionario",
+    .@"Could not add the word to the dictionary." = "Impossibile aggiungere la parola al dizionario.",
+    .@"Check spelling" = "Controlla l'ortografia",
+    .@"There is no dictionary for your language on this computer, so spelling is not checked." = "Su questo computer non c'è un dizionario per la tua lingua, quindi l'ortografia non viene controllata.",
+    .@"Underlines wrong words while you write, with the dictionary of this computer." = "Sottolinea le parole sbagliate mentre scrivi, con il dizionario di questo computer.",
+    .@"Correct the word at the cursor" = "Correggi la parola al cursore",
+    .Ignore = "Ignora",
 };

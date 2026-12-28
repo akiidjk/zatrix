@@ -1244,6 +1244,7 @@ pub fn threadComposer(self: *MessageActions, c: *ui.Context, sys: design.System,
     const text = self.buffer(draft);
     self.takeFocus(c, text);
     self.mentions.view(c, sys, env.members, env.me, text);
+    if (sys.spelling) |spelling| spelling.view(c, sys, text);
     const editing = text == &self.edit_buffer;
     ui.key(c, c.print("thread-composer:{d}:{s}:{s}", .{ env.generation, draft_key, if (editing) self.mode.edit.edit.event_id else "" }));
     const field = design.composer(c, sys, text, sys.t("Reply in thread…"), sys.scaleFont(12));

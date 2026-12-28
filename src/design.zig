@@ -6,6 +6,7 @@ const Avatars = @import("ui/Avatars.zig");
 const shortcuts = @import("shortcuts.zig");
 const Presence = @import("ui/Presence.zig");
 const RtcRoomBadge = @import("ui/RtcRoomBadge.zig");
+const Spellcheck = @import("ui/Spellcheck.zig");
 const DeepLink = @import("client/DeepLink.zig");
 const ui = @import("nanoui").ui;
 const Color = ui.Color;
@@ -262,9 +263,12 @@ pub fn composer(c: *ui.Context, sys: System, text: *ui.TextBuffer, placeholder: 
     const enter = ui.Shortcut.enter;
     const sends = c.focus_is_text and c.focus == text.last_id and
         (c.shortcut(.{ .key = enter, .cmd = true }) or c.shortcut(.{ .key = enter, .ctrl = true }));
+    const has_spelling = if (sys.spelling) |spelling| spelling.attach(c, text) else false;
+    defer if (has_spelling) Spellcheck.detach(c);
     var result = ui.textArea(c, text, .{
         .placeholder = placeholder,
         .size = size,
+        .spelling = has_spelling,
         .submit_on_return = sys.chat.enter_sends or c.input.ctrl or c.input.cmd,
     });
     result.submitted = result.submitted or sends;
@@ -379,6 +383,8 @@ pub const System = struct {
     chat: Chat = .{},
     /// Takes a clicked link to a room or a person, which opens here. Without it, the browser does.
     matrix_links: ?*DeepLink.Pending = null,
+    /// Marks wrong words in the composers. Without it, they have no marks.
+    spelling: ?*Spellcheck = null,
     locale: i18n.Locale = .en,
     /// Whose keys the hints name.
     os: shortcuts.Os = shortcuts.native,
