@@ -3201,11 +3201,11 @@ test "offline restore loads cached rooms and timeline without sending any networ
 
     var reader: Reader = .{ .dirty = true };
     defer reader.deinit(io);
-    for (0..200) |_| {
+    for (0..1000) |_| {
         reader.poll(io, root, &s, "!cached:matrix.test", true);
         if (reader.job == null and !reader.dirty) break;
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
-    }
+    } else return error.ReaderTimeout;
     try std.testing.expect(!reader.failed);
     try std.testing.expectEqual(@as(usize, 1), reader.messages.items.len);
     try std.testing.expectEqualStrings("Cached hello", reader.messages.items[0].body);
@@ -3374,7 +3374,7 @@ test "proactive refresh runs before sync and reports keyring write failures hone
 
 fn readTimeline(reader: *Reader, io: std.Io, root: Text, s: *const Session, room_id: Text, offline: bool) !void {
     reader.dirty = true;
-    for (0..300) |_| {
+    for (0..1000) |_| {
         reader.poll(io, root, s, room_id, offline);
         if (reader.job == null and !reader.dirty) return;
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
@@ -3848,10 +3848,10 @@ test "queuing a message cancels an idle long-poll sync promptly" {
 
     // Start the isolated long-poll sync and verify the server actually received `/sync`.
     _ = worker.poll(io, root, &s, .unavailable, false);
-    for (0..200) |_| {
+    for (0..1000) |_| {
         if (server.sync_calls.load(.acquire) > 0 and worker.isSyncWaiting()) break;
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
-    }
+    } else return error.Timeout;
     try std.testing.expectEqual(@as(usize, 1), server.sync_calls.load(.acquire));
     try std.testing.expect(worker.isSyncWaiting());
 
@@ -4018,11 +4018,11 @@ test "Reader paginates cached history, preserves messages while loading older, a
     try std.testing.expect(reader.loadOlder());
     try std.testing.expect(reader.loading_older);
     try std.testing.expectEqual(@as(usize, 50), reader.messages.items.len);
-    for (0..300) |_| {
+    for (0..1000) |_| {
         reader.poll(io, root, &s, "!paged:matrix.test", true);
         if (reader.job == null and !reader.dirty) break;
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
-    }
+    } else return error.ReaderTimeout;
     try std.testing.expect(!reader.loading_older);
     try std.testing.expect(!reader.has_older);
     try std.testing.expectEqual(@as(usize, 75), reader.messages.items.len);
@@ -4080,11 +4080,11 @@ test "Reader reverts requested_limit on failed loadOlder so next retry does not 
 
     // Fail the expanded read using an invalid root path; applied limit must remain 50.
     try std.testing.expect(reader.loadOlder());
-    for (0..300) |_| {
+    for (0..1000) |_| {
         reader.poll(io, "relative/bad/path", &s, "!failpage:matrix.test", true);
         if (reader.job == null and !reader.dirty) break;
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
-    }
+    } else return error.ReaderTimeout;
     try std.testing.expect(reader.failed);
     try std.testing.expect(!reader.loading_older);
     try std.testing.expectEqual(@as(usize, 50), reader.limit);
@@ -4092,11 +4092,11 @@ test "Reader reverts requested_limit on failed loadOlder so next retry does not 
 
     // Subsequent loadOlder advances by exactly one page (50 -> 100), not 150.
     try std.testing.expect(reader.loadOlder());
-    for (0..300) |_| {
+    for (0..1000) |_| {
         reader.poll(io, root, &s, "!failpage:matrix.test", true);
         if (reader.job == null and !reader.dirty) break;
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
-    }
+    } else return error.ReaderTimeout;
     try std.testing.expect(!reader.failed);
     try std.testing.expect(!reader.loading_older);
     try std.testing.expectEqual(@as(usize, 100), reader.limit);

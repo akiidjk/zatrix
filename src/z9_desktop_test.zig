@@ -4,6 +4,7 @@ const ui = @import("nanoui").ui;
 const desktop = @import("main.zig");
 const design = @import("design.zig");
 const i18n = @import("i18n.zig");
+const spellcheck = @import("spellcheck.zig");
 const shortcuts = @import("shortcuts.zig");
 const Preferences = @import("Preferences.zig");
 const Settings = @import("ui/Settings.zig");
@@ -206,6 +207,7 @@ const Screen = enum {
     quick_switcher,
     find,
     message_menu,
+    spelling,
     threads,
     emoji_picker,
     custom_emoji,
@@ -238,7 +240,7 @@ const Screen = enum {
 
     fn needsServer(self: Screen) bool {
         return switch (self) {
-            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_invite, .manage_banned, .member_card, .message_menu, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .poll, .location, .live_location, .export_chat, .report, .threads, .new_message, .sign_out, .call_room, .call_messages => true,
+            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_invite, .manage_banned, .member_card, .message_menu, .spelling, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .poll, .location, .live_location, .export_chat, .report, .threads, .new_message, .sign_out, .call_room, .call_messages => true,
             else => false,
         };
     }
@@ -273,6 +275,19 @@ const Screen = enum {
                 const rect = c.rects.get(item.id) orelse continue;
                 t.secondaryClick(rect.x - 40, rect.y + 6);
                 break;
+            },
+            .spelling => {
+                const draft = &ws.drafts.getPtr(id).?.buffer;
+                // Escape closed it on the way here.
+                draft.set("");
+                draft.focus();
+                c.changed = true;
+                t.settle(0.2);
+                draft.set("teh end");
+                draft.want_selection = .{ 1, 1 };
+                draft.focus();
+                c.changed = true;
+                t.settle(0.2);
             },
             .emoji_picker, .custom_emoji, .stickers => {
                 ws.message_actions.picker_for = .room;
@@ -367,12 +382,15 @@ test "every control of the preview has a name, a stop for Tab, a place in the wi
 test "every control of a room, its settings and the dialogs over it has a name, a stop for Tab and Italian" {
     var engine: contracts.FakeSfuEngine = .{ .allocator = std.testing.allocator };
     defer engine.deinit();
+    var dictionary: spellcheck.Fake = .{ .wrong = &.{.{ .word = "teh", .guesses = &.{ "the", "ten", "tea", "tech", "teth" } }} };
+    defer dictionary.release();
     var app: App = undefined;
     try app.start(alice, "{\"users\":{\"" ++ alice ++ "\":100}}");
     defer app.deinit();
     const ws = &app.state.workspace;
     const t = &app.tester;
     ws.calls.opener = .{ .ctx = &engine, .open = contracts.FakeSfuEngine.open };
+    ws.spelling.opener = dictionary.opener();
     try rtc_rooms_test.addRoom(&app, call_room, false, "{\"room_version\":\"11\",\"type\":\"org.matrix.msc3401.call\"}", "{\"name\":\"Planning\"}");
     try app.waitText("Planning");
     var found: usize = 0;
@@ -384,6 +402,7 @@ test "every control of a room, its settings and the dialogs over it has a name, 
             for (std.enums.values(Screen)) |screen| {
                 screen.show(ws, t);
                 if (screen == .call_room) try expect(ws.rtc.?.session.isIn(call_room));
+                if (screen == .spelling) try expect(ws.spelling.is_shown);
                 var name: [64]u8 = undefined;
                 found += try audit(t, try std.fmt.bufPrint(&name, "{t} {t} {d}", .{ screen, locale, size[0] }), locale);
                 Screen.away(ws, t, room);

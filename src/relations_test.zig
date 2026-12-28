@@ -73,6 +73,18 @@ pub const App = struct {
         self.tmp.cleanup();
     }
 
+    fn receiveEvent(self: *App, room: Text, transaction_id: Text, json: Text) !void {
+        // Sync must see the event and advance its cursor in the same response.
+        self.hub.mutex.lockUncancelable(io);
+        defer self.hub.mutex.unlock(io);
+        const arena = self.hub.arena.allocator();
+        try self.hub.events.append(arena, .{
+            .room = room,
+            .transaction_id = transaction_id,
+            .value = try std.json.parseFromSliceLeaky(std.json.Value, arena, json, .{}),
+        });
+    }
+
     pub fn open(self: *App, room: Text) !void {
         self.state.workspace.pending_select = try gpa.dupe(u8, room);
         self.frame();
@@ -338,9 +350,9 @@ test "react adds once from the fixed set, and its pill removes the own reaction"
     try App.expectContains(try app.sent(3), "\"redacts\":\"$event1\"");
 
     // Someone else's reaction is joined by pressing its pill.
-    try app.hub.events.append(app.hub.arena.allocator(), .{ .room = plain, .transaction_id = "B/1", .value = try std.json.parseFromSliceLeaky(std.json.Value, app.hub.arena.allocator(),
+    try app.receiveEvent(plain, "B/1",
         \\{"type":"m.reaction","sender":"@bob:matrix.test","event_id":"$bobs","origin_server_ts":2,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$event0","key":"🎉"}}}
-    , .{}) });
+    );
     try app.waitText("🎉 1");
     try app.click("🎉 1");
     try app.waitText("🎉 2");
@@ -681,9 +693,10 @@ test "a deleted target and a room change leave the composer mode, and sign-out p
     try std.testing.expectEqualStrings("room draft", app.draft(plain).text());
 
     try app.act("from bob", "Reply");
-    try app.hub.events.append(app.hub.arena.allocator(), .{ .room = plain, .transaction_id = "B/2", .value = try std.json.parseFromSliceLeaky(std.json.Value, app.hub.arena.allocator(),
+    try app.waitText("Replying to " ++ bob);
+    try app.receiveEvent(plain, "B/2",
         \\{"type":"m.room.redaction","sender":"@bob:matrix.test","event_id":"$gone","origin_server_ts":2,"redacts":"$event0","content":{"redacts":"$event0"}}
-    , .{}) });
+    );
     try app.waitText("The message was deleted.");
     try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
     try std.testing.expectEqualStrings("room draft", app.draft(plain).text());
@@ -1111,9 +1124,9 @@ test "an encrypted room without encryption offers no reply, but can delete" {
     var app: App = undefined;
     try app.start(1160);
     defer app.deinit();
-    try app.hub.events.append(app.hub.arena.allocator(), .{ .room = secret, .transaction_id = "A/9", .value = try std.json.parseFromSliceLeaky(std.json.Value, app.hub.arena.allocator(),
+    try app.receiveEvent(secret, "A/9",
         \\{"type":"m.room.encrypted","sender":"@alice:matrix.test","event_id":"$sealed","origin_server_ts":2,"content":{}}
-    , .{}) });
+    );
     try app.open(secret);
     try app.waitText("Encrypted message");
     try app.actions("Encrypted message");

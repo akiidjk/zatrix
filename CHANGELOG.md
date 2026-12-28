@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Misspelled words are underlined while you write a message, with the dictionary of your system. Put the cursor on one to replace it, add it to your dictionary or ignore it until you sign out; `Ctrl+.`, or `Cmd+;` on macOS, goes to the suggestions. Turn it off with **Check spelling** under **Settings → Chat**. Linux needs Enchant 2 and a dictionary for your language.
 - Experimental groundwork for voice and video calls in direct chats: signaling, the interface and settings under **Audio & Video**. No build can carry sound or video yet, so the call buttons stay hidden. Calls that others start show as one line in the timeline.
 - Experimental groundwork for voice and video rooms, whose call is always there: create one at Home or in a Space, see in the room list who is in the call, and open its lobby. No build can carry sound or video yet, so nobody can join. These rooms are not end-to-end encrypted.
 - Zatrix speaks Italian. It takes the language of the system, and **Settings → Appearance → Language** chooses English or Italian at once. Names, Matrix IDs, slash commands, emoji names, notifications, the tray and exported files stay as they were.

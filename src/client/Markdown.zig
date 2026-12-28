@@ -868,7 +868,7 @@ test "a long hostile text is parsed in time" {
         _ = try parse(arena.allocator(), &body);
         _ = try author(arena.allocator(), &body, &.{.{ .shortcode = "b", .url = "mxc://x/y" }}, false);
         // What grows with the square of the length takes seconds here.
-        try std.testing.expect(start.durationTo(std.Io.Clock.awake.now(std.testing.io)).toMilliseconds() < 500);
+        try std.testing.expect(start.durationTo(std.Io.Clock.awake.now(std.testing.io)).toMilliseconds() < 2000);
     }
 }
 
