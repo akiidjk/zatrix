@@ -22,11 +22,6 @@ const gpa = @import("../session.zig").zeroing_gpa;
 
 pub const is_built = build_options.calls_native;
 const helper_name = "zatrix-rtc-peer" ++ builtin.os.tag.exeFileExt(builtin.cpu.arch);
-/// The low byte of a `TrackId` of the helper is the mailbox of the track.
-pub const track_slots = 8;
-/// Of a picture of 1920 x 1080. Memory that is never written costs nothing.
-pub const frame_capacity = 1920 * 1080 * 4;
-const mailbox_bytes = std.mem.alignForward(usize, FrameMailbox.sizeFor(frame_capacity), 64 * 1024);
 const max_out = 256;
 const max_in = 512;
 
@@ -44,7 +39,7 @@ io: Io,
 path: ?Text = null,
 wake: MediaEngine.Wake = .{},
 helper: ?Helper = null,
-mailboxes: [track_slots]FrameMailbox = undefined,
+mailboxes: [FrameMailbox.shared_count]FrameMailbox = undefined,
 drained: std.ArrayList(std.heap.ArenaAllocator) = .empty,
 is_closed: bool = false,
 
@@ -148,7 +143,7 @@ fn drain(ctx: *anyopaque, out: []Event) usize {
 fn acquire(ctx: *anyopaque, track: MediaEngine.TrackId) ?MediaEngine.FrameLease {
     const self: *NativeEngine = @ptrCast(@alignCast(ctx));
     const index: usize = @intCast(track & 0xff);
-    if (self.helper == null or index >= track_slots) return null;
+    if (self.helper == null or index >= FrameMailbox.shared_count) return null;
     return self.mailboxes[index].acquire();
 }
 
@@ -161,13 +156,11 @@ fn shutdown(ctx: *anyopaque, _: Io) void {
 fn start(self: *NativeEngine) Error!void {
     if (builtin.os.tag != .linux) return error.Unavailable;
     const io = self.io;
-    const file = sharedFile(io, mailbox_bytes * track_slots) catch return error.Unavailable;
+    const file = sharedFile(io, FrameMailbox.shared_len) catch return error.Unavailable;
     defer file.close(io);
-    var memory = file.createMemoryMap(io, .{ .len = mailbox_bytes * track_slots, .populate = false }) catch return error.OutOfMemory;
+    var memory = file.createMemoryMap(io, .{ .len = FrameMailbox.shared_len, .populate = false }) catch return error.OutOfMemory;
     errdefer memory.destroy(io);
-    for (&self.mailboxes, 0..) |*mailbox, index| {
-        mailbox.* = .init(@alignCast(memory.memory[index * mailbox_bytes ..][0..mailbox_bytes]), frame_capacity);
-    }
+    self.mailboxes = FrameMailbox.initShared(@alignCast(memory.memory[0..FrameMailbox.shared_len]));
     var version_text: [8]u8 = undefined;
     var handle_text: [24]u8 = undefined;
     var child = std.process.spawn(io, .{

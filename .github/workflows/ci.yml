@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'src/**'
+      - 'native/**'
       - 'build.zig'
       - 'build.zig.zon'
       - '.github/workflows/ci.yml'

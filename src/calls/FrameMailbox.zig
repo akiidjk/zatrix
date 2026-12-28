@@ -1,8 +1,8 @@
 //! Passes the pictures of one video track from one writer to one reader, which may be processes that
 //! share the memory. A reader that is late gets the newest picture, and the ones before it are gone.
 //!
-//! The memory is `[slot_count]Slot`, then the pixels of each slot. `native/rtc/common/frames.h` has the
-//! same layout. The reader does not trust what the writer put into a slot.
+//! The memory is `[slot_count]Slot`, then the pixels of each slot. Zatrix reads with this file and
+//! `RtcHelperHost.zig` writes with it. The reader does not trust what the writer put into a slot.
 const std = @import("std");
 const FrameMailbox = @This();
 
@@ -10,6 +10,14 @@ const FrameMailbox = @This();
 pub const slot_count = 3;
 pub const max_side = 4096;
 pub const alignment = 64;
+
+/// The memory that Zatrix shares with a media helper has this many mailboxes. The low byte of a track ID
+/// is the number of its mailbox.
+pub const shared_count = 8;
+/// Of a picture of 1920 x 1080. Memory that is never written costs nothing.
+pub const shared_capacity = 1920 * 1080 * 4;
+const shared_stride = std.mem.alignForward(usize, sizeFor(shared_capacity), 64 * 1024);
+pub const shared_len = shared_count * shared_stride;
 
 pub const State = enum(u32) { free, writing, ready, leased, _ };
 
@@ -67,6 +75,15 @@ pub fn init(memory: []align(alignment) u8, capacity: usize) FrameMailbox {
     return .{ .memory = memory, .capacity = capacity };
 }
 
+/// All mailboxes of the shared memory.
+pub fn initShared(memory: *align(alignment) [shared_len]u8) [shared_count]FrameMailbox {
+    var all: [shared_count]FrameMailbox = undefined;
+    for (&all, 0..) |*mailbox, index| {
+        mailbox.* = .init(@alignCast(memory[index * shared_stride ..][0..shared_stride]), shared_capacity);
+    }
+    return all;
+}
+
 fn slots(self: *const FrameMailbox) *[slot_count]Slot {
     return @ptrCast(self.memory.ptr);
 }
@@ -121,6 +138,14 @@ pub fn commit(self: *FrameMailbox, reservation: Reservation) u64 {
     slot.generation = self.written;
     slot.state.store(raw(.ready), .release);
     return self.written;
+}
+
+/// Whether the reader has yet to take a picture from before the last one, and so will find that too.
+pub fn hasOlder(self: *const FrameMailbox) bool {
+    for (self.slots()) |*slot| {
+        if (slot.state.load(.acquire) == raw(.ready) and slot.generation < self.written) return true;
+    }
+    return false;
 }
 
 /// The newest picture, unless the reader had it. What is older is dropped.

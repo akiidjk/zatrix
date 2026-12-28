@@ -6,8 +6,8 @@ pub fn build(b: *std.Build) void {
     const crypto_enabled = b.option(bool, "crypto", "Enable E2EE via matrix_crypto") orelse false;
     const fuzz_rounds = b.option(usize, "fuzz-rounds", "Damaged sound files to try in the tests") orelse 300;
     const require_decoders = b.option(bool, "require-decoders", "Fail tests that need the decoders of the system instead of skipping them") orelse false;
-    const calls = b.option(enum { off, native }, "calls", "Voice and video calls: off, or native with the media helper of -Drtc-prefix") orelse .off;
-    const rtc_prefix = b.option([]const u8, "rtc-prefix", "Where native/rtc was installed, for -Dcalls=native");
+    const calls = b.option(enum { off, native }, "calls", "Voice and video calls: off, or native with the media helper zatrix-rtc-peer") orelse .off;
+    const rtc_prefix = b.option([]const u8, "rtc-prefix", "Where native/rtc/CMakeLists.txt installed its adapters. Without it the helper has no media");
     const test_filters = b.option([]const []const u8, "test-filter", "Run only these tests") orelse &.{};
     const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize });
     const sdk = b.dependency("matrix_sdk", .{ .sqlite = true, .crypto = crypto_enabled, .target = target, .optimize = optimize });
@@ -30,6 +30,12 @@ pub fn build(b: *std.Build) void {
     fast_options.addOption(?[]const u8, "helper_exe", null);
     // The names and keywords of the emojis are part of the binary.
     b.getInstallStep().dependOn(&b.addInstallFile(b.path("src/ui/emoji-LICENSE.txt"), "share/licenses/unicode/LICENSE.txt").step);
+    const rtc_adapter = b.addTranslateC(.{ .root_source_file = b.path("native/rtc/common/adapter.h"), .target = target, .optimize = optimize }).createModule();
+    const rtc_peer = buildRtcHelper(b, "zatrix-rtc-peer", rtc_adapter, target, optimize, rtc_prefix);
+    // Without shared memory the other systems cannot run it.
+    for ([_]*std.Build.Step.Options{ test_options, fast_options }) |options| {
+        if (target.result.os.tag == .linux) options.addOptionPath("rtc_peer_exe", rtc_peer.getEmittedBin()) else options.addOption([]const u8, "rtc_peer_exe", "");
+    }
     const webp = buildWebp(b, target, optimize);
     const sound = buildSound(b, target, optimize);
     var modules: [3]*std.Build.Module = undefined;
@@ -46,6 +52,7 @@ pub fn build(b: *std.Build) void {
             },
         });
         if (crypto_enabled) module.*.addImport("matrix_crypto", sdk.module("matrix_crypto"));
+        module.*.addImport("rtc_adapter", rtc_adapter);
         linkSecretStore(module.*, target.result.os.tag);
         module.*.linkLibrary(webp);
         module.*.linkLibrary(sound);
@@ -67,13 +74,13 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "zatrix", .root_module = modules[0] });
     if (target.result.os.tag == .windows) exe.subsystem = .windows;
     b.installArtifact(exe);
-    if (calls == .native) {
-        // The app looks for the helper beside itself, and has no calls without it.
-        const helper = b.fmt("zatrix-rtc-peer{s}", .{target.result.exeFileExt()});
-        if (rtc_prefix) |prefix| {
-            b.getInstallStep().dependOn(&b.addInstallBinFile(.{ .cwd_relative = b.pathJoin(&.{ prefix, "bin", helper }) }, helper).step);
-        } else b.getInstallStep().dependOn(&b.addFail("-Dcalls=native needs -Drtc-prefix, see native/rtc/CMakeLists.txt").step);
-    }
+    // The app looks for the helper beside itself, and has no calls without it.
+    if (calls == .native) b.getInstallStep().dependOn(installRtcHelper(b, rtc_peer, rtc_prefix));
+    b.step("rtc-peer", "Install the media helper for direct calls").dependOn(installRtcHelper(b, rtc_peer, rtc_prefix));
+    b.step("rtc-sfu", "Install the media helper for call rooms, which needs the LiveKit adapter in -Drtc-prefix").dependOn(if (rtc_prefix != null)
+        installRtcHelper(b, buildRtcHelper(b, "zatrix-rtc-sfu", rtc_adapter, target, optimize, rtc_prefix), rtc_prefix)
+    else
+        &b.addFail("rtc-sfu needs -Drtc-prefix, see native/rtc/CMakeLists.txt").step);
     const run_bin = if (crypto_lib) |lib| blk: {
         const run_files = b.addWriteFiles();
         _ = run_files.addCopyFile(lib, crypto_lib_name);
@@ -228,6 +235,37 @@ pub fn build(b: *std.Build) void {
     rtc_mod.linkLibrary(sound);
     const rtc_tests = b.addTest(.{ .name = "test-rtc", .root_module = rtc_mod, .filters = &.{"rtc_"} });
     b.step("test-rtc", "Run the tests of the call rooms").dependOn(&b.addRunArtifact(rtc_tests).step);
+}
+
+/// The host in Zig with an adapter in C++: a shared library in `prefix`, or else the scaffold for direct calls.
+fn buildRtcHelper(b: *std.Build, name: []const u8, adapter: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, prefix: ?[]const u8) *std.Build.Step.Compile {
+    const module = b.createModule(.{
+        .root_source_file = b.path("src/calls/rtc_helper_main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "rtc_adapter", .module = adapter }},
+    });
+    if (prefix) |path| {
+        module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ path, "lib" }) });
+        module.linkSystemLibrary(b.fmt("{s}-adapter", .{name}), .{ .use_pkg_config = .no });
+        module.addRPathSpecial(if (target.result.os.tag == .macos) "@loader_path/../lib" else "$ORIGIN/../lib");
+    } else module.addCSourceFile(.{
+        .file = b.path("native/rtc/peer/peer_connection.cpp"),
+        .flags = &.{ "-std=c++20", "-Wall", "-Wextra", "-Werror", "-fno-exceptions", "-fno-rtti" },
+    });
+    return b.addExecutable(.{ .name = name, .root_module = module });
+}
+
+/// The libraries of `prefix` go with the helper.
+fn installRtcHelper(b: *std.Build, helper: *std.Build.Step.Compile, prefix: ?[]const u8) *std.Build.Step {
+    const install = b.addInstallArtifact(helper, .{});
+    if (prefix) |path| install.step.dependOn(&b.addInstallDirectory(.{
+        .source_dir = .{ .cwd_relative = b.pathJoin(&.{ path, "lib" }) },
+        .install_dir = .lib,
+        .install_subdir = "",
+    }).step);
+    return &install.step;
 }
 
 /// The decoder of libwebp. Files for other processors compile to nothing.
