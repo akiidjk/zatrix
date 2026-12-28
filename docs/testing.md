@@ -80,6 +80,10 @@ A green run says nothing about real media. Before calls lose the label Experimen
 
 Headless tests cover the dark default, switching presets, keeping the username across navigation, filtering sample rooms and returning to sign-in at 375 points wide. Capture the catalog on Linux with `zig build run -- --components --nanoui-snapshot=zig-out/components.png`.
 
+## Spelling
+
+Tests and previews never open the dictionary of the system for the app: `Spellcheck.opener` is null there, or a `spellcheck.Fake`. One test opens Enchant with a dictionary in a temporary `ENCHANT_CONFIG_DIR`, so it neither reads nor changes the words of the user, and is skipped without the library or its provider for Hunspell. Another asks the dictionary of macOS or Windows, where there is one, and adds no word. Check by hand on each system: the marks, a suggestion, and that an added word is known to other programs.
+
 ## Languages, native behavior and accessibility
 
 `src/z9_desktop_test.zig` opens every main screen, settings page, menu and dialog in both languages and several widths. It fails on a control without a name or a stop for Tab, a text left in English, and one that is cut off. Add a new screen to `Screen` there. A new text needs a line in `src/italian.zig`, or the build fails.

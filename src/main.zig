@@ -1,5 +1,6 @@
 const std = @import("std");
 const i18n = @import("i18n.zig");
+const spellcheck = @import("spellcheck.zig");
 const builtin = @import("builtin");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
@@ -74,6 +75,9 @@ pub fn main(init: nanoui.Init) !void {
     var with_tray = false;
     if (!state.preview and !state.components) {
         state.system_locale = i18n.detectSystemLocale(&vars);
+        var tag: [i18n.max_tag]u8 = undefined;
+        state.workspace.spelling.setSystemTag(i18n.detectSystemTag(&vars, &tag));
+        state.workspace.spelling.opener = spellcheck.system;
         const choices = state.preferences.load(app.io, state.data_root);
         state.gallery.preset = choices.theme;
         state.workspace.customization = choices.look;
@@ -1038,6 +1042,7 @@ test {
     _ = @import("timeline_find_test.zig");
     _ = @import("export_chat_test.zig");
     _ = @import("slash_commands_test.zig");
+    _ = @import("spellcheck_test.zig");
     _ = @import("timeline_test.zig");
     _ = @import("media_player_test.zig");
     _ = @import("playback_test.zig");

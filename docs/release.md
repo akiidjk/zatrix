@@ -25,6 +25,8 @@ On macOS, `.m4a` files, MP4 and MOV play with the VideoToolbox and AudioToolbox 
 
 `.m4a` files play with GStreamer 1.x, which is loaded at runtime from the plugin folder beside `libgstreamer-1.0.so.0`. Without it, or without one of the plugins `isomp4`, `audioconvert`, `audioresample` and a decoder for AAC (`libav`, `fdkaac` or `faad`), these files offer only **Save as...**.
 
+Spelling needs `libenchant-2.so.2`, also loaded at runtime, and a dictionary for the language, for example of Hunspell. Without them, the settings say that spelling is not checked.
+
 Videos need the same way, as far as installed, `matroska` for WebM, `opus` for its sound, `libav` for H.264 and HEVC, or `openh264` with `videoparsersbad` for H.264 alone, `vpx` for VP8 and VP9, and `dav1d` or `aom` for AV1. The packages below have all but AV1, which is in `gstreamer1.0-plugins-bad` or `gst-plugins-bad`. On Fedora, H.264 needs `gstreamer1-plugin-openh264`.
 
 A package can recommend, but need not require:

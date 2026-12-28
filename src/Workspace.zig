@@ -15,6 +15,7 @@ const Search = @import("ui/Search.zig");
 const TimelineFind = @import("ui/TimelineFind.zig");
 const ExportChat = @import("ui/ExportChat.zig");
 const SlashCommands = @import("ui/SlashCommands.zig");
+const Spellcheck = @import("ui/Spellcheck.zig");
 const Invites = @import("ui/Invites.zig");
 const ThreadView = @import("ui/ThreadView.zig");
 const Media = @import("client/Media.zig");
@@ -395,6 +396,7 @@ find: TimelineFind = .{},
 system: ?design.System = null,
 export_chat: ExportChat = .{},
 slash: SlashCommands = .{},
+spelling: Spellcheck = .{},
 /// Requests of slash commands, which nothing else tells the end of.
 commands: std.AutoHashMapUnmanaged(u64, void) = .empty,
 invites: Invites = .{},
@@ -1207,6 +1209,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.export_chat.close(io);
     self.commands.deinit(gpa);
     self.commands = .empty;
+    self.spelling.close(io);
     self.settings.deinit();
     if (c) |ctx| ctx.selection.clear();
     // Deinitialize readers before worker so neither reader can dereference `worker.crypto` after deinit.
@@ -1340,12 +1343,15 @@ pub fn resetSession(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.notifications.signOut(io);
     const kept = self.notifications;
     const calls = self.calls;
+    // Closed, with what belongs to this computer.
+    const spelling = self.spelling;
     self.* = .{
         .session_generation = next_gen,
         .customization = saved_cust,
         .staged_count = staged,
         .notifications = kept,
         .calls = calls,
+        .spelling = spelling,
     };
     // They belong to the user of this computer, not to the account.
     self.settings.choose(choices);
@@ -2497,6 +2503,8 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
         } else if (self.main_view == .timeline and self.moderation.escape()) {
             c.changed = true;
         } else if (self.main_view == .timeline and (self.slash.open or !self.find.is_open) and self.slash.escape()) {
+            return;
+        } else if (self.main_view == .timeline and self.spelling.escape(c)) {
             return;
         } else if (self.main_view == .timeline and self.find.is_open and !self.message_actions.isFloating() and !self.message_actions.mentions.open) {
             self.closeFind(c);
@@ -3684,6 +3692,9 @@ fn viewSettings(
 ) Action {
     for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.hex_input, &self.settings.devices.new_name, &self.presence.message }) |buffer| self.trackEditId(buffer.last_id);
     self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
+    // Says whether there is a dictionary.
+    if (self.settings.tab == .chat) self.spelling.prepare(c);
+    self.settings.system_spelling = self.spelling.status();
     switch (self.settings.view(c, system, preset, &self.customization, user_id, session == null, .{
         .status = self.worker.crypto.getStatus(),
         .setup = if (session != null) &self.setup else null,
@@ -3792,11 +3803,13 @@ pub fn view(
 ) Action {
     var system = look;
     if (session != null) system.matrix_links = &self.link;
+    system.spelling = &self.spelling;
     // Borrows the frame's room and messages, so it never outlives the frame.
     self.system = system;
     self.message_actions.env = null;
     self.shown_messages = &.{};
     self.handleShortcuts(c);
+    self.spelling.update(c, io, self.settings.spellcheck, self.settings.language);
     self.holdRecoveryKey(c, io);
     self.settleFocus(c);
     if (session) |signed_in| self.setup.poll(&self.worker, signed_in.user_id);
@@ -5024,6 +5037,7 @@ fn viewPages(
             self.slash.viewHelp(c, system);
             self.slash.view(c, system, field_text);
         }
+        self.spelling.view(c, system, field_text);
         var field: ui.TextFieldResult = undefined;
         var clicked = false;
         if (compact) {
