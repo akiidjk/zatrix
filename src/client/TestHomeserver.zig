@@ -50,6 +50,8 @@ fault: ?struct { match: Text, status: Text, body: Text = "{}", count: usize = 1,
 first_sync_limit: ?usize = null,
 /// Changes of the state are events in the timeline too, as on a real server.
 state_in_timeline: bool = false,
+/// When the next changes of the state happen, in milliseconds.
+state_ts: i64 = 1,
 /// What `preview_url` says, by address.
 link_previews: std.StringHashMapUnmanaged(Text) = .empty,
 /// Body of every answer of the user directory.
@@ -170,7 +172,8 @@ pub fn setState(self: *TestHomeserver, room: Text, kind: Text, state_key: Text, 
     self.mutex.lockUncancelable(self.server.io);
     defer self.mutex.unlock(self.server.io);
     const a = self.arena.allocator();
-    _ = try self.addState(room, kind, state_key, sender, try parse(a, try a.dupe(u8, content)));
+    const event_id = try self.addState(room, kind, state_key, sender, try parse(a, try a.dupe(u8, content)));
+    if (self.state_in_timeline) try self.events.append(a, .{ .room = room, .transaction_id = event_id, .value = self.state.items[self.state.items.len - 1].value });
 }
 
 fn addState(self: *TestHomeserver, room: Text, kind: Text, state_key: Text, sender: Text, content: Value) !Text {
@@ -181,7 +184,7 @@ fn addState(self: *TestHomeserver, room: Text, kind: Text, state_key: Text, send
         .state_key = try a.dupe(u8, state_key),
         .sender = try a.dupe(u8, sender),
         .event_id = event_id,
-        .origin_server_ts = 1,
+        .origin_server_ts = self.state_ts,
         .content = content,
     }) });
     return event_id;

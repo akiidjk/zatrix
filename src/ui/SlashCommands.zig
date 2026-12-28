@@ -21,6 +21,7 @@ pub const Command = enum {
     unflip,
     plain,
     spoiler,
+    location,
     nick,
     topic,
     join,
@@ -40,6 +41,7 @@ pub const Command = enum {
             .unflip => "/unflip [text]",
             .plain => "/plain <text>",
             .spoiler => "/spoiler [reason |] <text>",
+            .location => "/location [latitude, longitude] [description]",
             .nick => "/nick <new display name>",
             .topic => "/topic <new topic>",
             .join => "/join <#room:server or !id:server>",
@@ -61,6 +63,7 @@ pub const Command = enum {
             .unflip => i18n.mark("Add ┬─┬ノ( º _ ºノ)"),
             .plain => i18n.mark("Send without formatting"),
             .spoiler => i18n.mark("Mark a text as a spoiler"),
+            .location => i18n.mark("Share a place or your position"),
             .nick => i18n.mark("Change your display name everywhere"),
             .topic => i18n.mark("Change the topic of this room"),
             .join => i18n.mark("Join a room"),
@@ -84,6 +87,8 @@ pub const Parsed = union(enum) {
     /// Leave the room of the composer.
     leave,
     help,
+    /// Share a place. Has what follows the command.
+    location: Text,
     /// Something is missing or wrong after the command.
     usage: Command,
     /// The name that no command has.
@@ -130,6 +135,7 @@ pub fn parse(a: std.mem.Allocator, room: Text, text: Text) error{OutOfMemory}!Pa
         },
         .part, .leave => return if (rest.len > 0) .{ .usage = command } else .leave,
         .help => return .help,
+        .location => return .{ .location = rest },
         else => if (rest.len == 0) return .{ .usage = command },
     }
     // The first word of the rest, and what follows it.
@@ -165,7 +171,7 @@ pub fn parse(a: std.mem.Allocator, room: Text, text: Text) error{OutOfMemory}!Pa
             const target: matrix.rooms.ModerationRequest = .{ .room_id = room, .user_id = word, .reason = if (reason.len > 0) reason else null };
             return .{ .request = if (command == .kick) .{ .kick_user = target } else .{ .ban_user = target } };
         },
-        .shrug, .tableflip, .unflip, .part, .leave, .help => unreachable,
+        .shrug, .tableflip, .unflip, .part, .leave, .help, .location => unreachable,
     }
 }
 
@@ -183,6 +189,7 @@ pub fn outcome(request: Inbox.Action.Request) struct { done: Text, failed: Text 
         .kick_user => .{ .done = i18n.mark("Removed from the room"), .failed = i18n.mark("remove them from the room") },
         .ban_user => .{ .done = i18n.mark("Banned from the room"), .failed = i18n.mark("ban them from the room") },
         .unban_user => .{ .done = i18n.mark("The ban was lifted"), .failed = i18n.mark("lift the ban") },
+        .stop_live_location => .{ .done = i18n.mark("You no longer share your live location"), .failed = i18n.mark("stop sharing your live location") },
         else => .{ .done = i18n.mark("Done"), .failed = i18n.mark("do that") },
     };
 }

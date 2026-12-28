@@ -17,6 +17,7 @@ pub const Account = @import("client/Account.zig");
 pub const Presence = @import("client/Presence.zig");
 const Direct = @import("client/Direct.zig");
 pub const Ignored = @import("client/Ignored.zig");
+pub const Locations = @import("client/Locations.zig");
 pub const Polls = @import("client/Polls.zig");
 pub const Spoilers = @import("client/Spoilers.zig");
 pub const RichText = @import("client/RichText.zig");
@@ -88,6 +89,8 @@ pub const Room = struct {
     is_call: bool = false,
     /// Its custom emojis and stickers.
     packs: []const Emotes.Pack = &.{},
+    /// The last live share of each member who had one.
+    shares: []const Locations.Share = &.{},
     /// Who is in the call. Null for other rooms.
     rtc: ?Rtc.RtcSummary = null,
     /// What a call in it needs. Null for other rooms.
@@ -235,6 +238,8 @@ pub const Message = struct {
     rich: []const Markdown.Block = &.{},
     /// Set for a poll, whose `body` is the question.
     poll: ?Polls.Poll = null,
+    /// Set for a place, which `body` has in words.
+    location: ?Locations.Location = null,
     /// The events after it that show no message of their own, for the receipts that name them.
     covers: []const Text = &.{},
     /// It is no message: `sender` pinned one here.
@@ -532,6 +537,7 @@ fn messageWithContent(a: std.mem.Allocator, event: std.json.Value, content: std.
     if (result.media != null and result.media.?.msgtype == .audio) result.waveform = waveform(content);
     if (string(content, "msgtype")) |msgtype| result.msgtype = try a.dupe(u8, msgtype);
     if (string(content, "formatted_body")) |html| try result.setHtml(a, html);
+    if (std.mem.eql(u8, result.msgtype orelse "", "m.location")) result.location = try Locations.parse(a, content);
     if (field(content, "m.mentions")) |mentions| {
         if (field(mentions, "room")) |room| result.mentions_room = room == .bool and room.bool;
         if (field(mentions, "user_ids")) |ids| if (ids == .array) {
@@ -1288,6 +1294,7 @@ pub const Worker = struct {
                 .tombstone = try tombstone(a, entry.value_ptr),
                 .predecessor = try predecessorOf(a, entry.value_ptr),
                 .packs = try Emotes.ofRoom(a, entry.value_ptr, id),
+                .shares = try Locations.ofRoom(a, entry.value_ptr),
             };
             if (try isCallRoom(entry.value_ptr)) {
                 const state, const summary = try Rtc.readState(a, entry.value_ptr, sync_client.session.user_id, sync_client.session.device_id orelse "", now_ms);
@@ -1612,6 +1619,16 @@ pub const Worker = struct {
         switch (action.request) {
             .send_relation => |*request| return self.sendRelation(io, a, ctx, request),
             .redact_event => |*request| return self.redactEvent(io, a, ctx, request),
+            .start_live_location => |*request| {
+                if (try Locations.start(io, a, http, ctx.session, request)) |failed| return failed;
+                var first: Action.SendRelation = .{
+                    .room_id = request.room_id,
+                    .kind = .{ .position = .{ .share = request.share.?, .point = request.point, .ts = request.ts } },
+                    .transaction_id = request.transaction_id,
+                };
+                return self.sendRelation(io, a, ctx, &first);
+            },
+            .stop_live_location => |request| return Locations.stop(io, a, http, ctx.session, &self.client.?.store, request.room_id),
             .send_call => |*request| return CallSignaling.send(io, a, &self.client.?, &self.crypto, http, ctx.session, request),
             .get_turn => return CallSignaling.fetchTurn(io, a, http, ctx.session),
             .rtc_task => |task| return .{ .rtc = try Rtc.perform(io, http, gpa, ctx.session, .public, task.job) },
@@ -2479,6 +2496,7 @@ pub const Reader = struct {
     ignored: []const Text = &.{},
     /// Those of the room, as of the next read.
     moderators: []const Text = &.{},
+    shares: []const Locations.Share = &.{},
     filter: Filter = .all,
     /// The server has older or missed messages that `Worker.backfillRoom` can fetch.
     has_server_gap: bool = false,
@@ -2581,6 +2599,7 @@ pub const Reader = struct {
         cache: bool = true,
         ignored: []const Text = &.{},
         moderators: []const Text = &.{},
+        shares: []const Locations.Share = &.{},
     };
 
     /// What an export reads of a room, always up to the newest message.
@@ -2806,8 +2825,11 @@ pub const Reader = struct {
         var list: std.ArrayList(Message) = .empty;
         var pinned: ?std.json.Value = null;
         var replies: Polls.Replies = .{};
+        var beacons: Locations.Beacons = .{};
         for (loaded.items, 0..) |row, index| {
-            if (!rel_view.redacted.contains(row.event_id)) try replies.add(wa, row.value, loaded.items.len - index);
+            const is_redacted = rel_view.redacted.contains(row.event_id);
+            if (!is_redacted) try replies.add(wa, row.value, loaded.items.len - index);
+            try beacons.add(wa, row.value, loaded.items.len - index, is_redacted);
         }
         var history: CallHistory = .{};
         for (0..loaded.items.len) |index| {
@@ -2856,9 +2878,13 @@ pub const Reader = struct {
             const is_undecrypted = row.encrypted and !row.decrypted;
             const is_poll = Polls.typeOf(kind) == .start;
             const is_sticker = std.mem.eql(u8, kind, "m.sticker");
-            if (!is_message and !is_undecrypted and !is_poll and !is_sticker) continue;
+            const is_place = Locations.isType(kind);
+            const is_share = Locations.isShare(kind);
+            if (!is_message and !is_undecrypted and !is_poll and !is_sticker and !is_place and !is_share) continue;
 
             const is_redacted = rel_view.redacted.contains(row.event_id);
+            // Without its content, nobody knows whether it started a share or ended one.
+            if (is_share and (is_redacted or row.encrypted)) continue;
             var msg: Message = if (is_redacted) blk: {
                 if (options.filter == .media) continue;
                 var env = try messageEnvelope(a, row.value, "Message deleted") orelse continue;
@@ -2886,6 +2912,15 @@ pub const Reader = struct {
                 var env = try messageEnvelope(a, row.value, string(content, "body") orelse "Sticker") orelse continue;
                 env.sticker = true;
                 env.media = try stickerMedia(a, content);
+                break :blk env;
+            } else if (is_share or is_place) blk: {
+                if (options.filter == .media) continue;
+                const place = if (is_share)
+                    try beacons.location(a, row.value, row.event_id, loaded.items.len - idx, options.shares) orelse continue
+                else
+                    try Locations.parse(a, rel_view.content(row.event_id) orelse field(row.value, "content") orelse continue) orelse continue;
+                var env = try messageEnvelope(a, row.value, place.description orelse if (is_share) "Live location" else "Location") orelse continue;
+                env.location = place;
                 break :blk env;
             } else blk: {
                 const eff = rel_view.content(row.event_id) orelse field(row.value, "content") orelse continue;
@@ -3018,7 +3053,8 @@ pub const Reader = struct {
         // A sync replaces the list while the job runs.
         const ignored = try Action.clone(arena.allocator(), self.ignored);
         const allowed = try Action.clone(arena.allocator(), self.moderators);
-        return io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos, ReadOptions{ .crypto = self.crypto, .filter = self.filter, .ignored = ignored, .moderators = allowed }, arena.* });
+        const shares = try Action.clone(arena.allocator(), self.shares);
+        return io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos, ReadOptions{ .crypto = self.crypto, .filter = self.filter, .ignored = ignored, .moderators = allowed, .shares = shares }, arena.* });
     }
 
     pub fn deinit(self: *Reader, io: std.Io) void {

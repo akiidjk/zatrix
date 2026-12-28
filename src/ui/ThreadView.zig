@@ -5,6 +5,7 @@ const Inbox = @import("../Inbox.zig");
 const MessageActions = @import("MessageActions.zig");
 const Avatars = @import("Avatars.zig");
 const MessageText = @import("MessageText.zig");
+const Locations = @import("Locations.zig");
 const Polls = @import("Polls.zig");
 const Playback = @import("Playback.zig");
 const LinkPreviews = @import("LinkPreviews.zig");
@@ -25,7 +26,7 @@ pub const Reply = struct {
     literal: bool = false,
     rich: []const Markdown.Block = &.{},
     spoilers: MessageText.Spoilers = .{},
-    poll: ?struct { message: Inbox.Message, actions: ?*MessageActions } = null,
+    card: ?struct { message: Inbox.Message, actions: ?*MessageActions } = null,
 };
 
 /// What a signed-in thread panel can do.
@@ -342,7 +343,7 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
         .literal = m.literal,
         .rich = m.rich,
         .spoilers = .{ .segments = m.segments, .message = m.event_id orelse m.transaction_id orelse "", .revealed = if (actions) |a| &a.revealed else null },
-        .poll = if (m.poll != null) .{ .message = m, .actions = actions } else null,
+        .card = if (m.poll != null or m.location != null) .{ .message = m, .actions = actions } else null,
     }, if (actions) |a| (if (a.env) |env| env.avatars else null) else null);
     if (live) |l| l.previews.view(c, sys, m, l.encrypted);
     if (live) |l| if (l.playback.canPlay(m)) {
@@ -397,10 +398,9 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         meta.end();
         if (rep.redacted)
             ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true })
-        else if (rep.poll) |poll|
-            Polls.card(c, sys, poll.message, poll.message.poll.?, poll.actions)
-        else
-            MessageText.message(c, sys, .{ .body = rep.body, .name = rep.name, .msgtype = rep.msgtype, .literal = rep.literal, .rich = rep.rich, .spoilers = rep.spoilers }, .{ .size = sys.scaleFont(12), .color = sys.theme.text }, 2);
+        else if (rep.card) |card| {
+            if (card.message.poll) |poll| Polls.card(c, sys, card.message, poll, card.actions) else Locations.card(c, sys, card.message, card.message.location.?, card.actions);
+        } else MessageText.message(c, sys, .{ .body = rep.body, .name = rep.name, .msgtype = rep.msgtype, .literal = rep.literal, .rich = rep.rich, .spoilers = rep.spoilers }, .{ .size = sys.scaleFont(12), .color = sys.theme.text }, 2);
         col.end();
     }
     row.end();

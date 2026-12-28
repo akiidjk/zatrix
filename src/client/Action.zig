@@ -8,6 +8,7 @@ const Crypto = @import("Crypto.zig");
 const Recorder = @import("../Recorder.zig");
 pub const Relations = @import("Relations.zig");
 const EventSource = @import("EventSource.zig");
+const Locations = @import("Locations.zig");
 const PushRules = @import("PushRules.zig");
 const Moderation = @import("Moderation.zig");
 const Search = @import("Search.zig");
@@ -151,6 +152,9 @@ pub const Request = union(enum) {
     save_media: struct { source: matrix.media_events.Source, path: Text, overwrite: bool = false },
     send_media: SendMedia,
     send_relation: SendRelation,
+    start_live_location: Locations.Start,
+    /// Ends all that the user shares live in the room.
+    stop_live_location: struct { room_id: Text },
     redact_event: RedactEvent,
     /// An event of a call. Goes before everything that waits.
     send_call: CallSignaling.Send,
@@ -285,7 +289,7 @@ pub const SendMedia = struct {
 pub const SendRelation = struct {
     room_id: Text,
     kind: Relations.Kind,
-    /// Empty for reactions and polls.
+    /// Empty for reactions, polls and places.
     body: Text = "",
     /// What the body looks like, if the sender knows more than its Markdown says.
     html: ?Text = null,

@@ -220,6 +220,8 @@ const Screen = enum {
     new_message,
     new_section,
     poll,
+    location,
+    live_location,
     export_chat,
     report,
     sign_out,
@@ -236,7 +238,7 @@ const Screen = enum {
 
     fn needsServer(self: Screen) bool {
         return switch (self) {
-            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_invite, .manage_banned, .member_card, .message_menu, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .poll, .export_chat, .report, .threads, .new_message, .sign_out, .call_room, .call_messages => true,
+            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_invite, .manage_banned, .member_card, .message_menu, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .poll, .location, .live_location, .export_chat, .report, .threads, .new_message, .sign_out, .call_room, .call_messages => true,
             else => false,
         };
     }
@@ -288,6 +290,11 @@ const Screen = enum {
             .new_message => ws.new_message.open(c, ""),
             .new_section => ws.sections.open(c, id),
             .poll => ws.polls.create(c, id),
+            .location => ws.locations.create(c, id, "95"),
+            .live_location => {
+                ws.locations.create(c, id, "");
+                ws.locations.what = 2;
+            },
             .export_chat => ws.export_chat.open(io, c, id, true),
             .report => ws.report.openUser(c, bob),
             .sign_out => ws.askSignOut(c, .account),

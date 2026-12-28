@@ -124,7 +124,7 @@ const MenuPage = enum { actions, react, delete };
 
 const Pane = enum { room, thread };
 
-pub const Wish = enum { source, report, edit_poll, end_poll };
+pub const Wish = enum { source, report, edit_poll, end_poll, update_share, stop_share };
 
 pub const Sticker = struct {
     arena: std.heap.ArenaAllocator,

@@ -1015,11 +1015,13 @@ test {
     _ = @import("ui/Tray.zig");
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
+    _ = Inbox.Locations;
     _ = Inbox.Polls;
     _ = Inbox.Spoilers;
     _ = Inbox.Receipts;
     _ = Inbox.EventSource;
     _ = @import("polls_test.zig");
+    _ = @import("locations_test.zig");
     _ = @import("client/Math.zig");
     _ = @import("client/RichText.zig");
     _ = @import("client/Emotes.zig");

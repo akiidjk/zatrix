@@ -34,7 +34,7 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | --- | --- | --- |
 | In-timeline find (`Ctrl+F`) | Done | Inline find bar inside the active conversation with match highlighting, next/previous stepping and escalation to full search. |
 | Export chat | Done | Export room history as HTML, plain text or JSON with selectable message range and decrypted E2EE messages (local cache only, without attachments). |
-| Slash commands | Done | Composer commands (`/me`, `/shrug`, `/tableflip`, `/unflip`, `/plain`, `/spoiler`, `/nick`, `/topic`, `/join`, `/part`, `/leave`, `/invite`, `/kick`, `/ban`, `/unban`, `/help`) with autocomplete and `//` escaping. |
+| Slash commands | Done | Composer commands (`/me`, `/shrug`, `/tableflip`, `/unflip`, `/plain`, `/spoiler`, `/location`, `/nick`, `/topic`, `/join`, `/part`, `/leave`, `/invite`, `/kick`, `/ban`, `/unban`, `/help`) with autocomplete and `//` escaping. |
 | Poll support | Done | Create, vote in, edit and end disclosed or undisclosed polls (MSC3381 `m.poll.*`) in plain and encrypted rooms. |
 | Read receipt avatars | Done | Per-message "seen by" member avatars in the timeline. |
 | Spoilers | Done | Render and reveal spoiler spans (`data-mx-spoiler`) inline alongside `/spoiler` composition. |
@@ -42,7 +42,7 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | Mark room as unread | Done | Toggle unread state per room (`m.marked_unread`, MSC2867) synced across clients. |
 | LaTeX math | Done | Render `data-mx-maths` as native text, and compose with `$…$` and `$$…$$` (MSC2191). |
 | Stickers & custom emoji | Done | Send and display stickers (`m.sticker`) and custom emojis from the packs of the account and of rooms (MSC2545), also as reactions. |
-| Location sharing | Planned | Share and preview static or live locations (`m.location`, MSC3488). |
+| Location sharing | Done | Share and show places and live locations (`m.location`, MSC3488, MSC3489, MSC3672) in plain and encrypted rooms. |
 | Composer spellcheck | Planned | Native spellchecking and correction suggestions in the message composer. |
 
 ### Rooms, Spaces & safety

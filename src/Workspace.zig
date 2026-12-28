@@ -58,6 +58,7 @@ const MessageActions = @import("ui/MessageActions.zig");
 const Tray = @import("ui/Tray.zig");
 const MessageText = @import("ui/MessageText.zig");
 const Markdown = @import("client/Markdown.zig");
+const Locations = @import("ui/Locations.zig");
 const Polls = @import("ui/Polls.zig");
 const Report = @import("ui/Report.zig");
 const SeenBy = @import("ui/SeenBy.zig");
@@ -402,6 +403,7 @@ invites: Invites = .{},
 threads: ThreadView = .{},
 message_actions: MessageActions = .{},
 polls: Polls = .{},
+locations: Locations = .{},
 report: Report = .{},
 source: SourceDialog = .{},
 echoes: Echoes = .{},
@@ -1123,6 +1125,10 @@ fn sendTyped(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, dra
             self.room_menu.askLeave(c, room.id, c.rects.get(draft.buffer.last_id));
         },
         .help => self.slash.help = true,
+        .location => |typed| {
+            if (!self.canPoll()) return self.setStagedNotice(self.t("You cannot share a location here yet."));
+            self.locations.create(c, room.id, typed);
+        },
         .usage => |command| return self.setStagedNotice(self.fmt(c, "Usage: {s}", .{command.usage()})),
         .unknown => |name| return self.setStagedNotice(self.fmt(c, "Unknown command /{s}. Type /help or start with // to send a slash.", .{design.clipTo(name, 40)})),
         .too_long => return self.setStagedNotice(self.t("This text is too long for that command.")),
@@ -1253,6 +1259,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         for (self.spaces.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         for (self.create.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         for (self.polls.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
+        for (self.locations.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         purgeEditId(ctx, self.report.reason.last_id);
         purgeEditId(ctx, self.threads.draft.last_id);
         for (self.setup.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
@@ -1294,6 +1301,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.new_message.deinit();
     self.create.deinit();
     self.polls.deinit();
+    self.locations.deinit();
     self.report.deinit();
     self.source.close();
     self.profile.deinit();
@@ -2004,6 +2012,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             continue;
         }
         if (self.commands.remove(act.id)) {
+            if (self.locations.stopping == act.id) self.locations.stopping = null;
             self.commandDone(&act);
             any = true;
             act.deinit();
@@ -2030,11 +2039,20 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
+        if (act.request == .start_live_location) {
+            const place = self.placeOf(act.request);
+            if (!self.locations.complete(&act) and outcome == .failed) self.failNotice(place, outcome.failed.kind);
+            self.reader.dirty = true;
+            any = true;
+            act.deinit();
+            idx += 1;
+            continue;
+        }
         if (act.request == .send_relation) switch (act.request.send_relation.kind) {
-            .poll_start, .poll_edit, .poll_end => {
+            .poll_start, .poll_edit, .poll_end, .location, .position => {
                 const place = self.placeOf(act.request);
-                if (!self.polls.complete(&act) and outcome == .failed) self.failNotice(place, outcome.failed.kind);
-                if (outcome != .failed and act.request.send_relation.kind == .poll_start) {
+                if (!self.polls.complete(&act) and !self.locations.complete(&act) and outcome == .failed) self.failNotice(place, outcome.failed.kind);
+                if (outcome != .failed and (act.request.send_relation.kind == .poll_start or act.request.send_relation.kind == .location)) {
                     self.unmark(act.request.send_relation.room_id);
                     if (std.meta.eql(place, self.roomPlace())) self.follow_sent = true;
                 }
@@ -2049,7 +2067,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         if (act.request == .send_relation or act.request == .redact_event) {
             if (act.request == .send_relation and outcome == .sent) switch (act.request.send_relation.kind) {
                 .reply, .thread => self.unmark(act.request.send_relation.room_id),
-                .edit, .reaction, .poll_start, .poll_edit, .poll_response, .poll_end => {},
+                .edit, .reaction, .poll_start, .poll_edit, .poll_response, .poll_end, .location, .position => {},
             };
             if (!self.message_actions.complete(io, &self.worker, act)) act.deinit();
             self.reader.dirty = true;
@@ -2371,7 +2389,7 @@ fn dropPages(self: *Workspace) void {
 fn hasDialog(self: *const Workspace) bool {
     return self.settings.is_open or self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or
         self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
-        self.polls.open != null or self.report.user_id != null or self.source.is_open;
+        self.polls.open != null or self.locations.open != null or self.report.user_id != null or self.source.is_open;
 }
 
 fn isModal(self: *const Workspace) bool {
@@ -2480,7 +2498,7 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
     // The dialog takes Escape itself, and what was typed there is not lost to another shortcut.
     if (self.new_message.is_open or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
-        self.polls.open != null or self.report.user_id != null or self.source.is_open) return;
+        self.polls.open != null or self.locations.open != null or self.report.user_id != null or self.source.is_open) return;
     if (self.create_menu.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.create_menu.close(c);
     if (self.room_menu.id != null and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         _ = self.room_menu.escape(c);
@@ -3351,6 +3369,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
         .{ .label = sys.t("Find in this room"), .hint = sys.keys("F"), .id = 11 },
         .{ .label = sys.t("Export chat…"), .hint = sys.t("File"), .id = 12 },
         .{ .label = sys.t("Create poll…"), .hint = sys.t("Room"), .id = 13 },
+        .{ .label = sys.t("Share location…"), .hint = sys.t("Room"), .id = 14 },
         .{ .label = sys.t("New message"), .hint = sys.t("Direct"), .id = 9 },
         .{ .label = sys.t("Notifications"), .hint = sys.t("Unread"), .id = 10 },
     };
@@ -3359,7 +3378,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
     var shown: std.ArrayList(Cmd) = .empty;
     for (cmds) |cmd| {
         if (cmd.id == 11 and self.selected == null) continue;
-        if (cmd.id == 13 and !self.canPoll()) continue;
+        if ((cmd.id == 13 or cmd.id == 14) and !self.canPoll()) continue;
         if (cmd.id == 12 and (self.selected == null or !self.worker.loaded)) continue;
         if (q.len > 0 and std.ascii.findIgnoreCase(cmd.label, q) == null) continue;
         shown.append(c.alloc(), cmd) catch break;
@@ -3427,6 +3446,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
                 },
                 12 => self.openExport(c, io, self.selected.?),
                 13 => self.polls.create(c, self.selected.?),
+                14 => self.locations.create(c, self.selected.?, ""),
                 else => {},
             }
             c.changed = true;
@@ -3435,7 +3455,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
     list.end();
 }
 
-/// Whether the user can send a poll to the selected room.
+/// Whether the user can send a poll or a place to the selected room.
 fn canPoll(self: *Workspace) bool {
     const room = findRoom(self.worker.rooms.items, self.selected orelse return false) orelse return false;
     return self.worker.loaded and room.tombstone == null and (!room.encrypted or self.canEncrypt());
@@ -3455,6 +3475,8 @@ fn openWanted(self: *Workspace, c: *ui.Context) void {
         .report => self.report.openMessage(c, env.room, m),
         .edit_poll => if (m.poll) |poll| self.polls.edit(c, env.room, wanted.event_id, poll),
         .end_poll => if (m.poll != null) self.polls.end(c, env.room, wanted.event_id),
+        .update_share => self.locations.update(c, env.room, wanted.event_id),
+        .stop_share => self.stopShare(env.room),
     }
     c.changed = true;
 }
@@ -3476,6 +3498,7 @@ fn holdRecoveryKey(self: *Workspace, c: *ui.Context, io: std.Io) void {
     self.closeManaged(c);
     if (self.export_chat.isOpen()) self.export_chat.close(io);
     self.polls.close();
+    self.locations.close();
     self.report.close();
     self.source.close();
     self.sign_out.scope = null;
@@ -3969,7 +3992,9 @@ pub fn view(
         }
         self.reader.crypto = &self.worker.crypto;
         self.reader.ignored = self.worker.rooms.ignored;
-        self.reader.moderators = if (findRoom(self.worker.rooms.items, id)) |room| room.moderators else &.{};
+        const open_room = findRoom(self.worker.rooms.items, id);
+        self.reader.moderators = if (open_room) |room| room.moderators else &.{};
+        self.reader.shares = if (open_room) |room| room.shares else &.{};
         self.reader.poll(io, root, s, id, self.worker.offline);
         if (self.main_view == .media_files or self.showsSide(.files)) {
             self.media_reader.filter = .media;
@@ -4085,6 +4110,9 @@ pub fn view(
     } else if (self.polls.open != null and session != null) {
         self.polls.view(c, system, .{ .io = io, .worker = &self.worker, .messages = self.reader.messages.items });
         for (self.polls.buffers()) |buffer| self.trackEditId(buffer.last_id);
+    } else if (self.locations.open != null and session != null) {
+        self.locations.view(c, system, .{ .io = io, .worker = &self.worker });
+        for (self.locations.buffers()) |buffer| self.trackEditId(buffer.last_id);
     } else if (self.sections.room != null and session != null) {
         self.viewNewSection(c, system);
     } else if (self.create.is_open) {
@@ -5036,6 +5064,7 @@ fn viewPages(
         else
             system.t("Add a caption (optional)");
 
+        if (self.locations.banner(c, system, room, session.?.user_id, io)) self.stopShare(room.id);
         self.message_actions.banner(c, system);
         const moded = self.message_actions.active();
         const field_text = self.message_actions.buffer(&draft.buffer);
@@ -5165,6 +5194,15 @@ fn viewPages(
 
 fn pollButton(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text) void {
     if (design.iconButton(c, "cmp-poll", .chart, false, sys, sys.t("Create poll"))) self.polls.create(c, room_id);
+    // A phone has no space for it. The command palette and `/location` do the same.
+    if (c.size.w >= 480 and design.iconButton(c, "cmp-location", .map_pin, false, sys, sys.t("Share location"))) self.locations.create(c, room_id, "");
+}
+
+fn stopShare(self: *Workspace, room_id: Text) void {
+    if (self.locations.stopping != null) return;
+    const id = self.submitFrom(.ofRoom(room_id), .{ .stop_live_location = .{ .room_id = room_id } }) orelse return self.setStagedNotice(self.t("Could not start the command."));
+    self.commands.put(gpa, id, {}) catch return;
+    self.locations.stopping = id;
 }
 
 /// Where the composer of a room that is still in use would be.
@@ -5446,6 +5484,9 @@ fn renderMessageContent(
         ui.text(c, m.body, .{ .size = body_size, .color = tk.on_surface_variant, .wrap = true });
     } else if (m.poll) |poll| {
         Polls.card(c, sys, m, poll, if (self.message_actions.env != null) &self.message_actions else null);
+        if (grouped and m.edited) ui.text(c, self.t("(edited)"), .{ .size = 11, .color = tk.on_surface_variant });
+    } else if (m.location) |location| {
+        Locations.card(c, sys, m, location, if (self.message_actions.env != null) &self.message_actions else null);
         if (grouped and m.edited) ui.text(c, self.t("(edited)"), .{ .size = 11, .color = tk.on_surface_variant });
     } else {
         // Muted until the server has it.
