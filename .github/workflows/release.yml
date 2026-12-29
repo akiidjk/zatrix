@@ -179,6 +179,9 @@ jobs:
               otool -L zatrix | grep -F '@rpath/libzatrix_math.dylib'
               ;;
           esac
+          test -s licenses/rust/matrix_crypto.txt
+          test -s licenses/rust/zatrix_math.txt
+          test -s licenses/rust/standard-library.html
           # Fails before main if a library is missing.
           test "$(./zatrix --version)" = "zatrix $ZON_VERSION"
           ./zatrix --preview --nanoui-snapshot=smoke.png

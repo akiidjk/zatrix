@@ -17,13 +17,24 @@ pub const Process = switch (builtin.os.tag) {
     else => PosixProcess,
 };
 
+var spawning: std.Io.Mutex = .init;
+
+/// As `std.process.spawn`, for a program with pipes that others may start beside. macOS has no `pipe2`, so
+/// a program that starts at the same moment could get the pipe of another. That one would never close, and
+/// who reads from it would wait even after its helper is gone.
+pub fn spawn(io: std.Io, options: std.process.SpawnOptions) !std.process.Child {
+    if (builtin.os.tag == .macos) spawning.lockUncancelable(io);
+    defer if (builtin.os.tag == .macos) spawning.unlock(io);
+    return std.process.spawn(io, options);
+}
+
 const PosixProcess = struct {
     child: std.process.Child,
 
     /// Starts `exe` with one argument. An environment can hold secrets, so it gets none.
     pub fn start(io: std.Io, exe: Text, flag: Text) !PosixProcess {
         const none: std.process.Environ.Map = .init(std.heap.page_allocator);
-        return .{ .child = try std.process.spawn(io, .{
+        return .{ .child = try spawn(io, .{
             .argv = &.{ exe, flag },
             .environ_map = &none,
             .stdin = .pipe,
@@ -527,6 +538,38 @@ fn runIn(place: enum { sandbox, system_decoder, landlock, open }, act: *const fn
         1 => false,
         else => error.NoSandbox,
     };
+}
+
+test "a helper that ends closes its pipe, also when another one started beside it" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    const Starter = struct {
+        process: PosixProcess = undefined,
+        failed: bool = false,
+        fn run(self: *@This()) void {
+            self.process = PosixProcess.start(io, "/bin/cat", "-") catch {
+                self.failed = true;
+                return;
+            };
+        }
+    };
+    for (0..100) |_| {
+        var one: Starter = .{};
+        var two: Starter = .{};
+        const thread = try std.Thread.spawn(.{}, Starter.run, .{&two});
+        one.run();
+        thread.join();
+        defer for ([_]*Starter{ &one, &two }) |starter| if (!starter.failed) starter.process.close(io);
+        try std.testing.expect(!one.failed and !two.failed);
+        // The other one still runs while the first ends.
+        for ([_]*Starter{ &one, &two }) |starter| {
+            starter.process.kill();
+            var polled = [_]std.posix.pollfd{.{ .fd = starter.process.output(), .events = std.posix.POLL.IN, .revents = 0 }};
+            try std.testing.expectEqual(1, try std.posix.poll(&polled, 5000));
+            var byte: [1]u8 = undefined;
+            try std.testing.expectError(error.Closed, readAll(starter.process.output(), &byte));
+        }
+    }
 }
 
 /// Does what `attempts[index]` says beside the decoders of the system. Null if a signal ended it.
