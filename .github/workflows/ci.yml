@@ -83,7 +83,7 @@ jobs:
           cache-size-limit: 4096
       - name: Install the picture loaders
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgdk-pixbuf-2.0-0
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgdk-pixbuf-2.0-0
       # Without the decoders of the system, which verify-release has. A test that hangs is ended and named.
       - run: zig build ci -Dtest-shards=3
       - name: Exercise the Windows secret store
@@ -124,7 +124,7 @@ jobs:
           cache-size-limit: 4096
       - name: Install the picture loaders and the decoders
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgdk-pixbuf-2.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgdk-pixbuf-2.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
       - run: zig build ci -Doptimize=ReleaseSafe -Drequire-decoders=true -Dtest-shards=3
 
   crypto-debug:
@@ -152,7 +152,7 @@ jobs:
           (cd native/ratex && rustup toolchain install --no-self-update)
       - name: Install the decoders
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
       - env:
           # Avoid unoptimized Rust PBKDF2/Argon2 bottlenecks during Zig Debug test runs.
           CARGO_PROFILE_DEV_OPT_LEVEL: '1'
@@ -186,7 +186,7 @@ jobs:
           (cd native/ratex && rustup toolchain install --no-self-update)
       - name: Install the decoders
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
       - run: zig build ci -Dcrypto=true -Dmath=true -Doptimize=ReleaseSafe -Drequire-decoders=true -Dtest-shards=3
 
   # The only check that main requires. It always runs, because a check that never reports blocks a merge.
