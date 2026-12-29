@@ -30,8 +30,8 @@ pub const Choice = union(enum) {
     /// Moves a favourite Space up or down among the others.
     move: enum { up, down },
     low_priority: bool,
-    /// Puts the room in the section of a tag that the user made, or takes it out.
-    tag: struct { name: Text, on: bool },
+    /// Puts the room in this section and in no other.
+    section: Sections.Section,
     new_section,
     /// Lists the room as a direct chat or not.
     direct: bool,
@@ -52,6 +52,7 @@ pub const Choice = union(enum) {
 pub const Data = struct {
     rooms: []const Inbox.Room,
     spaces: []const Inbox.Space,
+    sections: *const Sections.Choices,
 };
 
 pub fn deinit(self: *RoomMenu) void {
@@ -68,6 +69,12 @@ pub fn open(self: *RoomMenu, c: *ui.Context, id: Text) void {
     // Its keys are not for the composer.
     c.focus = 0;
     c.changed = true;
+}
+
+/// Opens the choice of what the room notifies.
+pub fn openNotify(self: *RoomMenu, c: *ui.Context, id: Text) void {
+    self.open(c, id);
+    self.page = .notify;
 }
 
 /// Opens the question whether to leave the room, at `at` if that is known.
@@ -103,6 +110,8 @@ const Entry = struct {
     /// Starts a new group.
     apart: bool = false,
     danger: bool = false,
+    on: ?bool = null,
+    is_current: bool = false,
     act: union(enum) { choose: Choice, turn: Page },
 };
 
@@ -127,7 +136,10 @@ pub fn view(self: *RoomMenu, c: *ui.Context, sys: design.System, data: Data) ?Ch
     const drawn = c.alloc().alloc(design.MenuEntry, entries.items.len) catch return null;
     for (drawn, entries.items) |*row, entry| row.* = .{
         .label = sys.tr(entry.label),
-        .icon = if (entry.act == .turn and !entry.danger) .chevron_right else entry.icon,
+        .icon = entry.icon,
+        .on = entry.on,
+        .leads_on = entry.act == .turn and entry.act.turn != .main and !entry.danger,
+        .is_current = entry.is_current,
         .apart = entry.apart,
         .danger = entry.danger,
     };
@@ -155,11 +167,18 @@ fn fill(self: *const RoomMenu, sys: design.System, a: std.mem.Allocator, out: *s
     const favourite = if (room) |r| r.favourite else space.?.favourite;
     switch (self.page) {
         .main => {
-            if (space != null) try out.append(a, .{ .label = i18n.mark("Details"), .icon = .spaces, .act = .{ .choose = .details } });
-            try out.append(a, .{ .label = i18n.mark("Open"), .icon = .forum, .act = .{ .choose = .open } });
-            try out.append(a, .{ .label = if (favourite) i18n.mark("Remove from favourites") else i18n.mark("Add to favourites"), .icon = .star, .act = .{ .choose = .{ .favourite = !favourite } } });
-            if (room) |r| try out.append(a, .{ .label = if (r.marked_unread) i18n.mark("Mark as read") else i18n.mark("Mark as unread"), .icon = if (r.marked_unread) .check_circle else .inbox, .act = .{ .choose = .{ .marked_unread = !r.marked_unread } } });
-            if (room != null) try out.append(a, .{ .label = i18n.mark("Section"), .icon = .folder, .act = .{ .turn = .section } });
+            if (space != null) {
+                try out.append(a, .{ .label = i18n.mark("Details"), .icon = .spaces, .act = .{ .choose = .details } });
+                try out.append(a, .{ .label = i18n.mark("Open"), .icon = .forum, .act = .{ .choose = .open } });
+            }
+            if (room) |r| try out.append(a, .{ .label = if (r.marked_unread) i18n.mark("Mark as read") else i18n.mark("Mark as unread"), .icon = if (r.marked_unread) .check_circle else .mail, .act = .{ .choose = .{ .marked_unread = !r.marked_unread } } });
+            try out.append(a, .{ .label = i18n.mark("Favourited"), .icon = .star, .on = favourite, .act = .{ .choose = .{ .favourite = !favourite } } });
+            if (room) |r| {
+                try out.append(a, .{ .label = i18n.mark("Low priority"), .icon = .arrow_down, .on = r.low_priority, .act = .{ .choose = .{ .low_priority = !r.low_priority } } });
+                try out.append(a, .{ .label = i18n.mark("Move to"), .icon = .arrow_right, .act = .{ .turn = .section } });
+                try out.append(a, .{ .label = i18n.mark("Open"), .icon = .go_to, .apart = true, .act = .{ .choose = .open } });
+                if (r.notify_mode != null) try out.append(a, .{ .label = i18n.mark("Notifications"), .icon = if (r.notify_mode == .mute) .bell_off else .bell, .act = .{ .turn = .notify } });
+            }
             if (space) |s| if (s.favourite) {
                 var at: usize = 0;
                 var count: usize = 0;
@@ -170,25 +189,24 @@ fn fill(self: *const RoomMenu, sys: design.System, a: std.mem.Allocator, out: *s
                 if (at > 0) try out.append(a, .{ .label = i18n.mark("Move up"), .icon = .chevron_up, .act = .{ .choose = .{ .move = .up } } });
                 if (at + 1 < count) try out.append(a, .{ .label = i18n.mark("Move down"), .icon = .chevron_down, .act = .{ .choose = .{ .move = .down } } });
             };
-            if (room) |r| if (r.notify_mode != null) try out.append(a, .{ .label = i18n.mark("Notifications"), .icon = .bell, .act = .{ .turn = .notify } });
-            if (room) |r| {
-                const is_direct = r.direct_user != null;
-                try out.append(a, .{ .label = if (is_direct) i18n.mark("Unmark as Direct Message") else i18n.mark("Mark as Direct Message"), .icon = .users, .act = .{ .choose = .{ .direct = !is_direct } } });
-            }
             if (space) |s| if (s.can_add) {
                 try out.append(a, .{ .label = i18n.mark("Create a room here"), .icon = .plus, .apart = true, .act = .{ .choose = .create_room } });
                 try out.append(a, .{ .label = i18n.mark("Add an existing room"), .icon = .link, .act = .{ .choose = .add_room } });
             };
-            try out.append(a, .{ .label = i18n.mark("Invite people"), .icon = .users, .apart = true, .act = .{ .choose = .invite } });
-            if (room != null) for (data.spaces) |s| if (s.can_add) {
-                try out.append(a, .{ .label = i18n.mark("Spaces"), .icon = .spaces, .act = .{ .turn = .spaces } });
-                break;
-            };
+            try out.append(a, .{ .label = i18n.mark("Invite people"), .icon = .user_plus, .apart = true, .act = .{ .choose = .invite } });
+            if (room) |r| {
+                const is_direct = r.direct_user != null;
+                try out.append(a, .{ .label = if (is_direct) i18n.mark("Unmark as Direct Message") else i18n.mark("Mark as Direct Message"), .icon = .users, .act = .{ .choose = .{ .direct = !is_direct } } });
+                for (data.spaces) |s| if (s.can_add) {
+                    try out.append(a, .{ .label = i18n.mark("Spaces"), .icon = .spaces, .act = .{ .turn = .spaces } });
+                    break;
+                };
+            }
             try out.append(a, .{ .label = if (space != null) i18n.mark("Space settings") else i18n.mark("Room settings"), .icon = .settings, .act = .{ .choose = .settings } });
             if (room != null) try out.append(a, .{ .label = i18n.mark("Export chat…"), .icon = .file_text, .act = .{ .choose = .export_chat } });
             try out.append(a, .{ .label = i18n.mark("Copy link"), .icon = .link, .apart = true, .act = .{ .choose = .copy_link } });
             try out.append(a, .{ .label = i18n.mark("Copy ID"), .icon = .id, .act = .{ .choose = .copy_id } });
-            try out.append(a, .{ .label = if (space != null) i18n.mark("Leave Space") else i18n.mark("Leave room"), .icon = .close, .apart = true, .danger = true, .act = .{ .turn = .leave } });
+            try out.append(a, .{ .label = if (space != null) i18n.mark("Leave Space") else i18n.mark("Leave room"), .icon = .log_out, .apart = true, .danger = true, .act = .{ .turn = .leave } });
         },
         .notify => for ([_]struct { Mode, Text }{
             .{ .default, i18n.mark("As in the account") },
@@ -196,27 +214,29 @@ fn fill(self: *const RoomMenu, sys: design.System, a: std.mem.Allocator, out: *s
             .{ .mentions, i18n.mark("Mentions only") },
             .{ .mute, i18n.mark("Muted") },
         }) |mode| {
-            try out.append(a, .{ .label = mode[1], .icon = if (room.?.notify_mode == mode[0]) .check_circle else .bell, .act = .{ .choose = .{ .notify = mode[0] } } });
+            const is_current = room.?.notify_mode == mode[0];
+            try out.append(a, .{ .label = mode[1], .icon = if (is_current) .check_circle else if (mode[0] == .mute) .bell_off else .bell, .is_current = is_current, .act = .{ .choose = .{ .notify = mode[0] } } });
         },
         .section => {
-            const r = room.?;
-            for (try Sections.customTags(a, data.rooms)) |tag| {
-                const is_in = for (r.tags) |own| {
-                    if (std.mem.eql(u8, own, tag)) break true;
-                } else false;
-                try out.append(a, .{
-                    .label = design.clip(Tags.tagName(tag)),
-                    .icon = if (is_in) .check_circle else .plus,
-                    .act = .{ .choose = .{ .tag = .{ .name = tag, .on = !is_in } } },
-                });
+            const now: Sections.Section = .of(room.?);
+            const natural: Sections.Section = .natural(room.?);
+            const customs = try Sections.customTags(a, data.rooms, data.sections);
+            const targets = try a.alloc(Sections.Section, customs.len + 3);
+            targets[0] = .{ .kind = .favourites };
+            targets[1] = natural;
+            for (targets[2..][0..customs.len], customs) |*target, tag| target.* = .{ .kind = .custom, .tag = tag };
+            targets[targets.len - 1] = .{ .kind = .low_priority };
+            for (targets) |target| {
+                const is_current = now.eql(target);
+                try out.append(a, .{ .label = target.label(), .icon = if (is_current) .check_circle else switch (target.kind) {
+                    .favourites => .star,
+                    .direct => .users,
+                    .rooms => .forum,
+                    .custom => .folder,
+                    .low_priority => .arrow_down,
+                }, .is_current = is_current, .act = .{ .choose = .{ .section = target } } });
             }
-            try out.append(a, .{ .label = i18n.mark("New section…"), .icon = .folder, .act = .{ .choose = .new_section } });
-            try out.append(a, .{
-                .label = i18n.mark("Low priority"),
-                .icon = if (r.low_priority) .check_circle else .chevron_down,
-                .apart = true,
-                .act = .{ .choose = .{ .low_priority = !r.low_priority } },
-            });
+            try out.append(a, .{ .label = i18n.mark("New section…"), .icon = .plus, .apart = true, .act = .{ .choose = .new_section } });
         },
         .spaces => for (data.spaces) |s| if (s.can_add) {
             const linked = s.lists(room.?.id);
@@ -227,7 +247,7 @@ fn fill(self: *const RoomMenu, sys: design.System, a: std.mem.Allocator, out: *s
             });
         },
         .leave => {
-            try out.append(a, .{ .label = if (space != null) i18n.mark("Leave this Space") else i18n.mark("Leave this room"), .icon = .close, .danger = true, .act = .{ .choose = .leave } });
+            try out.append(a, .{ .label = if (space != null) i18n.mark("Leave this Space") else i18n.mark("Leave this room"), .icon = .log_out, .danger = true, .act = .{ .choose = .leave } });
             try out.append(a, .{ .label = i18n.mark("Stay"), .icon = .chevron_left, .act = .{ .turn = .main } });
         },
     }

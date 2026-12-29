@@ -159,7 +159,7 @@ fn control(c: *ui.Context, sys: design.System, key: Text, kind: design.Icon, wor
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .button, .label = label, .selected = look.on, .enabled = look.enabled });
     const it = if (look.enabled) c.interact(box.index, .{ .focusable = true }) else null;
-    const face = ui.div(c).size(40, 40).roundedFull().center().bg(if (look.danger) tk.@"error" else if (look.on) sys.theme.accent else tk.surface_highest);
+    const face = ui.div(c).size(40, 40).roundedFull().center().bg(if (look.danger) tk.error_fill else if (look.on) sys.theme.accent else tk.surface_highest);
     design.icon(c, kind, 18, if (look.danger) tk.on_error else if (look.on) sys.theme.accent_text else sys.theme.text);
     face.end();
     ui.text(c, word, .{ .size = 11, .weight = .medium, .truncate = .ellipsis });

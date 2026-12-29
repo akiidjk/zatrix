@@ -78,7 +78,7 @@ pub const Request = union(enum) {
     set_role: struct { room_id: Text, user_id: Text, role: Moderation.Role },
     set_room_name: struct { room_id: Text, name: Text },
     set_room_topic: struct { room_id: Text, topic: Text },
-    /// Uploads a local picture and makes it the one of the room. Not for encrypted rooms.
+    /// Uploads a local picture and makes it the one of the room. It is never encrypted, whatever the room is.
     set_room_avatar: struct { room_id: Text, path: Text },
     remove_room_avatar: struct { room_id: Text },
     /// Adds the event to the pinned messages of the room, or takes it away.

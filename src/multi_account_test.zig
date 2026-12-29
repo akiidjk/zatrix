@@ -156,9 +156,20 @@ const App = struct {
     }
 
     fn addAccount(self: *App) !void {
-        try press(&self.tester, "Accounts");
+        try self.openAccounts();
         try press(&self.tester, "Add account");
         try self.waitText("Back to accounts");
+    }
+
+    /// As the user does from their name below the room list.
+    fn openAccounts(self: *App) !void {
+        const t = &self.tester;
+        const rect = for (t.ctx.a11y_items.items) |item| {
+            if (std.mem.startsWith(u8, item.label, "Account, ")) break t.ctx.rects.get(item.id).?;
+        } else return error.MissingButton;
+        t.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+        self.frame();
+        try press(t, "Switch account");
     }
 
     fn slot(self: *App, user_id: Text) *desktop.State {
@@ -627,11 +638,12 @@ test "the menu lists the accounts for the keyboard and screen readers, with what
     const t = &app.tester;
     try app.wait("the badge", {}, struct {
         fn call(a: *App, _: void) bool {
-            return has(&a.tester, "Accounts, Unread: 3");
+            for (a.tester.ctx.a11y_items.items) |item| if (std.mem.endsWith(u8, item.label, ", Accounts, Unread: 3")) return true;
+            return false;
         }
     }.call);
     const workspace = &app.accounts.current().workspace;
-    try press(t, "Accounts, Unread: 3");
+    try app.openAccounts();
     try expect(has(t, alice ++ ", Unread: 3") and has(t, bob) and has(t, "Add account"));
     for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, bob)) try expect(item.selected);
     _ = t.shortcut(.{ .key = ui.Shortcut.escape });
@@ -656,11 +668,16 @@ test "the menu lists the accounts for the keyboard and screen readers, with what
     }
     try expect(has(t, "Account, Non letti: 3"));
 
-    // Right to left, the rail and its menu are on the other side.
+    // Right to left, the room list and its menu are on the other side.
     t.resize(1160, 900);
     workspace.customization.rtl = true;
     app.frame();
-    try press(t, "Account, Non letti: 3");
+    const dock = for (t.ctx.a11y_items.items) |item| {
+        if (std.mem.startsWith(u8, item.label, "Account, " ++ bob) and std.mem.endsWith(u8, item.label, ", Account, Non letti: 3")) break t.ctx.rects.get(item.id).?;
+    } else return error.MissingButton;
+    t.click(dock.x + dock.w / 2, dock.y + dock.h / 2);
+    app.frame();
+    try press(t, "Cambia account");
     app.frame();
     const row = for (t.ctx.a11y_items.items) |item| {
         if (std.mem.eql(u8, item.label, "Aggiungi account")) break t.ctx.rects.get(item.id).?;

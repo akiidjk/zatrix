@@ -46,7 +46,7 @@ const Op = struct {
     action: ?Inbox.Action = null,
 };
 
-const Confirm = enum { none, ignore, kick, ban, user, moderator, admin, public, encrypt, upgrade };
+const Confirm = enum { none, ignore, kick, ban, user, moderator, admin, encrypt, upgrade };
 pub const FullTab = enum { general, advanced, members, permissions, requests, banned };
 const thresholds = std.enums.values(Client.Threshold);
 /// What has a text field of its own that is always there.
@@ -74,7 +74,7 @@ reason: ui.TextBuffer = .{},
 name: ui.TextBuffer = .{},
 topic: ui.TextBuffer = .{},
 address: ui.TextBuffer = .{},
-/// Who can join, as chosen and not yet saved.
+/// Who can join, as chosen and not yet confirmed. `accessDialog` asks.
 access: ?Client.Access = null,
 /// Who can read older messages, as chosen and not yet saved.
 history: ?Client.History = null,
@@ -364,7 +364,7 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
     defer backdrop.end();
     const beside = c.interact(backdrop.index, .{});
-    const modal = ui.div(c).column().w(@min(400, c.size.w - 32)).maxH(@max(120, c.size.h - 100)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).p(14).gap(10).scrollY().occlude();
+    const modal = ui.div(c).column().w(@min(420, c.size.w - 32)).maxH(@max(120, c.size.h - 100)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).p(18).gap(14).scrollY().occlude();
     defer modal.end();
 
     var name: ?Text = null;
@@ -379,42 +379,40 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
         in_room = true;
         name = member.display_name;
     };
+    const is_me = std.mem.eql(u8, user_id, me);
+    var closed = beside.clicked;
     {
-        const top = ui.div(c).row().wFull().gap(12).itemsCenter();
+        const top = ui.div(c).row().wFull().gap(12).itemsStart();
         defer top.end();
-        const avatar = ui.div(c).size(48, 48).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
-        env.avatars.view(c, avatar, user_id, @import("../Workspace.zig").initial(name orelse user_id), 48, sys.radius, 18);
+        const avatar = ui.div(c).size(56, 56).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
+        env.avatars.view(c, avatar, user_id, @import("../Workspace.zig").initial(name orelse user_id), 56, sys.radius, 20);
         avatar.end();
-        const column = ui.div(c).column().grow().gap(2);
-        defer column.end();
-        ui.text(c, design.clip(name orelse user_id), .{ .size = sys.scaleFont(15), .weight = .semibold, .truncate = .ellipsis });
-        note(c, sys, if (std.mem.eql(u8, user_id, me)) sys.t("You") else if (in_room) sys.t("In this room") else sys.t("Not in this room"));
+        const column = ui.div(c).column().grow().minW(0).gap(3);
+        ui.text(c, design.clip(name orelse user_id), .{ .size = sys.scaleFont(16), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, design.clip(user_id), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        note(c, sys, if (is_me) sys.t("You") else if (in_room) sys.t("In this room") else sys.t("Not in this room"));
         if (env.worker.presenceOf(user_id)) |entry| Presence.line(c, sys, entry, 12);
+        column.end();
+        if (design.iconButton(c, "user-card-close", .close, false, sys, sys.t("Close"))) closed = true;
     }
-    const id_row = ui.div(c).row().wFull().gap(8).itemsCenter();
-    const id_text = ui.div(c).grow();
-    ui.text(c, design.clip(user_id), .{ .size = 12, .wrap = true });
-    id_text.end();
-    if (ui.button(c, sys.t("Copy ID"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) c.clipboard.write(c.clipboard.ctx, user_id);
-    id_row.end();
-    if (!std.mem.eql(u8, user_id, me) and ui.button(c, sys.t("Message"), .{ .variant = .primary, .size = 12, .width = .fill, .focusable = true }).clicked) {
-        self.wants_message = true;
-        c.changed = true;
-    }
-    if (!std.mem.eql(u8, user_id, me) and ui.button(c, sys.t("Report user…"), .{ .variant = .ghost, .size = 12, .width = .fill, .focusable = true }).clicked) {
-        self.wants_report = true;
-        c.changed = true;
-    }
-    if (!std.mem.eql(u8, user_id, me)) {
+    {
+        const row = ui.div(c).row().wFull().gap(8).itemsCenter();
+        defer row.end();
+        if (!is_me and design.actionButton(c, sys, "card-message", .forum, sys.t("Message"), .{ .style = .primary, .grow = true })) self.wants_message = true;
         // The person is a favourite by the chat with them, as other clients know it.
-        if (NewMessage.existing(rooms, user_id)) |chat| {
-            if (ui.button(c, if (chat.favourite) sys.t("Unfavourite") else sys.t("Favourite"), .{ .variant = .secondary, .size = 12, .width = .fill, .focusable = true }).clicked) {
-                asked = .{ .room_id = chat.id, .on = !chat.favourite };
-                c.changed = true;
+        if (!is_me) if (NewMessage.existing(rooms, user_id)) |chat| {
+            if (design.actionButton(c, sys, "card-favourite", if (chat.favourite) .star_filled else .star, if (chat.favourite) sys.t("Unfavourite") else sys.t("Favourite"), .{ .icon_only = true })) asked = .{ .room_id = chat.id, .on = !chat.favourite };
+        };
+        if (design.actionButton(c, sys, "card-copy", .copy, sys.t("Copy ID"), .{ .icon_only = !is_me })) c.clipboard.write(c.clipboard.ctx, user_id);
+        if (!is_me) {
+            const is_ignored = Inbox.Ignored.has(env.worker.rooms.ignored, user_id);
+            if (design.actionButton(c, sys, "card-ignore", .eye_off, if (is_ignored) sys.t("Unignore user") else sys.t("Ignore user"), .{ .icon_only = true, .active = is_ignored, .enabled = !self.busy() })) {
+                if (is_ignored) self.submit(.ignore, user_id, sys.t("unignore them"), .{ .set_ignored_user = .{ .user_id = user_id, .ignored = false } }) else self.confirm = .ignore;
             }
+            if (design.actionButton(c, sys, "card-report", .flag, sys.t("Report user…"), .{ .icon_only = true })) self.wants_report = true;
         }
-        self.ignoring(c, sys, user_id);
     }
+    if (!is_me) self.ignoring(c, sys, user_id);
     design.hLine(c, tk.outline_variant);
 
     const activity = self.activity;
@@ -422,39 +420,32 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
     fact(c, sys, sys.t("Messages here"), if (failed) sys.t("Unknown") else c.print("{d}{s}", .{ activity.messages, if (activity.done) "" else "…" }));
     if (activity.first_ms) |ms| fact(c, sys, sys.t("First message"), sys.chat.clock.date(c, sys.chat.clock.day(ms)));
     if (activity.last_ms) |ms| fact(c, sys, sys.t("Last message"), sys.chat.clock.date(c, sys.chat.clock.day(ms)));
-    if (!std.mem.eql(u8, user_id, me)) fact(c, sys, sys.t("Rooms you share"), c.print("{d}", .{shared}));
+    if (!is_me) fact(c, sys, sys.t("Rooms you share"), c.print("{d}", .{shared}));
     note(c, sys, sys.t("Counted in the history on this device. Scroll up in the room to load more."));
     self.details(c, sys, user_id);
-    if (ui.button(c, sys.t("Close"), .{ .variant = .ghost, .size = 12, .width = .fill, .focusable = true }).clicked or beside.clicked) {
+    if (closed) {
         self.select(null);
         c.changed = true;
     }
     return asked;
 }
 
-/// Whether the messages and invites of the user are hidden, which needs no permission of the room.
+/// What hiding the messages and invites of the user means, which needs no permission of the room.
 fn ignoring(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text) void {
-    ui.key(c, "member-ignore");
-    const box = ui.div(c).column().wFull().gap(6);
-    defer box.end();
-    const shown = design.clip(user_id);
-    if (Inbox.Ignored.has(self.env.?.worker.rooms.ignored, user_id)) {
-        if (self.confirm == .ignore) self.confirm = .none;
-        note(c, sys, sys.t("You ignore this user, so their messages and invites are hidden."));
-        if (self.button(c, sys.t("Unignore user"), .secondary, true)) {
-            self.submit(.ignore, user_id, sys.t("unignore them"), .{ .set_ignored_user = .{ .user_id = user_id, .ignored = false } });
-        }
-    } else if (self.confirm == .ignore) {
+    const is_ignored = Inbox.Ignored.has(self.env.?.worker.rooms.ignored, user_id);
+    if (is_ignored and self.confirm == .ignore) self.confirm = .none;
+    if (is_ignored) note(c, sys, sys.t("You ignore this user, so their messages and invites are hidden."));
+    if (self.confirm == .ignore) {
         const alert = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(sys.tokens.warning_container).border(sys.tokens.warning).borderW(1);
         defer alert.end();
-        ui.text(c, sys.fmt(c, "Ignore {s}? You no longer see their messages and invites in any room, and get no notifications of them. They are not told. You can end it here or in the privacy settings.", .{shown}), .{ .size = 11, .color = sys.tokens.on_warning_container, .wrap = true });
+        ui.text(c, sys.fmt(c, "Ignore {s}? You no longer see their messages and invites in any room, and get no notifications of them. They are not told. You can end it here or in the privacy settings.", .{design.clip(user_id)}), .{ .size = 11, .color = sys.tokens.on_warning_container, .wrap = true });
         const row = ui.div(c).row().gap(6);
         defer row.end();
         if (self.button(c, sys.t("Confirm ignore"), .danger, true)) {
             self.submit(.ignore, user_id, sys.t("ignore them"), .{ .set_ignored_user = .{ .user_id = user_id, .ignored = true } });
         }
         if (self.button(c, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
-    } else if (self.button(c, sys.t("Ignore user"), .ghost, true)) self.confirm = .ignore;
+    }
     self.status(c, sys, .ignore, user_id);
 }
 
@@ -473,7 +464,7 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
     const env = self.env.?;
     const shown = design.clip(member.user_id);
     ui.key(c, "member-details");
-    const box = ui.div(c).column().wFull().gap(6);
+    const box = ui.div(c).column().wFull().gap(12);
     defer box.end();
     design.hLine(c, sys.tokens.outline_variant);
     const role = if (member.creator)
@@ -484,7 +475,16 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
         0 => sys.t("User"),
         else => c.print("{d}", .{level}),
     } else sys.t("Unknown");
-    note(c, sys, sys.fmt(c, "Role: {s}", .{role}));
+    {
+        const row = ui.div(c).row().wFull().h(24).itemsCenter().gap(8);
+        defer row.end();
+        ui.text(c, sys.t("Role"), .{ .size = 12, .weight = .semibold });
+        ui.spacer(c);
+        const chip = ui.div(c).row().h(24).px(10).gap(6).itemsCenter().roundedFull().bg(sys.tokens.surface_high).border(sys.tokens.outline_variant).borderW(1);
+        design.icon(c, if (member.creator or (member.level orelse 0) >= 50) .shield else .users, 13, sys.tokens.on_surface_variant);
+        ui.text(c, role, .{ .size = 12, .weight = .semibold });
+        chip.end();
+    }
 
     const remove: Text = if (member.membership == .invite) sys.t("Remove invite") else sys.t("Remove from room");
     const request: @import("matrix").rooms.ModerationRequest = .{
@@ -496,25 +496,31 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
     // Sync can withdraw a permission while the question is open.
     if ((self.confirm == .kick and member.kick == .denied) or (self.confirm == .ban and member.ban == .denied)) self.confirm = .none;
     switch (self.confirm) {
-        .none, .public, .ignore, .encrypt, .upgrade => {
-            if (member.kick != .denied or member.ban != .denied) {
-                _ = self.field(c, &self.reason, "mod-reason", sys.t("Reason (optional)"), false);
-                note(c, sys, sys.t("Everyone in the room can see the reason."));
-                if (!short) note(c, sys, sys.t("The reason is too long."));
-                const row = ui.div(c).row().wFull().gap(6).wrapRows(4);
+        .none, .ignore, .encrypt, .upgrade => {
+            const free = !self.busy();
+            {
+                const row = ui.div(c).row().wFull().gap(8).wrapRows(8);
                 defer row.end();
-                if (member.kick != .denied and self.button(c, remove, .secondary, short)) self.confirm = .kick;
-                if (member.ban != .denied and self.button(c, sys.t("Ban"), .danger, short)) self.confirm = .ban;
+                for (std.enums.values(Client.Role)) |value| {
+                    if (member.roles[@backingInt(value)] == null) continue;
+                    if (design.actionButton(c, sys, c.print("role:{t}", .{value}), if (value == .user) .user_minus else .shield, sys.fmt(c, "Make {s}", .{sys.tr(value.label())}), .{ .enabled = free })) self.confirm = switch (value) {
+                        .user => .user,
+                        .moderator => .moderator,
+                        .admin => .admin,
+                    };
+                }
             }
-            const row = ui.div(c).row().wFull().gap(6).wrapRows(4);
-            defer row.end();
-            for (std.enums.values(Client.Role)) |value| {
-                if (member.roles[@backingInt(value)] == null) continue;
-                if (self.button(c, sys.fmt(c, "Make {s}", .{sys.tr(value.label())}), .ghost, true)) self.confirm = switch (value) {
-                    .user => .user,
-                    .moderator => .moderator,
-                    .admin => .admin,
-                };
+            if (member.kick != .denied or member.ban != .denied) {
+                {
+                    const group = ui.div(c).column().wFull().gap(6);
+                    defer group.end();
+                    _ = self.field(c, &self.reason, "mod-reason", sys.t("Reason (optional)"), false);
+                    note(c, sys, if (short) sys.t("Everyone in the room can see the reason.") else sys.t("The reason is too long."));
+                }
+                const row = ui.div(c).row().wFull().gap(8);
+                defer row.end();
+                if (member.kick != .denied and design.actionButton(c, sys, "member-kick", .log_out, remove, .{ .style = .danger, .grow = true, .enabled = free and short })) self.confirm = .kick;
+                if (member.ban != .denied and design.actionButton(c, sys, "member-ban", .close, sys.t("Ban"), .{ .style = .danger, .grow = true, .enabled = free and short })) self.confirm = .ban;
             }
         },
         .kick => {
@@ -617,7 +623,7 @@ pub fn person(c: *ui.Context, sys: design.System, avatars: *Avatars, user_id: Te
 
 /// Who can join, for the side panel. The dialog has the rest.
 pub fn settings(self: *Moderation, c: *ui.Context, sys: design.System) void {
-    const env = self.env orelse return;
+    if (self.env == null) return;
     const found = self.state();
     const rule = if (found) |st| st.join_rule orelse .unknown else .unknown;
     design.sectionTitle(c, sys, sys.t("Access and settings"));
@@ -633,50 +639,30 @@ pub fn settings(self: *Moderation, c: *ui.Context, sys: design.System) void {
         note(c, sys, sys.t("Join rule"));
         ui.text(c, if (found == null) "…" else ruleName(sys, rule), .{ .size = 13, .weight = .semibold, .truncate = .ellipsis });
         words.end();
-        if (may and self.confirm != .public) {
-            if (rule == .invite) {
-                if (self.button(c, sys.t("Make public"), .secondary, true)) self.confirm = .public;
-            } else if (self.button(c, sys.t("Make invite only"), .secondary, true)) {
-                self.submit(.join_rule, "", sys.t("change the join rule"), .{ .set_join_rule = .{ .room_id = env.room, .rule = .invite } });
-            }
+        if (may and self.button(c, if (rule == .invite) sys.t("Make public") else sys.t("Make invite only"), .secondary, true)) {
+            self.access = if (rule == .invite) .public else .invite;
         }
-    }
-    if (may and self.confirm == .public) {
-        ui.text(c, sys.t("Anyone will be able to join this room. Make it public?"), .{ .size = 11, .wrap = true });
-        const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
-        defer row.end();
-        if (self.button(c, sys.t("Confirm public"), .danger, true)) self.submit(.join_rule, "", sys.t("change the join rule"), .{ .set_join_rule = .{ .room_id = env.room, .rule = .public } });
-        if (self.button(c, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
     }
     self.status(c, sys, .join_rule, "");
 }
 
-/// The rules that the room can have. A click only chooses one, and Save sends it.
+/// The rules that the room can have. A click chooses one, and `accessDialog` asks before it is sent.
 fn accessCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, compact: bool) void {
     const tk = sys.tokens;
     const env = self.env.?;
-    const now: ?Client.Access = switch (st.join_rule orelse .unknown) {
-        .public => .public,
-        .restricted => .spaces,
-        .knock => .knock,
-        .invite => .invite,
-        else => null,
-    };
+    const now = accessOf(st);
     const may = st.set_join_rule != .denied;
-    // A sync can take away what was chosen.
-    if (self.access) |access| if (!may or access == now or !access.isKnown(st.version) or access == .spaces and env.parents.len == 0) {
-        self.access = null;
-    };
     const grid = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().itemsStretch().gap(10);
     for (std.enums.values(Client.Access)) |access| {
         const is_now = access == now;
         // Without a Space that lists the room there is nobody to admit.
         if (!is_now and (!access.isKnown(st.version) or access == .spaces and env.parents.len == 0)) continue;
-        const title: Text, const about: Text = switch (access) {
-            .public => .{ sys.t("Public"), sys.t("Anyone can join") },
-            .spaces => .{ sys.t("Space members"), sys.t("Members of its Space join without an invite") },
-            .knock => .{ sys.t("Ask to join"), sys.t("People ask, and someone in the room decides") },
-            .invite => .{ sys.t("Invite only"), sys.t("People need an invite") },
+        const title = accessName(sys, access);
+        const about: Text = switch (access) {
+            .public => sys.t("Anyone can join"),
+            .spaces => sys.t("Members of its Space join without an invite"),
+            .knock => sys.t("People ask, and someone in the room decides"),
+            .invite => sys.t("People need an invite"),
         };
         const is_chosen = access == (self.access orelse now);
         ui.key(c, c.print("access:{t}", .{access}));
@@ -702,17 +688,70 @@ fn accessCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *const
     grid.end();
     // The other rules admit people that no card describes.
     if (now == null) note(c, sys, sys.fmt(c, "Join rule: {s}", .{ruleName(sys, st.join_rule orelse .unknown)}));
-    if (self.access) |access| {
-        if (access == .public) ui.text(c, sys.t("Anyone will be able to join, and to read what the history shows to new members."), .{ .size = 12, .color = tk.warning, .wrap = true });
-        if (now == null or now == .spaces) ui.text(c, sys.t("This replaces who can join now, with its list of Spaces."), .{ .size = 12, .color = tk.warning, .wrap = true });
-        const row = ui.div(c).row().gap(8);
-        defer row.end();
-        if (self.button(c, sys.t("Save who can join"), if (access == .public) .danger else .primary, true)) {
-            self.submit(.join_rule, "", sys.t("change who can join"), .{ .set_join_rule = .{ .room_id = env.room, .rule = access, .spaces = if (access == .spaces) env.parents else &.{} } });
-        }
-        if (self.button(c, sys.t("Cancel"), .ghost, true)) self.access = null;
-    }
     self.status(c, sys, .join_rule, "");
+}
+
+fn accessOf(st: *const Client.State) ?Client.Access {
+    return switch (st.join_rule orelse .unknown) {
+        .public => .public,
+        .restricted => .spaces,
+        .knock => .knock,
+        .invite => .invite,
+        else => null,
+    };
+}
+
+fn accessName(sys: design.System, access: Client.Access) Text {
+    return switch (access) {
+        .public => sys.t("Public"),
+        .spaces => sys.t("Space members"),
+        .knock => sys.t("Ask to join"),
+        .invite => sys.t("Invite only"),
+    };
+}
+
+/// Asks whether to change who can join, once that was chosen. False if there is nothing to ask.
+pub fn accessDialog(self: *Moderation, c: *ui.Context, sys: design.System) bool {
+    const access = self.access orelse return false;
+    const env = self.env orelse return false;
+    const st = self.state() orelse {
+        self.access = null;
+        return false;
+    };
+    const now = accessOf(st);
+    // A sync can take away what was chosen.
+    if (st.set_join_rule == .denied or access == now or !access.isKnown(st.version) or access == .spaces and env.parents.len == 0) {
+        self.access = null;
+        return false;
+    }
+    const tk = sys.tokens;
+    var dialog = Dialog.begin(c, sys, .{ .key = "access-confirm", .title = sys.t("Change who can join?") });
+    defer dialog.end();
+    {
+        const row = ui.div(c).row().wFull().gap(8).itemsCenter().wrapRows(4);
+        defer row.end();
+        design.badge(c, if (now) |old| accessName(sys, old) else ruleName(sys, st.join_rule orelse .unknown), tk.surface_high, sys.theme.text, tk.outline_variant);
+        design.icon(c, if (sys.rtl) .arrow_left else .arrow_right, 14, tk.on_surface_variant);
+        design.badge(c, accessName(sys, access), sys.theme.accent, sys.theme.accent_text, null);
+    }
+    ui.text(c, switch (access) {
+        .public => sys.t("Anyone will be able to join, and to read what the history shows to new members."),
+        .spaces => sys.t("Members of its Space will be able to join without an invite."),
+        .knock => sys.t("People will ask to join, and someone in the room decides. Who is in it stays."),
+        .invite => sys.t("Only people with an invite will be able to join. Who is in it stays."),
+    }, .{ .size = 13, .wrap = true });
+    if (now == null or now == .spaces) ui.text(c, sys.t("This replaces who can join now, with its list of Spaces."), .{ .size = 12, .color = tk.warning, .wrap = true });
+    dialog.footer(c, sys);
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Confirm"), .{ .variant = if (access == .public) .danger else .primary, .size = 13, .disabled = self.busy(), .focusable = true }).clicked and !self.busy()) {
+        self.submit(.join_rule, "", sys.t("change who can join"), .{ .set_join_rule = .{ .room_id = env.room, .rule = access, .spaces = if (access == .spaces) env.parents else &.{} } });
+        dialog.closed = true;
+    }
+    if (dialog.closed) {
+        self.access = null;
+        c.changed = true;
+    }
+    return true;
 }
 
 /// Who asks to join, with what they wrote.
@@ -1068,13 +1107,13 @@ fn avatarSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *con
     note(c, sys, if (st.avatar_url == null) sys.t("Picture: none") else sys.t("Picture"));
     if (st.set_avatar != .denied) {
         const buttons = ui.div(c).row().wFull().gap(6).wrapRows(6);
-        // The upload would refuse it.
-        if (!room.encrypted and self.button(c, sys.t("Change picture…"), .secondary, true)) self.pickPicture();
+        if (self.button(c, sys.t("Change picture…"), .secondary, true)) self.pickPicture();
         if (st.avatar_url != null and self.button(c, sys.t("Remove picture"), .ghost, true)) {
             self.submit(.avatar, "", sys.t("remove the picture"), .{ .remove_room_avatar = .{ .room_id = env.room } });
         }
         buttons.end();
-        note(c, sys, if (room.encrypted) sys.t("This room is encrypted and its picture would not be, so Zatrix does not set one.") else sys.tr(picture_note));
+        if (room.encrypted) note(c, sys, sys.t("The messages here are encrypted, but the picture is not. Anyone who sees the room can see it, and so can the servers."));
+        note(c, sys, sys.tr(picture_note));
     }
     column.end();
     row.end();
@@ -1131,7 +1170,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     });
     defer dialog.end();
     // The card of a user is over it.
-    if (self.member != null) ui.access.hide(c, dialog.backdrop.index);
+    if (self.member != null or self.access != null) ui.access.hide(c, dialog.backdrop.index);
 
     const found = self.state();
     const waiting = if (found) |st| st.knocks.len else 0;

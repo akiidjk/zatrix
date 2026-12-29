@@ -61,9 +61,11 @@ fn labelled(app: *App, label: Text) ?ui.Rect {
 }
 
 fn start(app: *App) !void {
-    try app.start(alice, "{}");
+    try app.startWith(alice, "{}", "{\"global\":{}}");
     errdefer app.deinit();
     app.state.workspace.side_panel_open = false;
+    // One of the filters is called like a section.
+    app.state.workspace.settings.list_filters = false;
     try app.hub.setState(other, "m.room.name", "", alice, "{\"name\":\"Aardvark\"}");
     try app.hub.setState(room, "m.room.name", "", alice, "{\"name\":\"Zebra\"}");
     try app.waitText("Aardvark");
@@ -153,14 +155,14 @@ test "low priority goes below everything, and ends being a favourite" {
     defer app.deinit();
     const t = &app.tester;
     try menu(&app, "Aardvark");
-    try app.click("Add to favourites");
+    try app.click("Favourited");
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return synced(x, other).favourite;
         }
     }.ready);
     try menu(&app, "Aardvark");
-    try app.click("Section");
+    try app.click("Move to");
     try expect(t.hasText("Now in Favourites"));
     try app.click("Low priority");
     // At once, and then from the server.
@@ -176,11 +178,14 @@ test "low priority goes below everything, and ends being a favourite" {
 
     // The server refuses, so it stays where it was.
     app.hub.fault = .{ .match = tags_path, .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\"}" };
+    // Not before the list was looked at.
+    app.hub.hold_target = tags_path;
+    app.hub.hold_request.store(true, .release);
     try menu(&app, "Aardvark");
-    try app.click("Section");
     // The heading of the list has that name too.
     try app.clickLabel("Low priority");
     try expect(listed(&app, "Low priority") == null);
+    app.hub.hold_request.store(false, .release);
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return x.state.workspace.echoes.tags.items.len == 0;
@@ -189,30 +194,45 @@ test "low priority goes below everything, and ends being a favourite" {
     try expect(listed(&app, "Low priority") != null);
 }
 
-test "a room goes into a new section, others can join it, and it ends with its last room" {
+/// An entry of the open menu, which is drawn after everything else that has the label.
+fn choose(app: *App, label: Text) !void {
+    var found: ?ui.Rect = null;
+    for (app.tester.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) {
+        found = app.tester.ctx.rects.get(item.id);
+    };
+    const rect = found orelse return error.MissingEntry;
+    app.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+    app.frame();
+}
+
+fn quiet(app: *App) bool {
+    return app.state.workspace.echoes.tags.items.len == 0;
+}
+
+test "a room goes into a new section, others can join it, and it stays until it is deleted" {
     var app: App = undefined;
     try start(&app);
     defer app.deinit();
     const t = &app.tester;
     try menu(&app, "Aardvark");
-    try app.click("Section");
+    try app.click("Move to");
     try app.click("New section…");
-    try expect(app.state.workspace.sections.room != null);
+    try expect(app.state.workspace.sections.isOpen());
     // Nothing without a name, and Escape gives up.
     t.key(.enter);
     app.frame();
     try expectEqual(0, app.hub.count("/tags/"));
     app.escape();
-    try expect(app.state.workspace.sections.room == null);
+    try expect(!app.state.workspace.sections.isOpen());
 
     try menu(&app, "Aardvark");
-    try app.click("Section");
+    try app.click("Move to");
     try app.click("New section…");
     t.typeText("Work/Ops 1");
     app.frame();
     t.key(.enter);
     app.frame();
-    try expect(app.state.workspace.sections.room == null);
+    try expect(!app.state.workspace.sections.isOpen());
     try expect(listed(&app, "Work/Ops 1").?.y > listed(&app, "Zebra").?.y);
     try wait(&app, struct {
         fn ready(x: *App) bool {
@@ -223,7 +243,7 @@ test "a room goes into a new section, others can join it, and it ends with its l
     try expectEqualStrings("u.Work/Ops 1", synced(&app, other).tags[0]);
 
     try menu(&app, "Zebra");
-    try app.click("Section");
+    try app.click("Move to");
     // In the menu, not in the list.
     try app.clickLabel("Work/Ops 1");
     try wait(&app, struct {
@@ -233,17 +253,203 @@ test "a room goes into a new section, others can join it, and it ends with its l
     }.ready);
     for ([_]Text{ "Aardvark", "Zebra" }) |name| {
         try menu(&app, name);
-        try app.click("Section");
+        try app.click("Move to");
         try expect(t.hasText("Now in Work/Ops 1"));
-        try app.clickLabel("Work/Ops 1");
+        try choose(&app, "Rooms");
     }
-    try expect(!t.hasText("Work/Ops 1"));
+    try expect(listed(&app, "Work/Ops 1") != null and listed(&app, "Zebra").?.y < listed(&app, "Work/Ops 1").?.y);
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return synced(x, room).tags.len + synced(x, other).tags.len == 0;
         }
     }.ready);
     try expectEqual(1, app.hub.count("DELETE " ++ tags_path));
+    try app.clickLabel("More about Work/Ops 1");
+    try choose(&app, "Delete section");
+    try expect(t.hasText("Delete section?"));
+    try choose(&app, "Delete section");
+    try expect(listed(&app, "Work/Ops 1") == null);
+}
+
+test "a section is made from the menu of the list, outlives the program, and is renamed and deleted with its rooms" {
+    var app: App = undefined;
+    try start(&app);
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    try app.clickLabel("List options");
+    try choose(&app, "New section…");
+    t.typeText("Plans");
+    app.frame();
+    t.key(.enter);
+    app.frame();
+    try expect(listed(&app, "Plans") != null);
+    try expectEqual(0, app.hub.count("/tags/"));
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(root);
+    var first: Preferences = .{};
+    _ = first.load(io, root);
+    const choices: Preferences.Choices = .{ .app = ws.settings.choices() };
+    _ = first.step(io, root, choices);
+    try expectEqual(.saved, first.step(io, root, choices));
+    ws.settings.sections = .{};
+    app.frame();
+    try expect(listed(&app, "Plans") == null);
+    var second: Preferences = .{};
+    ws.settings.choose(second.load(io, root).app);
+    app.frame();
+    try expect(listed(&app, "Plans") != null);
+
+    try menu(&app, "Aardvark");
+    try app.click("Move to");
+    try choose(&app, "Plans");
+    try wait(&app, quiet);
+    try app.clickLabel("More about Plans");
+    try choose(&app, "Rename section");
+    ws.sections.name.set("Ideas");
+    app.frame();
+    try choose(&app, "Rename");
+    // At once, and then from the server.
+    try expect(listed(&app, "Ideas") != null and listed(&app, "Plans") == null);
+    try expect(listed(&app, "Aardvark").?.y > listed(&app, "Ideas").?.y);
+    try wait(&app, quiet);
+    try expectEqual(1, synced(&app, other).tags.len);
+    try expectEqualStrings("u.Ideas", synced(&app, other).tags[0]);
+
+    try app.clickLabel("More about Ideas");
+    try choose(&app, "Delete section");
+    try choose(&app, "Delete section");
+    try expect(listed(&app, "Ideas") == null and listed(&app, "Aardvark") != null);
+    try wait(&app, quiet);
+    try expectEqual(0, synced(&app, other).tags.len);
+}
+
+fn middle(rect: ui.Rect) ui.Point {
+    return .{ .x = rect.x + rect.w / 2, .y = rect.y + rect.h / 2 };
+}
+
+/// Presses the row or heading, and moves far enough for a drag.
+fn grab(app: *App, text: Text) !void {
+    const from = middle(listed(app, text) orelse return error.NoRow);
+    app.tester.moveTo(from.x, from.y);
+    app.tester.down(from.x, from.y);
+    app.tester.settle(0.05);
+    app.tester.move(from.x, from.y + 8);
+    app.tester.settle(0.05);
+    app.tester.settle(0.05);
+}
+
+fn carry(app: *App, text: Text) !void {
+    const to = middle(listed(app, text) orelse return error.NoTarget);
+    app.tester.move(to.x, to.y);
+    app.tester.settle(0.05);
+}
+
+fn letGo(app: *App) void {
+    app.tester.up();
+    app.tester.settle(0.05);
+    app.frame();
+}
+
+/// Whether the section with this heading is marked as the place for what is dragged.
+fn isMarked(app: *App, heading: Text) bool {
+    const accent = app.tester.ctx.theme.accent;
+    const at = listed(app, heading) orelse return false;
+    for (app.tester.ctx.nodes.items) |node| {
+        const color = node.style.border orelse continue;
+        const rect = app.tester.ctx.rects.get(node.id) orelse continue;
+        if (std.meta.eql(color, accent) and rect.x < 330 and rect.w > 200 and rect.contains(middle(at))) return true;
+    }
+    return false;
+}
+
+test "a room is dragged to other sections and back, and a heading to another place" {
+    var app: App = undefined;
+    try start(&app);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    try expect(ws.settings.sections.create("u.Work"));
+    app.frame();
+    const before = try std.testing.allocator.dupe(u8, ws.selected.?);
+    defer std.testing.allocator.free(before);
+
+    try grab(&app, "Aardvark");
+    // Every section that could take it is there now, and only the one under the pointer is marked.
+    try expect(listed(&app, "Favourites") != null and listed(&app, "Low priority") != null);
+    try carry(&app, "Work");
+    try expect(isMarked(&app, "Work") and !isMarked(&app, "Favourites"));
+    letGo(&app);
+    // Not a click, and at once.
+    try expectEqualStrings(before, ws.selected.?);
+    try expect(listed(&app, "Aardvark").?.y > listed(&app, "Work").?.y and listed(&app, "Favourites") == null);
+    try wait(&app, quiet);
+    try expectEqualStrings("u.Work", synced(&app, other).tags[0]);
+
+    try grab(&app, "Aardvark");
+    try carry(&app, "Favourites");
+    letGo(&app);
+    try wait(&app, quiet);
+    try expect(synced(&app, other).favourite);
+
+    // It is no chat with a person, so that section does not take it. Escape gives up.
+    try grab(&app, "Aardvark");
+    try carry(&app, "Direct messages");
+    try expect(!isMarked(&app, "Direct messages"));
+    try carry(&app, "Low priority");
+    try expect(isMarked(&app, "Low priority"));
+    // No shortcut takes the key, so the drag gets it.
+    try expect(!app.tester.shortcut(.{ .key = ui.Shortcut.escape }));
+    app.tester.key(.escape);
+    letGo(&app);
+    try expect(quiet(&app) and synced(&app, other).favourite);
+
+    try grab(&app, "Aardvark");
+    try carry(&app, "Rooms");
+    letGo(&app);
+    try wait(&app, quiet);
+    try expect(!synced(&app, other).favourite and synced(&app, other).tags.len == 0);
+
+    try expect(listed(&app, "Rooms").?.y < listed(&app, "Work").?.y);
+    try grab(&app, "Work");
+    try carry(&app, "Rooms");
+    letGo(&app);
+    try expect(listed(&app, "Rooms").?.y > listed(&app, "Work").?.y);
+}
+
+test "a row has its menu and its notifications at hand under the pointer, also in a compact list" {
+    var app: App = undefined;
+    try start(&app);
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    const name = if (std.mem.eql(u8, ws.selected.?, other)) "Zebra" else "Aardvark";
+    const bell = if (std.mem.eql(u8, ws.selected.?, other)) "Notifications of Zebra" else "Notifications of Aardvark";
+    const more = if (std.mem.eql(u8, ws.selected.?, other)) "More about Zebra" else "More about Aardvark";
+    var heights: [2]f32 = undefined;
+    for ([_]bool{ false, true }, &heights) |compact, *height| {
+        if (compact) try app.clickLabel("Compact list");
+        try expectEqual(compact, ws.settings.compact_sidebar);
+        t.moveTo(700, 5);
+        app.frame();
+        height.* = listed(&app, "Zebra").?.y - listed(&app, "Aardvark").?.y;
+        try expect(labelled(&app, bell) == null and labelled(&app, more) == null);
+        const at = middle(listed(&app, name).?);
+        t.moveTo(at.x, at.y);
+        app.frame();
+        try app.clickLabel(bell);
+        try expect(t.hasText("Mentions only") and t.hasText("Muted"));
+        app.escape();
+        app.escape();
+        t.moveTo(at.x, at.y);
+        app.frame();
+        try app.clickLabel(more);
+        try expect(t.hasText("Mark as unread") and t.hasText("Leave room"));
+        app.escape();
+    }
+    try expect(@abs(heights[1]) < @abs(heights[0]) - 8);
 }
 
 test "tags of other clients: only those of the user are sections, in a fixed order" {
@@ -309,11 +515,11 @@ test "favourite Spaces are first on the rail and at Home, in the order that the 
     try expectRail(&app, &.{ "Attic", "Barn", "Cellar" });
     try spaceMenu(&app, "Cellar");
     try expect(!t.hasText("Move up") and !t.hasText("Move down"));
-    try app.click("Add to favourites");
+    try app.click("Favourited");
     // At once.
     try expectRail(&app, &.{ "Cellar", "Attic", "Barn" });
     try spaceMenu(&app, "Barn");
-    try app.click("Add to favourites");
+    try app.click("Favourited");
     try expectRail(&app, &.{ "Barn", "Cellar", "Attic" });
     try spaceMenu(&app, "Barn");
     try expect(!t.hasText("Move up"));
@@ -355,23 +561,23 @@ test "the card of a person makes the chat with them a favourite" {
     const t = &app.tester;
     app.state.workspace.moderation.open(&t.ctx, bob);
     app.frame();
-    try expect(t.hasText("Message") and !t.hasText("Favourite"));
+    try expect(t.hasText("Message") and !app.hasLabel("Favourite"));
     try setAccountData(&app, direct_path, "{\"" ++ bob ++ "\":[\"" ++ room ++ "\"]}");
-    try app.waitText("Favourite");
-    try app.click("Favourite");
-    try expect(t.hasText("Unfavourite") and listed(&app, "Zebra").?.y < listed(&app, "Direct messages").?.y);
+    try app.waitLabel("Favourite");
+    try app.clickLabel("Favourite");
+    try expect(app.hasLabel("Unfavourite") and listed(&app, "Zebra").?.y < listed(&app, "Direct messages").?.y);
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return synced(x, room).favourite;
         }
     }.ready);
-    try app.click("Unfavourite");
+    try app.clickLabel("Unfavourite");
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return !synced(x, room).favourite;
         }
     }.ready);
-    try expect(t.hasText("Favourite"));
+    try expect(app.hasLabel("Favourite"));
 }
 
 test "a room is marked as a direct chat by hand, and what other clients listed stays" {

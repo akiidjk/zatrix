@@ -1,5 +1,5 @@
 //! Keeps what the user chose in the settings for the next start, in `zatrix/settings.json` of the
-//! data directory. It holds no account data.
+//! data directory. It holds no account data, except the names of sections that the user made here.
 const std = @import("std");
 const design = @import("design.zig");
 const Settings = @import("ui/Settings.zig");
@@ -138,6 +138,9 @@ test "choices last until the next start, and nothing understood or unreadable in
     now.look.chat.clock.hours = .h12;
     now.look.font_scale = 1.1;
     now.app.show_typing = false;
+    now.app.compact_sidebar = true;
+    now.app.list_filters = false;
+    try std.testing.expect(now.app.sections.create("u.Work"));
     now.app.sections.order = .{ .rooms, .custom, .favourites, .direct };
     now.app.sections.toggle(.{ .kind = .custom, .tag = "u.work" });
     now.look.palette = design.presets[2].palette();

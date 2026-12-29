@@ -319,6 +319,40 @@ test "edit: ArrowUp edits the last own message, the room draft survives, Save re
     try std.testing.expectEqualStrings("next", app.draft(plain).text());
 }
 
+test "an edit that leaves no text asks whether to delete the message" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    app.draft(plain).set("mine");
+    app.frame();
+    try app.click("Send");
+    _ = try app.sent(2);
+    try app.synced("mine");
+    app.draft(plain).set("next");
+    const actions = &app.state.workspace.message_actions;
+
+    try app.act("mine", "Edit");
+    actions.edit_buffer.set(" \n");
+    app.enter("");
+    try app.waitText("Delete this message?");
+    // Kept, it can still be edited.
+    try app.click("Keep");
+    try std.testing.expect(app.tester.hasText("Editing message") and !app.tester.hasText("Delete this message?"));
+    try std.testing.expectEqual(0, app.hub.count("/redact/"));
+
+    try app.click("Save");
+    try app.click("Delete message");
+    try app.waitGone("Editing message");
+    try app.waitGone("mine");
+    for (0..2000) |_| {
+        if (app.hub.count("/redact/") == 1) break;
+        app.frame();
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try std.testing.expectEqual(1, app.hub.count("/redact/"));
+    try std.testing.expectEqualStrings("next", app.draft(plain).text());
+}
+
 test "a failed reply keeps its text, and Retry reuses the transaction" {
     var app: App = undefined;
     try app.start(1160);
