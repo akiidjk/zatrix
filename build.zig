@@ -114,6 +114,15 @@ pub fn build(b: *std.Build) void {
         sandbox_probe.subsystem = .windows;
         for ([_]*std.Build.Step.Options{ test_options, fast_options }) |options| options.addOptionPath("sandbox_probe", sandbox_probe.getEmittedBin());
     }
+    if (target.result.os.tag == .macos) {
+        const sandbox_probe = b.addExecutable(.{ .name = "zatrix-sandbox-probe", .root_module = b.createModule(.{
+            .root_source_file = b.path("src/sandbox_probe_macos.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }) });
+        for ([_]*std.Build.Step.Options{ test_options, fast_options }) |options| options.addOptionPath("sandbox_probe", sandbox_probe.getEmittedBin());
+    }
     const run = if (sidecars.items.len > 0) b.addRunFile(run_bin) else b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("run", "Open Zatrix").dependOn(&run.step);

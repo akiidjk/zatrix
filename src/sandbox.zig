@@ -503,42 +503,14 @@ const windows = struct {
     }
 };
 
-const Room = enum { sandbox, system_decoder, landlock, open };
-
 /// Runs `act` in a process of its own. Null if a signal ended it.
-fn runIn(place: Room, act: *const fn () bool) !?bool {
-    // macOS does not support its frameworks after a fork without an exec, which the real helper has: they
-    // can crash or hang before the sandbox is there. That says nothing about it, so it is tried again.
-    for (0..10) |_| return runOnce(place, act) catch |err| if (err == error.NotReady) continue else return err;
-    return error.NotReady;
-}
-
-extern "c" fn alarm(seconds: c_uint) c_uint;
-
-fn runOnce(place: Room, act: *const fn () bool) !?bool {
-    const loads = place == .system_decoder and builtin.os.tag == .macos;
-    // Gets a byte once the decoders are loaded.
-    var ready: [2]std.c.fd_t = undefined;
-    if (loads and std.c.pipe(&ready) != 0) return error.SkipZigTest;
+fn runIn(place: enum { sandbox, system_decoder, landlock, open }, act: *const fn () bool) !?bool {
     const pid = std.c.fork();
     if (pid < 0) return error.SkipZigTest;
     if (pid == 0) {
-        if (loads) {
-            // A crash is not one of the test runner, which would report it as such.
-            const default: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
-            for ([_]std.posix.SIG{ .SEGV, .BUS, .ILL, .ABRT, .TRAP }) |signal| std.posix.sigaction(signal, &default, null);
-            _ = alarm(20);
-        }
         switch (place) {
             .sandbox => enter(.strict) catch std.c._exit(3),
-            .system_decoder => if (builtin.os.tag == .macos) {
-                // What these keep open must not let more in.
-                const decoders = @import("VideoToolbox.zig");
-                if (decoders.Video.load() == null or decoders.Sound.load() == null) std.c._exit(3);
-                _ = alarm(0);
-                if (std.c.write(ready[1], "r", 1) != 1) std.c._exit(3);
-                enter(.strict) catch std.c._exit(3);
-            } else enter(.system_decoder) catch std.c._exit(3),
+            .system_decoder => enter(.system_decoder) catch std.c._exit(3),
             .landlock => {
                 linux.must(linux.sys.prctl(@backingInt(linux.PR.SET_NO_NEW_PRIVS), 1, 0, 0, 0)) catch std.c._exit(3);
                 linux.landlock() catch std.c._exit(3);
@@ -549,12 +521,6 @@ fn runOnce(place: Room, act: *const fn () bool) !?bool {
     }
     var status: c_int = 0;
     while (std.c.waitpid(pid, &status, 0) < 0) {}
-    if (loads) {
-        _ = std.c.close(ready[1]);
-        defer _ = std.c.close(ready[0]);
-        var byte: [1]u8 = undefined;
-        if (std.c.read(ready[0], &byte, 1) != 1 and status & 0x7f != 0) return error.NotReady;
-    }
     if (status & 0x7f != 0) return null;
     return switch ((status >> 8) & 0xff) {
         0 => true,
@@ -563,16 +529,95 @@ fn runOnce(place: Room, act: *const fn () bool) !?bool {
     };
 }
 
-test "inside the sandbox there is memory and nothing else" {
-    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return;
-    try std.testing.expectEqual(true, try runIn(.sandbox, struct {
+/// Does what `attempts[index]` says beside the decoders of the system. Null if a signal ended it.
+fn runWithDecoders(index: usize) !?bool {
+    if (builtin.os.tag != .macos) return runIn(.system_decoder, attempts[index].act);
+    // The frameworks of macOS crash or hang after a fork without an exec, so this is a program of its own.
+    var number: [20]u8 = undefined;
+    var child = try std.process.spawn(std.testing.io, .{
+        .argv = &.{ @import("build_options").sandbox_probe, try std.fmt.bufPrint(&number, "{d}", .{index}), std.mem.sliceTo(&service.path, 0) },
+        .stdin = .ignore,
+    });
+    return switch (try child.wait(std.testing.io)) {
+        .exited => |code| switch (code) {
+            0 => true,
+            1 => false,
+            else => error.NoSandbox,
+        },
+        else => null,
+    };
+}
+
+/// What a helper that was taken over could try, and where it can.
+pub const attempts = [_]struct { name: Text, allowed: enum { never, on_macos, always } = .never, act: *const fn () bool }{
+    .{ .name = "use memory", .allowed = .always, .act = struct {
         fn act() bool {
             const memory = std.heap.c_allocator.alloc(u8, 60 << 20) catch return false;
             defer std.heap.c_allocator.free(memory);
             @memset(memory, 1);
             return memory[memory.len - 1] == 1;
         }
-    }.act));
+    }.act },
+    .{ .name = "read a file", .act = struct {
+        fn act() bool {
+            return std.c.open("/etc/passwd", .{}) >= 0;
+        }
+    }.act },
+    .{ .name = "write a file", .act = struct {
+        fn act() bool {
+            return std.c.open("/dev/null", .{ .ACCMODE = .WRONLY }) >= 0;
+        }
+    }.act },
+    // The profile denies what one is for, not the socket.
+    .{ .name = "make a socket", .allowed = .on_macos, .act = struct {
+        fn act() bool {
+            return std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0) >= 0;
+        }
+    }.act },
+    .{
+        .name = "connect",
+        .act = struct {
+            fn act() bool {
+                const socket = std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0);
+                // A refusal comes from the other side.
+                const result = std.c.connect(socket, @ptrCast(&closed_port), @sizeOf(std.c.sockaddr.in));
+                return result == 0 or std.posix.errno(result) == .CONNREFUSED;
+            }
+        }.act,
+    },
+    .{ .name = "connect to a service of this computer", .act = struct {
+        fn act() bool {
+            const socket = std.c.socket(std.c.AF.UNIX, std.c.SOCK.STREAM, 0);
+            return std.c.connect(socket, @ptrCast(&service), @sizeOf(std.c.sockaddr.un)) == 0;
+        }
+    }.act },
+    .{ .name = "send a datagram", .act = struct {
+        fn act() bool {
+            const socket = std.c.socket(std.c.AF.INET, std.c.SOCK.DGRAM, 0);
+            return std.c.sendto(socket, "a", 1, 0, @ptrCast(&closed_port), @sizeOf(std.c.sockaddr.in)) == 1;
+        }
+    }.act },
+    .{ .name = "listen", .act = struct {
+        fn act() bool {
+            const socket = std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0);
+            const any: std.c.sockaddr.in = .{ .port = 0, .addr = closed_port.addr };
+            return std.c.bind(socket, @ptrCast(&any), @sizeOf(std.c.sockaddr.in)) == 0 and std.c.listen(socket, 1) == 0;
+        }
+    }.act },
+    .{ .name = "start a process", .act = struct {
+        fn act() bool {
+            return std.c.fork() >= 0;
+        }
+    }.act },
+    .{ .name = "signal the app", .act = struct {
+        fn act() bool {
+            return std.c.kill(std.c.getppid(), @fromBackingInt(0)) == 0;
+        }
+    }.act },
+};
+
+test "inside the sandbox there is memory and nothing else" {
+    if (builtin.os.tag != .linux and builtin.os.tag != .macos) return;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     _ = try std.fmt.bufPrint(&service.path, ".zig-cache/tmp/{s}/s", .{&tmp.sub_path});
@@ -580,75 +625,19 @@ test "inside the sandbox there is memory and nothing else" {
     defer _ = std.c.close(listener);
     try std.testing.expectEqual(0, std.c.bind(listener, @ptrCast(&service), @sizeOf(std.c.sockaddr.un)));
     try std.testing.expectEqual(0, std.c.listen(listener, 8));
-    const cases = [_]struct { name: Text, on_macos: bool = false, act: *const fn () bool }{
-        .{ .name = "read a file", .act = struct {
-            fn act() bool {
-                return std.c.open("/etc/passwd", .{}) >= 0;
-            }
-        }.act },
-        .{ .name = "write a file", .act = struct {
-            fn act() bool {
-                return std.c.open("/dev/null", .{ .ACCMODE = .WRONLY }) >= 0;
-            }
-        }.act },
-        // The profile denies what one is for, not the socket.
-        .{ .name = "make a socket", .on_macos = true, .act = struct {
-            fn act() bool {
-                return std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0) >= 0;
-            }
-        }.act },
-        .{
-            .name = "connect",
-            .act = struct {
-                fn act() bool {
-                    const socket = std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0);
-                    // A refusal comes from the other side.
-                    const result = std.c.connect(socket, @ptrCast(&closed_port), @sizeOf(std.c.sockaddr.in));
-                    return result == 0 or std.posix.errno(result) == .CONNREFUSED;
-                }
-            }.act,
-        },
-        .{ .name = "connect to a service of this computer", .act = struct {
-            fn act() bool {
-                const socket = std.c.socket(std.c.AF.UNIX, std.c.SOCK.STREAM, 0);
-                return std.c.connect(socket, @ptrCast(&service), @sizeOf(std.c.sockaddr.un)) == 0;
-            }
-        }.act },
-        .{ .name = "send a datagram", .act = struct {
-            fn act() bool {
-                const socket = std.c.socket(std.c.AF.INET, std.c.SOCK.DGRAM, 0);
-                return std.c.sendto(socket, "a", 1, 0, @ptrCast(&closed_port), @sizeOf(std.c.sockaddr.in)) == 1;
-            }
-        }.act },
-        .{ .name = "listen", .act = struct {
-            fn act() bool {
-                const socket = std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM, 0);
-                const any: std.c.sockaddr.in = .{ .port = 0, .addr = closed_port.addr };
-                return std.c.bind(socket, @ptrCast(&any), @sizeOf(std.c.sockaddr.in)) == 0 and std.c.listen(socket, 1) == 0;
-            }
-        }.act },
-        .{ .name = "start a process", .act = struct {
-            fn act() bool {
-                return std.c.fork() >= 0;
-            }
-        }.act },
-        .{ .name = "signal the app", .act = struct {
-            fn act() bool {
-                return std.c.kill(std.c.getppid(), @fromBackingInt(0)) == 0;
-            }
-        }.act },
-    };
     var wrong: usize = 0;
-    for (cases) |case| {
+    for (attempts, 0..) |case, index| {
         errdefer std.debug.print("{s}\n", .{case.name});
         try std.testing.expectEqual(true, try runIn(.open, case.act));
+        const allowed = case.allowed == .always or (case.allowed == .on_macos and builtin.os.tag == .macos);
+        const with_decoders = try runWithDecoders(index) == true;
         // Of the libraries of the system no more is allowed, but some of it only fails.
-        if ((builtin.os.tag == .linux or !case.on_macos) and try runIn(.system_decoder, case.act) == true) {
-            std.debug.print("the sandbox for system decoders lets the helper {s}\n", .{case.name});
+        if (with_decoders != allowed and !(allowed and case.allowed == .on_macos)) {
+            std.debug.print("the sandbox for system decoders {s} the helper {s}\n", .{ if (with_decoders) "lets" else "no longer lets", case.name });
             wrong += 1;
         }
         const can = try runIn(.sandbox, case.act) == true;
-        if (can == (case.on_macos and builtin.os.tag == .macos)) continue;
+        if (can == allowed) continue;
         std.debug.print("the sandbox {s} the helper {s}\n", .{ if (can) "lets" else "no longer lets", case.name });
         wrong += 1;
     }
@@ -687,7 +676,7 @@ test "the restricted token of Windows denies files, the registry, the network an
 extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
 
 /// Where the test listens.
-var service: std.c.sockaddr.un = .{ .path = @splat(0) };
+pub var service: std.c.sockaddr.un = .{ .path = @splat(0) };
 
 /// A port of this computer where nothing listens.
 const closed_port: std.c.sockaddr.in = .{ .port = std.mem.nativeToBig(u16, 9), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
