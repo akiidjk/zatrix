@@ -32,6 +32,17 @@ fn awake(io: std.Io) i64 {
     return std.Io.Clock.awake.now(io).toMilliseconds();
 }
 
+const win32 = struct {
+    extern "user32" fn IsIconic(*anyopaque) callconv(.winapi) i32;
+    extern "user32" fn ShowWindow(*anyopaque, i32) callconv(.winapi) i32;
+
+    /// A minimized window counts as visible there, and the focus alone leaves it minimized.
+    fn restore(hwnd: *anyopaque) void {
+        const sw_restore = 9;
+        if (IsIconic(hwnd) != 0) _ = ShowWindow(hwnd, sw_restore);
+    }
+};
+
 /// `App` and `Icon` are those of NanoUI. Tests have their own, which reach no system tray.
 /// It must not move once `start` ran.
 pub fn Tray(comptime App: type, comptime Icon: type) type {
@@ -102,6 +113,7 @@ pub fn Tray(comptime App: type, comptime Icon: type) type {
         fn show(self: *Self) void {
             const w = self.window() orelse return;
             if (!w.isVisible()) w.show();
+            if (builtin.os.tag == .windows and @hasField(@TypeOf(w.*), "hwnd")) if (w.hwnd) |hwnd| win32.restore(hwnd);
             w.focus();
         }
 

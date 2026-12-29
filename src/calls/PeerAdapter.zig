@@ -538,21 +538,34 @@ fn startCamera(session: *Session) void {
         const first = cameras.next(self.io) orelse return refuse(session, c.ZRTC_TRACK_CAMERA);
         path = .init(first.id());
     }
-    // A picture of 720p has a good rate only as JPEG on most webcams.
-    const camera = "v4l2src name=device ! " ++
-        "capsfilter caps=\"video/x-raw,width=[320,1280],height=[180,720],framerate=[15/1,60/1];image/jpeg,width=[320,1280],height=[180,720],framerate=[15/1,60/1];video/x-raw;image/jpeg\" ! decodebin";
+    // Named elements only (never `decodebin`, which fails to autoplug MJPEG inside a ghosted bin).
+    // 720p at 30 fps is usually MJPEG on USB webcams; fall back to raw YUV when MJPEG or `jpegdec` is absent.
+    const mjpeg = "v4l2src name=device ! image/jpeg,width=[320,1280],height=[180,720],framerate=[15/1,60/1] ! jpegdec";
+    const raw = "v4l2src name=device ! video/x-raw,width=[320,1280],height=[180,720],framerate=[15/1,60/1]";
+    const raw_any = "v4l2src name=device ! video/x-raw";
     const pattern = "videotestsrc is-live=true pattern=ball ! video/x-raw,width=640,height=360,framerate=30/1";
     const shape = " ! videoconvert ! videoscale ! video/x-raw,format=I420,width=[1,1280],height=[1,720],pixel-aspect-ratio=1/1 ! ";
-    const description: [*:0]const u8 = if (session.webrtc == null)
-        if (path.isTest()) pattern ++ shape ++ for_user else camera ++ shape ++ for_user
-    else if (path.isTest()) pattern ++ shape ++ for_both else camera ++ shape ++ for_both;
-    const source = gst.parseBin(description) orelse return refuse(session, c.ZRTC_TRACK_CAMERA);
-    if (!path.isTest()) gst.setText(source, "device", "device", path.get().ptr);
-    connectScreen(source, &session.screens[local_slot]);
-    // First, as pictures of an unknown track are dropped.
-    self.host.track_added.?(self.host.ctx, session.id, session.trackOf(local_slot), c.ZRTC_TRACK_CAMERA, toC(""), true, toC(stream_name));
-    if (startSource(session, &session.camera, source)) return;
-    self.host.track_removed.?(self.host.ctx, session.id, session.trackOf(local_slot));
+    const is_preview = session.webrtc == null;
+    const is_test = path.isTest();
+    const has_mjpeg = !is_test and Cameras.supportsMjpeg(path.get().ptr);
+    const candidates: []const [*:0]const u8 = if (is_test)
+        if (is_preview) &.{pattern ++ shape ++ for_user} else &.{pattern ++ shape ++ for_both}
+    else if (has_mjpeg)
+        if (is_preview) &.{ mjpeg ++ shape ++ for_user, raw ++ shape ++ for_user, raw_any ++ shape ++ for_user } else &.{ mjpeg ++ shape ++ for_both, raw ++ shape ++ for_both, raw_any ++ shape ++ for_both }
+    else if (is_preview)
+        &.{ raw ++ shape ++ for_user, raw_any ++ shape ++ for_user }
+    else
+        &.{ raw ++ shape ++ for_both, raw_any ++ shape ++ for_both };
+
+    for (candidates) |description| {
+        const source = gst.parseBin(description) orelse continue;
+        if (!is_test) gst.setText(source, "device", "device", path.get().ptr);
+        connectScreen(source, &session.screens[local_slot]);
+        // First, as pictures of an unknown track are dropped.
+        self.host.track_added.?(self.host.ctx, session.id, session.trackOf(local_slot), c.ZRTC_TRACK_CAMERA, toC(""), true, toC(stream_name));
+        if (startSource(session, &session.camera, source)) return;
+        self.host.track_removed.?(self.host.ctx, session.id, session.trackOf(local_slot));
+    }
     refuse(session, c.ZRTC_TRACK_CAMERA);
 }
 
