@@ -42,6 +42,8 @@ Videos need the same way, as far as installed, `matroska` for WebM, `opus` for i
 
 Calls need `webrtcbin` of GStreamer and libnice, in the same way. Without them, the devices are listed and each call ends at once with a message. The packages are `gstreamer1.0-plugins-bad` and `gstreamer1.0-nice` on Debian and Ubuntu, `gstreamer1-plugins-bad-free` and `libnice-gstreamer1` on Fedora, `gst-plugins-bad` and `libnice` on Arch, beside those below. Only those of Arch were tried.
 
+Sharing the screen needs `xdg-desktop-portal` with the backend of the desktop and `pipewiresrc`: the package `gstreamer1.0-pipewire` on Debian and Ubuntu, `pipewire-gstreamer` on Fedora, `gst-plugin-pipewire` on Arch. X11 without such a portal needs `ximagesrc` of `gst-plugins-good`. Without them, a call goes on and says that the screen is not shared.
+
 A package can recommend, but need not require:
 
 | Distribution | Packages |

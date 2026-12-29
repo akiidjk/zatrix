@@ -543,6 +543,31 @@ test "a shared screen that stops is gone at once" {
     try testing.expectEqual(.active, a.call.state);
 }
 
+test "what the peer says about its streams decides which video is the screen" {
+    var line: Line = .{};
+    defer line.deinit();
+    const a = try line.join(alice, "party-a");
+    const b = try line.join(bob, "party-b");
+    try a.place("call-m", false);
+    try line.settle();
+    try b.accept(false);
+    try line.wait(1000);
+    const meta = ",\"sdp_stream_metadata\":{\"cam\":{\"purpose\":\"m.usermedia\",\"video_muted\":false}";
+    try deliver(a, bob, "sdp_stream_metadata_changed", "party-b", meta ++ "}");
+    try testing.expect(a.call.remote_screen_off);
+    try testing.expectEqual(.screen, a.call.kindOf("unknown", .screen));
+    try deliver(a, bob, "sdp_stream_metadata_changed", "party-b", meta ++ ",\"desk\":{\"purpose\":\"m.screenshare\"}}");
+    try testing.expect(!a.call.remote_screen_off and !a.call.remote_camera_off);
+    // Whatever order they came in.
+    try testing.expectEqual(.screen, a.call.kindOf("desk", .camera));
+    try testing.expectEqual(.camera, a.call.kindOf("cam", .screen));
+    try testing.expectEqual(.camera, a.call.kindOf("", .camera));
+    try testing.expectEqual(.microphone, a.call.kindOf("cam", .microphone));
+    // The last picture must not stay on the screen.
+    try deliver(a, bob, "sdp_stream_metadata_changed", "party-b", meta ++ "}");
+    try testing.expect(a.call.remote_screen_off);
+}
+
 test "a lost connection is restarted, and given up after a while" {
     var line: Line = .{};
     defer line.deinit();

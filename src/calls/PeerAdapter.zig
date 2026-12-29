@@ -11,6 +11,7 @@ const builtin = @import("builtin");
 const c = @import("rtc_adapter");
 const Cameras = @import("Cameras.zig");
 const GStreamer = @import("GStreamer.zig");
+const ScreenPortal = @import("ScreenPortal.zig");
 const Sdp = @import("Sdp.zig");
 const PeerAdapter = @This();
 const Io = std.Io;
@@ -19,16 +20,19 @@ const Object = GStreamer.Object;
 const gpa = std.heap.c_allocator;
 
 /// Never listed. As a device it is a tone or a moving picture, and as a speaker nothing, so that tests can
-/// call each other without any.
+/// call each other without any. As the source of a shared screen it is a test card, without asking anybody.
 pub const test_device = "zatrix-test";
 
 const max_id = 256;
 const local_slot = 0;
 const remote_slot = 1;
+const local_screen_slot = 2;
+const remote_screen_slot = 3;
 /// Tracks without pictures have no mailbox.
 const local_sound = 0xfe;
 const remote_sound = 0xff;
 const stream_name = "zatrix";
+const screen_stream_name = "zatrix-screen";
 const default_audio_payload = 111;
 const default_video_payload = 96;
 const watch_ms = 100;
@@ -52,8 +56,8 @@ const Name = struct {
     }
 };
 
-/// Puts the pictures of one element into a mailbox. Its element ends before it does.
-const Screen = struct { session: u64 = 0, track: u64 = 0 };
+/// Puts the pictures of one element into the mailbox of a track. Its element ends before it does.
+const Screen = struct { session: *const Session, track: u64 };
 
 /// What the microphone of the preview heard since the last report.
 const Meter = struct { peak: f32 = 0, frames: u32 = 0, level: u8 = 0 };
@@ -64,6 +68,17 @@ const Way = struct {
     /// Captures, and is only there while it does.
     source: ?*Object = null,
     is_wanted: bool = false,
+    /// The peer answered an offer that has it.
+    is_agreed: bool = false,
+};
+
+/// What the user shares, from the question to the end.
+const Share = struct {
+    /// Null for what needs no question: the test card, and X11 without a portal.
+    portal: ?*ScreenPortal = null,
+    is_test: bool = false,
+    /// There is a track of it.
+    is_shown: bool = false,
 };
 
 /// A call, or the camera of the preview, which has session zero and no `webrtc`.
@@ -74,16 +89,20 @@ const Session = struct {
     webrtc: ?*Object = null,
     microphone: Way = .{},
     camera: Way = .{},
+    screen: Way = .{},
+    share: ?Share = null,
     has_video: bool = false,
     audio_payload: u8 = 0,
+    video_payload: u8 = 0,
     relay_only: bool = false,
     is_held: std.atomic.Value(bool) = .init(false),
     is_over: bool = false,
-    own: Screen = .{},
-    peer: Screen = .{},
-    /// Of the first of each kind. The rest is not played.
+    /// By slot.
+    screens: [4]Screen = undefined,
+    /// The first sound and the first two videos are played.
     has_remote_sound: std.atomic.Value(bool) = .init(false),
-    has_remote_video: std.atomic.Value(bool) = .init(false),
+    has_remote_camera: std.atomic.Value(bool) = .init(false),
+    has_remote_screen: std.atomic.Value(bool) = .init(false),
     speaker_failed: std.atomic.Value(bool) = .init(false),
     has_local: bool = false,
     /// An offer after the first one, which WebRTC only gets with its answer, as it cannot take one back.
@@ -132,6 +151,7 @@ pub fn create(host: [*c]const c.zrtc_host, out: [*c]c.zrtc_adapter) callconv(.c)
     out.*.set_enabled = setEnabled;
     out.*.set_hold = setHold;
     out.*.start_share = startShare;
+    out.*.stop_share = stopShare;
     out.*.close = close;
     out.*.destroy = destroy;
     return true;
@@ -316,8 +336,7 @@ fn openSession(id: u64) error{ Unavailable, OutOfMemory }!*Session {
     const session = try gpa.create(Session);
     const pipeline = core.gst_pipeline_new(null);
     session.* = .{ .id = id, .pipeline = pipeline, .bus = core.gst_pipeline_get_bus(pipeline) };
-    session.own = .{ .session = id, .track = session.trackOf(local_slot) };
-    session.peer = .{ .session = id, .track = session.trackOf(remote_slot) };
+    for (&session.screens, 0..) |*screen, slot| screen.* = .{ .session = session, .track = session.trackOf(slot) };
     // Devices come and go, and their clocks with them.
     const clock = core.gst_system_clock_obtain();
     core.gst_pipeline_use_clock(pipeline, clock);
@@ -330,6 +349,7 @@ fn openSession(id: u64) error{ Unavailable, OutOfMemory }!*Session {
 fn endSession(session: *Session) void {
     const gst = &self.gst.?;
     if (session.camera.source != null) stopCamera(session);
+    endShare(session);
     _ = gst.core.gst_element_set_state(session.pipeline, GStreamer.state.none);
     if (session.pending) |pending| gst.call.?.webrtc.gst_webrtc_session_description_free(pending);
     gst.core.gst_object_unref(session.bus);
@@ -350,6 +370,7 @@ fn fail(session: *Session, reason: c.zrtc_failure_reason) void {
     // Nobody hears it any more, and `close` may take a while to come.
     stopSource(session, &session.microphone);
     if (session.camera.source != null) stopCamera(session);
+    endShare(session);
     self.host.failed.?(self.host.ctx, session.id, reason);
 }
 
@@ -388,6 +409,7 @@ fn begin(id: u64, options: *const c.zrtc_peer_options) !void {
         .{ "on-ice-candidate", &candidateFound },
         .{ "notify::connection-state", &connectionChanged },
         .{ "pad-added", &padAdded },
+        .{ "on-new-transceiver", &transceiverAdded },
     }) |signal| _ = core.g_signal_connect_data(webrtc, signal[0], signal[1], session, null, 0);
     // libnice comes as a plugin of its own, without which this fails.
     if (core.gst_element_set_state(session.pipeline, GStreamer.state.playing) == 0) return error.Unavailable;
@@ -430,45 +452,57 @@ fn destroy(_: ?*anyopaque) callconv(.c) void {
 // What is sent
 
 /// Makes the part of the description for this kind, and what encodes for it.
-fn addSender(session: *Session, kind: Sdp.Kind, payload: u8) error{Failed}!void {
+fn addSender(session: *Session, comptime what: enum { microphone, camera, screen }, payload: u8) error{Failed}!void {
     const gst = &self.gst.?;
     const core = &gst.core;
-    const way = if (kind == .audio) &session.microphone else &session.camera;
+    const way = &@field(session, @tagName(what));
     if (way.sender != null) return;
-    if (kind == .audio) session.audio_payload = payload;
+    if (what == .microphone) session.audio_payload = payload else session.video_payload = payload;
     var buffer: [1024]u8 = undefined;
     // Without it in the caps, the description does not say which stream this is.
     var source_id: u32 = 0;
     self.io.random(@ptrCast(&source_id));
     // Each begins with a queue that drops what is old, as nothing is taken before the call is connected.
-    const description = switch (kind) {
-        .audio => std.fmt.bufPrintSentinel(&buffer, "queue leaky=downstream max-size-time=200000000 ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=1 ! " ++
+    const description = switch (what) {
+        .microphone => std.fmt.bufPrintSentinel(&buffer, "queue leaky=downstream max-size-time=200000000 ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=1 ! " ++
             "opusenc bitrate=32000 audio-type=voice inband-fec=true packet-loss-percentage=5 ! rtpopuspay pt={d} ssrc={d} ! " ++
             "capsfilter caps=\"application/x-rtp,media=audio,encoding-name=OPUS,clock-rate=48000,encoding-params=(string)2,payload={d},ssrc=(uint){d}\"", .{ payload, source_id, payload, source_id }, 0),
         // ponytail: a fixed rate. Follow the network once GStreamer comes with an estimator that needs no Rust plugin.
         else => std.fmt.bufPrintSentinel(&buffer, "queue leaky=downstream max-size-buffers=2 ! videoconvert ! " ++
-            "vp8enc deadline=1 cpu-used=8 threads=4 end-usage=cbr target-bitrate=1200000 keyframe-max-dist=300 ! rtpvp8pay pt={d} ssrc={d} picture-id-mode=15-bit ! " ++
-            "capsfilter caps=\"application/x-rtp,media=video,encoding-name=VP8,clock-rate=90000,payload={d},ssrc=(uint){d},rtcp-fb-nack=(boolean)true,rtcp-fb-nack-pli=(boolean)true,rtcp-fb-ccm-fir=(boolean)true\"", .{ payload, source_id, payload, source_id }, 0),
+            "vp8enc deadline=1 cpu-used=8 threads=4 end-usage=cbr target-bitrate={d} keyframe-max-dist=300 ! rtpvp8pay pt={d} ssrc={d} picture-id-mode=15-bit ! " ++
+            "capsfilter caps=\"application/x-rtp,media=video,encoding-name=VP8,clock-rate=90000,payload={d},ssrc=(uint){d},rtcp-fb-nack=(boolean)true,rtcp-fb-nack-pli=(boolean)true,rtcp-fb-ccm-fir=(boolean)true\"", .{ @as(u32, if (what == .screen) 2_000_000 else 1_200_000), payload, source_id, payload, source_id }, 0),
     } catch unreachable;
     const sender = gst.parseBin(description.ptr) orelse return error.Failed;
     _ = core.gst_bin_add(session.pipeline, sender);
     way.sender = sender;
     const sink = core.gst_element_request_pad_simple(session.webrtc.?, "sink_%u") orelse return error.Failed;
     defer core.gst_object_unref(sink);
-    core.g_object_set(sink, "msid", stream_name, @as(?*anyopaque, null));
+    core.g_object_set(sink, "msid", @as([*:0]const u8, if (what == .screen) screen_stream_name else stream_name), @as(?*anyopaque, null));
     const source = core.gst_element_get_static_pad(sender, "src") orelse return error.Failed;
     defer core.gst_object_unref(source);
     if (core.gst_pad_link(source, sink) != 0) return error.Failed;
-    if (kind == .video) {
-        // Sends lost packets again.
+    if (what != .microphone) {
         var transceiver: ?*Object = null;
         core.g_object_get(sink, "transceiver", &transceiver, @as(?*anyopaque, null));
         if (transceiver) |found| {
-            gst.setNumber(found, "do-nack", 1);
+            sendAgain(found);
             core.gst_object_unref(found);
         }
     }
     if (core.gst_element_sync_state_with_parent(sender) == 0) return error.Failed;
+}
+
+/// Lost packets of pictures.
+fn sendAgain(transceiver: *Object) void {
+    self.gst.?.setNumber(transceiver, "do-nack", 1);
+}
+
+/// Also one for a video that only the peer sends, which has no sender here.
+fn transceiverAdded(_: *Object, transceiver: *Object, _: *Session) callconv(.c) void {
+    const video = 2;
+    var kind: c_int = 0;
+    self.gst.?.core.g_object_get(transceiver, "kind", &kind, @as(?*anyopaque, null));
+    if (kind == video) sendAgain(transceiver);
 }
 
 /// Opens what is wanted and has a sender.
@@ -476,6 +510,7 @@ fn startSources(session: *Session) void {
     if (session.is_held.load(.acquire)) return;
     if (session.microphone.is_wanted and session.microphone.source == null and session.microphone.sender != null) startMicrophone(session);
     if (session.camera.is_wanted and session.camera.source == null and session.camera.sender != null) startCamera(session);
+    if (session.screen.is_wanted and session.screen.source == null and session.screen.sender != null) startScreen(session);
 }
 
 fn startMicrophone(session: *Session) void {
@@ -489,6 +524,10 @@ fn startMicrophone(session: *Session) void {
     if (startSource(session, &session.microphone, source)) return;
     refuse(session, c.ZRTC_TRACK_MICROPHONE);
 }
+
+/// For the user, and for the user and the peer.
+const for_user = "queue leaky=downstream max-size-buffers=1 ! videoconvert ! video/x-raw,format=BGRA ! fakesink name=screen sync=false async=false signal-handoffs=true";
+const for_both = "tee name=both both. ! " ++ for_user ++ " both. ! queue leaky=downstream max-size-buffers=1";
 
 fn startCamera(session: *Session) void {
     const gst = &self.gst.?;
@@ -504,18 +543,16 @@ fn startCamera(session: *Session) void {
         "capsfilter caps=\"video/x-raw,width=[320,1280],height=[180,720],framerate=[15/1,60/1];image/jpeg,width=[320,1280],height=[180,720],framerate=[15/1,60/1];video/x-raw;image/jpeg\" ! decodebin";
     const pattern = "videotestsrc is-live=true pattern=ball ! video/x-raw,width=640,height=360,framerate=30/1";
     const shape = " ! videoconvert ! videoscale ! video/x-raw,format=I420,width=[1,1280],height=[1,720],pixel-aspect-ratio=1/1 ! ";
-    const shown = "queue leaky=downstream max-size-buffers=1 ! videoconvert ! video/x-raw,format=BGRA ! fakesink name=screen sync=false async=false signal-handoffs=true";
-    const both = "tee name=both both. ! " ++ shown ++ " both. ! queue leaky=downstream max-size-buffers=1";
     const description: [*:0]const u8 = if (session.webrtc == null)
-        if (path.isTest()) pattern ++ shape ++ shown else camera ++ shape ++ shown
-    else if (path.isTest()) pattern ++ shape ++ both else camera ++ shape ++ both;
+        if (path.isTest()) pattern ++ shape ++ for_user else camera ++ shape ++ for_user
+    else if (path.isTest()) pattern ++ shape ++ for_both else camera ++ shape ++ for_both;
     const source = gst.parseBin(description) orelse return refuse(session, c.ZRTC_TRACK_CAMERA);
     if (!path.isTest()) gst.setText(source, "device", "device", path.get().ptr);
-    connectScreen(source, &session.own);
+    connectScreen(source, &session.screens[local_slot]);
     // First, as pictures of an unknown track are dropped.
-    self.host.track_added.?(self.host.ctx, session.id, session.own.track, c.ZRTC_TRACK_CAMERA, toC(""), true, toC(stream_name));
+    self.host.track_added.?(self.host.ctx, session.id, session.trackOf(local_slot), c.ZRTC_TRACK_CAMERA, toC(""), true, toC(stream_name));
     if (startSource(session, &session.camera, source)) return;
-    self.host.track_removed.?(self.host.ctx, session.id, session.own.track);
+    self.host.track_removed.?(self.host.ctx, session.id, session.trackOf(local_slot));
     refuse(session, c.ZRTC_TRACK_CAMERA);
 }
 
@@ -549,14 +586,22 @@ fn stopSource(session: *Session, way: *Way) void {
 
 fn stopCamera(session: *Session) void {
     stopSource(session, &session.camera);
-    self.host.track_removed.?(self.host.ctx, session.id, session.own.track);
+    self.host.track_removed.?(self.host.ctx, session.id, session.trackOf(local_slot));
 }
 
 fn dropEnd(_: *Object, info: *GStreamer.ProbeInfo, _: ?*anyopaque) callconv(.c) c_int {
+    return passUnless(info, GStreamer.event_eos);
+}
+
+fn dropReconfigure(_: *Object, info: *GStreamer.ProbeInfo, _: ?*anyopaque) callconv(.c) c_int {
+    return passUnless(info, GStreamer.event_reconfigure);
+}
+
+fn passUnless(info: *GStreamer.ProbeInfo, unwanted: c_int) c_int {
     const drop = 0;
     const ok = 1;
     const event: *GStreamer.Event = @ptrCast(@alignCast(info.data orelse return ok));
-    return if (event.type == GStreamer.event_eos) drop else ok;
+    return if (event.type == unwanted) drop else ok;
 }
 
 fn setEnabled(_: ?*anyopaque, id: u64, kind: c.zrtc_track_kind, enabled: bool) callconv(.c) void {
@@ -594,14 +639,113 @@ fn setHold(_: ?*anyopaque, id: u64, held: bool) callconv(.c) void {
         gst.setNumber(volume, "mute", @intFromBool(held));
         gst.core.gst_object_unref(volume);
     }
+    // The desktop asks only once, so a shared screen goes on and leads nowhere.
+    if (session.screen.source) |source| if (gst.core.gst_bin_get_by_name(source, "gate")) |gate| {
+        gst.setNumber(gate, "drop", @intFromBool(held));
+        gst.core.gst_object_unref(gate);
+    };
     if (!held) return startSources(session);
     stopSource(session, &session.microphone);
     if (session.camera.source != null) stopCamera(session);
 }
 
-/// ponytail: a screen needs the desktop portal and PipeWire. Until then the user hears that it is not shared.
-fn startShare(_: ?*anyopaque, id: u64, _: c.zrtc_text) callconv(.c) void {
-    self.host.permission_denied.?(self.host.ctx, id, c.ZRTC_TRACK_SCREEN);
+// The shared screen
+
+fn startShare(_: ?*anyopaque, id: u64, source: c.zrtc_text) callconv(.c) void {
+    lock();
+    defer unlock();
+    const session = find(id) orelse return self.host.permission_denied.?(self.host.ctx, id, c.ZRTC_TRACK_SCREEN);
+    if (session.share != null) return;
+    session.share = .{ .is_test = std.mem.eql(u8, fromC(source), test_device) };
+    if (session.share.?.is_test) return showShare(session);
+    // Nobody is asked for pictures that then cannot be taken.
+    if (builtin.os.tag == .linux) if (self.gst.?.parseBin("pipewiresrc")) |found| {
+        self.gst.?.core.gst_object_unref(found);
+        session.share.?.portal = .start(self.io);
+    };
+    // The watcher sees what the user says.
+    if (session.share.?.portal == null) grabInstead(session);
+}
+
+fn stopShare(_: ?*anyopaque, id: u64) callconv(.c) void {
+    lock();
+    defer unlock();
+    endShare(find(id) orelse return);
+}
+
+/// Without a portal, X11 gives the whole screen to every program.
+fn grabInstead(session: *Session) void {
+    if (ScreenPortal.canGrab()) return showShare(session);
+    refuseShare(session);
+}
+
+fn refuseShare(session: *Session) void {
+    endShare(session);
+    refuse(session, c.ZRTC_TRACK_SCREEN);
+}
+
+/// It may be captured now. The peer has to agree to it once in a call, as to pictures that come later.
+fn showShare(session: *Session) void {
+    session.share.?.is_shown = true;
+    session.screen.is_wanted = true;
+    // Before the offer, whose message names the stream.
+    self.host.track_added.?(self.host.ctx, session.id, session.trackOf(local_screen_slot), c.ZRTC_TRACK_SCREEN, toC(""), true, toC(screen_stream_name));
+    if (session.has_local and !session.screen.is_agreed) self.host.negotiation_needed.?(self.host.ctx, session.id);
+    startSources(session);
+}
+
+/// The desktop shows it as shared until this returns.
+fn endShare(session: *Session) void {
+    const share = session.share orelse return;
+    session.share = null;
+    session.screen.is_wanted = false;
+    stopSource(session, &session.screen);
+    if (share.is_shown) self.host.track_removed.?(self.host.ctx, session.id, session.trackOf(local_screen_slot));
+    // It has the file that the source read.
+    if (share.portal) |portal| portal.stop();
+}
+
+fn startScreen(session: *Session) void {
+    const gst = &self.gst.?;
+    const share = session.share.?;
+    const shape = " ! valve name=gate ! videoconvert ! videoscale ! video/x-raw,format=I420,width=[1,1920],height=[1,1080],pixel-aspect-ratio=1/1 ! " ++ for_both;
+    var buffer: [1024]u8 = undefined;
+    const description: [*:0]const u8 = if (share.is_test)
+        "videotestsrc is-live=true pattern=smpte ! video/x-raw,width=640,height=360,framerate=15/1" ++ shape
+    else if (share.portal) |portal|
+        // A screen where nothing moves sends nothing, and the peer may have lost the last picture.
+        (std.fmt.bufPrintSentinel(&buffer, "pipewiresrc fd={d} path={d} do-timestamp=true keepalive-time=1000 ! videorate drop-only=true ! capsfilter caps=\"video/x-raw,framerate=30/1;video/x-raw,framerate=[1/1,30/1]\"" ++ shape, .{ portal.fd, portal.node }, 0) catch unreachable).ptr
+    else
+        "ximagesrc use-damage=false show-pointer=true ! video/x-raw,framerate=15/1" ++ shape;
+    const source = gst.parseBin(description) orelse return refuseShare(session);
+    if (gst.core.gst_bin_get_by_name(source, "gate")) |gate| {
+        defer gst.core.gst_object_unref(gate);
+        if (gst.core.gst_element_get_static_pad(gate, "src")) |pad| {
+            // Each new description asks for the format again. PipeWire would then leave the screen and come back.
+            _ = gst.core.gst_pad_add_probe(pad, GStreamer.probe_events_upstream, dropReconfigure, null, null);
+            gst.core.gst_object_unref(pad);
+        }
+    }
+    connectScreen(source, &session.screens[local_screen_slot]);
+    // ponytail: PipeWire waits up to 30 seconds for a desktop that shares and then sends nothing, and the commands
+    // wait with it. Start it on another thread if a desktop does that.
+    if (!startSource(session, &session.screen, source)) refuseShare(session);
+}
+
+/// Sees what the user said, and what the desktop did later.
+fn followShare(session: *Session) void {
+    const share = &(session.share orelse return);
+    const portal = share.portal orelse return;
+    switch (portal.state.load(.acquire)) {
+        .asking => {},
+        .ready => if (!share.is_shown) showShare(session),
+        .refused, .ended => refuseShare(session),
+        .unavailable => {
+            share.portal = null;
+            portal.stop();
+            grabInstead(session);
+        },
+    }
 }
 
 // Descriptions
@@ -615,9 +759,11 @@ fn createOffer(_: ?*anyopaque, id: u64) callconv(.c) void {
 
 fn offer(session: *Session) !void {
     const gst = &self.gst.?;
-    try addSender(session, .audio, default_audio_payload);
+    try addSender(session, .microphone, default_audio_payload);
     // No number may mean two things in one call.
-    if (session.has_video) try addSender(session, .video, if (session.audio_payload == default_video_payload) default_video_payload + 1 else default_video_payload);
+    const video_payload: u8 = if (session.video_payload != 0) session.video_payload else if (session.audio_payload == default_video_payload) default_video_payload + 1 else default_video_payload;
+    if (session.has_video) try addSender(session, .camera, video_payload);
+    if (session.screen.is_wanted) try addSender(session, .screen, video_payload);
     startSources(session);
     if (session.is_over) return;
     const made = gst.create(session.webrtc.?, true) orelse return error.Failed;
@@ -697,10 +843,10 @@ fn accept(session: *Session, is_offer: bool, sdp: Text) !void {
     defer gst.call.?.webrtc.gst_webrtc_session_description_free(description);
     if (is_offer) {
         // The numbers of the codecs are those of the offer.
-        if (parsed.payloadOf(.audio)) |payload| try addSender(session, .audio, payload);
+        if (parsed.payloadOf(.audio)) |payload| try addSender(session, .microphone, payload);
         if (parsed.payloadOf(.video)) |payload| {
             session.has_video = true;
-            try addSender(session, .video, payload);
+            try addSender(session, .camera, payload);
         }
     } else if (session.pending) |pending| {
         session.pending = null;
@@ -709,6 +855,7 @@ fn accept(session: *Session, is_offer: bool, sdp: Text) !void {
     }
     if (!gst.set(session.webrtc.?, false, description)) return error.Failed;
     keepNames(&session.remote_mids, parsed);
+    if (!is_offer) session.screen.is_agreed = session.screen.sender != null;
     startSources(session);
 }
 
@@ -787,11 +934,29 @@ fn padAdded(_: *Object, pad: *Object, session: *Session) callconv(.c) void {
         }
         self.host.track_added.?(self.host.ctx, session.id, session.trackOf(remote_sound), c.ZRTC_TRACK_MICROPHONE, toC(""), false, toC(""));
     } else if (std.ascii.eqlIgnoreCase(codec, "VP8")) {
-        if (session.has_remote_video.swap(true, .acq_rel)) return ignore(session, pad);
-        const screen = gst.parseBin("rtpvp8depay request-keyframe=true ! vp8dec threads=2 ! queue leaky=downstream max-size-buffers=2 ! videoconvert ! videoscale ! " ++
-            "video/x-raw,format=BGRA,width=[1,1920],height=[1,1080],pixel-aspect-ratio=1/1 ! fakesink name=screen sync=true async=false signal-handoffs=true") orelse return ignore(session, pad);
-        connectScreen(screen, &session.peer);
-        self.host.track_added.?(self.host.ctx, session.id, session.peer.track, c.ZRTC_TRACK_CAMERA, toC(""), false, toC(""));
+        // Older ones of GStreamer do not know it. Then the second video is the screen, and the app knows better
+        // where the peer said what its streams are.
+        var name: ?[*:0]u8 = null;
+        core.g_object_get(pad, "msid", &name, @as(?*anyopaque, null));
+        defer core.g_free(name);
+        const stream: Text = if (name) |text| std.mem.span(text) else "";
+        const is_screen = std.mem.eql(u8, stream, screen_stream_name);
+        const slot: u8 = if (!is_screen and !session.has_remote_camera.swap(true, .acq_rel)) remote_slot else if (!session.has_remote_screen.swap(true, .acq_rel)) remote_screen_slot else return ignore(session, pad);
+        // Says what is received. WebRTC asks for it when it makes a later offer of a part that only receives, and
+        // cannot make one without the number.
+        var payload: c_int = default_video_payload;
+        _ = core.gst_structure_get_int(structure, "payload", &payload);
+        var buffer: [1024]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buffer);
+        writer.print("capsfilter caps=\"application/x-rtp,media=video,encoding-name=VP8,clock-rate=90000,payload={d}", .{payload}) catch unreachable;
+        for ([_][:0]const u8{ "rtcp-fb-nack", "rtcp-fb-nack-pli", "rtcp-fb-ccm-fir" }) |field| if (core.gst_structure_has_field(structure, field) != 0) {
+            writer.print(",{s}=(boolean)true", .{field}) catch unreachable;
+        };
+        writer.writeAll("\" ! rtpvp8depay request-keyframe=true ! vp8dec threads=2 ! queue leaky=downstream max-size-buffers=6 ! videoconvert ! videoscale ! " ++
+            "video/x-raw,format=BGRA,width=[1,1920],height=[1,1080],pixel-aspect-ratio=1/1 ! fakesink name=screen sync=true async=false signal-handoffs=true\x00") catch unreachable;
+        const screen = gst.parseBin(writer.buffered()[0 .. writer.end - 1 :0]) orelse return ignore(session, pad);
+        connectScreen(screen, &session.screens[slot]);
+        self.host.track_added.?(self.host.ctx, session.id, session.trackOf(slot), if (slot == remote_slot) c.ZRTC_TRACK_CAMERA else c.ZRTC_TRACK_SCREEN, toC(""), false, toC(stream));
         if (!play(session, pad, screen)) ignore(session, pad);
     } else ignore(session, pad);
 }
@@ -828,8 +993,7 @@ fn connectScreen(bin: *Object, screen: *Screen) void {
 
 fn pictureCame(_: *Object, buffer: *Object, pad: *Object, screen: *const Screen) callconv(.c) void {
     const core = &self.gst.?.core;
-    const session: *const Session = if (screen.track & 0xff == local_slot) @alignCast(@fieldParentPtr("own", screen)) else @alignCast(@fieldParentPtr("peer", screen));
-    if (session.is_held.load(.acquire)) return;
+    if (screen.session.is_held.load(.acquire)) return;
     const caps = core.gst_pad_get_current_caps(pad) orelse return;
     defer core.gst_mini_object_unref(caps);
     const structure = core.gst_caps_get_structure(caps, 0) orelse return;
@@ -843,7 +1007,7 @@ fn pictureCame(_: *Object, buffer: *Object, pad: *Object, screen: *const Screen)
     const pixels = self.host.reserve_frame.?(self.host.ctx, screen.track, @intCast(width), @intCast(height), @intCast(stride));
     if (pixels == null) return;
     _ = core.gst_buffer_extract(buffer, 0, pixels, size);
-    self.host.commit_frame.?(self.host.ctx, screen.session, screen.track);
+    self.host.commit_frame.?(self.host.ctx, screen.session.id, screen.track);
 }
 
 // Errors, which come from threads that cannot stop themselves
@@ -861,6 +1025,7 @@ fn watch() void {
 
 fn lookAt(session: *Session) void {
     const core = &self.gst.?.core;
+    followShare(session);
     if (session.speaker_failed.swap(false, .acq_rel)) self.host.device_lost.?(self.host.ctx, c.ZRTC_DEVICE_SPEAKER, toC(self.selected[c.ZRTC_DEVICE_SPEAKER].get()));
     while (core.gst_bus_pop_filtered(session.bus, GStreamer.message_error | GStreamer.message_latency)) |message| {
         defer core.gst_mini_object_unref(message);
@@ -868,6 +1033,8 @@ fn lookAt(session: *Session) void {
             _ = core.gst_bin_recalculate_latency(session.pipeline);
         } else if (isFrom(message, session.camera.source)) {
             cameraFailed(session);
+        } else if (isFrom(message, session.screen.source)) {
+            refuseShare(session);
         } else if (isFrom(message, session.microphone.source)) {
             stopSource(session, &session.microphone);
             refuse(session, c.ZRTC_TRACK_MICROPHONE);
@@ -896,6 +1063,10 @@ fn cameraFailed(session: *Session) void {
     // Another one may take its place, which the app then selects.
     self.host.device_lost.?(self.host.ctx, c.ZRTC_DEVICE_CAMERA, toC(wanted));
     listDevices();
+}
+
+test {
+    _ = ScreenPortal;
 }
 
 test "speech fills most of the level, and noise little of it" {

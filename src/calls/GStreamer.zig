@@ -21,7 +21,9 @@ pub const state = struct {
 pub const message_error = 1 << 1;
 pub const message_latency = 1 << 19;
 pub const event_eos = 28174;
+pub const event_reconfigure = 61441;
 pub const probe_events = 1 << 6;
+pub const probe_events_upstream = 1 << 7;
 pub const sdp_offer = 1;
 pub const sdp_answer = 3;
 const replied = 2;
@@ -52,6 +54,7 @@ const Core = struct {
     gst_pad_add_probe: *const fn (*Object, c_uint, *const fn (*Object, *ProbeInfo, ?*anyopaque) callconv(.c) c_int, ?*anyopaque, ?*anyopaque) callconv(.c) c_ulong,
     gst_caps_get_structure: *const fn (*Object, c_uint) callconv(.c) ?*Structure,
     gst_structure_get_int: *const fn (*Structure, [*:0]const u8, *c_int) callconv(.c) c_int,
+    gst_structure_has_field: *const fn (*Structure, [*:0]const u8) callconv(.c) c_int,
     gst_structure_get_string: *const fn (*Structure, [*:0]const u8) callconv(.c) ?[*:0]const u8,
     gst_structure_get: *const fn (*Structure, [*:0]const u8, ...) callconv(.c) c_int,
     gst_buffer_get_size: *const fn (*Object) callconv(.c) usize,

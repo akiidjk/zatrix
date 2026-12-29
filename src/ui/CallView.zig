@@ -127,7 +127,7 @@ pub fn peerTile(calls: *const Controller, key: Text, size: ui.Size, is_small: bo
 fn pictures(c: *ui.Context, sys: design.System, calls: *Controller, area: ui.Size) void {
     const call = &calls.call;
     var main = peerTile(calls, "tile-main", area, false);
-    const screen = calls.find(.screen, false);
+    const screen = if (call.remote_screen_off) null else calls.find(.screen, false);
     if (screen) |shared| {
         main.track = shared;
         main.is_screen = true;
