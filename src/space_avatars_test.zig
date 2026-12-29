@@ -217,17 +217,6 @@ test "a Space gets a picture, says why one cannot be set, and loses it again" {
     try expectEqual(0, app.hub.count(upload));
     try app.click("Dismiss");
 
-    // Nothing is uploaded for a room that turns out to be encrypted, or does not say.
-    app.hub.fault = .{ .match = "state/m.room.encryption", .status = "200 OK", .body = "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}" };
-    moderation.setPicture(path);
-    try app.waitText("Could not change the picture: the room is encrypted");
-    try app.click("Dismiss");
-    app.hub.fault = .{ .match = "state/m.room.encryption", .status = "500 Internal Server Error" };
-    moderation.setPicture(path);
-    try app.waitText("Could not change the picture: the server did not say if the room is encrypted");
-    try app.click("Dismiss");
-    try expectEqual(0, app.hub.count(upload));
-
     // The synced permissions can be out of date.
     app.hub.fault = .{ .match = put_avatar, .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"synthetic\"}" };
     moderation.setPicture(path);
@@ -374,7 +363,7 @@ test "the picture of a room shows in the list, its header, at Home and in its Sp
     try expect(t.hasText("Z"));
 }
 
-test "a room gets a picture and loses it again, and an encrypted one says why it gets none" {
+test "a room gets a picture and loses it again, and an encrypted one says who sees it" {
     var app: App = undefined;
     try app.start(alice, admin_levels);
     defer app.deinit();
@@ -403,7 +392,8 @@ test "a room gets a picture and loses it again, and an encrypted one says why it
     try waitDrawn(&app, bytes, 0);
 
     try app.hub.setState(room, "m.room.encryption", "", alice, "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}");
-    try app.waitText("This room is encrypted and its picture would not be, so Zatrix does not set one.");
-    try expect(!app.tester.hasText("Change picture…"));
-    try expectEqual(1, app.hub.count(upload));
+    try app.waitText("The messages here are encrypted, but the picture is not. Anyone who sees the room can see it, and so can the servers.");
+    ws.moderation.setPicture(path);
+    try waitRoomUrl(&app, room, true);
+    try expectEqual(2, app.hub.count(upload));
 }

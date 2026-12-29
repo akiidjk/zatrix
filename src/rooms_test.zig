@@ -548,7 +548,7 @@ test "a room is opened to the members of its Space, and gets an address nobody e
     try app.click("Members and access");
     try app.waitText("Space members");
     try app.click("Space members");
-    try app.click("Save who can join");
+    try app.click("Confirm");
     try wait(&app, struct {
         fn ready(x: *App) bool {
             const st = x.state.workspace.moderation.state() orelse return false;

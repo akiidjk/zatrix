@@ -355,23 +355,23 @@ test "the card of a person makes the chat with them a favourite" {
     const t = &app.tester;
     app.state.workspace.moderation.open(&t.ctx, bob);
     app.frame();
-    try expect(t.hasText("Message") and !t.hasText("Favourite"));
+    try expect(t.hasText("Message") and !app.hasLabel("Favourite"));
     try setAccountData(&app, direct_path, "{\"" ++ bob ++ "\":[\"" ++ room ++ "\"]}");
-    try app.waitText("Favourite");
-    try app.click("Favourite");
-    try expect(t.hasText("Unfavourite") and listed(&app, "Zebra").?.y < listed(&app, "Direct messages").?.y);
+    try app.waitLabel("Favourite");
+    try app.clickLabel("Favourite");
+    try expect(app.hasLabel("Unfavourite") and listed(&app, "Zebra").?.y < listed(&app, "Direct messages").?.y);
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return synced(x, room).favourite;
         }
     }.ready);
-    try app.click("Unfavourite");
+    try app.clickLabel("Unfavourite");
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return !synced(x, room).favourite;
         }
     }.ready);
-    try expect(t.hasText("Favourite"));
+    try expect(app.hasLabel("Favourite"));
 }
 
 test "a room is marked as a direct chat by hand, and what other clients listed stays" {

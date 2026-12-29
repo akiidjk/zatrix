@@ -2041,7 +2041,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             var buffer: [256]u8 = undefined;
             switch (made) {
                 .unlinked => |failed| self.setNotice(.ofRoom(failed.room), .failed, self.locale().bufPrint(&buffer, "Could not add this room to its Space: {s}. Add it from the menu of the Space.", .{self.tr(failed.kind.text())}) catch self.t("Could not add this room to its Space.")),
-                .without_picture => |kind| self.setNotice(.spaces, .failed, self.locale().bufPrint(&buffer, "Could not set the picture of the new Space: {s}. Try again in its settings.", .{self.tr(kind.text())}) catch self.t("Could not set the picture of the new Space.")),
+                .without_picture => |kind| self.setNotice(.spaces, .failed, self.locale().bufPrint(&buffer, "Could not set the new picture: {s}. Try again in the settings.", .{self.tr(kind.text())}) catch self.t("Could not set the new picture.")),
                 else => {},
             }
             any = true;
@@ -2483,7 +2483,7 @@ pub fn knowsRoom(self: *const Workspace, id: Text) bool {
 /// Whether a dialog covers the workspace.
 pub fn hasDialog(self: *const Workspace) bool {
     return self.settings.is_open or self.new_message.is_open or self.invite.room != null or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.link_device.is_open or
-        self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
+        self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.moderation.access != null or self.sections.room != null or
         self.polls.open != null or self.locations.open != null or self.report.user_id != null or self.source.is_open;
 }
 
@@ -2592,7 +2592,7 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (!self.hasDialog() and self.call_view.keys(c, &self.calls)) return;
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
     // The dialog takes Escape itself, and what was typed there is not lost to another shortcut.
-    if (self.new_message.is_open or self.invite.room != null or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.link_device.is_open or self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.sections.room != null or
+    if (self.new_message.is_open or self.invite.room != null or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.link_device.is_open or self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.moderation.access != null or self.sections.room != null or
         self.polls.open != null or self.locations.open != null or self.report.user_id != null or self.source.is_open) return;
     if (self.create_menu.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.create_menu.close(c);
     if (self.profile_card.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.profile_card.close(c);
@@ -3164,7 +3164,8 @@ fn viewSidePanel(
                     name.end();
                     if (is_preview) design.statusChip(c, sys, sys.t("Preview"), .neutral) else if (room.joined_member_count > 0) design.statusChip(c, sys, sys.count(c, room.joined_member_count, "1 member", "{d} members"), .neutral);
                 }
-                ui.text(c, design.clip(if (room.aliases.len > 0) room.aliases[0] else room.id), .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                // The ID tells people nothing. The menu of the room copies it.
+                if (room.aliases.len > 0) ui.text(c, design.clip(room.aliases[0]), .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 const topic = if (is_preview) sampleTopic(room.id) orelse "" else room.topic;
                 if (topic.len > 0) ui.text(c, design.clipTo(topic, 500), .{ .size = 12, .wrap = true, .max_lines = 6 });
             }
@@ -4281,11 +4282,14 @@ pub fn view(
         self.export_chat.view(c, system, .{ .io = io, .root = root, .session = session.?, .worker = &self.worker, .rooms = rooms, .loaded = loaded });
     } else if (self.settings.is_open) {
         action = self.viewSettings(c, system, session, preset, rooms, user_id, std.Io.Clock.real.now(io).toMilliseconds());
-    } else if (managed) |m| if (self.managed_id != null) {
+    } else if (managed != null and self.managed_id != null) {
+        const m = managed.?;
         // Its members, not those of the room behind.
         self.avatars.room = &m.room.avatars;
-        if (self.moderation.view(c, system, m.room.*, user_id)) self.closeManaged(c) else self.viewUserCard(c, system, rooms, m.room.*, user_id);
-    };
+        if (self.moderation.view(c, system, m.room.*, user_id)) self.closeManaged(c) else if (!self.moderation.accessDialog(c, system)) self.viewUserCard(c, system, rooms, m.room.*, user_id);
+    } else if (session != null) {
+        _ = self.moderation.accessDialog(c, system);
+    }
     self.viewPicture(c, system);
     // What is under it is not for screen readers either.
     if (c.nodes.items.len > over) {
@@ -5312,7 +5316,7 @@ fn viewPages(
                 } else if (captioned or is_recording and is_empty) {
                     self.setStagedNotice(if (is_recording or self.staged_attachment.?.voice != null) system.t("Cancel the reply or edit to send the voice message.") else system.t("Remove the attachment to send a reply or an edit."));
                 } else {
-                    self.message_actions.submit(&draft.buffer);
+                    self.message_actions.submit(c, &draft.buffer);
                     self.follow_sent = !editing;
                     self.clearLocalTyping(room.id);
                 }

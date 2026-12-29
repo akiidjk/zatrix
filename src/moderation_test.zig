@@ -338,6 +338,11 @@ pub const App = struct {
         self.frame();
     }
 
+    pub fn hasLabel(self: *App, label: Text) bool {
+        for (self.tester.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) return true;
+        return false;
+    }
+
     pub fn waitLabel(self: *App, label: Text) !void {
         for (0..4000) |_| {
             self.tester.settle(0.05);
@@ -405,7 +410,7 @@ test "a click on a sender opens their card, which counts what they wrote in ever
     try app.waitText("2102");
     for ([_]Text{ "Messages here", "First message", "Last message", "Rooms you share", "In this room" }) |label| try std.testing.expect(app.tester.hasText(label));
     try app.waitText("Remove from room");
-    try app.click("Copy ID");
+    try app.clickLabel("Copy ID");
     try std.testing.expectEqualStrings(bob, app.tester.clipboard.items);
     app.escape();
     try std.testing.expect(!app.tester.hasText("Messages here"));
@@ -416,7 +421,7 @@ test "denied actions are hidden" {
     try app.start(bob, "{\"users\":{\"" ++ bob ++ "\":100}}");
     defer app.deinit();
     try app.click("Robert");
-    try app.waitText("Role: Admin");
+    try app.waitText("Admin");
     for ([_]Text{ "Remove from room", "Ban", "Make Admin", "Make Moderator", "Make User" }) |label| {
         try std.testing.expect(!app.tester.hasText(label));
     }
@@ -441,7 +446,7 @@ test "unknown permissions are shown and left to the server" {
     try app.start(null, "");
     defer app.deinit();
     try app.click("Robert");
-    try app.waitText("Role: Unknown");
+    try app.waitText("Unknown");
     for ([_]Text{ "Remove from room", "Ban", "Make Admin" }) |label| try std.testing.expect(app.tester.hasText(label));
     try app.click("Make Moderator");
     try app.click("Confirm role");
@@ -599,7 +604,7 @@ test "making someone Admin warns that it cannot be undone, and name and join rul
     try app.click("Make Admin");
     try std.testing.expect(app.tester.hasText("You cannot undo this."));
     try app.click("Confirm role");
-    try app.waitText("Role: Admin");
+    try app.waitText("Admin");
     app.escape();
 
     const ws = &app.state.workspace;
@@ -648,9 +653,19 @@ test "making someone Admin warns that it cannot be undone, and name and join rul
     app.frame();
     try app.waitText("Make public");
     try app.click("Make public");
-    try std.testing.expect(app.tester.hasText("Anyone will be able to join this room. Make it public?"));
-    try app.click("Confirm public");
+    // A dialog says what it means. Nothing is sent before it is confirmed.
+    const sent = app.hub.count("state/m.room.join_rules");
+    try std.testing.expect(app.tester.hasText("Change who can join?") and app.tester.containsText("Anyone will be able to join"));
+    try app.click("Cancel");
+    try std.testing.expect(!app.tester.hasText("Change who can join?"));
+    try app.click("Make public");
+    app.escape();
+    try std.testing.expect(!app.tester.hasText("Change who can join?") and app.state.workspace.side_panel_open);
+    try std.testing.expectEqual(sent, app.hub.count("state/m.room.join_rules"));
+    try app.click("Make public");
+    try app.click("Confirm");
     try app.waitText("Make invite only");
+    try std.testing.expect(!app.tester.hasText("Change who can join?"));
 }
 
 test "the room settings open in a dialog, switch pages and leave the conversation as it was" {
@@ -686,10 +701,10 @@ test "Escape in the room settings first withdraws the open question" {
     try app.click("Members and access");
     try app.waitText("Invite only");
     try app.click("Public");
-    try std.testing.expect(app.tester.hasText("Save who can join"));
+    try std.testing.expect(app.tester.hasText("Change who can join?"));
     _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
     app.frame();
-    try std.testing.expect(!app.tester.hasText("Save who can join"));
+    try std.testing.expect(!app.tester.hasText("Change who can join?"));
     try std.testing.expect(app.state.workspace.managed_id != null);
     _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
     app.frame();

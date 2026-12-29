@@ -70,13 +70,13 @@ test "ignoring from the card hides messages, reactions, replies and invites, and
 
     ws.moderation.open(&t.ctx, bob);
     app.frame();
-    try app.click("Ignore user");
+    try app.clickLabel("Ignore user");
     try expect(t.hasText("Confirm ignore"));
     try expectEqual(0, app.hub.count(put));
     try app.click("Cancel");
-    try app.click("Ignore user");
+    try app.clickLabel("Ignore user");
     try app.click("Confirm ignore");
-    try app.waitText("Unignore user");
+    try app.waitLabel("Unignore user");
     try expectEqualStrings("{\"ignored_users\":{\"@eve:matrix.test\":{\"org.example\":1},\"" ++ bob ++ "\":{}},\"org.example\":true}", try moderation_test.lastBody(&app.hub, put));
     app.escape();
     try wait(&app, isHidden);
@@ -125,7 +125,7 @@ test "nobody ignores themselves, and a refused request says so" {
     const ws = &app.state.workspace;
     ws.moderation.open(&t.ctx, alice);
     app.frame();
-    try expect(t.hasText("Copy ID") and !t.hasText("Ignore user"));
+    try expect(t.hasText("Copy ID") and !app.hasLabel("Ignore user"));
     _ = ws.worker.submit(.{ .set_ignored_user = .{ .user_id = alice, .ignored = true } }).?;
     try app.waitText("Action failed: the server did not understand it");
     try expectEqual(0, app.hub.count(put));
@@ -133,13 +133,13 @@ test "nobody ignores themselves, and a refused request says so" {
     app.hub.fault = .{ .match = put, .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\"}" };
     ws.moderation.open(&t.ctx, bob);
     app.frame();
-    try app.click("Ignore user");
+    try app.clickLabel("Ignore user");
     try app.click("Confirm ignore");
     try app.waitText("Could not ignore them: not allowed");
     try app.click("Retry");
-    try app.waitText("Unignore user");
-    try app.click("Unignore user");
-    try app.waitText("Ignore user");
+    try app.waitLabel("Unignore user");
+    try app.clickLabel("Unignore user");
+    try app.waitLabel("Ignore user");
     try expectEqualStrings("{\"ignored_users\":{}}", try moderation_test.lastBody(&app.hub, put));
 }
 
