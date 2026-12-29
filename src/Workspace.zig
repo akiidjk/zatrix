@@ -3302,7 +3302,8 @@ fn viewSpacesRail(
             const box = ui.div(c);
             defer box.end();
             const lit = self.main_view == .invite and std.mem.eql(u8, self.invite_open orelse "", invite.room_id);
-            const clicked = design.railPicture(c, "rail-invite", null, monogram(c, invite.title), lit, 0, false, sys, sys.fmt(c, "Invite to {s}", .{design.clip(invite.title)}), &self.avatars, invite.avatar_url);
+            const heading = Invites.displayTitle(invite, sys);
+            const clicked = design.railPicture(c, "rail-invite", null, monogram(c, heading), lit, 0, false, sys, sys.fmt(c, "Invite to {s}", .{heading}), &self.avatars, invite.avatar_url);
             design.alertMark(c, sys);
             if (clicked) self.showInvite(invite.room_id);
         };
@@ -4950,7 +4951,7 @@ fn viewPages(
         const list = ui.div(c).column().wFull().grow().scrollY().p(6).gap(2);
         self.trackScrollId(list.c.node(list.index).id);
         // The rail has the Spaces.
-        if (self.invites.view(c, system, self.worker.rooms.invites, if (compact) .all else .rooms)) |event| self.handleInvite(c, event);
+        if (self.invites.view(c, system, self.worker.rooms.invites, &self.avatars, if (compact) .all else .rooms)) |event| self.handleInvite(c, event);
         const shown = self.listed(c.alloc(), rooms, space);
         self.viewSections(c, system, list, rooms, shown, space, session != null);
         if (shown.len == 0) {

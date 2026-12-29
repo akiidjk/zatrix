@@ -379,7 +379,7 @@ fn givenTitle(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) !?Text {
 }
 
 fn invite(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text, user_id: Text) !Invite {
-    var result: Invite = .{ .room_id = id, .title = try title(a, room, id), .encrypted = Crypto.isEncrypted(room) };
+    var result: Invite = .{ .room_id = id, .title = "", .encrypted = Crypto.isEncrypted(room) };
     if (try stateDoc(room, "m.room.member", user_id)) |doc| {
         defer doc.deinit();
         if (string(doc.value, "sender")) |sender| result.inviter = try a.dupe(u8, sender);
@@ -405,7 +405,19 @@ fn invite(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text, us
     result.member_count = room.joined_member_count;
     result.topic = try topicOf(a, room);
     result.avatar_url = try avatarUrl(a, room);
+    // Never fall back to a raw `!room_id` on invites: unnamed DMs take the inviter's name,
+    // and unnamed rooms/Spaces let the UI show a localized label.
+    result.title = try givenTitle(a, room) orelse if (result.is_direct)
+        (if (result.inviter_name) |name| if (name.len > 0) name else null else null) orelse
+            if (result.inviter) |inviter| localpart(inviter) else ""
+    else
+        "";
     return result;
+}
+
+fn localpart(user_id: Text) Text {
+    const rest = if (std.mem.startsWith(u8, user_id, "@")) user_id[1..] else user_id;
+    return if (std.mem.findScalar(u8, rest, ':')) |colon| rest[0..colon] else rest;
 }
 
 /// Also reads the stripped state of an invite, which `community_events.Create.parse` refuses.

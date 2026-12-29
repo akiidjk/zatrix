@@ -125,6 +125,11 @@ test "an accepted direct invite is a direct chat, and writing to its sender acce
         // Any event ends the running sync.
         try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"news\"}");
         try app.waitText("Accept");
+        // An unnamed direct invite shows the inviter's name, never the raw Matrix room ID.
+        try std.testing.expect(!app.tester.hasText("!hello:matrix.test"));
+        try std.testing.expect(app.tester.hasText("dave"));
+        try std.testing.expect(app.tester.hasText("Direct message"));
+        try std.testing.expect(app.tester.hasText(dave));
         if (by_message) {
             app.state.workspace.new_message.open(&app.tester.ctx, dave);
             app.frame();

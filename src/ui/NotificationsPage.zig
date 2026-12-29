@@ -75,7 +75,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             if (clicked) action = .{ .open = room.id };
         }
     }
-    if (data.answers.view(c, sys, data.invites, .all)) |event| action = switch (event) {
+    if (data.answers.view(c, sys, data.invites, data.avatars, .all)) |event| action = switch (event) {
         .answer => |choice| .{ .answer = choice },
         .show => |id| .{ .show_invite = id },
     };
