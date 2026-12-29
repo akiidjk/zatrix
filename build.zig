@@ -88,6 +88,20 @@ pub fn build(b: *std.Build) void {
         sidecars.append(b.allocator, .{ .name = crypto_lib_name, .path = lib }) catch @panic("OOM");
         break :blk lib;
     } else null;
+    installNotices(b, nanoui, "nanoui", &.{
+        "LICENSE",
+        "THIRD_PARTY_NOTICES.md",
+        "third_party/licenses/GPUI-Apache-2.0.txt",
+        "third_party/licenses/GPUI-Kit-Apache-2.0.txt",
+        "third_party/licenses/Unicode-3.0.txt",
+        "third_party/licenses/Windows-Terminal-MIT.txt",
+        "third_party/licenses/brotli-MIT.txt",
+        "third_party/licenses/gpui-motion-MIT.txt",
+        "third_party/licenses/mygo-MIT.txt",
+    });
+    installNotices(b, sdk, "matrix-sdk-zig", &.{"LICENSE"});
+    b.getInstallStep().dependOn(&b.addInstallFile(b.path("native/licenses/zig-MIT.txt"), "share/licenses/zig/LICENSE.txt").step);
+    const rust_notices = installRustNotices(b, target, if (crypto_enabled) sdk else null, math_enabled);
     for (sidecars.items) |sidecar| b.getInstallStep().dependOn(if (target.result.os.tag == .windows)
         &b.addInstallBinFile(sidecar.path, sidecar.name).step
     else
@@ -128,7 +142,7 @@ pub fn build(b: *std.Build) void {
     run.addPassthruArgs();
     b.step("run", "Open Zatrix").dependOn(&run.step);
     const check = b.step("check", "Check formatting and compile Zatrix");
-    const fmt = b.addFmt(.{ .paths = &.{ b.path("src"), b.path("build.zig"), b.path("build.zig.zon"), b.path("native/ratex/build_ffi.zig") }, .check = true });
+    const fmt = b.addFmt(.{ .paths = &.{ b.path("src"), b.path("build.zig"), b.path("build.zig.zon"), b.path("native/ratex/build_ffi.zig"), b.path("native/licenses/rust.zig") }, .check = true });
     check.dependOn(&fmt.step);
     check.dependOn(&exe.step);
     const tests = b.addTest(.{ .root_module = modules[1], .filters = test_filters });
@@ -246,6 +260,8 @@ pub fn build(b: *std.Build) void {
     const ci = b.step("ci", "Run all foundation checks");
     ci.dependOn(check);
     ci.dependOn(test_step);
+    // A new crate without a license text has to fail here and not in a release.
+    if (rust_notices) |step| ci.dependOn(step);
 
     // The call rooms alone, which are part of `test` too. The root is a file of its own, so it needs its own module.
     const rtc_options = b.addOptions();
@@ -455,6 +471,32 @@ fn installNotices(b: *std.Build, source: *std.Build.Dependency, name: []const u8
     for (files) |file| {
         b.getInstallStep().dependOn(&b.addInstallFile(source.path(file), b.fmt("share/licenses/{s}/{s}", .{ name, file })).step);
     }
+}
+
+/// The licenses of the crates in the two shared libraries. Null without them.
+fn installRustNotices(b: *std.Build, target: std.Build.ResolvedTarget, crypto_sdk: ?*std.Build.Dependency, with_math: bool) ?*std.Build.Step {
+    if (crypto_sdk == null and !with_math) return null;
+    const spec = math_ffi.resolve(b.graph.host.result, target.result) orelse return null;
+    const tool = b.addRunArtifact(b.addExecutable(.{ .name = "write-rust-notices", .root_module = b.createModule(.{
+        .root_source_file = b.path("native/licenses/rust.zig"),
+        .target = b.graph.host,
+        .optimize = .debug,
+    }) }));
+    tool.addArg(spec.rust_target);
+    tool.addDirectoryArg2(b.path("native/licenses/texts"), .{ .make_absolute = true });
+    const folder = "share/licenses/rust";
+    b.getInstallStep().dependOn(&b.addInstallFile(tool.addOutputFileArg("standard-library.html"), folder ++ "/standard-library.html").step);
+    const crates = [_]struct { name: []const u8, dir: ?std.Build.LazyPath }{
+        .{ .name = "matrix_crypto.txt", .dir = if (crypto_sdk) |sdk| sdk.path("crypto/ffi") else null },
+        .{ .name = "zatrix_math.txt", .dir = if (with_math) b.path("native/ratex") else null },
+    };
+    for (crates) |crate| {
+        const dir = crate.dir orelse continue;
+        tool.addDirectoryArg(dir);
+        for ([_][]const u8{ "Cargo.toml", "Cargo.lock", "rust-toolchain.toml" }) |file| tool.addFileInput(dir.path(b, file));
+        b.getInstallStep().dependOn(&b.addInstallFile(tool.addOutputFileArg(crate.name), b.fmt("{s}/{s}", .{ folder, crate.name })).step);
+    }
+    return &tool.step;
 }
 
 fn linkSecretStore(module: *std.Build.Module, os: std.Target.Os.Tag) void {
