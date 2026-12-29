@@ -9,6 +9,8 @@ on:
       - 'build.zig.zon'
       - '.github/workflows/ci.yml'
   pull_request:
+  # Runs every job for a branch, also those that its pull request skips.
+  workflow_dispatch:
 permissions:
   contents: read
 
@@ -18,12 +20,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A pull request that changes only documentation skips the other jobs. Everything else runs them.
+  # A pull request that changes only documentation skips the other jobs. One without code that depends on
+  # the system runs all of them on Linux, but only verify-debug on macOS and Windows. Main runs everything.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       code: ${{ steps.detect.outputs.code }}
+      os: ${{ steps.detect.outputs.os }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -33,13 +37,28 @@ jobs:
         run: |
           set -euo pipefail
           code=true
+          os='["ubuntu-latest","macos-latest","windows-latest"]'
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             # Without --no-renames, moving a source file into docs/ would show only the new path.
             files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
             other="$(grep -vE '^([^/]+\.md|docs/.*|\.github/([^/]+\.md|ISSUE_TEMPLATE/.*))$' <<< "$files" || [ $? -eq 1 ])"
             if [ -n "$files" ] && [ -z "$other" ]; then code=false; fi
+            native='builtin\.(os|cpu|target|abi)|os\.tag|extern |@cImport|DynLib|posix'
+            depends=false
+            while IFS= read -r file; do
+              case "$file" in
+                # Most changes touch it, so only its changed functions count.
+                *_macos.zig | *_windows.zig) depends=true; break ;;
+                src/main.zig) text="$(git diff -W HEAD^1 HEAD -- "$file")" ;;
+                src/*.zig) text="$(git show "HEAD^1:$file" 2>/dev/null || true; git show "HEAD:$file" 2>/dev/null || true)" ;;
+                *) depends=true; break ;;
+              esac
+              if grep -qE "$native" <<< "$text"; then depends=true; break; fi
+            done <<< "$other"
+            if [ "$depends" = false ]; then os='["ubuntu-latest"]'; fi
           fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+          echo "os=$os" | tee -a "$GITHUB_OUTPUT"
 
   verify-debug:
     needs: changes
@@ -64,7 +83,7 @@ jobs:
           cache-size-limit: 4096
       - name: Install the picture loaders
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgdk-pixbuf-2.0-0
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgdk-pixbuf-2.0-0
       # Without the decoders of the system, which verify-release has. A test that hangs is ended and named.
       - run: zig build ci -Dtest-shards=3
       - name: Exercise the Windows secret store
@@ -88,7 +107,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
         zig: ['0.17.1']
         include:
           - os: ubuntu-latest
@@ -105,7 +124,7 @@ jobs:
           cache-size-limit: 4096
       - name: Install the picture loaders and the decoders
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgdk-pixbuf-2.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgdk-pixbuf-2.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
       - run: zig build ci -Doptimize=ReleaseSafe -Drequire-decoders=true -Dtest-shards=3
 
   crypto-debug:
@@ -114,7 +133,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -133,7 +152,7 @@ jobs:
           (cd native/ratex && rustup toolchain install --no-self-update)
       - name: Install the decoders
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
       - env:
           # Avoid unoptimized Rust PBKDF2/Argon2 bottlenecks during Zig Debug test runs.
           CARGO_PROFILE_DEV_OPT_LEVEL: '1'
@@ -148,7 +167,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -167,7 +186,7 @@ jobs:
           (cd native/ratex && rustup toolchain install --no-self-update)
       - name: Install the decoders
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
       - run: zig build ci -Dcrypto=true -Dmath=true -Doptimize=ReleaseSafe -Drequire-decoders=true -Dtest-shards=3
 
   # The only check that main requires. It always runs, because a check that never reports blocks a merge.
