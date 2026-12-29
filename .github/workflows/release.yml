@@ -290,7 +290,7 @@ jobs:
         run: |
           set -euo pipefail
           cat > notes.md <<NOTES
-          Prebuilt archives with end-to-end encryption (experimental) for Linux (glibc 2.35 or later), macOS and Windows, on x86_64 (amd64) and aarch64 (arm64). Keep the files of an archive together. The \`.deb\` is for Debian 12, Ubuntu 22.04 and later, the \`.rpm\` for Fedora, and the \`.flatpak\` for any distribution with Flatpak.
+          Prebuilt archives with end-to-end encryption (experimental) for Linux (glibc 2.35 or later), macOS and Windows, on x86_64 (amd64) and aarch64 (arm64). Keep the files of an archive together. The \`.deb\` is for Debian 12, Ubuntu 22.04 and later, the \`.rpm\` for Fedora, and the \`.flatpak\` for any distribution with Flatpak. On Windows, \`_setup.exe\` installs Zatrix for the current user. It is not signed, so SmartScreen warns before it starts.
 
           Verify a download:
 
