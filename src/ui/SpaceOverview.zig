@@ -376,8 +376,6 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
         if (data.space != null and data.is_live) {
             // The room list has it in a wide window.
             if (compact and design.iconButton(c, "sp-create", .plus, false, sys, sys.t("Create or join"))) action = .create_menu;
-            if (design.iconButton(c, "sp-invite", .user_plus, false, sys, sys.t("Invite people"))) action = .invite;
-            if (design.iconButton(c, "sp-settings", .settings, false, sys, sys.t("Space settings"))) action = .settings;
         }
         header.end();
     }
@@ -386,7 +384,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
     ui.key(c, if (data.space) |space| space.id else "sp-home");
     const scroll = ui.div(c).column().wFull().grow().scrollY().p(if (compact) 14 else 24).gap(20);
     defer scroll.end();
-    const inner = ui.div(c).column().wFull().maxW(880).gap(20);
+    const inner = ui.div(c).column().wFull().maxW(1600).gap(20);
     defer inner.end();
 
     if (data.status_notice) |msg| design.statusChip(c, sys, msg, .info);
@@ -398,14 +396,14 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             else
                 ui.div(c).row().wFull().p(16).itemsCenter().justifyBetween().gap(16).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
             defer banner.end();
-            const left = ui.div(c).row().itemsCenter().gap(12).grow();
+            const left = ui.div(c).row().itemsCenter().gap(12).grow().minW(0);
             {
                 const mono = ui.div(c).size(44, 44).rounded(sys.radius).bg(sys.theme.accent).center();
                 if (!data.avatars.picture(c, mono, space.avatar_url, 44, sys.radius)) ui.text(c, spaceMonogram(c, space.title), .{ .size = 15, .weight = .bold, .color = sys.theme.accent_text });
                 mono.end();
             }
             {
-                const info = ui.div(c).column().gap(3).grow();
+                const info = ui.div(c).column().gap(3).grow().minW(0);
                 ui.text(c, design.clip(space.title), .{ .size = sys.scaleFont(20), .weight = .bold, .truncate = .ellipsis });
                 // The listing starts with the Space itself.
                 const about: ?Room = for (self.listing.rooms.items) |r| {
@@ -425,6 +423,8 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             for (data.rooms) |r| {
                 if (space.contains(r.id)) joined_in_space += 1;
             }
+            const facts = ui.div(c).row().itemsCenter().gap(16).wrapRows(12);
+            defer facts.end();
             const stats = ui.div(c).row().itemsCenter().gap(16);
             if (space.room.joined_member_count > 0) {
                 const s0 = ui.div(c).column().gap(1);
@@ -447,6 +447,12 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
                 s2.end();
             }
             stats.end();
+            if (data.is_live) {
+                const buttons = ui.div(c).row().itemsCenter().gap(8);
+                defer buttons.end();
+                if (design.actionButton(c, sys, "sp-invite", .user_plus, sys.t("Invite people"), .{ .style = .primary })) action = .invite;
+                if (design.actionButton(c, sys, "sp-settings", .settings, sys.t("Space settings"), .{ .icon_only = true })) action = .settings;
+            }
         }
         {
             const bar = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
@@ -571,7 +577,6 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
     const listing = &self.listing;
     // The columns need the width of a desktop window.
     const is_wide = c.size.w >= 1100;
-    const topic_w = 200;
     const members_w = 60;
     const access_w = 100;
     const action_w = 120;
@@ -585,10 +590,12 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
         defer table.end();
         if (is_wide) {
             const th = ui.div(c).row().wFull().px(14).py(7).itemsCenter().gap(12).bg(tk.surface);
-            const first = ui.div(c).grow();
-            ui.text(c, sys.t("Room"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
-            first.end();
-            cell(c, sys, topic_w, sys.t("Topic"));
+            ui.div(c).w(28).end(); // Above the pictures.
+            for ([_]Text{ sys.t("Room"), sys.t("Topic") }) |label| {
+                const box = column(c);
+                defer box.end();
+                ui.text(c, label, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            }
             cell(c, sys, members_w, sys.t("Members"));
             cell(c, sys, access_w, sys.t("Who can join"));
             if (may_change) cell(c, sys, controls_w, "");
@@ -611,7 +618,7 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             const url = room.avatar_url orelse joinedPicture(data, room.id);
             if (room.is_space) data.avatars.space(c, sys, url, name, 28) else viewMark(c, sys, data.avatars, url, name, room.encrypted, room.is_call);
             {
-                const col = ui.div(c).column().grow().gap(2);
+                const col = if (is_wide) column(c).gap(2) else ui.div(c).column().grow().minW(0).gap(2);
                 defer col.end();
                 const title_row = ui.div(c).row().itemsCenter().gap(6).wrapRows(2);
                 if (url != null and room.encrypted and !room.is_space) design.lock(c, sys, 12);
@@ -634,7 +641,11 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
                 };
             }
             if (!is_wide) ui.text(c, sys.count(c, room.members, "1 member", "{d} members"), .{ .size = 11, .color = tk.on_surface_variant }) else {
-                cell(c, sys, topic_w, if (topic.len > 0) topic else "–");
+                {
+                    const box = column(c);
+                    defer box.end();
+                    ui.text(c, if (topic.len > 0) topic else "–", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true, .max_lines = 2 });
+                }
                 cell(c, sys, members_w, c.print("{d}", .{room.members}));
                 cell(c, sys, access_w, switch (room.join_rule) {
                     .public => sys.t("Public"),
@@ -785,6 +796,11 @@ fn viewEmpty(self: *SpaceOverview, c: *ui.Context, sys: design.System, message: 
     if (self.filter.text().len > 0 and ui.button(c, sys.t("Clear filters"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
         self.filter.set("");
     }
+}
+
+/// One of the columns that share the free width of a wide listing.
+fn column(c: *ui.Context) ui.Div {
+    return ui.div(c).column().w(0).grow().minW(0);
 }
 
 fn cell(c: *ui.Context, sys: design.System, w: f32, text: Text) void {

@@ -4,6 +4,8 @@ const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
+const Avatars = @import("Avatars.zig");
+const Workspace = @import("../Workspace.zig");
 const Invites = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
@@ -19,6 +21,20 @@ const Answer = struct {
 };
 
 pub const Choice = struct { room_id: Text, accept: bool };
+
+pub const Event = union(enum) {
+    answer: Choice,
+    /// The page of the invite.
+    show: Text,
+};
+
+pub const State = union(enum) { open, pending, failed: Inbox.Action.Failure.Kind };
+
+/// What came of the answer to an invite.
+pub fn stateOf(self: *Invites, room_id: Text) State {
+    const answer = self.find(room_id) orelse return .open;
+    return if (answer.failure) |kind| .{ .failed = kind } else .pending;
+}
 
 pub fn deinit(self: *Invites) void {
     for (self.answers.items) |a| gpa.free(a.room_id);
@@ -52,9 +68,9 @@ pub fn complete(self: *Invites, action_id: u64, outcome: Inbox.Action.Outcome) b
     return false;
 }
 
-/// Forgets answers whose invite is gone. Returns the ID of an accepted room that sync delivered,
-/// which the caller frees.
-pub fn settle(self: *Invites, invites: []const Inbox.Invite, rooms: []const Inbox.Room) ?[]u8 {
+/// Forgets answers whose invite is gone. Returns the ID of an accepted room or Space that sync
+/// delivered, which the caller frees.
+pub fn settle(self: *Invites, invites: []const Inbox.Invite, rooms: []const Inbox.Room, spaces: []const Inbox.Space) ?[]u8 {
     var index: usize = 0;
     next: while (index < self.answers.items.len) {
         const answer = self.answers.items[index];
@@ -63,38 +79,111 @@ pub fn settle(self: *Invites, invites: []const Inbox.Invite, rooms: []const Inbo
             continue :next;
         };
         _ = self.answers.orderedRemove(index);
-        if (answer.accept) for (rooms) |room| if (std.mem.eql(u8, room.id, answer.room_id)) return answer.room_id;
+        if (answer.accept) {
+            for (rooms) |room| if (std.mem.eql(u8, room.id, answer.room_id)) return answer.room_id;
+            for (spaces) |space| if (std.mem.eql(u8, space.id, answer.room_id)) return answer.room_id;
+        }
         gpa.free(answer.room_id);
     }
     return null;
 }
 
-pub fn view(self: *Invites, c: *ui.Context, sys: design.System, invites: []const Inbox.Invite) ?Choice {
-    if (invites.len == 0) return null;
+/// The invites as a list. Where the rail shows those to Spaces, `.rooms` leaves them out.
+pub fn view(self: *Invites, c: *ui.Context, sys: design.System, invites: []const Inbox.Invite, which: enum { all, rooms }) ?Event {
     const tk = sys.tokens;
-    var choice: ?Choice = null;
-    ui.text(c, sys.t("Invites"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+    var event: ?Event = null;
+    var is_first = true;
     for (invites) |invite| {
-        const answer = self.find(invite.room_id);
-        const pending = answer != null and answer.?.failure == null;
+        if (which == .rooms and invite.is_space) continue;
+        if (is_first) ui.text(c, sys.t("Invites"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+        is_first = false;
+        const state = self.stateOf(invite.room_id);
         ui.key(c, c.print("invite:{s}", .{invite.room_id}));
         const card = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).border(tk.outline_variant).borderW(1);
         defer card.end();
-        ui.text(c, design.clip(invite.title), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
-        if (invite.is_space) ui.text(c, sys.t("Space"), .{ .size = 11, .color = tk.on_surface_variant });
-        if (invite.is_direct) ui.text(c, sys.t("Direct message"), .{ .size = 11, .color = tk.on_surface_variant });
-        // Wrapped, never cut: the ID is what tells the user who is asking.
-        ui.text(c, if (invite.inviter) |id| design.clip(id) else sys.t("Unknown inviter"), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
-        if (answer) |a| if (a.failure) |kind| {
-            ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(kind.text())}), .{ .size = 11, .color = tk.info, .wrap = true });
-        };
+        {
+            const about = ui.div(c).column().wFull().gap(6).rounded(sys.radius).hover(tk.surface_high).control();
+            defer about.end();
+            ui.access.describe(c, about.index, .{ .role = .button, .label = sys.fmt(c, "Show the invite to {s}", .{design.clip(invite.title)}) });
+            if (c.interact(about.index, .{ .focusable = true }).clicked) event = .{ .show = invite.room_id };
+            ui.text(c, design.clip(invite.title), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+            if (invite.is_space) ui.text(c, sys.t("Space"), .{ .size = 11, .color = tk.on_surface_variant });
+            if (invite.is_direct) ui.text(c, sys.t("Direct message"), .{ .size = 11, .color = tk.on_surface_variant });
+            // Wrapped, never cut: the ID is what tells the user who is asking.
+            ui.text(c, if (invite.inviter) |id| design.clip(id) else sys.t("Unknown inviter"), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+        }
+        if (state == .failed) ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(state.failed.text())}), .{ .size = 11, .color = tk.info, .wrap = true });
         const buttons = ui.div(c).row().wFull().gap(6);
         defer buttons.end();
         for ([_]Text{ sys.t("Accept"), sys.t("Decline") }, [_]bool{ true, false }) |label, accept| {
-            if (ui.button(c, label, .{ .variant = if (accept) .primary else .secondary, .size = 12, .disabled = pending, .focusable = true }).clicked) {
-                choice = .{ .room_id = invite.room_id, .accept = accept };
+            if (ui.button(c, label, .{ .variant = if (accept) .primary else .secondary, .size = 12, .disabled = state == .pending, .focusable = true }).clicked) {
+                event = .{ .answer = .{ .room_id = invite.room_id, .accept = accept } };
             }
         }
     }
-    return choice;
+    return event;
+}
+
+pub const PageAction = union(enum) { none, back, accept, decline };
+
+/// The page of one invite: who asks, and what they invite to. All of it is text of a stranger.
+pub fn page(self: *Invites, c: *ui.Context, sys: design.System, invite: Inbox.Invite, avatars: *Avatars) PageAction {
+    const tk = sys.tokens;
+    const compact = c.size.w < design.space.compact_breakpoint;
+    const state = self.stateOf(invite.room_id);
+    var action: PageAction = .none;
+    const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
+    defer root.end();
+    {
+        const header = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
+        defer header.end();
+        if (design.backButton(c, sys, "invite-back", compact, sys.t("Back to timeline"))) action = .back;
+        design.icon(c, .mail, 16, tk.on_surface_variant);
+        ui.text(c, sys.t("Invite"), .{ .size = sys.scaleFont(14), .weight = .semibold });
+    }
+    design.hLine(c, tk.outline_variant);
+
+    ui.key(c, invite.room_id);
+    const scroll = ui.div(c).column().wFull().grow().scrollY().p(if (compact) 16 else 32).itemsCenter().justifyCenter();
+    defer scroll.end();
+    const card = ui.div(c).column().w(@min(440, c.size.w - 32)).p(if (compact) 20 else 32).gap(20).itemsCenter().rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+    defer card.end();
+    {
+        const row = ui.div(c).row().wFull().gap(12).itemsCenter().justifyCenter();
+        defer row.end();
+        const by = invite.inviter orelse "";
+        const name = design.clip(invite.inviter_name orelse design.localpart(by));
+        const face = ui.div(c).size(36, 36).roundedFull().bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
+        if (!avatars.picture(c, face, invite.inviter_avatar, 36, 18)) ui.text(c, Workspace.initial(name), .{ .size = 13, .weight = .bold });
+        face.end();
+        const words = ui.div(c).column().gap(2).minW(0).maxW(300);
+        defer words.end();
+        ui.text(c, if (name.len > 0) sys.fmt(c, "{s} invites you", .{name}) else sys.t("You are invited"), .{ .size = 14, .weight = .semibold, .wrap = true });
+        // Names can be faked. The ID cannot.
+        ui.text(c, if (by.len > 0) design.clip(by) else sys.t("Unknown inviter"), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+    }
+    {
+        const tile = ui.div(c).size(80, 80).rounded(20).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
+        defer tile.end();
+        if (!avatars.picture(c, tile, invite.avatar_url, 80, 20)) ui.text(c, Workspace.monogram(c, invite.title), .{ .size = 28, .weight = .bold });
+    }
+    {
+        const about = ui.div(c).column().wFull().gap(8).itemsCenter();
+        defer about.end();
+        ui.text(c, design.clip(invite.title), .{ .size = sys.scaleFont(22), .weight = .bold, .wrap = true, .max_lines = 3, .text_align = .center });
+        const kind = if (invite.is_space)
+            if (invite.is_public) |public| if (public) sys.t("Public Space") else sys.t("Private Space") else sys.t("Space")
+        else if (invite.is_direct)
+            sys.t("Direct message")
+        else if (invite.is_public) |public| if (public) sys.t("Public room") else sys.t("Private room") else sys.t("Room");
+        ui.text(c, if (invite.member_count > 0) c.print("{s} · {s}", .{ kind, sys.count(c, invite.member_count, "1 member", "{d} members") }) else kind, .{ .size = 13, .color = tk.on_surface_variant });
+        if (invite.topic.len > 0) ui.text(c, design.clipTo(invite.topic, 500), .{ .size = 13, .color = tk.on_surface_variant, .wrap = true, .max_lines = 6, .text_align = .center });
+    }
+    if (state == .failed) ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(state.failed.text())}), .{ .size = 12, .color = tk.info, .wrap = true });
+    const row = ui.div(c).row().wFull().gap(12);
+    defer row.end();
+    const free = state != .pending;
+    if (design.actionButton(c, sys, "invite-decline", .close, sys.t("Decline"), .{ .grow = true, .enabled = free })) action = .decline;
+    if (design.actionButton(c, sys, "invite-accept", .check_circle, sys.t("Accept"), .{ .style = .primary, .grow = true, .enabled = free })) action = .accept;
+    return action;
 }

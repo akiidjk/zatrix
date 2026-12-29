@@ -106,6 +106,8 @@ test "private chats, rooms and favourites have a section each" {
     try app.hub.setState(room, "m.room.name", "", alice, "{\"name\":\"Zebra\"}");
     try app.waitText("Aardvark");
     const t = &app.tester;
+    // One of them is called like a section.
+    app.state.workspace.settings.list_filters = false;
     try expect(!t.hasText("Favourites"));
     // The section of the rooms is below that of the chats, whatever the names.
     try app.hub.account_data.put(a, "user/%40alice%3Amatrix.test/account_data/m.direct", try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"" ++ bob ++ "\":[\"" ++ room ++ "\"]}", .{}));
@@ -121,7 +123,7 @@ test "private chats, rooms and favourites have a section each" {
     try expect(chats < t.findText("Zebra").?.y and t.findText("Zebra").?.y < rooms and rooms < t.findText("Aardvark").?.y);
 
     try menu(&app, "Aardvark");
-    try app.click("Add to favourites");
+    try app.click("Favourited");
     // At once, and then from the server.
     try expect(t.hasText("Favourites") and t.findText("Aardvark").?.y < t.findText("Direct messages").?.y);
     try wait(&app, isFavourite);
@@ -129,7 +131,7 @@ test "private chats, rooms and favourites have a section each" {
     // So does Home, where it opens with a click.
     app.state.workspace.main_view = .home;
     app.frame();
-    try expect(!t.hasText("Right-click a room and choose Add to favourites to keep it here."));
+    try expect(!t.hasText("Open the menu of a room and turn on Favourited to keep it here."));
     // The list on the left has the same name.
     const card = for (t.ctx.a11y_items.items) |item| {
         const rect = t.ctx.rects.get(item.id) orelse continue;
@@ -147,7 +149,7 @@ test "private chats, rooms and favourites have a section each" {
     try expectEqualStrings(room, app.state.workspace.selected.?);
 
     try menu(&app, "Aardvark");
-    try app.click("Remove from favourites");
+    try app.click("Favourited");
     try expect(!t.hasText("Favourites"));
     try wait(&app, isNoFavourite);
     try expectEqual(1, app.hub.count("DELETE " ++ tag_path));
@@ -155,7 +157,7 @@ test "private chats, rooms and favourites have a section each" {
     // The server refuses, so it goes back.
     app.hub.fault = .{ .match = tag_path, .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\"}" };
     try menu(&app, "Aardvark");
-    try app.click("Add to favourites");
+    try app.click("Favourited");
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return x.state.workspace.echoes.tags.items.len == 0;
@@ -175,7 +177,7 @@ test "the menu of a room lists it in a Space, takes it out, and asks before leav
     try menu(&app, "Aardvark");
     // What there is to do with a room is here, and no row has a button for it. This server sends no
     // push rules, so the notifications have a test of their own.
-    for ([_]Text{ "Open", "Add to favourites", "Invite people", "Spaces", "Room settings", "Copy link", "Copy ID", "Leave room" }) |entry| {
+    for ([_]Text{ "Open", "Favourited", "Invite people", "Spaces", "Room settings", "Copy link", "Copy ID", "Leave room" }) |entry| {
         if (!t.hasText(entry)) std.debug.print("missing: {s}\n", .{entry});
         try expect(t.hasText(entry));
     }
@@ -215,7 +217,7 @@ test "a Space on the rail opens the room that was last open in it" {
     try app.waitText("Aardvark");
     try app.waitText("Zebra");
 
-    // At first the topmost room of the list, whatever was open.
+    // At first the open room, which is in it.
     const is_zebra_first = t.findText("Zebra").?.y < t.findText("Aardvark").?.y;
     const first: Text = if (is_zebra_first) room else other;
     const second: Text = if (is_zebra_first) other else room;
@@ -225,14 +227,24 @@ test "a Space on the rail opens the room that was last open in it" {
     try expectEqual(.timeline, ws.main_view);
     try expect(!t.hasText("Rooms in this Space"));
     try expectEqualStrings(space, ws.space_id.?);
-    try expectEqualStrings(first, ws.selected.?);
+    try expectEqualStrings(second, ws.selected.?);
+    // Once more it opens its page, and then goes back.
+    try app.clickLabel("Garden");
+    try expectEqual(.space_overview, ws.main_view);
+    try app.clickLabel("Garden");
+    try expectEqual(.timeline, ws.main_view);
 
-    // Each Space has its own.
-    try app.click(if (is_zebra_first) "Aardvark" else "Zebra");
+    // Each Space has its own. Without one, its page is there to choose from.
     try addSpaceWith(&app, yard, "{\"name\":\"Yard\"}", &.{first});
     try waitLabel(&app, "Yard");
     try app.clickLabel("Yard");
     try expectEqualStrings(yard, ws.space_id.?);
+    try expectEqual(.space_overview, ws.main_view);
+    try expectEqualStrings(second, ws.selected.?);
+    ws.pending_select = try std.heap.c_allocator.dupe(u8, first);
+    ws.main_view = .timeline;
+    app.frame();
+    app.frame();
     try expectEqualStrings(first, ws.selected.?);
     try app.clickLabel("Garden");
     try expectEqualStrings(second, ws.selected.?);
@@ -259,7 +271,7 @@ test "a Space on the rail opens the room that was last open in it" {
     try expectEqual(.timeline, ws.main_view);
     try expectEqualStrings(first, ws.selected.?);
 
-    // Without a room, there is where to find or make one.
+    // Without any room, there is where to find or make one.
     try addSpaceAs(&app, "!field:matrix.test", "{\"name\":\"Field\"}");
     try waitLabel(&app, "Field");
     try app.clickLabel("Field");
@@ -269,7 +281,7 @@ test "a Space on the rail opens the room that was last open in it" {
     try expect(t.hasText("New room in Field"));
 }
 
-test "Details in the menu of a Space opens its page, whose head has two buttons" {
+test "Details in the menu of a Space opens its page, whose card has two buttons" {
     var app: App = undefined;
     try app.start(alice, "{}");
     defer app.deinit();
@@ -283,22 +295,24 @@ test "Details in the menu of a Space opens its page, whose head has two buttons"
     const button = labelled(&app, "Garden").?;
     t.secondaryClick(button.x + 5, button.y + 5);
     app.frame();
-    try expect(t.findText("Details").?.y < t.findText("Add to favourites").?.y);
+    try expect(t.findText("Details").?.y < t.findText("Favourited").?.y);
     try app.click("Details");
     try expect(ws.main_view == .space_overview and t.hasText("Rooms in this Space"));
     try expectEqualStrings(space, ws.space_id.?);
     for ([_]f32{ 1160, 700, 375 }) |width| {
         t.resize(width, 900);
         app.frame();
+        // Beside what the card says of the Space, not over the page.
+        const members = t.findText("Joined").?;
         for ([_]Text{ "Invite people", "Space settings" }) |label| {
             const rect = labelled(&app, label) orelse return error.MissingButton;
-            try expect(rect.x + rect.w <= width);
-            try expect(!t.hasText(label));
+            try expect(rect.x + rect.w <= width and rect.y > 48);
+            if (width > 780) try expect(rect.x > members.x and rect.y < members.y + members.h);
         }
         for ([_]Text{ "Settings", "Add room", "Create room" }) |text| try expect(!t.hasText(text));
         try expect(labelled(&app, "Space actions") == null);
     }
-    // No list is beside it now, so this has what the list offers.
+    // No list is beside it now, so its head has what the list offers.
     try app.clickLabel("Create or join");
     for ([_]Text{ "New room in this Space", "Add an existing room" }) |entry| try expect(t.hasText(entry));
 }
@@ -312,7 +326,7 @@ test "a Space has a menu too, and can be a favourite" {
     app.tester.secondaryClick(button.x + 5, button.y + 5);
     app.frame();
     try expect(app.tester.hasText("Create a room here") and app.tester.hasText("Add an existing room"));
-    try app.click("Add to favourites");
+    try app.click("Favourited");
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return x.state.workspace.worker.rooms.spaces[0].favourite;
@@ -589,4 +603,148 @@ fn lastBody(app: *App, part: Text) !Text {
         if (std.mem.find(u8, app.hub.log.items[index], part) != null) return app.hub.bodies.items[index];
     }
     return error.NoRequest;
+}
+
+const orchard = "!orchard:matrix.test";
+
+fn inviteToOrchard(app: *App) !void {
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        try app.hub.invites.append(app.hub.arena.allocator(), .{
+            .room = orchard,
+            .sender = bob,
+            .user = alice,
+            .is_direct = false,
+            .state =
+            \\[{"type":"m.room.create","state_key":"","sender":"@bob:matrix.test","content":{"type":"m.space","room_version":"11"}},
+            \\ {"type":"m.room.name","state_key":"","sender":"@bob:matrix.test","content":{"name":"Orchard"}},
+            \\ {"type":"m.room.topic","state_key":"","sender":"@bob:matrix.test","content":{"topic":"Apples and pears"}},
+            \\ {"type":"m.room.join_rules","state_key":"","sender":"@bob:matrix.test","content":{"join_rule":"invite"}},
+            \\ {"type":"m.room.member","state_key":"@bob:matrix.test","sender":"@bob:matrix.test","content":{"membership":"join","displayname":"Robert"}}]
+            ,
+        });
+    }
+    // The next sync brings it.
+    try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"news\"}");
+    try waitLabel(app, "Invite to Orchard");
+}
+
+test "an invite to a Space is on the rail with a mark, and its page tells of it, declines and accepts" {
+    for ([_]bool{ false, true }) |accepts| {
+        var app: App = undefined;
+        try app.start(alice, "{}");
+        defer app.deinit();
+        const t = &app.tester;
+        const ws = &app.state.workspace;
+        try inviteToOrchard(&app);
+        const invite = ws.worker.rooms.invites[0];
+        try expect(invite.is_space and !invite.is_direct and invite.is_public == false);
+        // Not among the rooms of the list, which has the others.
+        try expect(t.hasText("!") and !t.hasText("Invites") and labelled(&app, "Invite to Orchard").?.x < 56);
+
+        try app.clickLabel("Invite to Orchard");
+        try expectEqual(.invite, ws.main_view);
+        for ([_]Text{ "Robert invites you", bob, "Orchard", "Private Space", "Apples and pears" }) |text| {
+            if (!t.hasText(text)) std.debug.print("missing: {s}\n", .{text});
+            try expect(t.hasText(text));
+        }
+        const decline = labelled(&app, "Decline").?;
+        const accept = labelled(&app, "Accept").?;
+        try expect(decline.x < accept.x and decline.y == accept.y and decline.w == accept.w);
+
+        // What the sync after joining brings.
+        try app.hub.setState(orchard, "m.room.create", "", bob, "{\"room_version\":\"11\",\"type\":\"m.space\"}");
+        try app.hub.setState(orchard, "m.room.name", "", bob, "{\"name\":\"Orchard\"}");
+        try app.clickLabel(if (accepts) "Accept" else "Decline");
+        if (!accepts) {
+            try wait(&app, struct {
+                fn ready(x: *App) bool {
+                    return x.hub.count("/rooms/%21orchard%3Amatrix.test/leave") == 1;
+                }
+            }.ready);
+            continue;
+        }
+        try wait(&app, struct {
+            fn ready(x: *App) bool {
+                return x.hub.count("/join/%21orchard%3Amatrix.test") == 1;
+            }
+        }.ready);
+        // It opens once it is there, and the mark is gone.
+        try wait(&app, struct {
+            fn ready(x: *App) bool {
+                return std.mem.eql(u8, x.state.workspace.space_id orelse "", orchard);
+            }
+        }.ready);
+        try expectEqual(.space_overview, ws.main_view);
+        try expect(labelled(&app, "Invite to Orchard") == null);
+    }
+}
+
+test "in a narrow window an invite to a Space is in the list, and its page fits" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    try inviteToOrchard(&app);
+    t.resize(375, 640);
+    ws.show_room = false;
+    app.frame();
+    try app.clickLabel("Show the invite to Orchard");
+    try expectEqual(.invite, ws.main_view);
+    for ([_]Text{ "Decline", "Accept" }) |label| {
+        const rect = labelled(&app, label) orelse return error.MissingButton;
+        try expect(rect.x >= 0 and rect.x + rect.w <= 375);
+    }
+    app.escape();
+    try expectEqual(.timeline, ws.main_view);
+}
+
+test "Home has the people and rooms of the user, the last one that was open first, and ways to start" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    app.state.workspace.side_panel_open = false;
+    try app.hub.setState(room, "m.room.name", "", alice, "{\"name\":\"Zebra\"}");
+    try app.hub.setState(other, "m.room.name", "", alice, "{\"name\":\"Aardvark\"}");
+    try app.waitText("Aardvark");
+    try app.waitText("Zebra");
+    const card = struct {
+        fn of(x: *App, text: Text) ?ui.Rect {
+            for (x.tester.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, text)) {
+                const rect = x.tester.ctx.rects.get(item.id) orelse continue;
+                if (rect.x > 330) return rect;
+            };
+            return null;
+        }
+    }.of;
+    for ([_]Text{ room, other }, [_]Text{ "Zebra", "Aardvark" }, [_]Text{ "Aardvark", "Zebra" }) |id, first, second| {
+        ws.pending_select = try std.heap.c_allocator.dupe(u8, id);
+        ws.main_view = .timeline;
+        app.frame();
+        app.frame();
+        ws.main_view = .home;
+        app.frame();
+        try expect(t.hasText("Recent rooms"));
+        const x = card(&app, first) orelse return error.MissingCard;
+        const y = card(&app, second) orelse return error.MissingCard;
+        try expect(x.y < y.y or x.y == y.y and x.x < y.x);
+    }
+    // Side by side, with the icon over the words.
+    const starts = [_]Text{ "Send a direct message", "Explore public rooms", "Create a room" };
+    for (starts[0 .. starts.len - 1], starts[1..]) |left, right| {
+        try expectEqual(card(&app, left).?.y, card(&app, right).?.y);
+        try expect(card(&app, left).?.x < card(&app, right).?.x);
+    }
+    try app.clickLabel("Send a direct message");
+    try expect(ws.new_message.is_open);
+    app.escape();
+    try app.clickLabel("Create a room");
+    try expect(ws.create.is_open and ws.create.kind == .room);
+    app.escape();
+    try app.clickLabel("Explore public rooms");
+    try expectEqual(.space_overview, ws.main_view);
 }

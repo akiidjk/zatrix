@@ -115,9 +115,18 @@ pub const Invite = struct {
     title: Text,
     /// Sender of the invitation, or null if the server sent no member event for it.
     inviter: ?Text = null,
+    /// How the inviter is called in the room, and their picture.
+    inviter_name: ?Text = null,
+    inviter_avatar: ?Text = null,
     is_direct: bool = false,
     encrypted: bool = false,
     is_space: bool = false,
+    /// Null if the server did not say.
+    is_public: ?bool = null,
+    /// 0 if unknown.
+    member_count: u64 = 0,
+    topic: Text = "",
+    avatar_url: ?Text = null,
 };
 /// A room or space that a space lists itself.
 pub const SpaceChild = struct {
@@ -379,7 +388,23 @@ fn invite(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text, us
             result.is_direct = direct == .bool and direct.bool;
         }
     }
+    if (result.inviter) |inviter| if (try stateDoc(room, "m.room.member", inviter)) |doc| {
+        defer doc.deinit();
+        if (field(doc.value, "content")) |content| {
+            if (string(content, "displayname")) |name| result.inviter_name = try a.dupe(u8, name);
+            if (string(content, "avatar_url")) |url| if (matrix.MxcUri.parse(url)) |uri| {
+                result.inviter_avatar = try a.dupe(u8, uri.bytes);
+            } else |_| {};
+        }
+    };
+    if (try stateDoc(room, "m.room.join_rules", "")) |doc| {
+        defer doc.deinit();
+        if (string(field(doc.value, "content") orelse .null, "join_rule")) |rule| result.is_public = std.mem.eql(u8, rule, "public");
+    }
     result.is_space = try isSpace(room);
+    result.member_count = room.joined_member_count;
+    result.topic = try topicOf(a, room);
+    result.avatar_url = try avatarUrl(a, room);
     return result;
 }
 

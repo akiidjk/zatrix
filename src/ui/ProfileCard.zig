@@ -59,7 +59,7 @@ pub fn view(self: *ProfileCard, c: *ui.Context, sys: design.System, env: Env) ?C
     const name = design.clip(if (known) |profile| profile.display_name orelse design.localpart(env.user_id) else design.localpart(env.user_id));
     const entry = if (env.is_live) env.presence.own(env.worker, env.user_id) else null;
 
-    const rows: f32 = 2 + @as(f32, if (env.is_live) 4 else 0) + @as(f32, if (env.has_accounts) 1 else 0);
+    const rows: f32 = 3 + @as(f32, if (env.is_live) 4 else 0) + @as(f32, if (env.has_accounts) 1 else 0);
     // What is behind cannot be reached with Tab.
     c.focusable_ids.clearRetainingCapacity();
     const pop = design.popover(c, sys, "profile-card", at, @min(width, c.size.w - 16), banner_h + 130 + rows * row_h + @as(f32, if (env.is_live) 18 else 9));

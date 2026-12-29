@@ -19,7 +19,7 @@ pub const Data = struct {
     avatars: *Avatars,
 };
 
-pub const Action = union(enum) { none, back, open: Text, answer: Invites.Choice };
+pub const Action = union(enum) { none, back, open: Text, answer: Invites.Choice, show_invite: Text };
 
 pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
     const tk = sys.tokens;
@@ -68,13 +68,16 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             first = false;
             ui.key(c, c.print("np:{s}", .{room.id}));
             const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();
-            design.roomRow(c, sys, Workspace.initial(room.title), data.avatars, room.avatar_url, room.title, null, null, room.notification_count, room.highlight_count, room.encrypted, false, false, false, room.marked_unread, null, room.rtc);
+            design.roomRow(c, sys, .{ .initial = Workspace.initial(room.title), .avatars = data.avatars, .url = room.avatar_url, .title = room.title, .unread = room.notification_count, .highlight = room.highlight_count, .encrypted = room.encrypted, .marked = room.marked_unread, .call = room.rtc });
             const clicked = c.interact(row.index, .{ .focusable = true }).clicked;
             row.end();
             design.describeRoom(c, sys, row, room.encrypted, room.marked_unread, false, null, room.is_call);
             if (clicked) action = .{ .open = room.id };
         }
     }
-    if (data.answers.view(c, sys, data.invites)) |choice| action = .{ .answer = choice };
+    if (data.answers.view(c, sys, data.invites, .all)) |event| action = switch (event) {
+        .answer => |choice| .{ .answer = choice },
+        .show => |id| .{ .show_invite = id },
+    };
     return action;
 }

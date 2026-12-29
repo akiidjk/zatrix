@@ -284,6 +284,8 @@ fn buttons(app: *App, title: Text, encrypted: bool) !usize {
     try ui.access.tree(&app.tester.ctx, app.tester.ctx.alloc(), &elements);
     var count: usize = 0;
     for (elements.items) |element| {
+        // The button at the end of the row only opens its menu.
+        if (std.mem.startsWith(u8, element.label, "More about ")) continue;
         if (element.role == .button and std.mem.find(u8, element.label, title) != null and std.mem.endsWith(u8, element.label, ", Encrypted") == encrypted) count += 1;
     }
     return count;
@@ -323,10 +325,10 @@ test "the picture of a room shows in the list, its header, at Home and in its Sp
         try expectEqual(2, drawn(&app, bytes));
     }
 
-    // The list and the favourites at Home.
+    // The list, and the recent rooms and the favourites at Home.
     ws.echoes.setTag(.{ .room_id = room, .tag = "m.favourite", .on = true }, 1 << 40);
     ws.main_view = .home;
-    try waitDrawn(&app, bytes, 2);
+    try waitDrawn(&app, bytes, 3);
 
     // The list and the row in its Space, and then the row at Home of the directory.
     try addSpace(&app, space, "Garden", alice);

@@ -57,7 +57,14 @@ link_previews: std.StringHashMapUnmanaged(Text) = .empty,
 /// Body of every answer of the user directory.
 directory: Text = "{\"results\":[]}",
 /// Direct chats that `sender` invited `user` to. They end once the user joins.
-invites: std.ArrayList(struct { room: Text, sender: Text, user: Text }) = .empty,
+invites: std.ArrayList(struct {
+    room: Text,
+    sender: Text,
+    user: Text,
+    is_direct: bool = true,
+    /// Other events of the stripped state, as a JSON array.
+    state: Text = "[]",
+}) = .empty,
 /// Room that everybody was removed from.
 left: ?Text = null,
 /// Delays media downloads.
@@ -500,6 +507,11 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
         for (self.invites.items, 0..) |entry, index| if (std.mem.eql(u8, entry.room, id) and std.mem.eql(u8, entry.user, user)) {
             _ = self.invites.orderedRemove(index);
             try self.rooms.append(a, .{ .id = entry.room, .encrypted = false, .members = try a.dupe(Text, &.{ entry.sender, user }) });
+            // A sync may have passed the earlier state. The one after joining has all of it.
+            for (0..self.state.items.len) |known| {
+                const event = self.state.items[known];
+                if (std.mem.eql(u8, event.room, id)) try self.state.append(a, event);
+            }
             for ([_]Text{ entry.sender, user }) |member| _ = try self.addState(id, "m.room.member", member, member, try toValue(a, .{ .membership = "join" }));
             return reply(a, .{ .room_id = id });
         };
@@ -914,9 +926,11 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
         if (self.account_data.get(key)) |content| try account.append(a, try toValue(a, .{ .type = kind, .content = content }));
     }
     var invite: ObjectMap = .empty;
-    for (self.invites.items) |entry| if (std.mem.eql(u8, entry.user, user)) try invite.put(a, entry.room, try toValue(a, .{ .invite_state = .{ .events = &[_]Value{
-        try toValue(a, .{ .type = "m.room.member", .state_key = user, .sender = entry.sender, .content = .{ .membership = "invite", .is_direct = true } }),
-    } } }));
+    for (self.invites.items) |entry| if (std.mem.eql(u8, entry.user, user)) {
+        var events = (try parse(a, entry.state)).array;
+        try events.append(try toValue(a, .{ .type = "m.room.member", .state_key = user, .sender = entry.sender, .content = .{ .membership = "invite", .is_direct = entry.is_direct } }));
+        try invite.put(a, entry.room, try toValue(a, .{ .invite_state = .{ .events = Value{ .array = events } } }));
+    };
     var leave: ObjectMap = .empty;
     if (self.left) |id| try leave.put(a, id, .{ .object = .empty });
     return reply(a, .{

@@ -261,7 +261,13 @@ pub const App = struct {
 
     /// Without a `creator`, the room has no create or power level event.
     pub fn start(self: *App, creator: ?Text, levels: Text) !void {
+        return self.startWith(creator, levels, null);
+    }
+
+    /// Also with the push rules that the server sends first.
+    pub fn startWith(self: *App, creator: ?Text, levels: Text, push_rules: ?Text) !void {
         try startHub(&self.hub);
+        self.hub.push_rules = push_rules;
         if (creator) |user| try govern(&self.hub, user, levels);
         try self.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"from bob\"}");
         self.tmp = std.testing.tmpDir(.{});

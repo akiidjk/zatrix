@@ -152,6 +152,10 @@ show_typing: bool = true,
 show_link_previews: bool = true,
 encrypted_link_previews: bool = false,
 sections: Sections.Choices = .{},
+/// The room list is narrower and has a single line for each room.
+compact_sidebar: bool = false,
+/// The filters over the room list are shown.
+list_filters: bool = true,
 themes: Palette.Saved = .{},
 calls: CallSettings.Choices = .{},
 /// What is open over the themes.
@@ -181,6 +185,8 @@ pub const Choices = struct {
     show_link_previews: bool = true,
     encrypted_link_previews: bool = false,
     sections: Sections.Choices = .{},
+    compact_sidebar: bool = false,
+    list_filters: bool = true,
     themes: Palette.Saved = .{},
     calls: CallSettings.Choices = .{},
     language: i18n.Choice = .system,
@@ -365,7 +371,8 @@ pub fn view(
         preset.* = 0;
         custom.reset();
         // Not what others may see of the user, which nobody expects to change here.
-        self.choose(.{ .send_read_receipts = self.send_read_receipts, .show_typing = self.show_typing, .themes = self.themes, .language = self.language });
+        // Nor the sections that they made.
+        self.choose(.{ .sections = .{ .created = self.sections.created }, .send_read_receipts = self.send_read_receipts, .show_typing = self.show_typing, .themes = self.themes, .language = self.language });
         self.part = null;
         self.saved_notice = false;
         c.changed = true;
@@ -481,6 +488,16 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
             card.end();
         }
         grid.end();
+    }
+
+    {
+        const card = design.sectionCard(c, sys);
+        defer card.end();
+        if (design.toggle(c, sys.t("Compact room list"), &self.compact_sidebar)) {
+            self.saved_notice = true;
+            c.changed = true;
+        }
+        ui.text(c, sys.t("One line for each room, with smaller pictures, in a narrower list."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
     }
 
     // Font scale slider
