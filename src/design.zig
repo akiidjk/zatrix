@@ -192,7 +192,12 @@ pub fn takeListKey(c: *ui.Context, choosing: bool) ?ListKey {
 
 pub const MenuEntry = struct {
     label: []const u8,
+    /// Before the label.
     icon: ?Icon = null,
+    /// Something that is on or off, with a switch at the end that shows it.
+    on: ?bool = null,
+    /// Leads to another page of the menu.
+    leads_on: bool = false,
     /// Starts a new group.
     apart: bool = false,
     danger: bool = false,
@@ -216,6 +221,8 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
     // With its icon and what is around both.
     for (entries) |entry| {
         var needed = @ceil(ui.measureText(c, entry.label, .{ .size = 13, .weight = .medium }, null).w) + 66;
+        if (entry.on != null) needed += 42;
+        if (entry.leads_on) needed += 24;
         if (entry.monogram != null) needed += 32;
         if (entry.badge) |text| needed += @ceil(ui.measureText(c, text, .{ .size = 11, .weight = .semibold }, null).w) + 22;
         w = @max(w, needed);
@@ -246,10 +253,11 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
         const row = ui.div(c).row().wFull().h(entry_h).px(8).gap(10).itemsCenter().rounded(radii.sm).bg(tk.surface_low).hover(if (entry.danger) tk.error_container else tk.surface_highest).control();
         defer row.end();
         ui.access.describe(c, row.index, .{
-            .role = .button,
+            .role = if (entry.on != null) .switch_toggle else .button,
             .label = if (entry.badge) |text| c.print("{s}, {s}", .{ entry.label, text }) else entry.label,
-            .selected = entry.is_current,
+            .selected = entry.on orelse entry.is_current,
         });
+        if (entry.icon) |kind| icon(c, kind, 16, if (entry.danger) color else tk.on_surface_variant);
         if (entry.monogram) |letter| {
             const mark = ui.div(c).size(22, 22).roundedFull().bg(tk.surface_highest).border(tk.outline_variant).borderW(1).center();
             ui.text(c, letter, .{ .size = 11, .weight = .semibold, .color = color });
@@ -259,7 +267,8 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
         ui.text(c, entry.label, .{ .size = 13, .weight = .medium, .color = color, .truncate = .ellipsis });
         words.end();
         if (entry.badge) |text| badge(c, text, sys.theme.accent, sys.theme.accent_text, null);
-        if (entry.icon) |kind| icon(c, kind, 16, if (entry.danger) color else tk.on_surface_variant);
+        if (entry.on) |on| switchMark(c, sys, on);
+        if (entry.leads_on) icon(c, .chevron_right, 16, tk.on_surface_variant);
         const it = c.interact(row.index, .{ .focusable = true });
         id.* = it.id;
         if (it.clicked) chosen = index;
@@ -270,6 +279,14 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
         c.focus = ids[if (at) |i| (i + if (arrow == .up) n - 1 else 1) % n else if (arrow == .up) n - 1 else 0];
     };
     return .{ .chosen = chosen, .beside = pop.beside };
+}
+
+/// The switch of something that is on or off, in a control that says so itself.
+fn switchMark(c: *ui.Context, sys: System, on: bool) void {
+    const track = ui.div(c).row().size(32, 18).roundedFull().px(2).itemsCenter().bg(if (on) sys.theme.accent else sys.tokens.surface_highest).border(if (on) sys.theme.accent else sys.tokens.outline).borderW(1);
+    if (on) ui.spacer(c);
+    ui.div(c).size(12, 12).roundedFull().bg(if (on) sys.theme.accent_text else sys.tokens.on_surface_variant).end();
+    track.end();
 }
 
 /// The text area for messages, for a box that frames it. Its result says whether to send.
@@ -322,6 +339,8 @@ pub const Tokens = struct {
     warning_container: Color,
     on_warning_container: Color,
     @"error": Color,
+    /// What `on_error` is drawn on. `error` itself is for text, which needs a lighter red in the dark.
+    error_fill: Color,
     on_error: Color,
     error_container: Color,
     on_error_container: Color,
@@ -491,7 +510,6 @@ pub const System = struct {
         const theme = &self.theme;
         theme.border = tk.outline_variant;
         theme.muted = tk.on_surface_variant;
-        theme.danger = tk.@"error";
         theme.success = tk.success;
         theme.warning = tk.warning;
         theme.info = tk.info;
@@ -641,6 +659,8 @@ fn semanticTokens(dark: bool) struct {
     warning_container: Color,
     on_warning_container: Color,
     @"error": Color,
+    /// What `on_error` is drawn on. `error` itself is for text, which needs a lighter red in the dark.
+    error_fill: Color,
     on_error: Color,
     error_container: Color,
     on_error_container: Color,
@@ -660,7 +680,8 @@ fn semanticTokens(dark: bool) struct {
         .warning_container = .hex(0x3d260a),
         .on_warning_container = .hex(0xffd29d),
         .@"error" = .hex(0xe66161),
-        .on_error = .hex(0x101010),
+        .error_fill = .hex(0xc93a3a),
+        .on_error = .white,
         .error_container = .hex(0x421515),
         .on_error_container = .hex(0xffb4ab),
         .info = .hex(0x4d8bff),
@@ -679,6 +700,7 @@ fn semanticTokens(dark: bool) struct {
         .warning_container = .hex(0xfaecd9),
         .on_warning_container = .hex(0x5c3408),
         .@"error" = .hex(0xb53232),
+        .error_fill = .hex(0xb53232),
         .on_error = .white,
         .error_container = .hex(0xfbe3e3),
         .on_error_container = .hex(0x6e1a1a),
@@ -715,6 +737,7 @@ fn makeMono() System {
         .warning_container = s.warning_container,
         .on_warning_container = s.on_warning_container,
         .@"error" = s.@"error",
+        .error_fill = s.error_fill,
         .on_error = s.on_error,
         .error_container = s.error_container,
         .on_error_container = s.on_error_container,
@@ -742,7 +765,7 @@ fn makeMono() System {
             .accent_text = .hex(0x0e0f11),
             .track = tokens.surface_highest,
             .knob = .hex(0xf2f3f5),
-            .danger = s.@"error",
+            .danger = s.error_fill,
             .danger_text = s.on_error,
             .success = s.success,
             .warning = s.warning,
@@ -777,6 +800,7 @@ fn makePaper() System {
         .warning_container = s.warning_container,
         .on_warning_container = s.on_warning_container,
         .@"error" = s.@"error",
+        .error_fill = s.error_fill,
         .on_error = s.on_error,
         .error_container = s.error_container,
         .on_error_container = s.on_error_container,
@@ -805,7 +829,7 @@ fn makePaper() System {
             .accent_text = .hex(0xffffff),
             .track = tokens.surface_highest,
             .knob = .white,
-            .danger = s.@"error",
+            .danger = s.error_fill,
             .danger_text = s.on_error,
             .success = s.success,
             .warning = s.warning,
@@ -840,6 +864,7 @@ fn makeCobalt() System {
         .warning_container = s.warning_container,
         .on_warning_container = s.on_warning_container,
         .@"error" = s.@"error",
+        .error_fill = s.error_fill,
         .on_error = s.on_error,
         .error_container = s.error_container,
         .on_error_container = s.on_error_container,
@@ -868,7 +893,7 @@ fn makeCobalt() System {
             .accent_text = .white,
             .track = tokens.surface_highest,
             .knob = .hex(0xe1e2ed),
-            .danger = s.@"error",
+            .danger = s.error_fill,
             .danger_text = s.on_error,
             .success = s.success,
             .warning = s.warning,
@@ -951,9 +976,42 @@ pub const Icon = enum {
     user_plus,
     pin_off,
     go_to,
+    mail,
+    arrow_down,
+    arrow_right,
+    compass,
+    bug,
+    flag,
+    filter,
+    /// A person's place in the room, up or down.
+    user_minus,
 
     fn svgBytes(self: Icon) []const u8 {
         return switch (self) {
+            .mail =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
+            ,
+            .arrow_down =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="6 13 12 19 18 13"/></svg>
+            ,
+            .arrow_right =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="13 6 19 12 13 18"/></svg>
+            ,
+            .compass =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5"/></svg>
+            ,
+            .bug =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="7" width="8" height="13" rx="4"/><line x1="12" y1="11" x2="12" y2="20"/><path d="M9 7a3 3 0 0 1 6 0"/><line x1="4" y1="13" x2="8" y2="13"/><line x1="16" y1="13" x2="20" y2="13"/><line x1="5" y1="7" x2="8" y2="10"/><line x1="19" y1="7" x2="16" y2="10"/><line x1="5" y1="20" x2="8" y2="17"/><line x1="19" y1="20" x2="16" y2="17"/></svg>
+            ,
+            .flag =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4"/><path d="M5 4h12l-2 4 2 4H5"/></svg>
+            ,
+            .filter =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="17" x2="14" y2="17"/></svg>
+            ,
+            .user_minus =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+            ,
             .star_filled =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2" fill="currentColor"/></svg>
             ,
@@ -1265,7 +1323,7 @@ pub fn toneColors(sys: System, tone: Tone) struct { bg: Color, fg: Color, border
         .info => .{ .bg = tk.surface_high, .fg = tk.info, .border = tk.info, .solid = tk.info, .on_solid = tk.on_info },
         .success => .{ .bg = tk.success_container, .fg = tk.on_success_container, .border = tk.success, .solid = tk.success, .on_solid = tk.on_success },
         .warning => .{ .bg = tk.warning_container, .fg = tk.on_warning_container, .border = tk.warning, .solid = tk.warning, .on_solid = tk.on_warning },
-        .danger => .{ .bg = tk.error_container, .fg = tk.on_error_container, .border = tk.@"error", .solid = tk.@"error", .on_solid = tk.on_error },
+        .danger => .{ .bg = tk.error_container, .fg = tk.on_error_container, .border = tk.@"error", .solid = tk.error_fill, .on_solid = tk.on_error },
     };
 }
 
@@ -1363,6 +1421,42 @@ pub fn tintedButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: boo
     box.end();
     if (it.clicked) c.changed = true;
     return it.clicked;
+}
+
+pub const ActionButton = struct {
+    style: enum { primary, secondary, danger } = .secondary,
+    /// Only the icon is drawn, and the label is its tooltip.
+    icon_only: bool = false,
+    /// Shares the free width of its row with the others that do.
+    grow: bool = false,
+    /// It is on now.
+    active: bool = false,
+    enabled: bool = true,
+};
+
+/// A button with an icon before its label, for a row of actions. All of them are as high.
+pub fn actionButton(c: *ui.Context, sys: System, key: []const u8, kind: Icon, label: []const u8, options: ActionButton) bool {
+    const tk = sys.tokens;
+    const theme = sys.theme;
+    const bg: Color, const fg: Color = switch (options.style) {
+        .primary => .{ theme.accent, theme.accent_text },
+        .danger => .{ tk.error_fill, tk.on_error },
+        .secondary => .{ if (options.active) tk.surface_highest else tk.surface, theme.text },
+    };
+    ui.key(c, key);
+    var box = ui.div(c).row().h(36).center().gap(7).rounded(sys.radius).bg(bg).hover(bg.mix(fg, 0.12)).control();
+    box = if (options.icon_only) box.w(40).tooltip(label, .{}) else box.px(14);
+    if (options.grow) box = box.grow().minW(0);
+    if (options.style == .secondary) box = box.border(tk.outline_variant).borderW(1);
+    if (!options.enabled) box = box.opacity(0.45);
+    ui.access.describe(c, box.index, .{ .role = .button, .label = label, .selected = options.active, .enabled = options.enabled });
+    icon(c, kind, 16, fg);
+    if (!options.icon_only) ui.text(c, label, .{ .size = 13, .weight = .medium, .color = fg, .truncate = .ellipsis });
+    box.end();
+    const it = c.interact(box.index, .{ .focusable = options.enabled });
+    if (!it.clicked or !options.enabled) return false;
+    c.changed = true;
+    return true;
 }
 
 pub fn backButton(c: *ui.Context, sys: System, key_str: []const u8, compact: bool, label: []const u8) bool {

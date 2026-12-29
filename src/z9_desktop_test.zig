@@ -692,7 +692,8 @@ fn legible(sys: design.System, name: Text) !void {
     }
     for ([_]struct { Text, ui.Color, ui.Color }{
         .{ "button", theme.accent_text, theme.accent },
-        .{ "danger", tk.on_error, tk.@"error" },
+        .{ "danger", tk.on_error, tk.error_fill },
+        .{ "danger button", theme.danger_text.?, theme.danger },
         .{ "badge", tk.on_mention, tk.mention },
         .{ "success", tk.on_success, tk.success },
         .{ "warning", tk.on_warning, tk.warning },
@@ -707,6 +708,9 @@ fn legible(sys: design.System, name: Text) !void {
         failed = true;
     };
     if (failed) return error.TooFaint;
+    // White, whatever the preset.
+    try expectEqual(ui.Color.white, theme.danger_text.?);
+    try expectEqual(ui.Color.white, tk.on_error);
 }
 
 test "text, badges, buttons, rings and borders are legible in every theme, and more so with high contrast" {
