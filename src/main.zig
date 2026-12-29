@@ -41,7 +41,13 @@ pub fn main(init: nanoui.Init) !void {
         var iter = try args.iterateAllocator(gpa);
         defer iter.deinit();
         _ = iter.next();
-        if (iter.next()) |arg| if (SoundHelper.Kind.ofFlag(arg)) |kind| SoundHelper.run(kind);
+        if (iter.next()) |arg| {
+            if (SoundHelper.Kind.ofFlag(arg)) |kind| SoundHelper.run(kind);
+            if (std.mem.eql(u8, arg, "--version")) {
+                const io = std.Io.Threaded.global_single_threaded.io();
+                return std.Io.File.stdout().writeStreamingAll(io, "zatrix " ++ @import("build_options").version ++ "\n");
+            }
+        }
     }
     if (nanoui.Init == std.process.Init and @import("builtin").os.tag == .linux) {
         var iter = args.iterate();
@@ -1182,6 +1188,15 @@ test {
     _ = @import("Video.zig");
     _ = @import("Cover.zig");
     _ = @import("yuv.zig");
+}
+
+test "--version prints the version of the package and opens no window" {
+    const exe = @import("Sound.zig").test_helper orelse return error.SkipZigTest;
+    const result = try std.process.run(std.testing.allocator, std.testing.io, .{ .argv = &.{ exe, "--version" } });
+    defer std.testing.allocator.free(result.stdout);
+    defer std.testing.allocator.free(result.stderr);
+    try std.testing.expectEqualStrings("zatrix " ++ @import("build_options").version ++ "\n", result.stdout);
+    try std.testing.expect(result.term.success());
 }
 
 test "build details open and close without a session" {
