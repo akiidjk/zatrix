@@ -1118,6 +1118,8 @@ test {
     _ = @import("client/MathRender.zig");
     _ = @import("math_test.zig");
     _ = @import("client/LinkPreview.zig");
+    _ = @import("client/Feedback.zig");
+    _ = @import("ui/Feedback.zig");
     _ = @import("link_preview_test.zig");
     _ = @import("client/Direct.zig");
     _ = @import("direct_test.zig");

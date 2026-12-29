@@ -15,7 +15,7 @@ at: ?ui.Rect = null,
 /// What had the keyboard before.
 focus: u64 = 0,
 
-pub const Choice = enum { edit, switch_account, sign_out };
+pub const Choice = enum { edit, switch_account, feedback, sign_out };
 
 pub const Env = struct {
     worker: *Inbox.Worker,
@@ -97,6 +97,7 @@ pub fn view(self: *ProfileCard, c: *ui.Context, sys: design.System, env: Env) ?C
     if (row(c, sys, sys.t("Edit profile"), .{ .icon = .edit }, false, false)) chosen = .edit;
     if (row(c, sys, sys.t("Copy ID"), .{ .icon = .copy }, false, false)) c.clipboard.write(c.clipboard.ctx, env.user_id);
     if (env.has_accounts and row(c, sys, sys.t("Switch account"), .{ .icon = .users }, false, false)) chosen = .switch_account;
+    if (row(c, sys, sys.t("Report a bug & Feedback"), .{ .icon = .bug }, false, false)) chosen = .feedback;
     if (env.is_live and row(c, sys, sys.t("Sign out"), .{ .icon = .log_out }, false, true)) chosen = .sign_out;
     if (chosen != null or pop.beside) self.close(c);
     return chosen;

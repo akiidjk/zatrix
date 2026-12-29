@@ -24,6 +24,9 @@ pub fn build(b: *std.Build) void {
     build_options.addOption(bool, "crypto_enabled", crypto_enabled);
     build_options.addOption(bool, "calls_native", calls == .native);
     build_options.addOption(bool, "math_enabled", math_enabled);
+    // Release tags have to match it.
+    const version = @import("build.zig.zon").version;
+    build_options.addOption([]const u8, "version", version);
     const build_options_mod = build_options.createModule();
     // The probes have no use for pictures of formulas.
     const probe_options = b.addOptions();
@@ -38,6 +41,7 @@ pub fn build(b: *std.Build) void {
         options.addOption(bool, "crypto_enabled", crypto_enabled);
         options.addOption(bool, "calls_native", calls == .native);
         options.addOption(bool, "math_enabled", math_enabled);
+        options.addOption([]const u8, "version", version);
         options.addOption(usize, "fuzz_rounds", fuzz_rounds);
         options.addOption(bool, "require_decoders", require_decoders);
     }
