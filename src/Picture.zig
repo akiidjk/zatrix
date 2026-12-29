@@ -124,7 +124,7 @@ fn ask(gpa: std.mem.Allocator, io: std.Io, argv: []const Text, bytes: Text) !Con
     }
     const all = try std.mem.concat(gpa, Text, &.{ argv, &.{scratch} });
     defer gpa.free(all);
-    var child = try std.process.spawn(io, .{ .argv = all, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
+    var child = try @import("sandbox.zig").spawn(io, .{ .argv = all, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore });
     defer child.kill(io);
     try child.stdin.?.writeStreamingAll(io, bytes);
     child.stdin.?.close(io);
