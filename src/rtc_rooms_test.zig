@@ -643,6 +643,8 @@ test "rtc_rooms: any room of three can have a call, and shows one that others be
     }
     try app.waitText("Team");
     try app.open(team);
+    // While only two are known, the same button calls the other one directly.
+    try app.waitText("3 members");
     // The messages come first, and the lobby only on request, with the camera as asked for.
     try press(&app, "Start a video call");
     _ = try waitFor(&app, "Join");
