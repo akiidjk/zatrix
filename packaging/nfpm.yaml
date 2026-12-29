@@ -41,7 +41,6 @@ overrides:
       - gstreamer1.0-libav
       - gstreamer1.0-nice
   rpm:
-    # Fedora and openSUSE name their packages differently, but not the libraries in them.
     depends:
       - libc.so.6(GLIBC_2.35)(64bit)
       - libgcc_s.so.1()(64bit)
@@ -50,14 +49,8 @@ overrides:
       - libsecret-1.so.0()(64bit)
       - libenchant-2.so.2()(64bit)
       - libgdk_pixbuf-2.0.so.0()(64bit)
-      # Fedora, then openSUSE. A name that a system does not know is skipped.
       - gstreamer1-plugins-base
       - gstreamer1-plugins-good
       - gstreamer1-plugins-bad-free
       - gstreamer1-plugin-openh264
       - libnice-gstreamer1
-      - gstreamer-plugins-base
-      - gstreamer-plugins-good
-      - gstreamer-plugins-bad
-      - gstreamer-plugin-openh264
-      - gstreamer-libnice
