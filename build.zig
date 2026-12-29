@@ -112,8 +112,15 @@ pub fn build(b: *std.Build) void {
         &b.addInstallBinFile(sidecar.path, sidecar.name).step
     else
         &b.addInstallLibFile(sidecar.path, sidecar.name).step);
-    const exe = b.addExecutable(.{ .name = "zatrix", .root_module = modules[0] });
-    if (target.result.os.tag == .windows) exe.subsystem = .windows;
+    const exe = b.addExecutable(.{ .name = "zatrix", .root_module = modules[0], .win32_manifest = b.path("packaging/windows/zatrix.manifest") });
+    if (target.result.os.tag == .windows) {
+        exe.subsystem = .windows;
+        const numbers = std.SemanticVersion.parse(version) catch @panic("bad version in build.zig.zon");
+        exe.root_module.addWin32ResourceFile(.{ .file = b.path("packaging/windows/zatrix.rc"), .flags = &.{
+            b.fmt("/dZATRIX_VERSION=\"{s}\"", .{version}),
+            b.fmt("/dZATRIX_NUMBERS={d},{d},{d},0", .{ numbers.major, numbers.minor, numbers.patch }),
+        } });
+    }
     b.installArtifact(exe);
     if (target.result.os.tag == .linux) for ([_][2][]const u8{
         .{ "desktop/org.zatrix.Zatrix.desktop", "share/applications/org.zatrix.Zatrix.desktop" },
