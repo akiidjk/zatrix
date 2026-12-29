@@ -14,6 +14,7 @@ pub fn build(b: *std.Build) void {
     const calls = b.option(enum { off, native }, "calls", "Voice and video calls: off, or native with the media helper zatrix-rtc-peer") orelse .off;
     const rtc_prefix = b.option([]const u8, "rtc-prefix", "Where native/rtc/CMakeLists.txt installed its adapters. Without it the helper has no media");
     const test_filters = b.option([]const []const u8, "test-filter", "Run only these tests") orelse &.{};
+    const test_shards = b.option(usize, "test-shards", "Split the tests over this many processes at the same time") orelse 1;
     const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize });
     const sdk = b.dependency("matrix_sdk", .{ .sqlite = true, .crypto = crypto_enabled, .target = target, .optimize = optimize });
     // Zig 0.17.0 panics in Dependency.module before retrying missing lazy SDK dependencies. All options
@@ -142,7 +143,23 @@ pub fn build(b: *std.Build) void {
     run_fast.addArgs(test_filters);
     run_fast.addPassthruArgs();
     b.step("test-fast", "Run the tests that need no helper program, filtered by the arguments after --").dependOn(&run_fast.step);
-    if (sidecars.items.len > 0) {
+    if (test_shards > 1) {
+        const sharded_tests = b.addTest(.{
+            .name = "test-sharded",
+            .root_module = modules[1],
+            .test_runner = .{ .path = b.path("src/test_runner.zig"), .mode = .simple },
+        });
+        const sharded_bin = if (sidecars.items.len > 0) withSidecars(b, sidecars.items, sharded_tests, "zatrix-test") else null;
+        for (0..test_shards) |shard| {
+            const run_shard = if (sharded_bin) |bin| b.addRunFile(bin) else b.addRunArtifact(sharded_tests);
+            run_shard.has_side_effects = true;
+            // One that has the terminal waits for the others that have it.
+            run_shard.expectExitCode(0);
+            run_shard.addArg(b.fmt("--shard={d}/{d}", .{ shard, test_shards }));
+            run_shard.addArgs(test_filters);
+            test_step.dependOn(&run_shard.step);
+        }
+    } else if (sidecars.items.len > 0) {
         const run_tests = b.addRunFile(withSidecars(b, sidecars.items, tests, "zatrix-test"));
         run_tests.enableTestRunnerMode();
         test_step.dependOn(&run_tests.step);

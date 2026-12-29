@@ -792,7 +792,8 @@ test "a bad helper costs the clip and little time" {
     if (builtin.os.tag == .windows) return;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const opened = "printf '\\1\\100\\0\\0\\0\\0\\0\\0\\0'\n";
+    // One that ends before it has the clip, 8 bytes of length and 4 more, fails too early.
+    const opened = "head -c 12 >/dev/null\nprintf '\\1\\100\\0\\0\\0\\0\\0\\0\\0'\n";
     for ([_]struct { opens: bool, script: Text }{
         .{ .opens = false, .script = "exit 0" },
         .{ .opens = false, .script = "exec sleep 60" },

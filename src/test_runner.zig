@@ -1,5 +1,6 @@
 //! Runs the tests whose names contain one of the arguments, or all without any. The runner of Zig
-//! filters when it compiles, so there each other filter costs a build. For `zig build test-fast`.
+//! filters when it compiles, so there each other filter costs a build. For `zig build test-fast`, and with
+//! `--shard=i/n` for the tests in several processes, each with every n-th test.
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
@@ -15,14 +16,60 @@ fn log(comptime level: std.log.Level, comptime scope: @EnumLiteral(), comptime f
     if (@backingInt(level) <= @backingInt(testing.log_level)) print("[" ++ @tagName(scope) ++ "] (" ++ @tagName(level) ++ "): " ++ format ++ "\n", args);
 }
 
+/// `--test-timeout` of Zig does not reach this runner. The slowest test takes seconds.
+const max_test_seconds = 5 * 60;
+/// Of `builtin.test_functions`, plus one. It changes with each test.
+var running: std.atomic.Value(usize) = .init(0);
+
+/// Ends the process when a test hangs, and names it.
+fn watch(io: std.Io) void {
+    var last: usize = 0;
+    var seconds: usize = 0;
+    while (true) {
+        std.Io.sleep(io, .fromSeconds(1), .awake) catch return;
+        const now = running.load(.monotonic);
+        seconds = if (now == last) seconds + 1 else 0;
+        last = now;
+        if (now == 0 or seconds < max_test_seconds) continue;
+        print("HANGS {s} (over {d} seconds)\n", .{ builtin.test_functions[now - 1].name, max_test_seconds });
+        std.process.exit(1);
+    }
+}
+
+const Shard = struct { index: usize, total: usize };
+
+fn parseShard(arg: []const u8) !?Shard {
+    const rest = std.mem.cutPrefix(u8, arg, "--shard=") orelse return null;
+    const slash = std.mem.findScalar(u8, rest, '/') orelse return error.InvalidShard;
+    const index = try std.fmt.parseInt(usize, rest[0..slash], 10);
+    const total = try std.fmt.parseInt(usize, rest[slash + 1 ..], 10);
+    if (total == 0 or index >= total) return error.InvalidShard;
+    return .{ .index = index, .total = total };
+}
+
 pub fn main(init: std.process.Init) !void {
-    const filters = (try init.minimal.args.toSlice(init.arena.allocator()))[1..];
+    const raw_args = (try init.minimal.args.toSlice(init.arena.allocator()))[1..];
+    var shard: ?Shard = null;
+    var filters: std.ArrayList([:0]const u8) = .empty;
+    for (raw_args) |arg| {
+        if (try parseShard(arg)) |parsed| {
+            shard = parsed;
+        } else {
+            try filters.append(init.arena.allocator(), arg);
+        }
+    }
     const progress = std.Progress.start(init.io, .{ .root_name = "Test" });
+    var matched: usize = 0;
     var passed: usize = 0;
     var skipped: usize = 0;
     var failed: usize = 0;
-    for (builtin.test_functions) |t| {
-        if (!matches(t.name, filters)) continue;
+    (try std.Thread.spawn(.{}, watch, .{init.io})).detach();
+    for (builtin.test_functions, 1..) |t, number| {
+        if (!matches(t.name, filters.items)) continue;
+        const idx = matched;
+        matched += 1;
+        if (shard) |s| if (idx % s.total != s.index) continue;
+        running.store(number, .monotonic);
         const node = progress.start(t.name, 0);
         defer node.end();
         testing.allocator_instance = .init(std.heap.page_allocator, .{ .canary = 0xc3a701ba, .check_write_after_free = true });
@@ -51,10 +98,14 @@ pub fn main(init: std.process.Init) !void {
         print("FAIL {s} ({d} leaks, {d} logged errors)\n", .{ t.name, leaks, errors });
     }
     progress.end();
-    print("{d} passed, {d} skipped, {d} failed\n", .{ passed, skipped, failed });
+    if (shard) |s| {
+        print("shard {d}/{d}: {d} passed, {d} skipped, {d} failed\n", .{ s.index + 1, s.total, passed, skipped, failed });
+    } else {
+        print("{d} passed, {d} skipped, {d} failed\n", .{ passed, skipped, failed });
+    }
     // A filter with a typing error must not look like a success.
-    if (passed + skipped + failed == 0) print("no test matches\n", .{});
-    if (failed > 0 or passed + skipped == 0) std.process.exit(1);
+    if (matched == 0) print("no test matches\n", .{});
+    if (failed > 0 or matched == 0) std.process.exit(1);
 }
 
 fn matches(name: []const u8, filters: []const [:0]const u8) bool {
