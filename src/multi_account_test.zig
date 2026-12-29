@@ -539,8 +539,10 @@ test "a link from outside opens in the only account that is in its room" {
             return std.mem.eql(u8, a.accounts.current().workspace.selected orelse "", alices_second);
         }
     }.call);
-    // Both are in this one, so nothing changes hands.
-    Accounts.openUrls(&app.accounts, &.{"matrix:roomid/shared:matrix.test"});
+    // Both are in this one, so nothing changes hands. A second start hands links over the same way.
+    Accounts.startedAgain(&app.accounts, "");
+    try expectEqual(null, app.accounts.link.get());
+    Accounts.startedAgain(&app.accounts, "matrix:roomid/shared:matrix.test");
     try app.wait("the shared room", {}, struct {
         fn call(a: *App, _: void) bool {
             return std.mem.eql(u8, a.accounts.current().workspace.selected orelse "", shared);

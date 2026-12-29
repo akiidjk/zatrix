@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Zatrix runs once for each data folder. Starting it again brings the window that is open to the front and hands over a link from the command line. If the running one does not answer within 10 seconds, the second start ends with an error and leaves the data alone. `--preview` and `--components` are not affected.
 - A click on your name below the room list opens your card: set whether you are online, edit your profile, copy your ID, switch the account or sign out.
 - **Invite people** opens a dialog that starts with the people you know, finds others by name or Matrix ID, and stays open for the next one. The page of a Space has it at the top.
 - **Details** beside the conversation is new: name, address and topic, a field to invite, the notifications of the room, shortcuts, who can join, and leaving.

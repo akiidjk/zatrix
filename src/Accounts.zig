@@ -406,6 +406,13 @@ pub fn openUrls(ctx: ?*anyopaque, urls: []const []const u8) void {
     if (self.link.holdLast(urls)) self.raise();
 }
 
+/// Zatrix was started again, with a link or an empty text. The window comes to the front either way.
+pub fn startedAgain(ctx: *anyopaque, link: []const u8) void {
+    const self: *Accounts = @ptrCast(@alignCast(ctx));
+    _ = self.link.holdLast(&.{link});
+    self.raise();
+}
+
 /// Settings… of the menu bar on macOS.
 pub fn askSettings(ctx: ?*anyopaque) void {
     const self: *Accounts = @ptrCast(@alignCast(ctx.?));

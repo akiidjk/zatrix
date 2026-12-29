@@ -48,27 +48,48 @@ pub fn main(init: nanoui.Init) !void {
         _ = iter.next();
         if (iter.next()) |arg| if (std.mem.eql(u8, arg, Picture.helper_flag)) return Picture.serve(gpa, init.io, iter.next() orelse return error.MissingArgument);
     }
-    const app = try nanoui.App.create(init, .{ .name = "Zatrix" });
-    defer app.destroy();
-    var accounts: Accounts = .{ .io = app.io };
-    const state = try accounts.addFirst();
     const env = if (nanoui.Init == std.process.Init) init.minimal.environ else init.environ;
     var vars = try env.createMap(gpa);
     defer vars.deinit();
-    state.data_root = vars.get("LOCALAPPDATA") orelse vars.get("XDG_DATA_HOME") orelse "";
-    const fallback = if (state.data_root.len == 0) try std.fs.path.join(gpa, &.{ vars.get("HOME") orelse "", ".local", "share" }) else null;
+    const known_root = vars.get("LOCALAPPDATA") orelse vars.get("XDG_DATA_HOME") orelse "";
+    const fallback = if (known_root.len == 0) try std.fs.path.join(gpa, &.{ vars.get("HOME") orelse "", ".local", "share" }) else null;
     defer if (fallback) |path| gpa.free(path);
-    if (fallback) |path| state.data_root = path;
-    accounts.data_root = state.data_root;
+    const data_root = fallback orelse known_root;
+    var is_preview = false;
+    var shows_components = false;
+    var forced_theme: ?usize = null;
+    var link: DeepLink.Pending = .{};
+    defer link.clear();
     var iter = try args.iterateAllocator(gpa);
     defer iter.deinit();
     while (iter.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--preview")) state.preview = true;
-        if (std.mem.eql(u8, arg, "--paper")) state.forced_theme = 1;
-        if (std.mem.eql(u8, arg, "--components")) state.components = true;
+        if (std.mem.eql(u8, arg, "--preview")) is_preview = true;
+        if (std.mem.eql(u8, arg, "--paper")) forced_theme = 1;
+        if (std.mem.eql(u8, arg, "--components")) shows_components = true;
         // NanoUI hands over only what has a `//`, and on macOS nothing of the command line.
-        if (DeepLink.isLink(arg)) accounts.link.hold(arg);
+        if (DeepLink.isLink(arg)) link.hold(arg);
     }
+    // Before anything opens the data folder, also NanoUI. Samples open none, and neither does the app
+    // where the path is not absolute.
+    var instance: ?SingleInstance = null;
+    if (!is_preview and !shows_components and std.fs.path.isAbsolute(data_root)) {
+        const io = std.Io.Threaded.global_single_threaded.io();
+        instance = SingleInstance.begin(io, data_root, link.get(), SingleInstance.default_patience) catch |err| switch (err) {
+            error.NotAnswering => std.process.fatal("Zatrix is already running with this data folder, but does not answer. Quit it and try again.", .{}),
+            else => std.process.fatal("Zatrix cannot lock its data folder, so it does not open it: {t}", .{err}),
+        } orelse return;
+    }
+    // After all that uses the data folder.
+    defer if (instance) |*held| held.end();
+    const app = try nanoui.App.create(init, .{ .name = "Zatrix" });
+    defer app.destroy();
+    var accounts: Accounts = .{ .io = app.io, .data_root = data_root };
+    if (link.get()) |text| accounts.link.hold(text);
+    const state = try accounts.addFirst();
+    state.data_root = data_root;
+    state.preview = is_preview;
+    state.components = shows_components;
+    state.forced_theme = forced_theme;
     app.options.ctx = &accounts;
     app.options.on_open_urls = Accounts.openUrls;
     app.options.on_settings = Accounts.askSettings;
@@ -114,6 +135,10 @@ pub fn main(init: nanoui.Init) !void {
     if (with_tray) tray.start();
     defer tray.stop();
     state.tray = &tray;
+    if (instance) |*held| held.listen(.{ .ctx = &accounts, .call = Accounts.startedAgain }) catch |err|
+        std.log.warn("A second start cannot reach this one: {t}", .{err});
+    // While the accounts can still take a link.
+    defer if (instance) |*held| held.silence();
     try app.run();
 }
 
@@ -125,6 +150,7 @@ const MessageText = @import("ui/MessageText.zig");
 const QrClient = @import("client/QrLogin.zig");
 const QrLogin = @import("ui/QrLogin.zig");
 const DeepLink = @import("client/DeepLink.zig");
+const SingleInstance = @import("SingleInstance.zig");
 const SoundHelper = @import("SoundHelper.zig");
 const NativeEngine = @import("calls/NativeEngine.zig");
 const CallController = @import("calls/Controller.zig");
@@ -1128,6 +1154,7 @@ test {
     _ = @import("space_avatars_test.zig");
     _ = @import("space_order_test.zig");
     _ = @import("deeplink_test.zig");
+    _ = SingleInstance;
     _ = @import("dialog_test.zig");
     _ = @import("z9_desktop_test.zig");
     _ = i18n;
