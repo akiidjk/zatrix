@@ -503,17 +503,40 @@ const windows = struct {
     }
 };
 
+const Room = enum { sandbox, system_decoder, landlock, open };
+
 /// Runs `act` in a process of its own. Null if a signal ended it.
-fn runIn(place: enum { sandbox, system_decoder, landlock, open }, act: *const fn () bool) !?bool {
+fn runIn(place: Room, act: *const fn () bool) !?bool {
+    // macOS does not support its frameworks after a fork without an exec, which the real helper has: they
+    // can crash or hang before the sandbox is there. That says nothing about it, so it is tried again.
+    for (0..10) |_| return runOnce(place, act) catch |err| if (err == error.NotReady) continue else return err;
+    return error.NotReady;
+}
+
+extern "c" fn alarm(seconds: c_uint) c_uint;
+
+fn runOnce(place: Room, act: *const fn () bool) !?bool {
+    const loads = place == .system_decoder and builtin.os.tag == .macos;
+    // Gets a byte once the decoders are loaded.
+    var ready: [2]std.c.fd_t = undefined;
+    if (loads and std.c.pipe(&ready) != 0) return error.SkipZigTest;
     const pid = std.c.fork();
     if (pid < 0) return error.SkipZigTest;
     if (pid == 0) {
+        if (loads) {
+            // A crash is not one of the test runner, which would report it as such.
+            const default: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
+            for ([_]std.posix.SIG{ .SEGV, .BUS, .ILL, .ABRT, .TRAP }) |signal| std.posix.sigaction(signal, &default, null);
+            _ = alarm(20);
+        }
         switch (place) {
             .sandbox => enter(.strict) catch std.c._exit(3),
             .system_decoder => if (builtin.os.tag == .macos) {
                 // What these keep open must not let more in.
                 const decoders = @import("VideoToolbox.zig");
                 if (decoders.Video.load() == null or decoders.Sound.load() == null) std.c._exit(3);
+                _ = alarm(0);
+                if (std.c.write(ready[1], "r", 1) != 1) std.c._exit(3);
                 enter(.strict) catch std.c._exit(3);
             } else enter(.system_decoder) catch std.c._exit(3),
             .landlock => {
@@ -526,6 +549,12 @@ fn runIn(place: enum { sandbox, system_decoder, landlock, open }, act: *const fn
     }
     var status: c_int = 0;
     while (std.c.waitpid(pid, &status, 0) < 0) {}
+    if (loads) {
+        _ = std.c.close(ready[1]);
+        defer _ = std.c.close(ready[0]);
+        var byte: [1]u8 = undefined;
+        if (std.c.read(ready[0], &byte, 1) != 1 and status & 0x7f != 0) return error.NotReady;
+    }
     if (status & 0x7f != 0) return null;
     return switch ((status >> 8) & 0xff) {
         0 => true,
