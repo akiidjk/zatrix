@@ -339,6 +339,7 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
         const actions: [2]?*Variant = if (can.actions) .{ api.g_variant_new_string(default_action), api.g_variant_new_string("Open") } else @splat(null);
         const hints = [_]?*Variant{
             hint("category", api.g_variant_new_string("im.received")),
+            hint("desktop-entry", api.g_variant_new_string(@import("app_id.zig").id)),
             if (note.sound) hint("sound-name", api.g_variant_new_string("message-new-instant")) else hint("suppress-sound", api.g_variant_new_boolean(1)),
         };
         const arguments = [_]?*Variant{

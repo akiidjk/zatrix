@@ -141,6 +141,10 @@ jobs:
           esac
           cp LICENSE README.md CHANGELOG.md "dist/stage/$NAME/"
           cp -r zig-out/share/licenses "dist/stage/$NAME/"
+          if [ "$OS" = linux ]; then
+            mkdir "dist/stage/$NAME/share"
+            cp -r zig-out/share/{applications,icons,metainfo} "dist/stage/$NAME/share/"
+          fi
           if [ "$OS" = windows ]; then
             (cd dist/stage && 7z a -tzip "../$NAME.zip" "$NAME")
           else

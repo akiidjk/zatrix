@@ -115,6 +115,11 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "zatrix", .root_module = modules[0] });
     if (target.result.os.tag == .windows) exe.subsystem = .windows;
     b.installArtifact(exe);
+    if (target.result.os.tag == .linux) for ([_][2][]const u8{
+        .{ "desktop/org.zatrix.Zatrix.desktop", "share/applications/org.zatrix.Zatrix.desktop" },
+        .{ "desktop/org.zatrix.Zatrix.metainfo.xml", "share/metainfo/org.zatrix.Zatrix.metainfo.xml" },
+        .{ "docs/logo.svg", "share/icons/hicolor/scalable/apps/org.zatrix.Zatrix.svg" },
+    }) |file| b.getInstallStep().dependOn(&b.addInstallFile(b.path(file[0]), file[1]).step);
     // The app looks for the helper beside itself, and has no calls without it.
     if (calls == .native) b.getInstallStep().dependOn(installRtcHelper(b, rtc_peer, null));
     b.step("rtc-peer", "Install the media helper for direct calls").dependOn(installRtcHelper(b, rtc_peer, null));

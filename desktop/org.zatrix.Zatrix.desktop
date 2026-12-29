@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Zatrix
+GenericName=Matrix Client
+GenericName[it]=Client Matrix
+Comment=Chat on the Matrix network
+Comment[it]=Chatta sulla rete Matrix
+Exec=zatrix
+Icon=org.zatrix.Zatrix
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=matrix;chat;messaging;
+StartupWMClass=org.zatrix.Zatrix
