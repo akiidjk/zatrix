@@ -57,6 +57,14 @@ The app reaches the network, the screen, the sound, and all devices, as Flatpak 
 
 A user installs each new version by hand, as there is no repository. **The manifest is not for Flathub**, which asks for a build from source and a manifest written by hand, so do not submit this one there.
 
+### The installer for Windows
+
+`packaging/windows/zatrix.iss` describes the installer, made with Inno Setup, which the runners of GitHub have. The release workflow makes it from the unpacked archive, installs it, runs Zatrix and removes it. It installs for the current user, without an administrator, and offers Zatrix for `matrix:` links without taking them from another program. Removing it leaves `%LOCALAPPDATA%\zatrix`, with the messages and keys.
+
+The icon, the version and the manifest in `zatrix.exe` come from `zatrix.rc` and `zatrix.manifest` beside it. After a change of the logo, draw `zatrix.ico` again with `packaging/windows/icon.sh`.
+
+The installer is not signed, so SmartScreen warns before it starts. After a release, [`wingetcreate`](https://github.com/microsoft/winget-create) makes the manifests for WinGet from the addresses of both installers. Zatrix is **not in WinGet yet**.
+
 ### Optional packages on Linux
 
 `.m4a` files play with GStreamer 1.x, which is loaded at runtime from the plugin folder beside `libgstreamer-1.0.so.0`. Without it, or without one of the plugins `isomp4`, `audioconvert`, `audioresample` and a decoder for AAC (`libav`, `fdkaac` or `faad`), these files offer only **Save as...**.

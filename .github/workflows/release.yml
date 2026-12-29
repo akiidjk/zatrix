@@ -221,6 +221,26 @@ jobs:
             flatpak install --user -y --noninteractive --bundle 'dist/$FILE'
             flatpak run --command=sh org.zatrix.Zatrix -ec 'zatrix --version; cd /tmp; zatrix --preview --nanoui-snapshot=smoke.png; test -s smoke.png'"
 
+      - name: Make the installer and run it
+        if: matrix.os == 'windows'
+        timeout-minutes: 10
+        env:
+          # Bash of Git would turn arguments such as /Q into paths.
+          MSYS2_ARG_CONV_EXCL: '*'
+        run: |
+          set -euo pipefail
+          ZON_VERSION="$(sed -n 's/^[[:space:]]*\.version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' build.zig.zon)"
+          SETUP="$(basename dist/zatrix_*.zip .zip)_setup"
+          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" /Q "/DVersion=$ZON_VERSION" "/DArch=$ARCH" \
+            "/DSource=$(cygpath -w "$PWD"/dist/check/zatrix_*)" "/O$(cygpath -w "$PWD/dist")" "/F$SETUP" 'packaging\windows\zatrix.iss'
+          "./dist/$SETUP.exe" /VERYSILENT /SUPPRESSMSGBOXES
+          INSTALLED="$(cygpath "$LOCALAPPDATA")/Programs/Zatrix"
+          test "$("$INSTALLED/zatrix.exe" --version)" = "zatrix $ZON_VERSION"
+          "$INSTALLED/unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES
+          # The uninstaller goes on as a copy of itself.
+          for _ in $(seq 30); do [ -e "$INSTALLED/zatrix.exe" ] || break; sleep 1; done
+          test ! -e "$INSTALLED/zatrix.exe"
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: archive-${{ matrix.os }}-${{ matrix.arch }}
