@@ -807,7 +807,7 @@ fn toggleVoice(self: *Workspace, room: Text) void {
         self.playback.stop();
         self.setStagedNotice(null);
     }
-    if (!self.voices.toggle(room)) self.setStagedNotice(self.t("The recording could not start."));
+    if (!self.voices.toggle(room, self.settings.calls.microphone.text())) self.setStagedNotice(self.t("The recording could not start."));
 }
 
 /// Why nothing can be attached now. A file can be attached again, but nothing brings back a voice message.

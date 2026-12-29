@@ -66,8 +66,52 @@ static void take_in(ma_device *device, void *out, const void *in, ma_uint32 fram
     self->take(self->user, in, frames);
 }
 
-// The microphone, in mono. `input` is a `Recorder.Input`. Also here every call can wait for the server.
-Device *zatrix_microphone_open(int input, void (*take_)(void *, const float *, uint32_t), void *user) {
+// The name of a device for its backend is text at the start of `ma_device_id`, whichever backend it is.
+static void write_id(ma_device_id *out, const char *id) {
+    memset(out, 0, sizeof *out);
+#ifdef _WIN32
+    for (size_t i = 0; id[i] && i + 1 < ma_countof(out->wasapi); i++) out->wasapi[i] = (unsigned char)id[i];
+#else
+    for (size_t i = 0; id[i] && i + 1 < sizeof out->pulse; i++) out->pulse[i] = id[i];
+#endif
+}
+
+static void read_id(char out[256], const ma_device_id *id) {
+    memset(out, 0, 256);
+#ifdef _WIN32
+    for (size_t i = 0; i + 1 < ma_countof(id->wasapi) && id->wasapi[i]; i++) out[i] = (char)id->wasapi[i];
+#else
+    memcpy(out, id->pulse, 255);
+#endif
+}
+
+// Calls `found` for each microphone (0) and speaker (1). Opens none of them, but can wait for the sound
+// server. Returns 0 without any backend, 1 for PulseAudio and 2 for another one.
+int zatrix_devices_list(void (*found)(void *user, int kind, const char *id, const char *name, int is_default), void *user) {
+    ma_context_config config = ma_context_config_init();
+    config.pulse.pApplicationName = "Zatrix";
+    ma_context context;
+    if (ma_context_init(backends + choices[0].first, choices[0].count, &config, &context) != MA_SUCCESS) return 0;
+    int backend = context.backend == ma_backend_pulseaudio ? 1 : 2;
+    ma_device_info *lists[2];
+    ma_uint32 counts[2];
+    if (ma_context_get_devices(&context, &lists[1], &counts[1], &lists[0], &counts[0]) == MA_SUCCESS) {
+        for (int kind = 0; kind < 2; kind++) for (ma_uint32 i = 0; i < counts[kind]; i++) {
+            char id[256];
+            read_id(id, &lists[kind][i].id);
+            // What a speaker plays is no microphone.
+            size_t length = strlen(id);
+            if (kind == 0 && backend == 1 && length > 8 && strcmp(id + length - 8, ".monitor") == 0) continue;
+            found(user, kind, id, lists[kind][i].name, lists[kind][i].isDefault);
+        }
+    }
+    ma_context_uninit(&context);
+    return backend;
+}
+
+// The microphone, in mono. `input` is a `Recorder.Input`. `id` is of `zatrix_devices_list`, or empty for the
+// default, which also takes the place of one that is gone. Every call can wait for the server here too.
+Device *zatrix_microphone_open(int input, const char *id, void (*take_)(void *, const float *, uint32_t), void *user) {
     Device *self = calloc(1, sizeof *self);
     if (!self) return NULL;
     self->take = take_;
@@ -78,6 +122,13 @@ Device *zatrix_microphone_open(int input, void (*take_)(void *, const float *, u
     config.sampleRate = rate;
     config.dataCallback = take_in;
     config.pUserData = self;
+    ma_device_id wanted;
+    if (*id) {
+        write_id(&wanted, id);
+        config.capture.pDeviceID = &wanted;
+        if (init(self, input, &config) == MA_SUCCESS) return self;
+        config.capture.pDeviceID = NULL;
+    }
     if (init(self, input, &config) == MA_SUCCESS) return self;
     free(self);
     return NULL;

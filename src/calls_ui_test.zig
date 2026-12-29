@@ -273,7 +273,7 @@ test "a voice call has a bar in the other rooms, and keeps recordings and clips 
     } else return error.Timeout;
     try press(t, "Record a voice message");
     try expect(ws.voices.recorder == null and t.hasText("Not possible during a call."));
-    try expect(ws.playback.is_blocked and !ws.voices.toggle(room));
+    try expect(ws.playback.is_blocked and !ws.voices.toggle(room, ""));
     // One call at a time.
     try app.base.open(room);
     try expect(!has(t, "Start a voice call"));
@@ -457,6 +457,9 @@ test "the settings show the devices, and the preview only runs while it is asked
     app.base.frame();
     app.base.frame();
     try expect(has(t, "Built-in camera") and !app.fake.isCapturing());
+    const found = app.fake.count(.enumerate);
+    try press(t, "Refresh devices");
+    try expect(app.fake.count(.enumerate) == found + 1 and has(t, "Built-in camera") and !app.fake.isCapturing());
     try press(t, "Headset");
     try expectEqualStrings("speaker-2", app.fake.selected.get(.speaker).?);
     try press(t, "Test microphone and camera");

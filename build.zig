@@ -1,7 +1,9 @@
 const std = @import("std");
 const math_ffi = @import("native/ratex/build_ffi.zig");
 
-/// A shared library that has to be beside the program.
+const Calls = enum { off, native };
+
+/// A library or a helper that has to be beside the program.
 const Sidecar = struct { name: []const u8, path: std.Build.LazyPath };
 
 pub fn build(b: *std.Build) void {
@@ -11,8 +13,8 @@ pub fn build(b: *std.Build) void {
     const math_enabled = b.option(bool, "math", "Draw formulas with RaTeX, which needs Rust. Without it they are lines of Unicode text") orelse false;
     const fuzz_rounds = b.option(usize, "fuzz-rounds", "Damaged sound files to try in the tests") orelse 300;
     const require_decoders = b.option(bool, "require-decoders", "Fail tests that need the decoders of the system instead of skipping them") orelse false;
-    const calls = b.option(enum { off, native }, "calls", "Voice and video calls: off, or native with the media helper zatrix-rtc-peer") orelse .off;
-    const rtc_prefix = b.option([]const u8, "rtc-prefix", "Where native/rtc/CMakeLists.txt installed its adapters. Without it the helper has no media");
+    const calls = b.option(Calls, "calls", "Voice and video calls: off, or native with the media helper zatrix-rtc-peer. Native on Linux, as the others cannot run it yet") orelse if (target.result.os.tag == .linux) Calls.native else Calls.off;
+    const rtc_prefix = b.option([]const u8, "rtc-prefix", "Where native/rtc/CMakeLists.txt installed the adapter for call rooms");
     const test_filters = b.option([]const []const u8, "test-filter", "Run only these tests") orelse &.{};
     const test_shards = b.option(usize, "test-shards", "Split the tests over this many processes at the same time") orelse 1;
     const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize });
@@ -45,7 +47,7 @@ pub fn build(b: *std.Build) void {
     // The names and keywords of the emojis are part of the binary.
     b.getInstallStep().dependOn(&b.addInstallFile(b.path("src/ui/emoji-LICENSE.txt"), "share/licenses/unicode/LICENSE.txt").step);
     const rtc_adapter = b.addTranslateC(.{ .root_source_file = b.path("native/rtc/common/adapter.h"), .target = target, .optimize = optimize }).createModule();
-    const rtc_peer = buildRtcHelper(b, "zatrix-rtc-peer", rtc_adapter, target, optimize, rtc_prefix);
+    const rtc_peer = buildRtcHelper(b, "zatrix-rtc-peer", rtc_adapter, target, optimize, null);
     // Without shared memory the other systems cannot run it.
     for ([_]*std.Build.Step.Options{ test_options, fast_options }) |options| {
         if (target.result.os.tag == .linux) options.addOptionPath("rtc_peer_exe", rtc_peer.getEmittedBin()) else options.addOption([]const u8, "rtc_peer_exe", "");
@@ -96,13 +98,16 @@ pub fn build(b: *std.Build) void {
     if (target.result.os.tag == .windows) exe.subsystem = .windows;
     b.installArtifact(exe);
     // The app looks for the helper beside itself, and has no calls without it.
-    if (calls == .native) b.getInstallStep().dependOn(installRtcHelper(b, rtc_peer, rtc_prefix));
-    b.step("rtc-peer", "Install the media helper for direct calls").dependOn(installRtcHelper(b, rtc_peer, rtc_prefix));
+    if (calls == .native) b.getInstallStep().dependOn(installRtcHelper(b, rtc_peer, null));
+    b.step("rtc-peer", "Install the media helper for direct calls").dependOn(installRtcHelper(b, rtc_peer, null));
     b.step("rtc-sfu", "Install the media helper for call rooms, which needs the LiveKit adapter in -Drtc-prefix").dependOn(if (rtc_prefix != null)
         installRtcHelper(b, buildRtcHelper(b, "zatrix-rtc-sfu", rtc_adapter, target, optimize, rtc_prefix), rtc_prefix)
     else
         &b.addFail("rtc-sfu needs -Drtc-prefix, see native/rtc/CMakeLists.txt").step);
-    const run_bin = withSidecars(b, sidecars.items, exe, "zatrix");
+    // `zig build run` starts the program from the cache, where the helper has to be beside it too.
+    var beside = sidecars.clone(b.allocator) catch @panic("OOM");
+    if (calls == .native) beside.append(b.allocator, .{ .name = rtc_peer.out_filename, .path = rtc_peer.getEmittedBin() }) catch @panic("OOM");
+    const run_bin = withSidecars(b, beside.items, exe, "zatrix");
     test_options.addOptionPath("helper_exe", run_bin);
     if (target.result.os.tag == .windows) {
         const sandbox_probe = b.addExecutable(.{ .name = "zatrix-sandbox-probe", .root_module = b.createModule(.{
@@ -124,13 +129,14 @@ pub fn build(b: *std.Build) void {
         }) });
         for ([_]*std.Build.Step.Options{ test_options, fast_options }) |options| options.addOptionPath("sandbox_probe", sandbox_probe.getEmittedBin());
     }
-    const run = if (sidecars.items.len > 0) b.addRunFile(run_bin) else b.addRunArtifact(exe);
+    const run = if (beside.items.len > 0) b.addRunFile(run_bin) else b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("run", "Open Zatrix").dependOn(&run.step);
     const check = b.step("check", "Check formatting and compile Zatrix");
     const fmt = b.addFmt(.{ .paths = &.{ b.path("src"), b.path("build.zig"), b.path("build.zig.zon"), b.path("native/ratex/build_ffi.zig") }, .check = true });
     check.dependOn(&fmt.step);
     check.dependOn(&exe.step);
+    if (calls == .native) check.dependOn(&rtc_peer.step);
     const tests = b.addTest(.{ .root_module = modules[1], .filters = test_filters });
     const test_step = b.step("test", "Run headless interaction tests");
     const fast_tests = b.addTest(.{
@@ -315,7 +321,7 @@ fn buildMath(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     return .{ .sidecar = .{ .name = spec.library, .path = library }, .linked = linked, .rpaths = spec.rpaths };
 }
 
-/// The host in Zig with an adapter in C++: a shared library in `prefix`, or else the scaffold for direct calls.
+/// The host with an adapter: that in C++ for call rooms, a shared library in `prefix`, or else the one for direct calls.
 fn buildRtcHelper(b: *std.Build, name: []const u8, adapter: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, prefix: ?[]const u8) *std.Build.Step.Compile {
     const module = b.createModule(.{
         .root_source_file = b.path("src/calls/rtc_helper_main.zig"),
@@ -328,10 +334,17 @@ fn buildRtcHelper(b: *std.Build, name: []const u8, adapter: *std.Build.Module, t
         module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ path, "lib" }) });
         module.linkSystemLibrary(b.fmt("{s}-adapter", .{name}), .{ .use_pkg_config = .no });
         module.addRPathSpecial(if (target.result.os.tag == .macos) "@loader_path/../lib" else "$ORIGIN/../lib");
-    } else module.addCSourceFile(.{
-        .file = b.path("native/rtc/peer/peer_connection.cpp"),
-        .flags = &.{ "-std=c++20", "-Wall", "-Wextra", "-Werror", "-fno-exceptions", "-fno-rtti" },
-    });
+    } else {
+        module.addObject(b.addObject(.{ .name = "zatrix-rtc-peer-adapter", .root_module = b.createModule(.{
+            .root_source_file = b.path("src/calls/rtc_peer_adapter.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "rtc_adapter", .module = adapter }},
+        }) }));
+        module.addIncludePath(b.dependency("miniaudio", .{}).path("."));
+        module.addCSourceFile(.{ .file = b.path("src/speaker.c"), .flags = speaker_flags });
+    }
     return b.addExecutable(.{ .name = name, .root_module = module });
 }
 
@@ -374,6 +387,8 @@ fn buildWebp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     return b.addLibrary(.{ .name = "webpdecoder", .root_module = module });
 }
 
+const speaker_flags: []const []const u8 = &.{ "-fno-sanitize=all", "-DNDEBUG" };
+
 /// libopus, and miniaudio. In the decoders, which read what others send, undefined
 /// behavior stops the process in every mode. That is the helper. `speaker.c` runs in the app, which has to
 /// go on, and gets only samples that were checked, so it has neither those traps nor assertions.
@@ -386,7 +401,7 @@ fn buildSound(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
     module.addIncludePath(miniaudio.path("."));
     for ([_][]const u8{ ".", "include", "celt", "silk", "silk/float" }) |path| module.addIncludePath(opus.path(path));
     module.addCSourceFile(.{ .file = b.path("src/sound.c") });
-    module.addCSourceFile(.{ .file = b.path("src/speaker.c"), .flags = &.{ "-fno-sanitize=all", "-DNDEBUG" } });
+    module.addCSourceFile(.{ .file = b.path("src/speaker.c"), .flags = speaker_flags });
     if (target.result.os.tag == .macos and !target.query.isNative()) {
         if (std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result)) |sdk| {
             module.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
