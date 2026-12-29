@@ -21,7 +21,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/preview-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/preview-light.png">
-  <img src="docs/preview-dark.png" alt="Zatrix desktop workspace preview" width="840">
+  <img src="docs/preview-dark.png" alt="Zatrix with a room, its Space, and an open thread" width="840">
 </picture>
 
 </div>
