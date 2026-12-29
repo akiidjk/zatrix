@@ -1,0 +1,38 @@
+# The .flatpak of a release, made from an unpacked Linux archive in `archive`. See docs/release.md.
+# Not for Flathub: it wants a build from source and a manifest that a person wrote.
+id: org.zatrix.Zatrix
+branch: stable
+runtime: org.gnome.Platform
+runtime-version: '51'
+# Nothing is compiled, so the runtime is enough.
+sdk: org.gnome.Platform
+command: zatrix
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  # The camera for calls. Flatpak has no narrower one for /dev/video*.
+  - --device=all
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.kde.StatusNotifierWatcher
+  # The name of the tray icon has the process number, which is always 2 in here.
+  - --own-name=org.kde.StatusNotifierItem-2-1
+build-options:
+  no-debuginfo: true
+  strip: false
+modules:
+  - name: zatrix
+    buildsystem: simple
+    build-commands:
+      # The binary looks for its libraries and the media helper beside itself.
+      - install -Dm755 -t /app/lib/zatrix zatrix zatrix-rtc-peer libmatrix_crypto.so libzatrix_math.so
+      - mkdir -p /app/bin /app/share/licenses/org.zatrix.Zatrix
+      - ln -s /app/lib/zatrix/zatrix /app/bin/zatrix
+      - cp -r share/. /app/share/
+      - cp -r LICENSE licenses/. /app/share/licenses/org.zatrix.Zatrix/
+    sources:
+      - type: dir
+        path: archive

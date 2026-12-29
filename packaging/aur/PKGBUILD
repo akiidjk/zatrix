@@ -1,0 +1,36 @@
+# Maintainer: akiidjk <https://github.com/akiidjk>
+# Not published yet. After a release: set pkgver, run updpkgsums, see docs/release.md.
+pkgname=zatrix-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Native desktop client for the Matrix network'
+arch=(x86_64 aarch64)
+url='https://github.com/akiidjk/zatrix'
+license=(AGPL-3.0-only)
+depends=(glibc gcc-libs gtk4 hicolor-icon-theme)
+optdepends=(
+  'libsecret: remember the session of this device'
+  'enchant: check the spelling, with a dictionary such as hunspell-en_us'
+  'gst-plugins-good: M4A files, videos and calls'
+  'gst-libav: M4A files, and videos in H.264 and HEVC'
+  'gst-plugins-bad: calls, and videos in AV1'
+  'libnice: calls'
+)
+provides=(zatrix)
+conflicts=(zatrix)
+options=(!strip !debug)
+source_x86_64=("$url/releases/download/v$pkgver/zatrix_${pkgver}_linux_amd64.tar.gz")
+source_aarch64=("$url/releases/download/v$pkgver/zatrix_${pkgver}_linux_arm64.tar.gz")
+# Of no file, so that a build without updpkgsums fails.
+sha256sums_x86_64=('0000000000000000000000000000000000000000000000000000000000000000')
+sha256sums_aarch64=('0000000000000000000000000000000000000000000000000000000000000000')
+
+package() {
+  cd zatrix_"$pkgver"_linux_*/
+  # The binary looks for its libraries and the media helper beside itself.
+  install -Dm755 -t "$pkgdir/usr/lib/zatrix" zatrix zatrix-rtc-peer libmatrix_crypto.so libzatrix_math.so
+  install -d "$pkgdir/usr/bin" "$pkgdir/usr/share/licenses/$pkgname"
+  ln -s /usr/lib/zatrix/zatrix "$pkgdir/usr/bin/zatrix"
+  cp -r share "$pkgdir/usr/"
+  cp -r LICENSE licenses/. "$pkgdir/usr/share/licenses/$pkgname/"
+}

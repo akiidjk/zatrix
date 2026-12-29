@@ -187,6 +187,40 @@ jobs:
           ./zatrix --preview --nanoui-snapshot=smoke.png
           test -s smoke.png
 
+      - name: Make the packages and install them
+        if: matrix.os == 'linux'
+        timeout-minutes: 10
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^[[:space:]]*\.version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' build.zig.zon)"
+          export VERSION
+          ARCHIVE="$(echo "$PWD"/dist/zatrix_*.tar.gz)"
+          for PACKAGER in deb rpm; do
+            (cd dist/check/zatrix_* && go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2 package \
+              --config "$GITHUB_WORKSPACE/packaging/nfpm.yaml" --packager "$PACKAGER" --target "${ARCHIVE%.tar.gz}.$PACKAGER")
+          done
+          # Zatrix loads GTK at runtime, so only the snapshot shows that the dependencies suffice.
+          CHECK='test "$(zatrix --version)" = "zatrix $VERSION" && cd /tmp && zatrix --preview --nanoui-snapshot=smoke.png && test -s smoke.png'
+          docker run --rm -e VERSION -e DEBIAN_FRONTEND -v "$PWD/dist:/dist:ro" ubuntu:22.04 sh -ec \
+            "apt-get update -q; apt-get install -yq --no-install-recommends /dist/zatrix_*.deb; $CHECK"
+          docker run --rm -e VERSION -v "$PWD/dist:/dist:ro" fedora:latest sh -ec \
+            "dnf -yq --setopt=install_weak_deps=False install /dist/zatrix_*.rpm; $CHECK"
+
+      - name: Make the Flatpak and install it
+        if: matrix.os == 'linux'
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          FILE="$(basename dist/zatrix_*.tar.gz .tar.gz).flatpak"
+          # Flatpak of Ubuntu 22.04 is too old for the runtime.
+          docker run --rm --privileged -e FILE -v "$PWD:/src" -w /src fedora:latest sh -ec "
+            dnf -yq install flatpak flatpak-builder
+            packaging/flatpak/build.sh dist/check/zatrix_* 'dist/$FILE'
+            flatpak install --user -y --noninteractive --bundle 'dist/$FILE'
+            flatpak run --command=sh org.zatrix.Zatrix -ec 'zatrix --version; cd /tmp; zatrix --preview --nanoui-snapshot=smoke.png; test -s smoke.png'"
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: archive-${{ matrix.os }}-${{ matrix.arch }}
@@ -236,7 +270,7 @@ jobs:
         run: |
           set -euo pipefail
           cat > notes.md <<NOTES
-          Prebuilt archives with end-to-end encryption (experimental) for Linux (glibc 2.35 or later), macOS and Windows, on x86_64 (amd64) and aarch64 (arm64). Keep the files of an archive together.
+          Prebuilt archives with end-to-end encryption (experimental) for Linux (glibc 2.35 or later), macOS and Windows, on x86_64 (amd64) and aarch64 (arm64). Keep the files of an archive together. The \`.deb\` is for Debian 12, Ubuntu 22.04 and later, the \`.rpm\` for Fedora, and the \`.flatpak\` for any distribution with Flatpak.
 
           Verify a download:
 

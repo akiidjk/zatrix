@@ -32,7 +32,30 @@ desktop-file-validate desktop/org.zatrix.Zatrix.desktop
 appstreamcli validate desktop/org.zatrix.Zatrix.metainfo.xml
 ```
 
-The desktop file does not register `matrix:` links yet.
+The desktop file offers Zatrix for `matrix:` links. The archive alone registers nothing: that takes a package, or a copy of the file in `~/.local/share/applications` with `zatrix` in the `PATH`.
+
+### Packages for Linux
+
+`packaging/nfpm.yaml` describes the `.deb` and the `.rpm`. The release workflow makes both from the unpacked archive with [nfpm](https://nfpm.goreleaser.com), and installs them in a container of Ubuntu 22.04 and one of Fedora. The files go to `/usr/lib/zatrix`, with a link in `/usr/bin`. Zatrix loads GTK and all below at runtime, so a new library of the system has to be added to the dependencies by hand.
+
+There is no package repository: a user installs each new version by hand.
+
+`packaging/aur/PKGBUILD` is for `zatrix-bin` in the AUR, which is **not published yet**. After a release, set `pkgver`, then:
+
+```sh
+updpkgsums && makepkg -si && namcap PKGBUILD ./*.pkg.tar.zst
+makepkg --printsrcinfo > .SRCINFO
+```
+
+The two files go to the repository of the AUR. Until `updpkgsums` ran, the checksums match no file and the build fails. A version such as `0.2.0-rc.1` cannot be a `pkgver`, so only full releases go there.
+
+### Flatpak
+
+`packaging/flatpak/build.sh` makes a `.flatpak` from the unpacked archive, and the release workflow installs and runs it. The runtime of GNOME has GTK, the codecs, libnice and the dictionaries, so nothing has to be installed beside it. When GNOME ends the support of that runtime, about a year after its release, raise `runtime-version` in the manifest.
+
+The app reaches the network, the screen, the sound, and all devices, as Flatpak has no permission for cameras alone. It reaches no files but those that the user picks. Its data is in `~/.var/app/org.zatrix.Zatrix`, so it does not share a session with another Zatrix on the same system.
+
+A user installs each new version by hand, as there is no repository. **The manifest is not for Flathub**, which asks for a build from source and a manifest written by hand, so do not submit this one there.
 
 ### Optional packages on Linux
 
