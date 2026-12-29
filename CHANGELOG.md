@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Releases have an installer for Windows, which needs no administrator and offers Zatrix for `matrix:` links. The program has an icon and a version now.
 - Releases have a `.deb` for Debian 12, Ubuntu 22.04 and later, and an `.rpm` for Fedora, and a `.flatpak` for the others, beside the archives.
 - On macOS, releases hold `Zatrix.app` instead of a bare binary. It has an icon, desktop notifications and opens `matrix:` links. The program is in `Zatrix.app/Contents/MacOS/zatrix`.
 - On Linux, the desktop file of Zatrix offers it for `matrix:` links in browsers and other programs.

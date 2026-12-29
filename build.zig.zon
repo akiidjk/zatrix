@@ -27,6 +27,6 @@
         },
     },
     .minimum_zig_version = "0.17.0",
-    .paths = .{ "build.zig", "build.zig.zon", "desktop", "docs/logo.svg", "native/licenses", "native/ratex", "src", "LICENSE", "README.md" },
+    .paths = .{ "build.zig", "build.zig.zon", "desktop", "docs/logo.svg", "native/licenses", "native/ratex", "packaging/windows", "src", "LICENSE", "README.md" },
     .fingerprint = 0xe6e073ecd5da9557,
 }
