@@ -149,8 +149,9 @@ fn welcome(c: *ui.Context, sys: design.System, compact: bool, data: Data, action
         const find = ui.div(c).row().wFull().px(14).py(11).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
         defer find.end();
         design.icon(c, .search, 16, tk.on_surface_variant);
-        ui.text(c, sys.t("Go to a room or a person"), .{ .size = 13, .color = tk.on_surface_variant });
-        ui.spacer(c);
+        const prompt = ui.div(c).row().grow().minW(0);
+        ui.text(c, sys.t("Go to a room or a person"), .{ .size = 13, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        prompt.end();
         design.kbdTag(c, sys, sys.keys("K"));
         ui.access.describe(c, find.index, .{ .role = .button, .label = sys.t("Go to a room or a person") });
         if (c.interact(find.index, .{ .focusable = true }).clicked) action.* = .find;
