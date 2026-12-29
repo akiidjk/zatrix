@@ -191,13 +191,13 @@ const Socket = struct {
     /// All until the other side ends. Null if that takes too long, or does not fit.
     fn receive(io: Io, stream: net.Stream, buffer: []u8, wait_ms: u31) ?Text {
         const deadline = Io.Clock.awake.now(io).addDuration(.fromMilliseconds(wait_ms));
+        // `Stream.read` does not compile with Zig 0.17.0.
+        var reader = stream.reader(io, &.{});
         var len: usize = 0;
         while (len < buffer.len) {
             if (!isReady(stream.socket.handle, millisUntil(io, deadline))) return null;
             var parts: [1][]u8 = .{buffer[len..]};
-            const count = stream.read(io, &parts) catch return null;
-            if (count == 0) return buffer[0..len];
-            len += count;
+            len += reader.interface.readVec(&parts) catch |err| return if (err == error.EndOfStream) buffer[0..len] else null;
         }
         return null;
     }
