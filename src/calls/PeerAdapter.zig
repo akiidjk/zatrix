@@ -520,15 +520,15 @@ fn startCamera(session: *Session) void {
     else
         &.{ raw ++ shape ++ both, raw_any ++ shape ++ both };
 
-    // First, as pictures of an unknown track are dropped.
-    self.host.track_added.?(self.host.ctx, session.id, session.own.track, c.ZRTC_TRACK_CAMERA, toC(""), true, toC(stream_name));
     for (candidates) |description| {
         const source = gst.parseBin(description) orelse continue;
         if (!is_test) gst.setText(source, "device", "device", path.get().ptr);
         connectScreen(source, &session.own);
+        // First, as pictures of an unknown track are dropped.
+        self.host.track_added.?(self.host.ctx, session.id, session.own.track, c.ZRTC_TRACK_CAMERA, toC(""), true, toC(stream_name));
         if (startSource(session, &session.camera, source)) return;
+        self.host.track_removed.?(self.host.ctx, session.id, session.own.track);
     }
-    self.host.track_removed.?(self.host.ctx, session.id, session.own.track);
     refuse(session, c.ZRTC_TRACK_CAMERA);
 }
 
