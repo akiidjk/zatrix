@@ -18,6 +18,8 @@ fn log(comptime level: std.log.Level, comptime scope: @EnumLiteral(), comptime f
 
 /// `--test-timeout` of Zig does not reach this runner. The slowest test takes seconds.
 const max_test_seconds = 5 * 60;
+/// Some waits on macOS never end, and the test fails long after. By then nothing shows what they wait for.
+const slow_test_seconds = 10;
 /// Of `builtin.test_functions`, plus one. It changes with each test.
 var running: std.atomic.Value(usize) = .init(0);
 
@@ -30,10 +32,20 @@ fn watch(io: std.Io) void {
         const now = running.load(.monotonic);
         seconds = if (now == last) seconds + 1 else 0;
         last = now;
+        if (now != 0 and seconds == slow_test_seconds and builtin.os.tag == .macos) sample(io, builtin.test_functions[now - 1].name);
         if (now == 0 or seconds < max_test_seconds) continue;
         print("HANGS {s} (over {d} seconds)\n", .{ builtin.test_functions[now - 1].name, max_test_seconds });
         std.process.exit(1);
     }
+}
+
+/// Prints where all threads are. The runners of GitHub need no password; elsewhere it may print nothing.
+fn sample(io: std.Io, name: []const u8) void {
+    print("SLOW {s} (over {d} seconds)\n", .{ name, slow_test_seconds });
+    var buffer: [16]u8 = undefined;
+    const pid = std.fmt.bufPrint(&buffer, "{d}", .{std.c.getpid()}) catch return;
+    var child = std.process.spawn(io, .{ .argv = &.{ "sudo", "-n", "sample", pid, "1", "-file", "/dev/stderr" }, .stdin = .ignore, .stdout = .ignore }) catch return;
+    _ = child.wait(io) catch {};
 }
 
 const Shard = struct { index: usize, total: usize };
