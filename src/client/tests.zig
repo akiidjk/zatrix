@@ -1371,7 +1371,7 @@ test "invites come from stripped state and survive a restart from the cache" {
         const invites = p.worker.rooms.invites;
         try std.testing.expectEqual(@as(usize, 2), invites.len);
         const dm, const space = if (std.mem.eql(u8, invites[0].room_id, "!dm:matrix.test")) .{ invites[0], invites[1] } else .{ invites[1], invites[0] };
-        try std.testing.expectEqualStrings("!dm:matrix.test", dm.title);
+        try std.testing.expectEqualStrings("bob", dm.title);
         try std.testing.expectEqualStrings(bob, dm.inviter.?);
         try std.testing.expect(dm.is_direct and dm.encrypted and !dm.is_space);
         try std.testing.expectEqualStrings("Team", space.title);

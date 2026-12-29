@@ -27,6 +27,41 @@ pub fn ruleset(a: std.mem.Allocator, store: *const matrix.SyncStore) error{OutOf
     return push_rules.Ruleset.parse(doc.value.object.get("content") orelse return null) catch null;
 }
 
+/// The rules that the specification gives a new account, for as long as the server sent none. Only
+/// those that decide about invites, mentions and messages.
+pub fn defaults(a: std.mem.Allocator, own_user: Text) error{OutOfMemory}!push_rules.Ruleset {
+    const sound: []const push_rules.Action = &.{ .notify, .{ .sound = "default" } };
+    const body = try std.json.Stringify.valueAlloc(a, .{ .global = .{
+        .override = .{
+            defaultRule(".m.rule.suppress_notices", &.{}, &.{.{ .event_match = .{ .key = "content.msgtype", .pattern = "m.notice" } }}),
+            defaultRule(".m.rule.invite_for_me", sound, &.{ typeIs("m.room.member"), .{ .event_match = .{ .key = "content.membership", .pattern = "invite" } }, .{ .event_match = .{ .key = "state_key", .pattern = own_user } } }),
+            defaultRule(".m.rule.is_user_mention", sound, &.{.{ .event_property_contains = .{ .key = "content.m\\.mentions.user_ids", .value = .{ .string = own_user } } }}),
+            defaultRule(".m.rule.suppress_edits", &.{}, &.{.{ .event_property_is = .{ .key = "content.m\\.relates_to.rel_type", .value = .{ .string = "m.replace" } } }}),
+        },
+        .underride = .{
+            defaultRule(".m.rule.encrypted_room_one_to_one", sound, &.{ .{ .room_member_count = "2" }, typeIs("m.room.encrypted") }),
+            defaultRule(".m.rule.room_one_to_one", sound, &.{ .{ .room_member_count = "2" }, typeIs("m.room.message") }),
+            defaultRule(".m.rule.message", &.{.notify}, &.{typeIs("m.room.message")}),
+            defaultRule(".m.rule.encrypted", &.{.notify}, &.{typeIs("m.room.encrypted")}),
+        },
+    } }, .{});
+    const doc = matrix.parseJson(a, body) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => unreachable,
+    };
+    return push_rules.Ruleset.parse(doc.value) catch unreachable;
+}
+
+fn typeIs(event_type: Text) push_rules.Condition {
+    return .{ .event_match = .{ .key = "type", .pattern = event_type } };
+}
+
+const DefaultRule = struct { rule_id: Text, default: bool = true, enabled: bool = true, actions: []const push_rules.Action, conditions: []const push_rules.Condition };
+
+fn defaultRule(id: Text, actions: []const push_rules.Action, conditions: []const push_rules.Condition) DefaultRule {
+    return .{ .rule_id = id, .actions = actions, .conditions = conditions };
+}
+
 pub fn mode(rules: push_rules.Ruleset, room_id: Text) Mode {
     var overrides = rules.iterator(.override);
     while (overrides.next()) |rule| if (rule.enabled and mutes(rule, room_id)) return .mute;

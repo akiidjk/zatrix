@@ -1,5 +1,5 @@
 //! The parts of the room list: which one a room is in, their order, which are folded, and the dialog
-//! that names a new one.
+//! that names, renames and deletes one of the user's own.
 const std = @import("std");
 const i18n = @import("../i18n.zig");
 const ui = @import("nanoui").ui;
@@ -40,6 +40,11 @@ pub const Section = struct {
         if (room.favourite) return .{ .kind = .favourites };
         if (room.low_priority) return .{ .kind = .low_priority };
         if (room.tags.len > 0) return .{ .kind = .custom, .tag = room.tags[0] };
+        return natural(room);
+    }
+
+    /// Where a room is that nobody put anywhere.
+    pub fn natural(room: Inbox.Room) Section {
         return .{ .kind = if (isDirect(room)) .direct else .rooms };
     }
 
@@ -67,6 +72,37 @@ pub fn isDirect(room: Inbox.Room) bool {
 }
 
 const movable = 4;
+const max_created = 16;
+
+/// The name of a section that the user made here. The settings keep it, as no room may have its tag yet.
+pub const Name = struct {
+    pub const max = 64;
+
+    len: u8 = 0,
+    bytes: [max]u8 = @splat(0),
+
+    fn of(name: Text) ?Name {
+        if (name.len == 0 or name.len > max) return null;
+        var result: Name = .{ .len = @intCast(name.len) };
+        @memcpy(result.bytes[0..name.len], name);
+        return result;
+    }
+
+    pub fn text(self: *const Name) Text {
+        return self.bytes[0..self.len];
+    }
+
+    pub fn jsonStringify(self: *const Name, w: anytype) !void {
+        try w.write(self.text());
+    }
+
+    /// An unusable name leaves its place free.
+    pub fn jsonParseFromValue(a: std.mem.Allocator, value: std.json.Value, _: std.json.ParseOptions) !Name {
+        if (value != .string) return .{};
+        const tag = try Rooms.customTag(a, value.string) orelse return .{};
+        return of(Rooms.tagName(tag)) orelse .{};
+    }
+};
 
 /// What the settings keep.
 pub const Choices = struct {
@@ -75,6 +111,9 @@ pub const Choices = struct {
     /// Hashes of the folded sections, the newest last. 0 is a free place.
     // ponytail: the oldest of more than 32 opens again.
     folded: [32]u32 = @splat(0),
+    /// The sections that the user made here, which stay without a room. An empty name is a free place.
+    // ponytail: shared by all accounts of this device, like every other setting.
+    created: [max_created]Name = @splat(.{}),
 
     /// The file can be damaged or edited by hand.
     pub fn valid(self: Choices) Choices {
@@ -106,6 +145,39 @@ pub const Choices = struct {
         } else self.folded[self.folded.len - 1] = hash;
     }
 
+    /// Puts `kind` where `target` is now.
+    pub fn place(self: *Choices, kind: Kind, target: Kind) void {
+        const from = std.mem.findScalar(Kind, &self.order, kind) orelse return;
+        const to = std.mem.findScalar(Kind, &self.order, target) orelse return;
+        const step: isize = if (to > from) 1 else -1;
+        var at: isize = @intCast(from);
+        while (at != @as(isize, @intCast(to))) : (at += step) std.mem.swap(Kind, &self.order[@intCast(at)], &self.order[@intCast(at + step)]);
+    }
+
+    /// Keeps the section without a room. False if there are too many.
+    pub fn create(self: *Choices, tag: Text) bool {
+        const name = Name.of(Rooms.tagName(tag)) orelse return false;
+        var free: ?*Name = null;
+        for (&self.created) |*known| {
+            if (std.meta.eql(known.*, name)) return true;
+            if (known.len == 0 and free == null) free = known;
+        }
+        (free orelse return false).* = name;
+        return true;
+    }
+
+    pub fn isCreated(self: *const Choices, tag: Text) bool {
+        return for (&self.created) |*known| {
+            if (known.len > 0 and std.mem.eql(u8, known.text(), Rooms.tagName(tag))) break true;
+        } else false;
+    }
+
+    pub fn forget(self: *Choices, tag: Text) void {
+        for (&self.created) |*known| if (known.len > 0 and std.mem.eql(u8, known.text(), Rooms.tagName(tag))) {
+            known.* = .{};
+        };
+    }
+
     /// Whether the section `x` is above `y`.
     pub fn isBefore(self: Choices, x: Section, y: Section) bool {
         if (x.kind != y.kind) {
@@ -116,9 +188,10 @@ pub const Choices = struct {
     }
 };
 
-/// Every tag that the user made and some room has, sorted.
-pub fn customTags(a: std.mem.Allocator, rooms: []const Inbox.Room) error{OutOfMemory}![]const Text {
+/// Every tag that the user made, sorted: those that some room has, and the sections made here.
+pub fn customTags(a: std.mem.Allocator, rooms: []const Inbox.Room, choices: *const Choices) error{OutOfMemory}![]const Text {
     var found: std.ArrayList(Text) = .empty;
+    for (&choices.created) |*name| if (name.len > 0) try found.append(a, try std.mem.concat(a, u8, &.{ "u.", name.text() }));
     for (rooms) |room| next: for (room.tags) |tag| {
         for (found.items) |known| if (std.mem.eql(u8, known, tag)) continue :next;
         try found.append(a, tag);
@@ -132,7 +205,7 @@ pub fn settings(c: *ui.Context, sys: design.System, choices: *Choices) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
     ui.text(c, sys.t("Room list"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-    ui.text(c, sys.t("Low priority is always last. Click a heading in the list to fold its rooms."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, sys.t("Low priority is always last. Click a heading in the list to fold its rooms, or drag it to another place."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
     for (choices.order, 0..) |kind, index| {
         ui.key(c, c.print("section-order:{t}", .{kind}));
         const row = ui.div(c).row().wFull().itemsCenter().gap(4);
@@ -148,44 +221,102 @@ pub fn settings(c: *ui.Context, sys: design.System, choices: *Choices) void {
     }
 }
 
-/// The room that gets the new section, while the dialog is open.
-room: ?[]u8 = null,
+const Question = union(enum) {
+    /// For the room that gets it, or for none yet.
+    create: ?[]u8,
+    /// The tag of the section.
+    rename: []u8,
+    delete: []u8,
+};
+
+pub const Answer = union(enum) {
+    create: struct { room: ?Text, tag: Text },
+    rename: struct { from: Text, to: Text },
+    delete: Text,
+};
+
+/// What the open dialog asks.
+question: ?Question = null,
 name: ui.TextBuffer = .{},
 
+pub fn isOpen(self: *const Sections) bool {
+    return self.question != null;
+}
+
+fn drop(self: *Sections) void {
+    switch (self.question orelse return) {
+        .create => |room| if (room) |id| gpa.free(id),
+        .rename, .delete => |tag| gpa.free(tag),
+    }
+    self.question = null;
+}
+
 pub fn deinit(self: *Sections) void {
-    if (self.room) |id| gpa.free(id);
+    self.drop();
     self.name.deinit();
     self.* = .{};
 }
 
-pub fn open(self: *Sections, c: *ui.Context, room: Text) void {
-    const copy = gpa.dupe(u8, room) catch return;
-    if (self.room) |id| gpa.free(id);
-    self.room = copy;
-    self.name.set("");
-    self.name.focus();
+/// Asks for the name of a new section, which `room` goes into.
+pub fn open(self: *Sections, c: *ui.Context, room: ?Text) void {
+    self.ask(c, .{ .create = if (room) |id| gpa.dupe(u8, id) catch return else null }, "");
+}
+
+pub fn openRename(self: *Sections, c: *ui.Context, tag: Text) void {
+    self.ask(c, .{ .rename = gpa.dupe(u8, tag) catch return }, Rooms.tagName(tag));
+}
+
+pub fn openDelete(self: *Sections, c: *ui.Context, tag: Text) void {
+    self.ask(c, .{ .delete = gpa.dupe(u8, tag) catch return }, "");
+}
+
+fn ask(self: *Sections, c: *ui.Context, question: Question, name: Text) void {
+    self.drop();
+    self.question = question;
+    self.name.set(name);
+    if (question != .delete) self.name.focus();
     c.changed = true;
 }
 
 pub fn close(self: *Sections, c: *ui.Context) void {
-    if (self.room) |id| gpa.free(id);
-    self.room = null;
+    self.drop();
     c.changed = true;
 }
 
-/// The tag of the new section, in the memory of the frame, once the user made it.
-pub fn view(self: *Sections, c: *ui.Context, sys: design.System) ?Text {
-    var dialog = Dialog.begin(c, sys, .{ .key = "new-section", .title = sys.t("New section") });
+/// What the user decided, in the memory of the dialog and the frame. The caller closes it then.
+pub fn view(self: *Sections, c: *ui.Context, sys: design.System) ?Answer {
+    const question = self.question orelse return null;
+    var dialog = Dialog.begin(c, sys, .{ .key = "new-section", .title = switch (question) {
+        .create => sys.t("New section"),
+        .rename => sys.t("Rename section"),
+        .delete => sys.t("Delete section?"),
+    } });
     defer dialog.end();
-    const tag = Rooms.customTag(c.alloc(), self.name.text()) catch null;
-    const is_empty = std.mem.trim(u8, self.name.text(), " \t\r\n").len == 0;
-    const entered = Dialog.field(c, sys, &self.name, sys.t("Name"), sys.t("Work"), if (tag == null and !is_empty) sys.t("This name is too long or has characters that do not fit.") else null);
-    ui.text(c, sys.t("Your other devices get it too. It is there as long as a room is in it."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    if (question == .delete) {
+        ui.text(c, sys.fmt(c, "{s} goes away on all of your devices. Its rooms stay, and go back to the other sections.", .{design.clip(Rooms.tagName(question.delete))}), .{ .size = 13, .wrap = true });
+        dialog.footer(c, sys);
+        if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+        const pressed = ui.button(c, sys.t("Delete section"), .{ .variant = .danger, .size = 13, .focusable = true }).clicked;
+        if (dialog.closed) self.close(c) else if (pressed) return .{ .delete = question.delete };
+        return null;
+    }
+    const trimmed = std.mem.trim(u8, self.name.text(), " \t\r\n");
+    const tag = if (trimmed.len <= Name.max) Rooms.customTag(c.alloc(), trimmed) catch null else null;
+    const entered = Dialog.field(c, sys, &self.name, sys.t("Name"), sys.t("Work"), if (tag == null and trimmed.len > 0) sys.t("This name is too long or has characters that do not fit.") else null);
+    if (question == .create) ui.text(c, sys.t("Your other devices get it with its first room. Drag rooms onto it to fill it."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
     dialog.footer(c, sys);
     if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
-    const pressed = ui.button(c, sys.t("Create section"), .{ .variant = .primary, .size = 13, .focusable = true, .disabled = tag == null }).clicked;
-    if (dialog.closed) self.close(c) else if (entered or pressed) return tag;
-    return null;
+    const pressed = ui.button(c, if (question == .create) sys.t("Create section") else sys.t("Rename"), .{ .variant = .primary, .size = 13, .focusable = true, .disabled = tag == null }).clicked;
+    if (dialog.closed) {
+        self.close(c);
+        return null;
+    }
+    if (tag == null or !(entered or pressed)) return null;
+    return switch (question) {
+        .create => |room| .{ .create = .{ .room = room, .tag = tag.? } },
+        .rename => |from| .{ .rename = .{ .from = from, .to = tag.? } },
+        .delete => unreachable,
+    };
 }
 
 test "folding and moving sections survives damaged settings and more sections than there is room for" {
@@ -213,5 +344,40 @@ test "folding and moving sections survives damaged settings and more sections th
     for ([_][movable]Kind{ .{ .rooms, .rooms, .direct, .favourites }, .{ .low_priority, .rooms, .direct, .favourites } }) |damaged| {
         choices.order = damaged;
         try std.testing.expectEqual((Choices{}).order, choices.valid().order);
+    }
+}
+
+test "sections made here stay without a room, move, and have usable names whatever the file says" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var choices: Choices = .{};
+    try std.testing.expect(choices.create("u.Work") and choices.create("u.Work") and choices.create("u.Art"));
+    const tags = try customTags(a, &.{.{ .id = "!a:x", .title = "", .tags = &.{ "u.Work", "u.Beta" } }}, &choices);
+    try std.testing.expectEqual(3, tags.len);
+    for ([_]Text{ "u.Art", "u.Beta", "u.Work" }, tags) |wanted, tag| try std.testing.expectEqualStrings(wanted, tag);
+    choices.forget("u.Work");
+    try std.testing.expectEqual(1, (try customTags(a, &.{}, &choices)).len);
+    try std.testing.expect(!choices.create(&("u.".* ++ @as([Name.max + 1]u8, @splat('x')))));
+    for (0..max_created) |index| _ = choices.create(try std.fmt.allocPrint(a, "u.{d}", .{index}));
+    try std.testing.expect(!choices.create("u.one too many"));
+
+    choices = .{};
+    choices.place(.custom, .favourites);
+    try std.testing.expectEqual([_]Kind{ .custom, .favourites, .direct, .rooms }, choices.order);
+    choices.place(.custom, .direct);
+    try std.testing.expectEqual([_]Kind{ .favourites, .direct, .custom, .rooms }, choices.order);
+    choices.place(.low_priority, .direct);
+    choices.place(.custom, .low_priority);
+    try std.testing.expectEqual([_]Kind{ .favourites, .direct, .custom, .rooms }, choices.order);
+
+    _ = choices.create("u.Work \"1\"");
+    const written = try std.json.Stringify.valueAlloc(a, choices.created, .{});
+    // The settings go through values, too.
+    const value = try std.json.parseFromSliceLeaky(std.json.Value, a, written, .{});
+    const read = try std.json.parseFromValueLeaky([max_created]Name, a, value, .{});
+    try std.testing.expectEqualDeep(choices.created, read);
+    for ([_]std.json.Value{ .{ .integer = 7 }, .{ .string = "a\nb" }, .{ .string = &@as([80]u8, @splat('y')) } }) |bad| {
+        try std.testing.expectEqual(0, (try Name.jsonParseFromValue(a, bad, .{})).len);
     }
 }

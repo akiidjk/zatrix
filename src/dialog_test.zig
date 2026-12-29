@@ -460,11 +460,22 @@ test "a new Space gets the chosen picture, and stays if that fails" {
     const path = try std.fs.path.join(std.testing.allocator, &.{ root, "guild.png" });
     defer std.testing.allocator.free(path);
 
-    // A room has none in its form, and what was chosen can be taken back.
+    // An encrypted room takes one too, and says that the picture is not encrypted.
     ws.create.open(&t.ctx, .room, null);
     app.frame();
-    try expect(!isShown(t, "Choose picture…"));
-    app.escape();
+    try expect(isShown(t, "Choose picture…") and t.containsText("It is never encrypted."));
+    ws.create.name.set("Shed");
+    ws.create.setPicture(path);
+    app.frame();
+    try press(t, "Create room");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            for (x.state.workspace.worker.rooms.items) |r| if (std.mem.eql(u8, r.title, "Shed") and r.avatar_url != null) return true;
+            return false;
+        }
+    }.ready);
+    try expectEqual(1, app.hub.count(put_avatar));
+    // What was chosen can be taken back.
     try press(t, "New Space");
     try expect(isShown(t, "Choose picture…") and !isShown(t, "Remove picture"));
     try expect(t.containsText("It is never encrypted."));
@@ -493,9 +504,9 @@ test "a new Space gets the chosen picture, and stays if that fails" {
         }.ready);
         try expect(ws.create.picture == null and ws.main_view == .space_overview);
         try expect(t.hasText("Rooms in this Space") and t.hasText(name));
-        const failure = "Could not set the picture of the new Space: not allowed. Try again in its settings.";
+        const failure = "Could not set the new picture: not allowed. Try again in the settings.";
         if (fails) try app.waitText(failure) else {
-            try expect(!t.containsText("Could not set the picture"));
+            try expect(!t.containsText("Could not set the new picture"));
             try wait(&app, struct {
                 fn ready(x: *App) bool {
                     for (x.state.workspace.worker.rooms.spaces) |s| if (s.avatar_url != null) return true;
@@ -504,7 +515,7 @@ test "a new Space gets the chosen picture, and stays if that fails" {
             }.ready);
         }
     }
-    try expectEqual(2, app.hub.count(put_avatar));
+    try expectEqual(3, app.hub.count(put_avatar));
 
     // Nothing of it outlives the session.
     try press(t, "New Space");

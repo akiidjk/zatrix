@@ -221,6 +221,11 @@ const Screen = enum {
     join,
     new_message,
     new_section,
+    rename_section,
+    delete_section,
+    list_menu,
+    compact_list,
+    space_invite,
     poll,
     location,
     live_location,
@@ -247,7 +252,7 @@ const Screen = enum {
 
     fn needsServer(self: Screen) bool {
         return switch (self) {
-            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_banned, .invite, .composer_menu, .member_card, .message_menu, .spelling, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .poll, .location, .live_location, .export_chat, .report, .threads, .new_message, .sign_out, .add_email, .add_phone, .link_device, .link_code, .call_room, .call_messages => true,
+            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_banned, .invite, .composer_menu, .member_card, .message_menu, .spelling, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .rename_section, .delete_section, .poll, .location, .live_location, .export_chat, .report, .threads, .new_message, .sign_out, .add_email, .add_phone, .link_device, .link_code, .call_room, .call_messages => true,
             else => false,
         };
     }
@@ -311,6 +316,18 @@ const Screen = enum {
             .join => ws.create.open(c, .join, null),
             .new_message => ws.new_message.open(c, ""),
             .new_section => ws.sections.open(c, id),
+            .rename_section => ws.sections.openRename(c, "u.Orchard"),
+            .delete_section => ws.sections.openDelete(c, "u.Orchard"),
+            .list_menu => ws.list_menu.open(c, "\x00"),
+            .compact_list => {
+                ws.settings.compact_sidebar = true;
+                ws.show_room = false;
+            },
+            .space_invite => {
+                // A sync that brings none takes it away.
+                ws.worker.rooms.invites = &.{.{ .room_id = "!orchard:matrix.test", .title = "Orchard", .inviter = bob, .inviter_name = "Bob", .is_space = true, .is_public = false, .member_count = 3, .topic = "Trees" }};
+                ws.showInvite("!orchard:matrix.test");
+            },
             .poll => ws.polls.create(c, id),
             .location => ws.locations.create(c, id, "95"),
             .live_location => {
@@ -365,6 +382,7 @@ const Screen = enum {
         ws.room_filter = .all;
         ws.pending_select = std.heap.c_allocator.dupe(u8, home) catch null;
         ws.side_panel_open = false;
+        ws.settings.compact_sidebar = false;
         t.ctx.changed = true;
         t.settle(0.2);
     }
@@ -692,7 +710,8 @@ fn legible(sys: design.System, name: Text) !void {
     }
     for ([_]struct { Text, ui.Color, ui.Color }{
         .{ "button", theme.accent_text, theme.accent },
-        .{ "danger", tk.on_error, tk.@"error" },
+        .{ "danger", tk.on_error, tk.error_fill },
+        .{ "danger button", theme.danger_text.?, theme.danger },
         .{ "badge", tk.on_mention, tk.mention },
         .{ "success", tk.on_success, tk.success },
         .{ "warning", tk.on_warning, tk.warning },
@@ -707,6 +726,9 @@ fn legible(sys: design.System, name: Text) !void {
         failed = true;
     };
     if (failed) return error.TooFaint;
+    // White, whatever the preset.
+    try expectEqual(ui.Color.white, theme.danger_text.?);
+    try expectEqual(ui.Color.white, tk.on_error);
 }
 
 test "text, badges, buttons, rings and borders are legible in every theme, and more so with high contrast" {

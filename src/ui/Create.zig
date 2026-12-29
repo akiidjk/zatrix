@@ -45,7 +45,7 @@ failure: ?Failure = null,
 made: ?[]u8 = null,
 /// A new room goes into its Space.
 linking: ?u64 = null,
-/// The file with the picture of a new Space, uploaded once the Space is there.
+/// The file with the picture of a new room or Space, uploaded once that is there.
 picture: ?[]u8 = null,
 /// This system has no dialog to choose one.
 cannot_pick: bool = false,
@@ -112,7 +112,7 @@ pub fn close(self: *Create, c: *ui.Context) void {
     c.changed = true;
 }
 
-/// Chooses the file for a new Space, or none.
+/// Chooses the file for a new room or Space, or none.
 pub fn setPicture(self: *Create, path: ?Text) void {
     const copy = if (path) |p| gpa.dupe(u8, p) catch return else null;
     if (self.picture) |old| gpa.free(old);
@@ -136,7 +136,7 @@ pub const Completion = union(enum) {
     handled,
     /// The new room is there, but not in its Space. The ID lives as long as the action.
     unlinked: struct { room: Text, kind: Failure },
-    /// The new Space is there, but without the chosen picture.
+    /// The new room or Space is there, but without the chosen picture.
     without_picture: Failure,
 };
 
@@ -159,18 +159,24 @@ pub fn complete(self: *Create, worker: *Inbox.Worker, action: *const Inbox.Actio
     const id = outcome.room_id;
     if (self.is_open) self.made = gpa.dupe(u8, id) catch null;
     if (self.made == null) self.is_open = false;
+    // Of the two that can go wrong, the link says more: without it the room is hard to find.
+    var result: Completion = if (self.sendPicture(worker, id)) .handled else .{ .without_picture = .internal };
     if (self.kind == .room or self.kind == .call) if (self.space) |space| {
         self.linking = worker.submit(.{ .link_child = .{ .space_id = space, .room_id = id, .linked = true } });
-        if (self.linking == null) return .{ .unlinked = .{ .room = id, .kind = .internal } };
+        if (self.linking == null) result = .{ .unlinked = .{ .room = id, .kind = .internal } };
     };
-    if (self.kind == .space) if (self.picture) |path| {
-        // While the dialog waits for the Space it still shows the choice.
-        defer if (!self.is_open) self.setPicture(null);
-        self.uploads.ensureUnusedCapacity(gpa, 1) catch return .{ .without_picture = .internal };
-        const upload = worker.submit(.{ .set_room_avatar = .{ .room_id = id, .path = path } }) orelse return .{ .without_picture = .internal };
-        self.uploads.putAssumeCapacity(upload, {});
-    };
-    return .handled;
+    return result;
+}
+
+/// Uploads the chosen picture for the new room `id`. False if it could not be queued.
+fn sendPicture(self: *Create, worker: *Inbox.Worker, id: Text) bool {
+    if (self.kind == .join) return true;
+    const path = self.picture orelse return true;
+    // While the dialog waits for the room it still shows the choice.
+    defer if (!self.is_open) self.setPicture(null);
+    self.uploads.ensureUnusedCapacity(gpa, 1) catch return false;
+    self.uploads.putAssumeCapacity(worker.submit(.{ .set_room_avatar = .{ .room_id = id, .path = path } }) orelse return false, {});
+    return true;
 }
 
 /// The room or Space that was made or joined, once the sync delivered it. The caller frees it.
@@ -354,7 +360,7 @@ fn viewForm(self: *Create, c: *ui.Context, sys: design.System, in_space: bool, b
         }
         pills.end();
     }
-    if (self.kind == .space) self.viewPicture(c, sys, busy);
+    self.viewPicture(c, sys, busy);
     if (self.kind == .room and Inbox.Crypto.enabled) {
         const group = ui.div(c).column().wFull().gap(4);
         defer group.end();
