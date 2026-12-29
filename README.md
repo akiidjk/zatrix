@@ -14,7 +14,7 @@
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-2F6FED?style=flat-square&labelColor=141518"></a>
 </p>
 
-[Quick start](#quick-start) · [Features](docs/features.md) · [Design](docs/design.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
+**[zatrix.org](https://zatrix.org)** · [Quick start](#quick-start) · [Features](docs/features.md) · [Design](docs/design.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
 
 <br>
 
