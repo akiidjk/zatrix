@@ -95,7 +95,7 @@ A package can recommend, but need not require:
 
 - Only the Linux archives have calls, with `zatrix-rtc-peer` beside the binary, where Zatrix looks for it. macOS and Windows are built with `-Dcalls=off`, the default there. No archive has media for the calls of rooms: `zatrix-rtc-sfu` with the adapter in `native/rtc/livekit` is made by no default build, and nothing starts it yet.
 - macOS and Windows binaries are not signed or notarized.
-- `Zatrix.app` was never tried on a real macOS desktop: notifications, `matrix:` links, the microphone and the first start are open.
+- `Zatrix.app` started and opened a `matrix:` link on a runner of GitHub (arm64), without the quarantine of a download. Notifications, the microphone and the first start of a download were never tried on macOS.
 
 ## Prerequisites
 
