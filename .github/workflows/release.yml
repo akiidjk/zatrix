@@ -14,19 +14,15 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Verify
+  # A tag that does not match the version stops here, before anything is built.
+  preflight:
+    name: Preflight
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
-        with:
-          version: '0.17.1'
-          cache-size-limit: 6144
 
       - name: Validate release tag and build.zig.zon version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -43,30 +39,53 @@ jobs:
             exit 1
           fi
 
-      - name: Run CI checks
-        run: |
-          zig build ci
-          zig build ci -Doptimize=ReleaseSafe
+  verify:
+    name: Verify ${{ matrix.name }}
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: debug, crypto: false, flags: '' }
+          - { name: release, crypto: false, flags: -Doptimize=ReleaseSafe }
+          - { name: crypto-debug, crypto: true, flags: -Dcrypto=true -Dmath=true }
+          - { name: crypto-release, crypto: true, flags: -Dcrypto=true -Dmath=true -Doptimize=ReleaseSafe }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: '0.17.1'
+          # A cache saved for one tag is not visible to the next one.
+          use-cache: false
 
       - name: Install the Rust toolchains pinned by the SDK and for formulas
+        if: matrix.crypto
         run: |
           zig build --fetch -Dcrypto=true
           (cd zig-pkg/matrix_sdk-*/crypto/ffi && rustup toolchain install --no-self-update)
           (cd native/ratex && rustup toolchain install --no-self-update)
 
-      - name: Run CI checks with encryption and drawn formulas
-        run: |
-          zig build ci -Dcrypto=true -Dmath=true
-          zig build ci -Dcrypto=true -Dmath=true -Doptimize=ReleaseSafe
+      - name: Run CI checks
+        env:
+          # As in ci.yml: unoptimized key derivation makes the Debug tests slow.
+          CARGO_PROFILE_DEV_OPT_LEVEL: '1'
+        run: zig build ci -Dtest-shards=3 ${{ matrix.flags }}
 
       - name: Test the library that draws formulas
+        if: matrix.name == 'crypto-debug'
         working-directory: native/ratex
         run: cargo test --locked
 
   # The encryption library only builds natively, so each target needs its own runner.
+  # Runs next to verify. Nothing is published unless both succeed.
   build:
     name: Build ${{ matrix.os }} ${{ matrix.arch }}
-    needs: verify
+    needs: preflight
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
@@ -168,7 +187,7 @@ jobs:
 
   release:
     name: Release
-    needs: build
+    needs: [verify, build]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
