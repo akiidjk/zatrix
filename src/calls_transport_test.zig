@@ -7,6 +7,7 @@ const Protocol = @import("calls/Protocol.zig");
 const FakeEngine = @import("calls/FakeEngine.zig");
 const NativeEngine = @import("calls/NativeEngine.zig");
 const Devices = @import("calls/Devices.zig");
+const PeerAdapter = @import("calls/PeerAdapter.zig");
 const RtcHelperHost = @import("calls/RtcHelperHost.zig");
 const Sound = @import("Sound.zig");
 const c = @import("rtc_adapter");
@@ -517,25 +518,241 @@ test "an adapter gets decoded commands, and nothing of them stays in memory" {
     }
 }
 
-test "the real helper starts, lists devices, has no media yet, and ends with the app" {
+/// The real helper with devices that are none, see `PeerAdapter.test_device`.
+const RealHelper = struct {
+    native: NativeEngine,
+    path: [:0]u8,
+
+    fn start(self: *RealHelper) !void {
+        self.path = try std.Io.Dir.cwd().realPathFileAlloc(io, rtc_peer_exe, testing.allocator);
+        self.native = .{ .io = io, .path = self.path };
+        errdefer self.deinit();
+        for (std.enums.values(MediaEngine.DeviceKind)) |kind| try self.engine().submit(.{ .select_device = .{ .kind = kind, .id = PeerAdapter.test_device } });
+    }
+
+    fn deinit(self: *RealHelper) void {
+        self.native.deinit();
+        testing.allocator.free(self.path);
+    }
+
+    fn engine(self: *RealHelper) MediaEngine {
+        return self.native.engine();
+    }
+};
+
+test "the real helper lists what is plugged in as often as it is asked, and ends with the app" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
-    const path = try std.Io.Dir.cwd().realPathFileAlloc(io, rtc_peer_exe, testing.allocator);
-    defer testing.allocator.free(path);
-    var native: NativeEngine = .{ .io = io, .path = path };
-    defer native.deinit();
-    const engine = native.engine();
-    try engine.submit(.enumerate);
-    try testing.expectEqual(0, (try waitEvent(engine)).devices.len);
-    try engine.submit(.{ .open_peer = .{ .session = 5, .ice_servers = &.{.{ .uris = &.{"turn:turn.example.org"}, .username = "user", .credential = "synthetic" }} } });
-    const failed = (try waitEvent(engine)).failed;
-    try testing.expectEqual(5, failed.session);
-    try testing.expectEqual(.unavailable, failed.reason);
-    // It is the answer of the helper, which still runs, and not that of an engine without one.
-    try engine.submit(.{ .close = .{ .session = 5 } });
-    try engine.submit(.enumerate);
-    try testing.expectEqual(0, (try waitEvent(engine)).devices.len);
+    var helper: RealHelper = undefined;
+    try helper.start();
+    defer helper.deinit();
+    const engine = helper.engine();
+    for (0..2) |_| {
+        try engine.submit(.enumerate);
+        var defaults: std.EnumArray(MediaEngine.DeviceKind, usize) = .initFill(0);
+        // There may be none at all, as in a container.
+        for ((try waitEvent(engine)).devices) |device| {
+            try testing.expect(device.id.len > 0 and device.name.len > 0);
+            try testing.expect(device.kind != .microphone or !std.mem.endsWith(u8, device.id, ".monitor"));
+            try testing.expect(!std.mem.eql(u8, device.id, PeerAdapter.test_device));
+            defaults.getPtr(device.kind).* += @intFromBool(device.is_default);
+        }
+        for (defaults.values) |count| try testing.expect(count <= 1);
+    }
     engine.shutdown(io);
     try testing.expectError(error.NoEvent, take(engine));
+}
+
+test "the preview of the real helper starts, stops and starts again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var helper: RealHelper = undefined;
+    try helper.start();
+    defer helper.deinit();
+    const engine = helper.engine();
+    for (0..2) |_| {
+        try engine.submit(.{ .preview = .{ .enabled = true } });
+        var has_level = false;
+        var has_camera = false;
+        var has_picture = false;
+        while (!has_level or !has_picture) switch (try waitEvent(engine)) {
+            .active_speakers => |loud| {
+                try testing.expectEqual(0, loud.session);
+                try testing.expectEqual(1, loud.speakers.len);
+                has_level = true;
+            },
+            .track_added => |track| {
+                try testing.expectEqualDeep(@FieldType(MediaEngine.Event, "track_added"){ .session = 0, .track = 0, .kind = .camera, .is_local = true, .stream = "zatrix" }, track);
+                has_camera = true;
+            },
+            .frame_ready => |ready| {
+                try testing.expect(has_camera);
+                var lease = engine.acquire(ready.track) orelse continue;
+                defer lease.release();
+                try testing.expectEqual(640, lease.width);
+                try testing.expectEqual(360, lease.height);
+                has_picture = true;
+            },
+            // This system has no GStreamer, and the microphone works without.
+            .permission_denied => |denied| {
+                try testing.expectEqual(.camera, denied.kind);
+                has_picture = true;
+            },
+            else => return error.UnexpectedEvent,
+        };
+        try engine.submit(.{ .preview = .{ .enabled = false } });
+        if (has_camera) while (try waitEvent(engine) != .track_removed) {};
+        // Then nothing of it comes any more.
+        try engine.submit(.enumerate);
+        while (true) switch (try waitEvent(engine)) {
+            .devices => break,
+            // The last level may have been on its way.
+            .active_speakers => {},
+            else => return error.UnexpectedEvent,
+        };
+    }
+}
+
+/// One side of a call between two real helpers, and what it saw of it.
+const Side = struct {
+    helper: RealHelper = undefined,
+    peer: *Side = undefined,
+    session: u64,
+    is_unavailable: bool = false,
+    is_connected: bool = false,
+    has_sound: bool = false,
+    own_pictures: usize = 0,
+    pictures: usize = 0,
+    offers: usize = 0,
+    negotiations: usize = 0,
+    has_own_camera: bool = false,
+
+    /// Takes what waits, and passes it on as the homeserver would.
+    fn step(self: *Side) !void {
+        const engine = self.helper.engine();
+        const other = self.peer.helper.engine();
+        while (true) switch (take(engine) catch return) {
+            .local_description => |local| {
+                try testing.expect(std.mem.find(u8, local.sdp, "a=msid:zatrix ") != null);
+                try other.submit(.{ .remote_description = .{ .session = self.peer.session, .kind = local.kind, .sdp = local.sdp } });
+                self.offers += @intFromBool(local.kind == .offer);
+                if (local.kind == .offer) try other.submit(.{ .create_answer = .{ .session = self.peer.session } });
+            },
+            .local_candidate => |local| {
+                try testing.expect(local.sdp_mid != null);
+                try other.submit(.{ .remote_candidate = .{ .session = self.peer.session, .candidate = local.candidate, .sdp_mid = local.sdp_mid, .sdp_m_line_index = local.sdp_m_line_index } });
+            },
+            .connection => |change| {
+                try testing.expect(change.state != .failed);
+                self.is_connected = change.state == .connected;
+            },
+            .track_added => |track| {
+                if (track.is_local and track.kind == .camera) self.has_own_camera = true;
+                if (!track.is_local and track.kind == .microphone) self.has_sound = true;
+            },
+            .track_removed => |gone| if (gone.track == self.session << 8) {
+                self.has_own_camera = false;
+            },
+            .frame_ready => |ready| {
+                var lease = engine.acquire(ready.track) orelse continue;
+                defer lease.release();
+                // A picture, and not only black.
+                if (std.mem.max(u8, lease.bgra[0 .. lease.bgra.len / 4 * 4]) != 255) return error.NoPicture;
+                if (ready.track & 0xff == 0) self.own_pictures += 1 else self.pictures += 1;
+            },
+            .negotiation_needed => {
+                self.negotiations += 1;
+                try engine.submit(.{ .create_offer = .{ .session = self.session } });
+            },
+            .failed => |failed| if (failed.reason == .unavailable) {
+                self.is_unavailable = true;
+            } else return error.CallFailed,
+            .permission_denied => return error.PermissionDenied,
+            else => {},
+        };
+    }
+
+    fn until(self: *Side, context: anytype, comptime done: fn (@TypeOf(context), *Side) bool) !void {
+        for (0..4000) |_| {
+            try self.step();
+            try self.peer.step();
+            if (self.is_unavailable or self.peer.is_unavailable) return error.SkipZigTest;
+            if (done(context, self)) return;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        std.debug.print("{} {} {d} {d} {d}\n", .{ self.is_connected, self.has_sound, self.own_pictures, self.pictures, self.offers });
+        return error.Timeout;
+    }
+};
+
+test "two real helpers call each other, and one turns its camera on and off later" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var caller: Side = .{ .session = 7 };
+    var callee: Side = .{ .session = 3, .peer = &caller };
+    caller.peer = &callee;
+    try caller.helper.start();
+    defer caller.helper.deinit();
+    try callee.helper.start();
+    defer callee.helper.deinit();
+    const engine = caller.helper.engine();
+    try engine.submit(.{ .open_peer = .{ .session = 7 } });
+    try callee.helper.engine().submit(.{ .open_peer = .{ .session = 3 } });
+    try engine.submit(.{ .create_offer = .{ .session = 7 } });
+    try caller.until({}, struct {
+        fn done(_: void, side: *Side) bool {
+            return side.is_connected and side.peer.is_connected and side.has_sound and side.peer.has_sound;
+        }
+    }.done);
+    try testing.expectEqual(0, caller.own_pictures + callee.own_pictures);
+
+    // This needs a new offer, as the call began without pictures.
+    try engine.submit(.{ .set_enabled = .{ .session = 7, .kind = .camera, .enabled = true } });
+    try caller.until({}, struct {
+        fn done(_: void, side: *Side) bool {
+            return side.own_pictures > 2 and side.peer.pictures > 2;
+        }
+    }.done);
+    try testing.expectEqual(2, caller.offers);
+    // The peer agreed to send some too, and needs none.
+    try callee.helper.engine().submit(.{ .set_enabled = .{ .session = 3, .kind = .camera, .enabled = true } });
+    try caller.until({}, struct {
+        fn done(_: void, side: *Side) bool {
+            return side.pictures > 2 and side.peer.own_pictures > 2;
+        }
+    }.done);
+    try testing.expectEqual(0, callee.offers);
+
+    try engine.submit(.{ .set_enabled = .{ .session = 7, .kind = .camera, .enabled = false } });
+    try caller.until({}, struct {
+        fn done(_: void, side: *Side) bool {
+            return !side.has_own_camera;
+        }
+    }.done);
+    try engine.submit(.{ .set_hold = .{ .session = 7, .held = true } });
+    try engine.submit(.{ .set_hold = .{ .session = 7, .held = false } });
+    const seen = callee.pictures;
+    try engine.submit(.{ .set_enabled = .{ .session = 7, .kind = .camera, .enabled = true } });
+    try caller.until(seen, struct {
+        fn done(before: usize, side: *Side) bool {
+            return side.peer.pictures > before + 2;
+        }
+    }.done);
+    try testing.expectEqual(1, caller.negotiations);
+    try testing.expect(caller.is_connected and callee.is_connected);
+
+    try engine.submit(.{ .close = .{ .session = 7 } });
+    while (try waitEvent(engine) != .closed) {}
+    // The helper goes on with the next call.
+    try engine.submit(.{ .open_peer = .{ .session = 8, .relay_only = true, .ice_servers = &.{.{ .uris = &.{"turn:127.0.0.1:9?transport=udp"}, .username = "user", .credential = "synthetic" }} } });
+    try engine.submit(.{ .create_offer = .{ .session = 8 } });
+    while (true) switch (try waitEvent(engine)) {
+        .local_description => |local| {
+            try testing.expectEqual(8, local.session);
+            try testing.expectEqual(null, std.mem.find(u8, local.sdp, "typ host"));
+            break;
+        },
+        .local_candidate => return error.AddressRevealed,
+        .failed => return error.CallFailed,
+        else => {},
+    };
 }
 
 test "the real helper refuses wrong arguments and damaged messages" {
@@ -549,8 +766,9 @@ test "the real helper refuses wrong arguments and damaged messages" {
     var buffers: [2][16]u8 = undefined;
     const handle = try std.fmt.bufPrint(&buffers[0], "{d}", .{file.handle});
     const small_handle = try std.fmt.bufPrint(&buffers[1], "{d}", .{small_file.handle});
-    const enumerate = "\x00\x00\x00\x00\x01\x01\x00\x00";
-    const devices = "\x04\x00\x00\x00\x01\x02\x00\x00" ++ "\x00\x00\x00\x00";
+    // Sharing the screen is refused, whatever this system has.
+    const share = "\x0c\x00\x00\x00\x01\x01\x0b\x00" ++ "\x05\x00\x00\x00\x00\x00\x00\x00" ++ "\x00\x00\x00\x00";
+    const refused = "\x09\x00\x00\x00\x01\x02\x02\x00" ++ "\x05\x00\x00\x00\x00\x00\x00\x00" ++ "\x02";
     for ([_]struct { args: []const Text, input: Text = "", code: u8, output: Text = "" }{
         .{ .args = &.{}, .code = 2 },
         .{ .args = &.{ "2", handle }, .code = 2 },
@@ -561,10 +779,10 @@ test "the real helper refuses wrong arguments and damaged messages" {
         .{ .args = &.{ "1", "987" }, .code = 3 },
         .{ .args = &.{ "1", small_handle }, .code = 3 },
         // The end of its input is the end of the app, also in the middle of a message.
-        .{ .args = &.{ "1", handle }, .input = enumerate, .code = 0, .output = Protocol.hello ++ devices },
-        .{ .args = &.{ "1", handle }, .input = enumerate ++ "\x09\x00", .code = 0, .output = Protocol.hello ++ devices },
+        .{ .args = &.{ "1", handle }, .input = share, .code = 0, .output = Protocol.hello ++ refused },
+        .{ .args = &.{ "1", handle }, .input = share ++ "\x09\x00", .code = 0, .output = Protocol.hello ++ refused },
         .{ .args = &.{ "1", handle }, .input = "garbage garbage", .code = 4, .output = &Protocol.hello },
-        .{ .args = &.{ "1", handle }, .input = enumerate ++ "\x00\x00\x00\x00\x01\x01\x63\x00", .code = 4, .output = Protocol.hello ++ devices },
+        .{ .args = &.{ "1", handle }, .input = share ++ "\x00\x00\x00\x00\x01\x01\x63\x00", .code = 4, .output = Protocol.hello ++ refused },
     }) |case| {
         var argv: std.ArrayList(Text) = .empty;
         defer argv.deinit(testing.allocator);

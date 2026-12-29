@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Zatrix runs once for each data folder. Starting it again brings the window that is open to the front and hands over a link from the command line. If the running one does not answer within 10 seconds, the second start ends with an error and leaves the data alone. `--preview` and `--components` are not affected.
+- `zatrix --version` prints the version and exits.
 - A click on your name below the room list opens your card: set whether you are online, edit your profile, copy your ID, switch the account or sign out.
 - **Invite people** opens a dialog that starts with the people you know, finds others by name or Matrix ID, and stays open for the next one. The page of a Space has it at the top.
 - **Details** beside the conversation is new: name, address and topic, a field to invite, the notifications of the room, shortcuts, who can join, and leaving.
@@ -14,8 +15,8 @@
 - **QR sign-in** on the sign-in form, and **Link a new device…** under **Settings → Devices**: either device shows the code, two digits prove that it was yours that scanned it, and you approve the sign-in on the page of your homeserver. The new device then has your encryption identity and key backup without a recovery key. This needs a build with encryption and a homeserver with OAuth 2.0 and the device authorization grant. Zatrix uses no camera: **Copy as text** and **Enter a code…** take the place of a scan.
 - Verify a device or a person with a QR code instead of emojis. Zatrix shows its code for the other side to scan, and takes the other code as text or from a file. A code with wrong keys ends the verification on both sides.
 - Add and remove email addresses and phone numbers under **Settings → Account**. The homeserver sends a link or a code first, and then asks for your password. If it manages accounts on its own page, that page opens instead.
-- Experimental groundwork for voice and video calls in direct chats: signaling, the interface and settings under **Audio & Video**. No build can carry sound or video yet, so the call buttons stay hidden. Calls that others start show as one line in the timeline.
-- Experimental groundwork for voice and video rooms, whose call is always there: create one at Home or in a Space, see in the room list who is in the call, and open its lobby. No build can carry sound or video yet, so nobody can join. These rooms are not end-to-end encrypted.
+- Experimental voice and video calls between two people on Linux, in any room with one other person and not only in direct chats. They need the WebRTC of GStreamer, which most systems have as a package. **Settings → Audio & Video** lists your microphones, speakers and cameras, tests them, and has **Refresh devices** for what you plugged in later. Voice messages use the microphone chosen there too. There is no shared screen yet, and macOS and Windows have no calls.
+- Experimental groundwork for calls with more people, in rooms that are there for one and in every other room of three or more: see who is in the call, above the messages and in the room list, and open its lobby. Zatrix cannot carry their sound or video yet, so joining ends with a message that says so. These calls are not end-to-end encrypted, and encrypted rooms refuse them.
 - Zatrix speaks Italian. It takes the language of the system, and **Settings → Appearance → Language** chooses English or Italian at once. Names, Matrix IDs, slash commands, emoji names, notifications, the tray and exported files stay as they were.
 - **Follow the system** under **Settings → Appearance** uses Mono while the system is dark and Paper while it is light. Choosing a theme ends it.
 - Shortcuts read `Cmd+…` on macOS and `Ctrl+…` elsewhere. On macOS, **Settings…** (`Cmd+,`) in the menu bar opens the settings.

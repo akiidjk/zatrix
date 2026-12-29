@@ -1,5 +1,5 @@
 //! The side of a media helper that is not media: it reads commands from Zatrix, sends events, and puts
-//! pictures into the shared memory. `native/rtc/common/adapter.h` is its border to the C++ that has the
+//! pictures into the shared memory. `native/rtc/common/adapter.h` is its border to the adapter that has the
 //! media, which knows neither the messages of `Protocol` nor the layout of `FrameMailbox`.
 //!
 //! Commands have credentials and events have addresses, so all of them stay in two buffers that are
@@ -201,7 +201,7 @@ fn write(self: *RtcHelperHost, bytes: []const u8) void {
     self.output.flush() catch exitNow();
 }
 
-/// Zatrix is gone, and nothing may capture any longer. Other threads still run, so C++ must not clean up.
+/// Zatrix is gone, and nothing may capture any longer. Other threads still run, so the adapter must not clean up.
 fn exitNow() noreturn {
     if (builtin.link_libc) std.c._exit(0);
     std.process.exit(0);

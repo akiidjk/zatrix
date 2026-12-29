@@ -1,20 +1,23 @@
 {
-  "status": "scaffold",
+  "status": "experimental",
   "protocol_version": 1,
   "host": "src/calls/rtc_helper_main.zig",
   "adapter_header": "native/rtc/common/adapter.h",
   "binaries": {
-    "zatrix-rtc-peer": { "adapter": "zatrix-rtc-peer-adapter", "status": "scaffold" },
+    "zatrix-rtc-peer": { "adapter": "src/calls/PeerAdapter.zig", "status": "direct calls on Linux" },
     "zatrix-rtc-sfu": { "adapter": "zatrix-rtc-sfu-adapter", "status": "needs the LiveKit SDK for C++, not started by the app yet" }
   },
   "webrtc": {
-    "revision": null,
-    "license": "BSD-3-Clause",
-    "note": "Not chosen yet. Pin a commit and the SHA-256 of each archive here before any build downloads or links it."
+    "library": "GStreamer webrtcbin",
+    "minimum_version": null,
+    "tested_version": "1.28.10",
+    "license": "LGPL-2.1-or-later",
+    "note": "Of the system, loaded at runtime. Nothing is downloaded, linked or shipped. Without it, devices are still listed and calls end with 'unavailable'.",
+    "plugins": ["alsa", "app", "audioconvert", "audioresample", "audiotestsrc", "coreelements", "dtls", "jpeg", "level", "nice", "opus", "pulseaudio", "rtp", "rtpmanager", "srtp", "video4linux2", "videoconvertscale", "videorate", "videotestsrc", "volume", "vpx", "webrtc"]
   },
   "platforms": {
-    "linux": { "shared_memory": true, "devices": false, "media": false },
-    "macos": { "shared_memory": false, "devices": false, "media": false },
-    "windows": { "shared_memory": false, "devices": false, "media": false }
+    "linux": { "shared_memory": true, "devices": true, "preview": true, "direct_calls": true, "screen_sharing": false, "ice_restart": false, "echo_cancellation": false, "call_rooms": false },
+    "macos": { "shared_memory": false, "devices": false, "preview": false, "direct_calls": false, "call_rooms": false },
+    "windows": { "shared_memory": false, "devices": false, "preview": false, "direct_calls": false, "call_rooms": false }
   }
 }

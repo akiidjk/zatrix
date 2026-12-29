@@ -135,7 +135,7 @@ jobs:
           zig build -Doptimize=ReleaseSafe -Dcrypto=true -Dmath=true "$FLAGS"
           mkdir -p "dist/stage/$NAME"
           case "$OS" in
-            linux) cp zig-out/bin/zatrix zig-out/lib/libmatrix_crypto.so zig-out/lib/libzatrix_math.so "dist/stage/$NAME/" ;;
+            linux) cp zig-out/bin/zatrix zig-out/bin/zatrix-rtc-peer zig-out/lib/libmatrix_crypto.so zig-out/lib/libzatrix_math.so "dist/stage/$NAME/" ;;
             darwin) cp zig-out/bin/zatrix zig-out/lib/libmatrix_crypto.dylib zig-out/lib/libzatrix_math.dylib "dist/stage/$NAME/" ;;
             windows) cp zig-out/bin/zatrix.exe zig-out/bin/*.dll "dist/stage/$NAME/" ;;
           esac
@@ -153,6 +153,7 @@ jobs:
           set -euo pipefail
           # Without the build directories, the library can only come from the archive.
           rm -rf zig-out .zig-cache dist/stage
+          ZON_VERSION="$(sed -n 's/^[[:space:]]*\.version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' build.zig.zon)"
           mkdir dist/check
           if [ "$OS" = windows ]; then
             7z x -odist/check dist/zatrix_*.zip
@@ -175,6 +176,7 @@ jobs:
               ;;
           esac
           # Fails before main if a library is missing.
+          test "$(./zatrix --version)" = "zatrix $ZON_VERSION"
           ./zatrix --preview --nanoui-snapshot=smoke.png
           test -s smoke.png
 

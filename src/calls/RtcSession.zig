@@ -433,7 +433,7 @@ pub fn complete(self: *RtcSession, id: u64, result: Result, now_ms: u64) void {
             .credentials => |credentials| {
                 // They go to the engine alone, and are zeroed when this returns.
                 self.last_media += 1;
-                self.submit(.{ .connect_sfu = .{ .session = self.last_media, .url = credentials.url, .token = credentials.jwt } }) catch return self.feed(.{ .failed = .media_failed }, now_ms);
+                self.submit(.{ .connect_sfu = .{ .session = self.last_media, .url = credentials.url, .token = credentials.jwt } }) catch |err| return self.feed(.{ .failed = if (err == error.Unavailable) .no_media else .media_failed }, now_ms);
                 self.media = self.last_media;
                 self.feed(.authorized, now_ms);
             },
@@ -502,8 +502,9 @@ fn handle(self: *RtcSession, event: MediaEngine.Event, now_ms: u64) Allocator.Er
             self.preview_track = null;
         },
         .permission_denied => |denied| {
+            // Without the camera there is nothing to show, and the microphone has to be off too.
+            if (denied.kind == .camera) self.setPreview(false);
             self.notice = .{ .permission_denied = denied.kind };
-            self.preview = false;
         },
         .failed, .closed => {
             self.preview = false;

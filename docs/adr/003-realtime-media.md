@@ -1,6 +1,6 @@
 # 3. Keep real-time media out of the process, behind one contract
 
-Accepted on 2026-12-27 for the contract and the scaffold. The choice of a WebRTC build is open.
+Accepted on 2026-12-27 for the contract. Since 2026-12-29 direct calls on Linux have media, with the WebRTC of GStreamer.
 
 ## What is needed
 
@@ -11,11 +11,14 @@ Accepted on 2026-12-27 for the contract and the scaffold. The choice of a WebRTC
 ## Decision
 
 1. **One contract, `src/calls/MediaEngine.zig`**, for direct calls and the SFU: commands in, events out, and pictures on request. The commands for the SFU are part of it from the start, and the native engine answers them with `error.Unavailable` until it has them. Each event has the number of its session, which never comes twice, so that what arrives late is dropped.
-2. **WebRTC runs in a program of its own**, `zatrix-rtc-peer`. It parses media of other people in C++, so a crash must end a call and not the app. It can get a sandbox without limits for the rest of Zatrix. And the app needs no C++ to build.
-   The helper itself is Zig, `src/calls/rtc_helper_main.zig` with `RtcHelperHost.zig`: arguments, shared memory, messages and mailboxes, from the same `Protocol.zig` and `FrameMailbox.zig` as the app. C++ is only a thin adapter between a media library and the C functions of `native/rtc/common/adapter.h`. `peer/` is the one for WebRTC and `livekit/` the one for LiveKit, which makes the program `zatrix-rtc-sfu`. So the layout of a message or a mailbox exists once, and no adapter can get it wrong.
+2. **WebRTC runs in a program of its own**, `zatrix-rtc-peer`. It parses media of other people in C and C++, so a crash must end a call and not the app. It can get a sandbox without limits for the rest of Zatrix. And the app needs no C++ to build.
+   The helper itself is Zig, `src/calls/rtc_helper_main.zig` with `RtcHelperHost.zig`: arguments, shared memory, messages and mailboxes, from the same `Protocol.zig` and `FrameMailbox.zig` as the app. The media is behind a thin adapter with the C functions of `native/rtc/common/adapter.h`. `src/calls/PeerAdapter.zig` is the one for direct calls, and `native/rtc/livekit/` the one for LiveKit, which makes the program `zatrix-rtc-sfu`. So the layout of a message or a mailbox exists once, and no adapter can get it wrong.
 3. **Pipes for messages, shared memory for pictures.** A picture of 1920 x 1080 has 8 MiB, which is too much for a pipe 30 times a second. A mailbox of three slots per track keeps the newest one, so a slow window costs pictures and no memory. The messages are bounded and have a version.
 4. **Rules, signaling and media are separate.** `DirectCall` is pure, so races between devices are tests with a clock that we set.
-5. **`-Dcalls=off` is the default.** The interface then hides calls, and no invite rings. `-Dcalls=native` installs the helper beside the binary. `zig build` makes it alone, with the scaffold as its adapter, or with the shared library that `native/rtc/CMakeLists.txt` installed in `-Drtc-prefix=...`. The library is shared, as WebRTC brings a C++ runtime of its own.
+5. **`-Dcalls=native` is the default on Linux**, and installs the helper beside the binary. Elsewhere the default is `off`, as no helper runs there yet: the interface then hides calls, and no invite rings.
+6. **Direct calls use `webrtcbin` of GStreamer, loaded with `dlopen`** when a call or a preview starts, as `src/SystemClip.zig` does for videos. It has ICE, TURN, DTLS-SRTP, Opus and VP8, the system keeps it up to date, and no build needs it. Its interface is C, so this adapter is Zig and no C++ runtime comes in. Without it, a call ends with "unavailable".
+7. **Devices are listed without opening them**: microphones and speakers by miniaudio, cameras by asking V4L2 what each `/dev/video*` can do. So the list works without GStreamer too, and no light of a camera goes on. A camera is named after `/dev/v4l/by-id`, so it is found again on another port. **Refresh devices** lists again.
+8. **A relay alone is asked for in two places.** `webrtcbin` gets the policy, and `src/calls/Sdp.zig` also takes every other candidate and address out of what leaves the helper.
 
 ## What was turned down
 
@@ -26,8 +29,12 @@ Accepted on 2026-12-27 for the contract and the scaffold. The choice of a WebRTC
 
 ## Open
 
-- **There is no working media yet.** `zatrix-rtc-peer` speaks the protocol and maps the memory, but its adapter is a scaffold that answers each call with "unavailable".
-- Which WebRTC build, its revision and its checksums go into `native/rtc/manifest.json`. Nothing was compared or measured for this so far.
+- **Call rooms have no media.** `NativeEngine` refuses `connect_sfu`, so Join in any room of three or more ends with "This version of Zatrix cannot connect to group calls yet." The lobby, who is in the call, and the preview work.
+- Not tried yet: a call with Element or over a real TURN server, and one with a real camera and microphone at both ends. The tests connect two helpers on one computer with made up sound and pictures.
+- `webrtcbin` cannot restart ICE, so a call does not survive a change of the network. Two offers at the same time are left to `DirectCall`, as it can hardly take one back.
+- No shared screen: that needs the desktop portal and PipeWire. The user hears that it is not possible.
+- Hold stops the capture and the playback here, and does not tell the peer. The rate of the video is fixed at 1.2 Mbit/s.
+- The oldest GStreamer that works is not known.
 - Shared memory exists for Linux only. macOS and Windows need their own way.
 - The sandbox of the helper, which has to allow sockets and devices.
 - Echo cancellation, a real ringtone, and the permissions of each system.

@@ -481,7 +481,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
         defer table.end();
         for (data.spaces, 0..) |space, index| {
             if (index > 0) design.hLine(c, tk.outline_variant);
-            const row = Row.begin(c, sys, c.print("space:{s}", .{space.id}), space.title, false, null, true);
+            const row = Row.begin(c, sys, c.print("space:{s}", .{space.id}), space.title, false, null, false, true);
             data.avatars.space(c, sys, space.avatar_url, space.title, 28);
             const col = ui.div(c).column().grow().minW(0);
             ui.text(c, design.clip(space.title), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
@@ -505,7 +505,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             if (!self.matches(&.{ room.title, room.id })) continue;
             if (shown > 0) design.hLine(c, tk.outline_variant);
             shown += 1;
-            const row = Row.begin(c, sys, room.id, room.title, room.encrypted, room.rtc, true);
+            const row = Row.begin(c, sys, room.id, room.title, room.encrypted, room.rtc, room.is_call, true);
             viewMark(c, sys, data.avatars, room.avatar_url, room.title, room.encrypted, room.is_call);
             const col = ui.div(c).column().grow().minW(0).gap(2);
             const name = ui.div(c).row().wFull().itemsCenter().gap(6);
@@ -531,7 +531,7 @@ const Row = struct {
     main: ui.Div,
     opened: bool,
 
-    fn begin(c: *ui.Context, sys: design.System, key: Text, title: Text, encrypted: bool, call: ?RtcRoomBadge.RtcSummary, is_joined: bool) Row {
+    fn begin(c: *ui.Context, sys: design.System, key: Text, title: Text, encrypted: bool, call: ?RtcRoomBadge.RtcSummary, is_call: bool, is_joined: bool) Row {
         ui.key(c, key);
         var box = ui.div(c).row().wFull().px(14).itemsCenter().gap(12);
         if (is_joined) box = box.hover(sys.tokens.surface_high).control();
@@ -540,7 +540,7 @@ const Row = struct {
         ui.key(c, "row-main");
         const main = ui.div(c).row().grow().minW(0).py(10).itemsCenter().gap(12);
         if (!is_joined) return .{ .box = box, .main = main, .opened = false };
-        ui.access.describe(c, main.index, .{ .role = .button, .label = sys.fmt(c, "Open {s}{s}", .{ design.clip(title), c.print("{s}{s}", .{ if (call) |summary| RtcRoomBadge.rowLabel(c, sys, summary) else "", if (encrypted) sys.t(", Encrypted") else "" }) }) });
+        ui.access.describe(c, main.index, .{ .role = .button, .label = sys.fmt(c, "Open {s}{s}", .{ design.clip(title), c.print("{s}{s}", .{ RtcRoomBadge.rowLabel(c, sys, call, is_call), if (encrypted) sys.t(", Encrypted") else "" }) }) });
         const by_button = c.interact(main.index, .{ .focusable = true }).clicked;
         return .{ .box = box, .main = main.control(), .opened = by_edge or by_button };
     }
@@ -607,7 +607,7 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             const joined: ?Text = joinedId(data, room.id);
             if (joined != null) self.forget(room.id);
             const call: ?RtcRoomBadge.RtcSummary = if (room.is_call) joinedCall(data, room.id) orelse Rtc.directorySummary() else null;
-            const row = Row.begin(c, sys, c.print("dir:{s}", .{room.id}), name, room.encrypted and !room.is_space, call, joined != null);
+            const row = Row.begin(c, sys, c.print("dir:{s}", .{room.id}), name, room.encrypted and !room.is_space, call, room.is_call, joined != null);
             const url = room.avatar_url orelse joinedPicture(data, room.id);
             if (room.is_space) data.avatars.space(c, sys, url, name, 28) else viewMark(c, sys, data.avatars, url, name, room.encrypted, room.is_call);
             {

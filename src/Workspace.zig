@@ -462,6 +462,8 @@ rtc: ?Rtc.Host = null,
 rtc_rooms: u64 = 0,
 /// The messages of a call room are shown instead of its call.
 show_messages: bool = false,
+/// The call of any other room is shown instead of its messages.
+show_call: bool = false,
 /// The call that the system was told about.
 rung: u64 = 0,
 /// The composer and what is over it, as of the last frame with one. The small picture stays between.
@@ -807,7 +809,7 @@ fn toggleVoice(self: *Workspace, room: Text) void {
         self.playback.stop();
         self.setStagedNotice(null);
     }
-    if (!self.voices.toggle(room)) self.setStagedNotice(self.t("The recording could not start."));
+    if (!self.voices.toggle(room, self.settings.calls.microphone.text())) self.setStagedNotice(self.t("The recording could not start."));
 }
 
 /// Why nothing can be attached now. A file can be attached again, but nothing brings back a voice message.
@@ -1442,6 +1444,7 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     if (!std.mem.eql(u8, self.selected orelse "", id orelse "")) {
         // The call goes on beside the other room.
         self.calls.is_full = false;
+        self.show_call = false;
         self.show_messages = false;
         self.voices.finish();
         if (self.staged_attachment) |att| if (att.voice != null) if (self.selected) |old| {
@@ -4214,7 +4217,7 @@ pub fn view(
         const top = if (call_area) |area| area.y else 48;
         if (host.viewBar(c, system, if (call_room) |room| room.id else null, top, wallMs(io))) |id| {
             self.goToRoom(id);
-            self.show_messages = false;
+            self.showCall(true);
             c.changed = true;
         }
     }
@@ -4339,14 +4342,19 @@ fn wallMs(io: std.Io) u64 {
 
 /// Whether the call of a room is on the screen, or would be under a dialog.
 fn showsCall(self: *const Workspace, room: Inbox.Room, compact: bool) bool {
-    return room.is_call and !self.show_messages and self.main_view == .timeline and (!compact or self.show_room);
+    return (if (room.is_call) !self.show_messages else self.show_call) and self.main_view == .timeline and (!compact or self.show_room);
+}
+
+/// Shows the call of the open room, or its messages.
+fn showCall(self: *Workspace, on: bool) void {
+    self.show_call = on;
+    self.show_messages = !on;
 }
 
 /// The session knows more about its own call than the last sync does.
 fn callSummary(self: *const Workspace, room: Inbox.Room) ?Rtc.RtcSummary {
-    const known = room.rtc orelse return null;
-    const host = if (self.rtc) |*host| host else return known;
-    return if (host.session.isActive() and host.session.isIn(room.id)) host.session.roster.summary() else known;
+    const host = if (self.rtc) |*host| host else return room.rtc;
+    return if (host.session.isActive() and host.session.isIn(room.id)) host.session.roster.summary() else room.rtc;
 }
 
 fn rtcRoom(room: Inbox.Room) Rtc.RtcSession.Room {
@@ -4355,7 +4363,7 @@ fn rtcRoom(room: Inbox.Room) Rtc.RtcSession.Room {
         .id = room.id,
         .name = room.title,
         // What the room is comes from its first event. Without that nothing about it is certain.
-        .encryption = if (room.encrypted) .encrypted else if (room.is_call) .none else .unknown,
+        .encryption = if (room.encrypted) .encrypted else if (room.call != null) .none else .unknown,
         .can_take_part = state.can_take_part,
         .slot = state.slot,
     };
@@ -4470,7 +4478,7 @@ fn viewCallRoom(self: *Workspace, c: *ui.Context, sys: design.System, io: std.Io
         c.frameIn(0);
     }
     if (host.viewRoom(c, sys, rtcRoom(room), &self.avatars, now)) {
-        self.show_messages = true;
+        self.showCall(false);
         c.changed = true;
     }
 }
@@ -4479,7 +4487,7 @@ fn viewCallRoom(self: *Workspace, c: *ui.Context, sys: design.System, io: std.Io
 fn callee(self: *const Workspace, room: Inbox.Room) ?Text {
     if (!self.calls.isAvailable() or room.tombstone != null) return null;
     if (room.encrypted and !(Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready)) return null;
-    return Presence.partner(room);
+    return room.callPartner(self.calls.env.?.me);
 }
 
 /// False if there are none.
@@ -4489,12 +4497,48 @@ fn viewCallButtons(self: *Workspace, c: *ui.Context, sys: design.System, room: I
         if (design.iconButton(c, "hdr-rtc", if (self.show_messages) .video else .forum, false, sys, if (self.show_messages) sys.t("Show the call") else sys.t("Show the messages"))) self.show_messages = !self.show_messages;
         return true;
     }
-    const peer = self.callee(room) orelse return false;
+    const is_here = if (self.rtc) |*host| host.session.isActive() and host.session.isIn(room.id) else false;
+    if (self.show_call or is_here) {
+        if (design.iconButton(c, "hdr-rtc", if (self.show_call) .forum else .video, false, sys, if (self.show_call) sys.t("Show the messages") else sys.t("Show the call"))) self.showCall(!self.show_call);
+        return true;
+    }
     // One call at a time. The other rooms have the picture or the bar for it.
     if (self.calls.call.isLive() or self.rtc != null and self.rtc.?.session.isActive()) return false;
-    if (design.iconButton(c, "hdr-call", .phone, false, sys, sys.t("Start a voice call"))) self.calls.place(room.id, peer, false);
-    if (!self.calls.call.isLive() and design.iconButton(c, "hdr-video", .video, false, sys, sys.t("Start a video call"))) self.calls.place(room.id, peer, true);
+    const group = self.hasGroupCall(room);
+    const peer = if (group) null else self.callee(room);
+    if (!group and peer == null) return false;
+    for ([_]bool{ false, true }) |video| {
+        if (!design.iconButton(c, if (video) "hdr-video" else "hdr-call", if (video) .video else .phone, false, sys, if (video) sys.t("Start a video call") else sys.t("Start a voice call"))) continue;
+        if (peer) |user| self.calls.place(room.id, user, video) else self.openGroupCall(video);
+        break;
+    }
     return true;
+}
+
+/// Whether a call in the room is one that everybody can join: with more than two people in it, or once
+/// somebody began one.
+fn hasGroupCall(self: *const Workspace, room: Inbox.Room) bool {
+    if (!self.calls.isAvailable() or room.tombstone != null or room.call == null) return false;
+    return room.joined_member_count > 2 or room.rtc != null;
+}
+
+/// Shows the lobby. Nobody learns of it before Join.
+fn openGroupCall(self: *Workspace, video: bool) void {
+    self.showCall(true);
+    if (self.rtc) |*host| host.session.setCamera(video);
+}
+
+/// Tells in the room that a call runs there.
+fn viewCallNote(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox.Room) void {
+    if (room.is_call or self.show_call or room.rtc == null or !self.hasGroupCall(room)) return;
+    // The bar at the top, or the button, leads to the own one.
+    if (self.calls.call.isLive() or self.rtc != null and self.rtc.?.session.isActive()) return;
+    const words = Rtc.RtcRoomBadge.countText(c, sys, room.rtc.?) orelse return;
+    ui.key(c, "room-call");
+    if (design.statusBanner(c, sys, .phone, words, sys.t("Show the call"), .success)) {
+        self.openGroupCall(false);
+        c.changed = true;
+    }
 }
 
 /// Where the small picture of a call may be: over the timeline and not the composer, or over a page
@@ -5019,6 +5063,7 @@ fn viewPages(
     }
 
     if (session != null and self.showsCall(room, compact)) return self.viewCallRoom(c, system, io, room);
+    if (session != null) self.viewCallNote(c, system, room);
 
     var messages: []const Inbox.Message = if (session != null) self.reader.messages.items else if (std.mem.eql(u8, room.id, "design")) &sample_messages else &.{.{ .sender = "@morgan:example.org", .time = "10:24", .body = system.t("Encrypted message") }};
     if (session != null) self.maybeSendReadReceipt(c, io, room.id, messages);

@@ -1639,7 +1639,7 @@ pub fn roomRow(
     marked: bool,
     /// Of the other person in a direct chat.
     presence: ?Presence.State,
-    /// Who is in the call of a room that is there for it. Null for other rooms.
+    /// Who is in the call of the room. Null for a room without one.
     call: ?RtcRoomBadge.RtcSummary,
 ) void {
     const tk = sys.tokens;
