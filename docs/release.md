@@ -32,7 +32,7 @@ desktop-file-validate desktop/org.zatrix.Zatrix.desktop
 appstreamcli validate desktop/org.zatrix.Zatrix.metainfo.xml
 ```
 
-The desktop file does not register `matrix:` links yet.
+The desktop file offers Zatrix for `matrix:` links. The archive alone registers nothing: that takes a package, or a copy of the file in `~/.local/share/applications` with `zatrix` in the `PATH`.
 
 ### Packages for Linux
 
