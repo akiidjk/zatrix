@@ -45,6 +45,7 @@ cd zatrix
 
 zig build run                   # Launch Zatrix
 zig build run -Dcrypto=true     # Launch with E2EE enabled
+zig build run -- --version      # Print the version and exit
 ```
 
 Want to explore the interface without signing in?
