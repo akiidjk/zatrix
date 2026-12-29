@@ -39,15 +39,15 @@ pub fn free(kept: *Kept) void {
     kept.attachment.deinit(gpa);
 }
 
-/// Starts or finishes a recording. False if it cannot start.
-pub fn toggle(self: *VoiceRecording, room: Text) bool {
+/// Starts or finishes a recording. `microphone` is the device of the settings, empty for the default. False if it cannot start.
+pub fn toggle(self: *VoiceRecording, room: Text, microphone: Text) bool {
     if (self.recorder != null) {
         self.finish();
         return true;
     }
     if (self.is_blocked) return false;
     const copy = gpa.dupe(u8, room) catch return false;
-    self.recorder = Recorder.start(self.input) catch {
+    self.recorder = Recorder.start(self.input, microphone) catch {
         gpa.free(copy);
         return false;
     };

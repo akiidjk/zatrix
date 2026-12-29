@@ -1,6 +1,6 @@
 //! The messages between Zatrix and its media helper, over two pipes. Both sides use this file, but the
 //! helper may be of another build, so any change of `MediaEngine.Command` or `Event` needs a new `version`.
-//! The C++ of the helper never sees a message, see `RtcHelperHost.zig`.
+//! The adapter of the helper never sees a message, see `RtcHelperHost.zig`.
 //!
 //! A message is a header of 8 bytes and its payload. All numbers are little-endian:
 //!

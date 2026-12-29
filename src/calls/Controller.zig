@@ -429,6 +429,13 @@ pub fn findDevices(self: *Controller) void {
     if (self.engine == null) _ = self.ensureEngine() catch {};
 }
 
+/// Looks again, for what was plugged in meanwhile.
+pub fn refreshDevices(self: *Controller) void {
+    const engine = self.engine orelse return self.findDevices();
+    if (self.is_lent) return;
+    engine.submit(.enumerate) catch self.stopMedia(self.env.?.io);
+}
+
 fn send(self: *Controller, content: matrix.calls.Content) bool {
     const env = self.env.?;
     const is_critical = content.message == .invite or content.message == .answer;

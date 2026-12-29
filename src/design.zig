@@ -1766,7 +1766,7 @@ pub const RoomRow = struct {
     muted: bool = false,
     /// Of the other person in a direct chat.
     presence: ?Presence.State = null,
-    /// Who is in the call of a room that is there for it. Null for other rooms.
+    /// Who is in the call of the room. Null for a room without one.
     call: ?RtcRoomBadge.RtcSummary = null,
     /// One line, with a small picture and without the subtitle.
     compact: bool = false,

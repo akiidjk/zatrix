@@ -357,6 +357,10 @@ test "a failed reply keeps its text, and Retry reuses the transaction" {
     var app: App = undefined;
     try app.start(1160);
     defer app.deinit();
+    // The server has the reply, so a sync before Retry would settle it.
+    app.hub.hold_target = "/sync";
+    app.hub.hold_request.store(true, .release);
+    defer app.hub.hold_request.store(false, .release);
     app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway", .after = true };
     try app.act("from bob", "Reply");
     app.enter("kept");
@@ -562,10 +566,14 @@ test "an edit shows at once, and the old text returns when it fails" {
     try app.click("Send");
     try app.synced("mine");
     app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway", .after = false };
+    app.hub.hold_target = "/send/m.room.message/";
+    app.hub.hold_request.store(true, .release);
+    defer app.hub.hold_request.store(false, .release);
     try app.act("mine", "Edit");
     app.enter("!");
     try std.testing.expect(app.tester.hasText("mine!"));
     try std.testing.expect(!app.tester.hasText("Editing message"));
+    app.hub.hold_request.store(false, .release);
     try app.waitText("Could not save edit: server error");
     try std.testing.expect(app.tester.hasText("mine") and !app.tester.hasText("mine!"));
 }

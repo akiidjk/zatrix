@@ -506,7 +506,7 @@ const lastBody = @import("moderation_test.zig").lastBody;
 const alice = "@alice:matrix.test";
 const space = "!space:matrix.test";
 
-pub fn addRoom(app: *App, id: Text, encrypted: bool, create: Text, name: Text) !void {
+pub fn addRoom(app: anytype, id: Text, encrypted: bool, create: Text, name: Text) !void {
     {
         app.hub.mutex.lockUncancelable(io);
         defer app.hub.mutex.unlock(io);
@@ -619,6 +619,88 @@ test "rtc_rooms: the menu of a Space creates a call room, which every list marks
     try waitCallRow(&app, "Standup");
     // At rest there is nothing to wait for.
     try expectEqual(.idle, ws.rtc.?.session.machine.state);
+}
+
+test "rtc_rooms: any room of three can have a call, and shows one that others began" {
+    var fake: Fake = .{ .allocator = gpa };
+    defer fake.deinit();
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    ws.calls.opener = .{ .ctx = &fake, .open = Fake.open };
+    ws.side_panel_open = false;
+    const team = "!team:matrix.test";
+    try addRoom(&app, team, false, "{\"room_version\":\"11\"}", "{\"name\":\"Team\"}");
+    for ([_]Text{ "@bob:matrix.test", "@carol:matrix.test" }) |user| {
+        {
+            app.hub.mutex.lockUncancelable(io);
+            defer app.hub.mutex.unlock(io);
+            const of = &app.hub.rooms.items[app.hub.rooms.items.len - 1];
+            of.members = try std.mem.concat(app.hub.arena.allocator(), Text, &.{ of.members, &.{user} });
+        }
+        try app.hub.setState(team, "m.room.member", user, user, "{\"membership\":\"join\"}");
+    }
+    try app.waitText("Team");
+    try app.open(team);
+    // The messages come first, and the lobby only on request, with the camera as asked for.
+    try press(&app, "Start a video call");
+    _ = try waitFor(&app, "Join");
+    try expect(ws.rtc.?.session.camera and ws.calls.is_lent);
+    try press(&app, "Show the messages");
+    app.frame();
+    try expect(try elementOf(&app, "Join") == null and !ws.calls.is_lent);
+    try press(&app, "Start a voice call");
+    _ = try waitFor(&app, "Join");
+    try expect(!ws.rtc.?.session.camera);
+    try press(&app, "Cancel");
+    _ = try waitFor(&app, "Start a voice call");
+    try expect(!try hasCallRow(&app, "Team"));
+    try expectEqual(0, app.hub.count("call.member") + app.hub.count("/send/m.call"));
+
+    const member = "_@bob:matrix.test_D_m.call";
+    app.hub.state_ts = std.Io.Clock.real.now(io).toMilliseconds();
+    try app.hub.setState(team, "org.matrix.msc3401.call.member", member, "@bob:matrix.test", "{\"application\":\"m.call\",\"call_id\":\"\",\"scope\":\"m.room\",\"device_id\":\"D\",\"expires\":7200000,\"focus_active\":{\"type\":\"livekit\",\"focus_selection\":\"oldest_membership\"},\"foci_preferred\":[{\"type\":\"livekit\",\"livekit_service_url\":\"https://jwt.example.org\",\"livekit_alias\":\"!team:matrix.test\"}]}");
+    try app.waitText("1 in the call");
+    try expect(!try hasCallRow(&app, "Team"));
+    try press(&app, "Show the call");
+    _ = try waitFor(&app, "Join");
+    try press(&app, "Cancel");
+    _ = try waitFor(&app, "Show the call");
+    try app.hub.setState(team, "org.matrix.msc3401.call.member", member, "@bob:matrix.test", "{}");
+    for (0..4000) |_| {
+        app.frame();
+        if (try elementOf(&app, "Show the call") == null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+}
+
+test "rtc_rooms: without a way to an SFU the call says so, and the room hears nothing" {
+    var call: Call = .{};
+    call.start();
+    defer call.deinit();
+    try call.session.open(Call.room, call.now);
+    call.session.join(call.now);
+    var task = try call.take(.discover);
+    defer task.deinit();
+    call.session.complete(task.id, try Call.found(false), call.now);
+    call.fake.fault = error.Unavailable;
+    try call.authorize();
+    try expectEqual(.failed, call.session.machine.state);
+    try expectEqual(.no_media, call.session.machine.reason.?);
+    try expect(try call.session.takeTask(call.now) == null);
+}
+
+test "rtc_rooms: a missing camera ends the preview, and a missing microphone does not" {
+    var call: Call = .{};
+    call.start();
+    defer call.deinit();
+    try call.session.open(Call.room, call.now);
+    call.session.setPreview(true);
+    try call.say(.{ .permission_denied = .{ .session = 0, .kind = .microphone } });
+    try expect(call.session.preview and call.fake.previewing);
+    try call.say(.{ .permission_denied = .{ .session = 0, .kind = .camera } });
+    try expect(!call.session.preview and !call.fake.previewing and call.session.notice != null);
 }
 
 test "rtc_rooms: an encrypted call room refuses in both languages, and signing out leaves nothing behind" {

@@ -16,6 +16,8 @@ pub const Reason = enum {
     authorization_refused,
     network,
     media_failed,
+    /// The media helper has no connection to an SFU.
+    no_media,
     membership_failed,
     kicked,
     timeout,
@@ -31,6 +33,7 @@ pub const Reason = enum {
             .authorization_refused => i18n.mark("The server for calls refused access."),
             .network => i18n.mark("The server could not be reached."),
             .media_failed => i18n.mark("The connection for audio and video failed."),
+            .no_media => i18n.mark("This version of Zatrix cannot connect to group calls yet."),
             .membership_failed => i18n.mark("The room did not accept that you join the call."),
             .kicked => i18n.mark("You were removed from the room."),
             .timeout => i18n.mark("The server took too long to answer."),

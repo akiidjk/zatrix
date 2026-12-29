@@ -206,6 +206,7 @@ fn roomCard(c: *ui.Context, sys: design.System, compact: bool, room: Inbox.Room,
         .marked = room.marked_unread,
         .avatar_url = room.avatar_url,
         .call = room.rtc,
+        .is_call = room.is_call,
         .encrypted = room.encrypted,
         .is_person = other != null,
         .presence = if (presence) |entry| entry.presence else null,
@@ -249,7 +250,7 @@ fn detail(c: *ui.Context, sys: design.System, room: Inbox.Room) Text {
     };
 }
 
-fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64, marked: bool, avatar_url: ?Text = null, call: ?RtcRoomBadge.RtcSummary = null, is_person: bool = false, encrypted: bool = false, presence: ?Presence.State = null }, data: Data, action: *Action) void {
+fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64, marked: bool, avatar_url: ?Text = null, call: ?RtcRoomBadge.RtcSummary = null, is_call: bool = false, is_person: bool = false, encrypted: bool = false, presence: ?Presence.State = null }, data: Data, action: *Action) void {
     const tk = sys.tokens;
     // A favourite is in two sections, which have a key each.
     ui.key(c, c.print("home-card:{s}", .{of.id}));
@@ -273,7 +274,7 @@ fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text
     const count = if (of.mentions > 0) of.mentions else of.unread;
     if (count > 0) design.badge(c, c.print("{s}{d}", .{ if (of.mentions > 0) "@" else "", count }), if (of.mentions > 0) tk.mention else tk.surface_highest, if (of.mentions > 0) tk.on_mention else sys.theme.text, null) else if (of.marked) design.unreadDot(c, sys);
     box.end();
-    ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("{s}{s}{s}{s}", .{ design.clip(of.title), if (of.call) |summary| RtcRoomBadge.rowLabel(c, sys, summary) else "", if (of.marked) sys.t(", " ++ design.marked_label) else "", if (of.encrypted) sys.t(", Encrypted") else "" }) });
+    ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("{s}{s}{s}{s}", .{ design.clip(of.title), RtcRoomBadge.rowLabel(c, sys, of.call, of.is_call), if (of.marked) sys.t(", " ++ design.marked_label) else "", if (of.encrypted) sys.t(", Encrypted") else "" }) });
     pick(c, box, of.id, data.is_live, action);
 }
 

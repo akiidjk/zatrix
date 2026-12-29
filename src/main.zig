@@ -1104,6 +1104,9 @@ test {
     _ = @import("multi_account_test.zig");
     _ = @import("Mp4.zig");
     _ = @import("calls_transport_test.zig");
+    _ = @import("calls/Cameras.zig");
+    _ = @import("calls/Sdp.zig");
+    _ = @import("calls/PeerAdapter.zig");
     _ = @import("calls_test.zig");
     _ = @import("calls_ui_test.zig");
     _ = @import("rtc_rooms_test.zig");
