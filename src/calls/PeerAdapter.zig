@@ -104,10 +104,11 @@ gst: ?GStreamer = null,
 has_looked: bool = false,
 watcher: ?std.Thread = null,
 is_ending: std.atomic.Value(bool) = .init(false),
-/// By `zrtc_device_kind`.
+/// By `zrtc_device_kind`. `speaker_lock` guards the speaker slot, which GStreamer's `padAdded` reads too.
 selected: [3]Name = @splat(.{}),
+speaker_lock: Io.Mutex = .init,
 /// Names of devices are those of PulseAudio, or else of ALSA.
-uses_pulse: bool = true,
+uses_pulse: std.atomic.Value(bool) = .init(true),
 session: ?*Session = null,
 meter: Meter = .{},
 microphone: ?*Microphone = null,
@@ -184,7 +185,7 @@ fn listDevices() void {
     var found: Found = .{};
     defer found.arena.deinit();
     const backend = zatrix_devices_list(Found.sound, &found);
-    if (backend != 0) self.uses_pulse = backend == 1;
+    if (backend != 0) self.uses_pulse.store(backend == 1, .release);
     var cameras: Cameras = .{};
     var is_first = true;
     while (cameras.next(self.io)) |camera| {
@@ -200,7 +201,11 @@ fn selectDevice(_: ?*anyopaque, kind: c.zrtc_device_kind, id: c.zrtc_text) callc
     const next: Name = .init(fromC(id));
     const known = &self.selected[kind];
     if (std.mem.eql(u8, known.get(), next.get())) return;
-    known.* = next;
+    if (kind == c.ZRTC_DEVICE_SPEAKER) {
+        self.speaker_lock.lockUncancelable(self.io);
+        known.* = next;
+        self.speaker_lock.unlock(self.io);
+    } else known.* = next;
     const session = self.session orelse return;
     switch (kind) {
         c.ZRTC_DEVICE_MICROPHONE => if (session.webrtc == null) {
@@ -215,17 +220,18 @@ fn selectDevice(_: ?*anyopaque, kind: c.zrtc_device_kind, id: c.zrtc_text) callc
             startCamera(session);
         },
         // PulseAudio moves what is playing. ponytail: ALSA uses the new one from the next call on.
-        else => if (self.uses_pulse and !known.isTest()) if (self.gst) |*gst| gst.setText(session.pipeline, "speaker", "device", soundName(known)),
+        else => {
+            const uses_pulse = self.uses_pulse.load(.acquire);
+            var buffer: [max_id + 8]u8 = undefined;
+            if (uses_pulse and !known.isTest()) if (self.gst) |*gst| gst.setText(session.pipeline, "speaker", "device", soundName(&buffer, known, uses_pulse));
+        },
     }
 }
 
 /// The name for an element of GStreamer. ALSA of miniaudio leaves out how to open the device.
-fn soundName(name: *const Name) [*:0]const u8 {
-    const State = struct {
-        var buffer: [max_id + 8]u8 = undefined;
-    };
-    if (self.uses_pulse or !std.mem.startsWith(u8, name.get(), ":")) return name.get().ptr;
-    return (std.fmt.bufPrintSentinel(&State.buffer, "plughw{s}", .{name.get()}, 0) catch unreachable).ptr;
+fn soundName(buffer: *[max_id + 8]u8, name: *const Name, uses_pulse: bool) [*:0]const u8 {
+    if (uses_pulse or !std.mem.startsWith(u8, name.get(), ":")) return name.get().ptr;
+    return (std.fmt.bufPrintSentinel(buffer, "plughw{s}", .{name.get()}, 0) catch unreachable).ptr;
 }
 
 // The preview
@@ -475,9 +481,11 @@ fn startSources(session: *Session) void {
 fn startMicrophone(session: *Session) void {
     const gst = &self.gst.?;
     const wanted = &self.selected[c.ZRTC_DEVICE_MICROPHONE];
-    const element = if (wanted.isTest()) "audiotestsrc is-live=true ! identity" else if (self.uses_pulse) "pulsesrc name=device client-name=Zatrix" else "alsasrc name=device";
+    const uses_pulse = self.uses_pulse.load(.acquire);
+    const element = if (wanted.isTest()) "audiotestsrc is-live=true ! identity" else if (uses_pulse) "pulsesrc name=device client-name=Zatrix" else "alsasrc name=device";
     const source = gst.parseBin(element) orelse return refuse(session, c.ZRTC_TRACK_MICROPHONE);
-    if (!wanted.isTest() and wanted.get().len > 0) gst.setText(source, "device", "device", soundName(wanted));
+    var buffer: [max_id + 8]u8 = undefined;
+    if (!wanted.isTest() and wanted.get().len > 0) gst.setText(source, "device", "device", soundName(&buffer, wanted, uses_pulse));
     if (startSource(session, &session.microphone, source)) return;
     refuse(session, c.ZRTC_TRACK_MICROPHONE);
 }
@@ -759,10 +767,14 @@ fn padAdded(_: *Object, pad: *Object, session: *Session) callconv(.c) void {
     if (std.ascii.eqlIgnoreCase(codec, "OPUS")) {
         if (session.has_remote_sound.swap(true, .acq_rel)) return ignore(session, pad);
         const way = "rtpopusdepay ! opusdec plc=true use-inband-fec=true ! audioconvert ! audioresample ! volume name=volume ! queue ! ";
-        const wanted = &self.selected[c.ZRTC_DEVICE_SPEAKER];
-        const player = if (wanted.isTest()) null else gst.parseBin(if (self.uses_pulse) way ++ "pulsesink name=speaker client-name=Zatrix" else way ++ "alsasink name=speaker");
+        self.speaker_lock.lockUncancelable(self.io);
+        const wanted = self.selected[c.ZRTC_DEVICE_SPEAKER];
+        self.speaker_lock.unlock(self.io);
+        const uses_pulse = self.uses_pulse.load(.acquire);
+        const player = if (wanted.isTest()) null else gst.parseBin(if (uses_pulse) way ++ "pulsesink name=speaker client-name=Zatrix" else way ++ "alsasink name=speaker");
         if (player) |bin| {
-            if (wanted.get().len > 0) gst.setText(bin, "speaker", "device", soundName(wanted));
+            var buffer: [max_id + 8]u8 = undefined;
+            if (wanted.get().len > 0) gst.setText(bin, "speaker", "device", soundName(&buffer, &wanted, uses_pulse));
             if (core.gst_bin_get_by_name(bin, "volume")) |volume| {
                 gst.setNumber(volume, "mute", @intFromBool(session.is_held.load(.acquire)));
                 core.gst_object_unref(volume);
