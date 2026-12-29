@@ -64,8 +64,8 @@ jobs:
       - name: Sample the tests
         if: runner.os == 'macOS'
         run: |
-          mkdir "$RUNNER_TEMP/samples"
-          nohup bash -c 'while sleep 100; do for pid in $(pgrep -x test); do sudo sample "$pid" 1 -file "$RUNNER_TEMP/samples/$(date +%H%M%S)-$pid.txt"; done; done' >/dev/null 2>&1 &
+          mkdir -p "$RUNNER_TEMP/samples"
+          nohup bash -c 'while sleep 60; do for pid in $(pgrep -x test; pgrep -x zatrix-test); do sudo sample "$pid" 1 -file "$RUNNER_TEMP/samples/$(date +%H%M%S)-$pid.txt"; done; done' >/dev/null 2>&1 &
       # Without the decoders of the system, and then with them. A test that hangs is ended and named.
       - run: zig build ci --test-timeout 5m
       - name: Install the decoders
@@ -74,7 +74,9 @@ jobs:
       - run: zig build ci -Doptimize=ReleaseSafe -Drequire-decoders=true --test-timeout 5m
       - name: Show the samples
         if: failure() && runner.os == 'macOS'
-        run: for file in "$RUNNER_TEMP"/samples/*; do echo "== $file"; sed -n '/^Call graph/,/^Total number/p' "$file" | cut -c1-200 | head -250; done
+        run: |
+          shopt -s nullglob
+          for file in "$RUNNER_TEMP"/samples/*; do echo "== $file"; sed -n '/^Call graph/,/^Total number/p' "$file" | cut -c1-200 | head -250; done
       - name: Exercise the Windows secret store
         if: runner.os == 'Windows'
         run: zig build test-secret-store
@@ -116,10 +118,21 @@ jobs:
       - name: Install the decoders
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+      # Temporary: where a test of macOS stands when it hangs.
+      - name: Sample the tests
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/samples"
+          nohup bash -c 'while sleep 60; do for pid in $(pgrep -x test; pgrep -x zatrix-test); do sudo sample "$pid" 1 -file "$RUNNER_TEMP/samples/$(date +%H%M%S)-$pid.txt"; done; done' >/dev/null 2>&1 &
       - env:
           # Avoid unoptimized Rust PBKDF2/Argon2 bottlenecks during Zig Debug test runs.
           CARGO_PROFILE_DEV_OPT_LEVEL: '1'
-        run: zig build ci -Dcrypto=true -Dmath=true -Drequire-decoders=true
+        run: zig build ci -Dcrypto=true -Dmath=true -Drequire-decoders=true --test-timeout 5m
+      - name: Show the samples
+        if: failure() && runner.os == 'macOS'
+        run: |
+          shopt -s nullglob
+          for file in "$RUNNER_TEMP"/samples/*; do echo "== $file"; sed -n '/^Call graph/,/^Total number/p' "$file" | cut -c1-200 | head -250; done
       - name: Test the library that draws formulas
         working-directory: native/ratex
         run: cargo test --locked
@@ -150,7 +163,18 @@ jobs:
       - name: Install the decoders
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-      - run: zig build ci -Dcrypto=true -Dmath=true -Doptimize=ReleaseSafe -Drequire-decoders=true
+      # Temporary: where a test of macOS stands when it hangs.
+      - name: Sample the tests
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/samples"
+          nohup bash -c 'while sleep 60; do for pid in $(pgrep -x test; pgrep -x zatrix-test); do sudo sample "$pid" 1 -file "$RUNNER_TEMP/samples/$(date +%H%M%S)-$pid.txt"; done; done' >/dev/null 2>&1 &
+      - run: zig build ci -Dcrypto=true -Dmath=true -Doptimize=ReleaseSafe -Drequire-decoders=true --test-timeout 5m
+      - name: Show the samples
+        if: failure() && runner.os == 'macOS'
+        run: |
+          shopt -s nullglob
+          for file in "$RUNNER_TEMP"/samples/*; do echo "== $file"; sed -n '/^Call graph/,/^Total number/p' "$file" | cut -c1-200 | head -250; done
 
   # The only check that main requires. It always runs, because a check that never reports blocks a merge.
   passed:
