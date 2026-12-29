@@ -92,10 +92,24 @@ pub const Room = struct {
     packs: []const Emotes.Pack = &.{},
     /// The last live share of each member who had one.
     shares: []const Locations.Share = &.{},
-    /// Who is in the call. Null for other rooms.
+    /// Who is in the call. Null for a room that is there for something else while nobody is.
     rtc: ?Rtc.RtcSummary = null,
-    /// What a call in it needs. Null for other rooms.
+    /// What a call in it needs. Null as long as the room is not known well enough.
     call: ?Rtc.CallState = null,
+
+    fn callSummary(self: Room, summary: Rtc.RtcSummary) ?Rtc.RtcSummary {
+        return if (self.is_call or (summary.participant_count orelse 0) > 0) summary else null;
+    }
+
+    /// Whom a direct call would reach: the other one of a room of two, whether or not it is listed as a
+    /// direct chat. Null if there is not exactly one.
+    pub fn callPartner(self: Room, me: Text) ?Text {
+        if (self.direct_user) |user| if (!self.direct_left and self.joined_member_count <= 2) return user;
+        if (self.joined_member_count != 2 or self.members.len != 2) return null;
+        return for (self.members) |member| {
+            if (!std.mem.eql(u8, member.user_id, me)) break member.user_id;
+        } else null;
+    }
 
     pub fn isUnread(self: Room) bool {
         return self.notification_count > 0 or self.highlight_count > 0 or self.marked_unread;
@@ -949,7 +963,7 @@ pub const Worker = struct {
                 var roster = Rtc.rosterOf(gpa, call.members, now_ms) catch continue;
                 defer roster.deinit();
                 call.ends_ms = roster.nextExpiry();
-                room.rtc = roster.summary();
+                room.rtc = room.callSummary(roster.summary());
             }
             const at = call.ends_ms orelse continue;
             next = @min(next orelse at, at);
@@ -1304,13 +1318,15 @@ pub const Worker = struct {
                 .packs = try Emotes.ofRoom(a, entry.value_ptr, id),
                 .shares = try Locations.ofRoom(a, entry.value_ptr),
             };
-            if (try isCallRoom(entry.value_ptr)) {
+            const is_space = try isSpace(entry.value_ptr);
+            // The first event says what a room is, and any but a Space can have a call.
+            if (!is_space and entry.value_ptr.stateEvent("m.room.create", "") != null) {
                 const state, const summary = try Rtc.readState(a, entry.value_ptr, sync_client.session.user_id, sync_client.session.device_id orelse "", now_ms);
-                room.is_call = true;
+                room.is_call = try isCallRoom(entry.value_ptr);
                 room.call = state;
-                room.rtc = summary;
+                room.rtc = room.callSummary(summary);
             }
-            if (try isSpace(entry.value_ptr)) {
+            if (is_space) {
                 // ponytail: one walk per space, O(spaces x tree). Cache by sync position if accounts with many spaces lag.
                 var tree = try matrix.spaces.walk(gpa, &sync_client.store, id, .{ .max_depth = max_space_depth });
                 defer tree.deinit();

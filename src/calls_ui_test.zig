@@ -6,6 +6,7 @@ const desktop = @import("main.zig");
 const design = @import("design.zig");
 const relations = @import("relations_test.zig");
 const playback = @import("playback_test.zig");
+const rtc_rooms = @import("rtc_rooms_test.zig");
 const Notify = @import("notify.zig");
 const Preferences = @import("Preferences.zig");
 const Settings = @import("ui/Settings.zig");
@@ -273,7 +274,7 @@ test "a voice call has a bar in the other rooms, and keeps recordings and clips 
     } else return error.Timeout;
     try press(t, "Record a voice message");
     try expect(ws.voices.recorder == null and t.hasText("Not possible during a call."));
-    try expect(ws.playback.is_blocked and !ws.voices.toggle(room));
+    try expect(ws.playback.is_blocked and !ws.voices.toggle(room, ""));
     // One call at a time.
     try app.base.open(room);
     try expect(!has(t, "Start a voice call"));
@@ -457,6 +458,9 @@ test "the settings show the devices, and the preview only runs while it is asked
     app.base.frame();
     app.base.frame();
     try expect(has(t, "Built-in camera") and !app.fake.isCapturing());
+    const found = app.fake.count(.enumerate);
+    try press(t, "Refresh devices");
+    try expect(app.fake.count(.enumerate) == found + 1 and has(t, "Built-in camera") and !app.fake.isCapturing());
     try press(t, "Headset");
     try expectEqualStrings("speaker-2", app.fake.selected.get(.speaker).?);
     try press(t, "Test microphone and camera");
@@ -507,12 +511,33 @@ test "the choices for calls are kept, and a damaged one costs only itself" {
     try expect(damaged.relay_only and damaged.camera.len == 0 and damaged.speaker.len == 0);
 }
 
-test "no call is offered without an engine, in a group, or to nobody" {
+test "a room of two that is no direct chat takes calls both ways" {
+    var app: App = undefined;
+    try app.start(1040);
+    defer app.deinit();
+    try app.base.open(relations.other);
+    for (app.base.state.workspace.worker.rooms.items) |item| if (std.mem.eql(u8, item.id, relations.other)) try expectEqual(null, item.direct_user);
+    app.base.frame();
+    try expect(has(app.t(), "Start a video call") and !has(app.t(), "Join"));
+    try press(app.t(), "Start a voice call");
+    try app.reach(.outgoing_ringing);
+    try expectEqualStrings(relations.other, app.calls().call.room_id);
+    app.calls().hangup();
+    app.base.frame();
+    try app.base.hub.receive(relations.other, bob, "m.call.invite", "{\"call_id\":\"in\",\"version\":\"1\",\"party_id\":\"BOB\",\"lifetime\":90000,\"offer\":{\"type\":\"offer\",\"sdp\":\"v=0 fake offer 1 microphone\"}}");
+    try app.reach(.incoming_ringing);
+    try expect(app.t().hasText("Accept audio"));
+}
+
+test "no call is offered without an engine, or to nobody" {
     var app: App = undefined;
     try app.start(1040);
     defer app.deinit();
     const t = app.t();
-    try app.base.open(relations.other);
+    const alone = "!alone:matrix.test";
+    try rtc_rooms.addRoom(&app.base, alone, false, "{\"room_version\":\"11\"}", "{\"name\":\"Alone\"}");
+    try app.base.waitText("Alone");
+    try app.base.open(alone);
     app.base.frame();
     try expect(!has(t, "Start a voice call") and !has(t, "Start a video call"));
     try app.base.open(room);

@@ -41,11 +41,13 @@ pub fn countText(c: *ui.Context, sys: design.System, summary: RtcSummary) ?Text 
     return if (count == 0) sys.t("Nobody is in the call") else sys.fmt(c, "{d} in the call", .{count});
 }
 
-/// What the label of a call room says after its name, where it is not made of what is in the row.
-pub fn rowLabel(c: *ui.Context, sys: design.System, summary: RtcSummary) Text {
-    const kind = sys.t("Voice and video room");
-    const count = if ((summary.participant_count orelse 0) > 0) countText(c, sys, summary) else null;
-    return if (count) |words| c.print(", {s}, {s}", .{ kind, words }) else c.print(", {s}", .{kind});
+/// What the label of a room with a call says after its name, where it is not made of what is in the row.
+/// `is_call` is for a room that is there for its call.
+pub fn rowLabel(c: *ui.Context, sys: design.System, summary: ?RtcSummary, is_call: bool) Text {
+    const known = summary orelse return "";
+    const kind = if (is_call) c.print(", {s}", .{sys.t("Voice and video room")}) else "";
+    const count = if ((known.participant_count orelse 0) > 0) countText(c, sys, known) else null;
+    return if (count) |words| c.print("{s}, {s}", .{ kind, words }) else kind;
 }
 
 /// How many users are in the call. Draws nothing for an empty call, nor while nobody knows.
