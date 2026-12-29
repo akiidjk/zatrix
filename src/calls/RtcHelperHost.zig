@@ -282,6 +282,8 @@ fn failed(ctx: ?*anyopaque, session: u64, reason: c.zrtc_failure_reason) callcon
 }
 
 fn trackAdded(ctx: ?*anyopaque, session: u64, track: u64, kind: c.zrtc_track_kind, participant: c.zrtc_text, is_local: bool, stream: c.zrtc_text) callconv(.c) void {
+    // A picture from before may still wait, and nobody will look at it.
+    if (track & 0xff < FrameMailbox.shared_count) of(ctx).shown[@intCast(track & 0xff)] = null;
     of(ctx).emit(.{ .track_added = .{
         .session = session,
         .track = track,
