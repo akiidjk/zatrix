@@ -1202,8 +1202,7 @@ test "Inbox extracts live members, joined count, pinned event IDs, and ephemeral
             if (!std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
                 return .{ .status = "404 Not Found", .body = "{}" };
             }
-            const step = s.sync_calls.fetchAdd(1, .monotonic);
-            if (step == 0) {
+            if (s.mode.load(.acquire) == 0) {
                 return .{
                     .status = "200 OK",
                     .body =
@@ -1246,7 +1245,12 @@ test "Inbox extracts live members, joined count, pinned event IDs, and ephemeral
     try std.testing.expectEqual(@as(usize, 1), typing1.len);
     try std.testing.expectEqualStrings("@bob:matrix.test", typing1[0]);
 
-    try p.sync(1);
+    // Gate the empty typing response so a fast second sync cannot overwrite `typing1` before we read it.
+    server.mode.store(1, .release);
+    for (0..4) |_| {
+        try p.sync(1);
+        if (p.worker.roomTyping("!r:matrix.test").len == 0) break;
+    }
     try std.testing.expectEqual(@as(usize, 0), p.worker.roomTyping("!r:matrix.test").len);
 }
 
