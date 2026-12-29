@@ -2440,6 +2440,12 @@ fn countTextNodes(tester: *ui.Tester, target: []const u8) usize {
     return count;
 }
 
+/// Whether the client has the batch that ended with this token. It cancels a running `/sync` when it has
+/// something to send and asks again, so a server that answers only once loses the batch.
+fn hasSynced(target: []const u8, comptime token: []const u8) bool {
+    return std.mem.find(u8, target, "since=" ++ token) != null;
+}
+
 fn seedVariableHeightTimeline(io: std.Io, root: []const u8, s: *const auth.Session, room_id: []const u8, total: usize) !void {
     const key = try Inbox.CacheKey.fromSession(root, s);
     var db = try key.open(io);
@@ -2555,8 +2561,8 @@ test "timeline preserves scroll anchor on prepend and incoming sync, shows unrea
                 return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\",\"access_token\":\"tok_z4\"}" };
             }
             if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                if (hasSynced(target, "z4_2")) return .{ .status = "200 OK", .body = "{\"next_batch\":\"z4_2\"}" };
                 if (mode == 1) {
-                    s.mode.store(2, .release);
                     return .{
                         .status = "200 OK",
                         .body = "{\"next_batch\":\"z4_2\",\"rooms\":{\"join\":{\"!scroll:matrix.test\":{\"timeline\":{\"events\":[{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$live_1\",\"origin_server_ts\":1700005000000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Incoming live 1\"}},{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$live_2\",\"origin_server_ts\":1700005060000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Incoming live 2\"}}]}}}}}",
@@ -2703,19 +2709,18 @@ test "timeline preserves scroll and unread across room switches, compact resize,
                 return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\",\"access_token\":\"tok_sw\"}" };
             }
             if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
-                if (mode == 1) {
-                    s.mode.store(2, .release);
+                if (mode == 1 and !hasSynced(target, "sw_2")) {
                     // Deliver 1 own message (@alice) + 2 messages from @bob: only @bob's 2 count as unread.
                     return .{
                         .status = "200 OK",
                         .body = "{\"next_batch\":\"sw_2\",\"rooms\":{\"join\":{\"!rooma:matrix.test\":{\"timeline\":{\"events\":[{\"type\":\"m.room.message\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$own_1\",\"origin_server_ts\":1700005000000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Own echo\"}},{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$bob_1\",\"origin_server_ts\":1700005060000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Bob new 1\"}},{\"type\":\"m.room.message\",\"sender\":\"@bob:matrix.test\",\"event_id\":\"$bob_2\",\"origin_server_ts\":1700005120000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"Bob new 2\"}}]}}}}}",
                     };
                 }
-                if (mode == 2) {
+                if (mode == 1) {
                     // Hold steady as an idle long-poll after sw_2 so worker does not spin db.save
                     // while the test injects a Reader-only cache failure on room return.
                     for (0..1200) |_| {
-                        if (s.stopping.load(.acquire) or s.mode.load(.acquire) != 2) break;
+                        if (s.stopping.load(.acquire) or s.mode.load(.acquire) != 1) break;
                         std.Io.sleep(s.io, .fromMilliseconds(50), .awake) catch break;
                     }
                     return .{ .status = "200 OK", .body = "{\"next_batch\":\"sw_2\"}" };
@@ -2896,10 +2901,8 @@ test "live sync burst of 55 messages keeps scrolled-up anchor without eviction a
                 return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\",\"access_token\":\"tok_burst\"}" };
             }
             if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
-                if (mode == 1) {
-                    s.mode.store(2, .release);
-                    return .{ .status = "200 OK", .body = ctx.body };
-                }
+                if (hasSynced(target, "burst_2")) return .{ .status = "200 OK", .body = "{\"next_batch\":\"burst_2\"}" };
+                if (mode == 1) return .{ .status = "200 OK", .body = ctx.body };
                 return .{ .status = "200 OK", .body = "{\"next_batch\":\"z4_1\"}" };
             }
             return .{ .status = "404 Not Found", .body = "{}" };
@@ -3042,15 +3045,9 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
                 return .{ .status = "200 OK", .body = "{\"flows\":[{\"type\":\"m.login.password\"}],\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\",\"access_token\":\"tok_ob\"}" };
             }
             if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
-                if (mode == 1) {
-                    s.mode.store(2, .release);
-                    return .{ .status = "200 OK", .body = ctx.body1 };
-                }
-                if (mode == 3) {
-                    s.mode.store(4, .release);
-                    return .{ .status = "200 OK", .body = ctx.body2 };
-                }
-                return .{ .status = "200 OK", .body = if (mode >= 2) "{\"next_batch\":\"ob_2\"}" else "{\"next_batch\":\"ob_1\"}" };
+                if (hasSynced(target, "ob_3")) return .{ .status = "200 OK", .body = "{\"next_batch\":\"ob_3\"}" };
+                if (hasSynced(target, "ob_2")) return .{ .status = "200 OK", .body = if (mode == 3) ctx.body2 else "{\"next_batch\":\"ob_2\"}" };
+                return .{ .status = "200 OK", .body = if (mode == 1) ctx.body1 else "{\"next_batch\":\"ob_1\"}" };
             }
             return .{ .status = "404 Not Found", .body = "{}" };
         }
