@@ -48,6 +48,7 @@ jobs:
           - os: ubuntu-latest
             zig: '0.17.0'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -59,12 +60,12 @@ jobs:
       - name: Install the picture loaders
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgdk-pixbuf-2.0-0
-      # Without the decoders of the system, and then with them.
-      - run: zig build ci
+      # Without the decoders of the system, and then with them. A test that hangs is ended and named.
+      - run: zig build ci --test-timeout 5m
       - name: Install the decoders
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-      - run: zig build ci -Doptimize=ReleaseSafe -Drequire-decoders=true
+      - run: zig build ci -Doptimize=ReleaseSafe -Drequire-decoders=true --test-timeout 5m
       - name: Exercise the Windows secret store
         if: runner.os == 'Windows'
         run: zig build test-secret-store
@@ -109,7 +110,7 @@ jobs:
       - env:
           # Avoid unoptimized Rust PBKDF2/Argon2 bottlenecks during Zig Debug test runs.
           CARGO_PROFILE_DEV_OPT_LEVEL: '1'
-        run: zig build ci -Dcrypto=true -Dmath=true -Drequire-decoders=true
+        run: zig build ci -Dcrypto=true -Dmath=true -Drequire-decoders=true --test-timeout 5m
       - name: Test the library that draws formulas
         working-directory: native/ratex
         run: cargo test --locked
@@ -140,7 +141,7 @@ jobs:
       - name: Install the decoders
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-      - run: zig build ci -Dcrypto=true -Dmath=true -Doptimize=ReleaseSafe -Drequire-decoders=true
+      - run: zig build ci -Dcrypto=true -Dmath=true -Doptimize=ReleaseSafe -Drequire-decoders=true --test-timeout 5m
 
   # The only check that main requires. It always runs, because a check that never reports blocks a merge.
   passed:

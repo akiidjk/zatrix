@@ -192,7 +192,7 @@ pub fn takeListKey(c: *ui.Context, choosing: bool) ?ListKey {
 
 pub const MenuEntry = struct {
     label: []const u8,
-    icon: Icon,
+    icon: ?Icon = null,
     /// Starts a new group.
     apart: bool = false,
     danger: bool = false,
@@ -259,7 +259,7 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
         ui.text(c, entry.label, .{ .size = 13, .weight = .medium, .color = color, .truncate = .ellipsis });
         words.end();
         if (entry.badge) |text| badge(c, text, sys.theme.accent, sys.theme.accent_text, null);
-        icon(c, entry.icon, 16, if (entry.danger) color else tk.on_surface_variant);
+        if (entry.icon) |kind| icon(c, kind, 16, if (entry.danger) color else tk.on_surface_variant);
         const it = c.interact(row.index, .{ .focusable = true });
         id.* = it.id;
         if (it.clicked) chosen = index;
@@ -947,9 +947,28 @@ pub const Icon = enum {
     expand,
     speaker,
     bell_off,
+    star_filled,
+    user_plus,
+    pin_off,
+    go_to,
 
     fn svgBytes(self: Icon) []const u8 {
         return switch (self) {
+            .star_filled =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2" fill="currentColor"/></svg>
+            ,
+            .user_plus =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+            ,
+            .pin_off =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z"/><line x1="3" y1="3" x2="21" y2="21"/></svg>
+            ,
+            .go_to =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="8 7 17 7 17 16"/></svg>
+            ,
+            .code =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+            ,
             .home =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/><path d="M9 21v-6h6v6"/></svg>
             ,
@@ -1003,9 +1022,6 @@ pub const Icon = enum {
             ,
             .stop =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/></svg>
-            ,
-            .code =>
-            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
             ,
             .close =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -1258,6 +1274,20 @@ pub fn statusChip(c: *ui.Context, sys: System, label: []const u8, tone: Tone) vo
     badge(c, label, tc.bg, tc.fg, tc.border);
 }
 
+/// The mark of a choice of one, in a control that says so itself.
+pub fn radio(c: *ui.Context, sys: System, on: bool) void {
+    const box = ui.div(c).size(16, 16).roundedFull().center().border(if (on) sys.theme.accent else sys.tokens.outline).borderW(if (on) 2 else 1);
+    if (on) ui.div(c).size(8, 8).roundedFull().bg(sys.theme.accent).end();
+    box.end();
+}
+
+/// The mark of a choice of several.
+pub fn checkMark(c: *ui.Context, sys: System, on: bool) void {
+    const box = ui.div(c).size(18, 18).rounded(5).center().border(if (on) sys.theme.accent else sys.tokens.outline).borderW(1).bg(if (on) sys.theme.accent else sys.tokens.surface);
+    if (on) ui.text(c, "✓", .{ .size = 12, .weight = .bold, .color = sys.theme.accent_text });
+    box.end();
+}
+
 pub fn statusBanner(
     c: *ui.Context,
     sys: System,
@@ -1315,6 +1345,11 @@ pub fn tabButton(c: *ui.Context, key_str: []const u8, label: []const u8, active:
 }
 
 pub fn iconButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool, sys: System, help_text: ?[]const u8) bool {
+    return tintedButton(c, key_str, kind, active, sys, help_text, if (active) sys.theme.text else sys.tokens.on_surface_variant);
+}
+
+/// An `iconButton` whose icon has a color of its own.
+pub fn tintedButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool, sys: System, help_text: ?[]const u8, color: Color) bool {
     ui.key(c, key_str);
     const bg = if (active) sys.tokens.surface_high else sys.tokens.surface_lowest.alpha(0);
     var box = ui.div(c).size(30, 30).rounded(sys.radius).bg(bg).center().hover(sys.tokens.surface_high).control();
@@ -1324,7 +1359,7 @@ pub fn iconButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool,
         ui.access.describe(c, box.index, .{ .role = .button, .label = tip, .selected = active });
     }
     const it = c.interact(box.index, .{ .focusable = true });
-    icon(c, kind, 16, if (active) sys.theme.text else sys.tokens.on_surface_variant);
+    icon(c, kind, 16, color);
     box.end();
     if (it.clicked) c.changed = true;
     return it.clicked;
@@ -1516,6 +1551,11 @@ pub fn reactionPill(c: *ui.Context, sys: System, label: []const u8, emote: ?[]co
     return clicked;
 }
 
+/// The small heading over a part of a panel.
+pub fn sectionTitle(c: *ui.Context, sys: System, title: []const u8) void {
+    ui.text(c, title, .{ .size = 11, .weight = .bold, .color = sys.tokens.on_surface_variant });
+}
+
 pub fn sectionCard(c: *ui.Context, sys: System) ui.Div {
     return ui.div(c).column().wFull().p(space.lg).gap(space.sm).rounded(sys.radius).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1);
 }
@@ -1637,7 +1677,7 @@ pub fn roomRow(
         }
         ui.spacer(c);
         if (invite) {
-            badge(c, sys.t("Invite"), tk.warning_container, tk.on_warning_container, tk.warning);
+            badge(c, sys.t("Invitation"), tk.warning_container, tk.on_warning_container, tk.warning);
         } else if (muted) {
             ui.text(c, sys.t("Muted"), .{ .size = 10, .color = tk.on_surface_variant });
         }

@@ -1128,7 +1128,6 @@ test {
     _ = @import("space_avatars_test.zig");
     _ = @import("space_order_test.zig");
     _ = @import("deeplink_test.zig");
-    _ = @import("breadcrumbs_test.zig");
     _ = @import("dialog_test.zig");
     _ = @import("z9_desktop_test.zig");
     _ = i18n;
@@ -1181,6 +1180,7 @@ test {
     _ = @import("Recorder.zig");
     _ = @import("SystemVideo.zig");
     _ = @import("Video.zig");
+    _ = @import("Cover.zig");
     _ = @import("yuv.zig");
 }
 
@@ -2766,6 +2766,8 @@ test "timeline preserves scroll and unread across room switches, compact resize,
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Room A");
     try waitText(&state, &tester, "Room B");
+    // This section comes with the first sync and moves the rooms down, maybe during the click.
+    try waitText(&state, &tester, "Direct messages");
     try tester.clickText("Room A");
     try waitText(&state, &tester, "RoomA msg 39");
 
@@ -3184,7 +3186,7 @@ test "the spaces rail, space overview, media files, and connection views" {
     try std.testing.expect(tester.hasText("Thread in Zatrix design"));
     try std.testing.expect(tester.hasText("Morgan"));
 
-    try tester.clickText("Media");
+    try tester.clickText("Files");
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Shared media"));
     try std.testing.expect(tester.hasText("Shared files"));
@@ -3425,7 +3427,17 @@ test "the compact window collapses rail and panels cleanly at 375px" {
     try std.testing.expect(!state.workspace.quick_switcher_open);
 }
 
-test "the media button of the room header opens and closes the media panel" {
+const header_menu = "More about this room";
+
+fn headerEntry(tester: *ui.Tester, entry: []const u8) !void {
+    try clickRect(tester, labelRect(tester, header_menu, 0));
+    const rect = for (tester.ctx.a11y_items.items) |item| {
+        if (std.mem.eql(u8, item.label, entry) and tester.ctx.wasFocusable(item.id)) break tester.ctx.rects.get(item.id);
+    } else null;
+    try clickRect(tester, rect);
+}
+
+test "the menu of the room header opens and closes the media panel" {
     var state: State = .{ .io = std.testing.io, .preview = true };
     defer state.deinit();
     var tester: ui.Tester = undefined;
@@ -3433,19 +3445,17 @@ test "the media button of the room header opens and closes the media panel" {
     defer tester.deinit();
     tester.settle(0.2);
     // The rail has none.
-    const button = labelRect(&tester, "Media and files", 0) orelse return error.MissingElement;
-    try std.testing.expect(button.x > main_area);
-
-    try clickRect(&tester, button);
+    try std.testing.expect(labelRect(&tester, header_menu, 0).?.x > main_area);
+    try headerEntry(&tester, "Media and files");
     const heading = textRect(&tester, "Shared media", 0) orelse return error.MissingElement;
     try std.testing.expect(heading.x >= 1120 - design.space.thread_panel and heading.x < 1120 - design.space.side_panel);
     try std.testing.expect(tester.hasText("Preview mode. Sign in to send messages."));
     // From another tab it changes the tab, and only then it closes the panel.
-    try clickRect(&tester, labelRect(&tester, "Threads", main_area));
+    try headerEntry(&tester, "Threads");
     try std.testing.expect(!tester.hasText("Shared media"));
-    try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+    try headerEntry(&tester, "Media and files");
     try std.testing.expect(tester.hasText("Shared media"));
-    try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+    try headerEntry(&tester, "Media and files");
     try std.testing.expect(!tester.hasText("Shared media") and !state.workspace.side_panel_open);
 
     // From another screen, the command goes back to the conversation.
@@ -4096,14 +4106,14 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     try std.testing.expect(tester.hasText("You (signed in)"));
     try std.testing.expect(!tester.hasText("Morgan"));
 
-    // Details tab Invite user and Leave room wire to worker actions with UI feedback.
+    // Details tab Invite and Leave room wire to worker actions with UI feedback.
     state.workspace.side_panel_tab = .details;
     tester.ctx.changed = true;
     tester.settle(0.1);
     state.workspace.invite_input.set("@carol:matrix.test");
     tester.ctx.changed = true;
     tester.settle(0.1);
-    try tester.clickText("Invite user");
+    try tester.clickText("Invite");
     try waitText(&state, &tester, "Invitation sent");
     try std.testing.expectEqual(@as(usize, 1), stats.invites.load(.acquire));
 
@@ -5107,8 +5117,11 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
     // Rail bottom has no duplicated theme or settings buttons.
     const theme_rect = labelRect(&tester, "Next theme", 0).?;
     try std.testing.expect(theme_rect.x >= design.space.rail);
-    // Clicking the account dock opens Settings → Account, and Settings nav has Exit preview.
+    // Clicking the account dock opens the card of the user, which leads to Settings → Account. Settings nav has Exit preview.
     try clickRect(&tester, labelRect(&tester, "Account, @alex:example.org, Preview", 56));
+    try std.testing.expect(!state.workspace.settings.is_open and tester.hasText("@alex:example.org"));
+    try tester.clickText("Edit profile");
+    tester.settle(0.2);
     try std.testing.expect(state.workspace.settings.is_open);
     try std.testing.expectEqual(@import("ui/Settings.zig").Tab.account, state.workspace.settings.tab);
     try std.testing.expect(tester.hasText("Exit preview"));
@@ -5159,13 +5172,13 @@ test "room header toggles stay clickable with the side panel open and opening a 
         try clickRect(&tester, labelRect(&tester, "Side panel", 0));
         try std.testing.expect(!state.workspace.side_panel_open);
 
-        try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+        try headerEntry(&tester, "Media and files");
         if (w < 860) {
             try std.testing.expectEqual(@import("Workspace.zig").MainView.media_files, state.workspace.main_view);
             try clickRect(&tester, labelRect(&tester, "Back to timeline", 0));
         } else {
             try std.testing.expect(state.workspace.side_panel_open and state.workspace.side_panel_tab == .files);
-            try clickRect(&tester, labelRect(&tester, "Media and files", 0));
+            try headerEntry(&tester, "Media and files");
             try std.testing.expect(!state.workspace.side_panel_open);
         }
     }

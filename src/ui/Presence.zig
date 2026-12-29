@@ -125,7 +125,7 @@ pub fn line(c: *ui.Context, sys: design.System, entry: Entry, size: f32) void {
     text.end();
 }
 
-fn choiceLabel(sys: design.System, state: State) Text {
+pub fn choiceLabel(sys: design.System, state: State) Text {
     return switch (state) {
         .online => sys.t("Online"),
         .unavailable => sys.t("Unavailable"),
@@ -138,6 +138,12 @@ fn submit(self: *Presence, c: *ui.Context, worker: *Inbox.Worker, state: State, 
     self.failure = if (self.running == null) .storage else null;
     self.wanted = if (self.running == null) null else state;
     c.changed = true;
+}
+
+/// Keeps the status message.
+pub fn choose(self: *Presence, c: *ui.Context, worker: *Inbox.Worker, me: Text, state: State) void {
+    if (self.running != null or !worker.ready or worker.offline) return;
+    self.submit(c, worker, state, if (self.own(worker, me)) |entry| entry.status_msg orelse "" else null);
 }
 
 /// The card in the settings.
@@ -163,7 +169,7 @@ pub fn view(self: *Presence, c: *ui.Context, sys: design.System, worker: *Inbox.
         defer row.end();
         for ([_]State{ .online, .unavailable, .offline }) |state| {
             const clicked = design.filterPill(c, c.print("presence:{t}", .{state}), choiceLabel(sys, state), state == chosen, sys);
-            if (clicked and idle and state != chosen) self.submit(c, worker, state, if (known != null) kept else null);
+            if (clicked and state != chosen) self.choose(c, worker, me, state);
         }
     }
     ui.text(c, sys.t("Status message"), .{ .size = 12, .weight = .medium });

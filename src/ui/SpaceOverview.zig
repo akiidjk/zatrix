@@ -376,7 +376,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
         if (data.space != null and data.is_live) {
             // The room list has it in a wide window.
             if (compact and design.iconButton(c, "sp-create", .plus, false, sys, sys.t("Create or join"))) action = .create_menu;
-            if (design.iconButton(c, "sp-invite", .users, false, sys, sys.t("Invite people"))) action = .invite;
+            if (design.iconButton(c, "sp-invite", .user_plus, false, sys, sys.t("Invite people"))) action = .invite;
             if (design.iconButton(c, "sp-settings", .settings, false, sys, sys.t("Space settings"))) action = .settings;
         }
         header.end();
@@ -619,7 +619,13 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
                 ui.text(c, name, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
                 if (call) |summary| RtcRoomBadge.view(c, sys, summary);
                 if (room.is_space) design.badge(c, sys.t("Space"), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
-                if (entry.suggested) design.badge(c, sys.t("Suggested"), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
+                // Who can change it has the star as a button.
+                if (entry.suggested and !may_change) {
+                    const mark = ui.div(c).tooltip(sys.t("Suggested"), .{});
+                    ui.access.describe(c, mark.index, .{ .role = .image, .label = sys.t("Suggested") });
+                    design.icon(c, .star_filled, 14, tk.lock);
+                    mark.end();
+                }
                 title_row.end();
                 if (!is_wide and topic.len > 0) ui.text(c, topic, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 if (room.alias) |alias| ui.text(c, design.clip(alias), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
@@ -692,7 +698,7 @@ fn viewControls(self: *const SpaceOverview, c: *ui.Context, sys: design.System, 
         }
     }
     const label = if (entry.suggested) sys.fmt(c, "Do not suggest {s}", .{name}) else sys.fmt(c, "Suggest {s}", .{name});
-    if (design.iconButton(c, "suggest", .star, entry.suggested, sys, label)) {
+    if (design.tintedButton(c, "suggest", if (entry.suggested) .star_filled else .star, entry.suggested, sys, label, if (entry.suggested) sys.tokens.lock else sys.tokens.on_surface_variant)) {
         const changes = c.alloc().dupe(Children.Change, &.{.{ .room_id = id, .suggested = !entry.suggested }}) catch return;
         action.* = .{ .submit = .{ .update_space_children = .{ .space_id = space_id, .changes = changes } } };
     }

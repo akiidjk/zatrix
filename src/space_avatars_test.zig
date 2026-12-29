@@ -306,8 +306,6 @@ test "the picture of a room shows in the list, its header, at Home and in its Sp
     defer app.deinit();
     const ws = &app.state.workspace;
     const t = &app.tester;
-    // The bar of recent rooms would show it once more.
-    ws.settings.show_breadcrumbs = false;
     ws.side_panel_open = false;
     try app.hub.setState(room, "m.room.name", "", alice, "{\"name\":\"Zebra\"}");
     try app.hub.setState(room, "m.room.encryption", "", alice, "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}");
@@ -391,8 +389,6 @@ test "a room gets a picture and loses it again, and an encrypted one says why it
     const path = try std.fs.path.join(gpa, &.{ root, "room.png" });
     defer gpa.free(path);
 
-    // The bar of recent rooms would show it once more.
-    ws.settings.show_breadcrumbs = false;
     ws.side_panel_open = false;
     ws.manage(room, .general);
     try app.waitText("Change picture…");

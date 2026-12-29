@@ -549,6 +549,34 @@ test "a transfer is canceled before and while it runs" {
     try std.testing.expect(!a.worker.media.isBusy());
 }
 
+test "a file that is on its way is not fetched a second time" {
+    var hub: TestHomeserver = undefined;
+    try hub.start(&rooms);
+    defer hub.deinit();
+    var a: Party = undefined;
+    try startAll(&hub, &.{.{ &a, alice, "A" }});
+    defer a.deinit();
+    try a.sync(1);
+    const request: Action.Request = .{ .fetch_media = .{ .source = .{ .plain = try .parse(try hub.addMedia("slow")) } } };
+    const other: Action.Request = .{ .fetch_media = .{ .source = .{ .plain = try .parse(try hub.addMedia("other")) } } };
+    hub.hold_media.store(true, .release);
+    defer hub.hold_media.store(false, .release);
+    const first = a.worker.submit(request).?;
+    const second = a.worker.submit(request).?;
+    const third = a.worker.submit(other).?;
+    a.poll();
+    // It waits, and holds up nothing else.
+    try std.testing.expect(a.worker.media.progress(first) != null and a.worker.media.progress(second) == null);
+    try std.testing.expect(a.worker.media.progress(third) != null);
+    hub.hold_media.store(false, .release);
+    for ([_]u64{ first, second, third }, [_]Text{ "slow", "slow", "other" }) |id, bytes| {
+        var action = try a.finish(id);
+        defer action.deinit();
+        try std.testing.expectEqualStrings(bytes, action.outcome.?.media.bytes);
+    }
+    try std.testing.expectEqual(2, hub.count("/media/download/"));
+}
+
 test "the media cache stays within its bound and evicts the least recently used file" {
     var hub: TestHomeserver = undefined;
     try hub.start(&rooms);
@@ -1062,6 +1090,47 @@ test "encrypted media reaches the server and the disk only as ciphertext" {
     try std.testing.expect(!try b.diskContains(bytes[1..]));
     try b.expectOutcome(.{ .save_media = .{ .source = media.source, .path = target } }, .done);
     try std.testing.expect(try b.diskContains(bytes));
+}
+
+test "the cover of a video goes out with it, encrypted if the room is, and is not worth a failure" {
+    var hub: TestHomeserver = undefined;
+    try hub.start(&rooms);
+    defer hub.deinit();
+    var a: Party = undefined;
+    try startAll(&hub, &.{.{ &a, alice, "A" }});
+    defer a.deinit();
+    try a.sync(1);
+    var pixels: [4 * 6 * 4]u8 = @splat(0x7f);
+    const cover = try @import("nanoui").ui.png.encode(gpa, .{ .bytes = &pixels, .width = 6, .height = 4 });
+    defer gpa.free(cover);
+    const bytes = "synthetic video";
+    var sync: usize = 2;
+    for ([_]Text{ plain_room, secret_room }) |room| for ([_]bool{ true, false }) |is_accepted| {
+        const is_secret = room.ptr == secret_room.ptr;
+        if (is_secret and !Crypto.enabled) continue;
+        const first = hub.media.items.len;
+        // The video still fits.
+        hub.max_upload = if (is_accepted) 1 << 20 else bytes.len;
+        try a.expectOutcome(.{ .send_media = .{ .room_id = room, .path = "film.mp4", .bytes = bytes, .msgtype = .video, .content_type = "video/mp4", .width = 60, .height = 40, .duration_ms = 1500, .cover = cover } }, .sent);
+        try std.testing.expectEqual(@as(usize, if (is_accepted) 2 else 1), hub.media.items.len - first);
+        try a.sync(sync);
+        sync += 1;
+        var reader = try a.read(room, .media);
+        defer reader.deinit(io);
+        const info = reader.messages.items[reader.messages.items.len - 1].media.?.info.?;
+        try std.testing.expectEqual(1500, info.duration);
+        try std.testing.expectEqual(is_accepted, info.thumbnail_source != null);
+        if (!is_accepted) continue;
+        try std.testing.expectEqual([3]?u64{ 6, 4, cover.len }, .{ info.thumbnail_info.?.w, info.thumbnail_info.?.h, info.thumbnail_info.?.size });
+        try std.testing.expectEqual(is_secret, info.thumbnail_source.? == .encrypted);
+        try std.testing.expectEqual(!is_secret, std.mem.eql(u8, cover, hub.media.items[first + 1].bytes));
+        var fetched = try a.act(.{ .fetch_media = .{ .source = switch (info.thumbnail_source.?) {
+            .plain => |uri| .{ .plain = uri },
+            .encrypted => |file| .{ .encrypted = file },
+        } } });
+        defer fetched.deinit();
+        try std.testing.expectEqualStrings(cover, fetched.outcome.?.media.bytes);
+    };
 }
 
 test "a picture without a file is uploaded encrypted from memory, and stays off the disk" {

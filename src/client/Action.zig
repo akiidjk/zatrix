@@ -289,6 +289,8 @@ pub const SendMedia = struct {
     width: ?u64 = null,
     height: ?u64 = null,
     duration_ms: ?u64 = null,
+    /// A PNG to show before a video is loaded.
+    cover: ?Text = null,
     /// Makes a sound a voice message.
     waveform: ?Recorder.Waveform = null,
     /// Sends the picture at this `mxc:` address as a sticker. There is no `path` then.

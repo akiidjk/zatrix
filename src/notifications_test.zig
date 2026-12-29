@@ -610,13 +610,32 @@ const App = struct {
     }
 };
 
+/// Chooses it for the first room that has the mode `from`, with the list of the settings.
+fn chooseMode(app: *App, comptime from: Text, mode: Text) !void {
+    const t = &app.tester;
+    try app.waitText(from);
+    const button = for (t.ctx.a11y_items.items) |item| {
+        if (std.mem.endsWith(u8, item.label, ", " ++ from)) break t.ctx.rects.get(item.id).?;
+    } else return error.NoRoom;
+    t.click(button.x + 5, button.y + 5);
+    try app.step();
+    // The menu is the last with these texts.
+    var last: ?ui.Rect = null;
+    for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, mode)) {
+        last = t.ctx.rects.get(item.id);
+    };
+    const rect = last orelse return error.NoMode;
+    t.click(rect.x + 5, rect.y + 5);
+    try app.step();
+}
+
 test "the room details change the mode of the room" {
     var app: App = undefined;
     try app.start(&.{initialBatch()});
     defer app.deinit();
     app.state.workspace.side_panel_open = true;
     try app.click("muted");
-    try app.waitText("Mute ✓");
+    try app.waitText("✓");
     try app.click("Mentions only");
     for (0..4000) |_| {
         try app.step();
@@ -885,7 +904,7 @@ test "a refused notification mode is reported where it was chosen, and nowhere e
     const ws = &app.state.workspace;
     ws.settings.is_open = true;
     ws.settings.tab = .notifications;
-    try app.click("All messages");
+    try chooseMode(&app, "Muted", "All messages");
     try app.waitText("Action failed: not allowed");
     ws.settings.is_open = false;
     for (0..5) |_| try app.step();
@@ -894,7 +913,7 @@ test "a refused notification mode is reported where it was chosen, and nowhere e
     // From a room, also once its panel is closed and in the narrow layout.
     ws.side_panel_open = true;
     try app.click("muted");
-    try app.waitText("Mute ✓");
+    try app.waitText("✓");
     try app.click("Mentions only");
     ws.side_panel_open = false;
     ws.show_room = true;
@@ -996,7 +1015,7 @@ test "settings change the mode of a room even where the system shows no notifica
     try app.waitText("Rooms");
     try std.testing.expect(app.tester.hasText("Not available on this system yet"));
     // No room of the batch has this mode yet.
-    try app.click("All messages");
+    try chooseMode(&app, "Muted", "All messages");
     for (0..4000) |_| {
         try app.step();
         if (app.script.logged("PUT /_matrix/client/v3/pushrules/global/room/") > 0) break;
@@ -1004,17 +1023,17 @@ test "settings change the mode of a room even where the system shows no notifica
     try std.testing.expect(app.script.logged("PUT /_matrix/client/v3/pushrules/global/room/") > 0);
 }
 
-test "the room settings that load late do not move the notification modes" {
+test "who can join loads late and does not move the notification modes" {
     var app: App = undefined;
     try app.start(&.{initialBatch()});
     defer app.deinit();
     app.state.workspace.side_panel_open = true;
     try app.click("muted");
-    try app.waitText("Mute ✓");
-    try app.waitText("Room settings");
-    // They appear once the worker checked the permissions, so everything above them stays in place.
-    const late = app.tester.findText("Room settings").?;
-    for ([_]Text{ "Mentions only", "Members and access", "Media and files", "Leave room" }) |label| {
-        try std.testing.expect(app.tester.findText(label).?.y < late.y);
-    }
+    try app.waitText("✓");
+    const labels = [_]Text{ "Mentions only", "Members and access", "Media and files", "Leave room" };
+    var before: [labels.len]f32 = undefined;
+    for (labels, &before) |label, *y| y.* = app.tester.findText(label).?.y;
+    // It is there once the worker checked the permissions.
+    try app.waitText("Unknown");
+    for (labels, before) |label, y| try std.testing.expectEqual(y, app.tester.findText(label).?.y);
 }

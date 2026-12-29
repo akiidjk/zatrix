@@ -55,6 +55,7 @@ pub const Room = struct {
     title: Text,
     /// What the room says its addresses are. Only for finding it: the server may know better.
     aliases: []const Text = &.{},
+    topic: Text = "",
     encrypted: bool = false,
     notification_count: u64 = 0,
     highlight_count: u64 = 0,
@@ -432,6 +433,12 @@ fn aliasesOf(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{Out
         if (matrix.RoomAlias.parse(other.string)) |_| try found.append(a, try a.dupe(u8, other.string)) else |_| {}
     };
     return found.items;
+}
+
+fn topicOf(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{OutOfMemory}!Text {
+    const doc = try stateDoc(room, "m.room.topic", "") orelse return "";
+    defer doc.deinit();
+    return try a.dupe(u8, string(field(doc.value, "content") orelse return "", "topic") orelse "");
 }
 
 fn predecessorOf(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) error{OutOfMemory}!?Text {
@@ -1274,6 +1281,7 @@ pub const Worker = struct {
                 .id = id,
                 .title = try givenTitle(a, entry.value_ptr) orelse peer.name orelse try title(a, entry.value_ptr, id),
                 .aliases = try aliasesOf(a, entry.value_ptr),
+                .topic = try topicOf(a, entry.value_ptr),
                 .direct_user = if (other) |user| try a.dupe(u8, user) else null,
                 .direct_left = peer.left,
                 .encrypted = encrypted,

@@ -377,16 +377,26 @@ test "people are invited to a Space, whose settings are its own" {
     app.tester.secondaryClick(button.x + 5, button.y + 5);
     app.frame();
     try app.click("Invite people");
-    try app.waitText("Send invite");
-    app.state.workspace.moderation.invitee.set("no id");
+    try app.waitText("Name or @user:server");
+    // Who is known comes first, and the user is not among them.
+    try expect(labelled(&app, "Invite Robert") != null and labelled(&app, "Invite " ++ alice) == null);
+    app.state.workspace.invite.search.query.set("no id");
     app.frame();
-    try app.click("Send invite");
+    try expect(labelled(&app, "Invite no id") == null and labelled(&app, "Invite Robert") == null);
     try expectEqual(0, app.hub.count("/invite"));
-    app.state.workspace.moderation.invitee.set("@dave:elsewhere.test");
+    app.state.workspace.invite.search.query.set("@dave:elsewhere.test");
     app.frame();
-    try app.click("Send invite");
+    // A refusal is told where it was tried, and it can be tried again.
+    app.hub.fault = .{ .match = "/invite", .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"no\"}" };
+    try app.clickLabel("Invite @dave:elsewhere.test");
+    try app.waitText("Could not invite them: not allowed");
+    app.hub.fault = null;
+    try app.clickLabel("Invite @dave:elsewhere.test");
     try app.waitText("Invited");
-    try expectEqual(1, app.hub.count("POST " ++ rooms_path ++ "%21space%3Amatrix.test/invite"));
+    try expect(!app.tester.containsText("Could not invite"));
+    // It stays open for the next one.
+    try expect(app.state.workspace.invite.room != null and labelled(&app, "Invite @dave:elsewhere.test") == null);
+    try expectEqual(2, app.hub.count("POST " ++ rooms_path ++ "%21space%3Amatrix.test/invite"));
     const ws = &app.state.workspace;
     // It is over the conversation, which is still there.
     try app.clickLabel("Close (Escape)");
@@ -441,10 +451,11 @@ test "the settings of a room that is not open leave the open one and its draft a
         try menu(&app, "Aardvark");
         // The panel has a heading of that name.
         try app.clickLabel("Room settings");
-        try app.waitText("Edit name");
+        try app.waitText("Topic");
         try expectEqualStrings(other, ws.managed_id.?);
         try expectEqualStrings(room, ws.selected.?);
-        try app.click("Edit name");
+        ws.moderation.name.set("Anteater");
+        app.frame();
         // The panel behind has no second field for it.
         var fields: usize = 0;
         for (t.ctx.nodes.items) |node| {
@@ -460,12 +471,15 @@ test "the settings of a room that is not open leave the open one and its draft a
     // What is saved goes to the other room.
     ws.manage(other, .general);
     app.frame();
-    try app.waitText("Edit name");
-    try app.click("Edit name");
+    try app.waitText("Topic");
     ws.moderation.name.set("Anteater");
     app.frame();
     try app.click("Save name");
-    try app.waitText("Name: Anteater");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            return std.mem.eql(u8, x.state.workspace.moderation.state().?.name, "Anteater");
+        }
+    }.ready);
     try expectEqual(1, app.hub.count("PUT " ++ rooms_path ++ "%21other%3Amatrix.test/state/m.room.name"));
     try expectEqual(0, app.hub.count("PUT " ++ rooms_path ++ "%21room%3Amatrix.test/state/"));
 }
@@ -535,7 +549,6 @@ test "a room is opened to the members of its Space, and gets an address nobody e
     try app.waitText("Space members");
     try app.click("Space members");
     try app.click("Save who can join");
-    try app.waitText("Active");
     try wait(&app, struct {
         fn ready(x: *App) bool {
             const st = x.state.workspace.moderation.state() orelse return false;
@@ -545,7 +558,6 @@ test "a room is opened to the members of its Space, and gets an address nobody e
     try expectEqualStrings("{\"join_rule\":\"restricted\",\"allow\":[{\"type\":\"m.room_membership\",\"room_id\":\"" ++ space ++ "\"}]}", try lastBody(&app, "state/m.room.join_rules"));
 
     try app.hub.aliases.put(app.hub.arena.allocator(), "#taken:matrix.test", other);
-    try app.click("Edit address");
     app.state.workspace.moderation.address.set("taken");
     app.frame();
     try app.click("Save address");
@@ -561,7 +573,11 @@ test "a room is opened to the members of its Space, and gets an address nobody e
     app.state.workspace.moderation.address.set("#lobby:matrix.test");
     app.frame();
     try app.click("Save address");
-    try app.waitText("Address: #lobby:matrix.test");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            return std.mem.eql(u8, x.state.workspace.moderation.state().?.address, "#lobby:matrix.test");
+        }
+    }.ready);
 }
 
 fn lastBody(app: *App, part: Text) !Text {

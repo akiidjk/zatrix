@@ -125,8 +125,7 @@ test "a sync tells how others are, in the list, the open chat, the members and t
             if (std.mem.eql(u8, item.label, "Unavailable · On holiday")) break app.tester.ctx.rects.get(item.id).?;
         } else return error.MissingLabel;
         try expect(line.w > 40 and line.x + line.w <= case[0] - 100 and line.y + line.h <= 48);
-        const is_wide = case[0] > 1000 or case[0] == 900 and !case[1];
-        try expectEqual(is_wide, app.tester.hasText("Unavailable · On holiday"));
+        try expectEqual(case[0] > 800, app.tester.hasText("Unavailable · On holiday"));
     }
     ws.side_panel_open = true;
     app.tester.resize(1160, 1400);
@@ -190,6 +189,42 @@ test "a server that says nothing about presence causes no notice, and is asked o
     }
     try expect(app.state.workspace.action_notice == null and app.tester.hasText("Synced"));
     for ([_]Text{ "Online", "Offline", "Unavailable" }) |label| try expect(!isTold(&app, "Just us", label));
+}
+
+test "the card of the user sets the state, and leads to the profile and to signing out" {
+    var app: App = undefined;
+    try start(&app);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    try app.hub.receivePresence(alice, "{\"presence\":\"online\"}");
+    try waitTold(&app, "Account, ", "Online");
+    const openCard = struct {
+        fn openCard(x: *App) !void {
+            const rect = for (x.tester.ctx.a11y_items.items) |item| {
+                if (std.mem.startsWith(u8, item.label, "Account, ")) break x.tester.ctx.rects.get(item.id).?;
+            } else return error.NoDock;
+            x.tester.click(rect.x + 5, rect.y + 5);
+            x.frame();
+        }
+    }.openCard;
+    try openCard(&app);
+    try expect(!ws.settings.is_open and app.tester.hasText(alice) and app.tester.hasText("Copy ID"));
+    try app.clickLabel("Unavailable");
+    try waitTold(&app, "Account, ", "Unavailable");
+    // Another state may follow, so it stays until Escape.
+    try expect(ws.profile_card.at != null);
+    app.escape();
+    try expect(ws.profile_card.at == null);
+    try openCard(&app);
+    try app.click("Sign out");
+    try expect(ws.profile_card.at == null and app.state.session != null);
+    try app.waitText("Sign out?");
+    app.escape();
+    ws.settings.is_open = false;
+    app.frame();
+    try openCard(&app);
+    try app.click("Edit profile");
+    try expect(ws.settings.is_open and ws.settings.tab == .account and ws.profile_card.at == null);
 }
 
 test "the chosen state goes with every sync until the user is online again" {

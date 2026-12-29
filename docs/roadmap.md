@@ -79,7 +79,6 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | Sliding Sync | Planned | Support Simplified Sliding Sync (MSC4186) for fast startup and low bandwidth on large accounts. |
 | Deep links | Done | Handle `matrix:` URIs and `matrix.to` links from the OS to jump to rooms, users and events. |
 | Cross-platform notifications | Done | macOS and Windows notification adapters, and clicking a notification opens the target room (not yet verified on a real macOS or Windows desktop; macOS needs an app bundle). |
-| Breadcrumbs / recent rooms | Done | Quick recent-room strip for hopping between active conversations. |
 | Widgets & integrations | Planned | Evaluate native support or external handoff for room widgets and integrations without embedding a browser engine. |
 
 Target Linux, macOS and Windows on x86_64 and aarch64. Verify native binaries first. Progress to Linux tarballs, AppImage, Flatpak and AUR, macOS DMG and Homebrew, Windows portable, installer and WinGet. Review signing, notarization and third-party notices before distribution.

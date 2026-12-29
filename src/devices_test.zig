@@ -381,7 +381,7 @@ test "devices that were not used for 90 days are recommended for review, in ever
         try s.fits("1 other device is not verified. Verify it if it is yours.");
         try s.fits("1 other device was not used for more than 90 days. Remove it if you no longer need it.");
         try s.fits("Inactive for 90+ days · Details");
-        for ([_]Text{ "Inactive", "Select", "No encryption", "Remove all other devices…" }) |label| try s.fits(label);
+        for ([_]Text{ "Inactive", "No encryption", "Remove all other devices…" }) |label| try s.fits(label);
 
         // The second one is about the inactive device.
         const items = s.tester.ctx.a11y_items.items;
@@ -436,6 +436,19 @@ test "the devices of the server show without encryption keys, and can be renamed
     try expectEqual(.refresh, std.meta.activeTag(s.asked));
 }
 
+fn boxOf(s: *Stage, name: Text) ?ui.Rect {
+    for (s.tester.ctx.a11y_items.items) |item| {
+        if (std.mem.startsWith(u8, item.label, "Select ") and std.mem.eql(u8, item.label["Select ".len..], name)) return s.tester.ctx.rects.get(item.id);
+    }
+    return null;
+}
+
+fn check(s: *Stage, name: Text) !void {
+    const box = boxOf(s, name) orelse return error.NoBox;
+    s.tester.click(box.x + box.w / 2, box.y + box.h / 2);
+    s.frame();
+}
+
 test "chosen devices are removed together, and another filter forgets the choice" {
     var s: Stage = .{ .management = .here };
     try s.start();
@@ -446,18 +459,15 @@ test "chosen devices are removed together, and another filter forgets the choice
         s.devices.deinit();
         s.tester.resize(size[0], size[1]);
         s.frame();
-        try s.click("Select");
-        try s.fits("0 selected");
+        // The boxes are always there, and there is nothing to remove yet.
+        try expect(!s.tester.containsText("selected") and !s.tester.hasText("Remove…"));
+        try check(&s, "Phone");
         for ([_]Text{ "Inactive", "Remove all other devices…" }) |label| try expect(!s.tester.hasText(label));
-        s.asked = .none;
-        try s.click("Remove…");
-        try expectEqual(.none, std.meta.activeTag(s.asked));
-        try s.click("Phone");
-        try s.click("Edge");
-        try s.click("Bot");
-        try s.click("Edge");
+        try check(&s, "Edge");
+        try check(&s, "Bot");
+        try check(&s, "Edge");
         for ([_]Text{ "2 selected", "Cancel", "Remove…" }) |label| try s.fits(label);
-        // The own device opens its details as ever.
+        // A name opens the details as ever.
         try s.click("Zatrix");
         try s.has("2 selected");
         try s.click("Zatrix");
@@ -469,9 +479,9 @@ test "chosen devices are removed together, and another filter forgets the choice
         // Only the one about unverified devices is found by its text.
         try s.click("Review");
         try expectEqual(.unverified, s.devices.filter);
-        try expect(!s.devices.is_selecting and s.devices.selected.count() == 0);
-        try s.click("Select");
-        try s.has("0 selected");
+        try expect(s.devices.selected.count() == 0 and !s.tester.containsText("selected"));
+        try check(&s, "Bot");
+        try s.has("1 selected");
         try s.click("Cancel");
         try s.has("Inactive");
         // All of them, also those that the filter hides.
@@ -485,7 +495,8 @@ test "chosen devices are removed together, and another filter forgets the choice
         s.devices.deinit();
         s.frame();
         try s.click("Phone");
-        for ([_]Text{ "Select", "Remove…", "Remove all other devices…" }) |label| try expect(!s.tester.hasText(label));
+        for ([_]Text{ "Remove…", "Remove all other devices…" }) |label| try expect(!s.tester.hasText(label));
+        try expectEqual(null, boxOf(&s, "Phone"));
         try expectEqual(management == .browser, s.tester.hasText("Manage in browser"));
         try expectEqual(management == .browser, s.tester.hasText("Remove in browser"));
     }
@@ -862,7 +873,7 @@ test "a server with OAuth 2.0 removes devices on its own page only" {
     // It does not offer a page for all devices, so its start page has to do.
     try live.click("Manage in browser");
     try expectEqualStrings("https://account.example/account", opened[0..opened_len]);
-    for ([_]Text{ "Select", "Remove…", "Remove all other devices…" }) |label| try expect(!live.has(label));
+    for ([_]Text{ "Remove…", "Remove all other devices…" }) |label| try expect(!live.has(label));
     // A name is no business of that page.
     try expect(live.has("Rename"));
     try expectEqual(0, app.hub.count(delete_path));

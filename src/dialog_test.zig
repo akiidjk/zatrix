@@ -130,7 +130,7 @@ test "the settings open over the conversation in every theme and width, and give
             }
             // The conversation is still there, and nothing of it can be reached.
             try expect(t.containsText("compare both versions"));
-            try expect(!isShown(t, "Media and files"));
+            try expect(!isShown(t, if (size[0] < design.space.compact_breakpoint) "Media and files" else "More about this room"));
             try p.click("Shortcuts");
             try expect(t.hasText("Settings / Keyboard shortcuts"));
             try p.click("Appearance");
@@ -147,7 +147,7 @@ test "the settings open over the conversation in every theme and width, and give
             try expect(!ws.settings.is_open and ws.main_view == .timeline);
             try expectEqualStrings(room, ws.selected.?);
             try expectEqualStrings("half a sentence", ws.draftFor(room).?.text());
-            try expect(isShown(t, "Media and files"));
+            try expect(isShown(t, if (size[0] < design.space.compact_breakpoint) "Media and files" else "More about this room"));
         }
     };
 }
@@ -177,6 +177,7 @@ test "the settings keep the page behind them, and every way there opens them" {
     p.shortcut(escape);
 
     try p.click("Account, @alex:example.org, Preview");
+    try p.click("Edit profile");
     try expect(ws.settings.is_open and ws.settings.tab == .account);
     try expect(!p.tester.hasText("Connection details"));
 }
@@ -190,7 +191,7 @@ test "the connection is a tab of the settings, from wherever it is asked for" {
     ws.main_view = .notifications;
     ws.worker.offline = true;
     p.frame();
-    const Way = enum { tab, palette, foot, panel };
+    const Way = enum { tab, palette, foot };
     for ([_]f32{ 1040, 700 }) |width| for (std.enums.values(Way)) |way| {
         errdefer std.debug.print("{t} at {d}\n", .{ way, width });
         t.resize(width, 720);
@@ -198,8 +199,7 @@ test "the connection is a tab of the settings, from wherever it is asked for" {
         ws.settings.tab = .appearance;
         ws.main_view = .timeline;
         ws.show_room = false;
-        ws.side_panel_open = way == .panel;
-        ws.side_panel_tab = .details;
+        ws.side_panel_open = false;
         p.frame();
         switch (way) {
             .tab => {
@@ -215,8 +215,6 @@ test "the connection is a tab of the settings, from wherever it is asked for" {
                 try t.clickText("Connection details");
                 p.frame();
             },
-            // A narrow window has no panel.
-            .panel => if (width < 780) continue else try p.click("Connection"),
         }
         try expect(ws.settings.is_open and ws.main_view == .timeline);
         for ([_]Text{ "Settings / Connection", "Offline", "Updating conversations", "Messages waiting to be sent (0)", "Reconnect now" }) |text| try expect(t.hasText(text));
@@ -364,8 +362,8 @@ test "a menu offers what can be started here, by pointer and by keyboard" {
     app.frame();
     try press(t, "Garden");
     try press(t, "Invite people");
-    try app.waitText("Send invite");
-    try expectEqualStrings(space, ws.managed_id.?);
+    try app.waitText("Name or @user:server");
+    try expectEqualStrings(space, ws.invite.room.?);
     app.escape();
 
     // Nothing that the Space does not allow.
@@ -597,13 +595,13 @@ test "the settings of a room are a dialog in every theme and width, with the car
         ws.show_room = true;
         ws.manage("!room:matrix.test", .general);
         app.frame();
-        try app.waitText("Edit topic");
-        for ([_]Text{ close_label, "Done", "Members and roles", "Banned users", "Invite people" }) |label| {
+        try app.waitText("Topic");
+        for ([_]Text{ close_label, "Done", "Members and roles", "Banned users" }) |label| {
             const rect = (find(t, label) orelse return error.Missing).rect;
             try expect(rect.x >= 0 and rect.y >= 0 and rect.x + rect.w <= size[0] and rect.y + rect.h <= size[1]);
         }
         try expect(t.hasText("Room settings") and t.hasText("from bob"));
-        try expect(!isShown(t, "Side panel") and !isShown(t, "Media and files"));
+        try expect(!isShown(t, "Side panel") and !isShown(t, if (size[0] < design.space.compact_breakpoint) "Media and files" else "More about this room"));
         // Tab stays inside.
         const margin: f32 = if (size[0] < 780) 8 else 24;
         for (0..30) |_| {

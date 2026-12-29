@@ -87,7 +87,6 @@ pub const Action = union(enum) {
 filter: Filter = .all,
 /// The device whose details are open, by the hash of its ID.
 expanded_id: ?u64 = null,
-is_selecting: bool = false,
 /// The chosen devices, by the hash of their ID.
 selected: std.AutoHashMapUnmanaged(u64, void) = .empty,
 /// The device whose name is edited, by the hash of its ID.
@@ -117,7 +116,6 @@ fn setFilter(self: *Devices, c: *ui.Context, filter: Filter) void {
 }
 
 fn stopSelecting(self: *Devices, c: *ui.Context) void {
-    self.is_selecting = false;
     self.selected.clearRetainingCapacity();
     c.changed = true;
 }
@@ -296,11 +294,17 @@ fn viewOthers(self: *Devices, c: *ui.Context, sys: design.System, env: Env, othe
     ui.text(c, sys.fmt(c, "Other devices ({d})", .{others.len}), .{ .size = sys.scaleFont(14), .weight = .semibold });
     // Without the own ID, this device could be among them. Only the server knows which ones are left.
     const can_remove = env.management == .here and env.device_id.len > 0 and others.len > 0 and others[0].from_server;
+    // A chosen device can be gone by now.
+    var ids: std.ArrayList(Text) = .empty;
+    if (can_remove) for (others) |device| if (self.filter.shows(device, env.now_ms) and self.selected.contains(hashOf(device))) {
+        ids.append(c.alloc(), device.device_id) catch break;
+    };
+    const chosen = ids.items;
     if (others.len == 0) {
         say(c, sys, sys.t("You are signed in nowhere else."));
     } else {
-        if (self.is_selecting and !can_remove) self.stopSelecting(c);
-        self.viewFilters(c, sys, env, others, can_remove, action);
+        if (!can_remove) self.selected.clearRetainingCapacity();
+        self.viewFilters(c, sys, env, chosen, action);
         var shown: usize = 0;
         for (others) |device| {
             if (!self.filter.shows(device, env.now_ms)) continue;
@@ -309,7 +313,7 @@ fn viewOthers(self: *Devices, c: *ui.Context, sys: design.System, env: Env, othe
             const box = ui.div(c).column().wFull().gap(8);
             defer box.end();
             design.hLine(c, sys.tokens.outline_variant);
-            const is_open = self.viewHead(c, sys, env, device, self.is_selecting);
+            const is_open = self.viewHead(c, sys, env, device, can_remove);
             if (device.failed) ui.text(c, sys.t("That did not work. Try again."), .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
             if (is_open) self.viewOther(c, sys, env, device, can_verify, can_remove, action);
         }
@@ -319,44 +323,35 @@ fn viewOthers(self: *Devices, c: *ui.Context, sys: design.System, env: Env, othe
             .inactive => sys.t("None of them is known to be inactive."),
         });
     }
-    if (env.can_link and !self.is_selecting) {
+    if (env.can_link and chosen.len == 0) {
         const row = ui.div(c).row().wFull();
         defer row.end();
         if (ui.button(c, sys.t("Link a new device…"), .{ .variant = .secondary, .size = 12, .focusable = true, .disabled = env.is_offline }).clicked) action.* = .link;
     }
-    self.viewManagement(c, sys, env, others, can_remove, action);
+    viewManagement(c, sys, env, others, can_remove and chosen.len == 0, action);
 }
 
 /// The filters, or what to do with the chosen devices.
-fn viewFilters(self: *Devices, c: *ui.Context, sys: design.System, env: Env, others: []const Device, can_remove: bool, action: *Action) void {
+fn viewFilters(self: *Devices, c: *ui.Context, sys: design.System, env: Env, chosen: []const Text, action: *Action) void {
     ui.key(c, "dev-filters");
     const row = ui.div(c).row().wFull().gap(6).itemsCenter().wrapRows(6);
     defer row.end();
-    if (!self.is_selecting) {
+    if (chosen.len == 0) {
         for (std.enums.values(Filter)) |filter| {
             if (design.filterPill(c, c.print("dev-filter:{t}", .{filter}), sys.tr(filter.label()), self.filter == filter, sys)) self.setFilter(c, filter);
         }
-        if (can_remove and ui.button(c, sys.t("Select"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-            self.is_selecting = true;
-            c.changed = true;
-        }
         return;
     }
-    // A chosen device can be gone by now.
-    var ids: std.ArrayList(Text) = .empty;
-    for (others) |device| if (self.filter.shows(device, env.now_ms) and self.selected.contains(hashOf(device))) {
-        ids.append(c.alloc(), device.device_id) catch break;
-    };
-    ui.text(c, sys.fmt(c, "{d} selected", .{ids.items.len}), .{ .size = 12, .weight = .medium });
+    ui.text(c, sys.fmt(c, "{d} selected", .{chosen.len}), .{ .size = 12, .weight = .medium });
     if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) self.stopSelecting(c);
-    if (ui.button(c, sys.t("Remove…"), .{ .variant = .danger, .size = 11, .focusable = true, .disabled = ids.items.len == 0 or env.is_offline }).clicked) action.* = .{ .remove = ids.items };
+    if (ui.button(c, sys.t("Remove…"), .{ .variant = .danger, .size = 11, .focusable = true, .disabled = env.is_offline }).clicked) action.* = .{ .remove = chosen };
 }
 
 /// How to remove all of them, or why that is not possible here.
-fn viewManagement(self: *Devices, c: *ui.Context, sys: design.System, env: Env, others: []const Device, can_remove: bool, action: *Action) void {
+fn viewManagement(c: *ui.Context, sys: design.System, env: Env, others: []const Device, can_remove: bool, action: *Action) void {
     switch (env.management) {
         .checking => return,
-        .here => if (!can_remove or self.is_selecting) return,
+        .here => if (!can_remove) return,
         else => {},
     }
     ui.key(c, "dev-management");
@@ -453,43 +448,45 @@ fn viewRename(self: *Devices, c: *ui.Context, sys: design.System, env: Env, devi
 }
 
 /// The name of a device, when it was last used and how far it is trusted. A click opens and closes its
-/// details, or chooses it. True while they are open.
-fn viewHead(self: *Devices, c: *ui.Context, sys: design.System, env: Env, device: Device, is_choice: bool) bool {
+/// details, and the box beside it chooses it. True while they are open.
+fn viewHead(self: *Devices, c: *ui.Context, sys: design.System, env: Env, device: Device, has_box: bool) bool {
     const id = hashOf(device);
     const was_open = self.expanded_id == id;
-    const is_chosen = self.selected.contains(id);
     const toggle: Text = if (was_open) sys.t("Hide details") else sys.t("Details");
     const clock = sys.chat.clock;
     const activity: ?Text = if (device.last_seen_ts) |ts|
         if (isInactive(device, env.now_ms)) sys.t("Inactive for 90+ days") else sys.fmt(c, "Last active {s}", .{clock.date(c, clock.day(past(ts, env.now_ms)))})
     else
         null;
-    ui.key(c, "dev-head");
-    const row = ui.div(c).row().wFull().px(6).py(6).gap(8).itemsCenter().rounded(sys.radius).hover(sys.tokens.surface_high).control();
-    const label = c.print("{s}, {s}, {s}{s}", .{ design.clip(device.name()), sys.tr(device.trust().label()), if (activity) |text| c.print("{s}, ", .{text}) else "", if (is_choice) "" else toggle });
-    if (is_choice) c.addA11y(row.index, .checkbox, label, "", is_chosen, true) else ui.access.describe(c, row.index, .{ .role = .button, .label = label });
-    const hit = c.interact(row.index, .{ .focusable = true });
-    if (is_choice) {
-        const box = ui.div(c).size(18, 18).rounded(5).center().border(if (is_chosen) sys.theme.accent else sys.tokens.outline).borderW(1).bg(if (is_chosen) sys.theme.accent else sys.tokens.surface);
-        if (is_chosen) ui.text(c, "✓", .{ .size = 12, .weight = .bold, .color = sys.theme.accent_text });
-        box.end();
+    ui.key(c, "dev-line");
+    const line = ui.div(c).row().wFull().gap(2).itemsCenter();
+    defer line.end();
+    if (has_box) {
+        const is_chosen = self.selected.contains(id);
+        ui.key(c, "dev-box");
+        const box = ui.div(c).size(30, 30).center().rounded(sys.radius).hover(sys.tokens.surface_high).control();
+        defer box.end();
+        c.addA11y(box.index, .checkbox, sys.fmt(c, "Select {s}", .{design.clip(device.name())}), "", is_chosen, true);
+        design.checkMark(c, sys, is_chosen);
+        if (c.interact(box.index, .{ .focusable = true }).clicked) {
+            if (!self.selected.remove(id)) self.selected.put(gpa, id, {}) catch {};
+            c.changed = true;
+        }
     }
+    ui.key(c, "dev-head");
+    const row = ui.div(c).row().grow().minW(0).px(6).py(6).gap(8).itemsCenter().rounded(sys.radius).hover(sys.tokens.surface_high).control();
+    const label = c.print("{s}, {s}, {s}{s}", .{ design.clip(device.name()), sys.tr(device.trust().label()), if (activity) |text| c.print("{s}, ", .{text}) else "", toggle });
+    ui.access.describe(c, row.index, .{ .role = .button, .label = label });
+    const hit = c.interact(row.index, .{ .focusable = true });
     {
         const names = ui.div(c).column().grow().minW(0).gap(2);
         defer names.end();
         ui.text(c, design.clip(device.name()), .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
-        const second: Text = if (is_choice) activity orelse "" else if (activity) |text| c.print("{s} · {s}", .{ text, toggle }) else toggle;
+        const second: Text = if (activity) |text| c.print("{s} · {s}", .{ text, toggle }) else toggle;
         if (second.len > 0) ui.text(c, second, .{ .size = 11, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
     }
     trustChip(c, sys, device.trust());
     row.end();
-    if (is_choice) {
-        if (hit.clicked) {
-            if (!self.selected.remove(id)) self.selected.put(gpa, id, {}) catch {};
-            c.changed = true;
-        }
-        return false;
-    }
     if (hit.clicked) {
         self.expanded_id = if (was_open) null else id;
         c.changed = true;
