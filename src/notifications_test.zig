@@ -207,6 +207,111 @@ test "muted rooms stay silent, and mention only rooms notify mentions with their
     try std.testing.expect(list.items[0].sound);
 }
 
+/// Notifies one-to-one chats only, as an account does that asks for mentions and direct messages.
+const direct_rules =
+    \\{"global":{"underride":[
+    \\{"rule_id":".m.rule.encrypted_room_one_to_one","default":true,"enabled":true,"actions":["notify",{"set_tweak":"sound","value":"default"}],"conditions":[{"kind":"room_member_count","is":"2"},{"kind":"event_match","key":"type","pattern":"m.room.encrypted"}]},
+    \\{"rule_id":".m.rule.room_one_to_one","default":true,"enabled":true,"actions":["notify",{"set_tweak":"sound","value":"default"}],"conditions":[{"kind":"room_member_count","is":"2"},{"kind":"event_match","key":"type","pattern":"m.room.message"}]},
+    \\{"rule_id":".m.rule.message","default":true,"enabled":false,"actions":["notify"],"conditions":[{"kind":"event_match","key":"type","pattern":"m.room.message"}]},
+    \\{"rule_id":".m.rule.encrypted","default":true,"enabled":false,"actions":["notify"],"conditions":[{"kind":"event_match","key":"type","pattern":"m.room.encrypted"}]}
+    \\]}}
+;
+
+inline fn pushRules(comptime content: Text) Text {
+    return "\"account_data\":{\"events\":[{\"type\":\"m.push_rules\",\"content\":" ++ content ++ "}]}";
+}
+
+test "a private chat notifies while the server knows too few of its members" {
+    const summary = "\"summary\":{\"m.joined_member_count\":";
+    const chat = "\"!dm:matrix.test\":{\"state\":{\"events\":[" ++ member(alice, "Alice") ++ "]}";
+    // A summary from before the other one joined, then none at all with their member event missing.
+    inline for ([_]Text{ "," ++ summary ++ "1}", "" }) |stale| {
+        var h: Harness = undefined;
+        try h.start(&.{
+            pushRules(direct_rules) ++ "," ++ joined(chat ++ stale ++ "}"),
+            joined(room("dm", said("a", "hello"))),
+            // Three people are no private chat.
+            joined("\"!dm:matrix.test\":{" ++ summary ++ "3},\"timeline\":{\"events\":[" ++ said("b", "hello all") ++ "]}}"),
+        });
+        defer h.deinit();
+        var list = try h.next();
+        defer Notices.free(&list);
+        try std.testing.expectEqual(1, list.items.len);
+        try std.testing.expectEqualStrings("hello", list.items[0].body);
+        try std.testing.expect(list.items[0].sound);
+        try h.expectNothing();
+    }
+}
+
+test "messages and invites notify by the default rules until the server sends some" {
+    var h: Harness = undefined;
+    try h.start(&.{
+        joined("\"!dm:matrix.test\":{" ++ roomState("dm") ++ "}"),
+        joined(room("dm", said("a", "hello"))),
+        joined(room("dm", text("b", bob, "{\"msgtype\":\"m.notice\",\"body\":\"automatic\"}"))),
+    });
+    defer h.deinit();
+    var list = try h.next();
+    defer Notices.free(&list);
+    try std.testing.expectEqual(1, list.items.len);
+    try std.testing.expect(list.items[0].sound);
+    try h.expectNothing();
+}
+
+inline fn invited(comptime id: Text, comptime content: Text) Text {
+    return "\"rooms\":{\"invite\":{\"!" ++ id ++ ":matrix.test\":{\"invite_state\":{\"events\":[" ++
+        "{\"type\":\"m.room.member\",\"state_key\":\"" ++ bob ++ "\",\"sender\":\"" ++ bob ++ "\",\"content\":{\"membership\":\"join\",\"displayname\":\"Bob\"}}," ++
+        "{\"type\":\"m.room.member\",\"state_key\":\"" ++ alice ++ "\",\"sender\":\"" ++ bob ++ "\",\"content\":" ++ content ++ "}]}}}}";
+}
+
+test "an invite to a private chat notifies, and one from an ignored user does not" {
+    const invite_rules =
+        \\{"global":{"override":[{"rule_id":".m.rule.invite_for_me","default":true,"enabled":true,"actions":["notify",{"set_tweak":"sound","value":"default"}],"conditions":[{"kind":"event_match","key":"type","pattern":"m.room.member"},{"kind":"event_match","key":"content.membership","pattern":"invite"},{"kind":"event_match","key":"state_key","pattern":"@alice:matrix.test"}]}]}}
+    ;
+    const direct = invited("dm", "{\"membership\":\"invite\",\"is_direct\":true}");
+    const ignored = "\"account_data\":{\"events\":[{\"type\":\"m.ignored_user_list\",\"content\":{\"ignored_users\":{\"@bob:matrix.test\":{}}}}]},";
+    var h: Harness = undefined;
+    try h.start(&.{ pushRules(invite_rules), direct, ignored ++ invited("other", "{\"membership\":\"invite\"}") });
+    defer h.deinit();
+    var list = try h.next();
+    defer Notices.free(&list);
+    try std.testing.expectEqual(1, list.items.len);
+    const notice = list.items[0];
+    try std.testing.expectEqual(.invite, notice.kind);
+    try std.testing.expectEqualStrings("!dm:matrix.test", notice.room_id);
+    try std.testing.expectEqualStrings("Bob", notice.room);
+    try std.testing.expectEqualStrings("Bob", notice.sender);
+    try std.testing.expect(notice.sound);
+    try h.expectNothing();
+}
+
+test "an encrypted private chat notifies when only the rule for encrypted ones is on" {
+    if (!Crypto.enabled) return;
+    const secret = "!secret:matrix.test";
+    var hub: TestHomeserver = undefined;
+    try hub.start(&.{.{ .id = secret, .encrypted = true, .members = &.{ alice, bob } }});
+    defer hub.deinit();
+    hub.push_rules =
+        \\{"global":{"underride":[{"rule_id":".m.rule.encrypted_room_one_to_one","default":true,"enabled":true,"actions":["notify"],"conditions":[{"kind":"room_member_count","is":"2"},{"kind":"event_match","key":"type","pattern":"m.room.encrypted"}]}]}}
+    ;
+    var a: Party = undefined;
+    var b: Party = undefined;
+    try hub.register(alice, "A");
+    try a.start(&hub.server, alice, "A", false);
+    defer a.deinit();
+    try hub.register(bob, "B");
+    try b.start(&hub.server, bob, "B", false);
+    defer b.deinit();
+    try a.sync(1);
+    try b.sync(1);
+    try a.sync(2);
+    Notices.free(&a.worker.notices);
+    try b.send(secret, "synthetic secret text");
+    try a.sync(2);
+    try std.testing.expectEqual(1, a.worker.notices.items.len);
+    try std.testing.expectEqualStrings("synthetic secret text", a.worker.notices.items[0].body);
+}
+
 test "own events, read events, redacted events, edits and duplicates notify nothing" {
     var h: Harness = undefined;
     try h.start(&.{
@@ -371,6 +476,20 @@ test "names and full content add what the user chose, and the sound toggle silen
     try std.testing.expectEqualStrings("Morgan: the launch is on Friday (+2 more)", desk.fake.shown.items[1].body);
     // The second one takes the place of the first.
     try std.testing.expectEqual(desk.fake.shown.items[0].id, desk.fake.shown.items[1].replaces);
+}
+
+test "an invite says so, and who sent it only if names are allowed" {
+    var desk: Desk = .{};
+    defer desk.deinit();
+    var notice = try testNotice("!a:x", 1, false);
+    notice.kind = .invite;
+    try desk.receive(&.{notice}, null);
+    try std.testing.expectEqualStrings("New invite", desk.fake.shown.items[0].body);
+    notice = try testNotice("!a:x", 1, false);
+    notice.kind = .invite;
+    desk.settings.notification_mode = 1;
+    try desk.receive(&.{notice}, null);
+    try std.testing.expectEqualStrings("Morgan invited you", desk.fake.shown.items[1].body);
 }
 
 test "the visible room, a disabled setting and a failing server show nothing" {

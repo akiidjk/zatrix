@@ -119,7 +119,7 @@ pub fn receive(self: *Notifications, notices: *Notices.List, settings: *const Se
     }
     const mode: Mode = @fromBackingInt(@intCast(@min(settings.notification_mode, 2)));
     for (notices.items) |notice| {
-        if (notice.kind != .message or isRoom(notice, visible)) continue;
+        if (notice.kind == .read or isRoom(notice, visible)) continue;
         self.push(notice.room_id, summaryText(notice, mode), bodyText(notice, mode), notice.sound and settings.notification_sounds) catch {};
     }
 }
@@ -134,6 +134,10 @@ fn summaryText(notice: Notices.Notice, mode: Mode) error{OutOfMemory}![]u8 {
 }
 
 fn bodyText(notice: Notices.Notice, mode: Mode) error{OutOfMemory}![]u8 {
+    if (notice.kind == .invite) {
+        if (mode == .generic) return gpa.dupe(u8, "New invite");
+        return std.fmt.allocPrint(gpa, "{s} invited you", .{notice.sender});
+    }
     if (mode == .generic) return gpa.dupe(u8, if (notice.count == 1) "New message" else "New messages");
     if (mode == .full and notice.body.len > 0) {
         if (notice.count == 1) return std.fmt.allocPrint(gpa, "{s}: {s}", .{ notice.sender, notice.body });

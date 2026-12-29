@@ -11,8 +11,8 @@ const gpa = session_mod.zeroing_gpa;
 const Text = []const u8;
 
 pub const Notice = struct {
-    /// At most one `message` per room and batch. `read` says that the room was read.
-    kind: enum { message, read },
+    /// At most one `message` or `invite` per room and batch. `read` says that the room was read.
+    kind: enum { message, invite, read },
     room_id: []u8 = &.{},
     /// Names are untrusted: bounded and without control characters.
     room: []u8 = &.{},
@@ -50,13 +50,17 @@ pub fn collect(io: std.Io, update: *const matrix.SyncClient.Update, store: *cons
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const ruleset = try PushRules.ruleset(a, store) orelse return list;
+    const ruleset = try PushRules.ruleset(a, store) orelse try PushRules.defaults(a, own_user);
     const own = matrix.UserId.parseHistorical(own_user) catch return list;
     const ignored = try Ignored.list(a, store);
 
     for (update.changes.rooms) |change| {
-        if (change.membership != .join) continue;
         const room = store.rooms.getPtr(change.room_id) orelse continue;
+        if (change.membership == .invite) {
+            if (try invite(a, change, room, ruleset, own, ignored)) |notice| try append(&list, notice);
+            continue;
+        }
+        if (change.membership != .join) continue;
 
         var seen: std.StringHashMapUnmanaged(void) = .empty;
         var was_read = false;
@@ -104,6 +108,9 @@ pub fn collect(io: std.Io, update: *const matrix.SyncClient.Update, store: *cons
 
         var context = try matrix.push_rules.roomContext(gpa, room, change.room_id, own);
         defer context.deinit();
+        // The sender and the own user are both in the room, though the summary can be older than that
+        // and lazy loading can leave a member out. The rules for one-to-one rooms need the right count.
+        context.context.member_count = @max(context.context.member_count orelse 0, 2);
         var found: Notice = .{ .kind = .message };
         var latest: Value = .null;
         for (change.timeline[unread_from..], events[unread_from..]) |item, parsed| {
@@ -122,7 +129,11 @@ pub fn collect(io: std.Io, update: *const matrix.SyncClient.Update, store: *cons
             // A call rings, or is missed, but is no message.
             if (std.mem.startsWith(u8, Inbox.string(value, "type") orelse "", "m.call.")) continue;
             const event = matrix.Event.fromValue(value) catch continue;
-            const match = matrix.push_rules.evaluate(ruleset, event, context.context) orelse continue;
+            const match = matrix.push_rules.evaluate(ruleset, event, context.context) orelse blk: {
+                // The server sees only the envelope, so for a message its rules count too.
+                if (!std.mem.eql(u8, Inbox.string(value, "type") orelse "", "m.room.message")) continue;
+                break :blk matrix.push_rules.evaluate(ruleset, matrix.Event.fromValue(parsed.?) catch continue, context.context) orelse continue;
+            };
             if (!match.actions.notify()) continue;
             found.count += 1;
             found.sound = found.sound or match.actions.sound() != null;
@@ -143,6 +154,29 @@ pub fn collect(io: std.Io, update: *const matrix.SyncClient.Update, store: *cons
         try list.append(gpa, found);
     }
     return list;
+}
+
+/// The notice for an invite that is new in `change`. Its state is unproven.
+fn invite(a: std.mem.Allocator, change: matrix.SyncStore.RoomChange, room: *const matrix.SyncStore.Room, ruleset: matrix.push_rules.Ruleset, own: matrix.UserId, ignored: []const Text) !?Notice {
+    const value = for (change.state) |write| {
+        if (std.mem.eql(u8, write.key.event_type, "m.room.member") and std.mem.eql(u8, write.key.state_key, own.bytes)) break try parse(a, write.event.bytes) orelse return null;
+    } else return null;
+    const sender = Inbox.string(value, "sender") orelse return null;
+    if (Ignored.has(ignored, sender)) return null;
+    var context = try matrix.push_rules.roomContext(gpa, room, change.room_id, own);
+    defer context.deinit();
+    const match = matrix.push_rules.evaluate(ruleset, matrix.Event.fromValue(value) catch return null, context.context) orelse return null;
+    if (!match.actions.notify()) return null;
+
+    const name = try displayName(a, room, sender) orelse sender;
+    const title = try Inbox.title(a, room, change.room_id);
+    var notice: Notice = .{ .kind = .invite, .count = 1, .sound = match.actions.sound() != null };
+    errdefer notice.deinit();
+    notice.room_id = try gpa.dupe(u8, change.room_id);
+    // A private chat has no name of its own.
+    notice.room = try plain(if (std.mem.eql(u8, title, change.room_id)) name else title, max_name_bytes);
+    notice.sender = try plain(name, max_name_bytes);
+    return notice;
 }
 
 /// Takes ownership of `notice`.

@@ -23,6 +23,9 @@ pub fn build(b: *std.Build) void {
     // come before, as Zig refuses any that it has not seen when this returns.
     if (b.graph.needed_lazy_dependencies.count() != 0) return;
     const build_options = b.addOptions();
+    // Release tags have to match it.
+    const version: []const u8 = @import("build.zig.zon").version;
+    build_options.addOption([]const u8, "version", version);
     build_options.addOption(bool, "crypto_enabled", crypto_enabled);
     build_options.addOption(bool, "calls_native", calls == .native);
     build_options.addOption(bool, "math_enabled", math_enabled);
@@ -37,6 +40,7 @@ pub fn build(b: *std.Build) void {
     const test_options = b.addOptions();
     const fast_options = b.addOptions();
     for ([_]*std.Build.Step.Options{ test_options, fast_options }) |options| {
+        options.addOption([]const u8, "version", version);
         options.addOption(bool, "crypto_enabled", crypto_enabled);
         options.addOption(bool, "calls_native", calls == .native);
         options.addOption(bool, "math_enabled", math_enabled);

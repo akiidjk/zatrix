@@ -184,6 +184,10 @@ fn serversToC(arena: std.mem.Allocator, servers: []const MediaEngine.IceServer) 
 fn emit(self: *RtcHelperHost, event: MediaEngine.Event) void {
     self.mutex.lockUncancelable(self.io);
     defer self.mutex.unlock(self.io);
+    self.emitLocked(event);
+}
+
+fn emitLocked(self: *RtcHelperHost, event: MediaEngine.Event) void {
     var fixed: std.heap.FixedBufferAllocator = .init(&self.event_buffer);
     defer std.crypto.secureZero(u8, self.event_buffer[0..fixed.end_index]);
     const bytes = Protocol.encode(fixed.allocator(), event) catch return;
@@ -293,7 +297,13 @@ fn trackAdded(ctx: ?*anyopaque, session: u64, track: u64, kind: c.zrtc_track_kin
 }
 
 fn trackRemoved(ctx: ?*anyopaque, session: u64, track: u64) callconv(.c) void {
-    of(ctx).emit(.{ .track_removed = .{ .session = session, .track = track } });
+    const self = of(ctx);
+    const index: usize = @intCast(track & 0xff);
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    // A later track with the same ID (such as a restarted preview) must notify even if an older picture was never read.
+    if (index < self.shown.len and self.shown[index] == track) self.shown[index] = null;
+    self.emitLocked(.{ .track_removed = .{ .session = session, .track = track } });
 }
 
 fn participantJoined(ctx: ?*anyopaque, session: u64, participant: c.zrtc_text) callconv(.c) void {
@@ -342,8 +352,10 @@ fn commitFrame(ctx: ?*anyopaque, session: u64, track: u64) callconv(.c) void {
     const room = self.reserved[index] orelse return;
     self.reserved[index] = null;
     const generation = self.mailboxes[index].commit(room);
-    // Zatrix still has a message to read for the older picture, unless that one is of another track.
+    self.mutex.lockUncancelable(self.io);
+    defer self.mutex.unlock(self.io);
+    // Zatrix still has a message to read for the older picture, unless that one is of another or removed track.
     if (self.mailboxes[index].hasOlder() and self.shown[index] == track) return;
     self.shown[index] = track;
-    self.emit(.{ .frame_ready = .{ .session = session, .track = track, .generation = generation } });
+    self.emitLocked(.{ .frame_ready = .{ .session = session, .track = track, .generation = generation } });
 }

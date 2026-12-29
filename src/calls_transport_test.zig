@@ -363,6 +363,15 @@ test "pictures of an adapter reach the app, with one message until it looks" {
     written = helper.output.written();
     _ = try nextEvent(arena.allocator(), &written);
     try testing.expectEqual(0x203, (try nextEvent(arena.allocator(), &written)).frame_ready.track);
+    // The same track coming back after removal must notify too, even while its older picture sits unread.
+    helper.output.clearRetainingCapacity();
+    helper.callbacks.track_removed.?(helper.callbacks.ctx, 5, 0x203);
+    try helper.put(0x203, 5);
+    written = helper.output.written();
+    try testing.expectEqual(0x203, (try nextEvent(arena.allocator(), &written)).track_removed.track);
+    const restarted = (try nextEvent(arena.allocator(), &written)).frame_ready;
+    try testing.expectEqual(0x203, restarted.track);
+    try testing.expectEqual(5, restarted.generation);
 
     // Without a mailbox, too large, damaged, and twice without a commit.
     helper.output.clearRetainingCapacity();

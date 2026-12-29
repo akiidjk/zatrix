@@ -192,7 +192,12 @@ pub fn takeListKey(c: *ui.Context, choosing: bool) ?ListKey {
 
 pub const MenuEntry = struct {
     label: []const u8,
+    /// Before the label.
     icon: ?Icon = null,
+    /// Something that is on or off, with a switch at the end that shows it.
+    on: ?bool = null,
+    /// Leads to another page of the menu.
+    leads_on: bool = false,
     /// Starts a new group.
     apart: bool = false,
     danger: bool = false,
@@ -216,6 +221,8 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
     // With its icon and what is around both.
     for (entries) |entry| {
         var needed = @ceil(ui.measureText(c, entry.label, .{ .size = 13, .weight = .medium }, null).w) + 66;
+        if (entry.on != null) needed += 42;
+        if (entry.leads_on) needed += 24;
         if (entry.monogram != null) needed += 32;
         if (entry.badge) |text| needed += @ceil(ui.measureText(c, text, .{ .size = 11, .weight = .semibold }, null).w) + 22;
         w = @max(w, needed);
@@ -246,10 +253,11 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
         const row = ui.div(c).row().wFull().h(entry_h).px(8).gap(10).itemsCenter().rounded(radii.sm).bg(tk.surface_low).hover(if (entry.danger) tk.error_container else tk.surface_highest).control();
         defer row.end();
         ui.access.describe(c, row.index, .{
-            .role = .button,
+            .role = if (entry.on != null) .switch_toggle else .button,
             .label = if (entry.badge) |text| c.print("{s}, {s}", .{ entry.label, text }) else entry.label,
-            .selected = entry.is_current,
+            .selected = entry.on orelse entry.is_current,
         });
+        if (entry.icon) |kind| icon(c, kind, 16, if (entry.danger) color else tk.on_surface_variant);
         if (entry.monogram) |letter| {
             const mark = ui.div(c).size(22, 22).roundedFull().bg(tk.surface_highest).border(tk.outline_variant).borderW(1).center();
             ui.text(c, letter, .{ .size = 11, .weight = .semibold, .color = color });
@@ -259,7 +267,8 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
         ui.text(c, entry.label, .{ .size = 13, .weight = .medium, .color = color, .truncate = .ellipsis });
         words.end();
         if (entry.badge) |text| badge(c, text, sys.theme.accent, sys.theme.accent_text, null);
-        if (entry.icon) |kind| icon(c, kind, 16, if (entry.danger) color else tk.on_surface_variant);
+        if (entry.on) |on| switchMark(c, sys, on);
+        if (entry.leads_on) icon(c, .chevron_right, 16, tk.on_surface_variant);
         const it = c.interact(row.index, .{ .focusable = true });
         id.* = it.id;
         if (it.clicked) chosen = index;
@@ -270,6 +279,14 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
         c.focus = ids[if (at) |i| (i + if (arrow == .up) n - 1 else 1) % n else if (arrow == .up) n - 1 else 0];
     };
     return .{ .chosen = chosen, .beside = pop.beside };
+}
+
+/// The switch of something that is on or off, in a control that says so itself.
+fn switchMark(c: *ui.Context, sys: System, on: bool) void {
+    const track = ui.div(c).row().size(32, 18).roundedFull().px(2).itemsCenter().bg(if (on) sys.theme.accent else sys.tokens.surface_highest).border(if (on) sys.theme.accent else sys.tokens.outline).borderW(1);
+    if (on) ui.spacer(c);
+    ui.div(c).size(12, 12).roundedFull().bg(if (on) sys.theme.accent_text else sys.tokens.on_surface_variant).end();
+    track.end();
 }
 
 /// The text area for messages, for a box that frames it. Its result says whether to send.
@@ -322,6 +339,8 @@ pub const Tokens = struct {
     warning_container: Color,
     on_warning_container: Color,
     @"error": Color,
+    /// What `on_error` is drawn on. `error` itself is for text, which needs a lighter red in the dark.
+    error_fill: Color,
     on_error: Color,
     error_container: Color,
     on_error_container: Color,
@@ -491,7 +510,6 @@ pub const System = struct {
         const theme = &self.theme;
         theme.border = tk.outline_variant;
         theme.muted = tk.on_surface_variant;
-        theme.danger = tk.@"error";
         theme.success = tk.success;
         theme.warning = tk.warning;
         theme.info = tk.info;
@@ -641,6 +659,8 @@ fn semanticTokens(dark: bool) struct {
     warning_container: Color,
     on_warning_container: Color,
     @"error": Color,
+    /// What `on_error` is drawn on. `error` itself is for text, which needs a lighter red in the dark.
+    error_fill: Color,
     on_error: Color,
     error_container: Color,
     on_error_container: Color,
@@ -660,7 +680,8 @@ fn semanticTokens(dark: bool) struct {
         .warning_container = .hex(0x3d260a),
         .on_warning_container = .hex(0xffd29d),
         .@"error" = .hex(0xe66161),
-        .on_error = .hex(0x101010),
+        .error_fill = .hex(0xc93a3a),
+        .on_error = .white,
         .error_container = .hex(0x421515),
         .on_error_container = .hex(0xffb4ab),
         .info = .hex(0x4d8bff),
@@ -679,6 +700,7 @@ fn semanticTokens(dark: bool) struct {
         .warning_container = .hex(0xfaecd9),
         .on_warning_container = .hex(0x5c3408),
         .@"error" = .hex(0xb53232),
+        .error_fill = .hex(0xb53232),
         .on_error = .white,
         .error_container = .hex(0xfbe3e3),
         .on_error_container = .hex(0x6e1a1a),
@@ -715,6 +737,7 @@ fn makeMono() System {
         .warning_container = s.warning_container,
         .on_warning_container = s.on_warning_container,
         .@"error" = s.@"error",
+        .error_fill = s.error_fill,
         .on_error = s.on_error,
         .error_container = s.error_container,
         .on_error_container = s.on_error_container,
@@ -742,7 +765,7 @@ fn makeMono() System {
             .accent_text = .hex(0x0e0f11),
             .track = tokens.surface_highest,
             .knob = .hex(0xf2f3f5),
-            .danger = s.@"error",
+            .danger = s.error_fill,
             .danger_text = s.on_error,
             .success = s.success,
             .warning = s.warning,
@@ -777,6 +800,7 @@ fn makePaper() System {
         .warning_container = s.warning_container,
         .on_warning_container = s.on_warning_container,
         .@"error" = s.@"error",
+        .error_fill = s.error_fill,
         .on_error = s.on_error,
         .error_container = s.error_container,
         .on_error_container = s.on_error_container,
@@ -805,7 +829,7 @@ fn makePaper() System {
             .accent_text = .hex(0xffffff),
             .track = tokens.surface_highest,
             .knob = .white,
-            .danger = s.@"error",
+            .danger = s.error_fill,
             .danger_text = s.on_error,
             .success = s.success,
             .warning = s.warning,
@@ -840,6 +864,7 @@ fn makeCobalt() System {
         .warning_container = s.warning_container,
         .on_warning_container = s.on_warning_container,
         .@"error" = s.@"error",
+        .error_fill = s.error_fill,
         .on_error = s.on_error,
         .error_container = s.error_container,
         .on_error_container = s.on_error_container,
@@ -868,7 +893,7 @@ fn makeCobalt() System {
             .accent_text = .white,
             .track = tokens.surface_highest,
             .knob = .hex(0xe1e2ed),
-            .danger = s.@"error",
+            .danger = s.error_fill,
             .danger_text = s.on_error,
             .success = s.success,
             .warning = s.warning,
@@ -951,9 +976,43 @@ pub const Icon = enum {
     user_plus,
     pin_off,
     go_to,
+    mail,
+    arrow_down,
+    arrow_right,
+    compass,
+    bug,
+    flag,
+    filter,
+    rows,
+    /// A person's place in the room, up or down.
+    user_minus,
 
     fn svgBytes(self: Icon) []const u8 {
         return switch (self) {
+            .mail =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><polyline points="3 7 12 13 21 7"/></svg>
+            ,
+            .arrow_down =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="6 13 12 19 18 13"/></svg>
+            ,
+            .arrow_right =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="13 6 19 12 13 18"/></svg>
+            ,
+            .compass =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5"/></svg>
+            ,
+            .bug =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="7" width="8" height="13" rx="4"/><line x1="12" y1="11" x2="12" y2="20"/><path d="M9 7a3 3 0 0 1 6 0"/><line x1="4" y1="13" x2="8" y2="13"/><line x1="16" y1="13" x2="20" y2="13"/><line x1="5" y1="7" x2="8" y2="10"/><line x1="19" y1="7" x2="16" y2="10"/><line x1="5" y1="20" x2="8" y2="17"/><line x1="19" y1="20" x2="16" y2="17"/></svg>
+            ,
+            .flag =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V4"/><path d="M5 4h12l-2 4 2 4H5"/></svg>
+            ,
+            .filter =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="17" x2="14" y2="17"/></svg>
+            ,
+            .user_minus =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+            ,
             .star_filled =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2" fill="currentColor"/></svg>
             ,
@@ -1085,6 +1144,9 @@ pub const Icon = enum {
             ,
             .edit =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><line x1="13" y1="7" x2="17" y2="11"/></svg>
+            ,
+            .rows =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 10h16M4 14h16M4 18h16"/></svg>
             ,
             .more =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
@@ -1265,7 +1327,7 @@ pub fn toneColors(sys: System, tone: Tone) struct { bg: Color, fg: Color, border
         .info => .{ .bg = tk.surface_high, .fg = tk.info, .border = tk.info, .solid = tk.info, .on_solid = tk.on_info },
         .success => .{ .bg = tk.success_container, .fg = tk.on_success_container, .border = tk.success, .solid = tk.success, .on_solid = tk.on_success },
         .warning => .{ .bg = tk.warning_container, .fg = tk.on_warning_container, .border = tk.warning, .solid = tk.warning, .on_solid = tk.on_warning },
-        .danger => .{ .bg = tk.error_container, .fg = tk.on_error_container, .border = tk.@"error", .solid = tk.@"error", .on_solid = tk.on_error },
+        .danger => .{ .bg = tk.error_container, .fg = tk.on_error_container, .border = tk.@"error", .solid = tk.error_fill, .on_solid = tk.on_error },
     };
 }
 
@@ -1350,19 +1412,64 @@ pub fn iconButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool,
 
 /// An `iconButton` whose icon has a color of its own.
 pub fn tintedButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool, sys: System, help_text: ?[]const u8, color: Color) bool {
+    return sizedButton(c, key_str, kind, active, sys, help_text, color, 30);
+}
+
+/// A small `iconButton`, for the end of a row.
+pub fn rowButton(c: *ui.Context, key_str: []const u8, kind: Icon, sys: System, label: []const u8) bool {
+    return sizedButton(c, key_str, kind, false, sys, label, sys.tokens.on_surface_variant, 24);
+}
+
+fn sizedButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool, sys: System, help_text: ?[]const u8, color: Color, side: f32) bool {
     ui.key(c, key_str);
     const bg = if (active) sys.tokens.surface_high else sys.tokens.surface_lowest.alpha(0);
-    var box = ui.div(c).size(30, 30).rounded(sys.radius).bg(bg).center().hover(sys.tokens.surface_high).control();
+    var box = ui.div(c).size(side, side).rounded(sys.radius).bg(bg).center().hover(if (side < 30) sys.tokens.surface_highest else sys.tokens.surface_high).control();
     if (active) box = box.border(sys.tokens.outline_variant).borderW(1);
     if (help_text) |tip| {
         box = box.tooltip(tip, .{});
         ui.access.describe(c, box.index, .{ .role = .button, .label = tip, .selected = active });
     }
     const it = c.interact(box.index, .{ .focusable = true });
-    icon(c, kind, 16, color);
+    icon(c, kind, if (side < 30) 14 else 16, color);
     box.end();
     if (it.clicked) c.changed = true;
     return it.clicked;
+}
+
+pub const ActionButton = struct {
+    style: enum { primary, secondary, danger } = .secondary,
+    /// Only the icon is drawn, and the label is its tooltip.
+    icon_only: bool = false,
+    /// Shares the free width of its row with the others that do.
+    grow: bool = false,
+    /// It is on now.
+    active: bool = false,
+    enabled: bool = true,
+};
+
+/// A button with an icon before its label, for a row of actions. All of them are as high.
+pub fn actionButton(c: *ui.Context, sys: System, key: []const u8, kind: Icon, label: []const u8, options: ActionButton) bool {
+    const tk = sys.tokens;
+    const theme = sys.theme;
+    const bg: Color, const fg: Color = switch (options.style) {
+        .primary => .{ theme.accent, theme.accent_text },
+        .danger => .{ tk.error_fill, tk.on_error },
+        .secondary => .{ if (options.active) tk.surface_highest else tk.surface, theme.text },
+    };
+    ui.key(c, key);
+    var box = ui.div(c).row().h(36).center().gap(7).rounded(sys.radius).bg(bg).hover(bg.mix(fg, 0.12)).control();
+    box = if (options.icon_only) box.w(40).tooltip(label, .{}) else box.px(14);
+    if (options.grow) box = box.w(0).grow().minW(0);
+    if (options.style == .secondary) box = box.border(tk.outline_variant).borderW(1);
+    if (!options.enabled) box = box.opacity(0.45);
+    ui.access.describe(c, box.index, .{ .role = .button, .label = label, .selected = options.active, .enabled = options.enabled });
+    icon(c, kind, 16, fg);
+    if (!options.icon_only) ui.text(c, label, .{ .size = 13, .weight = .medium, .color = fg, .truncate = .ellipsis });
+    box.end();
+    const it = c.interact(box.index, .{ .focusable = options.enabled });
+    if (!it.clicked or !options.enabled) return false;
+    c.changed = true;
+    return true;
 }
 
 pub fn backButton(c: *ui.Context, sys: System, key_str: []const u8, compact: bool, label: []const u8) bool {
@@ -1431,6 +1538,13 @@ pub fn railPicture(
     return it.clicked;
 }
 
+/// The mark over the top right corner of an item of the rail that waits for an answer.
+pub fn alertMark(c: *ui.Context, sys: System) void {
+    const box = ui.div(c).absolute().offset(24, -4).size(16, 16).roundedFull().bg(sys.tokens.error_fill).border(sys.tokens.surface_lowest).borderW(2).center();
+    defer box.end();
+    ui.text(c, "!", .{ .size = 10, .weight = .bold, .color = sys.tokens.on_error });
+}
+
 /// The localpart of a Matrix ID (`@alice:example.org` → `alice`), or the input as-is.
 pub fn localpart(user_id: []const u8) []const u8 {
     const start: usize = @intFromBool(user_id.len > 0 and user_id[0] == '@');
@@ -1458,6 +1572,20 @@ pub fn clipTo(text: []const u8, max: usize) []const u8 {
 
 pub fn filterPill(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sys: System) bool {
     return pill(c, key_str, label, active, sys, .button);
+}
+
+/// A filter of a list, rounder and lighter than the choices of a form.
+pub fn listPill(c: *ui.Context, sys: System, label: []const u8, active: bool) bool {
+    const tk = sys.tokens;
+    ui.key(c, label);
+    const bg = if (active) sys.theme.accent else tk.surface_low;
+    const box = ui.div(c).h(24).px(9).roundedFull().center().bg(bg).border(if (active) sys.theme.accent else tk.outline_variant).borderW(1).hover(if (active) sys.theme.accent_hover else tk.surface_high).control();
+    ui.text(c, label, .{ .size = 11, .weight = .medium, .color = if (active) sys.theme.accent_text else tk.on_surface_variant });
+    box.end();
+    ui.access.describe(c, box.index, .{ .role = .switch_toggle, .label = label, .selected = active });
+    const clicked = c.interact(box.index, .{ .focusable = true }).clicked;
+    if (clicked) c.changed = true;
+    return clicked;
 }
 
 /// The tab of a narrow window, where the ones beside the page have no room.
@@ -1619,88 +1747,81 @@ pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usiz
     }
 }
 
-pub fn roomRow(
-    c: *ui.Context,
-    sys: System,
-    initial_txt: []const u8,
+/// How a row of the room list draws a room.
+pub const RoomRow = struct {
+    initial: []const u8,
     /// The picture of the room instead of the initial, once `avatars` has it.
     avatars: ?*Avatars,
     url: ?[]const u8,
     title: []const u8,
-    subtitle: ?[]const u8,
-    timestamp: ?[]const u8,
-    unread: u64,
-    highlight: u64,
-    encrypted: bool,
-    muted: bool,
-    invite: bool,
-    selected: bool,
+    subtitle: ?[]const u8 = null,
+    timestamp: ?[]const u8 = null,
+    unread: u64 = 0,
+    highlight: u64 = 0,
+    encrypted: bool = false,
+    selected: bool = false,
     /// The user marked it as unread. A count says more, so the dot is only for a room without one.
-    marked: bool,
+    marked: bool = false,
+    /// It never notifies.
+    muted: bool = false,
     /// Of the other person in a direct chat.
-    presence: ?Presence.State,
+    presence: ?Presence.State = null,
     /// Who is in the call of the room. Null for a room without one.
-    call: ?RtcRoomBadge.RtcSummary,
-) void {
+    call: ?RtcRoomBadge.RtcSummary = null,
+    /// One line, with a small picture and without the subtitle.
+    compact: bool = false,
+};
+
+/// How many messages are new, with a sign for mentions, so that they never rely on color alone.
+pub fn countBadge(c: *ui.Context, sys: System, unread: u64, highlight: u64) void {
     const tk = sys.tokens;
-    const row = ui.div(c).row().wFull().itemsCenter().gap(10);
+    if (highlight > 0) {
+        const count = @max(unread, highlight);
+        badge(c, if (count > 99) "@ 99+" else c.print("@ {d}", .{count}), tk.mention, tk.on_mention, null);
+    } else if (unread > 0) {
+        badge(c, if (unread > 99) "99+" else c.print("{d}", .{unread}), sys.theme.accent, sys.theme.accent_text, null);
+    }
+}
+
+pub fn roomRow(c: *ui.Context, sys: System, room_row: RoomRow) void {
+    const tk = sys.tokens;
+    const it = room_row;
+    const side: f32 = if (it.compact) 24 else 32;
+    const row = ui.div(c).row().wFull().itemsCenter().gap(if (it.compact) 8 else 10);
     defer row.end();
     {
-        const avatar = ui.div(c).size(32, 32).rounded(sys.radius).bg(if (selected) tk.surface_highest else tk.surface_high).border(tk.outline_variant).borderW(1).center();
+        const avatar = ui.div(c).size(side, side).rounded(@min(sys.radius, side / 3)).bg(if (it.selected) tk.surface_highest else tk.surface_high).border(tk.outline_variant).borderW(1).center();
         defer avatar.end();
-        if (avatars == null or !avatars.?.picture(c, avatar, url, 32, sys.radius)) ui.text(c, initial_txt, .{ .size = 12, .weight = .bold, .color = if (muted) tk.on_surface_variant else sys.theme.text });
-        if (presence) |state| Presence.mark(c, sys, state, 32);
+        if (it.avatars == null or !it.avatars.?.picture(c, avatar, it.url, side, @min(sys.radius, side / 3))) ui.text(c, it.initial, .{ .size = if (it.compact) 10 else 12, .weight = .bold, .color = sys.theme.text });
+        if (it.presence) |state| Presence.mark(c, sys, state, side);
     }
-    const meta = ui.div(c).column().grow().gap(2);
+    const meta = ui.div(c).column().grow().minW(0).gap(2);
+    defer meta.end();
+    const has_count = it.unread > 0 or it.highlight > 0;
+    const below = !it.compact and it.subtitle != null;
     {
         const top = ui.div(c).row().wFull().itemsCenter().gap(6);
-        if (encrypted) icon(c, .lock, 11, tk.lock);
-        if (call != null) RtcRoomBadge.icon(c, .call_room, 13, tk.on_surface_variant);
-        ui.text(c, title, .{
+        defer top.end();
+        if (it.encrypted) icon(c, .lock, 11, tk.lock);
+        if (it.call != null) RtcRoomBadge.icon(c, .call_room, 13, tk.on_surface_variant);
+        ui.text(c, it.title, .{
             .size = sys.scaleFont(13),
-            .weight = if (unread > 0 or highlight > 0 or marked or selected) .semibold else .medium,
-            .color = if (muted) tk.on_surface_variant else sys.theme.text,
+            .weight = if (has_count or it.marked or it.selected) .semibold else .medium,
+            .color = sys.theme.text,
             .truncate = .ellipsis,
         });
         ui.spacer(c);
-        if (call) |summary| RtcRoomBadge.pill(c, sys, summary);
-        if (timestamp) |ts| {
-            ui.text(c, ts, .{ .size = 11, .color = tk.on_surface_variant });
-        }
-        if (marked and unread == 0 and highlight == 0) unreadDot(c, sys);
-        top.end();
+        if (it.call) |summary| RtcRoomBadge.pill(c, sys, summary);
+        if (it.timestamp) |ts| if (!it.compact) ui.text(c, ts, .{ .size = 11, .color = tk.on_surface_variant });
+        if (it.muted) icon(c, .bell_off, 12, tk.on_surface_variant);
+        if (it.marked and !has_count) unreadDot(c, sys);
+        if (!below) countBadge(c, sys, it.unread, it.highlight);
     }
-    if (subtitle != null or invite or muted) {
+    if (below) {
         const bottom = ui.div(c).row().wFull().itemsCenter().gap(6);
-        if (subtitle) |sub| {
-            ui.text(c, sub, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        }
+        defer bottom.end();
+        ui.text(c, it.subtitle.?, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.spacer(c);
-        if (invite) {
-            badge(c, sys.t("Invitation"), tk.warning_container, tk.on_warning_container, tk.warning);
-        } else if (muted) {
-            ui.text(c, sys.t("Muted"), .{ .size = 10, .color = tk.on_surface_variant });
-        }
-        if (highlight > 0) {
-            const count = @max(unread, highlight);
-            const label = if (count > 99) "@ 99+" else c.print("@ {d}", .{count});
-            badge(c, label, tk.mention, tk.on_mention, null);
-        } else if (unread > 0) {
-            const label = if (unread > 99) "99+" else c.print("{d}", .{unread});
-            badge(c, label, sys.theme.accent, sys.theme.accent_text, null);
-        }
-        bottom.end();
-    } else if (highlight > 0 or unread > 0) {
-        const badges = ui.div(c).row().wFull().itemsCenter().justifyEnd();
-        if (highlight > 0) {
-            const count = @max(unread, highlight);
-            const label = if (count > 99) "@ 99+" else c.print("@ {d}", .{count});
-            badge(c, label, tk.mention, tk.on_mention, null);
-        } else if (unread > 0) {
-            const label = if (unread > 99) "99+" else c.print("{d}", .{unread});
-            badge(c, label, sys.theme.accent, sys.theme.accent_text, null);
-        }
-        badges.end();
+        countBadge(c, sys, it.unread, it.highlight);
     }
-    meta.end();
 }
