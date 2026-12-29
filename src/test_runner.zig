@@ -48,6 +48,11 @@ fn sample(io: std.Io, name: []const u8) void {
     _ = child.wait(io) catch {};
 }
 
+/// On macOS, Zig 0.17.1 waits for a lock while it captures a trace, and swallows a cancellation that
+/// arrives then. The canceled task never hears of it, so tests fail or hang. The price is that a leak
+/// shows no trace there.
+const allocation_trace_frames: usize = if (builtin.os.tag == .macos) 0 else (std.heap.SafeAllocator.Options{}).stack_trace_frames;
+
 const Shard = struct { index: usize, total: usize };
 
 fn parseShard(arg: []const u8) !?Shard {
@@ -84,7 +89,11 @@ pub fn main(init: std.process.Init) !void {
         running.store(number, .monotonic);
         const node = progress.start(t.name, 0);
         defer node.end();
-        testing.allocator_instance = .init(std.heap.page_allocator, .{ .canary = 0xc3a701ba, .check_write_after_free = true });
+        testing.allocator_instance = .init(std.heap.page_allocator, .{
+            .stack_trace_frames = allocation_trace_frames,
+            .canary = 0xc3a701ba,
+            .check_write_after_free = true,
+        });
         testing.io_instance = .init(testing.allocator, .{ .argv0 = .init(init.minimal.args), .environ = init.minimal.environ });
         testing.environ = init.minimal.environ;
         testing.log_level = .warn;
