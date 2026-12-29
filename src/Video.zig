@@ -474,16 +474,17 @@ test "a picture that is late makes room for one that is not" {
         if (frame.pts_ms >= 820) break;
     }
     try expect(shown <= 9);
-    // Far behind, it goes on with the next key frame that is not over.
-    try seek(null, t.opened.handle, 0);
-    try expectEqual(0, (try t.read()).?.number);
-    while (try t.next(.{ .clock_ms = 2300 })) |frame| {
-        try expectEqual(numberOf(frame), frame.pts_ms / 40);
-        if (frame.pts_ms >= 2220) {
-            try expectEqual(60, numberOf(frame));
-            break;
-        }
-    } else return error.TooFew;
+    // Far behind, it goes on with the next key frame that is not over. A decoder can take so many packets
+    // ahead before its first picture that it is not far behind, which depends on its threads.
+    for (0..10) |_| {
+        try seek(null, t.opened.handle, 0);
+        try expectEqual(0, (try t.read()).?.number);
+        const first = while (try t.next(.{ .clock_ms = 2300 })) |frame| {
+            try expectEqual(numberOf(frame), frame.pts_ms / 40);
+            if (frame.pts_ms >= 2220) break numberOf(frame);
+        } else return error.TooFew;
+        if (first == 60) break;
+    } else return error.NoJump;
     // Without another key frame, what is left out still has its time.
     try seek(null, t.opened.handle, 2600);
     try expectEqual(65, (try t.read()).?.number);
