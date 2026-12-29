@@ -133,6 +133,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
                 .marked = room.marked_unread,
                 .avatar_url = room.avatar_url,
                 .call = room.rtc,
+                .is_call = room.is_call,
             }, data, &action);
         };
         if (count == 0) ui.text(c, sys.t("Right-click a room and choose Add to favourites to keep it here."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
@@ -185,7 +186,7 @@ fn detail(c: *ui.Context, sys: design.System, room: Inbox.Room) Text {
     };
 }
 
-fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64, marked: bool, avatar_url: ?Text = null, call: ?RtcRoomBadge.RtcSummary = null }, data: Data, action: *Action) void {
+fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64, marked: bool, avatar_url: ?Text = null, call: ?RtcRoomBadge.RtcSummary = null, is_call: bool = false }, data: Data, action: *Action) void {
     const tk = sys.tokens;
     ui.key(c, c.print("home-card:{s}", .{of.id}));
     var box = ui.div(c).row().p(12).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
@@ -206,7 +207,7 @@ fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text
     const count = if (of.mentions > 0) of.mentions else of.unread;
     if (count > 0) design.badge(c, c.print("{s}{d}", .{ if (of.mentions > 0) "@" else "", count }), if (of.mentions > 0) tk.mention else tk.surface_highest, if (of.mentions > 0) tk.on_mention else sys.theme.text, null) else if (of.marked) design.unreadDot(c, sys);
     box.end();
-    ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("{s}{s}{s}", .{ design.clip(of.title), if (of.call) |summary| RtcRoomBadge.rowLabel(c, sys, summary) else "", if (of.marked) sys.t(", " ++ design.marked_label) else "" }) });
+    ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("{s}{s}{s}", .{ design.clip(of.title), RtcRoomBadge.rowLabel(c, sys, of.call, of.is_call), if (of.marked) sys.t(", " ++ design.marked_label) else "" }) });
     pick(c, box, of.id, data.is_live, action);
 }
 

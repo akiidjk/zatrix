@@ -31,6 +31,8 @@ Spelling needs `libenchant-2.so.2`, also loaded at runtime, and a dictionary for
 
 Videos need the same way, as far as installed, `matroska` for WebM, `opus` for its sound, `libav` for H.264 and HEVC, or `openh264` with `videoparsersbad` for H.264 alone, `vpx` for VP8 and VP9, and `dav1d` or `aom` for AV1. The packages below have all but AV1, which is in `gstreamer1.0-plugins-bad` or `gst-plugins-bad`. On Fedora, H.264 needs `gstreamer1-plugin-openh264`.
 
+Calls need `webrtcbin` of GStreamer and libnice, in the same way. Without them, the devices are listed and each call ends at once with a message. The packages are `gstreamer1.0-plugins-bad` and `gstreamer1.0-nice` on Debian and Ubuntu, `gstreamer1-plugins-bad-free` and `libnice-gstreamer1` on Fedora, `gst-plugins-bad` and `libnice` on Arch, beside those below. Only those of Arch were tried.
+
 A package can recommend, but need not require:
 
 | Distribution | Packages |
@@ -41,7 +43,7 @@ A package can recommend, but need not require:
 
 ## Known gaps
 
-- The archives have no calls. They are built with `-Dcalls=off`, the default, as the adapter for WebRTC in `native/rtc` is a scaffold. A release with calls has to ship `zatrix-rtc-peer` beside the binary, with a pinned WebRTC revision and its notices. For call rooms the same holds for `zatrix-rtc-sfu` with the adapter in `native/rtc/livekit`, which no default build makes and nothing starts yet.
+- Only the Linux archives have calls, with `zatrix-rtc-peer` beside the binary, where Zatrix looks for it. macOS and Windows are built with `-Dcalls=off`, the default there. No archive has media for the calls of rooms: `zatrix-rtc-sfu` with the adapter in `native/rtc/livekit` is made by no default build, and nothing starts it yet.
 - macOS and Windows binaries are not signed or notarized.
 - The macOS archives hold a bare binary and no app bundle, so they have no desktop notifications.
 

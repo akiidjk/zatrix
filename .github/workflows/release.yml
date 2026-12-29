@@ -135,7 +135,7 @@ jobs:
           zig build -Doptimize=ReleaseSafe -Dcrypto=true -Dmath=true "$FLAGS"
           mkdir -p "dist/stage/$NAME"
           case "$OS" in
-            linux) cp zig-out/bin/zatrix zig-out/lib/libmatrix_crypto.so zig-out/lib/libzatrix_math.so "dist/stage/$NAME/" ;;
+            linux) cp zig-out/bin/zatrix zig-out/bin/zatrix-rtc-peer zig-out/lib/libmatrix_crypto.so zig-out/lib/libzatrix_math.so "dist/stage/$NAME/" ;;
             darwin) cp zig-out/bin/zatrix zig-out/lib/libmatrix_crypto.dylib zig-out/lib/libzatrix_math.dylib "dist/stage/$NAME/" ;;
             windows) cp zig-out/bin/zatrix.exe zig-out/bin/*.dll "dist/stage/$NAME/" ;;
           esac

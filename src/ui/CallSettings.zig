@@ -47,6 +47,11 @@ pub fn view(c: *ui.Context, sys: design.System, choices: *Choices, calls: ?*Cont
             if (!controller.is_elsewhere) {
                 controller.findDevices();
                 for (std.enums.values(Kind)) |kind| deviceList(c, sys, controller, choices, kind);
+                ui.key(c, "refresh-devices");
+                if (ui.button(c, sys.t("Refresh devices"), .{ .size = 13, .focusable = true, .disabled = !controller.devices.is_known }).clicked) {
+                    controller.refreshDevices();
+                    c.changed = true;
+                }
                 design.hLine(c, tk.outline_variant);
             }
             preview(c, sys, controller);

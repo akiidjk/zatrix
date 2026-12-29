@@ -1,4 +1,4 @@
-//! Records one voice message from the default microphone, as mono Opus in memory.
+//! Records one voice message from the microphone that the user chose, as mono Opus in memory.
 //!
 //! A sound server can keep any call waiting, so the recorder has a thread that opens the microphone,
 //! encodes and closes it again. Nobody waits for that thread, and it may outlive the app's `Io`, so it
@@ -6,6 +6,7 @@
 const std = @import("std");
 const OggOpus = @import("OggOpus.zig");
 const zeroing_gpa = @import("session.zig").zeroing_gpa;
+const DeviceId = @import("calls/Devices.zig").Id;
 const Recorder = @This();
 const Io = std.Io;
 
@@ -62,6 +63,8 @@ pub const State = enum(u8) {
 /// The user of the recorder and the thread. The last to leave frees it.
 owners: std.atomic.Value(u8) = .init(2),
 input: Input,
+/// Ends with a zero. Without that device the default one records.
+microphone: [DeviceId.max:0]u8 = @splat(0),
 wanted: std.atomic.Value(enum(u8) { record, finish, drop }) = .init(.record),
 state: std.atomic.Value(State) = .init(.opening),
 /// How much was recorded, and how loud the last of it is, from 0 to 1.
@@ -88,10 +91,11 @@ const max_threads = 3;
 var threads: std.atomic.Value(u32) = .init(0);
 
 /// Give it back with `leave`.
-pub fn start(input: Input) error{Failed}!*Recorder {
+pub fn start(input: Input, microphone: []const u8) error{Failed}!*Recorder {
     const self = zeroing_gpa.create(Recorder) catch return error.Failed;
     errdefer zeroing_gpa.destroy(self);
     self.* = .{ .input = input };
+    if (microphone.len <= DeviceId.max) @memcpy(self.microphone[0..microphone.len], microphone);
     errdefer _ = threads.fetchSub(1, .acq_rel);
     if (threads.fetchAdd(1, .acq_rel) >= max_threads) return error.Failed;
     const thread = std.Thread.spawn(.{}, run, .{self}) catch return error.Failed;
@@ -137,7 +141,7 @@ fn wipe(self: *Recorder) void {
 }
 
 const Device = opaque {};
-extern fn zatrix_microphone_open(input: Input, take: *const fn (*Recorder, [*]const f32, u32) callconv(.c) void, user: *Recorder) ?*Device;
+extern fn zatrix_microphone_open(input: Input, id: [*:0]const u8, take: *const fn (*Recorder, [*]const f32, u32) callconv(.c) void, user: *Recorder) ?*Device;
 extern fn zatrix_device_start(self: *Device) c_int;
 extern fn zatrix_device_close(self: *Device) void;
 
@@ -167,7 +171,7 @@ fn record(self: *Recorder, device: *?*Device) !State {
     defer self.wipe();
     try self.openEncoder();
     if (self.input != .tone) {
-        device.* = zatrix_microphone_open(self.input, take, self) orelse return .no_microphone;
+        device.* = zatrix_microphone_open(self.input, &self.microphone, take, self) orelse return .no_microphone;
         // It can take so long that nobody wants it any more.
         if (self.wanted.load(.acquire) != .record) return .too_short;
         if (zatrix_device_start(device.*.?) == 0) return .no_microphone;
@@ -294,7 +298,7 @@ const helper = @import("SoundHelper.zig");
 
 /// Records until there are `ms`, and what comes then.
 fn testRecord(input: Input, ms: u64) !struct { *Recorder, State } {
-    const self = try start(input);
+    const self = try start(input, "no such microphone");
     errdefer self.leave();
     for (0..4000) |_| {
         if (self.elapsedMs() >= ms) self.finish();
@@ -355,7 +359,7 @@ test "a microphone that gives only silence is told apart, as is a click by mista
 
 test "a recording that nobody wants ends by itself, and so may the next ones" {
     for (0..10) |_| {
-        const self = try start(.tone);
+        const self = try start(.tone, "");
         self.leave();
         for (0..4000) |_| {
             if (threads.load(.acquire) == 0) break;
