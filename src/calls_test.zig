@@ -475,6 +475,25 @@ test "a held call goes on as muted as it was" {
     try testing.expect(!b.call.remote_muted);
 }
 
+test "a voice call is never answered with pictures, and gets them later with a new offer" {
+    var line: Line = .{};
+    defer line.deinit();
+    const a = try line.join(alice, "party-a");
+    const b = try line.join(bob, "party-b");
+    try a.place("call-m", false);
+    try line.settle();
+    try b.accept(true);
+    try testing.expect(!b.call.camera_on and !b.fake.session.?.camera and !b.fake.session.?.video);
+    try line.wait(1000);
+    try testing.expectEqual(.active, b.call.state);
+    try testing.expectEqual(0, b.fake.count(.create_offer));
+    try b.call.setCamera(true);
+    try b.obey();
+    try line.wait(1000);
+    try testing.expectEqual(1, b.fake.count(.create_offer));
+    try testing.expect(b.fake.session.?.camera and a.fake.trackOf(.camera, false) != null);
+}
+
 test "without a camera the call goes on, and without a microphone it does not" {
     var line: Line = .{};
     defer line.deinit();

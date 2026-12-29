@@ -320,6 +320,14 @@ pub fn title(self: *const Controller) Text {
     return self.call.peer;
 }
 
+/// The picture of that room, which for a chat of two is the one of the other person.
+pub fn avatarUrl(self: *const Controller) ?Text {
+    const env = self.env orelse return null;
+    return for (env.worker.rooms.items) |room| {
+        if (std.mem.eql(u8, room.id, self.call.room_id)) break room.avatar_url;
+    } else null;
+}
+
 /// The newest picture of a kind, of the call or of the preview.
 pub fn find(self: *const Controller, kind: MediaEngine.TrackKind, is_local: bool) ?*const Track {
     return for (self.tracks.items) |*found| {

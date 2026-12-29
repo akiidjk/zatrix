@@ -582,7 +582,7 @@ test "a call rings in every account, and only one at a time has the devices" {
     try app.waitText("Incoming call for " ++ alice);
     try app.tester.clickText("Switch account");
     try app.waitUser(alice);
-    try press(&app.tester, "Accept audio");
+    try press(&app.tester, "Accept");
     try expect(app.slot(alice).workspace.calls.isBusy());
 
     try app.show(bob);

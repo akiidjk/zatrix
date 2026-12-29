@@ -164,14 +164,15 @@ test "an incoming call can be silenced, taken, muted and ended" {
     try expectEqual(0, app.fake.log.items.len);
 
     try app.invite("one", "microphone");
-    for ([_]Text{ "Incoming voice call", bob, "Accept audio", "Accept video", "Decline", "Silence" }) |text| try expect(t.hasText(text));
+    for ([_]Text{ "Incoming voice call", bob, "Accept", "Decline" }) |text| try expect(t.hasText(text));
+    try expect(!t.hasText("Accept video") and !t.hasText("Audio only") and has(t, "Silence"));
     try expect(!app.fake.isCapturing());
     try press(t, "Silence");
-    try expect(!t.hasText("Silence") and t.hasText("Accept audio"));
+    try expect(!has(t, "Silence") and t.hasText("Accept"));
     try std.testing.expectEqualSlices(DirectCall.Ring, &.{ .incoming, .none }, played.items);
 
-    try app.take("one", "Accept audio");
-    try expect(!t.hasText("Accept audio") and has(t, "End the call"));
+    try app.take("one", "Accept");
+    try expect(!t.hasText("Accept") and has(t, "End the call"));
     const session = &app.fake.session.?;
     try expect(session.microphone and !session.camera);
     try press(t, "Turn the microphone off");
@@ -526,7 +527,7 @@ test "a room of two that is no direct chat takes calls both ways" {
     app.base.frame();
     try app.base.hub.receive(relations.other, bob, "m.call.invite", "{\"call_id\":\"in\",\"version\":\"1\",\"party_id\":\"BOB\",\"lifetime\":90000,\"offer\":{\"type\":\"offer\",\"sdp\":\"v=0 fake offer 1 microphone\"}}");
     try app.reach(.incoming_ringing);
-    try expect(app.t().hasText("Accept audio"));
+    try expect(app.t().hasText("Accept"));
 }
 
 test "no call is offered without an engine, or to nobody" {
@@ -547,7 +548,7 @@ test "no call is offered without an engine, or to nobody" {
     // It would ring for something that nobody can take.
     try app.say("m.call.invite", "none", "\"lifetime\":90000,\"offer\":{\"type\":\"offer\",\"sdp\":\"v=0\"}");
     try app.base.waitText("Voice call: Missed");
-    try expect(!t.hasText("Accept audio"));
+    try expect(!t.hasText("Accept"));
     app.base.state.workspace.settings.is_open = true;
     app.base.state.workspace.settings.tab = .calls;
     app.base.frame();
@@ -571,7 +572,8 @@ test "every size and theme has the whole banner, the end of the call and its nam
         const id = try std.fmt.bufPrint(&ids[n], "r{d:0>2}", .{n});
         n += 1;
         try app.invite(id, "microphone camera\\r\\nm=video");
-        for ([_]Text{ "Accept audio", "Accept video", "Decline", "Silence" }) |label| try inside(window, t.findText(label).?);
+        for ([_]Text{ "Audio only", "Accept video", "Decline" }) |label| try inside(window, t.findText(label).?);
+        try inside(window, try app.rect("Silence"));
         try app.take(id, "Accept video");
         try expect(app.fake.receive(.camera, 32, 18, 90) and app.fake.capture(.camera, 32, 18, 40));
         app.base.frame();
@@ -649,7 +651,7 @@ test "a direct call and the call of a room never have the engine at the same tim
     // It rings over the lobby, which gives way.
     try app.invite("one", "microphone");
     try expect(ws.calls.is_lent and ws.calls.call.isRinging());
-    try app.take("one", "Accept audio");
+    try app.take("one", "Accept");
     try expect(!ws.calls.is_lent and app.fake.session.?.microphone and ws.rtc.?.session.machine.state == .idle);
     app.calls().hangup();
     app.base.frame();
@@ -659,7 +661,7 @@ test "a direct call and the call of a room never have the engine at the same tim
     // A call that runs has to be left by the user.
     ws.rtc.?.session.machine.state = .connected;
     try app.invite("two", "microphone");
-    try expect(!t.hasText("Accept audio") and t.hasText("Decline") and t.containsText("Leave the call in Standup first."));
+    try expect(!t.hasText("Accept") and t.hasText("Decline") and t.containsText("Leave the call in Standup first."));
     app.calls().accept(false);
     app.base.frame();
     try expect(app.calls().call.state == .incoming_ringing and ws.rtc.?.session.machine.state == .connected);

@@ -282,7 +282,8 @@ pub fn accept(self: *DirectCall, now_ms: u64, video: bool) Error!bool {
 
 fn answer(self: *DirectCall, now_ms: u64, video: bool) Error!void {
     self.state = .connecting;
-    self.camera_on = video;
+    // Without pictures in the offer there is nothing to send them in. The camera can come later, with a new offer.
+    self.camera_on = video and self.video;
     self.deadline = now_ms + connect_ms;
     try self.effect(.{ .ring = .none });
     try self.effect(.fetch_turn);
