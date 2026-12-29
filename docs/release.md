@@ -32,7 +32,7 @@ desktop-file-validate desktop/org.zatrix.Zatrix.desktop
 appstreamcli validate desktop/org.zatrix.Zatrix.metainfo.xml
 ```
 
-The desktop file does not register `matrix:` links. A link would start a second Zatrix beside the one that runs, with the same databases and encryption keys, so this needs a single instance first.
+The desktop file does not register `matrix:` links yet.
 
 ### Optional packages on Linux
 
