@@ -1,0 +1,56 @@
+# The .deb and .rpm packages, made from an unpacked Linux archive. See docs/release.md.
+name: zatrix
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: net
+maintainer: akiidjk <https://github.com/akiidjk/zatrix/issues>
+vendor: akiidjk
+homepage: https://github.com/akiidjk/zatrix
+license: AGPL-3.0-only
+description: |
+  Chat on the Matrix network
+  Zatrix is a native desktop client for Matrix, the open network for
+  decentralized chat. It is experimental and not independently audited.
+contents:
+  # The binary looks for its libraries and the media helper beside itself.
+  - { dst: /usr/lib/zatrix, type: dir }
+  - { src: ./zatrix, dst: /usr/lib/zatrix/zatrix }
+  - { src: ./zatrix-rtc-peer, dst: /usr/lib/zatrix/zatrix-rtc-peer }
+  - { src: ./libmatrix_crypto.so, dst: /usr/lib/zatrix/libmatrix_crypto.so }
+  - { src: ./libzatrix_math.so, dst: /usr/lib/zatrix/libzatrix_math.so }
+  - { src: /usr/lib/zatrix/zatrix, dst: /usr/bin/zatrix, type: symlink }
+  - { src: ./share, dst: /usr/share, type: tree }
+  - { src: ./licenses, dst: /usr/share/licenses/zatrix, type: tree }
+  - { src: ./LICENSE, dst: /usr/share/licenses/zatrix/LICENSE }
+  - { src: ./LICENSE, dst: /usr/share/doc/zatrix/copyright, packager: deb }
+# Zatrix loads all but glibc at runtime, so no tool finds these by itself.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+      - libgcc-s1
+      - libgtk-4-1
+    recommends:
+      - libsecret-1-0
+      - libenchant-2-2
+      - libgdk-pixbuf-2.0-0
+      - gstreamer1.0-plugins-base
+      - gstreamer1.0-plugins-good
+      - gstreamer1.0-plugins-bad
+      - gstreamer1.0-libav
+      - gstreamer1.0-nice
+  rpm:
+    depends:
+      - libc.so.6(GLIBC_2.35)(64bit)
+      - libgcc_s.so.1()(64bit)
+      - libgtk-4.so.1()(64bit)
+    recommends:
+      - libsecret-1.so.0()(64bit)
+      - libenchant-2.so.2()(64bit)
+      - libgdk_pixbuf-2.0.so.0()(64bit)
+      - gstreamer1-plugins-base
+      - gstreamer1-plugins-good
+      - gstreamer1-plugins-bad-free
+      - gstreamer1-plugin-openh264
+      - libnice-gstreamer1

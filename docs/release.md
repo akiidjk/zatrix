@@ -34,6 +34,21 @@ appstreamcli validate desktop/org.zatrix.Zatrix.metainfo.xml
 
 The desktop file offers Zatrix for `matrix:` links. The archive alone registers nothing: that takes a package, or a copy of the file in `~/.local/share/applications` with `zatrix` in the `PATH`.
 
+### Packages for Linux
+
+`packaging/nfpm.yaml` describes the `.deb` and the `.rpm`. The release workflow makes both from the unpacked archive with [nfpm](https://nfpm.goreleaser.com), and installs them in a container of Ubuntu 22.04 and one of Fedora. The files go to `/usr/lib/zatrix`, with a link in `/usr/bin`. Zatrix loads GTK and all below at runtime, so a new library of the system has to be added to the dependencies by hand.
+
+There is no package repository: a user installs each new version by hand.
+
+`packaging/aur/PKGBUILD` is for `zatrix-bin` in the AUR, which is **not published yet**. After a release, set `pkgver`, then:
+
+```sh
+updpkgsums && makepkg -si && namcap PKGBUILD ./*.pkg.tar.zst
+makepkg --printsrcinfo > .SRCINFO
+```
+
+The two files go to the repository of the AUR. Until `updpkgsums` ran, the checksums match no file and the build fails. A version such as `0.2.0-rc.1` cannot be a `pkgver`, so only full releases go there.
+
 ### Optional packages on Linux
 
 `.m4a` files play with GStreamer 1.x, which is loaded at runtime from the plugin folder beside `libgstreamer-1.0.so.0`. Without it, or without one of the plugins `isomp4`, `audioconvert`, `audioresample` and a decoder for AAC (`libav`, `fdkaac` or `faad`), these files offer only **Save as...**.
