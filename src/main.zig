@@ -87,6 +87,7 @@ pub fn main(init: nanoui.Init) !void {
     }
     // After all that uses the data folder.
     defer if (instance) |*held| held.end();
+    app_id.announce();
     const app = try nanoui.App.create(init, .{ .name = "Zatrix" });
     defer app.destroy();
     var accounts: Accounts = .{ .io = app.io, .data_root = data_root };
@@ -149,6 +150,7 @@ pub fn main(init: nanoui.Init) !void {
 }
 
 const matrix = @import("matrix");
+const app_id = @import("app_id.zig");
 const Picture = @import("Picture.zig");
 const Preferences = @import("Preferences.zig");
 const BrowserAuth = @import("client/BrowserAuth.zig");
@@ -1219,6 +1221,7 @@ test {
     _ = @import("SystemVideo.zig");
     _ = @import("Video.zig");
     _ = @import("Cover.zig");
+    _ = @import("app_id.zig");
     _ = @import("yuv.zig");
 }
 

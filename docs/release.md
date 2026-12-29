@@ -21,6 +21,17 @@ Linux archives are built on Ubuntu 22.04 and support glibc 2.35 or later. Each L
 
 On macOS, `.m4a` files, MP4 and MOV play with the VideoToolbox and AudioToolbox of the system, and on Windows with its Media Foundation. Nothing has to be installed, but for the N editions of Windows, which need the Media Feature Pack. Without it these files offer only **Save as...**. All these libraries are loaded at runtime: on Windows `mfplat.dll`, `msmpeg2vdec.dll` and `msauddecmft.dll`, only from the folder of the system.
 
+### Desktop files on Linux
+
+On Linux the build installs a desktop file, AppStream metadata and the icon in `share`, all named `org.zatrix.Zatrix`. The archives have them in `share` too, for packages to copy. `src/app_id.zig` gives windows and notifications the same ID. After a change to the files in `desktop`:
+
+```sh
+desktop-file-validate desktop/org.zatrix.Zatrix.desktop
+appstreamcli validate desktop/org.zatrix.Zatrix.metainfo.xml
+```
+
+The desktop file does not register `matrix:` links yet.
+
 ### Optional packages on Linux
 
 `.m4a` files play with GStreamer 1.x, which is loaded at runtime from the plugin folder beside `libgstreamer-1.0.so.0`. Without it, or without one of the plugins `isomp4`, `audioconvert`, `audioresample` and a decoder for AAC (`libav`, `fdkaac` or `faad`), these files offer only **Save as...**.
