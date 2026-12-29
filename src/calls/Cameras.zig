@@ -38,10 +38,43 @@ pub const Capability = extern struct {
     pub const has_device_caps = 0x8000_0000;
 };
 
+/// `struct v4l2_fmtdesc`.
+pub const FormatDesc = extern struct {
+    index: u32,
+    type: u32,
+    flags: u32,
+    description: [32]u8,
+    pixelformat: u32,
+    reserved: [4]u32,
+
+    pub const video_capture: u32 = 1;
+    pub const mjpeg: u32 = 0x4750_4a4d;
+};
+
 const query_capability = 0x8068_5600;
+const enum_format = 0xc040_5602;
 
 comptime {
     std.debug.assert(@sizeOf(Capability) == 104);
+    std.debug.assert(@sizeOf(FormatDesc) == 64);
+}
+
+/// Whether the camera offers Motion-JPEG frames, checked without starting capture.
+pub fn supportsMjpeg(path: [*:0]const u8) bool {
+    if (builtin.os.tag != .linux) return false;
+    const opened = linux.open(path, .{ .ACCMODE = .RDONLY, .NONBLOCK = true, .CLOEXEC = true }, 0);
+    if (linux.errno(opened) != .SUCCESS) return false;
+    const handle: linux.fd_t = @intCast(opened);
+    defer _ = linux.close(handle);
+    var index: u32 = 0;
+    while (index < 64) : (index += 1) {
+        var desc = std.mem.zeroes(FormatDesc);
+        desc.index = index;
+        desc.type = FormatDesc.video_capture;
+        if (linux.errno(linux.ioctl(handle, enum_format, @intFromPtr(&desc))) != .SUCCESS) break;
+        if (desc.pixelformat == FormatDesc.mjpeg) return true;
+    }
+    return false;
 }
 
 /// A camera has more nodes than the one with its pictures, such as one for metadata.
