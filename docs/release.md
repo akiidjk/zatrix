@@ -63,7 +63,7 @@ A user installs each new version by hand, as there is no repository. **The manif
 
 The icon, the version and the manifest in `zatrix.exe` come from `zatrix.rc` and `zatrix.manifest` beside it. After a change of the logo, draw `zatrix.ico` again with `packaging/windows/icon.sh`.
 
-The installer is not signed, so SmartScreen warns before it starts. After a release, [`wingetcreate`](https://github.com/microsoft/winget-create) makes the manifests for WinGet from the addresses of both installers. Zatrix is **not in WinGet yet**.
+The installer is not signed, so SmartScreen warns before it starts.
 
 ### Optional packages on Linux
 
