@@ -387,7 +387,8 @@ test "a video fills the window and goes back without starting again" {
     try app.waitText("film.mp4");
     try press(t, "Play");
     try until(&app, .playing);
-    const small = fake.box.load(.acquire);
+    // Not what the last frame was made for, which can be from before the layout.
+    const small = playback.player.?.want.frame.width;
     // Also while paused it becomes sharp.
     try press(t, "Pause");
     try until(&app, .paused);
@@ -411,7 +412,7 @@ test "a video fills the window and goes back without starting again" {
     try expect(has(t, "Close (Escape)"));
     for (0..4000) |_| {
         app.frame();
-        if (fake.box.load(.acquire) >> 16 > small >> 16) break;
+        if (fake.box.load(.acquire) >> 16 > small) break;
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
     } else return error.Timeout;
     const seeks = fake.seeks.load(.acquire);
