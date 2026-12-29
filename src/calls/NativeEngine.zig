@@ -102,6 +102,8 @@ fn submit(ctx: *anyopaque, command: MediaEngine.Command) Error!void {
     if (self.helper == null or is_dead) switch (command) {
         .enumerate, .select_device, .preview, .open_peer => {
             self.stop();
+            // Before there is a helper, as one that ends at once has to end this call.
+            self.follow(command);
             try self.start();
         },
         else => return error.Closed,
@@ -115,13 +117,18 @@ fn submit(ctx: *anyopaque, command: MediaEngine.Command) Error!void {
     defer self.mutex.unlock(self.io);
     if (self.out.items.len >= max_out) return error.QueueFull;
     try self.out.append(gpa, bytes);
+    self.follow(command);
+    self.has_out.signal(self.io);
+}
+
+/// Remembers the call that `command` starts or ends.
+fn follow(self: *NativeEngine, command: MediaEngine.Command) void {
     switch (command) {
         .open_peer => |peer| self.session = peer.session,
         .preview => |wanted| self.session = if (wanted.enabled) 0 else null,
         .close => self.session = null,
         else => {},
     }
-    self.has_out.signal(self.io);
 }
 
 fn drain(ctx: *anyopaque, out: []Event) usize {
