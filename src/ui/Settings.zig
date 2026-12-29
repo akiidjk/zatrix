@@ -21,6 +21,7 @@ const Sections = @import("Sections.zig");
 const CallSettings = @import("CallSettings.zig");
 const Spellcheck = @import("Spellcheck.zig");
 const shortcuts = @import("../shortcuts.zig");
+const Feedback = @import("Feedback.zig");
 const Controller = @import("../calls/Controller.zig");
 const Palette = design.Palette;
 const Settings = @This();
@@ -37,6 +38,7 @@ pub const Tab = enum(usize) {
     encryption = 8,
     devices = 9,
     calls = 10,
+    feedback = 11,
 
     fn label(self: Tab) []const u8 {
         return switch (self) {
@@ -51,6 +53,7 @@ pub const Tab = enum(usize) {
             .privacy => i18n.mark("Privacy"),
             .chat => i18n.mark("Chat"),
             .connection => i18n.mark("Connection"),
+            .feedback => i18n.mark("Report a bug & Feedback"),
         };
     }
 
@@ -67,6 +70,7 @@ pub const Tab = enum(usize) {
             .privacy => i18n.mark("Privacy"),
             .chat => i18n.mark("Chat"),
             .connection => i18n.mark("Connection"),
+            .feedback => i18n.mark("Feedback"),
         };
     }
 
@@ -83,6 +87,7 @@ pub const Tab = enum(usize) {
             .privacy => .eye_off,
             .chat => .forum,
             .connection => .link,
+            .feedback => .bug,
         };
     }
 };
@@ -152,6 +157,10 @@ show_typing: bool = true,
 show_link_previews: bool = true,
 encrypted_link_previews: bool = false,
 sections: Sections.Choices = .{},
+/// The room list is narrower and has a single line for each room.
+compact_sidebar: bool = false,
+/// The filters over the room list are shown.
+list_filters: bool = true,
 themes: Palette.Saved = .{},
 calls: CallSettings.Choices = .{},
 /// What is open over the themes.
@@ -165,10 +174,11 @@ hex_input: ui.TextBuffer = .{},
 hex_color: u24 = 0,
 saved_notice: bool = false,
 language: i18n.Choice = .system,
+feedback: Feedback = .{},
 /// The choices could not be written to disk.
 save_failed: bool = false,
 
-const all_tabs = [_]Tab{ .appearance, .chat, .account, .encryption, .devices, .notifications, .calls, .accessibility, .shortcuts, .privacy, .connection };
+const all_tabs = [_]Tab{ .appearance, .chat, .account, .encryption, .devices, .notifications, .calls, .accessibility, .shortcuts, .privacy, .connection, .feedback };
 
 /// What outlives the session and the program.
 pub const Choices = struct {
@@ -181,6 +191,8 @@ pub const Choices = struct {
     show_link_previews: bool = true,
     encrypted_link_previews: bool = false,
     sections: Sections.Choices = .{},
+    compact_sidebar: bool = false,
+    list_filters: bool = true,
     themes: Palette.Saved = .{},
     calls: CallSettings.Choices = .{},
     language: i18n.Choice = .system,
@@ -211,6 +223,7 @@ pub fn view(
     user_id: []const u8,
     is_preview: bool,
     e2ee: E2EEState,
+    io: std.Io,
 ) Action {
     const tk = sys.tokens;
     const compact = c.size.w < design.space.compact_breakpoint;
@@ -355,6 +368,7 @@ pub fn view(
         .connection => if (ConnectionStates.view(c, sys, e2ee.connection)) {
             action = .retry_connection;
         },
+        .feedback => self.feedback.view(c, sys, io),
     }
     inner.end();
     scroll.end();
@@ -365,7 +379,8 @@ pub fn view(
         preset.* = 0;
         custom.reset();
         // Not what others may see of the user, which nobody expects to change here.
-        self.choose(.{ .send_read_receipts = self.send_read_receipts, .show_typing = self.show_typing, .themes = self.themes, .language = self.language });
+        // Nor the sections that they made.
+        self.choose(.{ .sections = .{ .created = self.sections.created }, .send_read_receipts = self.send_read_receipts, .show_typing = self.show_typing, .themes = self.themes, .language = self.language });
         self.part = null;
         self.saved_notice = false;
         c.changed = true;
@@ -481,6 +496,16 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
             card.end();
         }
         grid.end();
+    }
+
+    {
+        const card = design.sectionCard(c, sys);
+        defer card.end();
+        if (design.toggle(c, sys.t("Compact room list"), &self.compact_sidebar)) {
+            self.saved_notice = true;
+            c.changed = true;
+        }
+        ui.text(c, sys.t("One line for each room, with smaller pictures, in a narrower list."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
     }
 
     // Font scale slider

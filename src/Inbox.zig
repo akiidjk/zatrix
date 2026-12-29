@@ -129,9 +129,18 @@ pub const Invite = struct {
     title: Text,
     /// Sender of the invitation, or null if the server sent no member event for it.
     inviter: ?Text = null,
+    /// How the inviter is called in the room, and their picture.
+    inviter_name: ?Text = null,
+    inviter_avatar: ?Text = null,
     is_direct: bool = false,
     encrypted: bool = false,
     is_space: bool = false,
+    /// Null if the server did not say.
+    is_public: ?bool = null,
+    /// 0 if unknown.
+    member_count: u64 = 0,
+    topic: Text = "",
+    avatar_url: ?Text = null,
 };
 /// A room or space that a space lists itself.
 pub const SpaceChild = struct {
@@ -384,7 +393,7 @@ fn givenTitle(a: std.mem.Allocator, room: *const matrix.SyncStore.Room) !?Text {
 }
 
 fn invite(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text, user_id: Text) !Invite {
-    var result: Invite = .{ .room_id = id, .title = try title(a, room, id), .encrypted = Crypto.isEncrypted(room) };
+    var result: Invite = .{ .room_id = id, .title = "", .encrypted = Crypto.isEncrypted(room) };
     if (try stateDoc(room, "m.room.member", user_id)) |doc| {
         defer doc.deinit();
         if (string(doc.value, "sender")) |sender| result.inviter = try a.dupe(u8, sender);
@@ -393,8 +402,36 @@ fn invite(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text, us
             result.is_direct = direct == .bool and direct.bool;
         }
     }
+    if (result.inviter) |inviter| if (try stateDoc(room, "m.room.member", inviter)) |doc| {
+        defer doc.deinit();
+        if (field(doc.value, "content")) |content| {
+            if (string(content, "displayname")) |name| result.inviter_name = try a.dupe(u8, name);
+            if (string(content, "avatar_url")) |url| if (matrix.MxcUri.parse(url)) |uri| {
+                result.inviter_avatar = try a.dupe(u8, uri.bytes);
+            } else |_| {};
+        }
+    };
+    if (try stateDoc(room, "m.room.join_rules", "")) |doc| {
+        defer doc.deinit();
+        if (string(field(doc.value, "content") orelse .null, "join_rule")) |rule| result.is_public = std.mem.eql(u8, rule, "public");
+    }
     result.is_space = try isSpace(room);
+    result.member_count = room.joined_member_count;
+    result.topic = try topicOf(a, room);
+    result.avatar_url = try avatarUrl(a, room);
+    // Never fall back to a raw `!room_id` on invites: unnamed DMs take the inviter's name,
+    // and unnamed rooms/Spaces let the UI show a localized label.
+    result.title = try givenTitle(a, room) orelse if (result.is_direct)
+        (if (result.inviter_name) |name| if (name.len > 0) name else null else null) orelse
+            if (result.inviter) |inviter| localpart(inviter) else ""
+    else
+        "";
     return result;
+}
+
+fn localpart(user_id: Text) Text {
+    const rest = if (std.mem.startsWith(u8, user_id, "@")) user_id[1..] else user_id;
+    return if (std.mem.findScalar(u8, rest, ':')) |colon| rest[0..colon] else rest;
 }
 
 /// Also reads the stripped state of an invite, which `community_events.Create.parse` refuses.

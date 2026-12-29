@@ -469,11 +469,6 @@ fn setAvatar(a: std.mem.Allocator, slot: *Slot, job: Job, path: Text) !Outcome {
 
 fn setRoomAvatar(a: std.mem.Allocator, slot: *Slot, job: Job, room_id: Text, path: Text) !Outcome {
     if (job.offline) return refuse(.offline);
-    // Asked before the upload, which already reveals the picture to the server.
-    switch (try checkEncryption(a, job, slot.session, room_id)) {
-        .encrypted => |encrypted| if (encrypted) return refuse(.encrypted_room),
-        .failed => |failure| return .{ .failed = failure },
-    }
     const uri = switch (try uploadPicture(a, slot, job, path)) {
         .uri => |uri| uri,
         .failed => |outcome| return outcome,

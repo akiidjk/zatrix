@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Rows of the room list have a bell and three dots while you point at them. The menu of a room has switches for **Favourited** and **Low priority**, and **Move to** for the sections.
+- Make sections of your own with **New section…** in the three dots above the room list, rename or delete them, and drag rooms and sections where you want them. A section without rooms is kept on this device only.
+- Filter the room list by unread rooms, people, rooms or mentions. A second click on a filter shows everything, and a button hides them. **Compact list** beside it, also under **Settings → Appearance**, makes the rows smaller.
+- **Home** greets you, starts a chat, a room or a Space in one click, and shows your direct messages and recent rooms.
+- An invite to a Space shows on the rail with a red mark. A click tells who invites you, to accept or decline.
+- The page of a Space uses the whole width.
+- Direct messages notify you also if your homeserver sent no rule for them, encrypted or not.
+- Rooms with encryption can have a picture, which is not encrypted itself, and a new room can get one at once. Who can join changes only after you confirm it.
+- Saving an edit without text asks whether to delete the message.
+- **Report a bug & Feedback** in your card and the settings. No build has an address for it yet, so nothing is sent.
 - `zatrix --version` prints the version and exits.
 - A click on your name below the room list opens your card: set whether you are online, edit your profile, copy your ID, switch the account or sign out.
 - **Invite people** opens a dialog that starts with the people you know, finds others by name or Matrix ID, and stays open for the next one. The page of a Space has it at the top.
@@ -9,7 +19,7 @@
 - Videos without a thumbnail get a picture of their own while **Load pictures automatically** is on. A video has to be loaded for that, so it is left out above 16 MB. Videos you send have a thumbnail, their size and their length, encrypted in encrypted rooms.
 - The row above a conversation and the one below the text field are shorter: threads, pinned messages, media and room settings are in **More about this room**, polls and locations under **+**. Find in the conversation with `Ctrl+F`.
 - The name, topic and address of a room are fields you can type in at once. What is saved now stays marked while you choose who can join.
-- **Several accounts** in one window: **Accounts** at the bottom of the left rail, below the room list in a narrow window, or **Switch account** in the command palette shows who is signed in and what is new there, and **Add account** signs in to another one. All of them, up to eight, keep syncing and notify you. Each keeps its drafts, open room and place in the timeline, and signing out ends only the account on the screen. A click on a notification goes to its account. If you go back to an older version of Zatrix afterwards, it deletes the saved sign-ins.
+- **Several accounts** in one window: your name below the room list, or **Switch account** in the command palette shows who is signed in and what is new there, and **Add account** signs in to another one. All of them, up to eight, keep syncing and notify you. Each keeps its drafts, open room and place in the timeline, and signing out ends only the account on the screen. A click on a notification goes to its account. If you go back to an older version of Zatrix afterwards, it deletes the saved sign-ins.
 - Misspelled words are underlined while you write a message, with the dictionary of your system. Put the cursor on one to replace it, add it to your dictionary or ignore it until you sign out; `Ctrl+.`, or `Cmd+;` on macOS, goes to the suggestions. Turn it off with **Check spelling** under **Settings → Chat**. Formulas and `:shortcodes:` are left out. Linux needs Enchant 2 and a dictionary for your language.
 - **QR sign-in** on the sign-in form, and **Link a new device…** under **Settings → Devices**: either device shows the code, two digits prove that it was yours that scanned it, and you approve the sign-in on the page of your homeserver. The new device then has your encryption identity and key backup without a recovery key. This needs a build with encryption and a homeserver with OAuth 2.0 and the device authorization grant. Zatrix uses no camera: **Copy as text** and **Enter a code…** take the place of a scan.
 - Verify a device or a person with a QR code instead of emojis. Zatrix shows its code for the other side to scan, and takes the other code as text or from a file. A code with wrong keys ends the verification on both sides.
@@ -66,9 +76,9 @@
 - Signing out asks first, and says if encrypted history would be lost because the keys are not backed up.
 - A request to verify a device shows wherever you are in the app, and a dialog leads through comparing the emojis. It names the other device instead of your own Matrix ID.
 - **Settings** open in a dialog over what you were doing, and closing them brings you back there.
-- A Space on the rail opens the room you last had open in it, or its first one. **Details** in its right-click menu shows the page of the Space, with icons for inviting people and settings.
+- A Space on the rail opens the room you last had open in it, or its page. **Details** in its right-click menu shows the page of the Space, with icons for inviting people and settings.
 - **+** on the rail creates a Space, and **+** beside **Rooms** creates, adds or joins a room. In a narrow window one **+** has it all. Each has a dialog of its own that says what is missing or went wrong, and the new room or Space opens when it is ready.
-- Rooms you are in open with a click anywhere on their row, instead of an **Open** button. A right-click has everything else, without three dots.
+- Rooms you are in open with a click anywhere on their row, instead of an **Open** button. A right-click has everything else.
 - The connection status is a tab of the settings.
 - The sidebar drops the room filter pills (Direct messages stays on the rail with a clear bar when active) and replaces its footer with a Discord-style user dock showing your avatar, status dot, name, theme toggle and Settings; Sign out moved to the foot of the Settings navigation.
 - Room media opens in the right side panel from the menu of the room header instead of a left-rail page, newest first with **Load older** (below 860px it uses a screen of its own).

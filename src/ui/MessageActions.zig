@@ -592,11 +592,17 @@ pub fn buffer(self: *MessageActions, draft: *ui.TextBuffer) *ui.TextBuffer {
 }
 
 /// Sends the composer text as its mode, or the thread panel, says. Clears it and leaves the mode
-/// once the request is queued, which then owns the text.
-pub fn submit(self: *MessageActions, draft: *ui.TextBuffer) void {
+/// once the request is queued, which then owns the text. An edit that leaves nothing asks whether to
+/// delete the message.
+pub fn submit(self: *MessageActions, c: *ui.Context, draft: *ui.TextBuffer) void {
     const env = self.env.?;
     const text = self.buffer(draft).text();
-    if (std.mem.trim(u8, text, " \t\r\n").len == 0) return;
+    if (std.mem.trim(u8, text, " \t\r\n").len == 0) {
+        if (!self.active() or self.mode != .edit) return;
+        // The edit goes on if the message is kept.
+        if (find(env.messages, self.mode.edit.edit.event_id)) |m| self.openMenu(c, m, .delete, c.rects.get(c.focus));
+        return;
+    }
     const mode: Mode = if (self.active()) self.mode else .none;
     const queued = switch (mode) {
         .reply => |reply| reply: {
@@ -1077,7 +1083,7 @@ fn deletePage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbo
     defer row.end();
     const keep = ui.button(c, sys.t("Keep"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
     const delete = ui.button(c, sys.t("Delete message"), .{ .variant = .danger, .size = 12, .focusable = true }).clicked;
-    if (delete) _ = self.send(.redact, m.event_id.?, "", null, "");
+    if (delete and self.send(.redact, m.event_id.?, "", null, "") and self.mode == .edit and std.mem.eql(u8, self.mode.edit.edit.event_id, m.event_id.?)) self.cancel();
     return keep or delete or pop.beside;
 }
 
@@ -1326,7 +1332,7 @@ pub fn threadComposer(self: *MessageActions, c: *ui.Context, sys: design.System,
     const clicked = ui.button(c, if (editing) sys.t("Save") else sys.t("Reply"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked;
     foot.end();
     if (field.submitted or clicked) {
-        self.submit(draft);
+        self.submit(c, draft);
         c.changed = true;
     }
 }

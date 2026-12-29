@@ -23,6 +23,7 @@ pub fn build(b: *std.Build) void {
     // come before, as Zig refuses any that it has not seen when this returns.
     if (b.graph.needed_lazy_dependencies.count() != 0) return;
     const build_options = b.addOptions();
+    // Release tags have to match it.
     const version: []const u8 = @import("build.zig.zon").version;
     build_options.addOption([]const u8, "version", version);
     build_options.addOption(bool, "crypto_enabled", crypto_enabled);

@@ -1127,6 +1127,8 @@ test {
     _ = @import("client/MathRender.zig");
     _ = @import("math_test.zig");
     _ = @import("client/LinkPreview.zig");
+    _ = @import("client/Feedback.zig");
+    _ = @import("ui/Feedback.zig");
     _ = @import("link_preview_test.zig");
     _ = @import("client/Direct.zig");
     _ = @import("direct_test.zig");
@@ -3140,7 +3142,7 @@ test "outbox-only scrolled-up room counts all 55 arriving remote synced messages
     try std.testing.expect(tester.hasText("Jump to latest (110 new)"));
 }
 
-test "sidebar omits room filter pills, filters direct messages, and Clear filters restores list" {
+test "the filters of the room list turn on and off, from the rail too, and Clear filters restores the list" {
     var state: State = .{ .io = std.testing.io, .preview = true };
     defer state.deinit();
     var tester: ui.Tester = undefined;
@@ -3148,18 +3150,28 @@ test "sidebar omits room filter pills, filters direct messages, and Clear filter
     defer tester.deinit();
     tester.settle(0.2);
 
-    try std.testing.expect(!tester.hasText("Unread"));
-    try std.testing.expect(!tester.hasText("Mentions"));
-    try std.testing.expect(!tester.hasText("Encrypted"));
+    const listed = struct {
+        fn is(t: *ui.Tester, text: []const u8) bool {
+            const rect = textRect(t, text, 56) orelse return false;
+            return rect.x < main_area;
+        }
+    }.is;
+    // Each shows its own, and once more all of them.
+    for ([_][]const u8{ "Unreads", "People", "Rooms", "Mentions" }, [_][]const u8{ "Morgan", "Morgan", "General", "Zatrix design" }, [_][]const u8{ "General", "General", "Morgan", "Morgan" }) |filter, there, gone| {
+        try clickRect(&tester, labelRect(&tester, filter, 0));
+        try std.testing.expect(listed(&tester, there) and !listed(&tester, gone));
+        try clickRect(&tester, labelRect(&tester, filter, 0));
+        try std.testing.expectEqual(.all, state.workspace.room_filter);
+        try std.testing.expect(listed(&tester, there) and listed(&tester, gone));
+    }
 
+    // The rail has the same filter, and hiding the pills ends it.
     try clickRect(&tester, labelRect(&tester, "Direct messages", 0));
-    try std.testing.expect(tester.hasText("Direct messages only"));
-    try std.testing.expect(tester.hasText("Morgan"));
-    try std.testing.expect(!tester.hasText("General"));
-
-    try clickRect(&tester, labelRect(&tester, "Show all rooms", 0));
-    try std.testing.expect(!tester.hasText("Direct messages only"));
-    try std.testing.expect(tester.hasText("General"));
+    try std.testing.expectEqual(.direct, state.workspace.room_filter);
+    try std.testing.expect(!listed(&tester, "General"));
+    try clickRect(&tester, labelRect(&tester, "Hide filters", 0));
+    try std.testing.expect(labelRect(&tester, "People", 0) == null and listed(&tester, "General"));
+    try clickRect(&tester, labelRect(&tester, "Show filters", 0));
 
     state.workspace.query.set("nonexistent-room");
     tester.settle(0.2);
@@ -3178,11 +3190,17 @@ test "the spaces rail, space overview, media files, and connection views" {
     defer tester.deinit();
     tester.settle(0.2);
 
-    // The rail goes to a room of the Space, and its name above the rooms to its page.
+    // The rail goes to the open room of the Space, then to its page and back.
     try tester.clickText("ZC");
     tester.settle(0.2);
     try std.testing.expectEqual(.timeline, state.workspace.main_view);
     try std.testing.expect(!tester.hasText("Rooms in this Space"));
+    try tester.clickText("ZC");
+    tester.settle(0.2);
+    try std.testing.expectEqual(.space_overview, state.workspace.main_view);
+    try tester.clickText("ZC");
+    tester.settle(0.2);
+    try std.testing.expectEqual(.timeline, state.workspace.main_view);
     try clickRect(&tester, labelRect(&tester, "Space overview", 0));
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Zatrix Core"));
@@ -3205,7 +3223,6 @@ test "the spaces rail, space overview, media files, and connection views" {
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Shared media"));
     try std.testing.expect(tester.hasText("Shared files"));
-    try std.testing.expect(!tester.hasText("Show all"));
 
     // The connection is a tab of the settings
     state.workspace.settings.is_open = true;
@@ -3234,6 +3251,8 @@ test "the spaces rail, space overview, media files, and connection views" {
     tester.ctx.changed = true;
     tester.settle(0.2);
     // A Space opens its first room, as on the rail, and its page is in the menu.
+    tester.resize(1120, 1400);
+    tester.settle(0.1);
     try tester.clickText("5 rooms of yours");
     tester.settle(0.2);
     try std.testing.expectEqual(.timeline, state.workspace.main_view);
@@ -4646,9 +4665,10 @@ const SpaceUi = struct {
 
     /// The page of the Space.
     fn details(self: *SpaceUi) !void {
+        // Unless the open room is in it, the rail goes there by itself.
         try self.click("A");
-        try self.wait("Show all");
-        try self.clickLabel("Space overview");
+        if (self.state.workspace.main_view != .space_overview) try self.click("A");
+        try std.testing.expectEqual(.space_overview, self.state.workspace.main_view);
     }
 
     fn explore(self: *SpaceUi) void {
@@ -4664,7 +4684,8 @@ test "a Space is not a room, its rail item filters nested rooms, and leaving it 
     defer s.deinit();
     try std.testing.expect(s.has("General") and s.has("Deep"));
     try std.testing.expect(!s.has("Acme") and !s.has("Team"));
-    try std.testing.expect(s.has("Space") and s.has("Direct message"));
+    // An invite to a Space is on the rail, with the other Spaces.
+    try std.testing.expect(!s.has("Space") and s.has("Direct message") and s.has("!"));
     // Only the outer Space is on the rail, under its title for screen readers.
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -4681,7 +4702,8 @@ test "a Space is not a room, its rail item filters nested rooms, and leaving it 
     s.tester.key(.tab);
     s.tester.key(.tab);
     s.tester.key(.enter);
-    try s.wait("Show all");
+    s.tester.settle(0.2);
+    try std.testing.expect(s.state.workspace.space_id != null);
     try std.testing.expect(s.has("Deep") and !s.has("Loose"));
     // Syncs keep the selection.
     s.tester.settle(1);
@@ -4722,7 +4744,7 @@ test "no Space looks selected once it was left, in whichever way" {
         try std.testing.expect(@abs(style.background.?.r - accent.r) > 0.1);
         // Neither the ring that only the keyboard needs.
         try std.testing.expectEqual(1, style.border_width);
-        try std.testing.expect(!s.has("Show all"));
+        try std.testing.expectEqual(null, s.state.workspace.space_id);
         s.state.workspace.room_filter = .all;
     }
 }
@@ -5204,8 +5226,9 @@ test "room header toggles stay clickable with the side panel open and opening a 
     state.workspace.main_view = .home;
     tester.ctx.changed = true;
     tester.settle(0.1);
+    tester.resize(1120, 1400);
+    tester.settle(0.1);
     try tester.clickText("5 rooms of yours");
     tester.settle(0.1);
     try std.testing.expectEqual(@import("Workspace.zig").RoomFilter.all, state.workspace.room_filter);
-    try std.testing.expect(!tester.hasText("Direct messages only"));
 }
