@@ -35,6 +35,7 @@
 - Colors that were too faint are stronger in Mono, Paper and Cobalt. **High contrast borders** also strengthens muted text, badges and marks.
 - Click a desktop notification to bring Zatrix to the front and open its room. The summary of messages in many rooms opens **Notifications**.
 - Desktop notifications on Windows, and on macOS where Zatrix runs from an app bundle, which the published archives do not have yet.
+- On Linux, Zatrix comes with a desktop file, an icon and AppStream metadata, and its windows and notifications belong to them.
 - See who is online: your direct chats, the members of a room and the card of a person show whether they are active, online, unavailable or offline, and an open direct chat shows their status message too. This needs a homeserver that shares it.
 - Set your own status under **Settings → Account**, or on your card: online, unavailable or **Appear offline**, and a message of up to 100 characters. Your choice holds until you quit Zatrix.
 - Change your password under **Settings → Account**, and choose whether your other devices are signed out. **Deactivate account…** beside it ends your account for good, after you typed your Matrix ID. If your homeserver manages accounts on its own page, Zatrix opens that page instead.

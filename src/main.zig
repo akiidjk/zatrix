@@ -54,6 +54,7 @@ pub fn main(init: nanoui.Init) !void {
         _ = iter.next();
         if (iter.next()) |arg| if (std.mem.eql(u8, arg, Picture.helper_flag)) return Picture.serve(gpa, init.io, iter.next() orelse return error.MissingArgument);
     }
+    app_id.announce();
     const app = try nanoui.App.create(init, .{ .name = "Zatrix" });
     defer app.destroy();
     var accounts: Accounts = .{ .io = app.io };
@@ -124,6 +125,7 @@ pub fn main(init: nanoui.Init) !void {
 }
 
 const matrix = @import("matrix");
+const app_id = @import("app_id.zig");
 const Picture = @import("Picture.zig");
 const Preferences = @import("Preferences.zig");
 const BrowserAuth = @import("client/BrowserAuth.zig");
@@ -1192,6 +1194,7 @@ test {
     _ = @import("SystemVideo.zig");
     _ = @import("Video.zig");
     _ = @import("Cover.zig");
+    _ = @import("app_id.zig");
     _ = @import("yuv.zig");
 }
 

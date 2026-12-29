@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.zatrix.Zatrix</id>
+  <name>Zatrix</name>
+  <summary>Chat on the Matrix network</summary>
+  <summary xml:lang="it">Chatta sulla rete Matrix</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <developer id="org.zatrix">
+    <name>akiidjk</name>
+  </developer>
+  <description>
+    <p>Zatrix is a native desktop client for Matrix, the open network for decentralized chat. It is written in Zig and contains no browser engine.</p>
+    <p>It is experimental, and nobody independent has audited its security. Use a disposable test account.</p>
+  </description>
+  <launchable type="desktop-id">org.zatrix.Zatrix.desktop</launchable>
+  <url type="homepage">https://github.com/akiidjk/zatrix</url>
+  <url type="bugtracker">https://github.com/akiidjk/zatrix/issues</url>
+  <url type="vcs-browser">https://github.com/akiidjk/zatrix</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/akiidjk/zatrix/main/docs/preview-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/akiidjk/zatrix/main/docs/preview-light.png</image>
+    </screenshot>
+  </screenshots>
+  <provides>
+    <binary>zatrix</binary>
+  </provides>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
+</component>
