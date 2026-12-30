@@ -327,6 +327,9 @@ test "the new pages of the room settings fit every theme and width" {
                 try expect(rect.w > 0 and rect.x >= margin and rect.x + rect.w <= size[0] - margin);
             }
             if (page[0] == .permissions) {
+                // A short window has the button below its edge.
+                t.scroll(size[0] / 2, size[1] / 2, -1000);
+                app.frame();
                 try app.click("Edit permissions");
                 for (ws.moderation.level_fields) |field| {
                     const rect = t.ctx.rects.get(field.last_id) orelse return error.Missing;

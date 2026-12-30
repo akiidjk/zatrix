@@ -10,7 +10,7 @@ Add a preset to `presets` in [design.zig](../src/design.zig). Each entry supplie
 
 ## Workspace
 
-Use a Spaces rail, resizable conversation list with a compact bottom-left user dock, and left-aligned timeline. Open details, members, media and threads in an optional side panel. It is beside the conversation while that keeps `space.conversation_min`, else over a part of it below the header of the room, and below 780 px a page of its own with **Back**. A picture is never wider than its column. Keep Home useful without Spaces. Group favorites, direct messages, rooms and the sections that the user makes; filter direct messages from the rail, and the whole list with the pills above it, which a button folds away. A second click on a pill shows all rooms again. Distinguish unread activity from mentions without relying on color alone.
+Use a Spaces rail, resizable conversation list with a compact bottom-left user dock, and left-aligned timeline. Open details, members, media and threads in an optional side panel. It is beside the conversation while that keeps `space.conversation_min`, else over a part of it below the header of the room, and below 780 px a page of its own with **Back**. A picture is never wider than its column. Keep Home useful without Spaces. Group favorites, direct messages, rooms and the sections that the user makes; filter direct messages from the rail, and the whole list with the pills above it, which a button folds away. A second click on a pill shows all rooms again. A bar at the start of its row marks the open room, and goes while another page is open beside the list. Distinguish unread activity from mentions without relying on color alone.
 
 The bell of the rail opens the notifications view: rooms with mentions, other unread rooms, then invites. It shows names and counts, never message text. The rail holds places to go to, not diagnostics: the connection is a tab of the settings, which the command palette and, while something is wrong, the foot of the room list open directly.
 
@@ -28,10 +28,12 @@ A notice about an action belongs to the room or screen of that action and shows 
 
 Name people by their display name in the conversation. Add the Matrix ID where two members share a name or a name looks like an ID (`design.personName`), and use the ID alone where a wrong person would matter, as in the question before a deletion. A message that mentions the user has a bar beside it and a tint. Dates read as people say them, with today and yesterday by name.
 
-Group adjacent messages by author. Preserve the reading anchor when history or media arrives. Show unread boundaries, pending sends, retry and jump to latest. Offer compact density and optional bubbles later. Keep drafts per room. Start with reliable multiline text, then add mentions, commands, Markdown, code, emoji, stickers, replies, editing, paste, drop and upload progress.
+Group adjacent messages by author. Preserve the reading anchor when history or media arrives. Show unread boundaries, pending sends, retry and jump to latest. A message that was not sent says so under its text, with what can be done. Offer compact density and optional bubbles later. Keep drafts per room. Start with reliable multiline text, then add mentions, commands, Markdown, code, emoji, stickers, replies, editing, paste, drop and upload progress.
 
 ## Input and accessibility
 
 Use Ctrl+K for quick switching, Ctrl+Shift+P for commands, Ctrl+F to find in the open conversation or search elsewhere, and Ctrl+, for preferences. Adapt to Command on macOS. Escape dismisses the active layer and restores focus. Arrow Up edits the previous message only in an empty composer outside IME composition. Keep send shortcuts configurable.
+
+What can be clicked is at least `space.target_min` (24 px) high, except links within a text. Ask before a button changes many settings at once, and say which.
 
 Support system, light, dark and high contrast themes, adjustable type, HiDPI, reduced motion, keyboard navigation, screen readers and RTL. Use English source strings and Italian as the first translation. Default notifications to a generic alert. Offer sender and room or full content only by choice.

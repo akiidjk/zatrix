@@ -34,6 +34,8 @@ pub const space = struct {
     /// Beside a side panel, the conversation has at least this, or the panel lies over it.
     pub const conversation_min: f32 = 400;
     pub const compact_breakpoint: f32 = 780;
+    /// What can be clicked is at least this high, but for links within a text.
+    pub const target_min: f32 = 24;
 };
 
 pub const radii = struct {
@@ -412,8 +414,9 @@ pub const ThemeCustomization = struct {
             self.rtl;
     }
 
-    pub fn reset(self: *ThemeCustomization) void {
-        self.* = .{};
+    /// What the page of the appearance sets. The rest has pages of its own.
+    pub fn resetAppearance(self: *ThemeCustomization) void {
+        self.* = .{ .high_contrast = self.high_contrast, .reduced_motion = self.reduced_motion, .rtl = self.rtl, .chat = self.chat };
     }
 };
 
@@ -665,7 +668,7 @@ pub const System = struct {
             defer top.end();
             ui.text(c, label, .{ .size = self.scaleFont(12), .weight = .medium, .color = c.theme.text });
             ui.key(c, "secret-toggle");
-            const reveal = ui.div(c).px(5).py(1).rounded(radii.sm).hover(self.tokens.surface_high).control();
+            const reveal = ui.div(c).h(space.target_min).px(5).center().rounded(radii.sm).hover(self.tokens.surface_high).control();
             const hit = c.interact(reveal.index, .{ .focusable = true });
             c.addA11y(reveal.index, .button, if (revealed.*) self.t("Hide password") else self.t("Show password"), "", false, true);
             ui.text(c, if (revealed.*) self.t("Hide") else self.t("Show"), .{ .size = 11, .weight = .medium, .color = self.tokens.on_surface_variant });
@@ -1313,7 +1316,7 @@ pub fn link(c: *ui.Context, label: []const u8) bool {
 /// A link in a line of text, without space of its own.
 pub fn textLink(c: *ui.Context, label: []const u8, size: f32) bool {
     ui.key(c, label);
-    const box = ui.div(c).rounded(radii.sm).control();
+    const box = ui.div(c).h(space.target_min).row().itemsCenter().rounded(radii.sm).control();
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .link, .label = label });
     const it = c.interact(box.index, .{ .focusable = true });
@@ -1422,7 +1425,7 @@ pub fn kbdTag(c: *ui.Context, sys: System, shortcut: []const u8) void {
 
 pub fn kbdButton(c: *ui.Context, key_str: []const u8, shortcut: []const u8, sys: System, help_text: ?[]const u8) bool {
     ui.key(c, key_str);
-    var box = ui.div(c).px(6).py(3).rounded(radii.sm).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1).center().hover(sys.tokens.surface_high).control();
+    var box = ui.div(c).h(space.target_min).px(6).rounded(radii.sm).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1).center().hover(sys.tokens.surface_high).control();
     if (help_text) |tip| {
         box = box.tooltip(tip, .{});
         ui.access.describe(c, box.index, .{ .role = .button, .label = tip });
@@ -1436,7 +1439,7 @@ pub fn tabButton(c: *ui.Context, key_str: []const u8, label: []const u8, active:
     ui.key(c, key_str);
     const bg = if (active) sys.tokens.surface_high else sys.tokens.surface_lowest.alpha(0);
     const fg = if (active) sys.theme.text else sys.tokens.on_surface_variant;
-    const box = ui.div(c).px(7).py(5).rounded(radii.sm).bg(bg).center().hover(sys.tokens.surface_high).control();
+    const box = ui.div(c).h(26).px(7).rounded(radii.sm).bg(bg).center().hover(sys.tokens.surface_high).control();
     ui.text(c, label, .{ .size = 12, .weight = if (active) .medium else .regular, .color = fg });
     box.end();
     ui.access.describe(c, box.index, .{ .role = .tab, .label = label, .selected = active });
@@ -1616,6 +1619,16 @@ pub fn mentionMark(c: *ui.Context, sys: System, item: *ui.Div) void {
     line.end();
 }
 
+/// Tells the chosen row of a list apart by a bar at its start, as its fill alone is too close to that
+/// of the others. `row` clips, and has nothing in it yet.
+pub fn selectedMark(c: *ui.Context, sys: System) void {
+    ui.key(c, "selected-mark");
+    // A row, so that it is at the other side from right to left.
+    const line = ui.div(c).absolute().offset(0, 0).wFull().hFull().row().py(8);
+    ui.div(c).w(3).hFull().rounded(1.5).bg(sys.theme.accent).end();
+    line.end();
+}
+
 /// The longest Matrix identifier.
 const max_text = 255;
 
@@ -1661,7 +1674,7 @@ fn pill(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sy
     ui.key(c, key_str);
     const bg = if (active) sys.theme.accent else sys.tokens.surface;
     const fg = if (active) sys.theme.accent_text else sys.tokens.on_surface_variant;
-    var box = ui.div(c).px(8).py(3).rounded(radii.sm).bg(bg).center().hover(if (active) sys.theme.accent_hover else sys.tokens.surface_high).control();
+    var box = ui.div(c).h(space.target_min).px(8).rounded(radii.sm).bg(bg).center().hover(if (active) sys.theme.accent_hover else sys.tokens.surface_high).control();
     if (!active) box = box.border(sys.tokens.outline_variant).borderW(1);
     ui.text(c, label, .{ .size = 11, .weight = .medium, .color = fg });
     box.end();
@@ -1725,7 +1738,7 @@ pub fn segmented(c: *ui.Context, options: []const []const u8, selected: *usize) 
 /// A reaction and its count, over whatever is behind it. The own reaction has the stronger border.
 /// `emote` is the address of a custom emoji, which stands before `count` once it is loaded.
 pub fn reactionPill(c: *ui.Context, sys: System, label: []const u8, emote: ?[]const u8, count: []const u8, own: bool, enabled: bool) bool {
-    const box = ui.div(c).row().px(8).py(3).center().roundedFull().border(if (own) sys.theme.text else sys.tokens.outline_variant).borderW(1).opacity(if (enabled) 1 else 0.6);
+    const box = ui.div(c).row().h(space.target_min).px(8).center().roundedFull().border(if (own) sys.theme.text else sys.tokens.outline_variant).borderW(1).opacity(if (enabled) 1 else 0.6);
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .button, .label = label, .enabled = enabled, .selected = own });
     const drawn = if (emote) |url| if (sys.pictures) |pictures| drawn: {
