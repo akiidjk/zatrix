@@ -12,6 +12,8 @@ const LongList = @import("LongList.zig");
 const Presence = @import("Presence.zig");
 const Dialog = @import("Dialog.zig");
 const NewMessage = @import("NewMessage.zig");
+const PersonMenu = @import("PersonMenu.zig");
+const ContextMenu = @import("ContextMenu.zig");
 const Moderation = @This();
 const Client = Inbox.Moderation;
 const Text = []const u8;
@@ -62,6 +64,8 @@ const texts = [_]Control{ .name, .topic, .address };
 env: ?Env = null,
 /// The user whose card is open.
 member: ?[]u8 = null,
+/// The menu of a person, wherever they are listed.
+person_menu: PersonMenu = .{},
 /// The card of `member` was asked for a direct chat.
 wants_message: bool = false,
 /// The card of `member` was asked for a report.
@@ -154,6 +158,7 @@ pub fn deinit(self: *Moderation) void {
 /// Forgets everything about the room that was shown, so that a late answer is ignored.
 pub fn roomChanged(self: *Moderation) void {
     self.env = null;
+    self.person_menu.deinit();
     self.select(null);
     self.bans_open = false;
     self.full_tab = .general;
@@ -237,14 +242,16 @@ fn isEdited(self: *Moderation) bool {
 
 /// Tells the worker what to check, when that changed.
 pub fn focus(self: *Moderation, worker: *Inbox.Worker, room: Text) void {
+    // The menu says what the user may do too.
+    const user = self.member orelse self.person_menu.user;
     var hash: std.hash.Wyhash = .init(1);
     hash.update(room);
-    hash.update(&.{ 0, @intFromBool(self.bans_open), @intFromBool(self.member != null) });
-    hash.update(self.member orelse "");
+    hash.update(&.{ 0, @intFromBool(self.bans_open), @intFromBool(user != null) });
+    hash.update(user orelse "");
     const next = hash.final();
     if (next == self.focused) return;
     const is_new_room = self.focused == 0;
-    if (worker.submit(.{ .focus_moderation = .{ .room_id = room, .user_id = self.member, .bans = self.bans_open } })) |id| {
+    if (worker.submit(.{ .focus_moderation = .{ .room_id = room, .user_id = user, .bans = self.bans_open } })) |id| {
         self.focused = next;
         if (is_new_room) self.room_focus_id = id;
     }
@@ -1629,6 +1636,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
                 const self_row = ui.div(c).column().wFull().p(12).gap(6);
                 if (person(c, sys, avatars, user_id, sys.t("You (signed in)"), self.badgeOf(c, sys, user_id))) self.open(c, user_id);
                 self_row.end();
+                if (ContextMenu.asked(c, self_row)) |at| self.person_menu.open(c, user_id, at);
             }
             // A line and the padding.
             var shown: Others = .init(c, sys, room.members, user_id, .{ .box = scroll, .around = 1 + 2 * 12, .focus = self.list_focus });
@@ -1639,6 +1647,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
                 const mrow = ui.div(c).column().wFull().p(12).gap(6);
                 if (person(c, sys, avatars, member.user_id, member.display_name, self.badgeOf(c, sys, member.user_id))) self.open(c, member.user_id);
                 mrow.end();
+                if (ContextMenu.asked(c, mrow)) |at| self.person_menu.open(c, member.user_id, at);
                 if (LongList.hasFocus(c, mrow.index)) self.list_focus = hashOf(member.user_id);
             }
             table.end();

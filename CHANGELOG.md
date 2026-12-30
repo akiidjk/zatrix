@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A right-click on an empty part of the room list opens a menu for a new message, room, section or Space, for joining a room and for **Mark all as read**, which is under **List options** too. The heading of a section has a menu to fold, move, fill, rename or delete it.
+- Right-click a person for their profile, a message, a mention or, where you may, to remove or ban them; a link to open it or copy its address; a picture or file to open or save it; and a text field to cut, copy and paste. Shift+F10 opens the same menus for what has the keyboard.
+- A right-click opens the menu at the pointer. The menus of the room list and of sections opened at the composer while that had the keyboard.
+- Your own sections stay in the room list without a room and say so, also after you took the last one out.
+- While you drag a room, the whole visible part of the section that takes it is marked, over the rooms and also while the list scrolls. A section that you drag shows a line where it goes. A list that scrolls no longer jumps when a drag begins.
 - The composer is one row, also in wide windows, and grows with the text. **Send** is quiet until there is something to send.
 - **Jump to latest** lies over the messages, so they no longer move when it comes and goes.
 - The cards in **Home** line up with the sections, whatever the width of the window.

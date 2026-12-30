@@ -35,6 +35,7 @@ const CallOverlay = @import("ui/CallOverlay.zig");
 const CallCard = @import("ui/CallCard.zig");
 const Rtc = @import("calls/RtcIntegration.zig");
 const Avatars = @import("ui/Avatars.zig");
+const ContextMenu = @import("ui/ContextMenu.zig");
 const Dropdown = @import("ui/Dropdown.zig");
 const Invite = @import("ui/Invite.zig");
 const PeopleSearch = @import("ui/PeopleSearch.zig");
@@ -1835,6 +1836,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
                 self.avatars.view(c, avatar, m.sender, initial(name), 34, sys.radius, 12);
                 avatar.end();
                 if (hit.clicked) self.moderation.open(c, m.sender);
+                if (ContextMenu.asked(c, avatar)) |at| self.moderation.person_menu.open(c, m.sender, at);
             }
             const block = ui.div(c).column().grow();
             const meta = ui.div(c).row().wFull().itemsCenter().gap(8);
@@ -1845,6 +1847,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             ui.text(c, name, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
             sender.end();
             if (sender_hit.clicked) self.moderation.open(c, m.sender);
+            if (ContextMenu.asked(c, sender)) |at| self.moderation.person_menu.open(c, m.sender, at);
             const status_label = switch (m.delivery) {
                 .synced => sys.chat.clock.time(c, m),
                 .pending => self.t("Sending…"),
@@ -2266,6 +2269,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 continue;
             },
         }
+        if (outcome == .failed and act.request == .set_read_markers) self.echoes.readFailed(act.request.set_read_markers.room_id);
         if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_tag) self.echoes.tagStored(act.id) else if (act.request == .set_marked_unread) self.echoes.markStored(act.id, self.worker.syncs) else if (act.request == .update_space_children) self.echoes.childrenStored(act.id, self.worker.syncs) else if (act.request == .set_read_markers) {
             self.echoes.readStored(act.request.set_read_markers.room_id, self.worker.syncs);
         }
@@ -2559,6 +2563,7 @@ pub fn leaveView(self: *Workspace, c: *ui.Context) void {
     self.room_menu.close(c);
     self.create_menu.close(c);
     self.list_menu.close(c);
+    self.moderation.person_menu.close(c);
     self.accounts.close(c);
     self.quick_switcher_open = false;
     self.command_palette_open = false;
@@ -2627,7 +2632,7 @@ fn isModal(self: *const Workspace) bool {
 /// Whether anything does that takes the keyboard and the pointer from the conversation.
 fn isCovered(self: *const Workspace) bool {
     return self.isModal() or self.room_menu.id != null or self.create_menu.at != null or self.list_menu.at != null or self.more_menu.at != null or self.profile_card.at != null or self.accounts.at != null or
-        self.calls.is_full or self.picture_viewer.shown != null or self.playback.expanded or self.moderation.member != null;
+        self.calls.is_full or self.picture_viewer.shown != null or self.playback.expanded or self.moderation.member != null or self.moderation.person_menu.user != null;
 }
 
 /// As the shortcut does, which the menu bar of macOS takes for itself.
@@ -2727,6 +2732,7 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     if (ui.dragging(c) != null) return;
     if (!self.hasDialog() and self.call_view.keys(c, &self.calls)) return;
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
+    if (self.moderation.person_menu.user != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.moderation.person_menu.close(c);
     // The dialog takes Escape itself, and what was typed there is not lost to another shortcut.
     if (self.new_message.is_open or self.invite.room != null or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.link_device.is_open or self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.moderation.access != null or self.sections.isOpen() or
         self.polls.open != null or self.locations.open != null or self.report.user_id != null or self.source.is_open) return;
@@ -3130,6 +3136,7 @@ fn viewRoomRow(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox
     defer {
         row.end();
         if (LongList.hasFocus(c, row.index)) self.list_focus = Dragged.payloadOf(room.id);
+        if (is_live) if (ContextMenu.asked(c, row)) |at| self.openRoomMenu(c, room.id, at);
     }
     const is_hovered = c.interact(row.index, .{}).hovered;
     const has_menu = self.room_menu.id != null and std.mem.eql(u8, self.room_menu.id.?, room.id);
@@ -3155,12 +3162,11 @@ fn viewRoomRow(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox
             c.changed = true;
         }
     }
-    if (is_live and row.secondaryClicked()) self.openRoomMenu(c, room.id);
     if (!has_actions) return;
     const actions = ui.div(c).row().pr(6).gap(2).itemsCenter();
     defer actions.end();
     if (room.notify_mode) |mode| if (design.rowButton(c, "bell", if (mode == .mute) .bell_off else .bell, sys, sys.fmt(c, "Notifications of {s}", .{design.clip(room.title)}))) self.room_menu.openNotify(c, room.id);
-    if (design.rowButton(c, "more", .more, sys, sys.fmt(c, "More about {s}", .{design.clip(room.title)}))) self.openRoomMenu(c, room.id);
+    if (design.rowButton(c, "more", .more, sys, sys.fmt(c, "More about {s}", .{design.clip(room.title)}))) self.openRoomMenu(c, room.id, null);
 }
 
 /// The heading of a part of the room list, which folds it, with how to start something new in it.
@@ -3169,7 +3175,10 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
     const is_folded = self.isFolded(section);
     ui.key(c, c.print("section:{t}:{s}", .{ section.kind, section.tag }));
     const row = ui.div(c).row().wFull().h(heading_height).itemsCenter().gap(6);
-    defer row.end();
+    defer {
+        row.end();
+        if (is_live) if (ContextMenu.asked(c, row)) |at| self.list_menu.openAt(c, sectionOwner(c, section), at);
+    }
     {
         const heading = ui.div(c).row().grow().minW(0).h(24).px(4).itemsCenter().gap(4).rounded(sys.radius).control();
         if (ui.dragging(c) == null) _ = heading.hover(tk.surface_high);
@@ -3199,7 +3208,6 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
     }
     // The preview has no server.
     if (!is_live) return;
-    if (section.kind == .custom and row.secondaryClicked()) self.list_menu.open(c, section.tag);
     switch (section.kind) {
         .favourites, .low_priority => {},
         .custom => if (design.iconButton(c, "sb-section", .more, self.list_menu.isOpenFor(section.tag), sys, sys.fmt(c, "More about {s}", .{section.label()}))) self.list_menu.open(c, section.tag),
@@ -3208,9 +3216,11 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
     }
 }
 
-fn openRoomMenu(self: *Workspace, c: *ui.Context, id: Text) void {
+/// `at` is null for the button that was just used.
+fn openRoomMenu(self: *Workspace, c: *ui.Context, id: Text, at: ?ui.Rect) void {
     if (!self.worker.ready) return;
     self.room_menu.open(c, id);
+    if (at) |rect| self.room_menu.at = rect;
 }
 
 fn openExport(self: *Workspace, c: *ui.Context, io: std.Io, id: Text) void {
@@ -3322,18 +3332,16 @@ fn hasTag(room: Inbox.Room, tag: Text) bool {
 fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, space: ?Inbox.Space, is_live: bool) void {
     if (self.list_menu.at == null) return;
     if (self.isModal()) return self.list_menu.close(c);
-    for (Sections.customTags(c.alloc(), rooms, &self.settings.sections) catch &.{}) |tag| if (self.list_menu.isOpenFor(tag)) {
-        switch (self.list_menu.view(c, sys, (Section{ .kind = .custom, .tag = tag }).label(), &.{
-            .{ .label = sys.t("Rename section"), .icon = .edit },
-            .{ .label = sys.t("Delete section"), .icon = .trash, .apart = true, .danger = true },
-        }) orelse return) {
-            0 => self.sections.openRename(c, tag),
-            else => self.sections.openDelete(c, tag),
-        }
-        return;
-    };
-    if (!self.list_menu.isOpenFor(whole_list)) return self.list_menu.close(c);
-    const Choice = enum { overview, invite, settings, leave, home, explore, section, filters, compact };
+    if (self.list_menu.isOpenFor(empty_list)) return self.viewEmptyMenu(c, sys, rooms, space, is_live);
+    if (!self.list_menu.isOpenFor(whole_list)) {
+        const tags = Sections.customTags(c.alloc(), rooms, &self.settings.sections) catch &.{};
+        for (self.settings.sections.all()) |kind| for (if (kind == .custom) tags else &[_]Text{""}) |tag| {
+            const section: Section = .{ .kind = kind, .tag = tag };
+            if (self.list_menu.isOpenFor(sectionOwner(c, section))) return self.viewSectionMenu(c, sys, section, rooms, tags.len > 0, space);
+        };
+        return self.list_menu.close(c);
+    }
+    const Choice = enum { overview, invite, settings, leave, home, explore, section, read, filters, compact };
     const in_space = space != null;
     const offers = [_]struct { bool, Choice, design.MenuEntry }{
         .{ in_space, .overview, .{ .label = sys.t("Space overview"), .icon = .spaces } },
@@ -3343,6 +3351,7 @@ fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
         .{ !in_space, .home, .{ .label = sys.t("Go to Home"), .icon = .home } },
         .{ !in_space, .explore, .{ .label = sys.t("Explore public rooms"), .icon = .compass } },
         .{ is_live, .section, .{ .label = sys.t("New section…"), .icon = .folder, .apart = true } },
+        .{ is_live and !in_space, .read, .{ .label = sys.t("Mark all as read"), .icon = .check_circle } },
         .{ true, .filters, .{ .label = sys.t("Filters"), .icon = .filter, .on = self.settings.list_filters, .apart = true } },
         .{ true, .compact, .{ .label = sys.t("Compact list"), .icon = .rows, .on = self.settings.compact_sidebar } },
     };
@@ -3363,6 +3372,7 @@ fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
         .home => self.main_view = .home,
         .explore => self.main_view = .space_overview,
         .section => self.sections.open(c, null),
+        .read => self.markAllRead(c, rooms),
         .filters => self.toggleFilters(),
         .compact => self.settings.compact_sidebar = !self.settings.compact_sidebar,
     }
@@ -3371,6 +3381,165 @@ fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
 
 /// The owner of the menu of the whole list, which is no name of a tag.
 const whole_list = "\x00";
+/// The same for the part of the list that has nothing in it.
+const empty_list = "\x01";
+
+fn sectionOwner(c: *ui.Context, section: Section) Text {
+    return if (section.kind == .custom) section.tag else c.print("\x00{t}", .{section.kind});
+}
+
+/// What can be made here, for a right-click beside the rooms.
+fn viewEmptyMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, space: ?Inbox.Space, is_live: bool) void {
+    const Choice = enum { message, room, add_room, section, space, join, explore, read, filters };
+    const can_add = if (space) |s| s.can_add else false;
+    const offers = [_]struct { bool, Choice, design.MenuEntry }{
+        .{ is_live, .message, .{ .label = sys.t("New message"), .icon = .message_plus } },
+        .{ true, .room, .{ .label = if (can_add) sys.t("New room in this Space") else sys.t("New room"), .icon = .plus } },
+        .{ can_add, .add_room, .{ .label = sys.t("Add an existing room"), .icon = .link } },
+        .{ is_live, .section, .{ .label = sys.t("New section…"), .icon = .folder } },
+        .{ true, .space, .{ .label = sys.t("New Space"), .icon = .spaces } },
+        .{ true, .join, .{ .label = sys.t("Join a room by address"), .icon = .link, .apart = true } },
+        .{ space == null, .explore, .{ .label = sys.t("Explore public rooms"), .icon = .compass } },
+        .{ is_live and space == null, .read, .{ .label = sys.t("Mark all as read"), .icon = .check_circle, .apart = true } },
+        .{ true, .filters, .{ .label = sys.t("Filters"), .icon = .filter, .on = self.settings.list_filters, .apart = space != null or !is_live } },
+    };
+    var entries: [offers.len]design.MenuEntry = undefined;
+    var choices: [offers.len]Choice = undefined;
+    var n: usize = 0;
+    for (offers) |offer| if (offer[0]) {
+        choices[n] = offer[1];
+        entries[n] = offer[2];
+        n += 1;
+    };
+    const chosen = self.list_menu.view(c, sys, if (space) |s| design.clip(s.title) else sys.t("Room list"), entries[0..n]) orelse return;
+    switch (choices[chosen]) {
+        .message => self.new_message.open(c, ""),
+        .room => self.create.open(c, .room, if (can_add) space.?.id else null),
+        .add_room => self.create.open(c, .add_rooms, space.?.id),
+        .section => self.sections.open(c, null),
+        .space => self.create.open(c, .space, null),
+        .join => self.create.open(c, .join, null),
+        .explore => self.main_view = .space_overview,
+        .read => self.markAllRead(c, rooms),
+        .filters => self.toggleFilters(),
+    }
+    c.changed = true;
+}
+
+/// Fold, move, fill, rename and delete a section, as far as that goes for its kind.
+fn viewSectionMenu(self: *Workspace, c: *ui.Context, sys: design.System, section: Section, rooms: []const Inbox.Room, has_own: bool, space: ?Inbox.Space) void {
+    const Choice = enum { fold, up, down, message, room, join, rename, delete };
+    const is_own = section.kind == .custom;
+    const can_change = self.worker.ready;
+    // Only past what the list shows, or nothing would seem to happen.
+    var above: ?Sections.Kind = null;
+    var below: ?Sections.Kind = null;
+    const order = &self.settings.sections.order;
+    if (std.mem.findScalar(Sections.Kind, order, section.kind)) |here| for (order, 0..) |kind, index| {
+        const is_shown = switch (kind) {
+            .custom => has_own,
+            .favourites => for (rooms) |room| {
+                if (room.favourite) break true;
+            } else false,
+            else => true,
+        };
+        if (!is_shown) continue;
+        if (index < here) above = kind;
+        if (index > here and below == null) below = kind;
+    };
+    const offers = [_]struct { bool, Choice, design.MenuEntry }{
+        // A filter shows what is folded.
+        .{ !self.isFiltered(), .fold, .{ .label = if (self.isFolded(section)) sys.t("Show section") else sys.t("Fold section"), .icon = if (self.isFolded(section)) .chevron_down else .chevron_right } },
+        .{ above != null, .up, .{ .label = sys.t("Move up"), .icon = .chevron_up } },
+        .{ below != null, .down, .{ .label = sys.t("Move down"), .icon = .chevron_down } },
+        .{ can_change and section.kind == .direct, .message, .{ .label = sys.t("New message"), .icon = .message_plus, .apart = true } },
+        .{ can_change and is_own, .room, .{ .label = sys.t("New room in this section"), .icon = .plus, .apart = true } },
+        .{ can_change and section.kind == .rooms, .room, .{ .label = sys.t("New room"), .icon = .plus, .apart = true } },
+        .{ can_change and section.kind == .rooms, .join, .{ .label = sys.t("Join a room by address"), .icon = .link } },
+        .{ is_own, .rename, .{ .label = sys.t("Rename section"), .icon = .edit } },
+        .{ is_own, .delete, .{ .label = sys.t("Delete section"), .icon = .trash, .apart = true, .danger = true } },
+    };
+    var entries: [offers.len]design.MenuEntry = undefined;
+    var choices: [offers.len]Choice = undefined;
+    var n: usize = 0;
+    for (offers) |offer| if (offer[0]) {
+        choices[n] = offer[1];
+        entries[n] = offer[2];
+        n += 1;
+    };
+    if (n == 0) return self.list_menu.close(c);
+    const chosen = self.list_menu.view(c, sys, sys.tr(section.label()), entries[0..n]) orelse return;
+    switch (choices[chosen]) {
+        .fold => self.settings.sections.toggle(section),
+        .up => self.settings.sections.place(section.kind, above.?),
+        .down => self.settings.sections.place(section.kind, below.?),
+        .message => self.new_message.open(c, ""),
+        .room => if (is_own) self.create.openIn(c, section.tag) else self.create.open(c, .room, if (space) |s| if (s.can_add) s.id else null else null),
+        .join => self.create.open(c, .join, null),
+        .rename => self.sections.openRename(c, section.tag),
+        .delete => self.sections.openDelete(c, section.tag),
+    }
+    c.changed = true;
+}
+
+/// Tells the server that the newest event of every unread room was read.
+fn markAllRead(self: *Workspace, c: *const ui.Context, rooms: []const Inbox.Room) void {
+    const place = self.herePlace(c);
+    self.marked_here = false;
+    for (rooms) |room| {
+        if (room.marked_unread) self.setMarked(room.id, false, place);
+        const last = room.last_event_id orelse continue;
+        if (!self.echoes.markRead(room)) continue;
+        const is_public = self.settings.send_read_receipts;
+        if (self.submitFrom(place, .{ .set_read_markers = .{
+            .room_id = room.id,
+            .fully_read = last,
+            .read = if (is_public) last else null,
+            .read_private = if (is_public) null else last,
+        } }) == null) {
+            self.echoes.readFailed(room.id);
+            return self.setNotice(place, .failed, self.t("Could not mark all rooms as read."));
+        }
+    }
+}
+
+/// What can be done with a person, on their name or picture.
+fn viewPersonMenu(self: *Workspace, c: *ui.Context, sys: design.System, me: Text) void {
+    const menu = &self.moderation.person_menu;
+    const user_id = menu.user orelse return;
+    const env = self.moderation.env orelse return menu.close(c);
+    const members = if (self.findPlace(env.room)) |place| place.room.members else &.{};
+    const is_me = std.mem.eql(u8, user_id, me);
+    // Only of this person, as the worker answers later.
+    const member = if (self.moderation.state()) |found| if (found.member) |m| if (std.mem.eql(u8, m.user_id, user_id)) m else null else null else null;
+    const is_composing = self.main_view == .timeline and !self.hasDialog() and if (self.message_actions.env) |actions| actions.can_send else false;
+    const choice = menu.view(c, sys, .{
+        .name = design.personName(c, members, user_id),
+        .is_me = is_me,
+        .can_mention = is_composing and !is_me,
+        .can_kick = if (member) |m| m.kick != .denied else false,
+        .can_ban = if (member) |m| m.ban != .denied else false,
+    }) orelse return;
+    // Closing frees it.
+    const id = c.print("{s}", .{user_id});
+    const pane: MessageActions.Pane = if (menu.in_thread) .thread else .room;
+    menu.close(c);
+    switch (choice) {
+        .profile => self.moderation.open(c, id),
+        .message => {
+            self.moderation.select(id);
+            self.moderation.wants_message = true;
+        },
+        .mention => self.message_actions.setInsert(pane, c.print("{s} ", .{id})),
+        .copy_id => c.clipboard.write(c.clipboard.ctx, id),
+        // The card asks first.
+        .kick, .ban => {
+            self.moderation.open(c, id);
+            self.moderation.confirm = if (choice == .kick) .kick else .ban;
+        },
+    }
+    c.changed = true;
+}
 
 fn toggleFilters(self: *Workspace) void {
     self.settings.list_filters = !self.settings.list_filters;
@@ -3554,7 +3723,10 @@ fn viewSpacesRail(
     const tk = sys.tokens;
     ui.key(c, "ws-rail");
     const rail = ui.div(c).column().w(design.space.rail).hFull().bg(tk.surface_lowest).py(12).itemsCenter().gap(8);
-    defer rail.end();
+    defer {
+        rail.end();
+        if (ContextMenu.asked(c, rail)) |at| self.create_menu.openAt(c, .all, at);
+    }
 
     if (design.railButton(c, "rail-home", .home, null, self.main_view == .home or (self.main_view == .timeline and self.space_id == null and self.room_filter != .direct), 0, false, sys, sys.t("Home"))) {
         if (self.space_id != null or self.room_filter != .all) {
@@ -3592,7 +3764,7 @@ fn viewSpacesRail(
                 mark.end();
             }
             box.end();
-            if (box.secondaryClicked()) self.openRoomMenu(c, space.id);
+            if (ContextMenu.asked(c, box)) |at| self.openRoomMenu(c, space.id, at);
             if (clicked) if (current) self.toggleOverview(space) else self.openSpace(rooms, space);
         }
         for (self.worker.rooms.invites) |invite| if (invite.is_space) {
@@ -3701,10 +3873,7 @@ fn handleMedia(self: *Workspace, c: *ui.Context, sys: design.System, action: Med
         .back => self.main_view = .timeline,
         .fetch => |content| self.requestPreview(c, sys, content),
         .save => |sv| self.openSaveDialogAndSave(sv.source, sv.filename),
-        .show => |content| {
-            var key_buf: [512]u8 = undefined;
-            if (self.image_cache.preview(&key_buf, content, sys.chat.pictureBox(), c.scale)) |preview| self.openPicture(c, content, preview.key);
-        },
+        .show => |content| self.showPicture(c, sys, content),
         .load_older => _ = self.media_reader.loadOlder(),
     }
     c.changed = true;
@@ -3922,6 +4091,7 @@ fn viewSidePanel(
                 if (self.moderation.badgeOf(c, sys, user_id)) |badge| Moderation.roleChip(c, sys, badge);
                 row.end();
                 if (own_hit.clicked) self.moderation.open(c, user_id);
+                if (ContextMenu.asked(c, row)) |at| self.moderation.person_menu.open(c, user_id, at);
                 own.end();
 
                 const inspected_rect = c.rects.get(self.inspected_box);
@@ -3975,6 +4145,7 @@ fn viewSidePanel(
                         }
                     }
                     mcard.end();
+                    if (ContextMenu.asked(c, mcard)) |at| self.moderation.person_menu.open(c, member.user_id, at);
                     if (LongList.hasFocus(c, mcard.index)) self.member_focus = Moderation.hashOf(member.user_id);
                 }
                 if (self.managed_id == null) self.moderation.others(c, sys);
@@ -4284,8 +4455,15 @@ fn canPoll(self: *Workspace) bool {
     return self.worker.loaded and room.tombstone == null and (!room.encrypted or self.canEncrypt());
 }
 
+/// The viewer starts with what the message shows, so that is loaded first.
+fn showPicture(self: *Workspace, c: *ui.Context, sys: design.System, content: matrix.media_events.MediaContent) void {
+    var key_buf: [512]u8 = undefined;
+    const preview = self.image_cache.preview(&key_buf, content, sys.chat.pictureBox(), c.scale) orelse return;
+    if (self.image_cache.sizeOf(c, preview.key) != null) self.openPicture(c, content, preview.key) else self.requestPreview(c, sys, content);
+}
+
 /// Opens the dialog that a message was asked for.
-fn openWanted(self: *Workspace, c: *ui.Context) void {
+fn openWanted(self: *Workspace, c: *ui.Context, sys: design.System) void {
     const wanted = self.message_actions.wants orelse return;
     self.message_actions.wants = null;
     defer gpa.free(wanted.event_id);
@@ -4300,6 +4478,8 @@ fn openWanted(self: *Workspace, c: *ui.Context) void {
         .end_poll => if (m.poll != null) self.polls.end(c, env.room, wanted.event_id),
         .update_share => self.locations.update(c, env.room, wanted.event_id),
         .stop_share => self.stopShare(env.room),
+        .open_picture => if (m.media) |content| self.showPicture(c, sys, content),
+        .save_media => if (m.media) |content| self.openSaveDialogAndSave(content.source, content.filename orelse content.body),
     }
     c.changed = true;
 }
@@ -4961,7 +5141,7 @@ pub fn view(
     if (session != null) {
         self.messagePerson(c);
         self.reportPerson(c);
-        self.openWanted(c);
+        self.openWanted(c, system);
     }
     if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
     if (self.command_palette_open) self.viewCommandPalette(c, io, system, preset);
@@ -5016,6 +5196,7 @@ pub fn view(
         _ = self.moderation.accessDialog(c, system);
     }
     self.viewPicture(c, system);
+    if (session != null) self.viewPersonMenu(c, system, user_id);
     // What is under it is not for screen readers either.
     if (c.nodes.items.len > over) {
         var under = c.node(c.node(body.index).parent).first_child;
@@ -5326,7 +5507,10 @@ fn viewPages(
 
         {
             const heading = ui.div(c).row().wFull().h(48).pl(12).pr(8).itemsCenter().gap(4).bg(tk.surface_low);
-            defer heading.end();
+            defer {
+                heading.end();
+                if (ContextMenu.asked(c, heading)) |at| self.list_menu.openAt(c, empty_list, at);
+            }
             if (space) |selected_space| {
                 const is_on = self.main_view == .space_overview;
                 const name = ui.div(c).row().grow().minW(0).h(32).gap(8).itemsCenter().rounded(system.radius).hover(tk.surface_high).control().tooltip(system.t("Space overview"), .{});
@@ -5416,6 +5600,7 @@ fn viewPages(
             }
         }
         list.end();
+        if (ContextMenu.asked(c, list)) |at| self.list_menu.openAt(c, empty_list, at);
 
         const keys_closed = switch (self.worker.crypto.getStatus()) {
             .locked, .failed => true,
@@ -5515,7 +5700,7 @@ fn viewPages(
                     if (findSpace(spaces, id)) |s| self.openSpace(rooms, s) else self.goToRoom(id);
                     c.changed = true;
                 },
-                .menu => |id| self.openRoomMenu(c, id),
+                .menu => |id| self.openRoomMenu(c, id, null),
                 .none => {},
             }
             return;
@@ -5569,7 +5754,7 @@ fn viewPages(
                     self.manage(s.id, .general);
                     c.changed = true;
                 },
-                .menu => |id| self.openRoomMenu(c, id),
+                .menu => |id| self.openRoomMenu(c, id, null),
                 .create => |kind| self.create.open(c, kind, if (space) |s| s.id else null),
                 .create_menu => self.create_menu.open(c, .all),
                 .back_to_timeline => self.leaveSpace(c),
@@ -5838,7 +6023,10 @@ fn viewPages(
     if (self.message_actions.open_user) |user| {
         self.message_actions.open_user = null;
         defer gpa.free(user);
-        self.moderation.open(c, user);
+        if (self.message_actions.open_user_at) |at| {
+            self.moderation.person_menu.open(c, user, at);
+            self.moderation.person_menu.in_thread = true;
+        } else self.moderation.open(c, user);
     }
     if (self.message_actions.open_thread) |thread| {
         self.message_actions.open_thread = null;

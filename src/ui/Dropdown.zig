@@ -14,7 +14,12 @@ focus: u64 = 0,
 
 /// Opens it at the button that was just used.
 pub fn open(self: *Dropdown, c: *ui.Context, owner: Text) void {
-    self.* = .{ .at = c.rects.get(c.focus) orelse .{ .x = c.input.mouse.x, .y = c.input.mouse.y }, .owner = hashOf(owner), .focus = c.focus };
+    self.openAt(c, owner, c.rects.get(c.focus) orelse .{ .x = c.input.mouse.x, .y = c.input.mouse.y });
+}
+
+/// Opens it where `ContextMenu.asked` says.
+pub fn openAt(self: *Dropdown, c: *ui.Context, owner: Text, at: ui.Rect) void {
+    self.* = .{ .at = at, .owner = hashOf(owner), .focus = c.focus };
     // Its keys are not for the composer.
     c.focus = 0;
     c.changed = true;

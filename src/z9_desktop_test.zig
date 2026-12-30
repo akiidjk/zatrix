@@ -230,6 +230,10 @@ const Screen = enum {
     rename_section,
     delete_section,
     list_menu,
+    empty_list_menu,
+    section_menu,
+    person_menu,
+    text_menu,
     compact_list,
     space_invite,
     poll,
@@ -258,7 +262,7 @@ const Screen = enum {
 
     fn needsServer(self: Screen) bool {
         return switch (self) {
-            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_banned, .invite, .composer_menu, .member_card, .message_menu, .spelling, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .rename_section, .delete_section, .poll, .location, .live_location, .export_chat, .report, .threads, .new_message, .sign_out, .add_email, .add_phone, .link_device, .link_code, .call_room, .call_messages => true,
+            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_banned, .invite, .composer_menu, .member_card, .message_menu, .spelling, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .rename_section, .delete_section, .poll, .location, .live_location, .export_chat, .report, .threads, .new_message, .sign_out, .add_email, .add_phone, .link_device, .link_code, .call_room, .call_messages, .section_menu, .person_menu, .text_menu => true,
             else => false,
         };
     }
@@ -325,6 +329,21 @@ const Screen = enum {
             .rename_section => ws.sections.openRename(c, "u.Orchard"),
             .delete_section => ws.sections.openDelete(c, "u.Orchard"),
             .list_menu => ws.list_menu.open(c, "\x00"),
+            .empty_list_menu => ws.list_menu.openAt(c, "\x01", .{ .x = 120, .y = 300 }),
+            .section_menu => {
+                _ = ws.settings.sections.create("u.Orchard");
+                ws.list_menu.openAt(c, "u.Orchard", .{ .x = 120, .y = 300 });
+            },
+            .person_menu => ws.moderation.person_menu.open(c, bob, .{ .x = 200, .y = 300 }),
+            .text_menu => {
+                const draft = &ws.drafts.getPtr(id).?.buffer;
+                draft.set("text");
+                draft.focus();
+                c.changed = true;
+                t.settle(0.2);
+                const rect = c.rects.get(draft.last_id).?;
+                t.secondaryClick(rect.x + 10, rect.y + 10);
+            },
             .compact_list => {
                 ws.settings.compact_sidebar = true;
                 ws.show_room = false;

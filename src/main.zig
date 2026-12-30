@@ -432,6 +432,7 @@ pub const State = struct {
     wants_settings: bool = false,
     /// What had the keyboard in the last frame.
     focused: u64 = 0,
+    text_menu: @import("ui/TextMenu.zig") = .{},
 
     pub fn uiView(self: *State) ui.View {
         var v = ui.View.init(self, State.view);
@@ -913,6 +914,8 @@ pub const State = struct {
         // After the end of it.
         defer if (system.rtl) rtl.mirror(c, root.index);
         defer root.end();
+        self.text_menu.begin(c);
+        defer self.text_menu.view(c, system);
         const in_workspace = !self.components and self.pending == null and self.leaving == null and (self.preview or self.session != null);
         if (self.wants_settings) {
             self.wants_settings = false;
@@ -1132,6 +1135,7 @@ test {
     _ = @import("sections_test.zig");
     _ = @import("room_list_test.zig");
     _ = @import("room_drag_test.zig");
+    _ = @import("context_menu_test.zig");
     _ = @import("member_list_test.zig");
     _ = @import("ignore_test.zig");
     _ = @import("ui/Sections.zig");

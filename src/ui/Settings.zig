@@ -1065,6 +1065,7 @@ fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
         .{ sys.t("Correct the word at the cursor"), if (shortcuts.spellingKey(sys.os) == ';') sys.keys(";") else sys.keys(".") },
         .{ sys.t("Filter rooms"), sys.keys("Shift+F") },
         .{ sys.t("Open settings"), sys.keys(",") },
+        .{ sys.t("Menu of what has the keyboard"), sys.t("Shift+F10") },
         .{ sys.t("Close what is open"), sys.t("Escape") },
         .{ sys.t("Edit your last message (nothing typed)"), sys.t("Up") },
     };

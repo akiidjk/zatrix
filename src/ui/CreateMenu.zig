@@ -26,7 +26,12 @@ pub const Data = struct {
 
 /// Opens it at the button that was just used.
 pub fn open(self: *CreateMenu, c: *ui.Context, offers: Offers) void {
-    self.* = .{ .offers = offers, .at = c.rects.get(c.focus) orelse .{ .x = c.input.mouse.x, .y = c.input.mouse.y }, .focus = c.focus };
+    self.openAt(c, offers, c.rects.get(c.focus) orelse .{ .x = c.input.mouse.x, .y = c.input.mouse.y });
+}
+
+/// Opens it where `ContextMenu.asked` says.
+pub fn openAt(self: *CreateMenu, c: *ui.Context, offers: Offers, at: ui.Rect) void {
+    self.* = .{ .offers = offers, .at = at, .focus = c.focus };
     // Its keys are not for the composer.
     c.focus = 0;
     c.changed = true;

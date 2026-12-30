@@ -8,7 +8,9 @@ const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Mentions = @import("Mentions.zig");
 const Inbox = @import("../Inbox.zig");
+const ContextMenu = @import("ContextMenu.zig");
 const Echoes = @import("Echoes.zig");
+const ImageCache = @import("ImageCache.zig");
 const session_mod = @import("../session.zig");
 const Relations = Inbox.Action.Relations;
 const Emoji = @import("Emoji.zig");
@@ -122,9 +124,9 @@ const Op = struct {
 
 const MenuPage = enum { actions, react, delete };
 
-const Pane = enum { room, thread };
+pub const Pane = enum { room, thread };
 
-pub const Wish = enum { source, report, edit_poll, end_poll, update_share, stop_share };
+pub const Wish = enum { source, report, edit_poll, end_poll, update_share, stop_share, open_picture, save_media };
 
 pub const Sticker = struct {
     arena: std.heap.ArenaAllocator,
@@ -155,6 +157,8 @@ mentions: Mentions = .{},
 /// Message whose menu is open.
 menu: ?[]u8 = null,
 menu_in_panel: bool = false,
+/// The address in that message that the menu is about.
+menu_link: ?[]u8 = null,
 menu_page: MenuPage = .actions,
 /// What the menu or the picker opened from.
 menu_at: ui.Rect = .{},
@@ -178,6 +182,8 @@ wants: ?struct { kind: Wish, event_id: []u8 } = null,
 revealed: MessageText.Revealed = .empty,
 /// Set for the owner to show the card of this user.
 open_user: ?[]u8 = null,
+/// Their menu instead, at this place.
+open_user_at: ?ui.Rect = null,
 focus_composer: bool = false,
 notice: ?Text = null,
 
@@ -494,6 +500,8 @@ fn forwardable(m: Inbox.Message) bool {
 fn closeMenu(self: *MessageActions) void {
     if (self.menu) |id| gpa.free(id);
     self.menu = null;
+    if (self.menu_link) |link| gpa.free(link);
+    self.menu_link = null;
     self.menu_page = .actions;
     self.picker_for = null;
 }
@@ -761,6 +769,7 @@ fn menuShows(self: *const MessageActions, event_id: Text) bool {
 /// The pointer has the buttons of `hover`.
 pub fn trigger(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbox.Message) void {
     if (self.env == null or !actionable(m)) return;
+    const row = c.stack.getLast();
     ui.key(c, c.print("more:{s}", .{m.event_id.?}));
     const line = ui.div(c).absolute().offset(0, 0).wFull().row().justifyEnd();
     defer line.end();
@@ -772,7 +781,30 @@ pub fn trigger(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
         _ = box.px(6).bg(c.theme.surface);
         ui.text(c, "···", .{ .size = 10, .color = c.theme.muted });
     } else _ = box.size(1, 1);
-    if (interaction.clicked) self.openMenu(c, m, .actions, interaction.rect);
+    if (interaction.clicked) self.openActions(c, m, interaction.rect, row);
+}
+
+/// `row` is the box of the message.
+fn openActions(self: *MessageActions, c: *ui.Context, m: Inbox.Message, at: ?ui.Rect, row: u32) void {
+    const link = linkIn(c, row);
+    self.openMenu(c, m, .actions, at);
+    self.menu_link = gpa.dupe(u8, link orelse return) catch null;
+}
+
+/// The address at the pointer or with the keyboard, or else the first one.
+fn linkIn(c: *ui.Context, row: u32) ?Text {
+    const here = if (c.focus_indicated) c.focus else c.hot;
+    var first: ?Text = null;
+    for (c.nodes.items[row..]) |node| if (node.content == .text) for (node.content.text.links) |link| {
+        const url = for (node.content.text.spans) |span| {
+            if (span.start == link.start) break span.link orelse continue;
+        } else continue;
+        // Spoilers and custom emojis are links too.
+        if (std.mem.find(u8, url, ":") == null or std.mem.findAny(u8, url, " \n") != null or std.mem.startsWith(u8, url, "mxc:")) continue;
+        if (c.node(link.node).id == here) return url;
+        if (first == null) first = url;
+    };
+    return first;
 }
 
 fn openMenu(self: *MessageActions, c: *ui.Context, m: Inbox.Message, page: MenuPage, at: ?ui.Rect) void {
@@ -818,8 +850,8 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
     // The menu shows which message it is for.
     const chosen = m.event_id != null and self.menuShows(m.event_id.?);
     if (it.hovered or chosen) _ = row.bg(tk.surface_low);
+    if (ContextMenu.asked(c, row)) |at| self.openActions(c, m, at, row.index);
     if (!it.hovered) return;
-    if (it.secondary_clicked) self.openMenu(c, m, .actions, null);
     if (!sys.chat.hover_actions) return;
 
     // The pointer on the actions keeps its message hovered, also once that is scrolled away.
@@ -849,7 +881,7 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
     if (forwardable(m) and tool(c, sys, .forward, sys.t("Forward message")) != null) {
         self.startForward(m);
     }
-    if (tool(c, sys, .more, sys.t("More actions"))) |at| self.openMenu(c, m, .actions, at);
+    if (tool(c, sys, .more, sys.t("More actions"))) |at| self.openActions(c, m, at, row.index);
 }
 
 fn tool(c: *ui.Context, sys: design.System, kind: design.Icon, label: Text) ?ui.Rect {
@@ -879,7 +911,7 @@ fn canStartThread(env: Env, m: Inbox.Message) bool {
     return env.panel_root == null and (m.thread_root_id != null or !m.has_rel_type);
 }
 
-const Choice = enum { react, edit, reply, forward, thread, copy_text, pin, copy_link, report, delete, view_source, copy_id };
+const Choice = enum { react, open_link, copy_address, open_picture, save_media, edit, reply, forward, thread, copy_text, pin, copy_link, report, delete, view_source, copy_id };
 const Entry = struct { choice: Choice, label: Text, icon: design.Icon };
 
 const menu_w = 236;
@@ -943,7 +975,7 @@ pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void 
     }
 }
 
-fn setInsert(self: *MessageActions, pane: Pane, text: Text) void {
+pub fn setInsert(self: *MessageActions, pane: Pane, text: Text) void {
     if (self.insert) |old| gpa.free(old.text);
     self.insert = null;
     self.insert = .{ .pane = pane, .text = gpa.dupe(u8, text) catch return };
@@ -970,13 +1002,21 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
     const tk = sys.tokens;
     const eid = m.event_id.?;
     // Each group has a line over it.
-    var groups: [4][5]Entry = undefined;
-    var lens: [4]usize = @splat(0);
+    var groups: [5][5]Entry = undefined;
+    var lens: [5]usize = @splat(0);
     const Groups = struct {
-        fn add(g: *[4][5]Entry, l: *[4]usize, group: usize, choice: Choice, label: Text, icon: design.Icon) void {
+        fn add(g: *[5][5]Entry, l: *[5]usize, group: usize, choice: Choice, label: Text, icon: design.Icon) void {
             g[group][l[group]] = .{ .choice = choice, .label = label, .icon = icon };
             l[group] += 1;
         }
+    };
+    if (self.menu_link != null) {
+        Groups.add(&groups, &lens, 4, .open_link, sys.t("Open link"), .go_to);
+        Groups.add(&groups, &lens, 4, .copy_address, sys.t("Copy link address"), .link);
+    }
+    if (m.media) |media| if (!m.redacted) {
+        if (ImageCache.isSupportedImageContent(media)) Groups.add(&groups, &lens, 4, .open_picture, sys.t("Open picture"), .expand);
+        Groups.add(&groups, &lens, 4, .save_media, sys.t("Save as…"), .arrow_down);
     };
     if (editable(env, m)) Groups.add(&groups, &lens, 0, .edit, sys.t("Edit"), .edit);
     if (env.can_send) Groups.add(&groups, &lens, 0, .reply, sys.t("Reply"), .reply);
@@ -1004,7 +1044,7 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
     // A list keeps what is in it for screen readers, which a popover does not.
     ui.access.describe(c, pop.panel.index, .{ .role = .list, .label = sys.t("Message actions") });
 
-    var ids: [16]u64 = undefined;
+    var ids: [24]u64 = undefined;
     var count: usize = 0;
     var chosen: ?Choice = null;
     if (env.can_send) {
@@ -1030,7 +1070,8 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
         count += 1;
         if (it.clicked) chosen = .react;
     }
-    for (0..groups.len) |g| {
+    // What is about the thing in the message comes first.
+    for ([_]usize{ 4, 0, 1, 2, 3 }) |g| {
         if (lens[g] == 0) continue;
         if (count > 0) {
             const line = ui.div(c).wFull().px(4).py(4);
@@ -1064,6 +1105,10 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
         .reply => self.startReply(m),
         .forward => self.startForward(m),
         .thread => self.startThread(m.thread_root_id orelse eid),
+        .open_link => MessageText.follow(c, sys, self.menu_link.?),
+        .copy_address => c.clipboard.write(c.clipboard.ctx, self.menu_link.?),
+        .open_picture => self.ask(.open_picture, m),
+        .save_media => self.ask(.save_media, m),
         .copy_text => c.clipboard.write(c.clipboard.ctx, m.preview(c.alloc())),
         .report => self.ask(.report, m),
         .view_source => self.ask(.source, m),
@@ -1160,7 +1205,9 @@ fn isUnreserved(ch: u8) bool {
     return std.ascii.isAlphanumeric(ch) or std.mem.findScalar(u8, "-._~", ch) != null;
 }
 
-pub fn showUser(self: *MessageActions, user_id: Text) void {
+/// Shows the card of a user, or their menu at `menu`.
+pub fn showUser(self: *MessageActions, user_id: Text, menu: ?ui.Rect) void {
+    self.open_user_at = menu;
     if (self.open_user) |old| gpa.free(old);
     self.open_user = gpa.dupe(u8, user_id) catch null;
 }
