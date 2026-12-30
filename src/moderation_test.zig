@@ -142,7 +142,7 @@ test "a role change reads the current power levels and alters only that entry" {
     try std.testing.expectEqual(1, party.hub.count("PUT " ++ rooms_path ++ "state/m.room.power_levels"));
 
     // The default role removes the entry, and nothing else.
-    try party.expect(.{ .set_role = .{ .room_id = room, .user_id = carol, .level = 0 } }, null);
+    try party.expect(.{ .set_role = .{ .room_id = room, .user_id = carol, .level = 25, .on = false } }, null);
     const body = try lastBody(&party.hub, "PUT ");
     try std.testing.expect(std.mem.find(u8, body, carol) == null);
     try std.testing.expect(std.mem.find(u8, body, "\"" ++ bob ++ "\":50") != null);
@@ -428,9 +428,10 @@ test "denied actions are hidden" {
     defer app.deinit();
     try app.click("Robert");
     try app.waitText("Admin");
-    for ([_]Text{ "Remove from room", "Ban", "Make Admin", "Make Moderator", "Make User" }) |label| {
+    for ([_]Text{ "Remove from room", "Ban" }) |label| {
         try std.testing.expect(!app.tester.hasText(label));
     }
+    for ([_]Text{ "Add a role", "Take the role Admin away" }) |label| try std.testing.expect(!app.hasLabel(label));
     app.escape();
     try app.messageActions();
     try std.testing.expect(app.tester.hasText("Reply"));
@@ -453,9 +454,9 @@ test "unknown permissions are shown and left to the server" {
     defer app.deinit();
     try app.click("Robert");
     try app.waitText("Unknown");
-    for ([_]Text{ "Remove from room", "Ban", "Make Admin" }) |label| try std.testing.expect(app.tester.hasText(label));
-    try app.click("Make Moderator");
-    try app.click("Confirm role");
+    for ([_]Text{ "Remove from room", "Ban" }) |label| try std.testing.expect(app.tester.hasText(label));
+    try app.clickLabel("Add a role");
+    try app.clickLabel("Moderator");
     try app.waitText("The room's power levels are missing or unreadable, so nothing was changed.");
     try std.testing.expectEqual(0, app.hub.count("PUT "));
 }
@@ -602,13 +603,14 @@ test "making someone Admin warns that it cannot be undone, and name and join rul
     try app.start(alice, admin_levels);
     defer app.deinit();
     try app.click("Robert");
-    try app.waitText("Make Admin");
-    try app.click("Make Moderator");
-    try std.testing.expect(app.tester.hasText("Change " ++ bob ++ " to Moderator?"));
-    try std.testing.expect(!app.tester.hasText("You cannot undo this."));
+    try app.waitLabel("Add a role");
+    try app.clickLabel("Add a role");
+    try app.clickLabel("Admin");
+    try std.testing.expect(app.tester.hasText("Change " ++ bob ++ " to Admin?") and app.tester.hasText("You cannot undo this."));
     try app.click("Cancel");
-    try app.click("Make Admin");
-    try std.testing.expect(app.tester.hasText("You cannot undo this."));
+    try std.testing.expectEqual(0, app.hub.count("state/m.room.power_levels"));
+    try app.clickLabel("Add a role");
+    try app.clickLabel("Admin");
     try app.click("Confirm role");
     try app.waitText("Admin");
     app.escape();

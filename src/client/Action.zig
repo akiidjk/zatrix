@@ -75,7 +75,8 @@ pub const Request = union(enum) {
     kick_user: matrix.rooms.ModerationRequest,
     ban_user: matrix.rooms.ModerationRequest,
     unban_user: matrix.rooms.ModerationRequest,
-    set_role: struct { room_id: Text, user_id: Text, level: i64 },
+    /// Gives someone the role of that level, or takes it away. The highest of theirs is their power level.
+    set_role: struct { room_id: Text, user_id: Text, level: i64, on: bool = true },
     /// Names a power level of the room, for the clients that show it.
     describe_role: struct { room_id: Text, level: i64, name: Text, color: ?u24 = null },
     forget_role: struct { room_id: Text, level: i64 },

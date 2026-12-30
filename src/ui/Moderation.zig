@@ -75,8 +75,15 @@ full_tab: FullTab = .general,
 /// The member whose row in the dialog had the keyboard last, by `hashOf`.
 list_focus: u64 = 0,
 confirm: Confirm = .none,
-/// The level that `Confirm.role` asks about.
-new_level: i64 = 0,
+/// What `Confirm.role` asks about.
+new_role: struct { level: i64, on: bool } = .{ .level = 0, .on = true },
+/// The list of roles to give to `member` is open.
+role_picker: bool = false,
+/// The button that opened it.
+role_button: u64 = 0,
+role_search: ui.TextBuffer = .{},
+/// The entry that Enter chooses.
+role_at: usize = 0,
 /// The role that is being changed or made, with `role_name` and `role_level`.
 role_edit: ?RoleEdit = null,
 role_name: ui.TextBuffer = .{},
@@ -138,6 +145,7 @@ pub fn deinit(self: *Moderation) void {
     self.knock_reason.deinit();
     self.version.deinit();
     self.role_name.deinit();
+    self.role_search.deinit();
     self.role_level.deinit();
     for (&self.level_fields) |*buffer| buffer.deinit();
     if (self.replacement) |id| gpa.free(id);
@@ -172,6 +180,7 @@ pub fn select(self: *Moderation, user_id: ?Text) void {
     if (self.member) |old| gpa.free(old);
     self.member = next;
     self.confirm = .none;
+    self.role_picker = false;
     self.reason.set("");
     self.activity = .{};
     self.counting = null;
@@ -192,7 +201,7 @@ pub fn open(self: *Moderation, c: *ui.Context, user_id: Text) void {
 
 /// Closes the innermost layer. False if there was none.
 pub fn escape(self: *Moderation) bool {
-    if (self.confirm != .none) self.confirm = .none else if (self.access != null) self.access = null else if (self.history != null) self.history = null else if (self.levels != null) self.levels = null else if (self.role_edit != null) self.role_edit = null else if (self.member != null) self.select(null) else if (self.isEdited()) self.forgetTexts() else return false;
+    if (self.role_picker) self.role_picker = false else if (self.confirm != .none) self.confirm = .none else if (self.access != null) self.access = null else if (self.history != null) self.history = null else if (self.levels != null) self.levels = null else if (self.role_edit != null) self.role_edit = null else if (self.member != null) self.select(null) else if (self.isEdited()) self.forgetTexts() else return false;
     return true;
 }
 
@@ -266,6 +275,8 @@ pub fn complete(self: *Moderation, worker: *Inbox.Worker, action: *Inbox.Action)
             if ((action.request == .invite_user or action.request == .set_ignored_user) and (self.op == null or self.op.?.id != action.id)) return false;
             if (self.op) |*op| if (op.id == action.id) {
                 if (outcome == .failed) {
+                    // The reason shows in the card.
+                    self.role_picker = false;
                     op.failure = outcome.failed.kind;
                     op.action = action.*;
                     return true;
@@ -373,6 +384,12 @@ pub const Favourite = struct { room_id: Text, on: bool };
 /// The card of the selected user, over the whole window. Only what was synced to this device, so
 /// opening it tells no server anything.
 pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, here: ?Inbox.Room, me: Text) ?Favourite {
+    const asked = self.cardPanel(c, sys, rooms, here, me);
+    if (self.role_picker) self.rolePicker(c, sys);
+    return asked;
+}
+
+fn cardPanel(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, here: ?Inbox.Room, me: Text) ?Favourite {
     const user_id = self.member orelse return null;
     const env = self.env orelse return null;
     var asked: ?Favourite = null;
@@ -382,6 +399,7 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
     ui.key(c, "user-card");
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
     defer backdrop.end();
+    if (self.role_picker) ui.access.hide(c, backdrop.index);
     const beside = c.interact(backdrop.index, .{});
     const modal = ui.div(c).column().w(@min(420, c.size.w - 32)).maxH(@max(120, c.size.h - 100)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).p(18).gap(14).scrollY().occlude();
     defer modal.end();
@@ -486,20 +504,7 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
     const box = ui.div(c).column().wFull().gap(12);
     defer box.end();
     design.hLine(c, sys.tokens.outline_variant);
-    const role = if (member.creator)
-        sys.t("Creator")
-    else if (member.level) |level| roleName(c, sys, found, level) else sys.t("Unknown");
-    const color = if (member.level) |level| if (found.role(level)) |known| known.color else null else null;
-    {
-        const row = ui.div(c).row().wFull().h(24).itemsCenter().gap(8);
-        defer row.end();
-        ui.text(c, sys.t("Role"), .{ .size = 12, .weight = .semibold });
-        ui.spacer(c);
-        const chip = ui.div(c).row().h(24).maxW(260).px(10).gap(6).itemsCenter().roundedFull().bg(sys.tokens.surface_high).border(sys.tokens.outline_variant).borderW(1);
-        if (color) |rgb| roleDot(c, sys, rgb) else design.icon(c, if (member.creator or (member.level orelse 0) >= 50) .shield else .users, 13, sys.tokens.on_surface_variant);
-        ui.text(c, role, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-        chip.end();
-    }
+    self.memberRoles(c, sys, found, member);
 
     const remove: Text = if (member.membership == .invite) sys.t("Remove invite") else sys.t("Remove from room");
     const request: @import("matrix").rooms.ModerationRequest = .{
@@ -513,16 +518,6 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
     switch (self.confirm) {
         .none, .ignore, .encrypt, .upgrade => {
             const free = !self.busy();
-            {
-                const row = ui.div(c).row().wFull().gap(8).wrapRows(8);
-                defer row.end();
-                for (member.offers) |offer| {
-                    if (design.actionButton(c, sys, c.print("role:{d}", .{offer.level}), if (offer.level < 50) .user_minus else .shield, sys.fmt(c, "Make {s}", .{roleName(c, sys, found, offer.level)}), .{ .enabled = free })) {
-                        self.confirm = .role;
-                        self.new_level = offer.level;
-                    }
-                }
-            }
             if (member.kick != .denied or member.ban != .denied) {
                 {
                     const group = ui.div(c).column().wFull().gap(6);
@@ -559,21 +554,148 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
         },
         .role => {
             // Sync can withdraw the offer while the question is open.
-            const offer = member.offer(self.new_level) orelse {
+            const offer = member.change(self.new_role.level, self.new_role.on) orelse {
                 self.confirm = .none;
                 return;
             };
             const alert = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(sys.tokens.warning_container).border(sys.tokens.warning).borderW(1);
-            ui.text(c, sys.fmt(c, "Change {s} to {s}?", .{ shown, roleName(c, sys, found, offer.level) }), .{ .size = 11, .color = sys.tokens.on_warning_container, .wrap = true });
+            ui.text(c, sys.fmt(c, "Change {s} to {s}?", .{ shown, roleName(c, sys, found, offer.result) }), .{ .size = 11, .color = sys.tokens.on_warning_container, .wrap = true });
             if (offer.irreversible) ui.text(c, sys.t("You cannot undo this."), .{ .size = 11, .color = sys.tokens.on_warning_container, .weight = .semibold, .wrap = true });
             const brow = ui.div(c).row().gap(6);
-            if (self.button(c, sys.t("Confirm role"), .primary, true)) self.submit(.member, user_id, sys.t("change the role"), .{ .set_role = .{ .room_id = env.room, .user_id = member.user_id, .level = offer.level } });
+            if (self.button(c, sys.t("Confirm role"), .primary, true)) self.submit(.member, user_id, sys.t("change the role"), .{ .set_role = .{ .room_id = env.room, .user_id = member.user_id, .level = offer.level, .on = self.new_role.on } });
             if (self.button(c, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
             brow.end();
             alert.end();
         },
     }
     self.status(c, sys, .member, user_id);
+}
+
+/// The roles of the member, each with a button that takes it away, and one that opens the list of the others.
+fn memberRoles(self: *Moderation, c: *ui.Context, sys: design.System, found: *const Client.State, member: Client.Member) void {
+    const tk = sys.tokens;
+    ui.text(c, sys.t("Roles"), .{ .size = 12, .weight = .semibold });
+    const row = ui.div(c).row().wFull().gap(6).itemsCenter().wrapRows(6);
+    defer row.end();
+    if (member.held.len == 0) {
+        const label = if (member.creator) sys.t("Creator") else if (member.level) |level| roleName(c, sys, found, level) else sys.t("Unknown");
+        const chip = memberChip(c, sys);
+        design.icon(c, if (member.creator) .shield else .users, 13, tk.on_surface_variant);
+        ui.text(c, label, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
+        chip.end();
+    }
+    for (member.held) |held| {
+        const label = roleName(c, sys, found, held.level);
+        ui.key(c, c.print("held:{d}", .{held.level}));
+        const chip = memberChip(c, sys);
+        defer chip.end();
+        roleDot(c, sys, if (found.role(held.level)) |role| role.color else null);
+        ui.text(c, label, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
+        const offer = held.take orelse continue;
+        const box = ui.div(c).size(20, 20).rounded(design.radii.sm).center().hover(tk.surface_highest).control();
+        design.icon(c, .close, 11, tk.on_surface_variant);
+        box.end();
+        ui.access.describe(c, box.index, .{ .role = .button, .label = sys.fmt(c, "Take the role {s} away", .{label}), .enabled = !self.busy() });
+        if (c.interact(box.index, .{ .focusable = true }).clicked) self.changeRole(c, sys, member, offer, false);
+    }
+    if (member.offers.len == 0) return;
+    const add = ui.div(c).size(26, 26).rounded(design.radii.sm).center().border(tk.outline_variant).borderW(1).hover(tk.surface_highest).control();
+    design.icon(c, .plus, 13, tk.on_surface_variant);
+    add.end();
+    self.role_button = add.id();
+    ui.access.describe(c, add.index, .{ .role = .button, .label = sys.t("Add a role") });
+    if (c.interact(add.index, .{ .focusable = true }).clicked) {
+        self.role_picker = true;
+        self.role_at = 0;
+        self.role_search.set("");
+        self.role_search.focus();
+        c.changed = true;
+    }
+}
+
+fn memberChip(c: *ui.Context, sys: design.System) ui.Div {
+    return ui.div(c).row().h(26).maxW(240).px(8).gap(6).itemsCenter().rounded(design.radii.sm).bg(sys.tokens.surface_high).border(sys.tokens.outline_variant).borderW(1);
+}
+
+/// Asks first only if the account could not undo it.
+fn changeRole(self: *Moderation, c: *ui.Context, sys: design.System, member: Client.Member, offer: Client.Offer, on: bool) void {
+    if (self.busy()) return;
+    c.changed = true;
+    if (offer.irreversible) {
+        self.role_picker = false;
+        self.new_role = .{ .level = offer.level, .on = on };
+        self.confirm = .role;
+        return;
+    }
+    self.submit(.member, member.user_id, sys.t("change the role"), .{ .set_role = .{ .room_id = self.env.?.room, .user_id = member.user_id, .level = offer.level, .on = on } });
+}
+
+/// The roles that the member does not have, with a search. It stays open to give several.
+fn rolePicker(self: *Moderation, c: *ui.Context, sys: design.System) void {
+    const tk = sys.tokens;
+    const found = self.state() orelse return;
+    const member = found.member orelse return;
+    const user_id = self.member orelse return;
+    if (!std.mem.eql(u8, member.user_id, user_id) or member.offers.len == 0) {
+        self.role_picker = false;
+        return;
+    }
+    const query = std.mem.trim(u8, self.role_search.text(), " ");
+    var shown: std.ArrayList(Client.Offer) = .empty;
+    for (member.offers) |offer| {
+        if (std.ascii.findIgnoreCase(roleName(c, sys, found, offer.level), query) != null) shown.append(c.alloc(), offer) catch return;
+    }
+    var chosen: ?usize = null;
+    const at_before = self.role_at;
+    if (shown.items.len > 0) {
+        self.role_at = @min(self.role_at, shown.items.len - 1);
+        const n = shown.items.len;
+        // Enter alone must not give the highest role.
+        if (design.takeListKey(c, query.len > 0 or self.role_at > 0)) |key| switch (key) {
+            .up => self.role_at = (self.role_at + n - 1) % n,
+            .down => self.role_at = (self.role_at + 1) % n,
+            .choose => chosen = self.role_at,
+        };
+    }
+    const entry_h = 34;
+    const list_h: f32 = @as(f32, @floatFromInt(std.math.clamp(shown.items.len, 1, 7))) * entry_h;
+    // What is behind cannot be reached with Tab.
+    c.focusable_ids.clearRetainingCapacity();
+    const pop = design.popover(c, sys, "role-picker", c.rects.get(self.role_button) orelse .{ .x = 0, .y = 0, .w = 0, .h = 0 }, @min(280, c.size.w - 16), list_h + 58);
+    defer pop.end();
+    const inner = ui.div(c).column().wFull().p(8).gap(6);
+    defer inner.end();
+    const before = hashOf(self.role_search.text());
+    _ = self.field(c, &self.role_search, "role-search", sys.t("Search roles"), false);
+    if (hashOf(self.role_search.text()) != before) self.role_at = 0;
+    ui.key(c, "role-list");
+    const list = ui.div(c).column().wFull().h(list_h).scrollY();
+    if (self.role_at != at_before) {
+        const top = @as(f32, @floatFromInt(self.role_at)) * entry_h;
+        const offset = c.scroll.get(list.id()) orelse 0;
+        c.scroll.put(c.gpa, list.id(), std.math.clamp(offset, top + entry_h - list_h, top)) catch {};
+    }
+    if (shown.items.len == 0) note(c, sys, sys.t("No role has this name."));
+    for (shown.items, 0..) |offer, index| {
+        const role = found.role(offer.level) orelse continue;
+        ui.key(c, c.print("role-pick:{d}", .{offer.level}));
+        const row = ui.div(c).row().wFull().h(entry_h).px(8).gap(10).itemsCenter().rounded(design.radii.sm).bg(if (index == self.role_at) tk.surface_highest else tk.surface_low).hover(tk.surface_highest).control();
+        roleDot(c, sys, role.color);
+        const label = roleName(c, sys, found, offer.level);
+        const words = ui.div(c).row().grow().minW(0);
+        ui.text(c, label, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
+        words.end();
+        ui.text(c, c.print("{d}", .{offer.level}), .{ .size = 11, .color = tk.on_surface_variant });
+        row.end();
+        ui.access.describe(c, row.index, .{ .role = .button, .label = label, .enabled = !self.busy() });
+        if (c.interact(row.index, .{}).clicked) chosen = index;
+    }
+    list.end();
+    if (pop.beside) {
+        self.role_picker = false;
+        c.changed = true;
+    }
+    if (chosen) |index| self.changeRole(c, sys, member, shown.items[index], true);
 }
 
 /// Invited users, who are not members yet, and the collapsed list of banned users.
