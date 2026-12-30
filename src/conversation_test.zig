@@ -165,6 +165,29 @@ test "a side panel never squeezes the conversation, and a picture fits its colum
     };
 }
 
+test "a message that was refused says so under its text, and goes away with Dismiss" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    app.hub.fault = .{ .match = "/send/m.room.message/", .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"synthetic\"}" };
+    const draft = ws.draftFor(room).?;
+    draft.set("refused");
+    draft.focus();
+    app.frame();
+    app.tester.key(.enter);
+    try app.waitText("Failed to send");
+    const body = app.tester.findText("refused").?;
+    const status = app.tester.findText("Failed to send").?;
+    try expect(status.y >= body.y + body.h and status.y < body.y + 60);
+    try app.click("Dismiss");
+    for (0..200) |_| {
+        app.frame();
+        if (!app.tester.hasText("refused")) break;
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake);
+    } else return error.StillThere;
+}
+
 fn count(app: *App, text: Text) usize {
     var found: usize = 0;
     for (app.tester.ctx.nodes.items) |node| if (node.content == .text and std.mem.eql(u8, node.content.text.str, text)) {

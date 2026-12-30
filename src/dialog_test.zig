@@ -124,7 +124,7 @@ test "the settings open over the conversation in every theme and width, and give
             p.shortcut(settings_key);
             try expect(ws.settings.is_open and ws.main_view == .timeline);
             // All of it is in the window.
-            for ([_]Text{ close_label, "Done", "Reset defaults", "Appearance", "Privacy" }) |label| {
+            for ([_]Text{ close_label, "Done", "Reset appearance…", "Appearance", "Privacy" }) |label| {
                 const rect = (find(t, label) orelse return error.Missing).rect;
                 try expect(rect.x >= 0 and rect.y >= 0 and rect.x + rect.w <= size[0] and rect.y + rect.h <= size[1]);
             }
