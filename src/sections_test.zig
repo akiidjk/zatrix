@@ -430,8 +430,9 @@ test "a row has its menu and its notifications at hand under the pointer, also i
     const more = if (std.mem.eql(u8, ws.selected.?, other)) "More about Zebra" else "More about Aardvark";
     var heights: [2]f32 = undefined;
     for ([_]bool{ false, true }, &heights) |compact, *height| {
-        if (compact) try app.clickLabel("Compact list");
-        try expectEqual(compact, ws.settings.compact_sidebar);
+        ws.settings.compact_sidebar = compact;
+        // The button that was clicked last would stay in view.
+        t.ctx.focus = 0;
         t.moveTo(700, 5);
         app.frame();
         height.* = listed(&app, "Zebra").?.y - listed(&app, "Aardvark").?.y;

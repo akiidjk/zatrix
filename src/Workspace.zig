@@ -3229,7 +3229,7 @@ fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
         return;
     };
     if (!self.list_menu.isOpenFor(whole_list)) return self.list_menu.close(c);
-    const Choice = enum { overview, invite, settings, leave, home, explore, section, filters, compact };
+    const Choice = enum { overview, invite, settings, leave, home, explore, section, filters };
     const in_space = space != null;
     const offers = [_]struct { bool, Choice, design.MenuEntry }{
         .{ in_space, .overview, .{ .label = sys.t("Space overview"), .icon = .spaces } },
@@ -3240,7 +3240,6 @@ fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
         .{ !in_space, .explore, .{ .label = sys.t("Explore public rooms"), .icon = .compass } },
         .{ is_live, .section, .{ .label = sys.t("New section…"), .icon = .folder, .apart = true } },
         .{ true, .filters, .{ .label = sys.t("Filters"), .icon = .filter, .on = self.settings.list_filters, .apart = true } },
-        .{ true, .compact, .{ .label = sys.t("Compact list"), .icon = .rows, .on = self.settings.compact_sidebar } },
     };
     var entries: [offers.len]design.MenuEntry = undefined;
     var choices: [offers.len]Choice = undefined;
@@ -3260,7 +3259,6 @@ fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
         .explore => self.main_view = .space_overview,
         .section => self.sections.open(c, null),
         .filters => self.toggleFilters(),
-        .compact => self.settings.compact_sidebar = !self.settings.compact_sidebar,
     }
     c.changed = true;
 }
@@ -5255,7 +5253,6 @@ fn viewPages(
                 self.trackEditId(self.query.last_id);
                 search.end();
                 if (design.iconButton(c, "sb-filters", .filter, self.settings.list_filters, system, if (self.settings.list_filters) system.t("Hide filters") else system.t("Show filters"))) self.toggleFilters();
-                if (design.iconButton(c, "sb-compact", .rows, self.settings.compact_sidebar, system, system.t("Compact list"))) self.settings.compact_sidebar = !self.settings.compact_sidebar;
             }
             if (self.settings.list_filters) {
                 const pills = ui.div(c).row().wFull().gap(4).wrapRows(4);

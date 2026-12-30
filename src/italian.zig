@@ -28,7 +28,6 @@ pub const texts = .{
     .@"Muted text" = "Testo attenuato",
     .Borders = "Bordi",
     // src/Workspace.zig
-    .@"Compact list" = "Elenco compatto",
     .Filters = "Filtri",
     .@"Go to Home" = "Vai alla Home",
     .@"Hide filters" = "Nascondi i filtri",

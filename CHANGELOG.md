@@ -41,7 +41,7 @@
 - Zatrix runs once for each data folder. Starting it again brings the window that is open to the front and hands over a link from the command line. If the running one does not answer within 10 seconds, the second start ends with an error and leaves the data alone. `--preview` and `--components` are not affected.
 - Rows of the room list have a bell and three dots while you point at them. The menu of a room has switches for **Favourited** and **Low priority**, and **Move to** for the sections.
 - Make sections of your own with **New section…** in the three dots above the room list, rename or delete them, and drag rooms and sections where you want them. A section without rooms is kept on this device only.
-- Filter the room list by unread rooms, people, rooms or mentions. A second click on a filter shows everything, and a button hides them. **Compact list** beside it, also under **Settings → Appearance**, makes the rows smaller.
+- Filter the room list by unread rooms, people, rooms or mentions. A second click on a filter shows everything, and a button hides them. **Compact room list** under **Settings → Appearance** makes the rows smaller.
 - **Home** greets you, starts a chat, a room or a Space in one click, and shows your direct messages and recent rooms.
 - An invite to a Space shows on the rail with a red mark. A click tells who invites you, to accept or decline.
 - The page of a Space uses the whole width.
