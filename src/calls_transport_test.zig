@@ -24,8 +24,10 @@ fn mailbox() !FrameMailbox {
     return .init(memory, small);
 }
 
+const some_track = 7;
+
 fn put(box: *FrameMailbox, shade: u8) !void {
-    const room = box.reserve(16, 16, 64) orelse return error.Dropped;
+    const room = box.reserve(some_track, 16, 16, 64) orelse return error.Dropped;
     @memset(room.pixels, shade);
     _ = box.commit(room);
 }
@@ -33,21 +35,21 @@ fn put(box: *FrameMailbox, shade: u8) !void {
 test "a late reader gets only the newest picture, and memory stays bounded" {
     var box = try mailbox();
     defer testing.allocator.free(box.memory);
-    try testing.expectEqual(null, box.acquire());
+    try testing.expectEqual(null, box.acquire(some_track));
     for (1..100) |shade| try put(&box, @intCast(shade));
-    var lease = box.acquire().?;
+    var lease = box.acquire(some_track).?;
     try testing.expectEqual(99, lease.generation);
     try testing.expect(std.mem.allEqual(u8, lease.bgra, 99));
     // The same picture does not come twice.
-    try testing.expectEqual(null, box.acquire());
+    try testing.expectEqual(null, box.acquire(some_track));
 
     // What is drawn stays as it is, however many follow.
     for (100..200) |shade| try put(&box, @intCast(shade));
     try testing.expect(std.mem.allEqual(u8, lease.bgra, 99));
-    var next = box.acquire().?;
+    var next = box.acquire(some_track).?;
     try testing.expectEqual(199, next.generation);
     try put(&box, 200);
-    var last = box.acquire().?;
+    var last = box.acquire(some_track).?;
     // All three slots are taken, so the writer drops its picture and does not wait.
     try testing.expectError(error.Dropped, put(&box, 201));
     lease.release();
@@ -73,10 +75,10 @@ test "a picture with impossible dimensions never reaches the screen" {
     try put(&box, 1);
     const slots: *[FrameMailbox.slot_count]FrameMailbox.Slot = @ptrCast(box.memory.ptr);
     slots[0].height = 5000;
-    try testing.expectEqual(null, box.acquire());
+    try testing.expectEqual(null, box.acquire(some_track));
     slots[1].state.store(77, .release);
     try put(&box, 2);
-    var lease = box.acquire().?;
+    var lease = box.acquire(some_track).?;
     defer lease.release();
     try testing.expectEqual(2, lease.bgra[0]);
 }
@@ -116,13 +118,13 @@ test "messages to the helper survive the way, and damaged ones are refused" {
     // The layout must not change without a new version.
     const bytes = try Protocol.encode(testing.allocator, MediaEngine.Command{ .select_device = .{ .kind = .camera, .id = "ab" } });
     defer testing.allocator.free(bytes);
-    try testing.expectEqualSlices(u8, "\x07\x00\x00\x00\x01\x01\x01\x00" ++ "\x02\x02\x00\x00\x00ab", bytes);
+    try testing.expectEqualSlices(u8, "\x07\x00\x00\x00\x02\x01\x01\x00" ++ "\x02\x02\x00\x00\x00ab", bytes);
 
     for ([_]*const [8]u8{
-        "\x01\x00\x04\x00\x01\x01\x00\x00", // Too long.
-        "\x00\x00\x00\x00\x02\x01\x00\x00", // Of another version.
-        "\x00\x00\x00\x00\x01\x09\x00\x00",
-        "\x00\x00\x00\x00\x01\x01\x00\x01",
+        "\x01\x00\x04\x00\x02\x01\x00\x00", // Too long.
+        "\x00\x00\x00\x00\x01\x01\x00\x00", // Of another version.
+        "\x00\x00\x00\x00\x02\x09\x00\x00",
+        "\x00\x00\x00\x00\x02\x01\x00\x01",
     }) |header| try testing.expectError(error.InvalidMessage, Protocol.header(header));
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -229,11 +231,11 @@ fn waitEvent(engine: MediaEngine) !MediaEngine.Event {
 
 test "a helper that crashes, lies or says nonsense ends the call and not the app" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
-    const hello = "printf '\\000\\000\\000\\000\\001\\003\\000\\000'\n";
+    const hello = "printf '\\000\\000\\000\\000\\002\\003\\000\\000'\n";
     for ([_]Text{
         "#!/bin/sh\nexit 1\n",
         "#!/bin/sh\nprintf 'garbage garbage garbage'\nsleep 60\n",
-        "#!/bin/sh\n" ++ hello ++ "printf '\\377\\377\\377\\377\\001\\002\\000\\000'\nsleep 60\n",
+        "#!/bin/sh\n" ++ hello ++ "printf '\\377\\377\\377\\377\\002\\002\\000\\000'\nsleep 60\n",
         // What it gets is no event.
         "#!/bin/sh\n" ++ hello ++ "exec cat\n",
     }) |script| {
@@ -256,7 +258,7 @@ test "a helper that crashes, lies or says nonsense ends the call and not the app
 test "events of a helper arrive, and shutdown does not wait for one that hangs" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     // `connection` of session 5 with the state `connected`.
-    var helper = try withHelper("#!/bin/sh\nprintf '\\000\\000\\000\\000\\001\\003\\000\\000\\011\\000\\000\\000\\001\\002\\005\\000\\005\\000\\000\\000\\000\\000\\000\\000\\001'\ntrap '' TERM\nsleep 60\n");
+    var helper = try withHelper("#!/bin/sh\nprintf '\\000\\000\\000\\000\\002\\003\\000\\000\\011\\000\\000\\000\\002\\002\\005\\000\\005\\000\\000\\000\\000\\000\\000\\000\\001'\ntrap '' TERM\nsleep 60\n");
     defer {
         helper.native.deinit();
         testing.allocator.destroy(helper.native);
@@ -270,7 +272,7 @@ test "events of a helper arrive, and shutdown does not wait for one that hangs" 
 
     // A picture that the helper would put into the first mailbox.
     const box = &helper.native.mailboxes[1];
-    const room = box.reserve(320, 240, 1280).?;
+    const room = box.reserve(0x101, 320, 240, 1280).?;
     @memset(room.pixels, 9);
     _ = box.commit(room);
     var lease = engine.acquire(0x101).?;
@@ -345,7 +347,7 @@ test "pictures of an adapter reach the app, with one message until it looks" {
     try testing.expectEqual(0x103, ready.track);
     try testing.expectEqual(1, ready.generation);
     try testing.expectError(error.NoEvent, nextEvent(arena.allocator(), &written));
-    var lease = app[3].acquire().?;
+    var lease = app[3].acquire(0x103).?;
     try testing.expectEqual(16, lease.width);
     try testing.expectEqual(8, lease.height);
     try testing.expectEqual(80, lease.stride);
@@ -358,8 +360,10 @@ test "pictures of an adapter reach the app, with one message until it looks" {
     try helper.put(0x103, 3);
     written = helper.output.written();
     try testing.expectEqual(3, (try nextEvent(arena.allocator(), &written)).frame_ready.generation);
-    // Nobody will look at that picture any more, as another track has the mailbox now.
+    // Another track has the mailbox now. Neither may show the picture of the other.
+    try testing.expectEqual(null, app[3].acquire(0x203));
     try helper.put(0x203, 4);
+    try testing.expectEqual(null, app[3].acquire(0x303));
     written = helper.output.written();
     _ = try nextEvent(arena.allocator(), &written);
     try testing.expectEqual(0x203, (try nextEvent(arena.allocator(), &written)).frame_ready.track);
@@ -511,7 +515,7 @@ test "an adapter gets decoded commands, and nothing of them stays in memory" {
     try testing.expectEqual(null, std.mem.find(u8, &helper.host.command_buffer, "synthetic"));
 
     // An event, a command nobody knows, and one with a part missing.
-    for ([_]Text{ "\x00\x00\x00\x00\x01\x02\x00\x00", "\x00\x00\x00\x00\x01\x01\xff\x00", "\x01\x00\x00\x00\x01\x01\x04\x00x" }) |bad| {
+    for ([_]Text{ "\x00\x00\x00\x00\x02\x02\x00\x00", "\x00\x00\x00\x00\x02\x01\xff\x00", "\x01\x00\x00\x00\x02\x01\x04\x00x" }) |bad| {
         try tmp.dir.writeFile(io, .{ .sub_path = "commands", .data = bad });
         const file = try tmp.dir.openFile(io, "commands", .{});
         defer file.close(io);
@@ -612,6 +616,43 @@ test "the preview of the real helper starts, stops and starts again" {
     }
 }
 
+test "a camera that did not open stays off until the user turns it on again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var helper: RealHelper = undefined;
+    try helper.start();
+    defer helper.deinit();
+    const engine = helper.engine();
+    try engine.submit(.{ .select_device = .{ .kind = .camera, .id = "/dev/null" } });
+    try engine.submit(.{ .open_peer = .{ .session = 1, .microphone = false, .camera = true } });
+    try engine.submit(.{ .create_offer = .{ .session = 1 } });
+    while (true) switch (try waitEvent(engine)) {
+        .permission_denied => |denied| if (denied.kind == .camera) break,
+        // Without what WebRTC needs there is no call.
+        .failed => return error.SkipZigTest,
+        else => {},
+    };
+    // The app shows it as off. Another device and the end of a hold are no reason to capture.
+    try engine.submit(.{ .select_device = .{ .kind = .camera, .id = PeerAdapter.test_device } });
+    for ([_]bool{ true, false }) |held| try engine.submit(.{ .set_hold = .{ .session = 1, .held = held } });
+    try engine.submit(.enumerate);
+    while (true) switch (try waitEvent(engine)) {
+        .devices => break,
+        .track_added => |track| try testing.expect(track.kind != .camera),
+        else => {},
+    };
+    try engine.submit(.{ .set_enabled = .{ .session = 1, .kind = .camera, .enabled = true } });
+    while (true) switch (try waitEvent(engine)) {
+        .track_added => |track| if (track.kind == .camera) break,
+        else => {},
+    };
+}
+
+/// A picture, and not only black. The last of the four bytes says nothing.
+pub fn hasColor(bgra: Text) bool {
+    for (bgra, 0..) |byte, index| if (index % 4 != 3 and byte > 100) return true;
+    return false;
+}
+
 /// One side of a call between two real helpers, and what it saw of it.
 const Side = struct {
     helper: RealHelper = undefined,
@@ -665,7 +706,7 @@ const Side = struct {
                 var lease = engine.acquire(ready.track) orelse continue;
                 defer lease.release();
                 // A picture, and not only black.
-                if (std.mem.max(u8, lease.bgra[0 .. lease.bgra.len / 4 * 4]) != 255) return error.NoPicture;
+                if (!hasColor(lease.bgra)) return error.NoPicture;
                 switch (ready.track & 0xff) {
                     0 => self.own_pictures += 1,
                     1 => self.pictures += 1,
@@ -867,22 +908,22 @@ test "the real helper refuses wrong arguments and damaged messages" {
     const handle = try std.fmt.bufPrint(&buffers[0], "{d}", .{file.handle});
     const small_handle = try std.fmt.bufPrint(&buffers[1], "{d}", .{small_file.handle});
     // Sharing the screen without a call is refused, whatever this system has.
-    const share = "\x0c\x00\x00\x00\x01\x01\x0b\x00" ++ "\x05\x00\x00\x00\x00\x00\x00\x00" ++ "\x00\x00\x00\x00";
-    const refused = "\x09\x00\x00\x00\x01\x02\x02\x00" ++ "\x05\x00\x00\x00\x00\x00\x00\x00" ++ "\x02";
+    const share = "\x0c\x00\x00\x00\x02\x01\x0b\x00" ++ "\x05\x00\x00\x00\x00\x00\x00\x00" ++ "\x00\x00\x00\x00";
+    const refused = "\x09\x00\x00\x00\x02\x02\x02\x00" ++ "\x05\x00\x00\x00\x00\x00\x00\x00" ++ "\x02";
     for ([_]struct { args: []const Text, input: Text = "", code: u8, output: Text = "" }{
         .{ .args = &.{}, .code = 2 },
-        .{ .args = &.{ "2", handle }, .code = 2 },
+        .{ .args = &.{ "1", handle }, .code = 2 },
         .{ .args = &.{ "x", handle }, .code = 2 },
-        .{ .args = &.{ "1", handle, "more" }, .code = 2 },
-        .{ .args = &.{ "1", "x" }, .code = 3 },
-        .{ .args = &.{ "1", "0" }, .code = 3 },
-        .{ .args = &.{ "1", "987" }, .code = 3 },
-        .{ .args = &.{ "1", small_handle }, .code = 3 },
+        .{ .args = &.{ "2", handle, "more" }, .code = 2 },
+        .{ .args = &.{ "2", "x" }, .code = 3 },
+        .{ .args = &.{ "2", "0" }, .code = 3 },
+        .{ .args = &.{ "2", "987" }, .code = 3 },
+        .{ .args = &.{ "2", small_handle }, .code = 3 },
         // The end of its input is the end of the app, also in the middle of a message.
-        .{ .args = &.{ "1", handle }, .input = share, .code = 0, .output = Protocol.hello ++ refused },
-        .{ .args = &.{ "1", handle }, .input = share ++ "\x09\x00", .code = 0, .output = Protocol.hello ++ refused },
-        .{ .args = &.{ "1", handle }, .input = "garbage garbage", .code = 4, .output = &Protocol.hello },
-        .{ .args = &.{ "1", handle }, .input = share ++ "\x00\x00\x00\x00\x01\x01\x63\x00", .code = 4, .output = Protocol.hello ++ refused },
+        .{ .args = &.{ "2", handle }, .input = share, .code = 0, .output = Protocol.hello ++ refused },
+        .{ .args = &.{ "2", handle }, .input = share ++ "\x09\x00", .code = 0, .output = Protocol.hello ++ refused },
+        .{ .args = &.{ "2", handle }, .input = "garbage garbage", .code = 4, .output = &Protocol.hello },
+        .{ .args = &.{ "2", handle }, .input = share ++ "\x00\x00\x00\x00\x02\x01\x63\x00", .code = 4, .output = Protocol.hello ++ refused },
     }) |case| {
         var argv: std.ArrayList(Text) = .empty;
         defer argv.deinit(testing.allocator);

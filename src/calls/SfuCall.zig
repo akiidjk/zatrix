@@ -17,12 +17,15 @@ const LiveKit = @import("LiveKit.zig");
 const PeerAdapter = @import("PeerAdapter.zig");
 const Sdp = @import("Sdp.zig");
 const WebSocket = @import("WebSocket.zig");
+const Wiping = @import("Wiping.zig");
 const SfuCall = @This();
 const Io = std.Io;
 const Text = []const u8;
 const Object = GStreamer.Object;
 const Session = PeerAdapter.Session;
-const gpa = std.heap.c_allocator;
+/// The token, addresses and names pass through it.
+var wiping: Wiping = .{ .child = std.heap.c_allocator };
+const gpa = wiping.allocator();
 const adapter = &PeerAdapter.self;
 
 /// Tracks without pictures, and pictures that nobody looks at, have no mailbox.
@@ -30,6 +33,9 @@ const no_slot = 0xff;
 /// No track of the session itself has a number like these.
 const first_track = 1 << 40;
 const max_participants = 512;
+const max_identity = 1024;
+/// So long the app has to ask for a voice that is back, before the server stops sending it.
+const unasked_ms = 2_000;
 /// The server is gone if it takes this long to take in what was sent.
 const send_timeout_ms: c_int = 15_000;
 
@@ -72,13 +78,16 @@ const Seat = struct {
     /// What the app knows it as.
     id: u64 = 0,
     slot: u8 = no_slot,
+    announced_ms: u64 = 0,
 };
 
 const Participant = struct {
     identity: []u8,
     sid: Sid,
+    /// The one before. News of it can still come after the first of `sid`.
+    old_sid: Sid = .{},
     seats: std.EnumArray(Kind, Seat) = .initFill(.{}),
-    /// Of their voice.
+    /// Of their voice, from 0 to 100.
     level: u8 = 0,
 };
 
@@ -174,6 +183,15 @@ pub fn create(session: *Session, url: Text, token: Text) !*SfuCall {
     return call;
 }
 
+/// Nothing is played or read from now on.
+pub fn end(call: *SfuCall) void {
+    call.is_over.store(true, .release);
+    for (call.participants.items) |*participant| for (&participant.seats.values) |*seat| {
+        seat.is_wanted = false;
+    };
+    call.bind();
+}
+
 /// Says goodbye, so that the others know at once. Media goes on until the pipeline ends.
 pub fn leave(call: *SfuCall) void {
     call.is_over.store(true, .release);
@@ -199,7 +217,6 @@ pub fn destroy(call: *SfuCall) void {
 }
 
 fn forgetToken(call: *SfuCall) void {
-    std.crypto.secureZero(u8, call.token);
     gpa.free(call.token);
     call.token = &.{};
 }
@@ -231,10 +248,7 @@ fn listen(call: *SfuCall) !void {
         call.socket = socket;
     }
     var message: std.ArrayList(u8) = .empty;
-    defer {
-        std.crypto.secureZero(u8, message.items);
-        message.deinit(gpa);
-    }
+    defer message.deinit(gpa);
     while (true) {
         try call.socket.?.read(gpa, &message);
         const response: LiveKit.Response = try .parse(message.items);
@@ -253,10 +267,7 @@ fn now(call: *SfuCall) u64 {
 fn send(call: *SfuCall, request: LiveKit.Request) void {
     const socket = if (call.socket) |*socket| socket else return;
     const bytes = request.encodeAlloc(gpa) catch return;
-    defer {
-        std.crypto.secureZero(u8, bytes);
-        gpa.free(bytes);
-    }
+    defer gpa.free(bytes);
     socket.write(bytes) catch {};
 }
 
@@ -332,6 +343,10 @@ pub fn tick(call: *SfuCall) void {
     call.tellMutes();
     const time = call.now();
     if (time - call.last_pong_ms > call.ping_timeout_ms) return PeerAdapter.fail(call.session, c.ZRTC_FAILURE_TRANSPORT);
+    for (call.participants.items) |*participant| {
+        const seat = participant.seats.getPtr(.microphone);
+        if (seat.is_live and !seat.is_wanted and time - seat.announced_ms > unasked_ms) call.subscribe(seat, false);
+    }
     if (time - call.last_ping_ms < call.ping_interval_ms) return;
     call.last_ping_ms = time;
     call.send(.{ .ping = time });
@@ -415,6 +430,8 @@ fn readParticipant(call: *SfuCall, news: LiveKit.Participant) !void {
     const host = adapter.host;
     const id = call.session.id;
     if (news.identity.len == 0 or call.own_sid.is(news.sid)) return;
+    // The app would never hear of such a name.
+    if (news.identity.len > max_identity or !std.unicode.utf8ValidateSlice(news.identity)) return;
     if (news.is_gone) {
         const index = call.find(news.identity) orelse return;
         // One that came back is there under a new ID before the old one goes.
@@ -431,7 +448,12 @@ fn readParticipant(call: *SfuCall, news: LiveKit.Participant) !void {
         break :index call.participants.items.len - 1;
     };
     const participant = &call.participants.items[index];
-    participant.sid = .init(news.sid);
+    if (participant.old_sid.is(news.sid)) return;
+    if (!participant.sid.is(news.sid)) {
+        participant.old_sid = participant.sid;
+        participant.sid = .init(news.sid);
+        participant.level = 0;
+    }
     for (kinds) |kind| call.readTrack(participant, kind, news.track(switch (kind) {
         .microphone => .microphone,
         .camera => .camera,
@@ -446,8 +468,8 @@ fn readTrack(call: *SfuCall, participant: *Participant, kind: Kind, track: ?Live
     const sid: Sid = if (track) |found| .init(found.sid) else .{};
     const is_new = !std.mem.eql(u8, seat.sid.get(), sid.get());
     if (is_new) {
+        call.subscribe(seat, false);
         seat.sid = sid;
-        seat.is_sent = false;
         seat.quality = null;
     }
     const is_live = sid.len > 0 and !track.?.is_muted;
@@ -469,6 +491,7 @@ fn readTrack(call: *SfuCall, participant: *Participant, kind: Kind, track: ?Live
 fn announce(call: *SfuCall, participant: *Participant, kind: Kind) void {
     const seat = participant.seats.getPtr(kind);
     call.last_track += 1;
+    seat.announced_ms = call.now();
     seat.id = first_track | call.last_track << 8 | seat.slot;
     const host = adapter.host;
     host.track_added.?(host.ctx, call.session.id, seat.id, @backingInt(kind), PeerAdapter.toC(participant.identity), false, PeerAdapter.toC(""));
@@ -549,7 +572,7 @@ fn speakersChanged(call: *SfuCall, bytes: Text) !void {
     var len: usize = 0;
     var reader = LiveKit.read(bytes);
     while (try reader.next()) |field| {
-        if (field.number != 1 or len == speakers.len) continue;
+        if (field.number != 1) continue;
         const speaker: LiveKit.Speaker = try .parse(field.text());
         for (call.participants.items) |*participant| if (participant.sid.is(speaker.sid)) {
             participant.level = speaker.level;
@@ -569,10 +592,7 @@ fn receive(call: *SfuCall, sdp: Text) !void {
     const gst = &adapter.gst.?;
     const webrtc = &gst.call.?.webrtc;
     const text = try gpa.dupeSentinel(u8, sdp, 0);
-    defer {
-        std.crypto.secureZero(u8, text);
-        gpa.free(text);
-    }
+    defer gpa.free(text);
     const offer = gst.describe(true, text.ptr) orelse return error.Failed;
     defer webrtc.gst_webrtc_session_description_free(offer);
     const parsed = Sdp.parse(text);
@@ -598,6 +618,7 @@ fn receive(call: *SfuCall, sdp: Text) !void {
 const Candidate = struct { candidate: Text, sdpMid: ?Text = null, sdpMLineIndex: ?u32 = null };
 
 fn addCandidate(call: *SfuCall, trickle: LiveKit.Response.Trickle) !void {
+    if (trickle.candidate.len > 4096) return;
     const parsed = std.json.parseFromSlice(Candidate, gpa, trickle.candidate, .{ .ignore_unknown_fields = true }) catch return;
     defer parsed.deinit();
     const names = if (trickle.is_publisher) &call.session.remote_mids else &call.subscriber_mids;
@@ -675,19 +696,22 @@ fn padAdded(_: *Object, pad: *Object, call: *SfuCall) callconv(.c) void {
         _ = core.g_signal_connect_data(sink, "handoff", &pictureCame, line, null, 0);
         core.gst_object_unref(sink);
     }
-    {
+    // Until it is known who this is.
+    PeerAdapter.setMute(player, true);
+    if (!PeerAdapter.play(session, pad, player)) {
+        if (screen == null) session.speaker_failed.store(true, .release);
+        return PeerAdapter.ignore(session, pad);
+    }
+    const old = old: {
         // `bind` finds it from now on, or has said before what to do.
         call.mutex.lockUncancelable(adapter.io);
         defer call.mutex.unlock(adapter.io);
         PeerAdapter.setMute(player, line.track == no_slot);
-        line.player = player;
-    }
-    if (PeerAdapter.play(session, pad, player)) return;
-    call.mutex.lockUncancelable(adapter.io);
-    line.player = null;
-    call.mutex.unlock(adapter.io);
-    if (screen == null) session.speaker_failed.store(true, .release);
-    PeerAdapter.ignore(session, pad);
+        defer line.player = player;
+        break :old line.player;
+    };
+    // GStreamer before 1.26 makes a new pad for each track that a line is used for.
+    if (old) |replaced| PeerAdapter.retire(session, replaced);
 }
 
 fn pictureCame(_: *Object, buffer: *Object, pad: *Object, line: *Line) callconv(.c) void {

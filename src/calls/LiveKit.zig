@@ -118,13 +118,14 @@ pub const Response = union(enum) {
     }
 };
 
-/// The last text with this number.
+/// The last description with this number. C would only see the part before a zero.
 fn textIn(bytes: Text, number: u32) Error!Text {
     var found: Text = "";
     var reader = read(bytes);
     while (try reader.next()) |field| {
         if (field.number == number) found = field.text();
     }
+    if (std.mem.findScalar(u8, found, 0) != null) return error.InvalidMessage;
     return found;
 }
 

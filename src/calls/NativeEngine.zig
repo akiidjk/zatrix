@@ -150,7 +150,7 @@ fn acquire(ctx: *anyopaque, track: MediaEngine.TrackId) ?MediaEngine.FrameLease 
     const self: *NativeEngine = @ptrCast(@alignCast(ctx));
     const index: usize = @intCast(track & 0xff);
     if (self.helper == null or index >= FrameMailbox.shared_count) return null;
-    return self.mailboxes[index].acquire();
+    return self.mailboxes[index].acquire(track);
 }
 
 fn shutdown(ctx: *anyopaque, _: Io) void {

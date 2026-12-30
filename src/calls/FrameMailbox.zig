@@ -29,7 +29,9 @@ pub const Slot = extern struct {
     stride: u32,
     /// Counts the pictures of the track from 1.
     generation: u64,
-    reserved: [40]u8,
+    /// Whose picture it is, as mailboxes are used again.
+    track: u64,
+    reserved: [32]u8,
 };
 
 comptime {
@@ -108,13 +110,14 @@ pub const Reservation = struct {
 
 /// Room for one picture, which `commit` publishes. Null drops it: it does not fit, or the reader holds
 /// too much.
-pub fn reserve(self: *FrameMailbox, width: u32, height: u32, stride: u32) ?Reservation {
+pub fn reserve(self: *FrameMailbox, track: u64, width: u32, height: u32, stride: u32) ?Reservation {
     const size = sizeOf(width, height, stride, self.capacity) orelse return null;
     const index = self.claim() orelse return null;
     const slot = &self.slots()[index];
     slot.width = width;
     slot.height = height;
     slot.stride = stride;
+    slot.track = track;
     return .{ .pixels = self.pixels(index)[0..size], .index = index };
 }
 
@@ -148,13 +151,13 @@ pub fn hasOlder(self: *const FrameMailbox) bool {
     return false;
 }
 
-/// The newest picture, unless the reader had it. What is older is dropped.
-pub fn acquire(self: *FrameMailbox) ?FrameLease {
+/// The newest picture of the track, unless the reader had it. What is older is dropped.
+pub fn acquire(self: *FrameMailbox, track: u64) ?FrameLease {
     // A writer that takes the slot in between has a newer one soon.
     var newest: ?usize = null;
     var generation = self.read;
     for (self.slots(), 0..) |*slot, index| {
-        if (slot.state.load(.acquire) != raw(.ready)) continue;
+        if (slot.state.load(.acquire) != raw(.ready) or @as(*const volatile u64, &slot.track).* != track) continue;
         const found = @as(*const volatile u64, &slot.generation).*;
         if (found > generation) {
             newest = index;
@@ -170,6 +173,11 @@ pub fn acquire(self: *FrameMailbox) ?FrameLease {
     const height = header.height;
     const stride = header.stride;
     generation = header.generation;
+    // The writer took it in between, for another track.
+    if (header.track != track) {
+        slot.state.store(raw(.ready), .release);
+        return null;
+    }
     self.read = @max(self.read, generation);
     for (self.slots()) |*other| {
         if (other.state.load(.acquire) != raw(.ready)) continue;

@@ -46,10 +46,15 @@ pub fn connect(client: *std.http.Client, url: Text, token: Text) !WebSocket {
     request.reader.state = .closing;
     if (response.head.status != .switching_protocols) return if (response.head.status.class() == .client_error) error.Refused else error.NoWebSocket;
     var headers = response.head.iterateHeaders();
-    const accepted = while (headers.next()) |header| {
-        if (std.ascii.eqlIgnoreCase(header.name, "sec-websocket-accept")) break std.mem.eql(u8, header.value, &acceptOf(&key));
-    } else false;
-    if (!accepted) return error.NoWebSocket;
+    var is_accepted = false;
+    var is_upgrade = false;
+    while (headers.next()) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, "sec-websocket-accept")) is_accepted = std.mem.eql(u8, header.value, &acceptOf(&key));
+        if (std.ascii.eqlIgnoreCase(header.name, "upgrade")) is_upgrade = std.ascii.eqlIgnoreCase(header.value, "websocket");
+        // None was asked for.
+        if (std.ascii.eqlIgnoreCase(header.name, "sec-websocket-extensions")) return error.NoWebSocket;
+    }
+    if (!is_accepted or !is_upgrade) return error.NoWebSocket;
     defer request.connection = null;
     return .{ .io = client.io, .client = client, .connection = request.connection.? };
 }
@@ -75,18 +80,17 @@ pub fn deinit(self: *WebSocket) void {
 
 /// The next message, which replaces that in `out`. Answers pings by itself. Any error is the end.
 pub fn read(self: *WebSocket, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
-    const in = self.connection.reader();
     out.clearRetainingCapacity();
     var is_inside = false;
     while (true) {
-        const head = (try in.takeArray(2)).*;
+        const head = try self.take(2);
         const opcode: Opcode = @fromBackingInt(@intCast(head[0] & 0xf));
         const is_last = head[0] & 0x80 != 0;
         // No extension was agreed on, and a server never masks.
         if (head[0] & 0x70 != 0 or head[1] & 0x80 != 0) return error.InvalidFrame;
         const len: u64 = switch (head[1]) {
-            126 => try in.takeInt(u16, .big),
-            127 => try in.takeInt(u64, .big),
+            126 => std.mem.readInt(u16, &try self.take(2), .big),
+            127 => std.mem.readInt(u64, &try self.take(8), .big),
             else => |short| short,
         };
         switch (opcode) {
@@ -94,20 +98,53 @@ pub fn read(self: *WebSocket, gpa: std.mem.Allocator, out: *std.ArrayList(u8)) !
                 if (len > 125 or !is_last) return error.InvalidFrame;
                 var buffer: [125]u8 = undefined;
                 const payload = buffer[0..@intCast(len)];
-                try in.readSliceAll(payload);
+                try self.readAll(payload);
                 if (opcode == .close) return error.Closed;
                 if (opcode == .ping) try self.writeFrame(.pong, payload);
             },
-            .text, .binary, .continuation => {
+            .binary, .continuation => {
                 if ((opcode == .continuation) != is_inside) return error.InvalidFrame;
                 is_inside = true;
                 if (len > max_message - out.items.len) return error.MessageTooLong;
-                try in.readSliceAll(try out.addManyAsSlice(gpa, @intCast(len)));
+                try self.readAll(try out.addManyAsSlice(gpa, @intCast(len)));
                 if (is_last) return;
             },
-            _ => return error.InvalidFrame,
+            // This protocol has no text.
+            .text, _ => return error.InvalidFrame,
         }
     }
+}
+
+fn take(self: *WebSocket, comptime len: usize) ![len]u8 {
+    var bytes: [len]u8 = undefined;
+    try self.readAll(&bytes);
+    return bytes;
+}
+
+fn readAll(self: *WebSocket, out: []u8) !void {
+    const in = self.connection.reader();
+    var rest = out;
+    while (rest.len > 0) {
+        if (in.bufferedLen() == 0) try self.fill(in);
+        const len = @min(rest.len, in.bufferedLen());
+        @memcpy(rest[0..len], in.buffered()[0..len]);
+        in.toss(len);
+        rest = rest[len..];
+    }
+}
+
+/// Reading a record of TLS can change the keys for writing, so nobody may write meanwhile. The wait for the
+/// record comes before that, or a silent server would block all writers.
+fn fill(self: *WebSocket, in: *Io.Reader) !void {
+    const tls = std.crypto.tls;
+    if (self.connection.protocol == .plain) return in.fillMore();
+    const raw = &self.connection.stream_reader.interface;
+    const len = std.mem.readInt(u16, (try raw.peek(tls.record_header_len))[3..5], .big);
+    if (len > tls.max_ciphertext_len) return error.InvalidFrame;
+    _ = try raw.peek(tls.record_header_len + len);
+    self.write_mutex.lockUncancelable(self.io);
+    defer self.write_mutex.unlock(self.io);
+    try in.fillMore();
 }
 
 pub fn write(self: *WebSocket, message: Text) !void {

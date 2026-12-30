@@ -40,7 +40,7 @@ Accepted on 2026-12-27 for the contract. Since 2026-12-29 direct calls on Linux 
 - `webrtcbin` cannot restart ICE, so a call does not survive a change of the network. Two offers at the same time are left to `DirectCall`, as it can hardly take one back.
 - The shared screen was tried by hand with a stand-in for the portal and a private PipeWire 1.6.12. Not tried yet: the portals of GNOME, KDE and wlroots, `ximagesrc`, and a screen shared with or by Element. macOS and Windows have none, and the sound of the screen is not sent.
 - PipeWire waits up to 30 seconds for a desktop that agrees to share and then sends nothing. The commands of the call wait with it.
-- Hold stops the capture and the playback here, and does not tell the peer. A shared screen is still captured, but not sent, as the desktop would ask again. The rate of the video is fixed at 1.2 Mbit/s, and at 2 Mbit/s for the screen.
+- Hold stops the capture and the playback here, and does not tell the peer. A shared screen is still captured, but not sent, as the desktop would ask again. The rate of the video is fixed at 1.2 Mbit/s, at 0.8 Mbit/s in rooms, and at 2 Mbit/s for the screen.
 - The oldest GStreamer that was tried is 1.24.2.
 - Shared memory exists for Linux only. macOS and Windows need their own way.
 - The sandbox of the helper, which has to allow sockets and devices.

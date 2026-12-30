@@ -361,9 +361,11 @@ fn openSession(id: u64) error{ Unavailable, OutOfMemory }!*Session {
 /// All capture and all threads of it are over when this returns.
 fn endSession(session: *Session) void {
     const gst = &self.gst.?;
-    if (session.sfu) |sfu| sfu.leave();
+    // Before the goodbye, which waits for a server that takes nothing in.
+    stopSource(session, &session.microphone);
     if (session.camera.source != null) stopCamera(session);
     endShare(session);
+    if (session.sfu) |sfu| sfu.leave();
     _ = gst.core.gst_element_set_state(session.pipeline, GStreamer.state.none);
     if (session.sfu) |sfu| sfu.destroy();
     if (session.pending) |pending| gst.call.?.webrtc.gst_webrtc_session_description_free(pending);
@@ -383,13 +385,22 @@ pub fn fail(session: *Session, reason: c.zrtc_failure_reason) void {
     if (session.is_over) return;
     session.is_over = true;
     // Nobody hears it any more, and `close` may take a while to come.
+    session.microphone.is_wanted = false;
+    session.camera.is_wanted = false;
+    if (session.sfu) |sfu| sfu.end();
     stopSource(session, &session.microphone);
     if (session.camera.source != null) stopCamera(session);
     endShare(session);
     self.host.failed.?(self.host.ctx, session.id, reason);
 }
 
+/// It must not come on later by itself, as the app shows it as off from now on.
 fn refuse(session: *Session, kind: c.zrtc_track_kind) void {
+    switch (kind) {
+        c.ZRTC_TRACK_MICROPHONE => session.microphone.is_wanted = false,
+        c.ZRTC_TRACK_CAMERA => session.camera.is_wanted = false,
+        else => {},
+    }
     self.host.permission_denied.?(self.host.ctx, session.id, kind);
 }
 
@@ -484,6 +495,9 @@ fn close(_: ?*anyopaque, id: u64) callconv(.c) void {
 fn destroy(_: ?*anyopaque) callconv(.c) void {
     self.is_ending.store(true, .release);
     if (self.watcher) |thread| thread.join();
+    // The task of a call in a room still runs.
+    lock();
+    defer unlock();
     endPreview();
     if (self.session) |session| endSession(session);
 }
@@ -565,7 +579,7 @@ fn transceiverAdded(_: *Object, transceiver: *Object, _: *Session) callconv(.c) 
 
 /// Opens what is wanted and has a sender.
 fn startSources(session: *Session) void {
-    if (session.is_held.load(.acquire)) return;
+    if (session.is_over or session.is_held.load(.acquire)) return;
     if (session.microphone.is_wanted and session.microphone.source == null and session.microphone.sender != null) startMicrophone(session);
     if (session.camera.is_wanted and session.camera.source == null and session.camera.sender != null) startCamera(session);
     if (session.screen.is_wanted and session.screen.source == null and session.screen.sender != null) startScreen(session);
@@ -1090,6 +1104,21 @@ pub fn ignore(session: *Session, pad: *Object) void {
     self.gst.?.setNumber(sink, "async", 0);
     self.gst.?.setNumber(sink, "sync", 0);
     _ = play(session, pad, sink);
+}
+
+/// Ends a player that another one replaced. No lock may be held that its threads take.
+pub fn retire(session: *Session, player: *Object) void {
+    const core = &self.gst.?.core;
+    if (core.gst_element_get_static_pad(player, "sink")) |sink| {
+        defer core.gst_object_unref(sink);
+        if (core.gst_pad_get_peer(sink)) |pad| {
+            defer core.gst_object_unref(pad);
+            _ = core.gst_pad_unlink(pad, sink);
+            ignore(session, pad);
+        }
+    }
+    _ = core.gst_element_set_state(player, GStreamer.state.none);
+    _ = core.gst_bin_remove(session.pipeline, player);
 }
 
 fn connectScreen(bin: *Object, screen: *Screen) void {

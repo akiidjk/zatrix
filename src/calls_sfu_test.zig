@@ -17,7 +17,7 @@ const Seen = struct {
     is_here: bool = false,
     tracks: std.EnumArray(Kind, ?MediaEngine.TrackId) = .initFill(null),
     pictures: std.EnumArray(Kind, usize) = .initFill(0),
-    /// The color in the middle of the last picture.
+    /// Of their voice.
     level: u8 = 0,
 };
 
@@ -92,7 +92,7 @@ const Member = struct {
                 defer lease.release();
                 for (self.others.values()) |*other| for (std.enums.values(Kind)) |kind| if (other.tracks.get(kind) == ready.track) {
                     // A picture, and not only black.
-                    if (std.mem.max(u8, lease.bgra[0 .. lease.bgra.len / 4 * 4]) != 255) return error.NoPicture;
+                    if (!@import("calls_transport_test.zig").hasColor(lease.bgra)) return error.NoPicture;
                     other.pictures.getPtr(kind).* += 1;
                 };
             },
@@ -285,6 +285,8 @@ test "three helpers meet on a real LiveKit server" {
 /// A server that knows one client. For its media it has two helpers in direct calls: `listener` gets what the
 /// client sends, and `speaker` is Ben, who sends sound and pictures.
 const FakeServer = struct {
+    const Subscription = struct { sid: [6]u8, wanted: bool };
+
     listening: std.Io.net.Server,
     task: std.Io.Future(void) = undefined,
     mutex: std.Io.Mutex = .init,
@@ -302,7 +304,7 @@ const FakeServer = struct {
     tracks: usize = 0,
     offers: usize = 0,
     mutes: std.ArrayList(bool) = .empty,
-    subscriptions: usize = 0,
+    subscriptions: std.ArrayList(Subscription) = .empty,
     has_left: bool = false,
     /// Of the listener.
     heard: bool = false,
@@ -321,6 +323,7 @@ const FakeServer = struct {
         for (self.requests.items) |bytes| testing.allocator.free(bytes);
         self.requests.deinit(testing.allocator);
         self.mutes.deinit(testing.allocator);
+        self.subscriptions.deinit(testing.allocator);
         if (self.offer) |sdp| testing.allocator.free(sdp);
     }
 
@@ -401,6 +404,24 @@ const FakeServer = struct {
         try self.answer(1, join.out.items);
     }
 
+    /// Tells of one participant, with one camera or none.
+    fn tell(self: *FakeServer, sid: Text, name: Text, camera: Text) !void {
+        var track: LiveKit.Writer = .{ .gpa = testing.allocator };
+        defer track.deinit();
+        try track.bytes(1, camera);
+        try track.int(9, @backingInt(LiveKit.Source.camera));
+        var participant: LiveKit.Writer = .{ .gpa = testing.allocator };
+        defer participant.deinit();
+        try participant.bytes(1, sid);
+        try participant.bytes(2, name);
+        try participant.int(3, 2);
+        if (camera.len > 0) try participant.bytes(4, track.out.items);
+        var update: LiveKit.Writer = .{ .gpa = testing.allocator };
+        defer update.deinit();
+        try update.bytes(1, participant.out.items);
+        try self.answer(5, update.out.items);
+    }
+
     fn describeBen(self: *FakeServer, out: *LiveKit.Writer, is_muted: bool) !void {
         try out.bytes(1, "PA_ben");
         try out.bytes(2, "ben");
@@ -449,6 +470,10 @@ const FakeServer = struct {
             .failed => self.is_unavailable = true,
             else => {},
         };
+        try self.readAll();
+    }
+
+    fn readAll(self: *FakeServer) !void {
         while (true) {
             const bytes = bytes: {
                 self.mutex.lockUncancelable(io);
@@ -502,10 +527,21 @@ const FakeServer = struct {
                 try self.answer(6, payload.out.items);
             },
             5 => if (std.mem.eql(u8, one, "TR_mic")) try self.mutes.append(testing.allocator, two.has()),
-            6 => self.subscriptions += 1,
+            6 => try self.subscriptions.append(testing.allocator, .{ .sid = one[0..6].*, .wanted = two.has() }),
             8 => self.has_left = true,
             else => {},
         }
+    }
+
+    /// Until the client changed this many subscriptions. Needs no helper but that of the client.
+    fn awaitWants(self: *FakeServer, client: *Member, count: usize) !void {
+        for (0..3000) |_| {
+            try client.step();
+            try self.readAll();
+            if (self.subscriptions.items.len >= count) return;
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        return error.Timeout;
     }
 
     /// Until `done`, for the client and both helpers. Without what WebRTC needs there is nothing to test.
@@ -517,7 +553,7 @@ const FakeServer = struct {
             if (done(context, self, client)) return;
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
         }
-        std.debug.print("connected {}, failed {}, {d} tracks, {d} offers, {d} subscriptions, heard {}, {d} pictures\n", .{ client.is_connected, client.has_failed, self.tracks, self.offers, self.subscriptions, self.heard, self.pictures });
+        std.debug.print("connected {}, failed {}, {d} tracks, {d} offers, {d} subscriptions, heard {}, {d} pictures\n", .{ client.is_connected, client.has_failed, self.tracks, self.offers, self.subscriptions.items.len, self.heard, self.pictures });
         for (client.others.keys(), client.others.values()) |name, other| std.debug.print("  {s}: {}\n", .{ name, other });
         return error.Timeout;
     }
@@ -569,7 +605,7 @@ test "a helper sends to a server and receives from it only what it asked for" {
     }
     const ben = anna.others.getPtr("ben").?;
     try testing.expectEqual(0, ben.pictures.get(.camera));
-    try testing.expectEqual(0, server.subscriptions + server.tracks);
+    try testing.expectEqual(0, server.subscriptions.items.len + server.tracks);
     try anna.want("ben", .camera, true);
     try anna.want("nobody", .camera, true);
     try server.until(&anna, ben, struct {
@@ -577,7 +613,7 @@ test "a helper sends to a server and receives from it only what it asked for" {
             return seen.pictures.get(.camera) > 5;
         }
     }.done);
-    try testing.expectEqual(1, server.subscriptions);
+    try testing.expectEqual(1, server.subscriptions.items.len);
 
     // Muted is gone, and the app has to ask again.
     for ([_]bool{ true, false }) |is_muted| {
@@ -627,6 +663,62 @@ test "a helper sends to a server and receives from it only what it asked for" {
         }
     }.done);
     try testing.expect(!anna.has_failed);
+}
+
+test "a track that replaces another is asked for instead of it, and late news of a former connection change nothing" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var server: FakeServer = undefined;
+    try server.start();
+    defer server.deinit();
+    var anna: Member = .{ .name = "anna" };
+    try anna.start();
+    defer anna.deinit();
+    const url = try server.urlAlloc();
+    defer testing.allocator.free(url);
+    try anna.connect(1, url, "synthetic");
+    for (0..3000) |_| {
+        server.mutex.lockUncancelable(io);
+        const is_there = server.socket != null;
+        server.mutex.unlock(io);
+        if (is_there) break;
+        try anna.step();
+        // Without what WebRTC needs, nobody comes.
+        if (anna.has_failed) return error.SkipZigTest;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try server.answer(1, "\x12\x0f\x0a\x07PA_anna\x12\x04anna");
+    try server.tell("PA_ben", "ben", "TR_one");
+    // Names that the app could not read must not end the helper or the call.
+    try server.tell("PA_bad", "\xff\xfe", "TR_bad");
+    try server.tell("PA_big", &@as([5000]u8, @splat('a')), "TR_big");
+    try until(&.{&anna}, &anna, struct {
+        fn done(member: *Member) !bool {
+            return (try member.see("ben")).tracks.get(.camera) != null;
+        }
+    }.done);
+    try anna.want("ben", .camera, true);
+    try server.awaitWants(&anna, 1);
+    try server.tell("PA_ben", "ben", "TR_two");
+    try server.awaitWants(&anna, 3);
+    // Ben comes back before the server noticed that he was gone.
+    try server.tell("PA_new", "ben", "TR_new");
+    try server.awaitWants(&anna, 5);
+    try server.tell("PA_ben", "ben", "");
+    try server.tell("PA_eve", "eve", "TR_eve");
+    try until(&.{&anna}, &anna, struct {
+        fn done(member: *Member) !bool {
+            return (try member.see("eve")).tracks.get(.camera) != null;
+        }
+    }.done);
+    try testing.expect((try anna.see("ben")).tracks.get(.camera) != null);
+    try testing.expect(!anna.has_failed);
+    for ([_]FakeServer.Subscription{
+        .{ .sid = "TR_one".*, .wanted = true },
+        .{ .sid = "TR_one".*, .wanted = false },
+        .{ .sid = "TR_two".*, .wanted = true },
+        .{ .sid = "TR_two".*, .wanted = false },
+        .{ .sid = "TR_new".*, .wanted = true },
+    }, server.subscriptions.items) |expected, found| try testing.expectEqualDeep(expected, found);
 }
 
 test "a server that refuses, says nonsense or goes away ends the call, and one that is silent does not block it" {
