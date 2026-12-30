@@ -577,7 +577,8 @@ fn viewThemes(self: *Settings, c: *ui.Context, sys: design.System, preset: *usiz
     for (design.presets, 0..) |p, idx| {
         ui.key(c, c.print("preset:{d}", .{idx}));
         const selected = custom.palette == null and preset.* == idx;
-        const card = ui.div(c).column().grow().p(12).gap(6).rounded(sys.radius).bg(if (selected) tk.surface_high else tk.surface_low).border(if (selected) sys.theme.accent else tk.outline_variant).borderW(if (selected) 2 else 1).hover(tk.surface_high).control();
+        const box = ui.div(c).column();
+        const card = (if (compact) box.wFull() else box.w(0).grow()).p(12).gap(6).rounded(sys.radius).bg(if (selected) tk.surface_high else tk.surface_low).border(if (selected) sys.theme.accent else tk.outline_variant).borderW(if (selected) 2 else 1).hover(tk.surface_high).control();
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
         ui.text(c, p.name, .{ .size = 13, .weight = .semibold, .color = sys.theme.text });
         dots(c, p.palette());

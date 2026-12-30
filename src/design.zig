@@ -31,6 +31,8 @@ pub const space = struct {
     pub const sidebar_default: f32 = 280;
     pub const side_panel: f32 = 320;
     pub const thread_panel: f32 = 360;
+    /// Beside a side panel, the conversation has at least this, or the panel lies over it.
+    pub const conversation_min: f32 = 400;
     pub const compact_breakpoint: f32 = 780;
 };
 

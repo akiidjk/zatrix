@@ -93,6 +93,78 @@ test "days have names, and the topic and a mention of the user show" {
     try expect(app.tester.hasText("14 novembre 2023 UTC") and app.tester.hasText("Ieri"));
 }
 
+test "a narrow window shows a thread and the details as a page, which leaves nothing behind it to reach or to read" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    ws.side_panel_open = false;
+    try app.hub.receiveAt(now(), room, carol, "m.room.message", "{\"msgtype\":\"m.text\",\"body\":\"in the thread\",\"m.relates_to\":{\"rel_type\":\"m.thread\",\"event_id\":\"$event0\"}}");
+    try app.waitText("1 reply");
+    t.resize(700, 600);
+    ws.show_room = true;
+    app.frame();
+    try app.click("1 reply");
+    try expect(t.hasText("in the thread"));
+    // Its composer is there, and the one of the room is not.
+    for (0..40) |_| {
+        t.key(.tab);
+        app.frame();
+        try expect(t.ctx.focus != ws.draftFor(room).?.last_id);
+    }
+    try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
+    const read = app.hub.count("/read_markers");
+    try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"behind the page\"}");
+    try app.waitText("behind the page");
+    for (0..150) |_| {
+        app.frame();
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake);
+    }
+    try std.testing.expectEqual(read, app.hub.count("/read_markers"));
+    app.escape();
+    try expect(!ws.side_page and !t.hasText("in the thread") and t.hasText("behind the page"));
+
+    try app.clickLabel("Side panel");
+    try expect(t.hasText("Room shortcuts"));
+    try app.clickLabel("Back");
+    try expect(!t.hasText("Room shortcuts"));
+    try app.clickLabel("More about this room");
+    try app.click("Pinned messages");
+    try expect(t.hasText("No pinned messages in this room."));
+    // It is the panel once there is room for both, and no page when that is gone again.
+    t.resize(1240, 700);
+    app.frame();
+    try expect(ws.side_panel_open and t.hasText("No pinned messages in this room.") and t.hasText("behind the page"));
+    t.resize(700, 600);
+    app.frame();
+    try expect(!t.hasText("No pinned messages in this room."));
+}
+
+test "a side panel never squeezes the conversation, and a picture fits its column" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    try app.hub.receiveAt(now(), room, bob, "m.room.message", "{\"msgtype\":\"m.image\",\"body\":\"wide.png\",\"url\":\"mxc://matrix.test/none\",\"info\":{\"w\":1600,\"h\":900,\"mimetype\":\"image/png\",\"size\":10}}");
+    try app.waitText("wide.png");
+    for ([_]f32{ 780, 800, 960, 1040, 1100, 1240 }) |width| for ([_]bool{ false, true }) |is_open| {
+        t.resize(width, 720);
+        ws.side_panel_open = is_open;
+        ws.side_panel_tab = .details;
+        app.frame();
+        app.frame();
+        const chat = t.ctx.rects.get(ws.chat_id).?;
+        try expect(chat.w >= design.space.conversation_min);
+        for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, "Save as…") or std.mem.eql(u8, item.label, "Send")) {
+            const rect = t.ctx.rects.get(item.id) orelse continue;
+            // Without the padding of the timeline.
+            if (rect.x < chat.x + chat.w) try expect(rect.x + rect.w <= chat.x + chat.w - 14);
+        };
+    };
+}
+
 fn count(app: *App, text: Text) usize {
     var found: usize = 0;
     for (app.tester.ctx.nodes.items) |node| if (node.content == .text and std.mem.eql(u8, node.content.text.str, text)) {
