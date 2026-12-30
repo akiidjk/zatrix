@@ -4,6 +4,7 @@
 
 - Releases have an installer for Windows, which needs no administrator and offers Zatrix for `matrix:` links. The program has an icon and a version now.
 - New messages show as soon as they arrive instead of up to half a second later, also in the notifications of other accounts and while the window is hidden. A window in which nothing happens is no longer drawn four times a second, which saves power most of all with many rooms.
+- Pictures, read receipts, typing and presence no longer wait up to 30 seconds after a start or a reconnect when nothing new happened in your rooms.
 - Releases have a `.deb` for Debian 12, Ubuntu 22.04 and later, and an `.rpm` for Fedora, and a `.flatpak` for the others, beside the archives.
 - On macOS, releases hold `Zatrix.app` instead of a bare binary. It has an icon, desktop notifications and opens `matrix:` links. The program is in `Zatrix.app/Contents/MacOS/zatrix`.
 - On Linux, the desktop file of Zatrix offers it for `matrix:` links in browsers and other programs.
@@ -18,6 +19,7 @@
 - Rooms with encryption can have a picture, which is not encrypted itself, and a new room can get one at once. Who can join changes only after you confirm it.
 - Saving an edit without text asks whether to delete the message.
 - **Report a bug & Feedback** in your card and the settings. No build has an address for it yet, so nothing is sent.
+- Photos no longer stop the window while you scroll: they are decoded in the background, at the size they are shown. One that turns out to be damaged says so in its place.
 - `zatrix --version` prints the version and exits.
 - A click on your name below the room list opens your card: set whether you are online, edit your profile, copy your ID, switch the account or sign out.
 - **Invite people** opens a dialog that starts with the people you know, finds others by name or Matrix ID, and stays open for the next one. The page of a Space has it at the top.
