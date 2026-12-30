@@ -223,7 +223,6 @@ pub fn view(
     user_id: []const u8,
     is_preview: bool,
     e2ee: E2EEState,
-    io: std.Io,
 ) Action {
     const tk = sys.tokens;
     const compact = c.size.w < design.space.compact_breakpoint;
@@ -368,7 +367,7 @@ pub fn view(
         .connection => if (ConnectionStates.view(c, sys, e2ee.connection)) {
             action = .retry_connection;
         },
-        .feedback => self.feedback.view(c, sys, io),
+        .feedback => self.feedback.view(c, sys),
     }
     inner.end();
     scroll.end();

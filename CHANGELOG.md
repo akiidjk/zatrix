@@ -23,7 +23,7 @@
 - Rooms with encryption can have a picture, which is not encrypted itself, and a new room can get one at once. Who can join changes only after you confirm it.
 - A new message, a typing notice or an action no longer makes Zatrix read all members of all rooms again, which took over half a second in accounts with hundreds of large rooms.
 - Saving an edit without text asks whether to delete the message.
-- **Report a bug & Feedback** in your card and the settings. No build has an address for it yet, so nothing is sent.
+- **Report a bug & Feedback** in your card and the settings writes an email to report@zatrix.org in your mail program, with what you typed and, unless you turn it off, the version and system. You send it yourself, or copy the text.
 - Photos no longer stop the window while you scroll: they are decoded in the background, at the size they are shown. One that turns out to be damaged says so in its place.
 - Very long messages no longer slow the window down, and fonts take much less memory. Encrypted files go faster on computers whose build has no hardware encryption, and opening the store no longer waits for a save.
 - Photos in a conversation appear sooner on a slow connection: a thumbnail is loaded for them, encrypted if the photo is. A click still opens the whole photo, which loads then, and **Save as…** saves it.
