@@ -55,6 +55,7 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | Manual DM toggle | Done | Mark or unmark any room as a Direct Message (`m.direct`) by hand. |
 | Ignore & block users | Done | Manage `m.ignored_user_list` to hide messages, reactions, replies, search results, invites and notifications from ignored users. |
 | Room settings & permissions | Done | History visibility (`world_readable`, `shared`, `invited`, `joined`), guest access, enable E2EE on existing rooms and fine-grained power levels. |
+| Named roles | Partial | Names and colors for the power levels of one room or Space, given to members. Missing: one set of roles for all rooms of a Space, icons, and colored names in the timeline. |
 | Knock approval queue | Done | Review, approve or reject pending knock requests for restricted rooms. |
 | Room upgrades & tombstones | Done | Upgrade room versions and follow `m.room.tombstone` links smoothly across upgraded rooms. |
 | Space ordering & suggested rooms | Done | Reorder child rooms within a Space and mark rooms as suggested. |
