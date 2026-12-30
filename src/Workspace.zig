@@ -3661,9 +3661,9 @@ fn viewSidePanel(
     if (place == .over) panel = panel.border(tk.outline_variant).borderW(1).shadowLg();
     defer panel.end();
 
-    // Tabs, as high as the room header
+    // Tabs, as high as the room header if the font leaves them room in one row
     {
-        const hdr = ui.div(c).row().wFull().h(48).px(8).itemsCenter().gap(if (place == .page) 2 else 4).bg(tk.surface_low);
+        const hdr = ui.div(c).row().wFull().px(8).py(if (place == .page) 9 else 11).itemsCenter().gap(if (place == .page) 2 else 4).wrapRows(2).bg(tk.surface_low);
         if (place == .page and design.backButton(c, sys, "sp-back", true, "")) self.closePage(c);
         if (design.tabButton(c, "sp-details", sys.t("Details"), self.side_panel_tab == .details, sys)) self.side_panel_tab = .details;
         if (design.tabButton(c, "sp-members", sys.t("Members"), self.side_panel_tab == .members, sys)) self.side_panel_tab = .members;
