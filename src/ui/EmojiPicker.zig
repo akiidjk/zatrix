@@ -230,7 +230,15 @@ fn takeMove(self: *EmojiPicker, c: *ui.Context) ?Move {
     return side;
 }
 
-pub const Result = union(enum) { none, close, chosen: Text, custom: Emotes.Image, sticker: Emotes.Image };
+pub const Result = union(enum) {
+    none,
+    close,
+    chosen: Text,
+    custom: Emotes.Image,
+    sticker: Emotes.Image,
+    /// Asked for a way to make more of what the tab has.
+    add,
+};
 
 /// Draws it at `anchor`. What is chosen lives as long as the frame.
 pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.Rect, offer: Offer) Result {
@@ -342,7 +350,7 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
             else if (query.len > 0)
                 sys.t("No sticker found")
             else
-                sys.t("Neither your account nor this room has a pack with any. Packs that you add in another Matrix app show here.");
+                sys.t("Neither your account nor this room has a pack with any. Add pictures of your own to use them here.");
             ui.text(c, text, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
             none.end();
         }
@@ -391,6 +399,8 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
                 const chosen = shown.images.items[id];
                 ui.text(c, if (self.tab == .stickers) chosen.body else c.print(":{s}:", .{chosen.shortcode}), .{ .size = sys.size(.label), .weight = .medium, .truncate = .ellipsis });
             }
+            ui.spacer(c);
+            if (ui.button(c, if (self.tab == .stickers) sys.t("Add sticker") else sys.t("Add emoji"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true }).clicked) result = .add;
         } else if (self.tones_open) {
             for (0..6) |tone| {
                 ui.key(c, c.print("tone:{d}", .{tone}));

@@ -8,6 +8,7 @@ const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Avatars = @import("Avatars.zig");
+const PackEditor = @import("PackEditor.zig");
 const LongList = @import("LongList.zig");
 const Presence = @import("Presence.zig");
 const Dialog = @import("Dialog.zig");
@@ -22,12 +23,14 @@ pub const picture_note = i18n.mark("It is never encrypted. A photo is sent as it
 
 /// What the current frame shows. Set before anything is drawn.
 pub const Env = struct {
+    io: std.Io,
     worker: *Inbox.Worker,
     room: Text,
     /// Scopes text fields, so no undo history crosses sessions or rooms.
     generation: u64,
     seen_edit_ids: *std.AutoHashMapUnmanaged(u64, void),
     avatars: *Avatars,
+    packs: *PackEditor,
     /// The Spaces that list the room.
     parents: []const Text = &.{},
     is_space: bool = false,
@@ -54,7 +57,7 @@ const Op = struct {
 };
 
 const Confirm = enum { none, ignore, kick, ban, role, encrypt, upgrade };
-pub const FullTab = enum { general, advanced, members, roles, permissions, requests, banned };
+pub const FullTab = enum { general, advanced, members, roles, permissions, requests, banned, packs };
 const thresholds = std.enums.values(Client.Threshold);
 /// What has a text field of its own that is always there.
 const texts = [_]Control{ .name, .topic, .address };
@@ -1514,9 +1517,9 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     const compact = c.size.w < design.space.compact_breakpoint;
 
     // What is open over or in the pages goes first.
-    const is_layered = self.confirm != .none or self.access != null or self.history != null or self.levels != null or self.role_edit != null or self.member != null or self.isEdited();
+    const is_layered = self.confirm != .none or self.access != null or self.history != null or self.levels != null or self.role_edit != null or self.member != null or self.isEdited() or (self.full_tab == .packs and env.packs.form != .none);
     if (is_layered and c.shortcut(.{ .key = ui.Shortcut.escape })) {
-        _ = self.escape();
+        if (!self.escape()) _ = env.packs.escape();
         c.changed = true;
     }
     var dialog = Dialog.begin(c, sys, .{
@@ -1544,6 +1547,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
         if (design.tabButton(c, "mod-m-mem", sys.t("Members and roles"), self.full_tab == .members, sys)) self.full_tab = .members;
         if (design.tabButton(c, "mod-m-roles", sys.t("Roles"), self.full_tab == .roles, sys)) self.full_tab = .roles;
         if (design.tabButton(c, "mod-m-perm", sys.t("Permissions"), self.full_tab == .permissions, sys)) self.full_tab = .permissions;
+        if (design.tabButton(c, "mod-m-packs", sys.t("Emojis and stickers"), self.full_tab == .packs, sys)) self.full_tab = .packs;
         if (has_requests and design.tabButton(c, "mod-m-req", requests_label, self.full_tab == .requests, sys)) self.full_tab = .requests;
         if (design.tabButton(c, "mod-m-ban", sys.t("Banned users"), self.full_tab == .banned, sys)) {
             self.full_tab = .banned;
@@ -1564,6 +1568,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
             .{ .tab = .members, .label = sys.t("Members and roles"), .icon = .users },
             .{ .tab = .roles, .label = sys.t("Roles"), .icon = .star },
             .{ .tab = .permissions, .label = sys.t("Permissions"), .icon = .settings },
+            .{ .tab = .packs, .label = sys.t("Emojis and stickers"), .icon = .smile },
             .{ .tab = .requests, .label = requests_label, .icon = .inbox },
             .{ .tab = .banned, .label = sys.t("Banned users"), .icon = .eye_off },
         };
@@ -1597,6 +1602,14 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     const inner = ui.div(c).column().wFull().maxW(780).gap(20);
 
     switch (self.full_tab) {
+        .packs => env.packs.view(c, sys, .{
+            .io = env.io,
+            .worker = env.worker,
+            .room_id = room.id,
+            .is_space = env.is_space,
+            .packs = room.packs,
+            .may_change = if (found) |st| st.set_packs != .denied else null,
+        }),
         .general => {
             ui.text(c, sys.t("Name and topic"), .{ .size = sys.size(.title), .weight = .semibold });
             if (found) |st| {

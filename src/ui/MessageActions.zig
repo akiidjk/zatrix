@@ -35,7 +35,7 @@ pub const Env = struct {
     members: []const Inbox.RoomMember = &.{},
     avatars: ?*@import("Avatars.zig") = null,
     /// Custom emojis, those that win first.
-    packs: [2][]const Inbox.Emotes.Pack = .{ &.{}, &.{} },
+    packs: [3][]const Inbox.Emotes.Pack = @splat(&.{}),
     messages: []const Inbox.Message,
     /// `messages` as the user sees them, after `project`.
     shown: []const Inbox.Message = &.{},
@@ -161,6 +161,8 @@ menu_at: ui.Rect = .{},
 /// What had the focus before, for Escape to give it back.
 menu_focus: u64 = 0,
 picker: EmojiPicker = .{},
+/// The picker was asked for the page that makes packs.
+wants_packs: ?EmojiPicker.Tab = null,
 /// The composer that the picker writes in, if it is open for one.
 picker_for: ?Pane = null,
 /// The emoji on its way there.
@@ -908,6 +910,7 @@ pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void 
         switch (self.picker.view(c, sys, self.menu_at, offer)) {
             .none => {},
             .close => self.closeMenu(),
+            .add => self.askPacks(),
             .chosen => |text| {
                 self.noteUse(text);
                 self.setInsert(pane, text);
@@ -940,6 +943,7 @@ pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void 
             switch (self.picker.view(c, sys, self.menu_at, .{ .packs = &env.packs })) {
                 .none => break :react false,
                 .close, .sticker => {},
+                .add => self.wants_packs = self.picker.tab,
                 .chosen => |key| self.react(m, key),
                 .custom => |image| self.react(m, image.url),
             }
@@ -951,6 +955,11 @@ pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void 
         self.closeMenu();
         c.changed = true;
     }
+}
+
+fn askPacks(self: *MessageActions) void {
+    self.wants_packs = self.picker.tab;
+    self.closeMenu();
 }
 
 fn setInsert(self: *MessageActions, pane: Pane, text: Text) void {

@@ -239,6 +239,7 @@ pub const State = struct {
     set_topic: Decision,
     set_address: Decision,
     set_avatar: Decision,
+    set_packs: Decision,
     invite: Decision,
     set_join_rule: Decision,
     redact_others: Decision,
@@ -279,6 +280,8 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
         .set_topic = try check.can(.{ .send_state = .{ .event_type = "m.room.topic" } }),
         .set_address = try check.can(.{ .send_state = .{ .event_type = "m.room.canonical_alias" } }),
         .set_avatar = try check.can(.{ .send_state = .{ .event_type = "m.room.avatar" } }),
+        // The one that a new pack gets.
+        .set_packs = try check.can(.{ .send_state = .{ .event_type = Inbox.Emotes.room_types[1] } }),
         .invite = try check.can(.{ .invite = other }),
         .set_join_rule = try check.can(.{ .send_state = .{ .event_type = "m.room.join_rules" } }),
         .redact_others = try check.can(.{ .redact = other }),

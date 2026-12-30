@@ -9,9 +9,9 @@ const Value = std.json.Value;
 // For what is read only once, so that it does not stay with the snapshot.
 const scratch = std.heap.c_allocator;
 
-const own_type = "im.ponies.user_emotes";
+pub const own_type = "im.ponies.user_emotes";
 /// The stable name comes first, and wins.
-const room_types = [_]Text{ "m.room.image_pack", "im.ponies.room_emotes" };
+pub const room_types = [_]Text{ "m.room.image_pack", "im.ponies.room_emotes" };
 const reference_types = [_]Text{ "m.image_pack.rooms", "im.ponies.emote_rooms" };
 
 /// The largest number that every JSON reader keeps.
@@ -36,6 +36,8 @@ pub const Pack = struct {
     id: Text,
     /// Null for the own pack without a name.
     name: ?Text,
+    /// The name is its own, and not that of its room.
+    is_named: bool = false,
     images: []const Image,
 };
 
@@ -125,6 +127,13 @@ fn contentIn(doc: std.json.Parsed(Value)) Value {
     return if (doc.value == .object) doc.value.object.get("content") orelse .null else .null;
 }
 
+pub const max_shortcode = 100;
+
+/// A colon would end it early, and what is empty cannot be written.
+pub fn isShortcode(text: Text) bool {
+    return text.len > 0 and text.len <= max_shortcode and std.mem.findAny(u8, text, ": \t\r\n") == null;
+}
+
 /// Null for a pack without a usable image. The result lives in the arena `a`.
 pub fn parse(a: std.mem.Allocator, content: Value, id: Text, fallback: ?Text) error{OutOfMemory}!?Pack {
     const images = object(content, "images") orelse return null;
@@ -132,8 +141,7 @@ pub fn parse(a: std.mem.Allocator, content: Value, id: Text, fallback: ?Text) er
     const usual = usage(about) orelse Usage{ true, true };
     var out: std.ArrayList(Image) = .empty;
     for (images.keys(), images.values()) |shortcode, value| {
-        // A colon would end it early, and what is empty cannot be written.
-        if (shortcode.len == 0 or shortcode.len > 100 or std.mem.findAny(u8, shortcode, ": \t\r\n") != null) continue;
+        if (!isShortcode(shortcode)) continue;
         const uri = matrix.MxcUri.parse(string(value, "url") orelse continue) catch continue;
         const emoji, const sticker = usage(value) orelse usual;
         const info: Value = if (object(value, "info")) |info| .{ .object = info } else .null;
@@ -150,8 +158,9 @@ pub fn parse(a: std.mem.Allocator, content: Value, id: Text, fallback: ?Text) er
         });
     }
     if (out.items.len == 0) return null;
-    const name = string(about, "display_name") orelse fallback;
-    return .{ .id = id, .name = if (name) |text| try a.dupe(u8, text) else null, .images = out.items };
+    const given = string(about, "display_name");
+    const name = given orelse fallback;
+    return .{ .id = id, .name = if (name) |text| try a.dupe(u8, text) else null, .is_named = given != null, .images = out.items };
 }
 
 /// Whether it is for emojis, and for stickers.

@@ -22,6 +22,7 @@ const CallSettings = @import("CallSettings.zig");
 const Spellcheck = @import("Spellcheck.zig");
 const shortcuts = @import("../shortcuts.zig");
 const Feedback = @import("Feedback.zig");
+const PackEditor = @import("PackEditor.zig");
 const Controller = @import("../calls/Controller.zig");
 const Palette = design.Palette;
 const Settings = @This();
@@ -39,6 +40,7 @@ pub const Tab = enum(usize) {
     devices = 9,
     calls = 10,
     feedback = 11,
+    packs = 12,
 
     fn label(self: Tab) []const u8 {
         return switch (self) {
@@ -54,6 +56,7 @@ pub const Tab = enum(usize) {
             .chat => i18n.mark("Chat"),
             .connection => i18n.mark("Connection"),
             .feedback => i18n.mark("Report a bug & Feedback"),
+            .packs => i18n.mark("Emojis and stickers"),
         };
     }
 
@@ -71,6 +74,7 @@ pub const Tab = enum(usize) {
             .chat => i18n.mark("Chat"),
             .connection => i18n.mark("Connection"),
             .feedback => i18n.mark("Feedback"),
+            .packs => i18n.mark("Emojis and stickers"),
         };
     }
 
@@ -88,6 +92,7 @@ pub const Tab = enum(usize) {
             .chat => .forum,
             .connection => .link,
             .feedback => .bug,
+            .packs => .smile,
         };
     }
 };
@@ -106,6 +111,9 @@ pub const E2EEState = struct {
     presence: ?*Presence = null,
     /// Set for a signed-in session.
     contacts: ?*Contacts = null,
+    /// Set for a signed-in session, like `io`.
+    packs: ?*PackEditor = null,
+    io: ?std.Io = null,
     notice: ?[]const u8 = null,
     notice_failed: bool = false,
     rooms: []const Inbox.Room = &.{},
@@ -180,7 +188,7 @@ feedback: Feedback = .{},
 /// The choices could not be written to disk.
 save_failed: bool = false,
 
-const all_tabs = [_]Tab{ .appearance, .chat, .account, .encryption, .devices, .notifications, .calls, .accessibility, .shortcuts, .privacy, .connection, .feedback };
+const all_tabs = [_]Tab{ .appearance, .chat, .packs, .account, .encryption, .devices, .notifications, .calls, .accessibility, .shortcuts, .privacy, .connection, .feedback };
 
 /// What outlives the session and the program.
 pub const Choices = struct {
@@ -240,6 +248,10 @@ pub fn view(
         self.theme_form = .none;
         c.changed = true;
     }
+    if (self.tab == .packs) if (e2ee.packs) |packs| if (packs.form != .none and c.shortcut(.{ .key = ui.Shortcut.escape })) {
+        _ = packs.escape();
+        c.changed = true;
+    };
     var dialog = Dialog.begin(c, sys, .{ .key = "settings", .title = sys.fmt(c, "Settings / {s}", .{sys.tr(self.tab.label())}), .size = .wide, .scroll = false });
 
     if (compact) {
@@ -374,6 +386,10 @@ pub fn view(
             action = .retry_connection;
         },
         .feedback => self.feedback.view(c, sys),
+        .packs => if (e2ee.packs) |packs|
+            packs.view(c, sys, .{ .io = e2ee.io.?, .worker = e2ee.worker.?, .packs = e2ee.worker.?.rooms.packs })
+        else
+            ui.text(c, sys.t("Sign in to make a pack of your own."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true }),
     }
     inner.end();
     scroll.end();

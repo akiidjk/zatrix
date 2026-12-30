@@ -48,6 +48,7 @@ const LongList = @import("ui/LongList.zig");
 const Sections = @import("ui/Sections.zig");
 const Section = Sections.Section;
 const Profile = @import("ui/Profile.zig");
+const PackEditor = @import("ui/PackEditor.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Home = @import("ui/Home.zig");
 const Settings = @import("ui/Settings.zig");
@@ -516,6 +517,7 @@ manage_tab: ?Moderation.FullTab = null,
 /// What `moderation` is about, by the hash of its ID.
 managed: u64 = 0,
 profile: Profile = .{},
+pack_editor: PackEditor = .{},
 transfers: std.ArrayList(Transfer) = .empty,
 /// Pictures that were loaded without being asked for, by the hash of their cache key.
 /// True once loaded: if the cache forgets such a picture, it may load again after it left the view.
@@ -1188,7 +1190,7 @@ fn sendTyped(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, dra
         .message => |typed| {
             var message = typed;
             // What a command wrote stays as it is.
-            if (message.style.html == null) message.style.html = Markdown.author(c.alloc(), message.body, Inbox.Emotes.emojis(c.alloc(), &.{ self.worker.rooms.packs, room.packs }) catch &.{}, message.style.msgtype == .emote) catch null;
+            if (message.style.html == null) message.style.html = Markdown.author(c.alloc(), message.body, Inbox.Emotes.emojis(c.alloc(), &self.packsIn(c.alloc(), room)) catch &.{}, message.style.msgtype == .emote) catch null;
             self.send_error = !self.echoes.send(io, &self.worker, room.id, message);
             if (self.send_error) return;
             self.follow_sent = true;
@@ -1292,6 +1294,13 @@ pub fn submitFrom(self: *Workspace, place: Notice.Place, request: Inbox.Action.R
     return id;
 }
 
+/// The custom emojis and stickers that can be used in a room, also those of the Spaces it is in.
+fn packsIn(self: *const Workspace, a: std.mem.Allocator, room: Inbox.Room) [3][]const Inbox.Emotes.Pack {
+    var of_spaces: std.ArrayList(Inbox.Emotes.Pack) = .empty;
+    for (self.worker.rooms.spaces) |space| if (space.contains(room.id)) of_spaces.appendSlice(a, space.room.packs) catch {};
+    return .{ self.worker.rooms.packs, room.packs, of_spaces.items };
+}
+
 fn submitSilentAction(self: *Workspace, id: ?u64) void {
     if (id) |aid| self.silent_action_ids.put(gpa, aid, {}) catch {};
 }
@@ -1390,6 +1399,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.report.deinit();
     self.source.close();
     self.profile.deinit();
+    if (c) |ctx| purgeEditId(ctx, self.pack_editor.name.last_id);
+    self.pack_editor.deinit();
     // What NanoUI drew can come from encrypted rooms. It is wiped once its sources are gone, as
     // NanoUI decodes again what is still shown, and in a new frame, which wipes the GPU's copy.
     if (c) |ctx| {
@@ -2173,7 +2184,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
-        if (self.invite.complete(&act) or self.new_message.complete(&act) or self.moderation.complete(&self.worker, &act) or self.profile.complete(&self.worker, &act)) {
+        if (self.invite.complete(&act) or self.new_message.complete(&act) or self.moderation.complete(&self.worker, &act) or self.profile.complete(&self.worker, &act) or self.pack_editor.complete(&self.worker, &act)) {
             any = true;
             idx += 1;
             continue;
@@ -4464,6 +4475,7 @@ fn viewSignOut(self: *Workspace, c: *ui.Context, sys: design.System, session: *c
 fn viewSettings(
     self: *Workspace,
     c: *ui.Context,
+    io: std.Io,
     system: design.System,
     session: ?*const @import("matrix").auth.Session,
     preset: *usize,
@@ -4483,6 +4495,8 @@ fn viewSettings(
         .verification = if (session != null) &self.verification else null,
         .worker = &self.worker,
         .profile = if (session != null) &self.profile else null,
+        .packs = if (session != null) &self.pack_editor else null,
+        .io = io,
         .avatars = &self.avatars,
         .calls = if (session != null) &self.calls else null,
         .presence = if (session != null) &self.presence else null,
@@ -4726,6 +4740,7 @@ pub fn view(
         const open_chat = if (findRoom(rooms, self.selected orelse "")) |room| Presence.partner(room) else null;
         self.presence.poll(&self.worker, user_id, &.{ open_chat, self.moderation.member });
     }
+    self.trackEditId(self.pack_editor.name.last_id);
     self.moderation.env = null;
     const managed = if (session != null) self.findManaged() else null;
     // It was left meanwhile.
@@ -4741,11 +4756,13 @@ pub fn view(
         var parents: std.ArrayList(Text) = .empty;
         for (spaces) |s| if (s.lists(id)) parents.append(c.alloc(), s.id) catch {};
         self.moderation.env = .{
+            .io = io,
             .worker = &self.worker,
             .room = id,
             .generation = self.session_generation,
             .seen_edit_ids = &self.seen_edit_ids,
             .avatars = &self.avatars,
+            .packs = &self.pack_editor,
             .parents = parents.items,
             .is_space = if (managed orelse inviting) |m| m.is_space else false,
         };
@@ -4848,6 +4865,11 @@ pub fn view(
     const over: u32 = @intCast(c.nodes.items.len);
     if (self.calls.isShown() and self.calls.is_full) self.call_view.view(c, system, &self.calls, &self.settings.calls) else self.call_view.devices_at = null;
     if (self.main_view == .timeline and !self.isModal()) self.message_actions.floating(c, system);
+    if (self.message_actions.wants_packs) |wanted| {
+        self.message_actions.wants_packs = null;
+        self.pack_editor.new_usage = if (wanted == .stickers) 2 else 1;
+        self.openSettings(c, .packs);
+    }
     // The timeline, the thread panel and the menu all can ask for it.
     if (self.message_actions.forward != null and !self.quick_switcher_open) self.openQuickSwitcher(c);
     if (session) |s| {
@@ -4908,7 +4930,7 @@ pub fn view(
         const loaded: ?usize = if (std.mem.eql(u8, id, self.selected orelse "")) self.reader.limit else null;
         self.export_chat.view(c, system, .{ .io = io, .root = root, .session = session.?, .worker = &self.worker, .rooms = rooms, .loaded = loaded });
     } else if (self.settings.is_open) {
-        action = self.viewSettings(c, system, session, preset, rooms, user_id, std.Io.Clock.real.now(io).toMilliseconds());
+        action = self.viewSettings(c, io, system, session, preset, rooms, user_id, std.Io.Clock.real.now(io).toMilliseconds());
     } else if (managed != null and self.managed_id != null) {
         const m = managed.?;
         // Its members, not those of the room behind.
@@ -5699,7 +5721,7 @@ fn viewPages(
             .can_send = room.tombstone == null and (!room.encrypted or ready),
             .members = room.members,
             .avatars = &self.avatars,
-            .packs = .{ self.worker.rooms.packs, room.packs },
+            .packs = self.packsIn(c.alloc(), room),
             .messages = messages,
             .compact = compact,
             .can_redact_others = if (self.moderation.state()) |found| found.redact_others != .denied else false,

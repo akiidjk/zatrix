@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Make your own emojis and stickers: **Settings → Emojis and stickers** adds pictures from files, names them, and says whether each is an emoji, a sticker or both. The settings of a room or a Space have the same page for its packs, for those whose role allows it. **Add emoji** and **Add sticker** in the picker lead there.
+- The packs of a Space can be used in its rooms.
+- The emojis that you use most come first in the picker and in the menu of a message, also after a restart and on your other devices.
+- A reaction that was taken away in an encrypted room no longer leaves "Message deleted" with "Unable to decrypt" behind.
 - The composer is one row, also in wide windows, and grows with the text. **Send** is quiet until there is something to send.
 - **Jump to latest** lies over the messages, so they no longer move when it comes and goes.
 - The cards in **Home** line up with the sections, whatever the width of the window.
