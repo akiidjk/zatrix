@@ -26,7 +26,7 @@ pub fn exercise(state: *desktop.State, tester: *ui.Tester) !void {
     try waitFor(state, tester, room, notBanned);
     try submit(state, .{ .invite_user = .{ .room_id = room, .user_id = bob } });
     try waitFor(state, tester, room, invited);
-    try submit(state, .{ .set_role = .{ .room_id = room, .user_id = bob, .role = .moderator } });
+    try submit(state, .{ .set_role = .{ .room_id = room, .user_id = bob, .level = 50 } });
     try waitFor(state, tester, room, moderator);
     try submit(state, .{ .set_room_topic = .{ .room_id = room, .topic = "probe topic" } });
     try waitFor(state, tester, room, hasTopic);
