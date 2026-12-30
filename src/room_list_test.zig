@@ -407,7 +407,7 @@ test "the quick switcher builds the rows in view, and the arrows and Tab reach t
     const window = &pair.some;
     const t = &window.tester;
     const before = t.ctx.nodes.items.len;
-    _ = t.shortcut(.{ .key = 'k', .ctrl = true });
+    _ = t.shortcut(.{ .key = 'k', .cmd = true });
     window.frame();
     try expect(window.ws.quick_switcher_open);
     try expect(t.ctx.nodes.items.len < before + 400);
@@ -449,7 +449,7 @@ test "the quick switcher builds the rows in view, and the arrows and Tab reach t
     window.frame();
     try expectEqualStrings(pair.rooms[298].id, window.ws.selected.?);
 
-    _ = t.shortcut(.{ .key = 'k', .ctrl = true });
+    _ = t.shortcut(.{ .key = 'k', .cmd = true });
     window.frame();
     // Out of the field and past the button that closes it.
     t.ctx.focus = 0;
