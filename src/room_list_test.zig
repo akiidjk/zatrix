@@ -15,13 +15,13 @@ const expectEqualStrings = std.testing.expectEqualStrings;
 
 const Node = std.meta.Child(@FieldType(@FieldType(ui.Context, "nodes"), "items"));
 
-const Window = struct {
+pub const Window = struct {
     ws: Workspace = .{},
     session: matrix.auth.Session,
     preset: usize = 0,
     tester: ui.Tester,
 
-    fn start(self: *Window, height: f32, rooms: []Inbox.Room) !void {
+    pub fn start(self: *Window, height: f32, rooms: []Inbox.Room) !void {
         self.* = .{
             .session = try .init(gpa, .{ .base_url = "https://example.org", .user_id = "@me:example.org", .access_token = "synthetic", .device_id = "DEVICE" }),
             .tester = undefined,
@@ -37,7 +37,7 @@ const Window = struct {
         self.frame();
     }
 
-    fn deinit(self: *Window) void {
+    pub fn deinit(self: *Window) void {
         self.tester.deinit();
         // The test owns them.
         self.ws.worker.rooms.items = &.{};
@@ -65,17 +65,20 @@ const Window = struct {
         design.revealFocus(c);
     }
 
-    fn frame(self: *Window) void {
+    pub fn frame(self: *Window) void {
         for (0..3) |_| self.tester.frame();
     }
 
-    /// The box that scrolls: of the room list, or of the dialog over it.
-    fn list(self: *Window) !*Node {
+    /// The box that scrolls: of the room list, of the members, or of the dialog over it.
+    pub fn list(self: *Window) !*Node {
         var found: ?*Node = null;
         for (self.tester.ctx.nodes.items) |*node| {
             if (!node.style.scroll) continue;
             if (self.ws.quick_switcher_open) {
                 if (node.style.max_height == 280) return node;
+            } else if (self.ws.managed_id != null or self.ws.side_panel_open) {
+                // The last one is the side panel, and the dialog is over it.
+                found = node;
             } else {
                 const side = if (self.ws.customization.rtl) 1000 - node.rect.x - node.rect.w else node.rect.x;
                 if (side > 50 and side < 70 and node.rect.w > 200) found = node;
@@ -92,7 +95,7 @@ const Window = struct {
         return at;
     }
 
-    fn isIn(self: *Window, box: *const Node, index: usize) bool {
+    pub fn isIn(self: *Window, box: *const Node, index: usize) bool {
         var at: u32 = @intCast(index);
         while (at != 0) {
             at = self.tester.ctx.node(at).parent;
@@ -101,7 +104,7 @@ const Window = struct {
         return false;
     }
 
-    fn scrollTo(self: *Window, offset: f32) !void {
+    pub fn scrollTo(self: *Window, offset: f32) !void {
         ui.setScrollOffset(&self.tester.ctx, (try self.list()).id, .y, offset);
         // One frame has to do.
         self.tester.frame();
@@ -113,7 +116,7 @@ const Window = struct {
         return "";
     }
 
-    fn isFocusInView(self: *Window) !bool {
+    pub fn isFocusInView(self: *Window) !bool {
         const c = &self.tester.ctx;
         const box = (try self.list()).rect;
         const rect = c.rects.get(c.focus) orelse return false;
@@ -122,7 +125,7 @@ const Window = struct {
 };
 
 /// Everything that `all` has in the view of `some` is there too, and nothing is in another place.
-fn expectSame(all: *Window, some: *Window) !void {
+pub fn expectSame(all: *Window, some: *Window) !void {
     const whole = try all.list();
     const part = try some.list();
     const offset = some.tester.ctx.scroll.get(part.id) orelse 0;
@@ -135,7 +138,7 @@ fn expectSame(all: *Window, some: *Window) !void {
         end = @max(end, at.y + at.h);
     };
     // The bottom of the padding too.
-    try std.testing.expectApproxEqAbs(@max(0, end + 6 - part.rect.h), some.tester.ctx.scroll_max.get(part.id) orelse 0, 0.6);
+    try std.testing.expectApproxEqAbs(@max(0, end + whole.style.padding.bottom - part.rect.h), some.tester.ctx.scroll_max.get(part.id) orelse 0, 0.6);
     var built: std.AutoHashMapUnmanaged(u64, void) = .empty;
     defer built.deinit(gpa);
     for (some.tester.ctx.nodes.items, 0..) |node, i| if (some.isIn(part, i)) {

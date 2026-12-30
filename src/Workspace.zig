@@ -527,6 +527,10 @@ leave_action_id: ?u64 = null,
 /// The devices of a member, in the side panel.
 devices_action_id: ?u64 = null,
 inspected_devices: ?InspectedDevices = null,
+/// The box in the side panel that shows them.
+inspected_box: u64 = 0,
+/// The member whose row in the side panel had the keyboard last, by `Moderation.hashOf`. Dialogs give it back.
+member_focus: u64 = 0,
 /// Those of the user.
 own_devices: OwnDevices = .{},
 silent_action_ids: std.AutoHashMapUnmanaged(u64, void) = .empty,
@@ -3585,7 +3589,8 @@ fn viewSidePanel(
         return;
     }
 
-    const scroll = ui.div(c).column().wFull().grow().scrollY().p(14).gap(14);
+    const panel_gap = 14;
+    const scroll = ui.div(c).column().wFull().grow().scrollY().p(14).gap(panel_gap);
     defer scroll.end();
 
     switch (self.side_panel_tab) {
@@ -3691,10 +3696,16 @@ fn viewSidePanel(
                 if (own_hit.clicked) self.moderation.open(c, user_id);
                 own.end();
 
-                var other_count: usize = 0;
-                for (room.members) |member| {
-                    if (std.mem.eql(u8, member.user_id, user_id)) continue;
-                    other_count += 1;
+                const inspected_rect = c.rects.get(self.inspected_box);
+                var others: Moderation.Others = .init(c, room.members, user_id, .{
+                    .box = scroll,
+                    .gap = panel_gap,
+                    // The padding, and the buttons with the gap before them.
+                    .around = 2 * 8 + if (crypto_ready) 6 + design.lineHeight(c, 11, .medium) + 11 else 0,
+                    .focus = self.member_focus,
+                    .larger = if (self.inspected_devices) |insp| .{ .user_id = insp.user_id, .height = if (inspected_rect) |rect| rect.h else null } else null,
+                });
+                while (others.next(c)) |member| {
                     ui.key(c, c.print("mem:{s}", .{member.user_id}));
                     const mcard = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
                     if (Moderation.person(c, sys, &self.avatars, member.user_id, member.display_name)) self.moderation.open(c, member.user_id);
@@ -3712,6 +3723,9 @@ fn viewSidePanel(
                     }
                     if (self.inspected_devices) |insp| {
                         if (std.mem.eql(u8, insp.user_id, member.user_id)) {
+                            self.inspected_box = mcard.id();
+                            // Another height moves the rows after it, so another frame follows.
+                            c.node(mcard.index).layout_dependent = true;
                             design.hLine(c, tk.outline_variant);
                             if (insp.devices.len == 0) {
                                 ui.text(c, sys.t("No devices reported."), .{ .size = 11, .color = tk.on_surface_variant });
@@ -3733,9 +3747,10 @@ fn viewSidePanel(
                         }
                     }
                     mcard.end();
+                    if (LongList.hasFocus(c, mcard.index)) self.member_focus = Moderation.hashOf(member.user_id);
                 }
                 if (self.managed_id == null) self.moderation.others(c, sys);
-                if (other_count == 0) {
+                if (others.rows.heights.len == 0) {
                     ui.text(c, sys.t("Other room members are not listed here yet."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
                 }
             }
