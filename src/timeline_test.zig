@@ -45,6 +45,7 @@ const Scene = struct {
     fn view(self: *Scene, c: *ui.Context) void {
         const root = ui.div(c).column().sizeFull().bg(c.theme.background);
         defer root.end();
+        self.ws.image_cache.poll();
         self.ws.viewTimeline(c, io, .{ .id = room, .title = "Long" }, self.all[self.from..self.to], false, "@me:test");
     }
 
@@ -274,4 +275,167 @@ test "a GIF moves only while it is seen, and nothing of it is left after the ses
     try std.testing.expectEqual(0, images.anims.players.count());
     try std.testing.expectEqual(0, images.decoded.count());
     try std.testing.expect(std.mem.allEqual(u8, images.pixels, 0));
+}
+
+/// Gives message `i` a picture of its own, which is in the cache already.
+fn givePicture(s: *Scene, i: usize, bytes: Text) !void {
+    const uri = try std.fmt.allocPrint(s.arena.allocator(), "mxc://test/p{d}", .{i});
+    s.all[i].media = .{ .msgtype = .image, .body = "photo.png", .source = .{ .plain = try matrix.MxcUri.parse(uri) } };
+    try std.testing.expect(s.ws.image_cache.put(uri, bytes, null));
+}
+
+fn testPng(width: u32, height: u32) ![]u8 {
+    const px = try gpa.alloc(u8, width * height * 4);
+    defer gpa.free(px);
+    for (px, 0..) |*byte, i| byte.* = if (i % 4 == 3) 255 else @truncate(i / 4 *% 7919 >> 5);
+    return ui.png.encode(gpa, .{ .bytes = px, .width = width, .height = height });
+}
+
+/// The longest side of the pixels of the only picture on the screen, or 0 without one. An encoded
+/// picture would be decoded while NanoUI paints, so there must be none.
+fn shownSide(t: *ui.Tester) !u32 {
+    var side: u32 = 0;
+    // Icons are images too.
+    for (t.ctx.nodes.items) |node| if (node.content == .image and node.rect.w > 60) switch (node.content.image.source) {
+        .pixels => |p| side = @max(p.width, p.height),
+        else => return error.DecodedByTheInterface,
+    };
+    return side;
+}
+
+fn waitPicture(t: *ui.Tester, side: u32) !void {
+    for (0..4000) |_| {
+        t.frame();
+        if (try shownSide(t) == side) return;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    return error.Timeout;
+}
+
+test "a photo is never decoded by the interface, and is as sharp as the screen" {
+    var s: Scene = undefined;
+    try s.init(300);
+    defer s.deinit();
+    s.all[299].body = "m299. photo";
+    const png = try testPng(1500, 900);
+    defer gpa.free(png);
+    try givePicture(&s, 299, png);
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&s, Scene.view), .{ .width = 700, .height = 600, .scale = 1 });
+    defer t.deinit();
+    try waitPicture(&t, 400);
+
+    // On a denser screen it is made anew, and until then the old one stays.
+    t.scale = 2;
+    t.text.setScale(2);
+    t.frame();
+    try std.testing.expectEqual(400, try shownSide(&t));
+    try waitPicture(&t, 800);
+    t.scale = 1;
+    t.text.setScale(1);
+    t.settle(0.1);
+    try std.testing.expectEqual(800, try shownSide(&t));
+    try std.testing.expect(s.ws.image_cache.decoding == null);
+}
+
+test "a photo that is damaged after its header says so" {
+    var s: Scene = undefined;
+    try s.init(300);
+    defer s.deinit();
+    const png = try testPng(600, 400);
+    defer gpa.free(png);
+    try givePicture(&s, 299, png[0..60]);
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&s, Scene.view), .{ .width = 700, .height = 600 });
+    defer t.deinit();
+    for (0..4000) |_| {
+        t.frame();
+        if (t.hasText("Cannot show this picture. Save it to open it elsewhere.")) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    t.settle(0.1);
+    try std.testing.expect(s.ws.image_cache.decoding == null);
+}
+
+/// Runs until every picture on the screen is decoded.
+fn settlePictures(t: *ui.Tester, s: *Scene) !void {
+    for (0..4000) |_| {
+        t.settle(0.1);
+        if (s.ws.image_cache.decoding == null) return;
+        try std.Io.sleep(io, .fromMilliseconds(2), .awake);
+    }
+    return error.Timeout;
+}
+
+test "only photos on the screen are decoded, and those stay whatever they need" {
+    for ([_]usize{ @import("ui/ImageCache.zig").max_pixel_bytes, 1 }) |cap| {
+        var s: Scene = undefined;
+        try s.init(60);
+        defer s.deinit();
+        const cache = &s.ws.image_cache;
+        cache.cap_pixel_bytes = cap;
+        // All the files stay.
+        cache.cap_bytes = 1 << 30;
+        const png = try testPng(800, 600);
+        defer gpa.free(png);
+        for (0..60) |i| try givePicture(&s, i, png);
+        var t: ui.Tester = undefined;
+        try t.init(gpa, .init(&s, Scene.view), .{ .width = 700, .height = 900, .scale = 1 });
+        defer t.deinit();
+        try settlePictures(&t, &s);
+        const at_end = cache.pixel_bytes / (400 * 300 * 4);
+        try std.testing.expect(at_end >= 2 and at_end <= 4);
+
+        const id = s.state().scroll_id;
+        for (0..30) |step| {
+            ui.setScrollOffset(&t.ctx, id, .y, ui.scrollMax(&t.ctx, id) * @as(f32, @floatFromInt(29 - step)) / 30);
+            t.frame();
+        }
+        try settlePictures(&t, &s);
+        _ = try shownSide(&t);
+        var shown: usize = 0;
+        for (t.ctx.nodes.items) |node| {
+            if (node.content == .image and node.rect.w > 60 and node.rect.y < 900 and node.rect.y + node.rect.h > 0) shown += 1;
+        }
+        try std.testing.expect(shown >= 2);
+        // Not the many that went by, but for the few that a decoder had begun.
+        const kept = cache.pixel_bytes / (400 * 300 * 4);
+        try std.testing.expect(kept >= shown and kept < 30);
+        if (cap == 1) try std.testing.expect(kept <= 5);
+        // It does not go on forever where the limit is too low for the screen.
+        for (0..10) |_| {
+            t.settle(0.1);
+            try std.testing.expect(cache.decoding == null);
+        }
+    }
+}
+
+test "a session that ends while a photo is decoded leaves nothing of it" {
+    var s: Scene = undefined;
+    try s.init(300);
+    defer s.deinit();
+    const png = try testPng(1500, 900);
+    defer gpa.free(png);
+    try givePicture(&s, 299, png);
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&s, Scene.view), .{ .width = 700, .height = 600 });
+    defer t.deinit();
+    t.settle(0.1);
+    try std.testing.expect(s.ws.image_cache.decoding != null);
+    // The cache may also forget the photo alone.
+    s.ws.image_cache.cap_entries = 0;
+    s.ws.image_cache.putBroken("other");
+    try settlePictures(&t, &s);
+    try std.testing.expectEqual(0, s.ws.image_cache.pixel_bytes);
+
+    s.ws.image_cache.cap_entries = 64;
+    try givePicture(&s, 299, png);
+    t.frame();
+    try std.testing.expect(s.ws.image_cache.decoding != null);
+    s.ws.resetSession(io, &t.ctx);
+    try std.testing.expect(s.ws.image_cache.decoding == null);
+    try std.Io.sleep(io, .fromMilliseconds(50), .awake);
+    t.settle(0.1);
+    try std.testing.expectEqual(0, s.ws.image_cache.entries.count());
+    try std.testing.expectEqual(0, s.ws.image_cache.pixel_bytes);
 }

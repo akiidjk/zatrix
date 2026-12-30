@@ -3631,13 +3631,16 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     }
 }
 
+/// Where a small picture is drawn: in the viewer from its file, and elsewhere from its pixels.
 fn pictureRect(tester: *ui.Tester, bytes: []const u8, viewer: bool) ?ui.Rect {
-    var found: ?ui.Rect = null;
-    for (tester.ctx.nodes.items) |n| if (n.content == .image and n.content.image.source == .encoded and std.mem.eql(u8, n.content.image.source.encoded, bytes)) {
-        // The viewer is drawn last.
-        if (found == null or viewer) found = n.rect;
+    const wanted = ui.decodeImage(gpa, bytes, 1024) catch return null;
+    defer wanted.deinit(gpa);
+    for (tester.ctx.nodes.items) |n| if (n.content == .image) switch (n.content.image.source) {
+        .encoded => |file| if (viewer and std.mem.eql(u8, file, bytes)) return n.rect,
+        .pixels => |p| if (!viewer and std.mem.eql(u8, p.bgra, wanted.bgra)) return n.rect,
+        else => {},
     };
-    return found;
+    return null;
 }
 
 /// The picture of the timeline opens over the window, zooms and moves there, and closes again.
@@ -5025,6 +5028,7 @@ test "encrypted media in the side panel does not repeat a per-item lock" {
         messages: [1]Inbox.Message,
 
         fn view(self: *@This(), c: *ui.Context) void {
+            self.cache.poll();
             _ = self.files.viewPanel(c, design.presets[0], &self.messages, .none, &self.cache, &self.playback, false);
         }
     };
@@ -5045,8 +5049,11 @@ test "encrypted media in the side panel does not repeat a per-item lock" {
     var key: [256]u8 = undefined;
     try std.testing.expect(scene.cache.put(ImageCache.sourceKey(&key, source).?, png, "image/png"));
     tester.ctx.changed = true;
-    tester.settle(0.1);
-    try std.testing.expect(pictureRect(&tester, png, false) != null);
+    for (0..4000) |_| {
+        tester.settle(0.1);
+        if (pictureRect(&tester, png, false) != null) break;
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
     try std.testing.expect(labelRect(&tester, "Encrypted", 0) == null);
     try std.testing.expect(!tester.hasText("Load preview") and tester.hasText("Save"));
 }
