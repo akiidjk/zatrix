@@ -455,7 +455,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             }
         }
         {
-            const bar = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
+            const bar = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12).wrapRows(8);
             ui.text(c, sys.t("Rooms in this Space"), .{ .size = sys.size(.title), .weight = .semibold });
             self.filterField(c, sys, compact);
             bar.end();
@@ -498,7 +498,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
     }
 
     {
-        const bar = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
+        const bar = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12).wrapRows(8);
         ui.text(c, sys.fmt(c, "Joined rooms ({d})", .{data.rooms.len}), .{ .size = sys.size(.title), .weight = .semibold });
         self.filterField(c, sys, compact);
         bar.end();

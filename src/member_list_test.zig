@@ -45,7 +45,7 @@ const Pair = struct {
             .title = try std.fmt.allocPrint(a, "Room {d}", .{i}),
         };
         try self.setMembers(try makeMembers(a, count));
-        try self.all.start(@floatFromInt(1000 + count * 90), &self.rooms);
+        try self.all.start(@floatFromInt(1000 + count * 120), &self.rooms);
         errdefer self.all.deinit();
         try self.some.start(700, &self.rooms);
         errdefer self.some.deinit();
