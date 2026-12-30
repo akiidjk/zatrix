@@ -1475,6 +1475,21 @@ pub fn kbdTag(c: *ui.Context, sys: System, shortcut: []const u8) void {
     ui.text(c, shortcut, .{ .size = sys.size(.caption), .weight = .medium, .color = sys.tokens.on_surface_variant });
 }
 
+/// Warns of a message whose sender or text cannot be trusted.
+pub fn trustChip(c: *ui.Context, sys: System, m: Inbox.Message) void {
+    if (m.encrypted and m.decrypted and m.trust_state != .verified and m.trust_state != .none) {
+        const label = switch (m.trust_state) {
+            .identity_changed => sys.t("Identity changed"),
+            .mismatched_sender => sys.t("Sender does not match"),
+            .unauthenticated_key => sys.t("Backup key"),
+            else => sys.t("Unverified"),
+        };
+        statusChip(c, sys, label, if (m.trust_state == .identity_changed or m.trust_state == .mismatched_sender) .danger else .warning);
+    } else if (m.encrypted and !m.decrypted and m.decrypt_error != null) {
+        statusChip(c, sys, sys.t("Unable to decrypt"), .warning);
+    }
+}
+
 pub fn tabButton(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sys: System) bool {
     ui.key(c, key_str);
     const bg = if (active) sys.tokens.surface_high else sys.tokens.surface_lowest.alpha(0);

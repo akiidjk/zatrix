@@ -72,6 +72,8 @@ name: ui.TextBuffer = .{},
 usage: usize = 0,
 /// What the page shows, and what the next pictures are for.
 tab: Tab = .emojis,
+/// Where the picture in the form goes once it is saved.
+next_tab: ?Tab = null,
 queue: ?Queue = null,
 /// The running request.
 running: ?u64 = null,
@@ -165,7 +167,11 @@ pub fn complete(self: *PackEditor, worker: *Inbox.Worker, action: *Inbox.Action)
     self.running = null;
     const failure: ?Inbox.Action.Failure.Kind = if (action.outcome.? == .failed) action.outcome.?.failed.kind else null;
     const queue = if (self.queue) |*queue| queue else {
-        if (failure) |kind| self.say(true, i18n.mark("That did not work: {s}"), .{self.locale.tr(kind.text())}) else self.form = .none;
+        if (failure) |kind| self.say(true, i18n.mark("That did not work: {s}"), .{self.locale.tr(kind.text())}) else {
+            self.form = .none;
+            if (self.next_tab) |tab| self.tab = tab;
+        }
+        self.next_tab = null;
         return true;
     };
     const file = design.clipTo(std.fs.path.basename(queue.paths[queue.next]), 60);
@@ -371,8 +377,7 @@ fn viewImage(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env, im
         const is_valid = Emotes.isShortcode(name);
         if (!is_valid) ui.text(c, sys.t("A shortcode is short, and has no spaces or colons."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
         if (self.formButtons(c, sys, idle and is_valid, enter)) {
-            // Where it is from now on.
-            if (self.usage != 0) self.tab = if (self.usage == 1) .emojis else .stickers;
+            self.next_tab = if (self.usage == 0) null else if (self.usage == 1) .emojis else .stickers;
             self.send(env, state_key, pack, .{
                 .update = .{
                     .shortcode = image.shortcode,

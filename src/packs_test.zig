@@ -173,6 +173,7 @@ test "a picture is renamed, changed and removed, and what other apps wrote stays
     retype(&app, "dog");
     try app.click("Save");
     try app.waitText("That did not work: another picture has this name");
+    try expectEqual(.emojis, ws.pack_editor.tab);
     retype(&app, ":kitty:");
     try pressLast(t, "Sticker");
     try app.click("Save");

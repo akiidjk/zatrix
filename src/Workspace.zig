@@ -1274,7 +1274,7 @@ fn createThread(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room) 
     const name = c.alloc().dupe(u8, self.threads.nameFor(text)) catch return;
     const html = Inbox.Message.threadHtml(c.alloc(), name) catch return;
     self.threads.create_failed = name.len == 0 or SlashCommands.isCommand(text) or !self.sendMessage(c, io, room, .{ .body = name, .style = .{ .html = html } });
-    if (!self.threads.create_failed) self.threads.first = self.echoes.sent.getLast().transaction_id;
+    if (!self.threads.create_failed) self.threads.expect(self.message_actions.env.?.me, room.id, self.echoes.sent.getLast().transaction_id, name);
 }
 
 /// Goes on with a new thread whose name the server has.
@@ -1284,11 +1284,18 @@ fn beginAnswers(self: *Workspace, c: *ui.Context, room_id: Text, root: Text) voi
     self.threads.restart(false);
     self.threads.name.set("");
     c.changed = true;
+    {
+        const from = self.threadDraft(room_id, new_thread) catch return;
+        const text = from.draft.buffer.text();
+        if (text.len > 0 and self.message_actions.answer(root, text)) from.draft.buffer.set("");
+    }
     // First the one that may be new, which moves the others.
     const to = self.threadDraft(room_id, root) catch return;
     const from = self.threadDraft(room_id, new_thread) catch return;
-    if (!self.message_actions.answer(root, from.draft.buffer.text())) to.draft.buffer.set(from.draft.buffer.text());
-    from.draft.buffer.set("");
+    if (from.draft.buffer.text().len > 0) {
+        to.draft.buffer.set(from.draft.buffer.text());
+        from.draft.buffer.set("");
+    }
     if (!is_watched) return;
     self.setActiveThreadRoot(root);
     to.draft.buffer.focus();
@@ -1961,7 +1968,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             if (m.edited and !m.redacted) {
                 ui.text(c, self.t("(edited)"), .{ .size = sys.size(.caption), .color = c.theme.muted });
             }
-            trustChip(c, sys, m);
+            design.trustChip(c, sys, m);
             meta.end();
             ui.key(c, "body");
             const body_wrap = ui.div(c).column().wFull().gap(4);
@@ -2023,26 +2030,13 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
     }
 }
 
-fn trustChip(c: *ui.Context, sys: design.System, m: Inbox.Message) void {
-    if (m.encrypted and m.decrypted and m.trust_state != .verified and m.trust_state != .none) {
-        const label = switch (m.trust_state) {
-            .identity_changed => sys.t("Identity changed"),
-            .mismatched_sender => sys.t("Sender does not match"),
-            .unauthenticated_key => sys.t("Backup key"),
-            else => sys.t("Unverified"),
-        };
-        design.statusChip(c, sys, label, if (m.trust_state == .identity_changed or m.trust_state == .mismatched_sender) .danger else .warning);
-    } else if (m.encrypted and !m.decrypted and m.decrypt_error != null) {
-        design.statusChip(c, sys, sys.t("Unable to decrypt"), .warning);
-    }
-}
-
 /// The line in the timeline that says who started which thread, with the way into it.
 fn viewThreadStart(self: *Workspace, c: *ui.Context, sys: design.System, members: []const Inbox.RoomMember, m: Inbox.Message, top: ?f32) void {
     const tk = sys.tokens;
     ui.key(c, "thread-start");
-    const row = ui.div(c).row().wFull().gap(12);
+    var row = ui.div(c).row().wFull().gap(12);
     defer row.end();
+    if (self.message_actions.env) |env| if (MessageActions.mentionsUser(env, m)) design.mentionMark(c, sys, &row);
     const mark = ui.div(c).row().w(if (sys.chat.avatars) 34 else 16).pt(2).justifyCenter();
     design.icon(c, .forum, 16, tk.on_surface_variant);
     mark.end();
@@ -2061,7 +2055,8 @@ fn viewThreadStart(self: *Workspace, c: *ui.Context, sys: design.System, members
             .failed => "",
         };
         if (status.len > 0) ui.text(c, status, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
-        trustChip(c, sys, m);
+        if (m.edited) ui.text(c, sys.t("(edited)"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+        design.trustChip(c, sys, m);
     }
     self.message_actions.pills(c, sys, m);
     if (self.threads.of(m)) |thread| if (ThreadView.summary(c, sys, members, thread)) self.openThread(c, thread.root_id);
@@ -2231,6 +2226,8 @@ fn restoreText(self: *Workspace, text: Echoes.Refused) void {
         gpa.free(text.room);
         gpa.free(text.body);
     }
+    // The form for the thread has it.
+    if (self.threads.refused(text.transaction_id, text.body)) return;
     self.send_error = true;
     const draft = self.draftEntryAlloc(text.room) catch return;
     const typed = draft.buffer.text();
@@ -3267,7 +3264,7 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
         while (rows.next(c)) |index| {
             const room = part.rooms[index];
             self.viewRoomRow(c, sys, room.*, is_live);
-            for (self.threadsUnder(room.id)) |thread| self.viewThreadRow(c, sys, thread);
+            for (self.threadsUnder(room.id)) |thread| self.viewThreadRow(c, sys, room.id, thread);
         }
         first += part.rooms.len;
     }
@@ -3320,7 +3317,7 @@ fn threadsUnder(self: *const Workspace, room_id: Text) []const ThreadView.Recent
     return if (std.mem.eql(u8, self.selected orelse return &.{}, room_id)) self.threads.recent.of(room_id) else &.{};
 }
 
-fn viewThreadRow(self: *Workspace, c: *ui.Context, sys: design.System, thread: ThreadView.Recent.Item) void {
+fn viewThreadRow(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, thread: ThreadView.Recent.Item) void {
     const tk = sys.tokens;
     const is_open = self.main_view == .timeline and self.showsSide(c, .threads) and std.mem.eql(u8, self.active_thread_root orelse "", thread.root_id);
     ui.key(c, c.print("thread-row:{s}", .{thread.root_id}));
@@ -3342,6 +3339,8 @@ fn viewThreadRow(self: *Workspace, c: *ui.Context, sys: design.System, thread: T
     design.countBadge(c, sys, thread.unread, 0);
     row.end();
     ui.access.describe(c, row.index, .{ .role = .button, .label = sys.fmt(c, "Thread {s}", .{thread.title}) });
+    if (LongList.hasFocus(c, line.index)) self.list_focus = Dragged.payloadOf(room_id);
+    if (ContextMenu.asked(c, row)) |at| self.openRoomMenu(c, room_id, at);
     if (!c.interact(row.index, .{ .focusable = true }).clicked) return;
     self.show_room = true;
     self.main_view = .timeline;
@@ -3705,7 +3704,7 @@ fn viewSectionMenu(self: *Workspace, c: *ui.Context, sys: design.System, section
     if (std.mem.findScalar(Sections.Kind, order, section.kind)) |here| for (order, 0..) |kind, index| {
         const is_shown = switch (kind) {
             .custom => has_own,
-            .favourites => for (rooms) |room| {
+            .favourites => !self.isFiltered() or for (rooms) |room| {
                 if (room.favourite) break true;
             } else false,
             else => true,
@@ -4009,7 +4008,7 @@ fn viewSpacesRail(
 
     {
         // Scrolls, so many Spaces cannot push the buttons below off the window.
-        const list = ui.div(c).column().maxH(@max(36, c.size.h - 264)).scrollY().itemsCenter().gap(8);
+        const list = ui.div(c).column().maxH(@max(36, c.size.h - 272)).scrollY().itemsCenter().gap(8);
         defer list.end();
         for (spaces, 0..) |space, index| {
             if (!space.top_level and !space.favourite) continue;
@@ -6303,11 +6302,13 @@ fn viewPages(
         // Also a deletion that is still on its way.
         self.playback.check(messages, self.media_reader.messages.items, self.media_reader.has_older);
         self.message_actions.env.?.shown = messages;
-        switch (self.threads.started(messages)) {
+        switch (self.threads.started(messages, s.user_id, room.id)) {
             .waiting => {},
             .failed => |transaction_id| {
                 // The form still has it all, to try again.
                 _ = self.worker.dismissOutbox(&transaction_id);
+                self.setActiveThreadRoot(null);
+                self.openSide(c, .threads);
                 c.changed = true;
             },
             .root => |root| self.beginAnswers(c, room.id, root),

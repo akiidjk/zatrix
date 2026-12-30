@@ -152,3 +152,56 @@ test "the threads of the open room are below it in the list of rooms, and a clic
     try app.waitGone("another topic");
     try expect(app.tool("Thread from bob") == null);
 }
+
+test "a new thread gets its first message also if the user looks at another room meanwhile" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.press("Threads");
+    try app.click("Create thread");
+    const ws = &app.state.workspace;
+    ws.threads.name.set("topic");
+    app.draft(plain ++ "\x1fnew").set("the first message");
+    app.tester.ctx.changed = true;
+    app.tester.settle(0);
+    const at = app.tester.findText("Create thread").?;
+    app.tester.click(at.x + 2, at.y + 2);
+    try app.open(relations.other);
+    try App.expectContains(try app.sent(2), "topic");
+    try app.waitGone("from bob");
+    try app.open(plain);
+    const first = try app.sent(3);
+    try App.expectContains(first, "\"body\":\"the first message\"");
+    try App.expectContains(first, "\"rel_type\":\"m.thread\",\"event_id\":\"$event1\"");
+    try std.testing.expectEqualStrings("", app.draft(plain ++ "\x1fnew").text());
+}
+
+test "a message that only looks like the name of a thread shows all that is in it" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const mark = "<strong data-zatrix-thread>";
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"x hidden\",\"format\":\"org.matrix.custom.html\",\"formatted_body\":\"" ++ mark ++ "x</strong> <span data-mx-spoiler>hidden</span>\"}");
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"nested\",\"format\":\"org.matrix.custom.html\",\"formatted_body\":\"" ++ mark ++ "nested</strong>\",\"m.relates_to\":{\"m.in_reply_to\":{\"event_id\":\"$event0\"}}}");
+    try app.waitText("nested");
+    try expect(!app.tester.hasText("started a thread:") and !app.tester.containsText("hidden"));
+    try expect(app.tool("Answer to " ++ bob ++ ": from bob") != null);
+}
+
+test "a reply in a thread leads to the answer in the thread, which scrolls there" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const a = app.hub.arena.allocator();
+    for (0..30) |i| try answer(&app, "$event0", try std.fmt.allocPrint(a, "answer {d}", .{i}));
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"about it\",\"m.relates_to\":{\"rel_type\":\"m.thread\",\"event_id\":\"$event0\",\"is_falling_back\":false,\"m.in_reply_to\":{\"event_id\":\"$event3\"}}}");
+    try app.waitText("31 replies");
+    try app.press("Thread from bob");
+    try app.press("Answer to " ++ bob ++ ": answer 2");
+    app.frame();
+    // The line over the reply says it too, further down.
+    const at = for (app.tester.ctx.nodes.items) |node| {
+        if (node.content == .text and node.rect.x > 780 and std.mem.eql(u8, node.content.text.str, "answer 2")) break node.rect;
+    } else return error.MissingAnswer;
+    try expect(at.y > 80 and at.y < 500 and app.tester.hasText("All threads"));
+}

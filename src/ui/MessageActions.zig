@@ -724,7 +724,11 @@ fn queue(self: *MessageActions, kind: Op.Kind, target: Text, key: Text, relation
 fn htmlOf(env: Env, a: std.mem.Allocator, body: Text, relation: ?Relations.Kind) ?Text {
     const flat = switch (relation orelse return null) {
         .reply, .thread => false,
-        .edit => |edit| std.mem.eql(u8, edit.msgtype, "m.emote"),
+        .edit => |edit| flat: {
+            // The name of a thread stays one.
+            if (find(env.messages, edit.event_id)) |m| if (m.starts_thread) return Inbox.Message.threadHtml(a, body) catch null;
+            break :flat std.mem.eql(u8, edit.msgtype, "m.emote");
+        },
         else => return null,
     };
     return Markdown.author(a, body, Inbox.Emotes.emojis(a, &env.packs) catch &.{}, flat) catch null;
@@ -929,7 +933,7 @@ fn canStartThread(env: Env, m: Inbox.Message) bool {
 }
 
 fn hasThread(m: Inbox.Message) bool {
-    return m.thread_root_id != null or m.thread_reply_count > 0;
+    return m.thread_root_id != null or m.thread_reply_count > 0 or m.starts_thread and !m.redacted;
 }
 
 fn threadLabel(sys: design.System, m: Inbox.Message) Text {

@@ -93,6 +93,8 @@ fn stampOf(input: Input) u64 {
             m.timestamp_ms orelse std.math.maxInt(u64),
             @bitCast(m.position orelse -1),
             @backingInt(m.delivery),
+            @intFromBool(m.reply_to != null),
+            @intFromBool(m.starts_thread),
         }));
     }
     return stamp;

@@ -304,7 +304,9 @@ pub const Message = struct {
 
     /// Takes over what the HTML adds to the body.
     pub fn setHtml(self: *Message, a: std.mem.Allocator, html: Text) error{OutOfMemory}!void {
-        if (std.mem.startsWith(u8, html, thread_mark)) {
+        // Only with nothing else in it, or it would hide that.
+        const is_text = self.media == null and std.mem.eql(u8, self.msgtype orelse "m.text", "m.text");
+        if (is_text and std.mem.startsWith(u8, html, thread_mark) and std.mem.eql(u8, html, try threadHtml(a, self.body))) {
             self.starts_thread = true;
             self.literal = true;
             return;
@@ -3406,6 +3408,8 @@ pub const Reader = struct {
                 }
                 msg.thread_reply_count = rel_view.threadCount(row.event_id);
             }
+            // What answers another message is no root.
+            if (msg.has_rel_type or msg.reply_to != null) msg.starts_thread = false;
             try list.append(a, msg);
         }
         if (list.items.len > 0) list.items[list.items.len - 1].covers = covers.items;
