@@ -52,6 +52,7 @@ const Core = struct {
     gst_pad_unlink: *const fn (*Object, *Object) callconv(.c) c_int,
     gst_pad_get_current_caps: *const fn (*Object) callconv(.c) ?*Object,
     gst_pad_add_probe: *const fn (*Object, c_uint, *const fn (*Object, *ProbeInfo, ?*anyopaque) callconv(.c) c_int, ?*anyopaque, ?*anyopaque) callconv(.c) c_ulong,
+    gst_caps_from_string: *const fn ([*:0]const u8) callconv(.c) ?*Object,
     gst_caps_get_structure: *const fn (*Object, c_uint) callconv(.c) ?*Structure,
     gst_structure_get_int: *const fn (*Structure, [*:0]const u8, *c_int) callconv(.c) c_int,
     gst_structure_has_field: *const fn (*Structure, [*:0]const u8) callconv(.c) c_int,

@@ -2,10 +2,10 @@
 //! has WebRTC, the devices and the media sockets. A crash of it ends a call and not the app.
 //!
 //! The helper starts with the first command that needs it. Messages go over its standard input and
-//! output (see `Protocol`), and pictures through memory that both share. It learns TURN credentials and
-//! session descriptions, but no Matrix access token.
+//! output (see `Protocol`), and pictures through memory that both share. It learns TURN credentials,
+//! session descriptions and the token for a call server, but no Matrix access token.
 //!
-//! Without the helper every command is `error.Unavailable`, and so are those of an SFU for now.
+//! Without the helper every command is `error.Unavailable`.
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
@@ -92,15 +92,13 @@ fn submit(ctx: *anyopaque, command: MediaEngine.Command) Error!void {
     const self: *NativeEngine = @ptrCast(@alignCast(ctx));
     if (self.is_closed) return error.Closed;
     if (self.path == null) return error.Unavailable;
-    switch (command) {
-        .connect_sfu, .disconnect_sfu, .set_subscription, .install_media_key => return error.Unavailable,
-        else => {},
-    }
+    // The helper cannot encrypt media, and must not look as if it did.
+    if (command == .install_media_key) return error.Unavailable;
     self.mutex.lockUncancelable(self.io);
     const is_dead = self.is_dead;
     self.mutex.unlock(self.io);
     if (self.helper == null or is_dead) switch (command) {
-        .enumerate, .select_device, .preview, .open_peer => {
+        .enumerate, .select_device, .preview, .open_peer, .connect_sfu => {
             self.stop();
             // Before there is a helper, as one that ends at once has to end this call.
             self.follow(command);
@@ -125,8 +123,9 @@ fn submit(ctx: *anyopaque, command: MediaEngine.Command) Error!void {
 fn follow(self: *NativeEngine, command: MediaEngine.Command) void {
     switch (command) {
         .open_peer => |peer| self.session = peer.session,
+        .connect_sfu => |sfu| self.session = sfu.session,
         .preview => |wanted| self.session = if (wanted.enabled) 0 else null,
-        .close => self.session = null,
+        .close, .disconnect_sfu => self.session = null,
         else => {},
     }
 }

@@ -20,7 +20,7 @@ extern "C" {
 #endif
 
 /* The low byte of a track ID is the number of the mailbox for its pictures. One from here on has none. */
-#define ZRTC_TRACK_SLOTS 8
+#define ZRTC_TRACK_SLOTS 20
 
 typedef enum { ZRTC_DEVICE_MICROPHONE, ZRTC_DEVICE_SPEAKER, ZRTC_DEVICE_CAMERA } zrtc_device_kind;
 typedef enum { ZRTC_TRACK_MICROPHONE, ZRTC_TRACK_CAMERA, ZRTC_TRACK_SCREEN } zrtc_track_kind;

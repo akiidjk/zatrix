@@ -26,7 +26,7 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | --- | --- | --- |
 | Voice calls (1:1) | Experimental | Work on Linux between two Zatrix helpers on one computer, in every room of two. Not tried yet with Element, a real TURN server or real devices at both ends, and missing on macOS and Windows, see [ADR 3](adr/003-realtime-media.md). 1:1 audio calls using SDK VoIP signaling (`m.call.*`, TURN) with media transport, microphone/speaker selection, mute and hold. |
 | Video calls (1:1) | Experimental | The same state as voice calls. The screen can be shared on Linux. 1:1 video calls on top of voice calls with camera capture, video toggle, screen sharing and full-window or PiP layout. |
-| Video rooms | Experimental | Signaling and interface are there and tested with a fake media engine, for call rooms and for the call of any other room. No build has working media yet, and nothing was tried with a live Synapse, LiveKit or Element Call. Persistent group voice/video rooms (MatrixRTC / Element Call: MSC3401, MSC4143 `m.call.member`) with participant grid and screen sharing. Still missing: the media helper in the app, and end-to-end encryption of the media, without which encrypted rooms are refused. |
+| Video rooms | Experimental | Work on Linux through a LiveKit server on the same computer, for call rooms and for the call of any other room. Not tried yet with a live Synapse, Element Call or real devices, and missing on macOS and Windows. Persistent group voice/video rooms (MatrixRTC / Element Call: MSC3401, MSC4143 `m.call.member`) with participant grid and screen sharing. Still missing: end-to-end encryption of the media, without which encrypted rooms are refused. |
 
 ### Messaging & timeline
 

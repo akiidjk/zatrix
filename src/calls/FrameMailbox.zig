@@ -12,8 +12,8 @@ pub const max_side = 4096;
 pub const alignment = 64;
 
 /// The memory that Zatrix shares with a media helper has this many mailboxes. The low byte of a track ID
-/// is the number of its mailbox.
-pub const shared_count = 8;
+/// is the number of its mailbox. The grid shows up to 16 people, and there are shared screens.
+pub const shared_count = 20;
 /// Of a picture of 1920 x 1080. Memory that is never written costs nothing.
 pub const shared_capacity = 1920 * 1080 * 4;
 const shared_stride = std.mem.alignForward(usize, sizeFor(shared_capacity), 64 * 1024);
