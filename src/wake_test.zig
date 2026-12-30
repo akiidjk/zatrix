@@ -45,10 +45,9 @@ const Main = struct {
     }
 };
 
-/// As a window does: a frame, and then sleep until a wake or until the view wants the next one.
-fn turn(app: *App) void {
+/// As a window does after a frame: sleeps until a wake or until the view wants the next one.
+fn sleep(app: *App) void {
     const t = &app.tester;
-    t.frame();
     const wait_s: f64 = if (t.ctx.animating) 0.016 else @min(t.ctx.frame_in_hidden orelse 60, 60);
     const began = std.Io.Timestamp.now(io, .awake);
     _ = Main.run(&app.accounts, @intFromFloat(@max(1, wait_s * 1000)));
@@ -78,8 +77,10 @@ fn isQuiet(app: *App) bool {
 fn until(app: *App, isDone: *const fn (*App) bool) !void {
     const began = std.Io.Timestamp.now(io, .awake);
     while (began.untilNow(io, .awake).toSeconds() < 25) {
-        turn(app);
+        app.tester.frame();
+        // Before the sleep, as nothing wakes an app that has just become quiet.
         if (isDone(app)) return;
+        sleep(app);
     }
     return error.Timeout;
 }
