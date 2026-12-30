@@ -493,9 +493,16 @@ test "a role is made, given to a member, renamed and deleted" {
     moderation.role_edit = .{ .level = 25, .color = helper.color };
     moderation.role_name.set("Guide");
     app.frame();
+    try app.click("Own color");
+    moderation.picker.text.set("");
+    moderation.picker.text.focus();
+    app.frame();
+    app.tester.typeText("#1af");
+    app.frame();
     try app.click("Save role");
     try app.waitText("25 · Guide");
     try app.waitGone("Save role");
+    try expectEqual(0x11aaff, moderation.state().?.role(25).?.color.?);
     moderation.role_edit = .{ .level = 25, .color = null };
     app.frame();
     // Escape closes the form first.

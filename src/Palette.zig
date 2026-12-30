@@ -77,6 +77,13 @@ pub fn isReadable(self: Palette) bool {
     return true;
 }
 
+/// Whether buttons, checks and the focus can be told from what is under them. The ready-made accents
+/// go down to 2.4 on light themes. The text on a button follows `inkOn`.
+pub fn showsAccent(self: Palette) bool {
+    for ([_]Part{ .background, .sidebar, .card }) |under| if (contrast(self.get(.accent), self.get(under)) < 2) return false;
+    return true;
+}
+
 pub fn write(self: Palette, out: *std.Io.Writer) std.Io.Writer.Error!void {
     for (self.colors, 0..) |color, i| try out.print("{s}#{X:0>6}", .{ if (i > 0) " " else "", color });
 }

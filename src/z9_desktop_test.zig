@@ -459,6 +459,7 @@ test "every control of the preview has a name, a stop for Tab, a place in the wi
                 Screen.away(ws, &p.tester, "design");
             }
             for (std.enums.values(Settings.Tab)) |tab| {
+                ws.settings.picks_accent = true;
                 ws.settings.tab = tab;
                 p.shortcut(settings_key);
                 var name: [64]u8 = undefined;

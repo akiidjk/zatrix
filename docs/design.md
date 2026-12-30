@@ -34,7 +34,7 @@ Group adjacent messages by author. Preserve the reading anchor when history or m
 
 ## Input and accessibility
 
-Use Ctrl+K for quick switching, Ctrl+Shift+P for commands, Ctrl+F to find in the open conversation or search elsewhere, and Ctrl+, for preferences. Adapt to Command on macOS. Escape dismisses the active layer and restores focus. Arrow Up edits the previous message only in an empty composer outside IME composition. Keep send shortcuts configurable.
+Use Ctrl+K for quick switching, Ctrl+Shift+P for commands, Ctrl+F to find in the open conversation or search elsewhere, and Ctrl+, for preferences. A new one goes into `shortcuts.Action`, which gives it a place in the list of the settings and in tooltips (`design.tipKeys`). Adapt to Command on macOS. Escape dismisses the active layer and restores focus. Arrow Up edits the previous message only in an empty composer outside IME composition. Keep send shortcuts configurable.
 
 What can be clicked is at least `space.target_min` (24 px) high, except links within a text. Ask before a button changes many settings at once, and say which.
 

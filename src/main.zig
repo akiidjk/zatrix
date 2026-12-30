@@ -1189,6 +1189,7 @@ test {
     _ = @import("spellcheck_test.zig");
     _ = @import("timeline_test.zig");
     _ = @import("conversation_test.zig");
+    _ = @import("sidebars_test.zig");
     _ = @import("thumbnails_test.zig");
     _ = @import("media_player_test.zig");
     _ = @import("playback_test.zig");
@@ -3377,13 +3378,19 @@ test "the colors of a theme can be changed, saved, shared and imported" {
     }.call;
 
     try clickInSettings(&tester, "Accent");
-    settings.hex_input.set("#2e9e6");
-    tester.ctx.changed = true;
-    tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Six hex digits, like #0B100E.") and custom.palette == null);
-    settings.hex_input.set("2e9e6b");
-    tester.ctx.changed = true;
-    tester.settle(0.2);
+    const typeHex = struct {
+        fn call(t: *ui.Tester, picker: *@TypeOf(settings.picker), text: []const u8) void {
+            picker.text.set("");
+            picker.text.focus();
+            t.settle(0.2);
+            t.typeText(text);
+            t.key(.enter);
+            t.settle(0.2);
+        }
+    }.call;
+    typeHex(&tester, &settings.picker, "#2e");
+    try std.testing.expect(tester.hasText("Write it like #2F6 or #2F6FED.") and custom.palette == null);
+    typeHex(&tester, &settings.picker, "2e9e6b");
     var expected = before;
     expected.colors[@backingInt(design.Palette.Part.accent)] = 0x2e9e6b;
     try std.testing.expectEqual(expected, custom.palette.?);
@@ -3395,9 +3402,16 @@ test "the colors of a theme can be changed, saved, shared and imported" {
     design.cycleTheme(&tester.ctx, &state.gallery.preset, custom);
     tester.settle(0.2);
     try std.testing.expect(custom.palette == null and state.gallery.preset == 1);
-    try std.testing.expectEqual(design.Palette.toHex(design.presets[1].theme.accent), design.Palette.parseColor(settings.hex_input.text()).?);
+    try std.testing.expectEqual(design.Palette.toHex(design.presets[1].theme.accent), design.Palette.parseColor(settings.picker.text.text()).?);
     try clickInSettings(&tester, "Emerald");
     try std.testing.expect(custom.palette == null and custom.accent_swatch != 0);
+    // An accent of one's own is chosen beside the ready-made ones, and one that hardly shows is said to.
+    try clickInSettings(&tester, "Own color");
+    try std.testing.expect(settings.part == null and !tester.hasText("The accent is hard to see on these backgrounds."));
+    typeHex(&tester, &settings.picker, "#eee");
+    try std.testing.expectEqual(0xeeeeee, custom.palette.?.colors[@backingInt(design.Palette.Part.accent)]);
+    try std.testing.expect(tester.hasText("The accent is hard to see on these backgrounds."));
+    try std.testing.expect(design.Palette.contrast(tester.ctx.theme.accent, tester.ctx.theme.accent_text) >= 4.5);
     state.gallery.preset = 0;
     custom.* = .{ .palette = own };
     tester.ctx.changed = true;
@@ -4940,7 +4954,7 @@ test "a lock marks what is encrypted, and nothing says that a room is not" {
     try std.testing.expect(textRect(&tester, "Encrypted", main_area) == null);
     try std.testing.expect(labelRect(&tester, "Encrypted", main_area) != null);
     // The panel has one too.
-    try std.testing.expect(labelRect(&tester, "Encrypted", 1000) != null);
+    try std.testing.expect(labelRect(&tester, "Encrypted", 1300 - design.space.thread_panel) != null);
 
     state.workspace.main_view = .space_overview;
     tester.ctx.changed = true;

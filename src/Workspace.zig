@@ -53,6 +53,8 @@ const PackEditor = @import("ui/PackEditor.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Home = @import("ui/Home.zig");
 const Settings = @import("ui/Settings.zig");
+const Sidebars = @import("ui/Sidebars.zig");
+const shortcuts = @import("shortcuts.zig");
 const EncryptionSetup = @import("ui/EncryptionSetup.zig");
 const Devices = @import("ui/Devices.zig");
 const OwnDevices = @import("ui/OwnDevices.zig");
@@ -404,6 +406,9 @@ last_space_room: std.StringHashMapUnmanaged([]u8) = .empty,
 side_panel_open: bool = false,
 /// The same panel as a page over the conversation, in a window too narrow for both.
 side_page: bool = false,
+sidebars: Sidebars = .{},
+/// A combination of keys pressed one of the buttons at the composer, which are drawn later in the frame.
+pressed: ?shortcuts.Action = null,
 /// How wide the messages can be, as of the last frame.
 column_w: f32 = std.math.floatMax(f32),
 side_panel_tab: SideTab = .details,
@@ -1638,6 +1643,7 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     self.setActiveThreadRoot(null);
     self.threads.roomChanged();
     self.message_actions.roomChanged();
+    self.pressed = null;
     self.moderation.roomChanged();
 }
 
@@ -2794,6 +2800,10 @@ fn composerField(self: *Workspace) u64 {
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     // Escape gives it up.
     if (ui.dragging(c) != null) return;
+    // A room where nobody can write has no button for it.
+    if (c.input.shortcut != null) self.pressed = null;
+    // In a call from everywhere, as nobody should have to look for it.
+    if (self.isInCall() and shortcuts.Action.mute.isPressed(c)) return self.perform(c, .mute);
     if (!self.hasDialog() and self.call_view.keys(c, &self.calls)) return;
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
     if (self.moderation.person_menu.user != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.moderation.person_menu.close(c);
@@ -2834,9 +2844,14 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.main_view = .timeline;
             self.show_room = false;
         }
+        self.settings.sidebars.is_list_hidden = false;
         self.query.focus();
     } else if (c.shortcut(.{ .key = 'f', .cmd = true })) {
         self.openFind(c);
+    } else if (shortcuts.Action.help.isPressed(c)) {
+        self.perform(c, .help);
+    } else if (!self.isModal() and self.actPressed(c)) {
+        return;
     } else if (!self.settings.is_open and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         if (self.quick_switcher_open) {
             self.quick_switcher_open = false;
@@ -2867,6 +2882,73 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             c.focus = 0;
         }
     }
+}
+
+fn actPressed(self: *Workspace, c: *ui.Context) bool {
+    for (std.enums.values(shortcuts.Action)) |action| if (action != .mute and action.isPressed(c)) {
+        self.perform(c, action);
+        return true;
+    };
+    return false;
+}
+
+fn isInCall(self: *const Workspace) bool {
+    return self.calls.call.isLive() or self.rtc != null and self.rtc.?.session.isActive();
+}
+
+/// What a combination of keys does. Those for the open room need one.
+fn perform(self: *Workspace, c: *ui.Context, action: shortcuts.Action) void {
+    c.changed = true;
+    const is_narrow = c.size.w < design.space.compact_breakpoint;
+    switch (action) {
+        .room_list => if (is_narrow) {
+            // It is a page of its own there.
+            self.show_room = self.main_view == .timeline and !self.show_room and self.selected != null;
+            self.main_view = .timeline;
+        } else {
+            self.settings.sidebars.is_list_hidden = !self.settings.sidebars.is_list_hidden;
+        },
+        .notifications => self.main_view = if (self.main_view == .notifications) .timeline else .notifications,
+        .new_message => if (self.worker.ready) self.new_message.open(c, ""),
+        .help => self.openSettings(c, .shortcuts),
+        .mute => if (self.calls.call.isLive()) {
+            self.calls.setMuted(!self.calls.call.muted);
+        } else if (self.rtc) |*host| host.session.setMicrophone(!host.session.microphone),
+        .side_panel, .members, .threads, .pinned, .emoji, .upload, .mark_read => {
+            const room = self.selected orelse return;
+            const was_shown = self.main_view == .timeline and (!is_narrow or self.show_room);
+            self.main_view = .timeline;
+            self.show_room = true;
+            switch (action) {
+                .side_panel => if (was_shown and self.sidePlace(c) != .closed) self.closeSide() else self.openSide(c, self.side_panel_tab),
+                .members, .threads, .pinned => {
+                    const tab: SideTab = switch (action) {
+                        .members => .members,
+                        .threads => .threads,
+                        else => .pinned,
+                    };
+                    if (was_shown) self.toggleSide(c, tab) else self.openSide(c, tab);
+                },
+                .mark_read => {
+                    // Its end is in view then, which is what counts as read.
+                    if (self.room_states.getPtr(room)) |state| state.list.scrollToEnd(c);
+                    self.unmark(room);
+                },
+                else => self.pressed = action,
+            }
+        },
+    }
+}
+
+/// Clicks the next button, which has the key `key`, if `action` asked for it.
+fn pressKey(self: *Workspace, c: *ui.Context, key: Text, action: shortcuts.Action) void {
+    if (self.pressed != action) return;
+    ui.key(c, key);
+    const button = c.peekId(null);
+    // What it opens goes beside it, so it must have a place first.
+    if (c.rects.get(button) == null) return c.frameIn(0);
+    self.pressed = null;
+    c.a11yPress(button);
 }
 
 /// Alt+Up and Alt+Down go through the rooms of the list, with Shift only through those with something new.
@@ -3405,7 +3487,7 @@ fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
         };
         return self.list_menu.close(c);
     }
-    const Choice = enum { overview, invite, settings, leave, home, explore, section, read, filters, compact };
+    const Choice = enum { overview, invite, settings, leave, home, explore, section, read, filters };
     const in_space = space != null;
     const offers = [_]struct { bool, Choice, design.MenuEntry }{
         .{ in_space, .overview, .{ .label = sys.t("Space overview"), .icon = .spaces } },
@@ -3417,7 +3499,6 @@ fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
         .{ is_live, .section, .{ .label = sys.t("New section…"), .icon = .folder, .apart = true } },
         .{ is_live and !in_space, .read, .{ .label = sys.t("Mark all as read"), .icon = .check_circle } },
         .{ true, .filters, .{ .label = sys.t("Filters"), .icon = .filter, .on = self.settings.list_filters, .apart = true } },
-        .{ true, .compact, .{ .label = sys.t("Compact list"), .icon = .rows, .on = self.settings.compact_sidebar } },
     };
     var entries: [offers.len]design.MenuEntry = undefined;
     var choices: [offers.len]Choice = undefined;
@@ -3438,7 +3519,6 @@ fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
         .section => self.sections.open(c, null),
         .read => self.markAllRead(c, rooms),
         .filters => self.toggleFilters(),
-        .compact => self.settings.compact_sidebar = !self.settings.compact_sidebar,
     }
     c.changed = true;
 }
@@ -3806,7 +3886,7 @@ fn viewSpacesRail(
 
     {
         // Scrolls, so many Spaces cannot push the buttons below off the window.
-        const list = ui.div(c).column().maxH(@max(36, c.size.h - 220)).scrollY().itemsCenter().gap(8);
+        const list = ui.div(c).column().maxH(@max(36, c.size.h - 264)).scrollY().itemsCenter().gap(8);
         defer list.end();
         for (spaces, 0..) |space, index| {
             if (!space.top_level and !space.favourite) continue;
@@ -3850,35 +3930,35 @@ fn viewSpacesRail(
         self.room_filter = if (on) .all else .direct;
         self.main_view = .timeline;
     }
+    const bell_at = c.nodes.items.len;
     if (design.railButton(c, "rail-notifications", .bell, null, self.main_view == .notifications, total_mentions, false, sys, sys.t("Notifications"))) {
         self.main_view = if (self.main_view == .notifications) .timeline else .notifications;
     }
+    design.tipKeys(c, sys, bell_at, sys.t("Notifications"), .notifications);
     if (design.railButton(c, "rail-add-space", .plus, null, self.create.is_open and self.create.kind == .space, 0, true, sys, sys.t("New Space"))) self.create.open(c, .space, null);
+    const is_hidden = self.settings.sidebars.is_list_hidden;
+    const label = if (is_hidden) sys.t("Show the room list") else sys.t("Hide the room list");
+    const at = c.nodes.items.len;
+    if (design.railButton(c, "rail-list", if (sys.rtl) .panel_right else .panel_left, null, false, 0, false, sys, label)) self.perform(c, .room_list);
+    design.tipKeys(c, sys, at, label, .room_list);
 }
 
-fn sidebarWidth(self: *const Workspace, c: *const ui.Context) f32 {
-    return if (self.settings.compact_sidebar) 232 else if (c.size.w < 1100) 256 else design.space.sidebar_default;
+fn sideWidths(self: *const Workspace, c: *const ui.Context) Sidebars.Widths {
+    return .of(self.settings.sidebars, c.size.w, self.settings.compact_sidebar, self.customization.font_scale);
 }
 
 /// The space at each side of the messages and the composer, at least `least`.
 fn readingMargin(self: *const Workspace, c: *const ui.Context, least: f32) f32 {
-    const around = if (c.size.w < design.space.compact_breakpoint) 0 else design.space.rail + self.sidebarWidth(c) + if (self.sidePlace(c) == .beside) self.sidePanelWidth(c) else 0;
+    const widths = self.sideWidths(c);
+    const around = if (c.size.w < design.space.compact_breakpoint) 0 else design.space.rail + widths.list + if (self.sidePlace(c) == .beside) widths.panel else 0;
     return @max(least, @round((c.size.w - around - design.space.reading_max) / 2));
-}
-
-fn sidePanelWidth(self: *const Workspace, c: *const ui.Context) f32 {
-    const is_wide = self.side_panel_tab == .threads or self.side_panel_tab == .files;
-    const width = if (is_wide and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
-    // Larger text needs more of it, first of all the tabs.
-    return @round(width * std.math.clamp(self.customization.font_scale, 1, 1.25));
 }
 
 /// Where the side panel is: beside the conversation, over a part of it, or in its place.
 fn sidePlace(self: *const Workspace, c: *const ui.Context) enum { closed, beside, over, page } {
     if (c.size.w < design.space.compact_breakpoint) return if (self.side_page) .page else .closed;
     if (!self.side_panel_open) return .closed;
-    const left = c.size.w - design.space.rail - self.sidebarWidth(c) - self.sidePanelWidth(c);
-    return if (left >= design.space.conversation_min) .beside else .over;
+    return if (self.sideWidths(c).is_beside) .beside else .over;
 }
 
 fn openSide(self: *Workspace, c: *ui.Context, tab: SideTab) void {
@@ -3991,12 +4071,13 @@ fn viewSidePanel(
 ) void {
     const tk = sys.tokens;
     const place = self.sidePlace(c);
-    if (place == .beside) design.vLine(c, tk.outline_variant);
+    const widths = self.sideWidths(c);
+    if (place != .page) self.sidebars.handle(c, sys, .panel, widths, &self.settings.sidebars);
     // What is behind a page cannot be reached with Tab.
     if (place == .page) c.focusable_ids.clearRetainingCapacity();
     ui.key(c, "ws-side-panel");
     var panel = ui.div(c).column().hFull().bg(tk.surface_low);
-    panel = if (place == .page) panel.wFull() else panel.w(self.sidePanelWidth(c));
+    panel = if (place == .page) panel.wFull() else panel.w(widths.panel);
     if (place != .beside) panel = panel.occlude();
     if (place == .over) panel = panel.border(tk.outline_variant).borderW(1).shadowLg();
     defer panel.end();
@@ -4419,16 +4500,16 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
         .{ .label = sys.t("Open rooms and Spaces"), .hint = sys.t("Spaces"), .id = 2 },
         .{ .label = sys.t("Media and files"), .hint = sys.t("Media"), .id = 3 },
         .{ .label = sys.t("Open connection status"), .hint = sys.t("Status"), .id = 4 },
-        .{ .label = sys.t("Toggle side panel"), .hint = sys.t("Panel"), .id = 5 },
-        .{ .label = sys.t("Open threads"), .hint = sys.t("Threads"), .id = 6 },
+        .{ .label = sys.t("Toggle side panel"), .hint = shortcuts.Action.side_panel.keys(sys.os), .id = 5, .is_key = true },
+        .{ .label = sys.t("Open threads"), .hint = shortcuts.Action.threads.keys(sys.os), .id = 6, .is_key = true },
         .{ .label = sys.t("Clear room filters"), .hint = sys.t("Filter"), .id = 7 },
         .{ .label = sys.t("Search messages"), .hint = sys.t("All rooms"), .id = 8 },
         .{ .label = sys.t("Find in this room"), .hint = sys.keys("F"), .id = 11, .is_key = true },
         .{ .label = sys.t("Export chat…"), .hint = sys.t("File"), .id = 12 },
         .{ .label = sys.t("Create poll…"), .hint = sys.t("Room"), .id = 13 },
         .{ .label = sys.t("Share location…"), .hint = sys.t("Room"), .id = 14 },
-        .{ .label = sys.t("New message"), .hint = sys.t("Direct"), .id = 9 },
-        .{ .label = sys.t("Notifications"), .hint = sys.t("Unread"), .id = 10 },
+        .{ .label = sys.t("New message"), .hint = shortcuts.Action.new_message.keys(sys.os), .id = 9, .is_key = true },
+        .{ .label = sys.t("Notifications"), .hint = shortcuts.Action.notifications.keys(sys.os), .id = 10, .is_key = true },
         .{ .label = sys.t("Switch account"), .hint = sys.t("Accounts"), .id = 15 },
     };
 
@@ -4821,7 +4902,7 @@ fn viewSettings(
     user_id: Text,
     now_ms: i64,
 ) Action {
-    for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.hex_input, &self.settings.devices.new_name, &self.presence.message }) |buffer| self.trackEditId(buffer.last_id);
+    for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.picker.text, &self.moderation.picker.text, &self.settings.devices.new_name, &self.presence.message }) |buffer| self.trackEditId(buffer.last_id);
     for (self.settings.feedback.buffers()) |buffer| self.trackEditId(buffer.last_id);
     self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
     // Says whether there is a dictionary.
@@ -5579,14 +5660,14 @@ fn viewPages(
         design.vLine(c, tk.outline_variant);
     }
 
-    // B. Conversation Sidebar (232px-280px desktop, full width single-pane on compact when no room selected)
+    // B. Conversation Sidebar (as wide as the user likes on the desktop, full width single-pane on compact when no room selected)
     const show_sidebar = if (compact)
         (self.main_view == .timeline and (!self.show_room or active == null))
     else
-        true;
+        !self.settings.sidebars.is_list_hidden;
     if (show_sidebar) {
         ui.key(c, "ws-side");
-        const side_w: f32 = if (compact) c.size.w else self.sidebarWidth(c);
+        const side_w: f32 = if (compact) c.size.w else self.sideWidths(c).list;
         const side = ui.div(c).column().w(side_w).hFull().bg(tk.surface_low);
         defer side.end();
 
@@ -5628,7 +5709,6 @@ fn viewPages(
                 self.trackEditId(self.query.last_id);
                 search.end();
                 if (design.iconButton(c, "sb-filters", .filter, self.settings.list_filters, system, if (self.settings.list_filters) system.t("Hide filters") else system.t("Show filters"))) self.toggleFilters();
-                if (design.iconButton(c, "sb-compact", .rows, self.settings.compact_sidebar, system, system.t("Compact list"))) self.settings.compact_sidebar = !self.settings.compact_sidebar;
             }
             if (self.settings.list_filters) {
                 const pills = ui.div(c).row().wFull().gap(4).wrapRows(4);
@@ -5754,7 +5834,7 @@ fn viewPages(
         }
         if (compact) return;
     }
-    if (!compact) design.vLine(c, tk.outline_variant);
+    if (!compact and show_sidebar) self.sidebars.handle(c, system, .list, self.sideWidths(c), &self.settings.sidebars);
 
     // Screens that take the place of the timeline
     switch (self.main_view) {
@@ -6020,9 +6100,11 @@ fn viewPages(
                 _ = self.viewCallButtons(c, system, room, session != null);
                 self.threadsButton(c, system);
                 if (design.iconButton(c, header_menu, .more, self.more_menu.isOpenFor(header_menu), system, system.t("More about this room"))) self.more_menu.open(c, header_menu);
+                const panel_at = c.nodes.items.len;
                 if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, system.t("Side panel"))) {
                     self.side_panel_open = !self.side_panel_open;
                 }
+                design.tipKeys(c, system, panel_at, system.t("Side panel"), .side_panel);
                 right.end();
             }
         } else {
@@ -6296,17 +6378,23 @@ fn viewPages(
         self.spelling.view(c, system, field_text);
         ui.key(c, "ws-composer-bar");
         const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+        const attach_at = c.nodes.items.len;
+        self.pressKey(c, "cmp-attach", .upload);
         if (design.iconButton(c, "cmp-attach", .image, self.staged_attachment != null, system, system.t("Attach a photo or video"))) {
             self.openAttachDialog(io, false);
             field_text.focus();
             c.changed = true;
         }
+        design.tipKeys(c, system, attach_at, system.t("Attach a photo or video"), .upload);
         if (self.voices.button(c, system, room.id)) {
             self.toggleVoice(room.id);
             // Enter sends what is recorded.
             field_text.focus();
         }
+        const emoji_at = c.nodes.items.len;
+        self.pressKey(c, system.t("Insert emoji"), .emoji);
         self.message_actions.emojiButton(c, system);
+        design.tipKeys(c, system, emoji_at, system.t("Insert emoji"), .emoji);
         // In a narrow window a text needs the space.
         if (!moded and !captioned and (!compact or field_text.text().len == 0)) self.composerMore(c, system);
         ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));

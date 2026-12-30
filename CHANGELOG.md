@@ -16,6 +16,10 @@
 - Mentions show as a colored name, also in replies, threads and pinned messages, and a click opens the card of the person. A Matrix ID that you type in full mentions its owner and is a link in other apps.
 - Roles can be mentioned: type `@` and the name of a role. Its members in the room are notified, at most 50, and only if you may notify the whole room. Other apps show the name of the role as plain text. An edit notifies nobody again.
 - The composer is one row, also in wide windows, and grows with the text. **Send** is quiet until there is something to send.
+- Drag the edge of the room list or of the side panel to change its width, or use the arrow keys on it. A double click gives the usual width back. Both last until you change them again, and the panel is as wide for each of its tabs.
+- More keyboard shortcuts: `Ctrl+Shift+L` hides the room list and `Ctrl+Shift+S` the side panel, `Ctrl+U`, `Ctrl+Shift+T` and `Ctrl+P` show members, threads and pinned messages, `Ctrl+E` the emojis, `Ctrl+O` attaches a file, `Ctrl+Shift+R` marks the room as read, `Ctrl+Shift+M` turns the microphone on or off in a call, `Ctrl+N` starts a chat, `Ctrl+Shift+N` opens the notifications and `Ctrl+/` lists them all. It is `Cmd` on macOS. The tooltips show them too.
+- Choose colors in a field with a slider for the hue, or type them like `#2F6` or `#2F6FED`: for each color of a theme, for the accent under **Own color**, and for roles. The settings say when an accent hardly shows on its background.
+- The cursor in text fields shows as a whole at the start and the end of a line.
 - **Jump to latest** lies over the messages, so they no longer move when it comes and goes.
 - The cards in **Home** line up with the sections, whatever the width of the window.
 - The command palette draws only real shortcuts as keys. "2 replies" under a message is one button with its sign.
@@ -54,7 +58,7 @@
 - Zatrix runs once for each data folder. Starting it again brings the window that is open to the front and hands over a link from the command line. If the running one does not answer within 10 seconds, the second start ends with an error and leaves the data alone. `--preview` and `--components` are not affected.
 - Rows of the room list have a bell and three dots while you point at them. The menu of a room has switches for **Favourited** and **Low priority**, and **Move to** for the sections.
 - Make sections of your own with **New section…** in the three dots above the room list, rename or delete them, and drag rooms and sections where you want them. A section without rooms is kept on this device only.
-- Filter the room list by unread rooms, people, rooms or mentions. A second click on a filter shows everything, and a button hides them. **Compact list** beside it, also under **Settings → Appearance**, makes the rows smaller.
+- Filter the room list by unread rooms, people, rooms or mentions. A second click on a filter shows everything, and a button hides them. **Compact room list** under **Settings → Appearance** makes the rows smaller.
 - **Home** greets you, starts a chat, a room or a Space in one click, and shows your direct messages and recent rooms.
 - An invite to a Space shows on the rail with a red mark. A click tells who invites you, to accept or decline.
 - The page of a Space uses the whole width.
