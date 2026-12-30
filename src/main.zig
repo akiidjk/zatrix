@@ -1152,6 +1152,8 @@ test {
     _ = @import("ui/Tray.zig");
     _ = @import("registration.zig");
     _ = @import("relations_test.zig");
+    _ = @import("threads_test.zig");
+    _ = @import("mentions_test.zig");
     _ = Inbox.Locations;
     _ = Inbox.Polls;
     _ = Inbox.Spoilers;

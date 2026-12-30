@@ -549,7 +549,7 @@ test "the composer inserts an emoji at the caret, in the room and in a thread" {
         app.frame();
         try std.testing.expectEqualStrings("a🎉😄cb", app.draft(plain).text());
         if (width < 780) continue;
-        try app.act("from bob", "Reply in thread");
+        try app.act("from bob", "Create thread");
         // The composer of the panel comes after the one of the room.
         var button: ?ui.Rect = null;
         for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, "Insert emoji")) {
@@ -795,7 +795,7 @@ test "a failed thread message offers Retry, also where its thread is not shown" 
         try app.start(width);
         defer app.deinit();
         app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway" };
-        try app.act("from bob", "Reply in thread");
+        try app.act("from bob", "Create thread");
         if (width > 1000) try app.waitText("No replies loaded.");
         app.enter("lost");
         try app.waitText("Could not send to thread: server error");
@@ -889,7 +889,7 @@ test "a thread starts from a message, and the panel composer writes into it" {
     try app.start(1160);
     defer app.deinit();
     app.draft(plain).set("room draft");
-    try app.act("from bob", "Reply in thread");
+    try app.act("from bob", "Create thread");
     try app.waitText("No replies loaded.");
     app.enter("first");
     const first = try app.sent(2);
@@ -915,7 +915,7 @@ test "with the thread panel open, Escape closes only the suggestions of the room
     var app: App = undefined;
     try app.start(1160);
     defer app.deinit();
-    try app.act("from bob", "Reply in thread");
+    try app.act("from bob", "Create thread");
     try app.waitText("No replies loaded.");
     const workspace = &app.state.workspace;
     app.draft(plain).focus();
@@ -932,7 +932,7 @@ test "a narrow window writes in threads from the room composer" {
     var app: App = undefined;
     try app.start(600);
     defer app.deinit();
-    try app.act("from bob", "Reply in thread");
+    try app.act("from bob", "Create thread");
     try std.testing.expect(app.tester.hasText("Replying in thread"));
     app.enter("narrow");
     try App.expectContains(try app.sent(2), "\"rel_type\":\"m.thread\",\"event_id\":\"$event0\"");
@@ -959,7 +959,7 @@ test "the pointer over a message shows its actions without moving anything" {
         const rect = app.tester.findText("from bob").?;
         app.tester.secondaryClick(rect.x + 2, rect.y + 2);
         app.frame();
-        try std.testing.expect(app.tester.hasText("Reply in thread"));
+        try std.testing.expect(app.tester.hasText("Create thread"));
     }
 }
 
@@ -1087,17 +1087,20 @@ test "a message is forwarded from the thread panel, by the bar and by the menu" 
     var app: App = undefined;
     try app.start(1160);
     defer app.deinit();
-    try app.act("from bob", "Reply in thread");
+    try app.act("from bob", "Create thread");
     app.enter("in thread");
     _ = try app.sent(2);
+    // The room shows the last answer of a thread, so this one is only in the panel.
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"later\",\"m.relates_to\":{\"rel_type\":\"m.thread\",\"event_id\":\"$event0\"}}");
+    try app.waitText("2 replies");
     try app.synced("in thread");
     try app.useTool("in thread", "Forward message");
     app.enter("other");
-    try App.expectContains(try app.sent(3), "\"body\":\"in thread\"");
+    try App.expectContains(try app.sent(4), "\"body\":\"in thread\"");
     try app.act("in thread", "Forward");
     app.enter("other");
-    try App.expectContains(try app.sent(4), "\"body\":\"in thread\"");
-    try std.testing.expectEqualStrings(other, app.hub.events.items[3].room);
+    try App.expectContains(try app.sent(5), "\"body\":\"in thread\"");
+    try std.testing.expectEqualStrings(other, app.hub.events.items[4].room);
 }
 
 test "the actions of a message whose top is scrolled out stay in view, and close its menu" {
@@ -1295,7 +1298,7 @@ test "actions are reachable by keyboard focus" {
     try std.testing.expect(app.tester.hasText("···"));
     app.tester.key(.enter);
     app.frame();
-    try std.testing.expect(app.tester.hasText("Reply in thread"));
+    try std.testing.expect(app.tester.hasText("Create thread"));
 }
 
 test "an encrypted room without encryption offers no reply, but can delete" {
@@ -1402,7 +1405,7 @@ test "message text is selected by a drag or a double-click and copied, in the ro
 
     for ([_]bool{ false, true }) |in_panel| {
         if (in_panel) {
-            try app.act(body, "Reply in thread");
+            try app.act(body, "Create thread");
             try app.waitText("No replies loaded.");
         }
         const size: f32 = if (in_panel) 12 else 14;
@@ -1477,7 +1480,7 @@ test "controls over and beside a message neither select nor lose their clicks" {
     try std.testing.expectEqualStrings("see", t.ctx.selection.text.items);
     t.secondaryClick(at.x + 6, at.y);
     app.frame();
-    try std.testing.expect(t.hasText("Reply in thread"));
+    try std.testing.expect(t.hasText("Create thread"));
     try std.testing.expectEqualStrings("see", t.ctx.selection.text.items);
     try app.click("Add reaction");
     try app.click("👍");
@@ -1758,6 +1761,31 @@ test "the file of an attachment is not read by the view, and a folder is no file
     // It is taken over in a later frame.
     try std.testing.expect(workspace.staged_attachment.?.loading != null and workspace.staged_attachment.?.picture == null);
     try std.testing.expect(!workspace.stageAttachment(io, root));
+}
+
+test "a picture that is sent as a document is a file with its bytes, and nothing shows it" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    // A PNG only by its name and its first bytes.
+    const bytes = "\x89PNG\r\n\x1a\nnot really";
+    try app.tmp.dir.writeFile(io, .{ .sub_path = "scan.png", .data = bytes });
+    const path = try app.tmp.dir.realPathFileAlloc(io, "scan.png", gpa);
+    defer gpa.free(path);
+    try std.testing.expect(ws.stageAs(io, path, .document));
+    try std.testing.expect(ws.staged_attachment.?.loading == null and ws.staged_attachment.?.preview() == null);
+    app.draft(plain).focus();
+    app.frame();
+    app.tester.key(.enter);
+    app.frame();
+    const sent = try app.sent(2);
+    try App.expectContains(sent, "\"msgtype\":\"m.file\"");
+    try App.expectContains(sent, "\"mimetype\":\"image/png\"");
+    try std.testing.expect(std.mem.find(u8, sent, "\"w\":") == null and std.mem.find(u8, sent, "thumbnail") == null);
+    // By its type, it is a picture.
+    try std.testing.expect(ws.stageAttachment(io, path));
+    try std.testing.expectEqual(.image, ws.staged_attachment.?.msgtype);
 }
 
 const waiting_picture = "Sending when the picture is ready";

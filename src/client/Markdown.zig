@@ -14,8 +14,16 @@ pub const Run = struct {
     look: Look,
     url: ?Text = null,
     /// What stands for this text: a formula with its LaTeX source, or a custom emoji with its `mxc:`
-    /// address. Only `author` and `RichText` make them.
-    object: union(enum) { none, math: Text, emote: Text } = .none,
+    /// address, which only `author` and `RichText` make. Or who it mentions: a Matrix ID, everyone in
+    /// the room, or the role with this index in what `nameRoles` got.
+    object: union(enum) { none, math: Text, emote: Text, mention: Text, room, role: usize } = .none,
+
+    pub fn isMention(self: Run) bool {
+        return switch (self.object) {
+            .mention, .room, .role => true,
+            .none, .math, .emote => false,
+        };
+    }
 };
 pub const Emote = struct {
     /// What is written between the colons.
@@ -53,11 +61,77 @@ pub fn author(a: std.mem.Allocator, body: Text, emotes: []const Emote, flat: boo
     const document = try parseWith(a, body, emotes);
     const has_object = found: for (document.blocks) |block| {
         if (block.kind == .math) break true;
-        for (block.runs) |run| if (run.object != .none) break :found true;
+        for (block.runs) |run| if (run.object == .math or run.object == .emote) break :found true;
     } else false;
     if (!has_object) return null;
     const text = try html(a, document, body) orelse return null;
     return if (flat and document.blocks.len == 1 and document.blocks[0].kind == .text) unwrapped(text) else text;
+}
+
+/// A text without its Markdown, so that only the mentions in it are found. Pass an arena.
+pub fn mentionsIn(a: std.mem.Allocator, text: Text) error{OutOfMemory}!Block {
+    var runs: std.ArrayList(Run) = .empty;
+    var i: usize = 0;
+    while (std.mem.findScalarPos(u8, text, i, '@')) |at| {
+        i = at + 1;
+        if (at > 0 and isWord(text[at - 1], '_')) continue;
+        const len = userLength(text[at..]);
+        if (len == 0 and !namesRoom(text[at..])) continue;
+        i = at + if (len > 0) len else "@room".len;
+        try runs.append(a, .{ .start = at, .end = i, .look = .{}, .object = if (len > 0) .{ .mention = text[at..i] } else .room });
+    }
+    return .{ .kind = .text, .text = text, .runs = runs.items };
+}
+
+/// Whether `@` and the name of a role can stand in a text for that role and nothing else.
+pub fn canNameRole(name: Text) bool {
+    if (name.len == 0 or std.ascii.startsWithIgnoreCase(name, "room")) return false;
+    for (name, 0..) |ch, i| if (ch < ' ' or ch == '@' or ch == ':' or ch == 0x7f or hidden(name[i..])) return false;
+    return true;
+}
+
+/// Marks each `@` with one of `names` behind it, in any case of its letters, outside of code and links.
+/// Pass an arena.
+pub fn nameRoles(a: std.mem.Allocator, blocks: []const Block, names_of: []const Text) error{OutOfMemory}![]const Block {
+    if (names_of.len == 0) return blocks;
+    const out = try a.dupe(Block, blocks);
+    for (out) |*block| {
+        if (block.kind == .code or block.kind == .math or std.mem.findScalar(u8, block.text, '@') == null) continue;
+        var runs: std.ArrayList(Run) = .empty;
+        var at: usize = 0;
+        for (block.runs) |run| {
+            try rolesIn(a, &runs, block.text, at, run.start, .{}, names_of);
+            if (run.object == .none and run.url == null and !run.look.code) try rolesIn(a, &runs, block.text, run.start, run.end, run.look, names_of) else try runs.append(a, run);
+            at = run.end;
+        }
+        try rolesIn(a, &runs, block.text, at, block.text.len, .{}, names_of);
+        block.runs = runs.items;
+    }
+    return out;
+}
+
+/// The runs of a part of the text with one look.
+fn rolesIn(a: std.mem.Allocator, runs: *std.ArrayList(Run), text: Text, from: usize, to: usize, look: Look, names_of: []const Text) !void {
+    var done = from;
+    var i = from;
+    while (std.mem.findScalarPos(u8, text[0..to], i, '@')) |at| {
+        i = at + 1;
+        if (at > 0 and isWord(text[at - 1], '_')) continue;
+        // The longest, as a name can start with another one.
+        var best: ?usize = null;
+        for (names_of, 0..) |name, index| {
+            if (!std.ascii.startsWithIgnoreCase(text[i..to], name)) continue;
+            const after = text[i + name.len ..];
+            if (after.len > 0 and (std.ascii.isAlphanumeric(after[0]) or continues(after))) continue;
+            if (best == null or name.len > names_of[best.?].len) best = index;
+        }
+        const role = best orelse continue;
+        if (at > done and look != Look{}) try runs.append(a, .{ .start = done, .end = at, .look = look });
+        i += names_of[role].len;
+        try runs.append(a, .{ .start = at, .end = i, .look = look, .object = .{ .role = role } });
+        done = i;
+    }
+    if (to > done and look != Look{}) try runs.append(a, .{ .start = done, .end = to, .look = look });
 }
 
 /// The HTML of a single paragraph without its tag.
@@ -277,11 +351,22 @@ const Parser = struct {
                 const len = userLength(s[i..]);
                 if (len > 0) {
                     // Its underscores are no markers.
-                    if (!p.quoting) try p.mention(s[i..][0..len]);
+                    const user = s[i..][0..len];
+                    if (!p.quoting) try p.mention(user);
+                    try p.emit(s[plain..i], look, null);
+                    try p.emitObject(user, look, .{ .mention = user });
                     i += len;
+                    plain = i;
                     continue;
                 }
-                if (!p.quoting and namesRoom(s[i..])) p.room = true;
+                if (namesRoom(s[i..])) {
+                    if (!p.quoting) p.room = true;
+                    try p.emit(s[plain..i], look, null);
+                    try p.emitObject("@room", look, .room);
+                    i += "@room".len;
+                    plain = i;
+                    continue;
+                }
             }
             const doubled = i + 1 < s.len and s[i + 1] == ch;
             if (ch == '$' and p.emotes != null and !endless[if (doubled) 7 else 6]) {
@@ -614,7 +699,7 @@ fn jsonSize(text: Text) usize {
 fn isPlain(blocks: []const Block, body: Text) bool {
     if (blocks.len != 1 or blocks[0].kind != .text or !std.mem.eql(u8, blocks[0].text, body)) return false;
     // Other clients find web addresses themselves.
-    for (blocks[0].runs) |run| if (run.look != Look{} or run.object != .none) return false;
+    for (blocks[0].runs) |run| if (run.look != Look{} or run.object != .none and run.object != .room) return false;
     return true;
 }
 
@@ -670,7 +755,14 @@ fn writeRuns(w: *std.Io.Writer, block: Block) std.Io.Writer.Error!void {
         if (run.look.strike) try w.writeAll("<del>");
         if (run.look.code) try w.writeAll("<code>");
         switch (run.object) {
-            .none => try escape(w, block.text[run.start..run.end], !run.look.code),
+            .none, .room, .role => try escape(w, block.text[run.start..run.end], !run.look.code),
+            .mention => |user| {
+                try w.writeAll("<a href=\"");
+                try writeUserLink(w, user);
+                try w.writeAll("\">");
+                try escape(w, user, false);
+                try w.writeAll("</a>");
+            },
             .math => |tex| {
                 try w.writeAll("<span data-mx-maths=\"");
                 try escape(w, tex, false);
@@ -696,6 +788,16 @@ fn writeRuns(w: *std.Io.Writer, block: Block) std.Io.Writer.Error!void {
         at = run.end;
     }
     try escape(w, block.text[at..], true);
+}
+
+/// Every client shows this address as a mention of the user.
+fn writeUserLink(w: *std.Io.Writer, user: Text) std.Io.Writer.Error!void {
+    try w.writeAll("https://matrix.to/#/");
+    try std.Uri.Component.percentEncode(w, user, struct {
+        fn stays(ch: u8) bool {
+            return std.ascii.isAlphanumeric(ch) or std.mem.findScalar(u8, "@:.-_~", ch) != null;
+        }
+    }.stays);
 }
 
 /// `flowing` text would lose its line breaks and indentation.
@@ -752,6 +854,39 @@ test "known shortcodes are sent as custom emojis, and nothing else is" {
     try expectAuthored("hi :cat_wave:", "<p>hi <img data-mx-emoticon src=\"mxc://x.test/cat\" alt=\":cat_wave:\" title=\":cat_wave:\" height=\"32\"></p>");
     try expectAuthored(":a<b:", "<p><img data-mx-emoticon src=\"mxc://x.test/a&quot;b\" alt=\":a&lt;b:\" title=\":a&lt;b:\" height=\"32\"></p>");
     for ([_]Text{ ":cat:", "at 10:30:15", ":cat_wave", "`:cat_wave:`", "::", ":" }) |plain| try expectAuthored(plain, null);
+}
+
+test "roles are found by their name, the longest first, and not in code, links or other words" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const roles = [_]Text{ "Night", "Night shift", "Ops" };
+    for ([_]struct { Text, []const usize }{
+        .{ "@Night shift, @ops and @Night!", &.{ 1, 2, 0 } },
+        .{ "**hey @Ops you**", &.{2} },
+        .{ "mail@Ops @Opsy `@Ops` @Ops_x [@Ops](https://a.example) @ops:a.example", &.{} },
+    }) |case| {
+        const blocks = try nameRoles(a, (try parse(a, case[0])).blocks, &roles);
+        var found: std.ArrayList(usize) = .empty;
+        var at: usize = 0;
+        for (blocks[0].runs) |run| {
+            try std.testing.expect(run.start >= at and run.end > run.start);
+            at = run.end;
+            if (run.object == .role) try found.append(a, run.object.role);
+        }
+        try std.testing.expectEqualSlices(usize, case[1], found.items);
+    }
+    for ([_]Text{ "", "room", "Room crew", "a:b", "x@y", "a\nb" }) |name| try std.testing.expect(!canNameRole(name));
+    try std.testing.expect(canNameRole("Équipe du soir"));
+}
+
+test "a plain text shows only its mentions" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const block = try mentionsIn(arena.allocator(), "*a* @bob:x.test, @room mail@bob:x.test @roomy");
+    try std.testing.expectEqual(2, block.runs.len);
+    try std.testing.expectEqualStrings("@bob:x.test", block.runs[0].object.mention);
+    try std.testing.expect(block.runs[1].object == .room);
 }
 
 fn expectBlocks(body: Text, expected: Text) !void {
@@ -885,8 +1020,9 @@ test "the HTML shows what Zatrix shows, and escapes the text" {
         .{ "[in](https://a.example/?a=1&b='2)", "<p><a href=\"https://a.example/?a=1&amp;b='2\">in</a></p>" },
         .{ "\\*a\\*", "<p>*a*</p>" },
         .{ "a  `b  c`", "<p>a &nbsp;<code>b  c</code></p>" },
+        .{ "@a_b_c:x.test", "<p><a href=\"https://matrix.to/#/@a_b_c:x.test\">@a_b_c:x.test</a></p>" },
     }) |case| try std.testing.expectEqualStrings(case[1], (try html(a, try parse(a, case[0]), case[0])).?);
-    for ([_]Text{ "", "hi", "a < b & c\n\nd", "see https://a.example/x_y", "@a_b_c:x.test" }) |plain|
+    for ([_]Text{ "", "hi", "a < b & c\n\nd", "see https://a.example/x_y", "@room hi" }) |plain|
         try std.testing.expectEqual(null, try html(a, try parse(a, plain), plain));
     var body: [max_shown]u8 = undefined;
     for ([_]Text{ "**a** ", "\\q**a** " }) |part| {
@@ -921,5 +1057,5 @@ test "Matrix IDs in the text are mentions, except in code, quotes and links" {
         try std.testing.expectEqual(case[2], document.room);
     }
     try expectBlocks("@bob:https://a.example/x", "text(@bob:<@https://a.example/x:https://a.example/x>)");
-    try expectBlocks("@_irc_bob:x.test is _here_", "text(@_irc_bob:x.test is <i:here>)");
+    try expectBlocks("@_irc_bob:x.test is _here_", "text(<:@_irc_bob:x.test> is <i:here>)");
 }

@@ -306,6 +306,8 @@ pub const SendMedia = struct {
     /// Known without the file only for a sticker.
     size: ?u64 = null,
     caption: ?Text = null,
+    /// Users to notify besides those whose IDs are in the caption.
+    mentions: []const Text = &.{},
     width: ?u64 = null,
     height: ?u64 = null,
     duration_ms: ?u64 = null,
@@ -330,6 +332,8 @@ pub const SendRelation = struct {
     body: Text = "",
     /// What the body looks like, if the sender knows more than its Markdown says.
     html: ?Text = null,
+    /// Users to notify besides those whose IDs are in the body, as the members of a role.
+    mentions: []const Text = &.{},
     /// Set by the worker. A retried action keeps it, so the server drops a duplicate.
     transaction_id: ?[32]u8 = null,
 };

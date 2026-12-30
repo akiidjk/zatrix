@@ -1,13 +1,143 @@
-//! Suggests the members of the room while the user types `@` and a part of their name.
+//! Suggests whom to mention while the user types `@` and a part of a name: members of the room, everyone
+//! in it and its roles. Matrix knows no roles, so a role goes out as its name in the text and as the IDs of
+//! who has it in `m.mentions`.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const Inbox = @import("../Inbox.zig");
+const Markdown = @import("../client/Markdown.zig");
+const Moderation = @import("../client/Moderation.zig");
 const design = @import("../design.zig");
+const MessageText = @import("MessageText.zig");
 const Text = []const u8;
 const Mentions = @This();
 
-const max_shown = 6;
+const max_shown = 8;
+/// Of these, for `@room` and roles.
+const max_groups = 3;
 const row_h = 32;
+
+/// More members are not notified through roles. An event has little room for IDs, and `@room` is for all.
+pub const max_called = 50;
+
+pub const Role = struct { name: Text, color: ?u24 = null, user_ids: []const Text = &.{} };
+
+/// Whom a text of the open room can mention.
+pub const People = struct {
+    members: []const Inbox.RoomMember = &.{},
+    me: Text = "",
+    roles: []const Role = &.{},
+    /// Whether the power levels let the user notify the whole room, which goes for roles too.
+    may_notify: bool = false,
+    /// Takes the Matrix ID of a mention that was clicked, allocated with `std.heap.c_allocator`.
+    opened: ?*?[]u8 = null,
+
+    pub fn of(a: std.mem.Allocator, members: []const Inbox.RoomMember, me: Text, state: ?*const Moderation.State, opened: *?[]u8) People {
+        var result: People = .{ .members = members, .me = me, .opened = opened };
+        const found = state orelse return result;
+        if (found.levels) |levels| result.may_notify = levels.own >= levels.values[@backingInt(Moderation.Threshold.notify_room)];
+        var roles: std.ArrayList(Role) = .empty;
+        for (found.roles) |role| {
+            // Not translated, as others have to find the same name in the text.
+            const name = role.name orelse switch (role.level) {
+                100 => "Admin",
+                50 => "Moderator",
+                else => continue,
+            };
+            if (role.user_ids.len > 0 and Markdown.canNameRole(name)) roles.append(a, .{ .name = name, .color = role.color, .user_ids = role.user_ids }) catch return result;
+        }
+        result.roles = roles.items;
+        return result;
+    }
+
+    pub fn withRoles(self: People, a: std.mem.Allocator, blocks: []const Markdown.Block) error{OutOfMemory}![]const Markdown.Block {
+        const names = try a.alloc(Text, self.roles.len);
+        for (names, self.roles) |*name, role| name.* = role.name;
+        return Markdown.nameRoles(a, blocks, names);
+    }
+};
+
+/// Whom the roles in a text stand for.
+pub const Called = struct {
+    has_roles: bool = false,
+    /// Members of the roles, without the user.
+    count: usize = 0,
+    /// Those to notify. None if the user may not, or if they are too many.
+    user_ids: []const Text = &.{},
+};
+
+/// `before` is the text that an edit changes. Its roles were notified already. Pass an arena.
+pub fn called(a: std.mem.Allocator, people: People, text: Text, before: Text) error{OutOfMemory}!Called {
+    if (people.roles.len == 0 or text.len > Markdown.max_shown or std.mem.findScalar(u8, text, '@') == null) return .{};
+    const old = try a.alloc(bool, people.roles.len);
+    @memset(old, false);
+    const new = try a.dupe(bool, old);
+    for ([_]Text{ before, text }, [_][]bool{ old, new }) |body, marks| {
+        for (try people.withRoles(a, (try Markdown.parse(a, body)).blocks)) |block| {
+            if (block.kind == .quote) continue;
+            for (block.runs) |run| if (run.object == .role) {
+                marks[run.object.role] = true;
+            };
+        }
+    }
+    var result: Called = .{};
+    var ids: std.StringArrayHashMapUnmanaged(void) = .empty;
+    for (people.roles, old, new) |role, was, is| {
+        if (was or !is) continue;
+        result.has_roles = true;
+        for (role.user_ids) |id| if (!std.mem.eql(u8, id, people.me)) try ids.put(a, id, {});
+    }
+    result.count = ids.count();
+    if (people.may_notify and result.count <= max_called) result.user_ids = ids.keys();
+    return result;
+}
+
+/// Says over a composer whom its text mentions and what its roles will do, as a text field has one look
+/// for all of its text.
+pub fn note(c: *ui.Context, sys: design.System, text: Text, before: Text) void {
+    namesNote(c, sys, text) catch {};
+    const found = called(c.alloc(), sys.people, text, before) catch return;
+    if (!found.has_roles) return;
+    const words = if (!sys.people.may_notify)
+        sys.t("You may not notify roles in this room, so they are only text.")
+    else if (found.count > max_called)
+        sys.fmt(c, "The roles in your message have {d} members. Zatrix notifies at most {d}, so nobody is.", .{ found.count, max_called })
+    else
+        sys.count(c, found.count, "Notifies 1 person through a role", "Notifies {d} people through a role");
+    ui.key(c, "role-note");
+    ui.text(c, words, .{ .size = sys.size(.caption), .color = if (found.user_ids.len > 0) sys.tokens.on_surface_variant else sys.tokens.warning, .wrap = true });
+}
+
+fn namesNote(c: *ui.Context, sys: design.System, text: Text) error{OutOfMemory}!void {
+    if (text.len > Markdown.max_shown or std.mem.findScalar(u8, text, '@') == null) return;
+    var found: std.ArrayList(u8) = .empty;
+    for ((try Markdown.parse(c.alloc(), text)).user_ids) |id| for (sys.people.members) |member| {
+        if (std.mem.eql(u8, member.user_id, id)) try found.print(c.alloc(), "{s} ", .{id});
+    };
+    if (found.items.len == 0) return;
+    ui.key(c, "mention-note");
+    const row = ui.div(c).row().wFull().itemsCenter().gap(8);
+    defer row.end();
+    ui.text(c, sys.t("Mentions"), .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant });
+    const names = ui.div(c).row().w(0).grow().minW(0).clip();
+    MessageText.plainText(c, sys, found.items, .{ .size = sys.size(.caption), .truncate = .ellipsis });
+    names.end();
+}
+
+/// What the list offers.
+const Offer = union(enum) {
+    member: Inbox.RoomMember,
+    everyone,
+    role: Role,
+
+    /// With the `@`.
+    fn text(self: Offer, c: *ui.Context) Text {
+        return switch (self) {
+            .member => |member| member.user_id,
+            .everyone => "@room",
+            .role => |role| c.print("@{s}", .{role.name}),
+        };
+    }
+};
 
 index: usize = 0,
 /// The part that `index` belongs to, by its hash.
@@ -25,7 +155,8 @@ pub fn escape(self: *Mentions) bool {
 
 /// Shows the suggestions above the field, and takes the keys that choose one from it. Call right
 /// before drawing the field.
-pub fn view(self: *Mentions, c: *ui.Context, sys: design.System, members: []const Inbox.RoomMember, me: Text, field: *ui.TextBuffer) void {
+pub fn view(self: *Mentions, c: *ui.Context, sys: design.System, field: *ui.TextBuffer) void {
+    const people = sys.people;
     if (field.last_id == 0 or c.focus != field.last_id) return;
     const edit = c.edits.get(field.last_id) orelse return;
     const text = field.text();
@@ -44,8 +175,14 @@ pub fn view(self: *Mentions, c: *ui.Context, sys: design.System, members: []cons
     self.part = part;
     if (part == self.dismissed) return;
 
-    var found: [max_shown]Inbox.RoomMember = undefined;
-    const count = match(members, me, query, &found);
+    var groups: [max_groups]Offer = undefined;
+    const group_count = if (people.may_notify) matchGroups(people.roles, query, &groups) else 0;
+    var members: [max_shown]Inbox.RoomMember = undefined;
+    const member_count = match(people.members, people.me, query, members[0 .. max_shown - group_count]);
+    var found: [max_shown]Offer = undefined;
+    for (members[0..member_count], found[0..member_count]) |member, *offer| offer.* = .{ .member = member };
+    const count = member_count + group_count;
+    @memcpy(found[member_count..count], groups[0..group_count]);
     if (count == 0) return;
     self.open = true;
     self.index = @min(self.index, count - 1);
@@ -62,20 +199,25 @@ pub fn view(self: *Mentions, c: *ui.Context, sys: design.System, members: []cons
         const list = ui.div(c).fixed().offset(box.x, @max(0, box.y - h - 8)).w(@min(320, box.w)).h(h).layer(6).column().p(4)
             .rounded(sys.radius_md).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).occlude();
         defer list.end();
-        for (found[0..count], 0..) |member, i| {
-            ui.key(c, member.user_id);
+        for (found[0..count], 0..) |offer, i| {
+            const text_of = offer.text(c);
+            ui.key(c, text_of);
             const row = ui.div(c).row().wFull().h(row_h).px(8).gap(8).itemsCenter().rounded(sys.radius)
                 .bg(if (i == self.index) sys.tokens.primary_container else sys.tokens.surface_low).hover(sys.tokens.primary_container).control();
-            if (member.display_name) |name| ui.text(c, design.clip(name), .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
-            ui.text(c, design.clip(member.user_id), .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+            const name: ?Text, const hint: Text = switch (offer) {
+                .member => |member| .{ member.display_name, design.clip(member.user_id) },
+                .everyone => .{ text_of, sys.t("Everyone in this room") },
+                .role => |role| .{ text_of, sys.count(c, role.user_ids.len, "Role of 1 member", "Role of {d} members") },
+            };
+            if (name) |words| ui.text(c, design.clipTo(words, Moderation.max_role_name + 1), .{ .size = sys.size(.body), .weight = .medium, .color = if (offer == .role) sys.roleColor(offer.role.color) else null, .truncate = .ellipsis });
+            ui.text(c, hint, .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
             row.end();
             // The press, as it also takes the focus from the field.
             if (row.hovered() and c.input.pressed and c.input.button == .left) chosen = i;
         }
     }
     if (chosen) |i| {
-        const id = found[i].user_id;
-        const inserted = c.print("{s} ", .{id});
+        const inserted = c.print("{s} ", .{found[i].text(c)});
         // With the rest of the word, if the caret is inside it.
         if (field.replace(at, wordEnd(text, caret), inserted) == inserted.len) field.want_caret = at + inserted.len;
         field.focus();
@@ -108,7 +250,7 @@ fn inWord(ch: u8) bool {
 }
 
 /// Names that start with the query come first.
-fn match(members: []const Inbox.RoomMember, me: Text, query: Text, out: *[max_shown]Inbox.RoomMember) usize {
+fn match(members: []const Inbox.RoomMember, me: Text, query: Text, out: []Inbox.RoomMember) usize {
     var count: usize = 0;
     for ([_]bool{ true, false }) |first| for (members) |member| {
         if (count == out.len) return count;
@@ -122,6 +264,48 @@ fn match(members: []const Inbox.RoomMember, me: Text, query: Text, out: *[max_sh
         count += 1;
     };
     return count;
+}
+
+/// Of `@room` and the roles those that start with the query, and then roles with it inside.
+fn matchGroups(roles: []const Role, query: Text, out: *[max_groups]Offer) usize {
+    var count: usize = 0;
+    if (std.ascii.startsWithIgnoreCase("room", query)) {
+        out[0] = .everyone;
+        count = 1;
+    }
+    for ([_]bool{ true, false }) |first| for (roles) |role| {
+        if (count == out.len) return count;
+        const at = std.ascii.findIgnoreCase(role.name, query) orelse continue;
+        if ((at == 0) != first) continue;
+        out[count] = .{ .role = role };
+        count += 1;
+    };
+    return count;
+}
+
+test "a role calls its members once, without the user, not in a quote, and no more than fit" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var many: [max_called + 1]Text = undefined;
+    for (&many, 0..) |*id, i| id.* = try std.fmt.allocPrint(a, "@u{d}:x", .{i});
+    var people: People = .{ .me = "@me:x", .may_notify = true, .roles = &.{
+        .{ .name = "Helper", .user_ids = &.{ "@bob:x", "@me:x", "@eve:x" } },
+        .{ .name = "Night shift", .user_ids = &.{ "@eve:x", "@kim:x" } },
+        .{ .name = "Crowd", .user_ids = &many },
+    } };
+    const both = try called(a, people, "@helper and @Night shift", "");
+    try std.testing.expectEqual(3, both.user_ids.len);
+    try std.testing.expectEqualStrings("@bob:x", both.user_ids[0]);
+    // An edit calls only the role that is new.
+    const edited = try called(a, people, "@helper and @Night shift", "hey @Helper");
+    try std.testing.expectEqual(2, edited.user_ids.len);
+    try std.testing.expect(!(try called(a, people, "> @Helper", "")).has_roles and !(try called(a, people, "`@Helper`", "")).has_roles);
+    const crowd = try called(a, people, "@Crowd", "");
+    try std.testing.expect(crowd.count == max_called + 1 and crowd.user_ids.len == 0);
+    people.may_notify = false;
+    const refused = try called(a, people, "@Helper", "");
+    try std.testing.expect(refused.has_roles and refused.user_ids.len == 0);
 }
 
 test "an @ asks for members only at the start of a word, and good matches come first" {

@@ -437,7 +437,7 @@ test "a thread has suggestions too" {
     defer f.deinit();
     const ws = &f.app.state.workspace;
     try f.app.messageActions();
-    try f.app.click("Reply in thread");
+    try f.app.click("Create thread");
     f.app.frame();
     const field = f.app.tester.ctx.focus;
     try expect(field != 0 and field != f.draft().last_id);

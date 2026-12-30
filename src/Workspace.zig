@@ -65,6 +65,7 @@ const Verification = @import("ui/Verification.zig");
 const LinkDevice = @import("ui/LinkDevice.zig");
 const Notifications = @import("ui/Notifications.zig");
 const NotificationsPage = @import("ui/NotificationsPage.zig");
+const Mentions = @import("ui/Mentions.zig");
 const MessageActions = @import("ui/MessageActions.zig");
 const Tray = @import("ui/Tray.zig");
 const MessageText = @import("ui/MessageText.zig");
@@ -583,6 +584,9 @@ fn roomStateEntryAlloc(self: *Workspace, room_id: Text) !*RoomState {
     return self.room_states.getPtr(key).?;
 }
 
+/// In place of the root for the draft of a thread that has none yet. An event ID starts with `$`.
+const new_thread = "new";
+
 /// Thread drafts live with the room drafts, so sign-out purges them alike.
 fn threadDraft(self: *Workspace, room_id: Text, root: Text) !struct { draft: *Draft, key: Text } {
     var buf: [512]u8 = undefined;
@@ -848,9 +852,14 @@ fn attachRefusal(self: *const Workspace) ?Text {
     return if (att.voice != null) self.t("Send or remove the voice message first.") else null;
 }
 
-/// Stages a local file for sending with the composer. Headless-testable seam used by
-/// the attach button, drag-and-drop handler, and tests.
+/// Stages a local file for sending with the composer, as what its name says it is. Headless-testable
+/// seam used by the attach button, drag-and-drop handler, and tests.
 pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
+    return self.stageAs(io, path, .by_type);
+}
+
+/// A `document` is a file like any other, also if it is a picture: nothing is shown or read of it.
+pub fn stageAs(self: *Workspace, io: std.Io, path: Text, as: enum { by_type, document }) bool {
     if (self.attachRefusal()) |text| {
         self.setStagedNotice(text);
         return false;
@@ -868,7 +877,8 @@ pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
     errdefer gpa.free(path_copy);
     const name_copy = gpa.dupe(u8, std.fs.path.basename(trimmed)) catch return false;
     errdefer gpa.free(name_copy);
-    const inferred = ImageCache.inferAttachment(trimmed);
+    var inferred = ImageCache.inferAttachment(trimmed);
+    if (as == .document) inferred.msgtype = .file;
     self.clearStagedAttachment();
     self.staged_attachment = .{
         .path = path_copy,
@@ -1072,18 +1082,19 @@ fn openSaveDialogAndSave(self: *Workspace, source: matrix.media_events.Source, f
     _ = self.requestSaveMedia(source, path, filename, true);
 }
 
-fn openAttachDialog(self: *Workspace, io: std.Io) void {
+fn openAttachDialog(self: *Workspace, io: std.Io, is_document: bool) void {
     const picked = nanoui.dialog.open(gpa, .{
-        .title = self.t("Attach file"),
+        .title = if (is_document) self.t("Attach a document") else self.t("Attach a photo or video"),
         .files = true,
         .multiple = false,
+        .filters = if (is_document) &.{} else &.{.{ .name = self.t("Photos and videos"), .extensions = ImageCache.picture_extensions }},
     }) catch {
         self.setStagedNotice(self.t("The dialog to open files is not available on this system."));
         return;
     };
     const paths = picked orelse return;
     defer nanoui.dialog.freePaths(gpa, paths);
-    if (paths.len > 0) _ = self.stageAttachment(io, paths[0]);
+    if (paths.len > 0) _ = self.stageAs(io, paths[0], if (is_document) .document else .by_type);
 }
 
 /// Sends the currently staged attachment for `room`, using `caption` if non-empty.
@@ -1129,6 +1140,10 @@ fn upload(self: *Workspace, room: Inbox.Room, att: ImageCache.StagedAttachment, 
         const trimmed = std.mem.trim(u8, cap, " \t\r\n");
         break :blk if (trimmed.len > 0) trimmed else null;
     } else null;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    // Left out if there is no memory for it, as the file matters more.
+    const called: Mentions.Called = if (clean_caption) |text| Mentions.called(arena.allocator(), self.peopleIn(arena.allocator(), room, ""), text, "") catch .{} else .{};
     const id = self.worker.submit(.{ .send_media = .{
         .room_id = room.id,
         .path = att.path,
@@ -1136,6 +1151,7 @@ fn upload(self: *Workspace, room: Inbox.Room, att: ImageCache.StagedAttachment, 
         .msgtype = att.msgtype,
         .content_type = att.content_type,
         .caption = clean_caption,
+        .mentions = called.user_ids,
         .width = att.width,
         .height = att.height,
         .duration_ms = if (att.voice) |voice| voice.duration_ms else att.duration_ms,
@@ -1145,6 +1161,13 @@ fn upload(self: *Workspace, room: Inbox.Room, att: ImageCache.StagedAttachment, 
     self.trackTransfer(id, .upload, att.filename, null, .ofRoom(room.id));
     self.unmark(room.id);
     return id;
+}
+
+/// Whom a text to this room can mention. Only the open room has roles.
+fn peopleIn(self: *Workspace, a: std.mem.Allocator, room: Inbox.Room, me: Text) Mentions.People {
+    const found = self.moderation.state();
+    const is_open = if (found) |state| std.mem.eql(u8, state.room_id, room.id) else false;
+    return .of(a, room.members, me, if (is_open) found else null, &self.message_actions.open_user);
 }
 
 fn sendSticker(self: *Workspace, room: Inbox.Room, image: Inbox.Emotes.Image) void {
@@ -1190,14 +1213,9 @@ fn sendTyped(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, dra
         return;
     };
     switch (parsed) {
-        .message => |typed| {
-            var message = typed;
-            // What a command wrote stays as it is.
-            if (message.style.html == null) message.style.html = Markdown.author(c.alloc(), message.body, Inbox.Emotes.emojis(c.alloc(), &self.packsIn(c.alloc(), room)) catch &.{}, message.style.msgtype == .emote) catch null;
-            self.send_error = !self.echoes.send(io, &self.worker, room.id, message);
+        .message => |message| {
+            self.send_error = !self.sendMessage(c, io, room, message);
             if (self.send_error) return;
-            self.follow_sent = true;
-            self.unmark(room.id);
         },
         .request => |request| {
             const id = self.submitFrom(.ofRoom(room.id), request) orelse return self.setStagedNotice(self.t("Could not start the command."));
@@ -1221,6 +1239,34 @@ fn sendTyped(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, dra
     draft.buffer.set("");
     self.clearLocalTyping(room.id);
     self.setStagedNotice(null);
+}
+
+fn sendMessage(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, typed: Echoes.Outgoing) bool {
+    var message = typed;
+    // What a command wrote stays as it is.
+    if (self.message_actions.env) |env| message.style.mentions = (Mentions.called(c.alloc(), env.people, message.body, "") catch Mentions.Called{}).user_ids;
+    if (message.style.html == null) message.style.html = Markdown.author(c.alloc(), message.body, Inbox.Emotes.emojis(c.alloc(), &self.packsIn(c.alloc(), room)) catch &.{}, message.style.msgtype == .emote) catch null;
+    if (!self.echoes.send(io, &self.worker, room.id, message)) return false;
+    self.follow_sent = true;
+    self.unmark(room.id);
+    return true;
+}
+
+/// Shows the form that asks for the first message of a new thread.
+fn beginThread(self: *Workspace, c: *ui.Context, room_id: Text) void {
+    self.setActiveThreadRoot(null);
+    self.threads.restart(true);
+    self.openSide(c, .threads);
+    if (self.threadDraft(room_id, new_thread)) |entry| entry.draft.buffer.focus() else |_| {}
+}
+
+/// Sends the first message as any other. `ThreadView.created` says when the thread can begin.
+fn createThread(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, text: Text) void {
+    const parsed = SlashCommands.parse(c.alloc(), room.id, text) catch return;
+    self.threads.create_failed = parsed != .message or !self.sendMessage(c, io, room, parsed.message);
+    if (self.threads.create_failed) return;
+    self.threads.first = self.echoes.sent.getLast().transaction_id;
+    if (self.threadDraft(room.id, new_thread)) |entry| entry.draft.buffer.set("") else |_| {}
 }
 
 /// Takes over the picture of the attachment once it is read, also behind another page.
@@ -1590,6 +1636,7 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     self.attachment_notice = false;
     self.setStagedNotice(null);
     self.setActiveThreadRoot(null);
+    self.threads.roomChanged();
     self.message_actions.roomChanged();
     self.moderation.roomChanged();
 }
@@ -1962,7 +2009,7 @@ fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, 
         } else null;
         if (target) |known| if (!known.redacted) {
             const quote = ui.div(c).maxW(320);
-            ui.text(c, design.clip(known.preview(c.alloc())), .{ .size = sys.size(.body), .color = tk.on_surface_variant, .truncate = .ellipsis });
+            MessageText.plainText(c, sys, design.clip(known.preview(c.alloc())), .{ .size = sys.size(.body), .color = tk.on_surface_variant, .truncate = .ellipsis });
             quote.end();
         };
         if (design.textLink(c, sys, sys.t("Show message"), .label)) {
@@ -3200,9 +3247,9 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
         const heading = ui.div(c).row().grow().minW(0).h(24).px(4).itemsCenter().gap(4).rounded(sys.radius).control();
         if (ui.dragging(c) == null) _ = heading.hover(tk.surface_high);
         defer heading.end();
-        ui.access.describe(c, heading.index, .{ .role = .button, .label = c.print("{s} {s}, {d}", .{ if (is_folded) sys.t("Show") else sys.t("Fold"), sys.tr(section.label()), rooms.len }) });
+        ui.access.describe(c, heading.index, .{ .role = .button, .label = c.print("{s} {s}, {d}", .{ if (is_folded) sys.t("Show") else sys.t("Fold"), section.title(sys), rooms.len }) });
         design.icon(c, if (is_folded) .chevron_right else .chevron_down, 12, tk.on_surface_variant);
-        ui.text(c, sys.tr(section.label()), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, section.title(sys), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.text(c, c.print("{d}", .{rooms.len}), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         if (is_folded) {
             var unread: u64 = 0;
@@ -3485,7 +3532,7 @@ fn viewSectionMenu(self: *Workspace, c: *ui.Context, sys: design.System, section
         n += 1;
     };
     if (n == 0) return self.list_menu.close(c);
-    const chosen = self.list_menu.view(c, sys, sys.tr(section.label()), entries[0..n]) orelse return;
+    const chosen = self.list_menu.view(c, sys, section.title(sys), entries[0..n]) orelse return;
     switch (choices[chosen]) {
         .fold => self.settings.sections.toggle(section),
         .up => self.settings.sections.place(section.kind, above.?),
@@ -3971,7 +4018,7 @@ fn viewSidePanel(
         const crypto_ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
         const read_only = is_preview or room.tombstone != null or (room.encrypted and !crypto_ready);
         const live: ?ThreadView.Live = if (is_preview or self.message_actions.env == null) null else blk: {
-            const root = self.active_thread_root orelse break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted };
+            const root = self.active_thread_root orelse if (self.threads.is_creating) new_thread else break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted };
             const entry = self.threadDraft(room.id, root) catch break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted };
             break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted, .draft = &entry.draft.buffer, .draft_key = entry.key };
         };
@@ -3990,10 +4037,17 @@ fn viewSidePanel(
         switch (t_act) {
             .select_thread => |rid| {
                 self.setActiveThreadRoot(rid);
+                if (self.threadDraft(room.id, rid)) |entry| entry.draft.buffer.focus() else |_| {}
                 c.changed = true;
             },
             .back_to_list => {
                 self.setActiveThreadRoot(null);
+                self.threads.restart(false);
+                c.changed = true;
+            },
+            .begin => self.beginThread(c, room.id),
+            .create => |text| {
+                self.createThread(c, io, room, text);
                 c.changed = true;
             },
             .save => |content| self.openSaveDialogAndSave(content.source, content.filename orelse content.body),
@@ -4218,7 +4272,7 @@ fn viewSidePanel(
                     };
                     hdr.end();
                     if (found) |msg|
-                        ui.text(c, msg.preview(c.alloc()), .{ .size = sys.size(.label), .color = sys.theme.text, .wrap = true })
+                        MessageText.plainText(c, sys, msg.preview(c.alloc()), .{ .size = sys.size(.label), .color = sys.theme.text, .wrap = true })
                     else
                         ui.text(c, sys.t("This message is older than the loaded ones."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
                     card.end();
@@ -5052,6 +5106,9 @@ pub fn view(
         };
         self.moderation.focus(&self.worker, id);
     };
+    system.people = if (session == null) .{ .members = &sample_people, .me = user_id } else if (active) |room| self.peopleIn(c.alloc(), room, user_id) else .{};
+    self.system = system;
+    self.threads.now = &.{};
     if (session) |s| if (self.selected) |id| {
         if (self.room_states.getPtr(id)) |rs| {
             var pin = rs.pinnedMinPos();
@@ -5163,7 +5220,7 @@ pub fn view(
     }
     self.viewCreateMenu(c, system, space, session != null);
     self.viewListMenu(c, system, rooms, space, session != null);
-    self.viewMoreMenu(c, system);
+    self.viewMoreMenu(c, io, system);
     self.viewProfileCard(c, system, user_id, session != null);
     if (self.isModal()) self.accounts.close(c) else self.accounts.view(c, system);
     if (session != null) {
@@ -5961,6 +6018,7 @@ fn viewPages(
                 }
                 if (session != null) self.viewKnockBadge(c, system, room.id);
                 _ = self.viewCallButtons(c, system, room, session != null);
+                self.threadsButton(c, system);
                 if (design.iconButton(c, header_menu, .more, self.more_menu.isOpenFor(header_menu), system, system.t("More about this room"))) self.more_menu.open(c, header_menu);
                 if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, system.t("Side panel"))) {
                     self.side_panel_open = !self.side_panel_open;
@@ -5978,6 +6036,7 @@ fn viewPages(
             if (design.iconButton(c, "hdr-search-m", .search, self.quick_switcher_open, system, system.t("Quick switcher"))) {
                 if (self.quick_switcher_open) self.quick_switcher_open = false else self.openQuickSwitcher(c);
             }
+            self.threadsButton(c, system);
             // There is no room for all, and the menu has it too.
             if (!has_calls and design.iconButton(c, "hdr-media-m", .folder, false, system, system.t("Media and files"))) self.openMedia(c);
             if (design.iconButton(c, "hdr-details-m", .panel_right, false, system, system.t("Side panel"))) self.openSide(c, .details);
@@ -6009,6 +6068,7 @@ fn viewPages(
             .me = s.user_id,
             .can_send = room.tombstone == null and (!room.encrypted or ready),
             .members = room.members,
+            .people = system.people,
             .avatars = &self.avatars,
             .packs = self.packsIn(c.alloc(), room),
             .messages = messages,
@@ -6026,7 +6086,18 @@ fn viewPages(
         // Also a deletion that is still on its way.
         self.playback.check(messages, self.media_reader.messages.items, self.media_reader.has_older);
         self.message_actions.env.?.shown = messages;
-        if (self.showsSide(c, .threads)) self.message_actions.env.?.open_root = self.active_thread_root;
+        if (self.threads.created(messages)) |root| {
+            // The user may have moved on.
+            if (self.showsSide(c, .threads) and self.active_thread_root == null) {
+                self.setActiveThreadRoot(root);
+                if (self.threadDraft(room.id, root)) |entry| entry.draft.buffer.focus() else |_| {}
+            }
+            c.changed = true;
+        }
+        const open_root = if (self.showsSide(c, .threads)) self.active_thread_root else null;
+        if (open_root != null) self.message_actions.env.?.open_root = open_root;
+        self.threads.see(gpa, messages, s.user_id, room.id, if (c.input.window_active and !self.hasDialog()) open_root else null);
+        self.threads.update(c, messages, s.user_id);
         // A mode of the thread panel ends with the panel.
         if (self.message_actions.panel_root) |thread| {
             if (!std.mem.eql(u8, self.message_actions.env.?.open_root orelse "", thread)) self.message_actions.cancel();
@@ -6216,7 +6287,8 @@ fn viewPages(
         {
             c.focus = field_text.last_id;
         }
-        self.message_actions.mentions.view(c, system, room.members, session.?.user_id, field_text);
+        self.message_actions.mentions.view(c, system, field_text);
+        self.message_actions.roleNote(c, system, field_text);
         if (!moded and !captioned) {
             self.slash.viewHelp(c, system);
             self.slash.view(c, system, field_text);
@@ -6224,8 +6296,8 @@ fn viewPages(
         self.spelling.view(c, system, field_text);
         ui.key(c, "ws-composer-bar");
         const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-        if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, system.t("Attach file"))) {
-            self.openAttachDialog(io);
+        if (design.iconButton(c, "cmp-attach", .image, self.staged_attachment != null, system, system.t("Attach a photo or video"))) {
+            self.openAttachDialog(io, false);
             field_text.focus();
             c.changed = true;
         }
@@ -6275,6 +6347,20 @@ fn viewPages(
     return;
 }
 
+/// Opens the list of threads, and tells of new answers.
+fn threadsButton(self: *Workspace, c: *ui.Context, sys: design.System) void {
+    const has_news = self.threads.has_unread;
+    ui.key(c, "hdr-threads-box");
+    const box = ui.div(c).row();
+    defer box.end();
+    if (design.iconButton(c, "hdr-threads", .forum, self.showsSide(c, .threads), sys, if (has_news) sys.t("Threads with new replies") else sys.t("Threads"))) {
+        self.setActiveThreadRoot(null);
+        self.threads.restart(false);
+        self.toggleSide(c, .threads);
+    }
+    if (has_news) ui.div(c).absolute().offset(if (sys.rtl) 3 else 19, 3).size(8, 8).roundedFull().bg(sys.theme.accent).end();
+}
+
 const header_menu = "hdr-more";
 const composer_menu = "cmp-more";
 
@@ -6302,17 +6388,21 @@ fn viewProfileCard(self: *Workspace, c: *ui.Context, sys: design.System, user_id
     }
 }
 
-fn viewMoreMenu(self: *Workspace, c: *ui.Context, sys: design.System) void {
+fn viewMoreMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System) void {
     if (self.more_menu.at == null) return;
     // Gone with the room, and with whatever took the window.
     const room_id = self.selected orelse return self.more_menu.close(c);
     if (self.main_view != .timeline or self.isModal()) return self.more_menu.close(c);
     if (self.more_menu.isOpenFor(composer_menu)) {
         switch (self.more_menu.view(c, sys, sys.t("More to send"), &.{
+            .{ .label = sys.t("Document"), .icon = .paperclip },
+            .{ .label = sys.t("Create thread"), .icon = .forum },
             .{ .label = sys.t("Create poll"), .icon = .chart },
             .{ .label = sys.t("Share location"), .icon = .map_pin },
         }) orelse return) {
-            0 => self.polls.create(c, room_id),
+            0 => self.openAttachDialog(io, true),
+            1 => self.beginThread(c, room_id),
+            2 => self.polls.create(c, room_id),
             else => self.locations.create(c, room_id, ""),
         }
         return;
@@ -6615,7 +6705,7 @@ fn renderMessageContent(
     if (m.reply_to) |rep| {
         const q = ui.div(c).row().wFull().maxW(520).px(8).py(4).gap(6).itemsCenter().rounded(sys.radius_sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
         ui.text(c, if (rep.sender) |sender| design.personName(c, members, sender) else sys.t("Reply"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        ui.text(c, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+        MessageText.plainText(c, sys, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
         q.end();
     }
     if (m.redacted) {
@@ -6647,12 +6737,10 @@ fn renderMessageContent(
         if (self.playback.view(c, sys, m)) self.openSaveDialogAndSave(m.media.?.source, m.media.?.filename orelse m.media.?.body);
     } else if (m.media) |media_content| if (m.sticker) self.renderSticker(c, sys, media_content) else self.renderMediaAttachment(c, sys, io, room_id, media_content);
     self.message_actions.pills(c, sys, m);
-    if (m.thread_reply_count > 0) {
-        if (m.event_id) |eid| {
-            if (threadButton(c, sys, sys.count(c, m.thread_reply_count, "1 reply", "{d} replies"))) {
-                self.setActiveThreadRoot(eid);
-                self.openSide(c, .threads);
-            }
+    if (self.threads.of(m)) |thread| {
+        if (ThreadView.summary(c, sys, members, thread)) {
+            self.setActiveThreadRoot(thread.root_id);
+            self.openSide(c, .threads);
         }
     } else if (m.thread_root_id) |root_id| {
         if (threadButton(c, sys, sys.t("View thread"))) {

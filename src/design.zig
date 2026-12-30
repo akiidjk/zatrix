@@ -2,6 +2,7 @@ const std = @import("std");
 const i18n = @import("i18n.zig");
 const Clock = @import("Clock.zig");
 const Inbox = @import("Inbox.zig");
+const Mentions = @import("ui/Mentions.zig");
 pub const Palette = @import("Palette.zig");
 const Avatars = @import("ui/Avatars.zig");
 const MathCache = @import("ui/MathCache.zig");
@@ -460,6 +461,8 @@ pub const System = struct {
     chat: Chat = .{},
     /// Takes a clicked link to a room or a person, which opens here. Without it, the browser does.
     matrix_links: ?*DeepLink.Pending = null,
+    /// Whom the texts mention, for their names and colors.
+    people: Mentions.People = .{},
     /// Loads custom emojis. Without it, their names show.
     pictures: ?*Avatars = null,
     /// Draws formulas. Without it, they are Unicode text.
@@ -566,6 +569,11 @@ pub const System = struct {
         // NanoUI draws its switches with it, and the knob has to show on it.
         while (Palette.contrast(next.theme.success, next.theme.knob) < 3) next.theme.success = next.theme.success.mix(.black, 0.08);
         return next;
+    }
+
+    /// The color of a role for its name, moved so that it can be read.
+    pub fn roleColor(self: System, color: ?u24) Color {
+        return if (color) |rgb| self.against(.hex(rgb), 4.5) else self.theme.text;
     }
 
     /// Lines get the contrast that WCAG asks of controls, and texts that of its level AAA.

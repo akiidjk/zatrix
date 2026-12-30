@@ -56,8 +56,8 @@ pub const Kind = union(enum) {
 const InReplyTo = struct { event_id: Text };
 const Mentions = matrix.send.Mentions;
 
-/// Content JSON of `kind`. `body` is ignored for reactions, polls and places, `formatted` replaces the HTML of its Markdown, and `me` is never added to the mentions. Pass an arena.
-pub fn content(a: std.mem.Allocator, kind: Kind, body: Text, formatted: ?Text, me: Text) error{OutOfMemory}![]u8 {
+/// Content JSON of `kind`. `body` is ignored for reactions, polls and places, `formatted` replaces the HTML of its Markdown, `mentions` are users to notify besides those whose IDs are in the body, and `me` is never added to the mentions. Pass an arena.
+pub fn content(a: std.mem.Allocator, kind: Kind, body: Text, formatted: ?Text, mentions: []const Text, me: Text) error{OutOfMemory}![]u8 {
     switch (kind) {
         .reaction => |reaction| return stringify(a, .{
             .@"m.relates_to" = .{ .rel_type = "m.annotation", .event_id = reaction.event_id, .key = reaction.key },
@@ -71,7 +71,8 @@ pub fn content(a: std.mem.Allocator, kind: Kind, body: Text, formatted: ?Text, m
         .position => |position| return Locations.positionJson(a, position),
         .reply, .edit, .thread => {},
     }
-    const document = try Markdown.parse(a, body);
+    var document = try Markdown.parse(a, body);
+    document.user_ids = try without(a, &.{ document.user_ids, mentions }, &.{});
     const html = formatted orelse try Markdown.html(a, document, body);
     const format: ?Text = if (html == null) null else "org.matrix.custom.html";
     return switch (kind) {
@@ -124,7 +125,7 @@ pub fn content(a: std.mem.Allocator, kind: Kind, body: Text, formatted: ?Text, m
 }
 
 /// The users of all lists, each once, except `excluded`.
-fn without(a: std.mem.Allocator, lists: []const []const Text, excluded: []const Text) ![]const Text {
+pub fn without(a: std.mem.Allocator, lists: []const []const Text, excluded: []const Text) error{OutOfMemory}![]const Text {
     var users: std.ArrayList(Text) = .empty;
     for (lists) |list| for (list) |user| {
         if (!contains(excluded, user) and !contains(users.items, user)) try users.append(a, user);
@@ -150,7 +151,7 @@ const Decoded = struct {
         var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
         errdefer arena.deinit();
         const a = arena.allocator();
-        const json = try content(a, kind, body, null, "@me:x");
+        const json = try content(a, kind, body, null, &.{}, "@me:x");
         const event = try std.fmt.allocPrint(a, "{{\"type\":\"{s}\",\"content\":{s}}}", .{ kind.eventType(), json });
         const value = try std.json.parseFromSliceLeaky(std.json.Value, a, event, .{});
         return .{ .arena = arena, .content = value.object.get("content").?, .relation = matrix.relations.decode(value) };
@@ -203,7 +204,8 @@ test "a thread message falls back to the latest event unless it replies to one" 
 
 test "formatting and mentions in the text are sent, and an edit notifies only new users" {
     const text = "**hi** @eve:x @bob:x @me:x @room";
-    const formatted = "\"body\":\"" ++ text ++ "\",\"format\":\"org.matrix.custom.html\",\"formatted_body\":\"<p><strong>hi</strong> @eve:x @bob:x @me:x @room</p>\",";
+    const linked = "<a href=\\\"https://matrix.to/#/@eve:x\\\">@eve:x</a> <a href=\\\"https://matrix.to/#/@bob:x\\\">@bob:x</a> <a href=\\\"https://matrix.to/#/@me:x\\\">@me:x</a>";
+    const formatted = "\"body\":\"" ++ text ++ "\",\"format\":\"org.matrix.custom.html\",\"formatted_body\":\"<p><strong>hi</strong> " ++ linked ++ " @room</p>\",";
     var reply = try Decoded.init(.{ .reply = .{ .event_id = "$a", .sender = "@bob:x" } }, text);
     defer reply.arena.deinit();
     try reply.expectJson("{\"msgtype\":\"m.text\"," ++ formatted ++ "\"m.mentions\":{\"user_ids\":[\"@bob:x\",\"@eve:x\"],\"room\":true},\"m.relates_to\":{\"m.in_reply_to\":{\"event_id\":\"$a\"}}}");

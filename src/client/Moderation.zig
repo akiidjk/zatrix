@@ -39,6 +39,8 @@ pub const Role = struct {
     color: ?u24 = null,
     /// Whether the room describes the level.
     is_own: bool = false,
+    /// Who is in the room and has it, also beside a higher one. None for the default level, which everyone has.
+    user_ids: []const Text = &.{},
 };
 
 /// Someone with a level of their own. The others have the default one.
@@ -324,7 +326,9 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
         if (ce.JoinRules.parse(event)) |rules| state.join_rule = rules.rule else |_| {}
     }
 
-    state.roles = try rolesOf(keep, try stateContent(a, room, role_event), default_level);
+    const roles = try rolesOf(keep, try stateContent(a, room, role_event), default_level);
+    state.roles = roles;
+    try fillRoles(keep, a, room, state, roles, default_level);
 
     var invited: std.ArrayList(Inbox.RoomMember) = .empty;
     var banned: std.ArrayList(Ban) = .empty;
@@ -357,7 +361,7 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
 }
 
 /// The levels that the room describes, and the usual ones.
-fn rolesOf(keep: std.mem.Allocator, content: ?Value, default_level: i64) error{OutOfMemory}![]const Role {
+fn rolesOf(keep: std.mem.Allocator, content: ?Value, default_level: i64) error{OutOfMemory}![]Role {
     var out: std.ArrayList(Role) = .empty;
     if (content) |tags| if (tags == .object) for (tags.object.keys(), tags.object.values()) |key, tag| {
         if (out.items.len == max_roles) break;
@@ -382,6 +386,36 @@ fn rolesOf(keep: std.mem.Allocator, content: ?Value, default_level: i64) error{O
         }
     }.higher);
     return out.items;
+}
+
+/// Notes in `roles` who has each of them.
+fn fillRoles(keep: std.mem.Allocator, a: std.mem.Allocator, room: *const SyncStore.Room, state: State, roles: []Role, default_level: i64) error{OutOfMemory}!void {
+    const lists = try a.alloc(std.ArrayList(Text), roles.len);
+    @memset(lists, .empty);
+    const Fill = struct {
+        fn add(gpa: std.mem.Allocator, all: []const Role, out: []std.ArrayList(Text), user_id: Text, level: i64) !void {
+            for (all, out) |role, *list| if (role.level == level) return list.append(gpa, user_id);
+        }
+    };
+    for (state.powers) |power| {
+        if (try hasJoined(a, room, power.user_id)) try Fill.add(keep, roles, lists, power.user_id, power.level orelse continue);
+    }
+    for (room.state.keys()) |key| {
+        if (!std.mem.eql(u8, key.event_type, member_event)) continue;
+        const user_id = try std.mem.concat(keep, u8, &.{ "@", key.state_key });
+        if (!try hasJoined(a, room, user_id)) continue;
+        const level = if (state.power(user_id)) |power| power.level orelse continue else default_level;
+        const noted = try notedLevels(a, if (try decode(a, room, member_event, key.state_key)) |event| Inbox.field(event.raw, "content") else null);
+        for (try heldLevels(a, noted, level, default_level, roles)) |held| {
+            if (held != level) try Fill.add(keep, roles, lists, user_id, held);
+        }
+    }
+    for (roles, lists) |*role, list| role.user_ids = list.items;
+}
+
+fn hasJoined(a: std.mem.Allocator, room: *const SyncStore.Room, user_id: Text) error{OutOfMemory}!bool {
+    const member = try parseMember(a, room.stateEvent("m.room.member", user_id) orelse return false) orelse return false;
+    return member.membership == .join;
 }
 
 /// A level written like in canonical JSON, so that two keys never mean the same one.
