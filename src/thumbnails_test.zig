@@ -151,6 +151,14 @@ test "without a thumbnail that can be used the photo itself comes" {
     }
 }
 
+test "a file that was cut off has no end" {
+    for ([_]Text{ "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR........IEND\xae\x42\x60\x82", "\xff\xd8\xff..\xff\xd9", "GIF89a..;" }) |whole| {
+        try expect(ImageCache.hasEnd(whole));
+        try expect(!ImageCache.hasEnd(whole[0 .. whole.len - 1]));
+    }
+    try expect(!ImageCache.hasEnd("<html>"));
+}
+
 test "a GIF and a small file are not worth or fit for a thumbnail" {
     for ([_]Photo{ .{ .mimetype = "image/gif" }, .{ .size = 5000 }, .{ .w = 400, .h = 300 } }) |photo| {
         var app: App = undefined;

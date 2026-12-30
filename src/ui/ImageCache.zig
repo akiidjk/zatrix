@@ -521,6 +521,12 @@ pub fn contentType(bytes: Text) ?Text {
     return if (isPng(bytes)) "image/png" else if (isJpeg(bytes)) "image/jpeg" else if (isGif(bytes)) "image/gif" else null;
 }
 
+/// Whether the file has its end. Decoders of some systems take one that was cut off, and leave the rest empty.
+pub fn hasEnd(bytes: Text) bool {
+    const end = if (isPng(bytes)) "IEND\xae\x42\x60\x82" else if (isJpeg(bytes)) "\xff\xd9" else if (isGif(bytes)) ";" else return false;
+    return std.mem.endsWith(u8, bytes, end);
+}
+
 pub fn isSupportedImageContent(content: matrix.media_events.MediaContent) bool {
     if (content.msgtype == .image) {
         if (content.info) |info| if (info.mimetype) |ct| {

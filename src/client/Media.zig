@@ -470,7 +470,8 @@ fn smaller(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, source: ev
     if (outcome == .failed) return if (outcome.failed.kind == .canceled or outcome.failed.refreshable) outcome else null;
     if (try Picture.toPng(a, job.io, outcome.media.bytes)) |done| outcome.media = .{ .bytes = done.png, .content_type = "image/png" };
     if (outcome.media.bytes.len > ImageCache.max_entry_bytes) return null;
-    // Only a look at the pixels tells whether it is damaged.
+    if (!ImageCache.hasEnd(outcome.media.bytes)) return null;
+    // Only a look at the pixels tells whether it is damaged otherwise.
     const memory = std.heap.page_allocator;
     const picture = ui.decodeImage(memory, outcome.media.bytes, @max(wanted.width, wanted.height)) catch return null;
     defer picture.deinit(memory);
