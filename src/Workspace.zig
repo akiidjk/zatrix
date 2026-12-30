@@ -3130,7 +3130,7 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
             .direct => is_whole and space == null,
             // Also while there is no connection.
             .custom => is_live and !self.isFiltered() and space == null and self.settings.sections.isCreated(tag),
-            .favourites, .low_priority => false,
+            .favourites, .low_priority => is_whole and space == null,
         };
         const is_empty = next == first;
         if (is_empty and !stays and !(fits and dragged.? == .room)) continue;
@@ -3141,10 +3141,9 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
             .heights = if (is_folded) &.{} else heights[first..next],
             // The whole list says so itself if it has no room.
             .hint = if (!is_empty or !stays or is_folded) null else switch (kind) {
-                .custom => if (can_drag) sys.t("No rooms yet. Drag one here.") else sys.t("No rooms yet"),
+                .custom, .favourites, .low_priority => if (can_drag) sys.t("No rooms yet. Drag one here.") else sys.t("No rooms yet"),
                 .direct => if (shown.len > 0) sys.t("No direct messages yet") else null,
                 .rooms => if (shown.len > 0) sys.t("No rooms yet") else null,
-                .favourites, .low_priority => null,
             },
             .y = y,
             .fits = fits,

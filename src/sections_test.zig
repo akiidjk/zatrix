@@ -164,10 +164,9 @@ test "low priority goes below everything, and ends being a favourite" {
     try menu(&app, "Aardvark");
     try app.click("Move to");
     try expect(t.hasText("Now in Favourites"));
-    try app.click("Low priority");
+    try choose(&app, "Low priority");
     // At once, and then from the server.
     try expect(listed(&app, "Low priority").?.y > listed(&app, "Zebra").?.y and listed(&app, "Aardvark").?.y > listed(&app, "Low priority").?.y);
-    try expect(!t.hasText("Favourites"));
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return synced(x, other).low_priority and !synced(x, other).favourite and x.state.workspace.echoes.tags.items.len == 0;
@@ -184,14 +183,14 @@ test "low priority goes below everything, and ends being a favourite" {
     try menu(&app, "Aardvark");
     // The heading of the list has that name too.
     try app.clickLabel("Low priority");
-    try expect(listed(&app, "Low priority") == null);
+    try expect(listed(&app, "Aardvark").?.y < listed(&app, "Low priority").?.y);
     app.hub.hold_request.store(false, .release);
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return x.state.workspace.echoes.tags.items.len == 0;
         }
     }.ready);
-    try expect(listed(&app, "Low priority") != null);
+    try expect(listed(&app, "Aardvark").?.y > listed(&app, "Low priority").?.y);
 }
 
 /// An entry of the open menu, which is drawn after everything else that has the label.
@@ -384,7 +383,7 @@ test "a room is dragged to other sections and back, and a heading to another pla
     letGo(&app);
     // Not a click, and at once.
     try expectEqualStrings(before, ws.selected.?);
-    try expect(listed(&app, "Aardvark").?.y > listed(&app, "Work").?.y and listed(&app, "Favourites") == null);
+    try expect(listed(&app, "Aardvark").?.y > listed(&app, "Work").?.y);
     try wait(&app, quiet);
     try expectEqualStrings("u.Work", synced(&app, other).tags[0]);
 
@@ -434,17 +433,19 @@ test "an empty section says so and takes a room, and stays when its last room le
     const hint = "No rooms yet. Drag one here.";
     try expect(ws.settings.sections.create("u.Work"));
     app.frame();
-    try expect(listed(&app, hint).?.y > listed(&app, "Work").?.y);
-    // The others say what they are for, and those that only sort rooms are not there.
+    // So do the others, and those that only sort rooms take one too.
     try expect(listed(&app, "No direct messages yet") != null);
-    try expect(listed(&app, "Favourites") == null and listed(&app, "Low priority") == null);
+    const top = listed(&app, "Favourites").?.y;
+    try expect(listed(&app, hint).?.y > top and listed(&app, "Low priority").?.y > listed(&app, "Work").?.y);
+    for ([_]Text{ "Favourites", "Low priority" }) |name| try app.click(name);
+    try expect(listed(&app, hint).?.y > listed(&app, "Work").?.y);
     // Folded, it is only a heading. Nothing empty is in what a search found.
     try app.click("Work");
     try expect(listed(&app, "Work") != null and listed(&app, hint) == null);
     try app.click("Work");
     ws.query.set("aard");
     app.frame();
-    try expect(listed(&app, "Work") == null and listed(&app, "Direct messages") == null and listed(&app, "Aardvark") != null);
+    try expect(listed(&app, "Work") == null and listed(&app, "Favourites") == null and listed(&app, "Direct messages") == null and listed(&app, "Aardvark") != null);
     ws.query.set("");
     app.frame();
 

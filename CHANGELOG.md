@@ -9,7 +9,7 @@
 - A right-click on an empty part of the room list opens a menu for a new message, room, section or Space, for joining a room and for **Mark all as read**, which is under **List options** too. The heading of a section has a menu to fold, move, fill, rename or delete it.
 - Right-click a person for their profile, a message, a mention or, where you may, to remove or ban them; a link to open it or copy its address; a picture or file to open or save it; and a text field to cut, copy and paste. Shift+F10 opens the same menus for what has the keyboard.
 - A right-click opens the menu at the pointer. The menus of the room list and of sections opened at the composer while that had the keyboard.
-- Your own sections stay in the room list without a room and say so, also after you took the last one out. Their names are shown as you typed them, not translated.
+- Your own sections stay in the room list without a room and say so, also after you took the last one out. Their names are shown as you typed them, not translated. **Favourites** and **Low priority** stay too.
 - While you drag a room, the whole visible part of the section that takes it is marked, over the rooms and also while the list scrolls. A section that you drag shows a line where it goes. A list that scrolls no longer jumps when a drag begins.
 - Threads are easy to find: the top of a room has a button for them with a dot for new answers, the actions of a message say **Create thread** or **Open thread**, and **+** beside the message field starts a thread with a new first message. The list shows the last answer, who wrote it and what is new since you first opened the room. Below a message with a thread, a box shows the same.
 - The button beside the message field attaches photos and videos. **Document** under **+** sends any file as it is, also a picture, without a preview. Files that you drop or paste are still sent by their type.
@@ -20,7 +20,7 @@
 - Drag the edge of the room list or of the side panel to change its width, or use the arrow keys on it. A double click gives the usual width back. Both last until you change them again, and the panel is as wide for each of its tabs.
 - More keyboard shortcuts: `Ctrl+Shift+L` hides the room list and `Ctrl+Shift+S` the side panel, `Ctrl+U`, `Ctrl+Shift+T` and `Ctrl+P` show members, threads and pinned messages, `Ctrl+E` the emojis, `Ctrl+O` attaches a photo or video, `Ctrl+Shift+R` marks the room as read, `Ctrl+Shift+M` turns the microphone on or off in a call, `Ctrl+N` starts a chat, `Ctrl+Shift+N` opens the notifications and `Ctrl+/` lists them all. It is `Cmd` on macOS. The tooltips show them too.
 - Choose colors in a field with a slider for the hue, or type them like `#2F6` or `#2F6FED`: for each color of a theme, for the accent under **Own color**, and for roles. The settings say when an accent hardly shows on its background.
-- The cursor in text fields shows as a whole at the start and the end of a line.
+- The cursor in text fields shows as a whole at the start and the end of a line, and no longer covers the first letter of the gray text in an empty field.
 - **Jump to latest** lies over the messages, so they no longer move when it comes and goes.
 - The cards in **Home** line up with the sections, whatever the width of the window.
 - The command palette draws only real shortcuts as keys. "2 replies" under a message is one button with its sign.
