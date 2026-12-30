@@ -4,6 +4,7 @@
 
 - Releases have an installer for Windows, which needs no administrator and offers Zatrix for `matrix:` links. The program has an icon and a version now.
 - Zatrix reconnects by itself after the network was gone, also in a hidden window and for the accounts that are not on the screen. It tries again after a second at first and at most every 30 seconds, and **Retry** still tries at once. Messages that you wrote offline are sent then. A message that failed still waits for **Retry**, or for the next one that you send.
+- Pictures, read receipts, typing and presence no longer wait up to 30 seconds after a start or a reconnect when nothing new happened in your rooms.
 - Releases have a `.deb` for Debian 12, Ubuntu 22.04 and later, and an `.rpm` for Fedora, and a `.flatpak` for the others, beside the archives.
 - On macOS, releases hold `Zatrix.app` instead of a bare binary. It has an icon, desktop notifications and opens `matrix:` links. The program is in `Zatrix.app/Contents/MacOS/zatrix`.
 - On Linux, the desktop file of Zatrix offers it for `matrix:` links in browsers and other programs.

@@ -2191,9 +2191,19 @@ pub const Worker = struct {
 
     /// Runs ONLY `SyncClient.next`. Isolated from SQLite, `sendText`, and `refreshAndSave` so
     /// cancelling an idle long-poll can never interrupt writes or token rotation.
-    fn runSyncPoll(self: *Worker, presence: ?Presence.State) SyncPollResult {
+    ///
+    /// Until the worker is `ready` the rest of the app waits for this sync, so a quiet account must
+    /// not hold it at the server. It cannot spin: an answer makes the worker ready, a failure takes
+    /// it offline after at most one token refresh.
+    fn runSyncPoll(self: *Worker, presence: ?Presence.State, ready: bool) SyncPollResult {
         defer self.done.store(true, .release);
-        const out = self.client.?.next(.{ .set_presence = presence }) catch |err| {
+        var options: matrix.SyncClient.NextOptions = .{ .set_presence = presence };
+        if (!ready and self.client.?.store.next_batch != null) {
+            options.timeout_ms = 0;
+            // The default deadline shrinks with `timeout_ms`, but catching up can be a large download.
+            options.timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } };
+        }
+        const out = self.client.?.next(options) catch |err| {
             return if (err == error.Canceled) .canceled else .transport_failed;
         };
         return switch (out) {
@@ -2532,7 +2542,7 @@ pub const Worker = struct {
         }
 
         self.done.store(false, .monotonic);
-        const future = io.concurrent(runSyncPoll, .{ self, self.sync_presence }) catch {
+        const future = io.concurrent(runSyncPoll, .{ self, self.sync_presence, self.ready }) catch {
             self.offline = true;
             return changed;
         };
@@ -3338,6 +3348,83 @@ test "offline restore loads cached rooms and timeline without sending any networ
     try std.testing.expectEqual(@as(usize, 1), reader.messages.items.len);
     try std.testing.expectEqualStrings("Cached hello", reader.messages.items[0].body);
     try std.testing.expectEqual(@as(usize, 0), server.requests.load(.acquire));
+}
+
+test "the first sync after a start or a reconnect does not wait at the server, and later ones do" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    const Seen = struct { immediate: std.atomic.Value(usize) = .init(0), waiting: std.atomic.Value(usize) = .init(0) };
+    var seen: Seen = .{};
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                const counts: *Seen = @ptrCast(@alignCast(s.userdata.?));
+                const is_immediate = std.mem.find(u8, target, "?timeout=0&") != null;
+                _ = (if (is_immediate) &counts.immediate else &counts.waiting).fetchAdd(1, .monotonic);
+                return switch (s.mode.load(.acquire)) {
+                    1 => .{ .status = "500 Internal Server Error", .body = "{}" },
+                    2 => .{ .status = "429 Too Many Requests", .body = "{\"errcode\":\"M_LIMIT_EXCEEDED\",\"error\":\"slow down\",\"retry_after_ms\":1}" },
+                    else => .{ .status = "200 OK", .body = "{\"next_batch\":\"s1\"}" },
+                };
+            }
+            if (std.mem.endsWith(u8, target, "/whoami")) return .{ .status = "200 OK", .body = "{\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\"}" };
+            return .{ .status = "404 Not Found", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+    server.userdata = &seen;
+
+    var url_buf: [64]u8 = undefined;
+    var s = try Session.init(gpa, .{
+        .base_url = try server.baseUrl(&url_buf),
+        .scheme_policy = session_mod.scheme_policy,
+        .user_id = "@alice:matrix.test",
+        .device_id = "DEV1",
+        .access_token = "tok",
+    });
+    defer s.deinit(gpa);
+    try seedCachedRoom(io, root, &s);
+
+    var worker: Worker = .{};
+    defer worker.deinit(io);
+    try pollWorkerOnce(&worker, io, root, &s, .unavailable, false);
+    try pollWorkerOnce(&worker, io, root, &s, .unavailable, false);
+    try std.testing.expect(worker.ready);
+    try std.testing.expectEqual(@as(usize, 1), seen.immediate.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 0), seen.waiting.load(.acquire));
+
+    for ([_]u8{ 1, 2 }) |failing| {
+        // An empty answer is enough to be ready, so the next sync waits. Here it fails.
+        server.mode.store(failing, .release);
+        const waited = seen.waiting.load(.acquire);
+        try pollWorkerOnce(&worker, io, root, &s, .unavailable, false);
+        try std.testing.expect(worker.offline and !worker.ready);
+        try std.testing.expect(seen.waiting.load(.acquire) > waited);
+
+        // A server that refuses the immediate sync too is not asked again and again.
+        worker.retry();
+        try pollWorkerOnce(&worker, io, root, &s, .unavailable, false);
+        try std.testing.expect(worker.offline and !worker.ready);
+        const refused = seen.immediate.load(.acquire);
+        for (0..20) |_| {
+            _ = worker.poll(io, root, &s, .unavailable, false);
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        try std.testing.expectEqual(refused, seen.immediate.load(.acquire));
+
+        server.mode.store(0, .release);
+        const long_polls = seen.waiting.load(.acquire);
+        worker.retry();
+        try pollWorkerOnce(&worker, io, root, &s, .unavailable, false);
+        try std.testing.expect(worker.ready);
+        try std.testing.expectEqual(refused + 1, seen.immediate.load(.acquire));
+        try std.testing.expectEqual(long_polls, seen.waiting.load(.acquire));
+    }
 }
 
 test "sync serializes token refresh, saves rotated tokens, and separates transient from invalid errors" {
