@@ -4642,7 +4642,7 @@ pub fn view(
     if (session != null) {
         const joined: ?Text = if (self.rtc) |*host| if (host.session.isActive()) host.session.room.?.name else null else null;
         const elsewhere: ?Text = if (self.calls.is_elsewhere) if (self.accounts.call) |call| call.user_id else "" else null;
-        CallBanner.view(c, system, &self.calls, joined orelse elsewhere);
+        CallBanner.view(c, system, &self.calls, &self.avatars, joined orelse elsewhere);
     }
     self.settleSetup(c, io);
     return action;
