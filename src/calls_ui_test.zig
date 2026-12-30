@@ -177,6 +177,13 @@ test "an incoming call can be silenced, taken, muted and ended" {
     try expect(session.microphone and !session.camera);
     try press(t, "Turn the microphone off");
     try expect(!session.microphone and has(t, "Turn the microphone on"));
+    // The keys do the same, also over a dialog.
+    for ([_]bool{ true, false }) |is_on| {
+        app.base.state.workspace.settings.is_open = !is_on;
+        _ = t.shortcut(.{ .key = 'm', .cmd = true, .shift = true });
+        try expectEqual(is_on, session.microphone);
+    }
+    app.base.state.workspace.settings.is_open = false;
     try press(t, "Hold the call");
     try app.reach(.held);
     try expect(session.held and t.hasText("On hold"));

@@ -1,7 +1,8 @@
-//! The widths of the room list and the side panel.
+//! The widths of the room list and the side panel, and the shortcuts that work from everywhere.
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("design.zig");
+const shortcuts = @import("shortcuts.zig");
 const desktop = @import("main.zig");
 const App = @import("moderation_test.zig").App;
 const Sidebars = @import("ui/Sidebars.zig");
@@ -31,6 +32,12 @@ fn dragEdge(app: *App, label: Text, by: f32) !void {
     app.tester.move(x + by / 2, 310);
     app.tester.move(x + by, 320);
     app.tester.up();
+    app.frame();
+}
+
+fn press(app: *App, action: shortcuts.Action) void {
+    const keys = action.keys(.linux);
+    _ = app.tester.shortcut(.{ .key = std.ascii.toLower(keys[keys.len - 1]), .cmd = true, .shift = std.mem.find(u8, keys, "Shift") != null });
     app.frame();
 }
 
@@ -144,4 +151,89 @@ test "the side panel is as wide for each of its tabs, and a smaller window shrin
     app.frame();
     try expectEqual(600, try valueOf(t, panel_edge));
     try expectEqual(400, try valueOf(t, list_edge));
+}
+
+test "shortcuts open and close the sidebars, the pages of a room and the pickers of the composer" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    ws.side_panel_open = false;
+    app.frame();
+    const draft = ws.draftFor("!room:matrix.test").?;
+    draft.focus();
+    app.frame();
+
+    press(&app, .room_list);
+    try expect(!app.hasLabel("List options") and app.hasLabel("Show the room list"));
+    try app.clickLabel("Show the room list");
+    try expect(app.hasLabel("List options"));
+    press(&app, .room_list);
+    _ = t.shortcut(.{ .key = 'f', .cmd = true, .shift = true });
+    app.frame();
+    try expect(app.hasLabel("List options"));
+
+    press(&app, .side_panel);
+    try expect(ws.side_panel_open);
+    press(&app, .side_panel);
+    try expect(!ws.side_panel_open);
+    for ([_]shortcuts.Action{ .members, .threads, .pinned }) |action| {
+        press(&app, action);
+        try expect(ws.side_panel_open and std.mem.eql(u8, @tagName(ws.side_panel_tab), @tagName(action)));
+    }
+    press(&app, .pinned);
+    try expect(!ws.side_panel_open);
+
+    press(&app, .notifications);
+    try expectEqual(.notifications, ws.main_view);
+    // From another page the room comes back with it.
+    press(&app, .emoji);
+    try expect(ws.main_view == .timeline and ws.message_actions.picker_for != null);
+    app.escape();
+    // None of them wrote anything.
+    try std.testing.expectEqualStrings("", draft.text());
+
+    press(&app, .new_message);
+    try expect(ws.new_message.is_open);
+    // A dialog keeps them to itself.
+    press(&app, .notifications);
+    try expect(ws.new_message.is_open and ws.main_view == .timeline);
+    app.escape();
+    press(&app, .help);
+    try expect(ws.settings.is_open and ws.settings.tab == .shortcuts);
+    app.escape();
+}
+
+test "the tooltip of a button has its keys" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    for ([_]Text{ "Side panel", "Hide the room list", "Attach file", "Insert emoji" }, [_]shortcuts.Action{ .side_panel, .room_list, .upload, .emoji }) |label, action| {
+        const r = try rectOf(&app.tester, label);
+        app.tester.moveTo(r.x + r.w / 2, r.y + r.h / 2);
+        app.tester.advance(1);
+        const tip = try std.fmt.allocPrint(std.testing.allocator, "{s} ({s})", .{ label, action.keys(.linux) });
+        defer std.testing.allocator.free(tip);
+        try expect(app.tester.hasText(tip));
+    }
+}
+
+test "no two shortcuts are the same, and each is in the list that the settings show" {
+    const known = [_]Text{ "Ctrl+K", "Ctrl+Shift+P", "Ctrl+F", "Ctrl+Shift+F", "Ctrl+,", "Ctrl+.", "Ctrl+;", "Ctrl+Enter", "Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+Shift+V", "Ctrl+Q", "Ctrl+W", "Ctrl+H", "Ctrl+M" };
+    const actions = comptime std.enums.values(shortcuts.Action);
+    for (actions, 0..) |action, i| {
+        for (known) |other| try expect(!std.mem.eql(u8, action.keys(.linux), other));
+        for (actions[0..i]) |other| try expect(!std.mem.eql(u8, action.keys(.linux), other.keys(.linux)));
+        try expect(std.mem.startsWith(u8, action.keys(.macos), "Cmd+"));
+    }
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    app.tester.resize(1040, 1600);
+    press(&app, .help);
+    for (actions) |action| {
+        try expect(app.tester.hasText(action.label()));
+        try expect(app.tester.hasText(action.keys(.linux)));
+    }
 }

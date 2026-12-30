@@ -52,6 +52,7 @@ const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Home = @import("ui/Home.zig");
 const Settings = @import("ui/Settings.zig");
 const Sidebars = @import("ui/Sidebars.zig");
+const shortcuts = @import("shortcuts.zig");
 const EncryptionSetup = @import("ui/EncryptionSetup.zig");
 const Devices = @import("ui/Devices.zig");
 const OwnDevices = @import("ui/OwnDevices.zig");
@@ -402,8 +403,10 @@ last_space_room: std.StringHashMapUnmanaged([]u8) = .empty,
 side_panel_open: bool = false,
 /// The same panel as a page over the conversation, in a window too narrow for both.
 side_page: bool = false,
-/// How wide the messages can be, as of the last frame.
 sidebars: Sidebars = .{},
+/// A combination of keys pressed one of the buttons at the composer, which are drawn later in the frame.
+pressed: ?shortcuts.Action = null,
+/// How wide the messages can be, as of the last frame.
 column_w: f32 = std.math.floatMax(f32),
 side_panel_tab: SideTab = .details,
 /// The last frame drew the members in the side panel.
@@ -1579,6 +1582,7 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     self.setStagedNotice(null);
     self.setActiveThreadRoot(null);
     self.message_actions.roomChanged();
+    self.pressed = null;
     self.moderation.roomChanged();
 }
 
@@ -2725,6 +2729,10 @@ fn composerField(self: *Workspace) u64 {
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     // Escape gives it up.
     if (ui.dragging(c) != null) return;
+    // A room where nobody can write has no button for it.
+    if (c.input.shortcut != null) self.pressed = null;
+    // In a call from everywhere, as nobody should have to look for it.
+    if (self.isInCall() and shortcuts.Action.mute.isPressed(c)) return self.perform(c, .mute);
     if (!self.hasDialog() and self.call_view.keys(c, &self.calls)) return;
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
     // The dialog takes Escape itself, and what was typed there is not lost to another shortcut.
@@ -2764,9 +2772,14 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.main_view = .timeline;
             self.show_room = false;
         }
+        self.settings.sidebars.is_list_hidden = false;
         self.query.focus();
     } else if (c.shortcut(.{ .key = 'f', .cmd = true })) {
         self.openFind(c);
+    } else if (shortcuts.Action.help.isPressed(c)) {
+        self.perform(c, .help);
+    } else if (!self.isModal() and self.actPressed(c)) {
+        return;
     } else if (!self.settings.is_open and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         if (self.quick_switcher_open) {
             self.quick_switcher_open = false;
@@ -2797,6 +2810,73 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             c.focus = 0;
         }
     }
+}
+
+fn actPressed(self: *Workspace, c: *ui.Context) bool {
+    for (std.enums.values(shortcuts.Action)) |action| if (action != .mute and action.isPressed(c)) {
+        self.perform(c, action);
+        return true;
+    };
+    return false;
+}
+
+fn isInCall(self: *const Workspace) bool {
+    return self.calls.call.isLive() or self.rtc != null and self.rtc.?.session.isActive();
+}
+
+/// What a combination of keys does. Those for the open room need one.
+fn perform(self: *Workspace, c: *ui.Context, action: shortcuts.Action) void {
+    c.changed = true;
+    const is_narrow = c.size.w < design.space.compact_breakpoint;
+    switch (action) {
+        .room_list => if (is_narrow) {
+            // It is a page of its own there.
+            self.show_room = self.main_view == .timeline and !self.show_room and self.selected != null;
+            self.main_view = .timeline;
+        } else {
+            self.settings.sidebars.is_list_hidden = !self.settings.sidebars.is_list_hidden;
+        },
+        .notifications => self.main_view = if (self.main_view == .notifications) .timeline else .notifications,
+        .new_message => if (self.worker.ready) self.new_message.open(c, ""),
+        .help => self.openSettings(c, .shortcuts),
+        .mute => if (self.calls.call.isLive()) {
+            self.calls.setMuted(!self.calls.call.muted);
+        } else if (self.rtc) |*host| host.session.setMicrophone(!host.session.microphone),
+        .side_panel, .members, .threads, .pinned, .emoji, .upload, .mark_read => {
+            const room = self.selected orelse return;
+            const was_shown = self.main_view == .timeline and (!is_narrow or self.show_room);
+            self.main_view = .timeline;
+            self.show_room = true;
+            switch (action) {
+                .side_panel => if (was_shown and self.sidePlace(c) != .closed) self.closeSide() else self.openSide(c, self.side_panel_tab),
+                .members, .threads, .pinned => {
+                    const tab: SideTab = switch (action) {
+                        .members => .members,
+                        .threads => .threads,
+                        else => .pinned,
+                    };
+                    if (was_shown) self.toggleSide(c, tab) else self.openSide(c, tab);
+                },
+                .mark_read => {
+                    // Its end is in view then, which is what counts as read.
+                    if (self.room_states.getPtr(room)) |state| state.list.scrollToEnd(c);
+                    self.unmark(room);
+                },
+                else => self.pressed = action,
+            }
+        },
+    }
+}
+
+/// Clicks the next button, which has the key `key`, if `action` asked for it.
+fn pressKey(self: *Workspace, c: *ui.Context, key: Text, action: shortcuts.Action) void {
+    if (self.pressed != action) return;
+    ui.key(c, key);
+    const button = c.peekId(null);
+    // What it opens goes beside it, so it must have a place first.
+    if (c.rects.get(button) == null) return c.frameIn(0);
+    self.pressed = null;
+    c.a11yPress(button);
 }
 
 /// Alt+Up and Alt+Down go through the rooms of the list, with Shift only through those with something new.
@@ -3466,7 +3546,7 @@ fn viewSpacesRail(
 
     {
         // Scrolls, so many Spaces cannot push the buttons below off the window.
-        const list = ui.div(c).column().maxH(@max(36, c.size.h - 220)).scrollY().itemsCenter().gap(8);
+        const list = ui.div(c).column().maxH(@max(36, c.size.h - 264)).scrollY().itemsCenter().gap(8);
         defer list.end();
         for (spaces, 0..) |space, index| {
             if (!space.top_level and !space.favourite) continue;
@@ -3510,10 +3590,17 @@ fn viewSpacesRail(
         self.room_filter = if (on) .all else .direct;
         self.main_view = .timeline;
     }
+    const bell_at = c.nodes.items.len;
     if (design.railButton(c, "rail-notifications", .bell, null, self.main_view == .notifications, total_mentions, false, sys, sys.t("Notifications"))) {
         self.main_view = if (self.main_view == .notifications) .timeline else .notifications;
     }
+    design.tipKeys(c, sys, bell_at, sys.t("Notifications"), .notifications);
     if (design.railButton(c, "rail-add-space", .plus, null, self.create.is_open and self.create.kind == .space, 0, true, sys, sys.t("New Space"))) self.create.open(c, .space, null);
+    const is_hidden = self.settings.sidebars.is_list_hidden;
+    const label = if (is_hidden) sys.t("Show the room list") else sys.t("Hide the room list");
+    const at = c.nodes.items.len;
+    if (design.railButton(c, "rail-list", if (sys.rtl) .panel_right else .panel_left, null, false, 0, false, sys, label)) self.perform(c, .room_list);
+    design.tipKeys(c, sys, at, label, .room_list);
 }
 
 fn sideWidths(self: *const Workspace, c: *const ui.Context) Sidebars.Widths {
@@ -4067,16 +4154,16 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
         .{ .label = sys.t("Open rooms and Spaces"), .hint = sys.t("Spaces"), .id = 2 },
         .{ .label = sys.t("Media and files"), .hint = sys.t("Media"), .id = 3 },
         .{ .label = sys.t("Open connection status"), .hint = sys.t("Status"), .id = 4 },
-        .{ .label = sys.t("Toggle side panel"), .hint = sys.t("Panel"), .id = 5 },
-        .{ .label = sys.t("Open threads"), .hint = sys.t("Threads"), .id = 6 },
+        .{ .label = sys.t("Toggle side panel"), .hint = shortcuts.Action.side_panel.keys(sys.os), .id = 5, .is_key = true },
+        .{ .label = sys.t("Open threads"), .hint = shortcuts.Action.threads.keys(sys.os), .id = 6, .is_key = true },
         .{ .label = sys.t("Clear room filters"), .hint = sys.t("Filter"), .id = 7 },
         .{ .label = sys.t("Search messages"), .hint = sys.t("All rooms"), .id = 8 },
         .{ .label = sys.t("Find in this room"), .hint = sys.keys("F"), .id = 11, .is_key = true },
         .{ .label = sys.t("Export chat…"), .hint = sys.t("File"), .id = 12 },
         .{ .label = sys.t("Create poll…"), .hint = sys.t("Room"), .id = 13 },
         .{ .label = sys.t("Share location…"), .hint = sys.t("Room"), .id = 14 },
-        .{ .label = sys.t("New message"), .hint = sys.t("Direct"), .id = 9 },
-        .{ .label = sys.t("Notifications"), .hint = sys.t("Unread"), .id = 10 },
+        .{ .label = sys.t("New message"), .hint = shortcuts.Action.new_message.keys(sys.os), .id = 9, .is_key = true },
+        .{ .label = sys.t("Notifications"), .hint = shortcuts.Action.notifications.keys(sys.os), .id = 10, .is_key = true },
         .{ .label = sys.t("Switch account"), .hint = sys.t("Accounts"), .id = 15 },
     };
 
@@ -5638,9 +5725,11 @@ fn viewPages(
                 if (session != null) self.viewKnockBadge(c, system, room.id);
                 _ = self.viewCallButtons(c, system, room, session != null);
                 if (design.iconButton(c, header_menu, .more, self.more_menu.isOpenFor(header_menu), system, system.t("More about this room"))) self.more_menu.open(c, header_menu);
+                const panel_at = c.nodes.items.len;
                 if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, system.t("Side panel"))) {
                     self.side_panel_open = !self.side_panel_open;
                 }
+                design.tipKeys(c, system, panel_at, system.t("Side panel"), .side_panel);
                 right.end();
             }
         } else {
@@ -5897,17 +5986,23 @@ fn viewPages(
         self.spelling.view(c, system, field_text);
         ui.key(c, "ws-composer-bar");
         const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+        const attach_at = c.nodes.items.len;
+        self.pressKey(c, "cmp-attach", .upload);
         if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, system.t("Attach file"))) {
             self.openAttachDialog(io);
             field_text.focus();
             c.changed = true;
         }
+        design.tipKeys(c, system, attach_at, system.t("Attach file"), .upload);
         if (self.voices.button(c, system, room.id)) {
             self.toggleVoice(room.id);
             // Enter sends what is recorded.
             field_text.focus();
         }
+        const emoji_at = c.nodes.items.len;
+        self.pressKey(c, system.t("Insert emoji"), .emoji);
         self.message_actions.emojiButton(c, system);
+        design.tipKeys(c, system, emoji_at, system.t("Insert emoji"), .emoji);
         // In a narrow window a text needs the space.
         if (!moded and !captioned and (!compact or field_text.text().len == 0)) self.composerMore(c, system);
         ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));

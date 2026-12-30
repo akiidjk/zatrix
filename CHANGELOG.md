@@ -4,6 +4,7 @@
 
 - The composer is one row, also in wide windows, and grows with the text. **Send** is quiet until there is something to send.
 - Drag the edge of the room list or of the side panel to change its width, or use the arrow keys on it. A double click gives the usual width back. Both last until you change them again, and the panel is as wide for each of its tabs.
+- More keyboard shortcuts: `Ctrl+Shift+L` hides the room list and `Ctrl+Shift+S` the side panel, `Ctrl+U`, `Ctrl+Shift+T` and `Ctrl+P` show members, threads and pinned messages, `Ctrl+E` the emojis, `Ctrl+O` attaches a file, `Ctrl+Shift+R` marks the room as read, `Ctrl+Shift+M` turns the microphone on or off in a call, `Ctrl+N` starts a chat, `Ctrl+Shift+N` opens the notifications and `Ctrl+/` lists them all. It is `Cmd` on macOS. The tooltips show them too.
 - **Jump to latest** lies over the messages, so they no longer move when it comes and goes.
 - The cards in **Home** line up with the sections, whatever the width of the window.
 - The command palette draws only real shortcuts as keys. "2 replies" under a message is one button with its sign.

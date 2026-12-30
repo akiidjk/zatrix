@@ -998,6 +998,7 @@ pub const Icon = enum {
     tag,
     lock,
     pin,
+    panel_left,
     panel_right,
     send,
     paperclip,
@@ -1142,6 +1143,9 @@ pub const Icon = enum {
             ,
             .pin =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z"/></svg>
+            ,
+            .panel_left =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
             ,
             .panel_right =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
@@ -1480,6 +1484,12 @@ pub fn tabButton(c: *ui.Context, key_str: []const u8, label: []const u8, active:
     box.end();
     ui.access.describe(c, box.index, .{ .role = .tab, .label = label, .selected = active });
     return c.interact(box.index, .{ .focusable = true }).clicked;
+}
+
+/// Adds the keys of `action` to the tooltip of the button that was drawn as the node `index`.
+pub fn tipKeys(c: *ui.Context, sys: System, index: usize, label: []const u8, action: shortcuts.Action) void {
+    if (index >= c.nodes.items.len) return;
+    _ = (ui.Div{ .c = c, .index = @intCast(index) }).tooltip(c.print("{s} ({s})", .{ label, action.keys(sys.os) }), .{});
 }
 
 pub fn iconButton(c: *ui.Context, key_str: []const u8, kind: Icon, active: bool, sys: System, help_text: ?[]const u8) bool {

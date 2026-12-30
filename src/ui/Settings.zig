@@ -1072,7 +1072,11 @@ fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
         .{ sys.t("Close what is open"), sys.t("Escape") },
         .{ sys.t("Edit your last message (nothing typed)"), sys.t("Up") },
     };
-    for (all, 0..) |pair, i| {
+    const actions = comptime std.enums.values(shortcuts.Action);
+    var rows: [all.len + actions.len][2][]const u8 = undefined;
+    @memcpy(rows[0..all.len], &all);
+    for (actions, rows[all.len..]) |action, *row| row.* = .{ sys.tr(action.label()), action.keys(sys.os) };
+    for (rows, 0..) |pair, i| {
         if (i > 0) design.hLine(c, sys.tokens.outline_variant);
         const row = ui.div(c).row().wFull().itemsCenter().justifyBetween().py(4);
         ui.text(c, pair[0], .{ .size = sys.size(.body), .color = sys.theme.text });

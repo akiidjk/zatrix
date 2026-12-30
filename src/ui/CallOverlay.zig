@@ -100,7 +100,10 @@ fn buttons(c: *ui.Context, sys: design.System, calls: *Controller) void {
         return;
     }
     const muted = calls.call.muted;
-    if (design.iconButton(c, "call-mini-mute", if (muted) .microphone_off else .microphone, muted, sys, if (muted) sys.t("Turn the microphone on") else sys.t("Turn the microphone off"))) calls.setMuted(!muted);
+    const label = if (muted) sys.t("Turn the microphone on") else sys.t("Turn the microphone off");
+    const at = c.nodes.items.len;
+    if (design.iconButton(c, "call-mini-mute", if (muted) .microphone_off else .microphone, muted, sys, label)) calls.setMuted(!muted);
+    design.tipKeys(c, sys, at, label, .mute);
     if (design.iconButton(c, "call-mini-open", .expand, false, sys, sys.t("Open the call"))) open(c, calls);
     if (design.iconButton(c, "call-mini-end", .phone_off, false, sys, sys.t("End the call"))) calls.hangup();
 }
