@@ -67,11 +67,12 @@ fn begin(app: *App) !void {
     try until(app, isQuiet);
 }
 
-/// Every account only waits for the server.
+/// Every account only waits for the server, and all that was read for the room on the screen is drawn.
 fn isQuiet(app: *App) bool {
     if (app.tester.ctx.animating or app.tester.ctx.frame_in_hidden orelse 60 < 1) return false;
     for (app.accounts.slots.items) |state| if (!state.workspace.worker.isSyncWaiting() or state.workspace.worker.done.load(.acquire)) return false;
-    return true;
+    const reader = &app.accounts.current().workspace.reader;
+    return reader.job == null and !reader.dirty;
 }
 
 fn until(app: *App, isDone: *const fn (*App) bool) !void {
