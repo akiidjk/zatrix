@@ -1259,8 +1259,14 @@ pub fn failures(self: *MessageActions, c: *ui.Context, sys: design.System) void 
     }
 }
 
-/// Retry and Dismiss of a failed reply or thread message. False if `m` is not one.
-pub fn failedMessage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbox.Message) bool {
+/// Says under the message `m` that it was not sent. A failed reply or thread message has its reason,
+/// Retry and Dismiss. Of another one, which the caller dismisses, true once the user wants that.
+pub fn failedMessage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbox.Message, can_dismiss: bool) bool {
+    ui.key(c, "failed-message");
+    const row = ui.div(c).row().wFull().itemsCenter().gap(6).wrapRows(2);
+    defer row.end();
+    design.icon(c, .warning, 13, sys.tokens.@"error");
+    ui.text(c, sys.t("Failed to send"), .{ .size = 12, .weight = .semibold, .color = sys.tokens.@"error" });
     const id = m.transaction_id orelse return false;
     for (self.ops.items, 0..) |op, index| {
         if (!op.isMessage() or op.state != .failed or !std.mem.eql(u8, &op.transaction_id, id)) continue;
@@ -1272,9 +1278,9 @@ pub fn failedMessage(self: *MessageActions, c: *ui.Context, sys: design.System, 
             self.remove(index);
             c.changed = true;
         }
-        return true;
+        return false;
     }
-    return false;
+    return can_dismiss and small(c, sys.t("Dismiss"));
 }
 
 /// The part of composing that the room composer and the thread composer share, run after the

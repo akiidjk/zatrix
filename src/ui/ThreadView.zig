@@ -337,7 +337,8 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
             .pending => sys.t("Sending…"),
             .queued_offline => sys.t("Queued offline"),
             .sent => sys.t("Sent"),
-            .failed => sys.t("Failed to send"),
+            // Under the message, with what can be done.
+            .failed => "",
         },
         .body = m.body,
         .edited = m.edited,
@@ -359,7 +360,7 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
             // The owner has already looked in this frame.
             c.changed = true;
         }
-        _ = a.failedMessage(c, sys, m);
+        if (m.delivery == .failed) _ = a.failedMessage(c, sys, m, false);
         a.pills(c, sys, m);
         a.trigger(c, sys, m);
         a.hover(c, sys, col, m, top);
@@ -381,14 +382,14 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         av.end();
     }
     {
-        const col = ui.div(c).column().grow().gap(2);
+        const col = ui.div(c).column().grow();
         const meta = ui.div(c).row().wFull().itemsCenter().gap(6);
-        const sender = ui.div(c).row().control();
+        const sender = ui.div(c).row().h(design.space.target_min).itemsCenter().control();
         if (c.interact(sender.index, .{ .focusable = true }).clicked) hit = true;
         c.addA11y(sender.index, .button, rep.label orelse rep.sender, "", false, true);
         ui.text(c, rep.label orelse rep.sender, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
         sender.end();
-        ui.text(c, rep.time, .{ .size = 11, .color = tk.on_surface_variant });
+        if (rep.time.len > 0) ui.text(c, rep.time, .{ .size = 11, .color = tk.on_surface_variant });
         if (rep.edited) {
             ui.text(c, sys.t("(edited)"), .{ .size = 10, .color = tk.on_surface_variant });
         }

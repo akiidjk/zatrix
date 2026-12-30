@@ -173,6 +173,8 @@ hex_input: ui.TextBuffer = .{},
 /// The color that it stands for. Another one came from elsewhere, like the next theme.
 hex_color: u24 = 0,
 saved_notice: bool = false,
+/// The question before the appearance is reset.
+asks_reset: bool = false,
 language: i18n.Choice = .system,
 feedback: Feedback = .{},
 /// The choices could not be written to disk.
@@ -230,6 +232,10 @@ pub fn view(
 
     // What is open over the page goes first.
     if (self.room_mode.at != null and c.shortcut(.{ .key = ui.Shortcut.escape })) self.room_mode.close(c);
+    if (self.asks_reset and c.shortcut(.{ .key = ui.Shortcut.escape })) {
+        self.asks_reset = false;
+        c.changed = true;
+    }
     if (self.theme_form != .none and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         self.theme_form = .none;
         c.changed = true;
@@ -374,14 +380,8 @@ pub fn view(
     body.end();
 
     dialog.footer(c, sys);
-    if (ui.button(c, sys.t("Reset defaults"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) {
-        preset.* = 0;
-        custom.reset();
-        // Not what others may see of the user, which nobody expects to change here.
-        // Nor the sections that they made.
-        self.choose(.{ .sections = .{ .created = self.sections.created }, .send_read_receipts = self.send_read_receipts, .show_typing = self.show_typing, .themes = self.themes, .language = self.language });
-        self.part = null;
-        self.saved_notice = false;
+    if (self.tab == .appearance and ui.button(c, sys.t("Reset appearance…"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) {
+        self.asks_reset = true;
         c.changed = true;
     }
     ui.spacer(c);
@@ -395,7 +395,34 @@ pub fn view(
     dialog.end();
     if (dialog.closed or self.tab != .notifications) self.room_mode.close(c);
     if (self.viewRoomMode(c, sys, e2ee.rooms, dialog.backdrop.index)) |asked| action = asked;
+    if (dialog.closed or self.tab != .appearance) self.asks_reset = false;
+    if (self.asks_reset) {
+        ui.access.hide(c, dialog.backdrop.index);
+        self.viewReset(c, sys, preset, custom);
+    }
     return action;
+}
+
+/// The question before the look is as it was at first, over the dialog.
+fn viewReset(self: *Settings, c: *ui.Context, sys: design.System, preset: *usize, custom: *design.ThemeCustomization) void {
+    var question = Dialog.begin(c, sys, .{ .key = "reset-appearance", .title = sys.t("Reset the appearance?") });
+    defer question.end();
+    ui.text(c, sys.t("The theme, its colors, the spacing, the corners, the room list and the text size go back to how they were at first."), .{ .size = 13, .wrap = true });
+    ui.text(c, sys.t("Your saved themes, the language and all other settings stay."), .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
+    question.footer(c, sys);
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) question.closed = true;
+    if (ui.button(c, sys.t("Reset"), .{ .variant = .danger, .size = 13, .focusable = true }).clicked) {
+        preset.* = 0;
+        custom.resetAppearance();
+        self.compact_sidebar = false;
+        self.part = null;
+        self.saved_notice = true;
+        question.closed = true;
+    }
+    if (question.closed) {
+        self.asks_reset = false;
+        c.changed = true;
+    }
 }
 
 /// The menu of the room whose button is open, over the dialog.

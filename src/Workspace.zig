@@ -1833,10 +1833,10 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
                 avatar.end();
                 if (hit.clicked) self.moderation.open(c, m.sender);
             }
-            const block = ui.div(c).column().grow().gap(4);
+            const block = ui.div(c).column().grow();
             const meta = ui.div(c).row().wFull().itemsCenter().gap(8);
             ui.key(c, "sender");
-            const sender = ui.div(c).row().control();
+            const sender = ui.div(c).row().h(design.space.target_min).itemsCenter().control();
             const sender_hit = c.interact(sender.index, .{ .focusable = true });
             c.addA11y(sender.index, .button, name, "", false, true);
             ui.text(c, name, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
@@ -1847,9 +1847,10 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
                 .pending => self.t("Sending…"),
                 .queued_offline => self.t("Queued offline"),
                 .sent => self.t("Sent"),
-                .failed => self.t("Failed to send"),
+                // Under the message, with what can be done.
+                .failed => "",
             };
-            ui.text(c, status_label, .{ .size = 11, .color = if (m.delivery == .failed) mention_color else c.theme.muted });
+            if (status_label.len > 0) ui.text(c, status_label, .{ .size = 11, .color = c.theme.muted });
             if (m.edited and !m.redacted) {
                 ui.text(c, self.t("(edited)"), .{ .size = 11, .color = c.theme.muted });
             }
@@ -1864,19 +1865,14 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             } else if (m.encrypted and !m.decrypted and m.decrypt_error != null) {
                 design.statusChip(c, sys, self.t("Unable to decrypt"), .warning);
             }
-            if (m.delivery == .failed) {
-                if (m.transaction_id) |txn_id| {
-                    ui.key(c, txn_id);
-                    if (!self.message_actions.failedMessage(c, sys, m) and design.link(c, self.t("Dismiss"))) {
-                        if (self.worker.dismissOutbox(txn_id)) c.changed = true;
-                    }
-                }
-            }
             meta.end();
             ui.key(c, "body");
             const body_wrap = ui.div(c).column().wFull().gap(4);
             rows.hold(body_wrap.index);
             self.renderMessageContent(c, sys, io, room.id, room.encrypted, m, body_size, false);
+            if (m.delivery == .failed and self.message_actions.failedMessage(c, sys, m, m.transaction_id != null)) {
+                if (self.worker.dismissOutbox(m.transaction_id.?)) c.changed = true;
+            }
             body_wrap.end();
             block.end();
         } else {
@@ -2646,6 +2642,7 @@ fn openSettings(self: *Workspace, c: *ui.Context, tab: ?Settings.Tab) void {
 fn closeSettings(self: *Workspace, c: *ui.Context) void {
     if (!self.settings.is_open) return;
     self.settings.is_open = false;
+    self.settings.asks_reset = false;
     self.settleFocus(c);
     c.changed = true;
 }
@@ -3024,7 +3021,13 @@ fn viewRoomRow(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox
     const current = std.mem.eql(u8, self.selected orelse "", room.id);
     const can_change = is_live and self.worker.ready;
     ui.key(c, room.id);
-    const row = ui.div(c).row().wFull().itemsCenter().rounded(sys.radius).clip().bg(if (current) tk.surface_high else tk.surface_low).hover(tk.surface_high);
+    // Another page beside the list, like the notifications, is not this room.
+    const is_open = current and switch (self.main_view) {
+        .timeline, .search, .media_files => true,
+        .home, .notifications, .space_overview, .invite => false,
+    };
+    const row = ui.div(c).row().wFull().itemsCenter().rounded(sys.radius).clip().bg(if (is_open) tk.surface_high else if (current) tk.surface else tk.surface_low).hover(tk.surface_high);
+    if (is_open) design.selectedMark(c, sys);
     defer {
         row.end();
         if (LongList.hasFocus(c, row.index)) self.list_focus = Dragged.payloadOf(room.id);

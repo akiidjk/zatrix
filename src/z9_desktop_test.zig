@@ -101,6 +101,12 @@ pub fn audit(t: *ui.Tester, name: Text, locale: i18n.Locale) !usize {
             std.debug.print("{s}: not reached with Tab: {t} {s}\n", .{ name, element.role, element.label });
             found += 1;
         }
+        // All of it, and not only what is in view. The button that waits for the keyboard is a point.
+        const h = if (c.rects.get(element.id)) |rect| rect.h else 0;
+        if ((element.role == .button or element.role == .tab or element.role == .switch_toggle) and h > 1 and h < design.space.target_min - 0.5) {
+            std.debug.print("{s}: only {d} high: {s}\n", .{ name, h, element.label });
+            found += 1;
+        }
         if (isLeftInEnglish(locale, element.label)) {
             std.debug.print("{s}: English label: {s}\n", .{ name, element.label });
             found += 1;

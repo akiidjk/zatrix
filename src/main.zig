@@ -3307,9 +3307,22 @@ test "the settings switches presets, customizes density and accent, and resets c
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Ctrl+Shift+P"));
 
-    // Reset defaults & close
-    try tester.clickText("Reset defaults");
+    // Only the page of the appearance resets it, and it asks first. What other pages set stays.
+    try std.testing.expect(!tester.hasText("Reset appearance…"));
+    state.workspace.customization.chat.enter_sends = false;
+    state.workspace.settings.notification_sounds = false;
+    try tester.clickText("Appearance");
     tester.settle(0.2);
+    try tester.clickText("Reset appearance…");
+    tester.settle(0.2);
+    _ = tester.shortcut(.{ .key = ui.Shortcut.escape });
+    tester.settle(0.2);
+    try std.testing.expect(state.workspace.settings.is_open and state.workspace.customization.isCustom());
+    try tester.clickText("Reset appearance…");
+    tester.settle(0.2);
+    try tester.clickText("Reset");
+    tester.settle(0.2);
+    try std.testing.expect(!state.workspace.customization.chat.enter_sends and !state.workspace.settings.notification_sounds);
     try std.testing.expectEqual(@as(usize, 0), state.gallery.preset);
     try std.testing.expect(!state.workspace.customization.isCustom());
     try tester.clickText("Done");
@@ -3389,7 +3402,9 @@ test "the colors of a theme can be changed, saved, shared and imported" {
     try std.testing.expectEqual(1, settings.themes.len);
 
     // The defaults are back, and the saved one stays.
-    try clickInSettings(&tester, "Reset defaults");
+    try clickInSettings(&tester, "Reset appearance…");
+    try tester.clickText("Reset");
+    tester.settle(0.2);
     try std.testing.expect(custom.palette == null and settings.themes.len == 1);
     try clickInSettings(&tester, "Midnight");
     try std.testing.expectEqual(expected, custom.palette.?);
