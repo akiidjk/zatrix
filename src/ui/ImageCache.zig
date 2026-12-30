@@ -481,7 +481,8 @@ pub fn preview(self: *const ImageCache, buf: *[512]u8, content: matrix.media_eve
         std.fmt.bufPrint(buf[256..], "small:{s}:{x}", .{ file.url, &file.sha256 }) catch return .{ .key = whole }
     else
         std.fmt.bufPrint(buf[256..], "small:{d}x{d}:{s}", .{ wanted.width, wanted.height, whole }) catch return .{ .key = whole };
-    if (!self.contains(key)) if (self.peek(whole)) |bytes| if (bytes.len > 0) return .{ .key = whole };
+    // Also one that cannot be shown, which the list then says.
+    if (!self.contains(key) and self.contains(whole)) return .{ .key = whole };
     return .{ .key = key, .smaller = wanted };
 }
 
