@@ -147,13 +147,13 @@ fn draw(c: *ui.Context, sys: design.System, blocks: []const Block, plain: ui.Tex
                 row.end();
             },
             .code => |language| {
-                const box = ui.div(c).wFull().px(10).py(8).rounded(design.radii.sm).bg(sys.tokens.surface_lowest).border(sys.tokens.outline_variant).borderW(1);
+                const box = ui.div(c).wFull().px(10).py(8).rounded(sys.radius_sm).bg(sys.tokens.surface_lowest).border(sys.tokens.outline_variant).borderW(1);
                 code(c, sys, language, block.text, .{ .size = plain.size, .color = plain.color, .mono = true, .wrap = true });
                 box.end();
             },
             .math => |tex| {
                 ui.key(c, c.print("math:{d}", .{index}));
-                const box = ui.div(c).column().wFull().px(10).py(8).rounded(design.radii.sm).bg(sys.tokens.surface_low);
+                const box = ui.div(c).column().wFull().px(10).py(8).rounded(sys.radius_sm).bg(sys.tokens.surface_low);
                 const place = c.rects.get(c.node(box.index).id);
                 // Drawn once the next frame knows that it is seen.
                 if (place == null and sys.math != null) c.frameIn(0);

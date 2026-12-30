@@ -126,9 +126,9 @@ pub fn view(self: *Gallery, c: *ui.Context, system: design.System, custom: *desi
         _ = design.segmented(c, system, &.{ "All", "Direct", "Groups" }, &self.filter);
         {
             const pills = ui.div(c).row().wFull().gap(6).wrapRows(4);
-            if (design.filterPill(c, "g-tab-0", "Members", self.tab_idx == 0, system)) self.tab_idx = 0;
-            if (design.filterPill(c, "g-tab-1", "Media", self.tab_idx == 1, system)) self.tab_idx = 1;
-            if (design.filterPill(c, "g-tab-2", "Files", self.tab_idx == 2, system)) self.tab_idx = 2;
+            if (design.tabButton(c, "g-tab-0", "Members", self.tab_idx == 0, system)) self.tab_idx = 0;
+            if (design.tabButton(c, "g-tab-1", "Media", self.tab_idx == 1, system)) self.tab_idx = 1;
+            if (design.tabButton(c, "g-tab-2", "Files", self.tab_idx == 2, system)) self.tab_idx = 2;
             pills.end();
         }
         _ = ui.toggle(c, "Notifications", &self.notifications);

@@ -97,7 +97,7 @@ fn viewPeople(c: *ui.Context, sys: design.System, session: *RtcSession) void {
             break;
         }
         shown += 1;
-        const pill = ui.div(c).maxW(200).px(8).py(4).rounded(design.radii.sm).bg(sys.tokens.surface_high);
+        const pill = ui.div(c).maxW(200).px(8).py(4).rounded(sys.radius_sm).bg(sys.tokens.surface_high);
         defer pill.end();
         ui.access.describe(c, pill.index, .{ .role = .static_text, .label = member.sender });
         ui.text(c, design.localpart(member.sender), .{ .size = sys.size(.label), .truncate = .ellipsis });
@@ -109,7 +109,7 @@ fn viewPreview(_: *RtcLobby, c: *ui.Context, sys: design.System, session: *RtcSe
     if (design.toggle(c, sys, sys.t("Show what my camera sees (only to me)"), &shown)) session.setPreview(shown);
     if (!session.preview) return;
     ui.key(c, "rtc-preview");
-    const box = ui.div(c).wFull().h(200).rounded(design.radii.md).bg(sys.tokens.surface_lowest).clip().center();
+    const box = ui.div(c).wFull().h(200).rounded(sys.radius_md).bg(sys.tokens.surface_lowest).clip().center();
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .image, .label = sys.t("Preview of your camera") });
     const area = c.rects.get(box.id()) orelse ui.Rect{ .x = 0, .y = 0, .w = 200, .h = 200 };

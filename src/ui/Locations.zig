@@ -255,7 +255,7 @@ pub fn banner(self: *Locations, c: *ui.Context, sys: design.System, room: Inbox.
     wakeAt(c, share.until.?, now);
     const tk = sys.tokens;
     ui.key(c, "live-share");
-    const row = ui.div(c).row().wFull().px(8).py(4).itemsCenter().gap(8).rounded(design.radii.sm).bg(tk.surface).border(tk.outline_variant).borderW(1);
+    const row = ui.div(c).row().wFull().px(8).py(4).itemsCenter().gap(8).rounded(sys.radius_sm).bg(tk.surface).border(tk.outline_variant).borderW(1);
     defer row.end();
     design.icon(c, .map_pin, 14, sys.theme.text);
     const words = ui.div(c).row().w(0).grow().clip();

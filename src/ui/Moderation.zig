@@ -367,7 +367,7 @@ pub fn card(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []cons
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
     defer backdrop.end();
     const beside = c.interact(backdrop.index, .{});
-    const modal = ui.div(c).column().w(@min(420, c.size.w - 32)).maxH(@max(120, c.size.h - 100)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).p(18).gap(14).scrollY().occlude();
+    const modal = ui.div(c).column().w(@min(420, c.size.w - 32)).maxH(@max(120, c.size.h - 100)).rounded(sys.radius_md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).p(18).gap(14).scrollY().occlude();
     defer modal.end();
 
     var name: ?Text = null;
@@ -731,7 +731,7 @@ fn accessCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *const
         };
         const is_chosen = access == (self.access orelse now);
         ui.key(c, c.print("access:{t}", .{access}));
-        var panel = ui.div(c).column().wFull().p(12).gap(4).rounded(sys.radius).bg(if (is_chosen) tk.surface_high else tk.surface_low).border(if (is_chosen) sys.theme.accent else tk.outline_variant).borderW(if (is_chosen) 2 else 1);
+        var panel = ui.div(c).column().wFull().p(12).gap(4).rounded(sys.radius).bg(if (is_chosen) tk.surface_high else tk.surface_low).border(if (is_chosen) tk.outline else tk.outline_variant).borderW(1);
         if (may) panel = panel.hover(tk.surface_high).control();
         {
             const head = ui.div(c).row().wFull().gap(8).itemsCenter();
@@ -887,7 +887,7 @@ fn historyCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *cons
         };
         const is_chosen = value == (self.history orelse st.history);
         ui.key(c, c.print("history:{t}", .{value}));
-        var panel = ui.div(c).row().wFull().p(10).gap(8).itemsCenter().rounded(sys.radius).bg(if (is_chosen) tk.surface_high else tk.surface_low).border(if (is_chosen) sys.theme.accent else tk.outline_variant).borderW(if (is_chosen) 2 else 1);
+        var panel = ui.div(c).row().wFull().p(10).gap(8).itemsCenter().rounded(sys.radius).bg(if (is_chosen) tk.surface_high else tk.surface_low).border(if (is_chosen) tk.outline else tk.outline_variant).borderW(1);
         if (may) panel = panel.hover(tk.surface_high).control();
         design.radio(c, sys, is_chosen);
         const words = ui.div(c).column().grow().minW(0).gap(2);
@@ -1245,12 +1245,12 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     const advanced_label: Text = if (env.is_space) sys.t("Version") else sys.t("History and encryption");
     if (compact) {
         const tabs_bar = ui.div(c).row().wFull().px(10).py(8).gap(6).wrapRows(6).bg(tk.surface_low);
-        if (design.tabPill(c, "mod-m-gen", sys.t("Name, topic and access"), self.full_tab == .general, sys)) self.full_tab = .general;
-        if (design.tabPill(c, "mod-m-adv", advanced_label, self.full_tab == .advanced, sys)) self.full_tab = .advanced;
-        if (design.tabPill(c, "mod-m-mem", sys.t("Members and roles"), self.full_tab == .members, sys)) self.full_tab = .members;
-        if (design.tabPill(c, "mod-m-perm", sys.t("Permissions"), self.full_tab == .permissions, sys)) self.full_tab = .permissions;
-        if (has_requests and design.tabPill(c, "mod-m-req", requests_label, self.full_tab == .requests, sys)) self.full_tab = .requests;
-        if (design.tabPill(c, "mod-m-ban", sys.t("Banned users"), self.full_tab == .banned, sys)) {
+        if (design.tabButton(c, "mod-m-gen", sys.t("Name, topic and access"), self.full_tab == .general, sys)) self.full_tab = .general;
+        if (design.tabButton(c, "mod-m-adv", advanced_label, self.full_tab == .advanced, sys)) self.full_tab = .advanced;
+        if (design.tabButton(c, "mod-m-mem", sys.t("Members and roles"), self.full_tab == .members, sys)) self.full_tab = .members;
+        if (design.tabButton(c, "mod-m-perm", sys.t("Permissions"), self.full_tab == .permissions, sys)) self.full_tab = .permissions;
+        if (has_requests and design.tabButton(c, "mod-m-req", requests_label, self.full_tab == .requests, sys)) self.full_tab = .requests;
+        if (design.tabButton(c, "mod-m-ban", sys.t("Banned users"), self.full_tab == .banned, sys)) {
             self.full_tab = .banned;
             self.bans_open = true;
         }

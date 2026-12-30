@@ -324,8 +324,8 @@ pub fn card(c: *ui.Context, sys: design.System, m: Inbox.Message, poll: Client.P
 fn viewAnswer(c: *ui.Context, sys: design.System, poll: Client.Poll, answer: Client.Answer, is_open: bool) bool {
     const tk = sys.tokens;
     const is_best = poll.ended and poll.leads(answer);
-    var row = ui.div(c).column().wFull().px(10).py(7).gap(5).rounded(design.radii.sm).bg(if (answer.mine) tk.surface_highest else tk.surface)
-        .border(if (answer.mine or is_best) sys.theme.text else tk.outline_variant).borderW(1);
+    var row = ui.div(c).column().wFull().px(10).py(7).gap(5).rounded(sys.radius_sm).bg(if (answer.mine) tk.surface_highest else tk.surface)
+        .border(if (answer.mine or is_best) tk.outline else tk.outline_variant).borderW(1);
     if (is_open) row = row.hover(tk.surface_highest).control();
     defer row.end();
     const share: Text = if (poll.showsVotes()) c.print("{s}, {d}%", .{ sys.count(c, answer.votes, "1 vote", "{d} votes"), poll.percent(answer) }) else "";

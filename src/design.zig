@@ -168,7 +168,7 @@ pub fn popover(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, w:
     const backdrop = ui.div(c).fixed().sizeFull().layer(10).occlude();
     const it = c.interact(backdrop.index, .{});
     const panel = ui.div(c).fixed().offset(@max(margin, @min(x, c.size.w - w - margin)), @max(margin, y)).w(w).maxH(@max(80, c.size.h - 2 * margin)).layer(10)
-        .column().rounded(radii.md).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).shadowLg().scrollY().occlude();
+        .column().rounded(sys.radius_md).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).shadowLg().scrollY().occlude();
     return .{ .backdrop = backdrop, .panel = panel, .beside = it.clicked or it.secondary_clicked };
 }
 
@@ -261,7 +261,7 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
         }
         const color = if (entry.danger) tk.@"error" else sys.theme.text;
         ui.key(c, c.print("entry:{d}:{s}", .{ index, entry.label }));
-        const row = ui.div(c).row().wFull().h(entry_h).px(8).gap(10).itemsCenter().rounded(radii.sm).bg(tk.surface_low).hover(if (entry.danger) tk.error_container else tk.surface_highest).control();
+        const row = ui.div(c).row().wFull().h(entry_h).px(8).gap(10).itemsCenter().rounded(sys.radius_sm).bg(tk.surface_low).hover(if (entry.danger) tk.error_container else tk.surface_highest).control();
         defer row.end();
         ui.access.describe(c, row.index, .{
             .role = if (entry.on != null) .switch_toggle else .button,
@@ -443,6 +443,10 @@ pub const System = struct {
     tokens: Tokens,
     gap: f32 = 16,
     radius: f32 = radii.default,
+    /// Of what is small, or inside of something with `radius`.
+    radius_sm: f32 = radii.sm,
+    /// Of what lies over the page, like a dialog.
+    radius_md: f32 = radii.md,
     title: f32 = 28,
     control: f32 = 13,
     font_scale: f32 = 1.0,
@@ -530,6 +534,8 @@ pub const System = struct {
         next.density = cust.density;
         next.font_scale = std.math.clamp(cust.font_scale, 0.85, 1.25);
         next.radius = cust.radius_mode.value();
+        next.radius_sm = @round(next.radius * radii.sm / radii.default);
+        next.radius_md = @round(next.radius * radii.md / radii.default);
         next.high_contrast = cust.high_contrast;
         next.reduced_motion = cust.reduced_motion;
         next.rtl = cust.rtl;
@@ -555,6 +561,8 @@ pub const System = struct {
         if (cust.high_contrast) {
             next.strengthen();
         }
+        // NanoUI draws its switches with it, and the knob has to show on it.
+        while (Palette.contrast(next.theme.success, next.theme.knob) < 3) next.theme.success = next.theme.success.mix(.black, 0.08);
         return next;
     }
 
@@ -570,6 +578,7 @@ pub const System = struct {
         theme.success = tk.success;
         theme.warning = tk.warning;
         theme.info = tk.info;
+        while (Palette.contrast(theme.track, theme.knob) < 3) theme.track = theme.track.mix(.black, 0.08);
     }
 
     /// `color`, moved towards the text until it has the contrast `wanted` on every surface.
@@ -693,7 +702,7 @@ pub const System = struct {
             defer top.end();
             ui.text(c, label, .{ .size = self.size(.label), .weight = .medium, .color = c.theme.text });
             ui.key(c, "secret-toggle");
-            const reveal = ui.div(c).h(space.target_min).px(5).center().rounded(radii.sm).hover(self.tokens.surface_high).control();
+            const reveal = ui.div(c).h(space.target_min).px(5).center().rounded(self.radius_sm).hover(self.tokens.surface_high).control();
             const hit = c.interact(reveal.index, .{ .focusable = true });
             c.addA11y(reveal.index, .button, if (revealed.*) self.t("Hide password") else self.t("Show password"), "", false, true);
             ui.text(c, if (revealed.*) self.t("Hide") else self.t("Show"), .{ .size = self.size(.caption), .weight = .medium, .color = self.tokens.on_surface_variant });
@@ -1341,7 +1350,7 @@ pub fn link(c: *ui.Context, sys: System, label: []const u8) bool {
 /// A link in a line of text, without space of its own.
 pub fn textLink(c: *ui.Context, sys: System, label: []const u8, role: TextRole) bool {
     ui.key(c, label);
-    const box = ui.div(c).h(space.target_min).row().itemsCenter().rounded(radii.sm).control();
+    const box = ui.div(c).h(space.target_min).row().itemsCenter().rounded(sys.radius_sm).control();
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .link, .label = label });
     const it = c.interact(box.index, .{ .focusable = true });
@@ -1379,7 +1388,7 @@ pub fn artwork(c: *ui.Context) void {
 }
 
 pub fn badge(c: *ui.Context, sys: System, label: []const u8, bg: Color, fg: Color, border_color: ?Color) void {
-    var box = ui.div(c).px(6).py(2).rounded(radii.sm).bg(bg).center();
+    var box = ui.div(c).px(6).py(2).rounded(sys.radius_sm).bg(bg).center();
     if (border_color) |b| box = box.border(b).borderW(1);
     defer box.end();
     ui.text(c, label, .{ .size = sys.size(.caption), .weight = .semibold, .color = fg });
@@ -1432,7 +1441,7 @@ pub fn statusBanner(
     ui.spacer(c);
     var acted = false;
     if (action_label) |lbl| {
-        const btn = ui.div(c).px(10).py(4).rounded(radii.sm).bg(tc.solid).center().hover(tc.solid.mix(tc.on_solid, 0.14)).control();
+        const btn = ui.div(c).px(10).py(4).rounded(sys.radius_sm).bg(tc.solid).center().hover(tc.solid.mix(tc.on_solid, 0.14)).control();
         ui.text(c, lbl, .{ .size = sys.size(.caption), .weight = .semibold, .color = tc.on_solid });
         btn.end();
         if (c.interact(btn.index, .{ .focusable = true }).clicked) acted = true;
@@ -1443,14 +1452,14 @@ pub fn statusBanner(
 }
 
 pub fn kbdTag(c: *ui.Context, sys: System, shortcut: []const u8) void {
-    const box = ui.div(c).px(6).py(2).rounded(radii.sm).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1).center();
+    const box = ui.div(c).px(6).py(2).rounded(sys.radius_sm).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1).center();
     defer box.end();
     ui.text(c, shortcut, .{ .size = sys.size(.caption), .weight = .medium, .color = sys.tokens.on_surface_variant });
 }
 
 pub fn kbdButton(c: *ui.Context, key_str: []const u8, shortcut: []const u8, sys: System, help_text: ?[]const u8) bool {
     ui.key(c, key_str);
-    var box = ui.div(c).h(space.target_min).px(6).rounded(radii.sm).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1).center().hover(sys.tokens.surface_high).control();
+    var box = ui.div(c).h(space.target_min).px(6).rounded(sys.radius_sm).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1).center().hover(sys.tokens.surface_high).control();
     if (help_text) |tip| {
         box = box.tooltip(tip, .{});
         ui.access.describe(c, box.index, .{ .role = .button, .label = tip });
@@ -1464,7 +1473,7 @@ pub fn tabButton(c: *ui.Context, key_str: []const u8, label: []const u8, active:
     ui.key(c, key_str);
     const bg = if (active) sys.tokens.surface_high else sys.tokens.surface_lowest.alpha(0);
     const fg = if (active) sys.theme.text else sys.tokens.on_surface_variant;
-    const box = ui.div(c).h(26).px(7).rounded(radii.sm).bg(bg).center().hover(sys.tokens.surface_high).control();
+    const box = ui.div(c).h(26).px(7).rounded(sys.radius_sm).bg(bg).center().hover(sys.tokens.surface_high).control();
     ui.text(c, label, .{ .size = sys.size(.label), .weight = if (active) .medium else .regular, .color = fg });
     box.end();
     ui.access.describe(c, box.index, .{ .role = .tab, .label = label, .selected = active });
@@ -1672,11 +1681,7 @@ pub fn clipTo(text: []const u8, max: usize) []const u8 {
     return text[0..end];
 }
 
-pub fn filterPill(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sys: System) bool {
-    return pill(c, key_str, label, active, sys, .button);
-}
-
-/// A filter of a list, rounder and lighter than the choices of a form.
+/// A filter of a list. One of a few values of a setting is `segmented`, and a part of a page `tabButton`.
 pub fn listPill(c: *ui.Context, sys: System, label: []const u8, active: bool) bool {
     const tk = sys.tokens;
     ui.key(c, label);
@@ -1685,25 +1690,6 @@ pub fn listPill(c: *ui.Context, sys: System, label: []const u8, active: bool) bo
     ui.text(c, label, .{ .size = sys.size(.caption), .weight = .medium, .color = if (active) sys.theme.accent_text else tk.on_surface_variant });
     box.end();
     ui.access.describe(c, box.index, .{ .role = .switch_toggle, .label = label, .selected = active });
-    const clicked = c.interact(box.index, .{ .focusable = true }).clicked;
-    if (clicked) c.changed = true;
-    return clicked;
-}
-
-/// The tab of a narrow window, where the ones beside the page have no room.
-pub fn tabPill(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sys: System) bool {
-    return pill(c, key_str, label, active, sys, .tab);
-}
-
-fn pill(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sys: System, role: ui.access.Role) bool {
-    ui.key(c, key_str);
-    const bg = if (active) sys.theme.accent else sys.tokens.surface;
-    const fg = if (active) sys.theme.accent_text else sys.tokens.on_surface_variant;
-    var box = ui.div(c).h(space.target_min).px(8).rounded(radii.sm).bg(bg).center().hover(if (active) sys.theme.accent_hover else sys.tokens.surface_high).control();
-    if (!active) box = box.border(sys.tokens.outline_variant).borderW(1);
-    ui.text(c, label, .{ .size = sys.size(.caption), .weight = .medium, .color = fg });
-    box.end();
-    ui.access.describe(c, box.index, .{ .role = role, .label = label, .selected = active });
     const clicked = c.interact(box.index, .{ .focusable = true }).clicked;
     if (clicked) c.changed = true;
     return clicked;
@@ -1778,7 +1764,7 @@ pub fn segmented(c: *ui.Context, sys: System, options: []const []const u8, selec
 /// A reaction and its count, over whatever is behind it. The own reaction has the stronger border.
 /// `emote` is the address of a custom emoji, which stands before `count` once it is loaded.
 pub fn reactionPill(c: *ui.Context, sys: System, label: []const u8, emote: ?[]const u8, count: []const u8, own: bool, enabled: bool) bool {
-    const box = ui.div(c).row().h(space.target_min).px(8).center().roundedFull().border(if (own) sys.theme.text else sys.tokens.outline_variant).borderW(1).opacity(if (enabled) 1 else 0.6);
+    const box = ui.div(c).row().h(space.target_min).px(8).center().roundedFull().border(if (own) sys.tokens.outline else sys.tokens.outline_variant).borderW(1).opacity(if (enabled) 1 else 0.6);
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .button, .label = label, .enabled = enabled, .selected = own });
     const drawn = if (emote) |url| if (sys.pictures) |pictures| drawn: {
@@ -1837,8 +1823,8 @@ pub fn skeletonRoomRow(c: *ui.Context, key_str: []const u8, sys: System, alpha: 
     ui.div(c).size(30, 30).rounded(sys.radius).bg(tk.surface_high.alpha(alpha)).end();
     const lines = ui.div(c).column().grow().gap(6);
     defer lines.end();
-    ui.div(c).w(108).h(10).rounded(radii.sm).bg(tk.surface_high.alpha(alpha)).end();
-    ui.div(c).w(148).h(8).rounded(radii.sm).bg(tk.surface_highest.alpha(alpha)).end();
+    ui.div(c).w(108).h(10).rounded(sys.radius_sm).bg(tk.surface_high.alpha(alpha)).end();
+    ui.div(c).w(148).h(8).rounded(sys.radius_sm).bg(tk.surface_highest.alpha(alpha)).end();
 }
 
 pub fn room(c: *ui.Context, sys: System, initial: []const u8, title: []const u8, unread: usize, highlight: usize) void {

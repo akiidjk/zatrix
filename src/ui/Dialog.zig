@@ -49,7 +49,7 @@ pub fn begin(c: *ui.Context, sys: design.System, options: Options) Dialog {
     ui.key(c, options.key);
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(top).occlude();
     var closed = c.interact(backdrop.index, .{}).clicked and !options.busy;
-    var panel = ui.div(c).column().w(@min(w, c.size.w - 2 * margin)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
+    var panel = ui.div(c).column().w(@min(w, c.size.w - 2 * margin)).rounded(sys.radius_md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
     if (wide) panel = panel.h(h);
 
     const head_h: f32 = title_h + @as(f32, if (options.subtitle != null) subtitle_h else 0);

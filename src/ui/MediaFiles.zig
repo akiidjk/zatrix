@@ -150,12 +150,12 @@ pub fn viewPanel(
                     if (ic.sizeOf(c, cache_key.?) != null) {
                         if (thumbnail(c, sys, ic, cache_key.?, 34, label)) action = .{ .show = media };
                     } else {
-                        const thumb = ui.div(c).size(34, 34).rounded(design.radii.sm).bg(tk.surface_high).center();
+                        const thumb = ui.div(c).size(34, 34).rounded(sys.radius_sm).bg(tk.surface_high).center();
                         design.icon(c, .image, 15, tk.on_surface_variant);
                         thumb.end();
                     }
                 } else {
-                    const thumb = ui.div(c).size(34, 34).rounded(design.radii.sm).bg(tk.surface_high).center();
+                    const thumb = ui.div(c).size(34, 34).rounded(sys.radius_sm).bg(tk.surface_high).center();
                     design.icon(c, .image, 15, tk.on_surface_variant);
                     thumb.end();
                 }
@@ -193,7 +193,7 @@ pub fn viewPanel(
                 const label = media.filename orelse media.body;
                 ui.key(c, c.print("lf:{d}", .{at}));
                 const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-                const ico = ui.div(c).size(32, 32).rounded(design.radii.sm).bg(tk.surface_high).center();
+                const ico = ui.div(c).size(32, 32).rounded(sys.radius_sm).bg(tk.surface_high).center();
                 design.icon(c, .file_text, 15, tk.on_surface_variant);
                 ico.end();
                 const meta = ui.div(c).column().grow().gap(2);
@@ -231,7 +231,7 @@ pub fn viewPanel(
         for (sample_media) |item| {
             ui.key(c, item.name);
             const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-            const thumb = ui.div(c).size(36, 36).rounded(design.radii.sm).bg(tk.surface_high).center();
+            const thumb = ui.div(c).size(36, 36).rounded(sys.radius_sm).bg(tk.surface_high).center();
             design.icon(c, item.icon_kind, 16, tk.on_surface_variant);
             thumb.end();
             const meta = ui.div(c).column().grow().gap(2);
@@ -247,7 +247,7 @@ pub fn viewPanel(
         for (sample_files) |file| {
             ui.key(c, file.name);
             const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-            const ico = ui.div(c).size(32, 32).rounded(design.radii.sm).bg(tk.surface_high).center();
+            const ico = ui.div(c).size(32, 32).rounded(sys.radius_sm).bg(tk.surface_high).center();
             design.icon(c, .file_text, 15, tk.on_surface_variant);
             ico.end();
             const meta = ui.div(c).column().grow().gap(2);
@@ -299,7 +299,7 @@ pub fn viewFull(
 /// True if it was clicked.
 fn thumbnail(c: *ui.Context, sys: design.System, cache: *ImageCache, key: []const u8, side: f32, label: []const u8) bool {
     const box = PictureViewer.button(c, sys, label);
-    _ = cache.thumbnail(c, key, side, design.radii.sm, player_view.isVisible(c, box.id()));
+    _ = cache.thumbnail(c, key, side, sys.radius_sm, player_view.isVisible(c, box.id()));
     box.end();
     return c.interact(box.index, .{ .focusable = true }).clicked;
 }

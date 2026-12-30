@@ -353,12 +353,11 @@ fn viewForm(self: *Create, c: *ui.Context, sys: design.System, in_space: bool, b
         const group = ui.div(c).column().wFull().gap(6);
         defer group.end();
         ui.text(c, sys.t("Who can join"), .{ .size = sys.size(.label), .weight = .medium });
-        const pills = ui.div(c).row().wFull().gap(6).wrapRows(6);
-        for ([_]struct { Access, Text }{ .{ .spaces, sys.t("Members of this Space") }, .{ .invite, sys.t("Invited people") }, .{ .public, sys.t("Everyone") } }) |choice| {
-            if (choice[0] == .spaces and !in_space) continue;
-            if (design.filterPill(c, c.print("new-access:{t}", .{choice[0]}), choice[1], self.access == choice[0], sys)) self.access = choice[0];
-        }
-        pills.end();
+        const first = @intFromBool(!in_space);
+        const names = [_]Text{ sys.t("Members of this Space"), sys.t("Invited people"), sys.t("Everyone") };
+        const values = [_]Access{ .spaces, .invite, .public };
+        var index = std.mem.findScalar(Access, values[first..], self.access) orelse 0;
+        if (design.segmented(c, sys, names[first..], &index)) self.access = values[first + index];
     }
     self.viewPicture(c, sys, busy);
     if (self.kind == .room and Inbox.Crypto.enabled) {

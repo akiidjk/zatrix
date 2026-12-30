@@ -131,7 +131,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
 /// Who the user is, the way to any room, and what can be started.
 fn welcome(c: *ui.Context, sys: design.System, compact: bool, data: Data, action: *Action) void {
     const tk = sys.tokens;
-    const hero = ui.div(c).column().wFull().p(if (compact) 16 else 24).gap(16).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+    const hero = ui.div(c).column().wFull().p(if (compact) 16 else 24).gap(16).rounded(sys.radius_md).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
     defer hero.end();
     {
         const top = ui.div(c).row().wFull().gap(14).itemsCenter();

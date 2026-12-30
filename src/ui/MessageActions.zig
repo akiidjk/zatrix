@@ -764,7 +764,7 @@ pub fn trigger(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
     ui.key(c, c.print("more:{s}", .{m.event_id.?}));
     const line = ui.div(c).absolute().offset(0, 0).wFull().row().justifyEnd();
     defer line.end();
-    const box = ui.div(c).rounded(design.radii.sm).control();
+    const box = ui.div(c).rounded(sys.radius_sm).control();
     defer box.end();
     const interaction = c.interact(box.index, .{ .focusable = true });
     c.addA11y(box.index, .button, sys.t("Message actions"), "", false, true);
@@ -1078,7 +1078,7 @@ fn entryRow(c: *ui.Context, sys: design.System, entry: Entry, danger: bool, more
     const tk = sys.tokens;
     ui.key(c, @tagName(entry.choice));
     const color = if (danger) tk.@"error" else sys.theme.text;
-    const row = ui.div(c).row().wFull().h(entry_h).px(8).gap(10).itemsCenter().rounded(design.radii.sm).bg(tk.surface_low).hover(if (danger) tk.error_container else tk.surface_highest).control();
+    const row = ui.div(c).row().wFull().h(entry_h).px(8).gap(10).itemsCenter().rounded(sys.radius_sm).bg(tk.surface_low).hover(if (danger) tk.error_container else tk.surface_highest).control();
     defer row.end();
     ui.access.describe(c, row.index, .{ .role = .button, .label = entry.label });
     ui.text(c, entry.label, .{ .size = sys.size(.body), .weight = .medium, .color = color });
@@ -1206,7 +1206,7 @@ pub fn banner(self: *MessageActions, c: *ui.Context, sys: design.System) void {
     if (!self.active()) return;
     const tk = sys.tokens;
     ui.key(c, "composer-mode");
-    const row = ui.div(c).row().wFull().px(8).py(4).itemsCenter().gap(8).rounded(design.radii.sm).bg(tk.surface).border(tk.outline_variant).borderW(1);
+    const row = ui.div(c).row().wFull().px(8).py(4).itemsCenter().gap(8).rounded(sys.radius_sm).bg(tk.surface).border(tk.outline_variant).borderW(1);
     defer row.end();
     const label = switch (self.mode) {
         .none => unreachable,

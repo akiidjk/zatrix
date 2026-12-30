@@ -338,7 +338,7 @@ fn viewFilters(self: *Devices, c: *ui.Context, sys: design.System, env: Env, cho
     defer row.end();
     if (chosen.len == 0) {
         for (std.enums.values(Filter)) |filter| {
-            if (design.filterPill(c, c.print("dev-filter:{t}", .{filter}), sys.tr(filter.label()), self.filter == filter, sys)) self.setFilter(c, filter);
+            if (design.listPill(c, sys, sys.tr(filter.label()), self.filter == filter)) self.setFilter(c, filter);
         }
         return;
     }

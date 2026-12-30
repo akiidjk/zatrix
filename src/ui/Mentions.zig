@@ -60,7 +60,7 @@ pub fn view(self: *Mentions, c: *ui.Context, sys: design.System, members: []cons
         const h: f32 = @as(f32, @floatFromInt(count)) * row_h + 10;
         ui.key(c, "mentions");
         const list = ui.div(c).fixed().offset(box.x, @max(0, box.y - h - 8)).w(@min(320, box.w)).h(h).layer(6).column().p(4)
-            .rounded(design.radii.md).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).occlude();
+            .rounded(sys.radius_md).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).occlude();
         defer list.end();
         for (found[0..count], 0..) |member, i| {
             ui.key(c, member.user_id);

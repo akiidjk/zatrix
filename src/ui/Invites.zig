@@ -121,7 +121,7 @@ pub fn view(self: *Invites, c: *ui.Context, sys: design.System, invites: []const
         const card = ui.div(c).column().wFull().p(10).gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
         defer card.end();
         {
-            const about = ui.div(c).row().wFull().gap(10).itemsCenter().p(2).rounded(design.radii.sm).hover(tk.surface_high).control();
+            const about = ui.div(c).row().wFull().gap(10).itemsCenter().p(2).rounded(sys.radius_sm).hover(tk.surface_high).control();
             defer about.end();
             ui.access.describe(c, about.index, .{ .role = .button, .label = sys.fmt(c, "Show the invite to {s}", .{heading}) });
             if (c.interact(about.index, .{ .focusable = true }).clicked) event = .{ .show = invite.room_id };
@@ -203,7 +203,7 @@ pub fn page(self: *Invites, c: *ui.Context, sys: design.System, invite: Inbox.In
     ui.key(c, invite.room_id);
     const scroll = ui.div(c).column().wFull().grow().scrollY().p(if (compact) 16 else 32).itemsCenter().justifyCenter();
     defer scroll.end();
-    const card = ui.div(c).column().wFull().maxW(440).p(if (compact) 20 else 32).gap(20).itemsCenter().rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+    const card = ui.div(c).column().wFull().maxW(440).p(if (compact) 20 else 32).gap(20).itemsCenter().rounded(sys.radius_md).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
     defer card.end();
     {
         const row = ui.div(c).row().wFull().gap(12).itemsCenter().justifyCenter();

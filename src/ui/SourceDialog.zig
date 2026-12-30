@@ -63,7 +63,7 @@ fn section(c: *ui.Context, sys: design.System, title: Text, json: Text) void {
     const box = ui.div(c).column().wFull().gap(6);
     defer box.end();
     ui.text(c, title, .{ .size = sys.size(.body), .weight = .semibold });
-    const code = ui.div(c).column().wFull().px(10).py(8).rounded(design.radii.sm).bg(sys.tokens.surface_lowest).border(sys.tokens.outline_variant).borderW(1);
+    const code = ui.div(c).column().wFull().px(10).py(8).rounded(sys.radius_sm).bg(sys.tokens.surface_lowest).border(sys.tokens.outline_variant).borderW(1);
     defer code.end();
     c.node(code.index).style.selectable = true;
     // The action wipes its texts when the dialog closes, and NanoUI draws after that.

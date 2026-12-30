@@ -245,7 +245,7 @@ pub fn view(
     if (compact) {
         const tabs_bar = ui.div(c).row().wFull().px(10).py(8).gap(6).wrapRows(6).bg(tk.surface_low);
         for (all_tabs) |t| {
-            if (design.tabPill(c, c.print("stab-m:{s}", .{@tagName(t)}), sys.tr(t.shortLabel()), self.tab == t, sys)) {
+            if (design.tabButton(c, c.print("stab-m:{s}", .{@tagName(t)}), sys.tr(t.shortLabel()), self.tab == t, sys)) {
                 self.tab = t;
                 self.saved_notice = false;
             }
@@ -472,8 +472,9 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
             const own = Palette.toHex(sw.color orelse design.presets[preset.*].theme.accent);
             const accent = @backingInt(Palette.Part.accent);
             const active = if (custom.palette) |palette| palette.colors[accent] == own else custom.accent_swatch == idx;
-            const chip = ui.div(c).row().px(10).py(6).gap(6).itemsCenter().rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).border(if (active) sys.theme.accent else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
+            const chip = ui.div(c).row().px(10).py(6).gap(6).itemsCenter().rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).border(if (active) tk.outline else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
             const dot_color = sw.color orelse design.presets[preset.*].theme.accent;
+            if (active) design.icon(c, .check_circle, 12, sys.theme.text);
             ui.div(c).size(12, 12).roundedFull().bg(dot_color).border(tk.outline_variant).borderW(1).end();
             ui.text(c, sys.tr(sw.name), .{ .size = sys.size(.label), .weight = if (active) .semibold else .medium });
             chip.end();
@@ -605,10 +606,15 @@ fn viewThemes(self: *Settings, c: *ui.Context, sys: design.System, preset: *usiz
         ui.key(c, c.print("preset:{d}", .{idx}));
         const selected = custom.palette == null and preset.* == idx;
         const box = ui.div(c).column();
-        const card = (if (compact) box.wFull() else box.w(0).grow()).p(12).gap(6).rounded(sys.radius).bg(if (selected) tk.surface_high else tk.surface_low).border(if (selected) sys.theme.accent else tk.outline_variant).borderW(if (selected) 2 else 1).hover(tk.surface_high).control();
+        const card = (if (compact) box.wFull() else box.w(0).grow()).p(12).gap(6).rounded(sys.radius).bg(if (selected) tk.surface_high else tk.surface_low).border(if (selected) tk.outline else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
         ui.text(c, p.name, .{ .size = sys.size(.body), .weight = .semibold, .color = sys.theme.text });
-        dots(c, p.palette());
+        {
+            const end = ui.div(c).row().itemsCenter().gap(8);
+            defer end.end();
+            if (selected) design.icon(c, .check_circle, 14, sys.theme.text);
+            dots(c, p.palette());
+        }
         top.end();
         ui.text(c, descs[idx], .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         card.end();
@@ -632,10 +638,11 @@ fn viewThemes(self: *Settings, c: *ui.Context, sys: design.System, preset: *usiz
     for (self.themes.slice(), 0..) |*theme, idx| {
         ui.key(c, c.print("theme:{s}", .{theme.title()}));
         const selected = std.meta.eql(custom.palette, theme.palette);
-        const chip = ui.div(c).row().px(6).py(4).gap(4).itemsCenter().rounded(sys.radius).bg(if (selected) tk.surface_high else tk.surface_low).border(if (selected) sys.theme.accent else tk.outline_variant).borderW(1);
+        const chip = ui.div(c).row().px(6).py(4).gap(4).itemsCenter().rounded(sys.radius).bg(if (selected) tk.surface_high else tk.surface_low).border(if (selected) tk.outline else tk.outline_variant).borderW(1);
         defer chip.end();
         const name = c.print("{s}", .{theme.title()});
-        const pick = ui.div(c).row().px(4).py(3).gap(8).itemsCenter().rounded(design.radii.sm).hover(tk.surface_high).control();
+        const pick = ui.div(c).row().px(4).py(3).gap(8).itemsCenter().rounded(sys.radius_sm).hover(tk.surface_high).control();
+        if (selected) design.icon(c, .check_circle, 14, sys.theme.text);
         dots(c, theme.palette);
         const title = ui.div(c).maxW(200);
         ui.text(c, name, .{ .size = sys.size(.label), .weight = if (selected) .semibold else .medium, .truncate = .ellipsis });
@@ -714,7 +721,7 @@ fn viewColors(self: *Settings, c: *ui.Context, sys: design.System, preset: usize
         const color = &palette.colors[@backingInt(part)];
         const is_open = self.part == part;
         ui.key(c, c.print("color:{t}", .{part}));
-        const box = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(if (is_open) sys.theme.accent else tk.outline_variant).borderW(1);
+        const box = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(if (is_open) tk.outline else tk.outline_variant).borderW(1);
         defer box.end();
         const row = ui.div(c).row().wFull().px(10).py(7).gap(8).itemsCenter().rounded(sys.radius).hover(tk.surface_high).control();
         const words = ui.div(c).row().grow().minW(0);
@@ -722,7 +729,7 @@ fn viewColors(self: *Settings, c: *ui.Context, sys: design.System, preset: usize
         words.end();
         const digits = c.print("#{X:0>6}", .{color.*});
         ui.text(c, digits, .{ .size = sys.size(.label), .color = tk.on_surface_variant });
-        ui.div(c).size(18, 18).rounded(design.radii.sm).bg(.hex(color.*)).border(tk.outline).borderW(1).end();
+        ui.div(c).size(18, 18).rounded(sys.radius_sm).bg(.hex(color.*)).border(tk.outline).borderW(1).end();
         row.end();
         ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ sys.tr(part.label()), digits }), .selected = is_open });
         if (c.interact(row.index, .{ .focusable = true }).clicked) {

@@ -1021,7 +1021,7 @@ pub const State = struct {
                 const lock_card = ui.div(c).column().wFull().p(10).gap(6).rounded(system.radius).bg(tk.surface).border(tk.warning).borderW(1);
                 {
                     const hdr = ui.div(c).row().wFull().itemsCenter().gap(8);
-                    const ico = ui.div(c).size(28, 28).rounded(design.radii.sm).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
+                    const ico = ui.div(c).size(28, 28).rounded(system.radius_sm).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
                     design.icon(c, .lock, 15, tk.warning);
                     ico.end();
                     const col = ui.div(c).column().grow().gap(1);

@@ -23,7 +23,7 @@ pub fn view(c: *ui.Context, sys: design.System, session: *RtcSession, top: f32) 
     defer bar.end();
     {
         ui.key(c, "rtc-return");
-        const words = ui.div(c).row().grow().minW(0).itemsCenter().gap(8).px(4).py(4).rounded(design.radii.sm).hover(tk.surface_high).control();
+        const words = ui.div(c).row().grow().minW(0).itemsCenter().gap(8).px(4).py(4).rounded(sys.radius_sm).hover(tk.surface_high).control();
         defer words.end();
         const count = badge.countText(c, sys, session.roster.summary());
         const status = switch (session.machine.state) {

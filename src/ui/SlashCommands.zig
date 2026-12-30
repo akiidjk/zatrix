@@ -256,7 +256,7 @@ pub fn view(self: *SlashCommands, c: *ui.Context, sys: design.System, field: *ui
         const h: f32 = @as(f32, @floatFromInt(shown.len)) * row_h + 10;
         ui.key(c, "slash-commands");
         const list = ui.div(c).fixed().offset(box.x, @max(0, box.y - h - 8)).w(@min(520, box.w)).h(h).layer(6).column().p(4)
-            .rounded(design.radii.md).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).occlude();
+            .rounded(sys.radius_md).bg(sys.tokens.surface_low).border(sys.tokens.outline_variant).borderW(1).occlude();
         defer list.end();
         for (shown, first..) |command, i| {
             ui.key(c, @tagName(command));

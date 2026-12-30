@@ -294,14 +294,11 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
     // Without room for the sidebar
     if (!wide) {
         const scopes = ui.div(c).row().wFull().gap(6).itemsCenter().wrapRows(4);
-        for ([_]bool{ false, true }) |all| {
-            const label: Text = if (all) sys.t("All rooms") else sys.t("This room");
-            if (design.filterPill(c, c.print("scope:{s}", .{label}), label, self.all_rooms == all, sys) and self.all_rooms != all) {
-                // The term is sent only by a new Search, never by changing the scope.
-                self.all_rooms = all;
-                self.reset(env.io, env.worker);
-                c.changed = true;
-            }
+        var scope: usize = @intFromBool(self.all_rooms);
+        if (design.segmented(c, sys, &.{ sys.t("This room"), sys.t("All rooms") }, &scope)) {
+            // The term is sent only by a new Search, never by changing the scope.
+            self.all_rooms = scope == 1;
+            self.reset(env.io, env.worker);
         }
         if (!self.all_rooms) if (env.room) |r| {
             ui.text(c, design.clip(r.title), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
@@ -423,13 +420,13 @@ fn viewSenderFilters(self: *View, c: *ui.Context, sys: design.System, env: Env, 
     const wrap = if (vertical) ui.div(c).column().wFull().gap(6) else ui.div(c).row().wFull().gap(4).itemsCenter().wrapRows(4);
     defer wrap.end();
     ui.text(c, if (vertical) sys.t("Sender") else sys.t("Sender:"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant });
-    if (design.filterPill(c, "sf:any", sys.t("Anyone"), self.sender_filter == null, sys)) {
+    if (design.listPill(c, sys, sys.t("Anyone"), self.sender_filter == null)) {
         self.clearSenderFilter();
         c.changed = true;
     }
     for (unique_buf[0..unique_len]) |sender| {
         const active = if (self.sender_filter) |sf| std.mem.eql(u8, sf, sender) else false;
-        if (design.filterPill(c, c.print("sf:{s}", .{sender}), design.clip(sender), active, sys)) {
+        if (design.listPill(c, sys, design.clip(sender), active)) {
             self.setSenderFilter(if (active) null else sender);
             c.changed = true;
         }

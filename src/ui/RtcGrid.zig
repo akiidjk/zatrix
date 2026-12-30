@@ -277,7 +277,7 @@ fn viewTile(_: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSessio
     if (tile.participant) |index| session.participants.items[index].visible.insert(if (tile.is_screen) .screen else .camera);
     const accent = design.toneColors(sys, .success).solid;
     ui.key(c, tile.key);
-    const box = ui.div(c).size(size.w, size.h).rounded(design.radii.md).bg(sys.tokens.surface_high).border(if (tile.is_speaking) accent else sys.tokens.outline_variant).borderW(if (tile.is_speaking) 2 else 1).clip().center();
+    const box = ui.div(c).size(size.w, size.h).rounded(sys.radius_md).bg(sys.tokens.surface_high).border(if (tile.is_speaking) accent else sys.tokens.outline_variant).borderW(if (tile.is_speaking) 2 else 1).clip().center();
     defer box.end();
     const name = if (tile.is_local) sys.t("You") else design.localpart(tile.user_id);
     ui.access.describe(c, box.index, .{ .role = .group, .label = if (tile.is_screen) sys.fmt(c, "Screen of {s}", .{name}) else c.print("{s}{s}{s}", .{ name, if (tile.is_muted) sys.t(", muted") else "", if (tile.is_speaking) sys.t(", speaking") else "" }) });
@@ -291,7 +291,7 @@ fn viewTile(_: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSessio
             if (avatars) |known| known.view(c, face, tile.user_id, initial, side, side / 2, side * 0.4) else ui.text(c, initial, .{ .size = side * 0.4, .weight = .bold });
         }
     }
-    const label = ui.div(c).absolute().offset(6, size.h - 28).maxW(size.w - 12).row().itemsCenter().gap(4).px(6).py(3).rounded(design.radii.sm).bg(sys.tokens.surface_low);
+    const label = ui.div(c).absolute().offset(6, size.h - 28).maxW(size.w - 12).row().itemsCenter().gap(4).px(6).py(3).rounded(sys.radius_sm).bg(sys.tokens.surface_low);
     defer label.end();
     if (tile.is_muted) badge.icon(c, .microphone_off, 12, sys.tokens.on_surface_variant);
     ui.text(c, if (tile.is_screen) sys.fmt(c, "Screen of {s}", .{name}) else name, .{ .size = sys.size(.caption), .weight = .medium, .truncate = .ellipsis });

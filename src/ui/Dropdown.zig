@@ -46,7 +46,7 @@ pub fn view(self: *Dropdown, c: *ui.Context, sys: design.System, title: Text, en
 pub fn button(self: *Dropdown, c: *ui.Context, sys: design.System, owner: Text, name: Text, current: Text) void {
     const tk = sys.tokens;
     ui.key(c, owner);
-    const box = ui.div(c).row().w(168).h(30).px(10).gap(6).itemsCenter().rounded(sys.radius).bg(tk.surface).border(if (self.isOpenFor(owner)) sys.theme.accent else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
+    const box = ui.div(c).row().w(168).h(30).px(10).gap(6).itemsCenter().rounded(sys.radius).bg(tk.surface).border(if (self.isOpenFor(owner)) tk.outline else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ name, current }) });
     const it = c.interact(box.index, .{ .focusable = true });

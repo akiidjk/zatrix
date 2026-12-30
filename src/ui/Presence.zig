@@ -164,14 +164,9 @@ pub fn view(self: *Presence, c: *ui.Context, sys: design.System, worker: *Inbox.
 
     const idle = self.running == null and worker.ready and !worker.offline;
     const chosen = self.wanted orelse worker.sync_presence orelse .online;
-    {
-        const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
-        defer row.end();
-        for ([_]State{ .online, .unavailable, .offline }) |state| {
-            const clicked = design.filterPill(c, c.print("presence:{t}", .{state}), choiceLabel(sys, state), state == chosen, sys);
-            if (clicked and state != chosen) self.choose(c, worker, me, state);
-        }
-    }
+    const states = [_]State{ .online, .unavailable, .offline };
+    var index = std.mem.findScalar(State, &states, chosen) orelse 0;
+    if (design.segmented(c, sys, &.{ choiceLabel(sys, .online), choiceLabel(sys, .unavailable), choiceLabel(sys, .offline) }, &index)) self.choose(c, worker, me, states[index]);
     ui.text(c, sys.t("Status message"), .{ .size = sys.size(.label), .weight = .medium });
     const text = trimmed(self.message.text());
     const problem = problemOf(c, sys, text);

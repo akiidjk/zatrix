@@ -109,7 +109,7 @@ fn row(c: *ui.Context, sys: design.System, label: Text, mark: Mark, is_current: 
     const tk = sys.tokens;
     const color = if (danger) tk.@"error" else sys.theme.text;
     ui.key(c, label);
-    const box = ui.div(c).row().wFull().h(row_h).px(10).gap(10).itemsCenter().rounded(design.radii.sm).hover(if (danger) tk.error_container else tk.surface_highest).control();
+    const box = ui.div(c).row().wFull().h(row_h).px(10).gap(10).itemsCenter().rounded(sys.radius_sm).hover(if (danger) tk.error_container else tk.surface_highest).control();
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .button, .label = label, .selected = is_current });
     const slot = ui.div(c).size(16, 16).center();

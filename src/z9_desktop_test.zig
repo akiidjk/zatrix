@@ -732,6 +732,11 @@ fn legible(sys: design.System, name: Text) !void {
         std.debug.print("{s}: {s} has {d:.2}\n", .{ name, case[0], contrast(case[1], case[2]) });
         failed = true;
     };
+    // Its knob tells whether a switch is on. The track of one that is off is light in Paper.
+    for ([_]ui.Color{ theme.success, theme.track }, [_]bool{ true, strong }) |under, is_asked| if (is_asked and contrast(theme.knob, under) < 3) {
+        std.debug.print("{s}: a knob has {d:.2}\n", .{ name, contrast(theme.knob, under) });
+        failed = true;
+    };
     if (failed) return error.TooFaint;
     // White, whatever the preset.
     try expectEqual(ui.Color.white, theme.danger_text.?);
@@ -749,6 +754,16 @@ test "text, badges, buttons, rings and borders are legible in every theme, and m
         };
     };
     try expect(!failed);
+}
+
+test "all corners follow the setting" {
+    const sharp = design.presets[0].withCustomization(.{ .radius_mode = .sharp });
+    const usual = design.presets[0].withCustomization(.{});
+    const soft = design.presets[0].withCustomization(.{ .radius_mode = .soft });
+    try expectEqual([3]f32{ 4, 6, 8 }, .{ usual.radius_sm, usual.radius, usual.radius_md });
+    for ([_][2]design.System{ .{ sharp, usual }, .{ usual, soft } }) |pair| {
+        inline for (.{ "radius_sm", "radius", "radius_md" }) |name| try expect(@field(pair[0], name) < @field(pair[1], name));
+    }
 }
 
 test "less motion is what the user or the system asks for, and stops moving pictures" {

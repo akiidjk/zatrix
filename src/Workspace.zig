@@ -1806,7 +1806,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
         switch (found.mark(row_index)) {
             .none => {},
             .match => item = item.bg(sys.tokens.warning.alpha(0.10)),
-            .active => item = item.bg(sys.tokens.warning.alpha(0.22)).border(sys.tokens.warning).borderW(2).rounded(design.radii.sm),
+            .active => item = item.bg(sys.tokens.warning.alpha(0.22)).border(sys.tokens.warning).borderW(2).rounded(sys.radius_sm),
         }
         if (m.pin) |pin| {
             self.viewPin(c, sys, room.id, members, messages, m, pin);
@@ -3941,7 +3941,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     c.focusable_ids.clearRetainingCapacity();
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
     defer backdrop.end();
-    const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
+    const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(sys.radius_md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
     defer modal.end();
 
     const bar = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8);
@@ -4052,7 +4052,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
     c.focusable_ids.clearRetainingCapacity();
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
     defer backdrop.end();
-    const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
+    const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(sys.radius_md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
     defer modal.end();
 
     const Cmd = struct { label: []const u8, hint: []const u8, id: usize };
@@ -5828,7 +5828,7 @@ fn viewPages(
             const picture_key = stagedKey(c, att.id);
             const picture_size = if (att.preview()) |bytes| ui.imageSize(c, picture_key, bytes) else null;
             if (picture_size) |size| {
-                _ = ui.image(c, .{ .key = picture_key, .bytes = att.preview().?, .box = ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), 120, 72), .radius = design.radii.sm });
+                _ = ui.image(c, .{ .key = picture_key, .bytes = att.preview().?, .box = ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), 120, 72), .radius = system.radius_sm });
             } else if (att.voice == null) design.icon(c, if (att.msgtype == .image or att.msgtype == .video) .image else .file_text, 14, tk.on_surface_variant);
             if (att.voice) |voice| {
                 self.playback.viewOwn(c, system, att.id, att.bytes.?, voice.duration_ms, player_view.barsOf(&voice.waveform));
@@ -6313,7 +6313,7 @@ fn renderMessageContent(
     }
     const members = if (self.message_actions.env) |env| env.members else &sample_people;
     if (m.reply_to) |rep| {
-        const q = ui.div(c).row().wFull().maxW(520).px(8).py(4).gap(6).itemsCenter().rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+        const q = ui.div(c).row().wFull().maxW(520).px(8).py(4).gap(6).itemsCenter().rounded(sys.radius_sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
         ui.text(c, if (rep.sender) |sender| design.personName(c, members, sender) else sys.t("Reply"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.text(c, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
         q.end();
@@ -6382,7 +6382,7 @@ fn renderSticker(self: *Workspace, c: *ui.Context, sys: design.System, content: 
     else
         ui.Size{ .w = 128, .h = 128 };
     ui.key(c, "sticker");
-    const wrap = ui.div(c).size(box.w, box.h).center().rounded(design.radii.sm).tooltip(design.clip(content.body), .{});
+    const wrap = ui.div(c).size(box.w, box.h).center().rounded(sys.radius_sm).tooltip(design.clip(content.body), .{});
     defer wrap.end();
     ui.access.describe(c, wrap.index, .{ .role = .image, .label = sys.fmt(c, "Sticker: {s}", .{content.body}) });
     _ = c.interact(wrap.index, .{});
@@ -6442,17 +6442,17 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         if (cache_key != null and self.image_cache.contains(cache_key.?)) {
             if (real != null) {
                 const picture = PictureViewer.button(c, sys, label);
-                _ = self.image_cache.draw(c, cache_key.?, .{ .box = box, .radius = design.radii.sm, .in_view = in_view });
+                _ = self.image_cache.draw(c, cache_key.?, .{ .box = box, .radius = sys.radius_sm, .in_view = in_view });
                 picture.end();
                 if (c.interact(picture.index, .{ .focusable = true }).clicked) self.openPicture(c, content, cache_key.?);
             } else {
-                const fallback = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).p(6).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
+                const fallback = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).p(6).rounded(sys.radius_sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
                 ui.text(c, sys.t("Cannot show this picture. Save it to open it elsewhere."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
                 fallback.end();
             }
         } else {
             // Room for the button in the place of a small picture.
-            const placeholder = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center().gap(6).column();
+            const placeholder = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).rounded(sys.radius_sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center().gap(6).column();
             if (!in_view) self.forgetFetched(cache_key.?) else if (sys.chat.auto_pictures and active_id == null) {
                 self.autoFetch(content.source, if (content.info) |info| info.mimetype else null, if (content.info) |info| info.size else null, preview.?, label, ImageCache.max_entry_bytes);
             }
@@ -6490,7 +6490,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
 
     const kind_icon: design.Icon = if (content.msgtype == .image or content.msgtype == .video) .image else .file_text;
     const card = ui.div(c).row().wFull().maxW(380).p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
-    const ico = ui.div(c).size(30, 30).rounded(design.radii.sm).bg(tk.surface_high).center();
+    const ico = ui.div(c).size(30, 30).rounded(sys.radius_sm).bg(tk.surface_high).center();
     design.icon(c, kind_icon, 15, tk.on_surface_variant);
     ico.end();
     const meta = ui.div(c).column().grow().gap(2);

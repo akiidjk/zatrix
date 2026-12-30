@@ -227,7 +227,7 @@ fn pointer(self: *PictureViewer, c: *ui.Context, picture: ui.Size, area: ui.Rect
 
 /// A picture that opens the viewer with a click. Ended by the caller, who then asks `clicked`.
 pub fn button(c: *ui.Context, sys: design.System, label: Text) ui.Div {
-    const box = ui.div(c).rounded(design.radii.sm).control();
+    const box = ui.div(c).rounded(sys.radius_sm).control();
     ui.access.describe(c, box.index, .{ .role = .button, .label = sys.fmt(c, "Open picture {s}", .{label}) });
     return box;
 }

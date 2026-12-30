@@ -258,7 +258,7 @@ fn viewCompared(c: *ui.Context, sys: design.System, flow: Flow) void {
         const row = ui.div(c).row().wFull().p(8).gap(8).wrapRows(8).justifyCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
         defer row.end();
         for (emojis) |emoji| {
-            const cell = ui.div(c).column().w(76).py(6).itemsCenter().gap(2).rounded(design.radii.sm).bg(tk.surface_high).border(tk.outline_variant).borderW(1);
+            const cell = ui.div(c).column().w(76).py(6).itemsCenter().gap(2).rounded(sys.radius_sm).bg(tk.surface_high).border(tk.outline_variant).borderW(1);
             defer cell.end();
             ui.text(c, emoji.symbol, .{ .size = 24 });
             ui.text(c, emoji.description, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });

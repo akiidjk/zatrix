@@ -16,7 +16,7 @@ pub fn view(c: *ui.Context, sys: design.System, calls: *Controller, avatars: *Av
     const title = design.clip(calls.title());
     const w = @min(400, c.size.w - 24);
     ui.key(c, "call-banner");
-    const card = ui.div(c).fixed().offset((c.size.w - w) / 2, 12).w(w).layer(30).column().p(16).gap(14).rounded(design.radii.md)
+    const card = ui.div(c).fixed().offset((c.size.w - w) / 2, 12).w(w).layer(30).column().p(16).gap(14).rounded(sys.radius_md)
         .bg(tk.surface_low).border(tk.outline_variant).borderW(1).shadowLg().occlude();
     defer card.end();
     ui.access.describe(c, card.index, .{ .role = .group, .label = c.print("{s}, {s}", .{ kind, title }), .expose_controls = true });
