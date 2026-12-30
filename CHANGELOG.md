@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Rooms and Spaces have roles: under **Roles** in their settings, give a power level a name and a color, like *Helper* for 25, and see what each role can do. The card of a member shows their roles, takes one away with **×** and gives more from a list with a search. The highest role of a member decides what they can do, and the member lists show it. Cinny shows the same names and colors, but only the highest role, and other apps show its number.
+- Rooms can take over the roles of their Space: under **Roles** in the settings of the Space, choose the rooms. Whoever gets or loses a role in the Space then gets or loses it in those rooms too, and new names and colors go there as well. What a role can do stays a setting of each room.
 - Releases have an installer for Windows, which needs no administrator and offers Zatrix for `matrix:` links. The program has an icon and a version now.
 - Rooms and messages stored on this device show at once when Zatrix starts, not only after the server has answered. Until it has, nothing is sent. If the session was ended meanwhile, the rooms go away again and the sign-in or another account shows, as before.
 - New messages show as soon as they arrive instead of up to half a second later, also in the notifications of other accounts and while the window is hidden. A window in which nothing happens is no longer drawn four times a second, which saves power most of all with many rooms.

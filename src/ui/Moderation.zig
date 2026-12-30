@@ -12,6 +12,7 @@ const LongList = @import("LongList.zig");
 const Presence = @import("Presence.zig");
 const Dialog = @import("Dialog.zig");
 const NewMessage = @import("NewMessage.zig");
+const RoleCascade = @import("RoleCascade.zig");
 const Moderation = @This();
 const Client = Inbox.Moderation;
 const Text = []const u8;
@@ -53,7 +54,7 @@ const Op = struct {
     action: ?Inbox.Action = null,
 };
 
-const Confirm = enum { none, ignore, kick, ban, role, encrypt, upgrade };
+const Confirm = enum { none, ignore, kick, ban, role, follow, encrypt, upgrade };
 pub const FullTab = enum { general, advanced, members, roles, permissions, requests, banned };
 const thresholds = std.enums.values(Client.Threshold);
 /// What has a text field of its own that is always there.
@@ -77,6 +78,10 @@ list_focus: u64 = 0,
 confirm: Confirm = .none,
 /// What `Confirm.role` asks about.
 new_role: struct { level: i64, on: bool } = .{ .level = 0, .on = true },
+/// Takes changes of the roles of a Space to its rooms. It outlives the settings.
+cascade: RoleCascade = .{},
+/// The room that `Confirm.follow` asks about, or null for all that can.
+follow_room: ?u64 = null,
 /// The list of roles to give to `member` is open.
 role_picker: bool = false,
 /// The button that opened it.
@@ -146,6 +151,7 @@ pub fn deinit(self: *Moderation) void {
     self.version.deinit();
     self.role_name.deinit();
     self.role_search.deinit();
+    self.cascade.deinit();
     self.role_level.deinit();
     for (&self.level_fields) |*buffer| buffer.deinit();
     if (self.replacement) |id| gpa.free(id);
@@ -170,7 +176,10 @@ pub fn roomChanged(self: *Moderation) void {
 }
 
 fn drop(self: *Moderation) void {
-    if (self.op) |*op| if (op.action) |*action| action.deinit();
+    if (self.op) |*op| if (op.action) |*action| {
+        self.cascade.forget(op.id);
+        action.deinit();
+    };
     self.op = null;
     self.notice = null;
 }
@@ -260,6 +269,7 @@ pub fn state(self: *const Moderation) ?*const Client.State {
 
 /// Takes a completed moderation action. False for any other, which the caller keeps.
 pub fn complete(self: *Moderation, worker: *Inbox.Worker, action: *Inbox.Action) bool {
+    if (self.cascade.complete(action)) return true;
     switch (action.request) {
         .focus_moderation => {},
         .count_messages => |request| if (self.counting == action.id) {
@@ -271,6 +281,7 @@ pub fn complete(self: *Moderation, worker: *Inbox.Worker, action: *Inbox.Action)
         },
         .kick_user, .ban_user, .unban_user, .set_role, .describe_role, .forget_role, .set_room_name, .set_room_topic, .set_room_address, .set_room_avatar, .remove_room_avatar, .set_join_rule, .invite_user, .set_ignored_user, .set_history_visibility, .set_guest_access, .enable_encryption, .set_power_levels, .upgrade_room => {
             const outcome = action.outcome.?;
+            if (outcome != .failed) self.cascade.release(action.id) else if (self.op == null or self.op.?.id != action.id) self.cascade.forget(action.id);
             // Others invite too, and the settings end an ignore.
             if ((action.request == .invite_user or action.request == .set_ignored_user) and (self.op == null or self.op.?.id != action.id)) return false;
             if (self.op) |*op| if (op.id == action.id) {
@@ -327,6 +338,26 @@ fn submit(self: *Moderation, control: Control, target: Text, label: Text, reques
         return;
     };
     self.op = .{ .id = id, .control = control, .target = hashOf(target), .label = label };
+    self.cascadeRole(id, request);
+}
+
+/// The rooms that take over the roles of the Space get the same change once the Space has it.
+fn cascadeRole(self: *Moderation, id: u64, request: Inbox.Action.Request) void {
+    const env = self.env.?;
+    if (!env.is_space) return;
+    const found = self.state() orelse return;
+    for (found.space_rooms) |room| if (room.follows) {
+        var copy = request;
+        switch (copy) {
+            .set_role => |*r| {
+                r.room_id = room.room_id;
+                r.from_space = .{ .default_level = defaultLevel(found) };
+            },
+            inline .describe_role, .forget_role => |*r| r.room_id = room.room_id,
+            else => return,
+        }
+        if (!self.cascade.add(env.generation, env.room, id, copy)) self.notice = .{ .control = .roles, .text = i18n.mark("Could not queue the request.") };
+    };
 }
 
 pub fn hashOf(text: Text) u64 {
@@ -505,6 +536,7 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
     defer box.end();
     design.hLine(c, sys.tokens.outline_variant);
     self.memberRoles(c, sys, found, member);
+    self.followNote(c, sys, found);
 
     const remove: Text = if (member.membership == .invite) sys.t("Remove invite") else sys.t("Remove from room");
     const request: @import("matrix").rooms.ModerationRequest = .{
@@ -516,7 +548,7 @@ fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text)
     // Sync can withdraw a permission while the question is open.
     if ((self.confirm == .kick and member.kick == .denied) or (self.confirm == .ban and member.ban == .denied)) self.confirm = .none;
     switch (self.confirm) {
-        .none, .ignore, .encrypt, .upgrade => {
+        .none, .ignore, .follow, .encrypt, .upgrade => {
             const free = !self.busy();
             if (member.kick != .denied or member.ban != .denied) {
                 {
@@ -610,6 +642,117 @@ fn memberRoles(self: *Moderation, c: *ui.Context, sys: design.System, found: *co
         self.role_search.set("");
         self.role_search.focus();
         c.changed = true;
+    }
+}
+
+/// Said where roles of a Space change, as other rooms get the change too.
+fn followNote(self: *Moderation, c: *ui.Context, sys: design.System, found: *const Client.State) void {
+    if (!self.env.?.is_space) return;
+    var followers: usize = 0;
+    for (found.space_rooms) |room| followers += @intFromBool(room.follows);
+    if (followers > 0) note(c, sys, sys.count(c, followers, "A change of roles counts in 1 room of this Space too.", "A change of roles counts in {d} rooms of this Space too."));
+    self.cascadeStatus(c, sys);
+}
+
+fn cascadeStatus(self: *Moderation, c: *ui.Context, sys: design.System) void {
+    const waiting = self.cascade.countWaiting(self.env.?.room);
+    if (waiting > 0) note(c, sys, sys.count(c, waiting, "1 change is on its way to the rooms…", "{d} changes are on their way to the rooms…"));
+    const failed = self.cascade.failed.items;
+    if (failed.len == 0) return;
+    ui.key(c, "cascade-failed");
+    const box = self.warningBox(c, sys);
+    defer box.end();
+    warningText(c, sys, sys.t("These rooms do not have all changes of the roles:"));
+    for (failed, 0..) |*job, index| {
+        // A room is listed once, with the first reason.
+        const is_known = for (failed[0..index]) |*old| {
+            if (std.mem.eql(u8, old.room(), job.room())) break true;
+        } else false;
+        if (!is_known) warningText(c, sys, c.print("{s}: {s}", .{ self.titleOf(job.room()), sys.tr(job.failure.?.text()) }));
+    }
+    const row = ui.div(c).row().gap(6);
+    defer row.end();
+    if (ui.button(c, sys.t("Retry"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+        self.cascade.retry();
+        c.changed = true;
+    } else if (ui.button(c, sys.t("Dismiss"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+        self.cascade.dismiss();
+        c.changed = true;
+    }
+}
+
+fn titleOf(self: *const Moderation, room_id: Text) Text {
+    const rooms = &self.env.?.worker.rooms;
+    for (rooms.items) |room| if (std.mem.eql(u8, room.id, room_id)) return design.clip(room.title);
+    for (rooms.spaces) |space| if (std.mem.eql(u8, space.id, room_id)) return design.clip(space.title);
+    return design.clip(room_id);
+}
+
+/// Which rooms of the Space take over its roles.
+fn spaceRooms(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State) void {
+    ui.text(c, sys.t("Rooms with these roles"), .{ .size = sys.scaleFont(16), .weight = .semibold });
+    self.cascadeStatus(c, sys);
+    if (st.space_rooms.len == 0) return note(c, sys, sys.t("You are in no room of this Space."));
+    note(c, sys, sys.t("Whoever gets or loses a role in this Space gets or loses it in these rooms too. What a role can do there stays a setting of each room."));
+    ui.key(c, "space-rooms");
+    const panel = design.sectionCard(c, sys);
+    defer panel.end();
+    var can_start = false;
+    var can_update = false;
+    for (st.space_rooms, 0..) |room, i| {
+        if (i > 0) design.hLine(c, sys.tokens.outline_variant);
+        ui.key(c, c.print("follow:{s}", .{room.room_id}));
+        const title = self.titleOf(room.room_id);
+        if (!room.may) {
+            ui.text(c, title, .{ .size = 13, .truncate = .ellipsis });
+            note(c, sys, if (room.follows) sys.t("It has these roles, but you are not allowed to change them there.") else sys.t("You are not allowed to change the roles there."));
+            continue;
+        }
+        if (room.follows) can_update = true else can_start = true;
+        var on = room.follows;
+        if (design.toggle(c, title, &on)) {
+            if (on) {
+                self.confirm = .follow;
+                self.follow_room = hashOf(room.room_id);
+            } else self.follow(room.room_id, false);
+        }
+        if (self.confirm == .follow and self.follow_room == hashOf(room.room_id)) {
+            if (room.follows) self.confirm = .none else self.followQuestion(c, sys, st);
+        }
+    }
+    if (self.confirm == .follow and self.follow_room == null) return self.followQuestion(c, sys, st);
+    const row = ui.div(c).row().wFull().gap(8).wrapRows(6);
+    defer row.end();
+    if (can_start and self.button(c, sys.t("Use in all rooms…"), .secondary, true)) {
+        self.confirm = .follow;
+        self.follow_room = null;
+    }
+    // For what other apps changed in the Space.
+    if (can_update and self.button(c, sys.t("Update the rooms"), .ghost, true)) {
+        for (st.space_rooms) |room| if (room.may and room.follows) self.follow(room.room_id, true);
+    }
+}
+
+fn followQuestion(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State) void {
+    const alert = self.warningBox(c, sys);
+    defer alert.end();
+    warningText(c, sys, if (self.follow_room == null)
+        sys.t("Everyone with a role in this Space gets it in all rooms where you can change the roles, with the rights that its level has there. Nobody loses a role.")
+    else
+        sys.t("Everyone with a role in this Space gets it in this room, with the rights that its level has there. Nobody loses a role."));
+    const row = ui.div(c).row().gap(6).wrapRows(6);
+    defer row.end();
+    if (self.button(c, sys.t("Use the roles"), .primary, true)) {
+        for (st.space_rooms) |room| if (room.may and !room.follows and (self.follow_room == null or self.follow_room == hashOf(room.room_id))) self.follow(room.room_id, true);
+        self.confirm = .none;
+    }
+    if (self.button(c, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
+}
+
+fn follow(self: *Moderation, room_id: Text, on: bool) void {
+    const env = self.env.?;
+    if (!self.cascade.add(env.generation, env.room, null, .{ .follow_space_roles = .{ .space_id = env.room, .room_id = room_id, .on = on } })) {
+        self.notice = .{ .control = .roles, .text = i18n.mark("Could not queue the request.") };
     }
 }
 
@@ -1212,8 +1355,10 @@ fn abilities(c: *ui.Context, sys: design.System, levels: Client.Levels, level: i
 
 /// The names of the levels, which every client that knows them shows.
 fn rolesPage(self: *Moderation, c: *ui.Context, sys: design.System, found: ?*const Client.State) void {
+    defer if (found) |st| if (self.env.?.is_space) self.spaceRooms(c, sys, st);
     ui.text(c, sys.t("Roles"), .{ .size = sys.scaleFont(16), .weight = .semibold });
     const st = found orelse return note(c, sys, sys.t("Loading room permissions…"));
+    if (st.follows) |space_id| note(c, sys, sys.fmt(c, "This room takes over the roles of the Space {s}. Change them there to change them everywhere.", .{self.titleOf(space_id)}));
     const levels = st.levels orelse {
         self.role_edit = null;
         return note(c, sys, sys.t("The room's power levels are missing or unreadable, so they cannot be changed."));
