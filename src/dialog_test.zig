@@ -124,7 +124,7 @@ test "the settings open over the conversation in every theme and width, and give
             p.shortcut(settings_key);
             try expect(ws.settings.is_open and ws.main_view == .timeline);
             // All of it is in the window.
-            for ([_]Text{ close_label, "Done", "Reset appearance…", "Appearance", "Privacy" }) |label| {
+            for ([_]Text{ close_label, "Close", "Reset appearance…", "Appearance", "Privacy" }) |label| {
                 const rect = (find(t, label) orelse return error.Missing).rect;
                 try expect(rect.x >= 0 and rect.y >= 0 and rect.x + rect.w <= size[0] and rect.y + rect.h <= size[1]);
             }
@@ -141,7 +141,7 @@ test "the settings open over the conversation in every theme and width, and give
                     t.click(3, 3);
                     t.settle(0.2);
                 },
-                .done => try p.click("Done"),
+                .done => try p.click("Close"),
                 .toggle => p.shortcut(settings_key),
             }
             try expect(!ws.settings.is_open and ws.main_view == .timeline);
@@ -607,7 +607,7 @@ test "the settings of a room are a dialog in every theme and width, with the car
         ws.manage("!room:matrix.test", .general);
         app.frame();
         try app.waitText("Topic");
-        for ([_]Text{ close_label, "Done", "Members and roles", "Banned users" }) |label| {
+        for ([_]Text{ close_label, "Close", "Members and roles", "Banned users" }) |label| {
             const rect = (find(t, label) orelse return error.Missing).rect;
             try expect(rect.x >= 0 and rect.y >= 0 and rect.x + rect.w <= size[0] and rect.y + rect.h <= size[1]);
         }
@@ -628,10 +628,10 @@ test "the settings of a room are a dialog in every theme and width, with the car
             try press(t, "Robert");
             try expect(t.hasText("Messages here") and isShown(t, "Copy ID"));
             // The card is all there is.
-            try expect(!isShown(t, "Done") and !isShown(t, close_label));
+            try expect(!isShown(t, "Banned users") and !isShown(t, close_label));
             if (by_key) app.escape() else t.click(2, size[1] / 2);
             app.frame();
-            try expect(!t.hasText("Messages here") and ws.managed_id != null and isShown(t, "Done"));
+            try expect(!t.hasText("Messages here") and ws.managed_id != null and isShown(t, "Banned users") and isShown(t, "Close"));
         }
         if (preset == 0) app.escape() else if (preset == 1) try press(t, close_label) else t.click(2, size[1] / 2);
         app.frame();

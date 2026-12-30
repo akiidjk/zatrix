@@ -774,7 +774,7 @@ pub const State = struct {
 
     /// In place of the form.
     fn qrView(self: *State, c: *ui.Context, system: design.System) void {
-        const card = design.sectionCard(c, system);
+        const card = ui.div(c).column().wFull().gap(system.gap);
         defer card.end();
         system.heading(c, system.t("Sign in with a QR code"));
         const is_running = self.pending != null;
@@ -805,7 +805,7 @@ pub const State = struct {
     }
 
     fn waitingView(self: *State, c: *ui.Context, system: design.System) void {
-        const card = design.sectionCard(c, system);
+        const card = ui.div(c).column().wFull().gap(system.gap);
         defer card.end();
         const url = self.handoff.get();
         if (url) |address| if (self.browser == .waiting) self.openBrowser(address);
@@ -1091,6 +1091,7 @@ pub const State = struct {
             system.t("Zatrix is experimental. It keeps you signed in through the system keyring, if you want.")
         else
             system.t("Zatrix is experimental. You stay signed in until it closes."), .{ .size = system.size(.body), .color = c.theme.muted, .wrap = true });
+        if (self.details and !Inbox.Crypto.enabled) ui.text(c, system.t("It was built without encryption (-Dcrypto=true turns it on)."), .{ .size = system.size(.body), .color = c.theme.muted, .wrap = true });
     }
 };
 
@@ -3325,7 +3326,7 @@ test "the settings switches presets, customizes density and accent, and resets c
     try std.testing.expect(!state.workspace.customization.chat.enter_sends and !state.workspace.settings.notification_sounds);
     try std.testing.expectEqual(@as(usize, 0), state.gallery.preset);
     try std.testing.expect(!state.workspace.customization.isCustom());
-    try tester.clickText("Done");
+    try tester.clickText("Close");
     tester.settle(0.2);
     try std.testing.expect(!state.workspace.settings.is_open);
     try std.testing.expectEqual(.timeline, state.workspace.main_view);
@@ -3409,7 +3410,7 @@ test "the colors of a theme can be changed, saved, shared and imported" {
     try clickInSettings(&tester, "Midnight");
     try std.testing.expectEqual(expected, custom.palette.?);
     // The next theme is a preset again, starting with the one it was made from (via the user dock).
-    try tester.clickText("Done");
+    try tester.clickText("Close");
     tester.settle(0.2);
     try clickRect(&tester, labelRect(&tester, "Next theme", 0));
     try std.testing.expect(custom.palette == null and state.gallery.preset == 0);
@@ -3465,7 +3466,7 @@ test "the compact window collapses rail and panels cleanly at 375px" {
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Appearance"));
     try std.testing.expect(tester.hasText("Account"));
-    try tester.clickText("Done");
+    try tester.clickText("Close");
     tester.settle(0.2);
     try std.testing.expect(!state.workspace.settings.is_open);
     try std.testing.expectEqual(.timeline, state.workspace.main_view);
@@ -5190,7 +5191,7 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
     try std.testing.expect(tester.hasText("Exit preview"));
     try tester.clickText("Appearance");
     tester.settle(0.2);
-    try tester.clickText("Done");
+    try tester.clickText("Close");
     tester.settle(0.2);
 
     // Selected Space view shows the identity banner with monogram and room count.

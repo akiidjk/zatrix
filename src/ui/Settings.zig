@@ -390,7 +390,7 @@ pub fn view(
     } else if (self.saved_notice) {
         design.statusChip(c, sys, sys.t("Saved"), .success);
     }
-    if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Close"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     if (dialog.closed and action == .none) action = .close;
     dialog.end();
     if (dialog.closed or self.tab != .notifications) self.room_mode.close(c);
@@ -465,7 +465,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
     // Accent override swatches
     {
         const sec = ui.div(c).column().wFull().gap(8);
-        ui.text(c, sys.t("Accent color"), .{ .size = sys.size(.message), .weight = .semibold });
+        ui.text(c, sys.t("Ready-made accents"), .{ .size = sys.size(.message), .weight = .semibold });
         const row = ui.div(c).row().wFull().gap(8).wrapRows(6);
         for (design.accent_swatches, 0..) |sw, idx| {
             ui.key(c, c.print("accent:{d}", .{idx}));
@@ -893,7 +893,7 @@ fn viewEncryption(
     if (is_preview) {
         ui.text(c, sys.t("Sign in to verify devices and recover encrypted messages."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
     } else if (e2ee.status == .disabled) {
-        ui.text(c, sys.t("This build has no encryption. Build with -Dcrypto=true to use encrypted rooms, device verification and key backup."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, sys.t("This copy of Zatrix has no encryption: no encrypted rooms, device verification or key backup."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
     } else if (e2ee.status == .locked or e2ee.status == .failed) {
         ui.text(c, sys.t("Unlock the system keyring and try again to open the keys of this device."), .{ .size = sys.size(.label), .color = tk.warning, .wrap = true });
         if (ui.button(c, sys.t("Retry unlock"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true }).clicked) {
@@ -911,7 +911,6 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
     system: {
         const card = design.sectionCard(c, sys);
         defer card.end();
-        ui.text(c, sys.t("Notifications"), .{ .size = sys.size(.title), .weight = .semibold });
         const muted = tk.on_surface_variant;
         if (self.system_notifications == .unavailable) {
             ui.text(c, sys.t("Not available on this system yet"), .{ .size = sys.size(.label), .color = muted, .wrap = true });
@@ -988,7 +987,6 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
 fn viewAccessibility(_: *Settings, c: *ui.Context, sys: design.System, custom: *design.ThemeCustomization) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, sys.t("Accessibility"), .{ .size = sys.size(.title), .weight = .semibold });
     if (design.toggle(c, sys, sys.t("High contrast borders"), &custom.high_contrast)) c.changed = true;
     if (design.toggle(c, sys, sys.t("Reduce motion"), &custom.reduced_motion)) c.changed = true;
     if (design.toggle(c, sys, sys.t("Right-to-left (RTL) layout"), &custom.rtl)) c.changed = true;
@@ -1056,7 +1054,6 @@ fn choice(c: *ui.Context, sys: design.System, label: []const u8, names: []const 
 fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, sys.t("Keyboard shortcuts"), .{ .size = sys.size(.title), .weight = .semibold });
     const all = [_][2][]const u8{
         .{ sys.t("Quick switcher"), sys.keys("K") },
         .{ sys.t("Previous / next room"), sys.t("Alt+Up / Alt+Down") },
@@ -1084,7 +1081,6 @@ fn viewPrivacy(self: *Settings, c: *ui.Context, sys: design.System) void {
     const tk = sys.tokens;
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, sys.t("Privacy"), .{ .size = sys.size(.title), .weight = .semibold });
     _ = design.toggle(c, sys, sys.t("Send read receipts"), &self.send_read_receipts);
     _ = design.toggle(c, sys, sys.t("Show typing indicators"), &self.show_typing);
     _ = design.toggle(c, sys, sys.t("Link previews"), &self.show_link_previews);

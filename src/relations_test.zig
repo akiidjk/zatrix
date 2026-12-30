@@ -1011,7 +1011,10 @@ test "the actions do not stay behind for a message that is scrolled away" {
     try app.waitText("line 39");
     for (0..5) |_| app.tester.scroll(600, 300, 40);
     app.frame();
-    app.tester.moveTo(600, 80);
+    const first = for (app.tester.ctx.nodes.items) |node| {
+        if (node.content == .text and std.mem.startsWith(u8, node.content.text.str, "line ") and node.rect.y > 70) break node.rect;
+    } else return error.Missing;
+    app.tester.moveTo(600, first.y + first.h / 2);
     app.frame();
     const more = app.tool("More actions") orelse return error.MissingTool;
     const id = app.state.workspace.room_states.getPtr(plain).?.scroll_id;
@@ -1043,7 +1046,7 @@ test "Enter can start a new line, and the chat settings change the messages" {
     try std.testing.expect(!chat.enter_sends);
     try app.click("Show avatars");
     try app.click("Show actions under the pointer");
-    try app.click("Done");
+    try app.click("Close");
 
     app.draft(plain).focus();
     app.frame();

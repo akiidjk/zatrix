@@ -195,7 +195,7 @@ fn setUpThroughUi(io: std.Io, device: *Device, others: []const *Device, out: []u
     @memcpy(out[0..len], key);
     try press(io, device, others, "I saved my recovery key");
     try press(io, device, others, "Back up now");
-    try press(io, device, others, "Done");
+    try press(io, device, others, "Close");
     return out[0..len];
 }
 

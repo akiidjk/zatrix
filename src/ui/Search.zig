@@ -281,7 +281,7 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
     defer pane.end();
 
     {
-        const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+        const bar = ui.div(c).row().wFull().itemsCenter().gap(8);
         const field = ui.textField(c, &self.query, .{ .placeholder = sys.t("Search messages…"), .width = .fill, .size = sys.control });
         const clicked = ui.button(c, sys.t("Search"), .{ .variant = .primary, .size = sys.control, .focusable = true }).clicked;
         bar.end();

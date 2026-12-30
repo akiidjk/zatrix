@@ -1829,29 +1829,6 @@ pub fn skeletonRoomRow(c: *ui.Context, key_str: []const u8, sys: System, alpha: 
     ui.div(c).w(148).h(8).rounded(sys.radius_sm).bg(tk.surface_highest.alpha(alpha)).end();
 }
 
-pub fn room(c: *ui.Context, sys: System, initial: []const u8, title: []const u8, unread: usize, highlight: usize) void {
-    const row = ui.div(c).row().wFull().itemsCenter().gap(10);
-    defer row.end();
-    {
-        const avatar = ui.div(c).size(30, 30).rounded(radii.default).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center();
-        defer avatar.end();
-        ui.text(c, initial, .{ .size = 12, .weight = .bold });
-    }
-    ui.text(c, title, .{ .size = sys.size(.body), .weight = if (unread > 0 or highlight > 0) .semibold else .medium, .truncate = .ellipsis });
-    ui.spacer(c);
-    // Keep `@ {d}` text prefix alongside solid mention fill so mentions never rely on color alone.
-    if (highlight > 0) {
-        const count = @max(unread, highlight);
-        const label = if (count > 99) "@ 99+" else c.print("@ {d}", .{count});
-        const bg = if (c.theme.dark) Color.hex(0xe05252) else Color.hex(0xd14343);
-        const fg = if (c.theme.dark) Color.hex(0x1b1b1b) else Color.white;
-        badge(c, sys, label, bg, fg, null);
-    } else if (unread > 0) {
-        const label = if (unread > 99) "99+" else c.print("{d}", .{unread});
-        badge(c, sys, label, c.theme.background, c.theme.text, c.theme.border);
-    }
-}
-
 /// How a row of the room list draws a room.
 pub const RoomRow = struct {
     initial: []const u8,

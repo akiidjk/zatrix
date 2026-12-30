@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The composer is one row, also in wide windows, and grows with the text. **Send** is quiet until there is something to send.
+- **Jump to latest** lies over the messages, so they no longer move when it comes and goes.
+- The cards in **Home** line up with the sections, whatever the width of the window.
+- The command palette draws only real shortcuts as keys. "2 replies" under a message is one button with its sign.
+- The settings no longer repeat the name of each page, and **Done** is **Close** there, as changes count at once.
+- A copy of Zatrix without encryption says so in plain words. How to build it with encryption is under **About this build**.
 - Messages, replies, threads, files, pins and search results name people by their display name instead of their Matrix ID. Where two members have the same name, or a name looks like an ID, the ID follows it. **Find** in a room finds display names too.
 - A message that mentions you has a bar beside it and a tint.
 - The top of a room shows its topic. The green dot beside the number of members is gone, as it told about the connection and not about them.

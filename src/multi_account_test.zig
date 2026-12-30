@@ -295,8 +295,13 @@ test "switching keeps the draft, the room and the place in the timeline of each 
             return ws.reader.job == null and !ws.room_states.getPtr(alices).?.list.following();
         }
     }.call);
-    const top = app.tester.ctx.scroll.get(list).?;
-    try expect(top > 0);
+    try expect(app.tester.ctx.scroll.get(list).? > 0);
+    // What is read counts. The offset also changes with the rows above, which get their heights later.
+    const line, const top = for (app.tester.ctx.nodes.items) |node| {
+        if (node.content != .text or !std.mem.startsWith(u8, node.content.text.str, "line ") or node.rect.y < 60) continue;
+        break .{ try gpa.dupe(u8, node.content.text.str), node.rect.y };
+    } else return error.Missing;
+    defer gpa.free(line);
 
     try app.show(bob);
     try expect(app.tester.hasText("draft of bob") and !app.tester.hasText("draft of alice"));
@@ -304,7 +309,7 @@ test "switching keeps the draft, the room and the place in the timeline of each 
     try expectEqualStrings(alices, workspace.selected.?);
     try expect(app.tester.hasText("draft of alice") and !app.tester.hasText("draft of bob"));
     try expectEqual(list, workspace.room_states.getPtr(alices).?.scroll_id);
-    try std.testing.expectApproxEqAbs(top, app.tester.ctx.scroll.get(list).?, 1);
+    try std.testing.expectApproxEqAbs(top, app.tester.findText(line).?.y, 1);
 }
 
 test "adding an account can be given up, and the same device takes one slot only" {

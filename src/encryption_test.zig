@@ -224,7 +224,7 @@ test "a first device sets up encryption, and the recovery key is shown once and 
     _ = a.tester.shortcut(.{ .key = ',', .cmd = true });
     _ = a.tester.shortcut(.{ .key = 'k', .cmd = true });
     a.frame();
-    try a.tester.clickText("Done");
+    try a.tester.clickText("Close");
     a.frame();
     try a.tester.clickText("Appearance");
     a.frame();
@@ -269,7 +269,7 @@ test "a first device sets up encryption, and the recovery key is shown once and 
     try a.waitText(ready);
     try std.testing.expectEqual(null, a.setup().new_key);
     try std.testing.expect(!a.tester.hasText(key));
-    try a.click("Done");
+    try a.click("Close");
     try std.testing.expect(!a.tester.hasText("Review encryption"));
 
     a.openSecurity();
@@ -653,7 +653,7 @@ test "the banner waits for the state of the account, and stays dismissed" {
     try a.waitText("Could not check the state of your account.");
     try std.testing.expect(a.tester.hasText("Checking…"));
     try std.testing.expect(!a.tester.hasText("Set up encryption"));
-    try a.click("Done");
+    try a.click("Close");
     try std.testing.expect(!a.tester.hasText("Review encryption"));
 
     hub.mutex.lockUncancelable(io);
@@ -661,13 +661,13 @@ test "the banner waits for the state of the account, and stays dismissed" {
     hub.mutex.unlock(io);
     a.openSecurity();
     try a.waitText("Set up encryption");
-    try a.click("Done");
+    try a.click("Close");
     try a.waitText(set_up_banner);
     try a.click("Dismiss");
     try std.testing.expect(!a.tester.hasText(set_up_banner));
     a.openSecurity();
     try a.waitText("Set up encryption");
-    try a.click("Done");
+    try a.click("Close");
     try std.testing.expect(!a.tester.hasText(set_up_banner));
 }
 

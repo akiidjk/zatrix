@@ -1913,7 +1913,10 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
     }
 
     if (!rs.list.following() and ui.scrollMax(c, rows.id) > 0) {
-        const jump_bar = ui.div(c).row().wFull().center().px(18).py(6).bg(c.theme.surface);
+        // Over the messages, so that they do not move when it comes and goes.
+        const edge = ui.div(c).wFull().h(0);
+        defer edge.end();
+        const jump_bar = ui.div(c).absolute().offset(0, -44).wFull().h(36).layer(1).row().center();
         const jump_label = if (rs.unread_below_count > 0)
             self.fmt(c, "Jump to latest ({d} new)", .{rs.unread_below_count})
         else
@@ -4062,9 +4065,9 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
     const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(sys.radius_md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
     defer modal.end();
 
-    const Cmd = struct { label: []const u8, hint: []const u8, id: usize };
+    const Cmd = struct { label: []const u8, hint: []const u8, id: usize, is_key: bool = false };
     const cmds = [_]Cmd{
-        .{ .label = sys.t("Open settings"), .hint = sys.keys(","), .id = 0 },
+        .{ .label = sys.t("Open settings"), .hint = sys.keys(","), .id = 0, .is_key = true },
         .{ .label = sys.t("Next theme"), .hint = sys.t("Theme"), .id = 1 },
         .{ .label = sys.t("Open rooms and Spaces"), .hint = sys.t("Spaces"), .id = 2 },
         .{ .label = sys.t("Media and files"), .hint = sys.t("Media"), .id = 3 },
@@ -4073,7 +4076,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
         .{ .label = sys.t("Open threads"), .hint = sys.t("Threads"), .id = 6 },
         .{ .label = sys.t("Clear room filters"), .hint = sys.t("Filter"), .id = 7 },
         .{ .label = sys.t("Search messages"), .hint = sys.t("All rooms"), .id = 8 },
-        .{ .label = sys.t("Find in this room"), .hint = sys.keys("F"), .id = 11 },
+        .{ .label = sys.t("Find in this room"), .hint = sys.keys("F"), .id = 11, .is_key = true },
         .{ .label = sys.t("Export chat…"), .hint = sys.t("File"), .id = 12 },
         .{ .label = sys.t("Create poll…"), .hint = sys.t("Room"), .id = 13 },
         .{ .label = sys.t("Share location…"), .hint = sys.t("Room"), .id = 14 },
@@ -4123,7 +4126,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
         const label = ui.div(c).row().grow().minW(0);
         ui.text(c, cmd.label, .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
         label.end();
-        design.kbdTag(c, sys, cmd.hint);
+        if (cmd.is_key) design.kbdTag(c, sys, cmd.hint) else ui.text(c, cmd.hint, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         row.end();
         ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ cmd.label, cmd.hint }), .selected = current });
         if (c.interact(row.index, .{ .focusable = true }).clicked or (field.submitted and current)) {
@@ -5898,63 +5901,26 @@ fn viewPages(
             self.slash.view(c, system, field_text);
         }
         self.spelling.view(c, system, field_text);
-        var field: ui.TextFieldResult = undefined;
-        var clicked = false;
-        if (compact) {
-            ui.key(c, "ws-composer-bar");
-            const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-            if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, system.t("Attach file"))) {
-                self.openAttachDialog(io);
-                field_text.focus();
-                c.changed = true;
-            }
-            if (self.voices.button(c, system, room.id)) {
-                self.toggleVoice(room.id);
-                // Enter sends what is recorded.
-                field_text.focus();
-            }
-            self.message_actions.emojiButton(c, system);
-            // A text needs the space.
-            if (!moded and !captioned and field_text.text().len == 0) self.composerMore(c, system);
-            ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
-            field = design.composer(c, system, field_text, hint, system.control);
-            clicked = ui.button(c, if (editing) system.t("Save") else system.t("Send"), .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
-            bar.end();
-        } else {
-            ui.key(c, "ws-composer-bar");
-            const card = ui.div(c).column().wFull().rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-            {
-                const top = ui.div(c).wFull().p(8);
-                ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
-                field = design.composer(c, system, field_text, hint, system.control);
-                top.end();
-            }
-            design.hLine(c, tk.outline_variant);
-            {
-                const tools = ui.div(c).row().wFull().px(8).py(6).itemsCenter().justifyBetween().gap(8);
-                const left_tools = ui.div(c).row().itemsCenter().gap(4);
-                if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, system.t("Attach file"))) {
-                    self.openAttachDialog(io);
-                    field_text.focus();
-                    c.changed = true;
-                }
-                if (self.voices.button(c, system, room.id)) {
-                    self.toggleVoice(room.id);
-                    field_text.focus();
-                }
-                self.message_actions.emojiButton(c, system);
-                if (!moded and !captioned) self.composerMore(c, system);
-                left_tools.end();
-                const right_tools = ui.div(c).row().itemsCenter().gap(8);
-                if (!editing and std.mem.trim(u8, draft.buffer.text(), " \t\r\n").len > 0) {
-                    ui.text(c, system.t("Draft"), .{ .size = system.size(.caption), .color = tk.on_surface_variant });
-                }
-                clicked = ui.button(c, if (editing) system.t("Save") else system.t("Send"), .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
-                right_tools.end();
-                tools.end();
-            }
-            card.end();
+        ui.key(c, "ws-composer-bar");
+        const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+        if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, system.t("Attach file"))) {
+            self.openAttachDialog(io);
+            field_text.focus();
+            c.changed = true;
         }
+        if (self.voices.button(c, system, room.id)) {
+            self.toggleVoice(room.id);
+            // Enter sends what is recorded.
+            field_text.focus();
+        }
+        self.message_actions.emojiButton(c, system);
+        // In a narrow window a text needs the space.
+        if (!moded and !captioned and (!compact or field_text.text().len == 0)) self.composerMore(c, system);
+        ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
+        const field = design.composer(c, system, field_text, hint, system.control);
+        const has_content = captioned or is_recording or std.mem.trim(u8, field_text.text(), " \t\r\n").len > 0;
+        const clicked = ui.button(c, if (editing) system.t("Save") else system.t("Send"), .{ .variant = if (has_content) .primary else .secondary, .size = system.control, .focusable = true }).clicked;
+        bar.end();
         self.message_actions.afterField(c, field, field_text);
         self.updateLocalTyping(c, io, room.id, draft.buffer.text());
         if (field.submitted or clicked) {
@@ -6362,23 +6328,28 @@ fn renderMessageContent(
     self.message_actions.pills(c, sys, m);
     if (m.thread_reply_count > 0) {
         if (m.event_id) |eid| {
-            const trow = ui.div(c).row().itemsCenter().gap(6);
-            design.icon(c, .forum, 13, tk.on_surface_variant);
-            if (ui.button(c, sys.count(c, m.thread_reply_count, "1 reply", "{d} replies"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
+            if (threadButton(c, sys, sys.count(c, m.thread_reply_count, "1 reply", "{d} replies"))) {
                 self.setActiveThreadRoot(eid);
                 self.openSide(c, .threads);
             }
-            trow.end();
         }
     } else if (m.thread_root_id) |root_id| {
-        const trow = ui.div(c).row().itemsCenter().gap(6);
-        design.icon(c, .forum, 13, tk.on_surface_variant);
-        if (ui.button(c, sys.t("View thread"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
+        if (threadButton(c, sys, sys.t("View thread"))) {
             self.setActiveThreadRoot(root_id);
             self.openSide(c, .threads);
         }
-        trow.end();
     }
+}
+
+fn threadButton(c: *ui.Context, sys: design.System, label: Text) bool {
+    const tk = sys.tokens;
+    ui.key(c, "msg-thread");
+    const box = ui.div(c).row().h(design.space.target_min).px(8).gap(6).itemsCenter().rounded(sys.radius_sm).bg(tk.surface_high).hover(tk.surface_highest).control();
+    design.icon(c, .forum, 13, tk.on_surface_variant);
+    ui.text(c, label, .{ .size = sys.size(.caption), .weight = .medium });
+    box.end();
+    ui.access.describe(c, box.index, .{ .role = .button, .label = label });
+    return c.interact(box.index, .{ .focusable = true }).clicked;
 }
 
 /// The largest side of a sticker.

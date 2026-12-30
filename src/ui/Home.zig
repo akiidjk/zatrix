@@ -71,6 +71,9 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
     defer scroll.end();
     const inner = ui.div(c).column().wFull().maxW(1120).gap(26);
     defer inner.end();
+    // Of the frame before. Another width makes another frame.
+    c.node(inner.index).layout_dependent = true;
+    const card_w: ?f32 = if (compact) null else cardWidth(if (c.rects.get(inner.id())) |rect| rect.w else 1120);
     welcome(c, sys, compact, data, &action);
 
     {
@@ -98,8 +101,8 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
         }
     }
 
-    roomCards(c, sys, compact, data, .people, &action);
-    roomCards(c, sys, compact, data, .rooms, &action);
+    roomCards(c, sys, card_w, data, .people, &action);
+    roomCards(c, sys, card_w, data, .rooms, &action);
 
     {
         const sec = section(c, sys, sys.t("Favourites"));
@@ -109,11 +112,11 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
         var count: usize = 0;
         for (data.spaces) |space| if (space.favourite) {
             count += 1;
-            spaceCard(c, sys, compact, space, data, &action);
+            spaceCard(c, sys, card_w, space, data, &action);
         };
         for (data.rooms) |room| if (room.favourite) {
             count += 1;
-            roomCard(c, sys, compact, room, data, &action);
+            roomCard(c, sys, card_w, room, data, &action);
         };
         if (count == 0) ui.text(c, sys.t("Open the menu of a room and turn on Favourited to keep it here."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
     }
@@ -123,9 +126,15 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
         defer sec.end();
         const grid = ui.div(c).row().wFull().gap(10).wrapRows(10);
         defer grid.end();
-        for (data.spaces) |space| if (space.top_level or space.favourite) spaceCard(c, sys, compact, space, data, &action);
+        for (data.spaces) |space| if (space.top_level or space.favourite) spaceCard(c, sys, card_w, space, data, &action);
     }
     return action;
+}
+
+/// As many cards of at least 240 as fit beside each other, which end where the sections do.
+fn cardWidth(width: f32) f32 {
+    const columns = @max(1, @floor((width + 10) / (240 + 10)));
+    return @floor((width - (columns - 1) * 10) / columns);
 }
 
 /// Who the user is, the way to any room, and what can be started.
@@ -174,7 +183,7 @@ fn welcome(c: *ui.Context, sys: design.System, compact: bool, data: Data, action
 
 /// The people that the user writes with, or their rooms: those that were just open come first.
 // ponytail: the order is of this session, as the room list has no time of the last message.
-fn roomCards(c: *ui.Context, sys: design.System, compact: bool, data: Data, which: enum { people, rooms }, action: *Action) void {
+fn roomCards(c: *ui.Context, sys: design.System, card_w: ?f32, data: Data, which: enum { people, rooms }, action: *Action) void {
     const max: usize = if (which == .people) max_people else max_recent;
     var some: std.ArrayList(Inbox.Room) = .empty;
     for (data.rooms) |room| if (Sections.isDirect(room) == (which == .people)) some.append(c.alloc(), room) catch return;
@@ -191,13 +200,13 @@ fn roomCards(c: *ui.Context, sys: design.System, compact: bool, data: Data, whic
     defer sec.end();
     const grid = ui.div(c).row().wFull().gap(10).wrapRows(10);
     defer grid.end();
-    for (some.items[0..@min(max, some.items.len)]) |room| roomCard(c, sys, compact, room, data, action);
+    for (some.items[0..@min(max, some.items.len)]) |room| roomCard(c, sys, card_w, room, data, action);
 }
 
-fn roomCard(c: *ui.Context, sys: design.System, compact: bool, room: Inbox.Room, data: Data, action: *Action) void {
+fn roomCard(c: *ui.Context, sys: design.System, card_w: ?f32, room: Inbox.Room, data: Data, action: *Action) void {
     const other = Presence.partner(room);
     const presence = if (other) |id| if (data.avatars.worker) |worker| worker.presenceOf(id) else null else null;
-    card(c, sys, compact, .{
+    card(c, sys, card_w, .{
         .id = room.id,
         .title = room.title,
         .about = if (presence) |entry| Presence.words(c, sys, entry) else detail(c, sys, room),
@@ -213,7 +222,7 @@ fn roomCard(c: *ui.Context, sys: design.System, compact: bool, room: Inbox.Room,
     }, data, action);
 }
 
-fn spaceCard(c: *ui.Context, sys: design.System, compact: bool, space: Inbox.Space, data: Data, action: *Action) void {
+fn spaceCard(c: *ui.Context, sys: design.System, card_w: ?f32, space: Inbox.Space, data: Data, action: *Action) void {
     var joined: usize = 0;
     var unread: u64 = 0;
     var mentions: u64 = 0;
@@ -224,7 +233,7 @@ fn spaceCard(c: *ui.Context, sys: design.System, compact: bool, space: Inbox.Spa
         mentions += room.highlight_count;
         marked = marked or room.marked_unread;
     };
-    card(c, sys, compact, .{
+    card(c, sys, card_w, .{
         .id = space.id,
         .title = space.title,
         .about = if (joined == 1) sys.t("1 room of yours") else sys.fmt(c, "{d} rooms of yours", .{joined}),
@@ -250,12 +259,12 @@ fn detail(c: *ui.Context, sys: design.System, room: Inbox.Room) Text {
     };
 }
 
-fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64, marked: bool, avatar_url: ?Text = null, call: ?RtcRoomBadge.RtcSummary = null, is_call: bool = false, is_person: bool = false, encrypted: bool = false, presence: ?Presence.State = null }, data: Data, action: *Action) void {
+fn card(c: *ui.Context, sys: design.System, card_w: ?f32, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64, marked: bool, avatar_url: ?Text = null, call: ?RtcRoomBadge.RtcSummary = null, is_call: bool = false, is_person: bool = false, encrypted: bool = false, presence: ?Presence.State = null }, data: Data, action: *Action) void {
     const tk = sys.tokens;
     // A favourite is in two sections, which have a key each.
     ui.key(c, c.print("home-card:{s}", .{of.id}));
     var box = ui.div(c).row().p(12).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
-    box = if (compact) box.wFull() else box.w(260);
+    box = if (card_w) |w| box.w(w) else box.wFull();
     const radius: f32 = if (of.is_person) 17 else sys.radius;
     const mark = ui.div(c).size(34, 34).rounded(radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
     if (of.presence) |state| Presence.mark(c, sys, state, 34);
@@ -323,4 +332,13 @@ test "a screen reader is told that a room that waits is encrypted" {
     };
     // Once as waiting, and once among the rooms.
     try std.testing.expectEqual(4, seen);
+}
+
+test "the cards fill the width of the sections" {
+    for ([_]f32{ 420, 700, 1008, 1120 }) |width| {
+        const w = cardWidth(width);
+        const columns = @floor((width + 10) / (w + 10));
+        try std.testing.expect(w >= 200);
+        try std.testing.expect(@abs(columns * (w + 10) - 10 - width) <= columns);
+    }
 }

@@ -194,7 +194,7 @@ pub fn view(self: *Devices, c: *ui.Context, sys: design.System, env: Env) Action
 fn whyUnavailable(env: Env) ?Text {
     if (env.is_preview) return i18n.mark("Sign in to see your devices and verify them.");
     return switch (env.status) {
-        .disabled => i18n.mark("This build has no encryption, so it cannot tell which of your devices are verified. Build with -Dcrypto=true to check them."),
+        .disabled => i18n.mark("This copy of Zatrix has no encryption, so it cannot tell which of your devices are verified."),
         .closed => i18n.mark("The encryption keys of this device are being opened."),
         .locked => i18n.mark("Your devices cannot be checked while the system keyring is locked. Unlock it and try again."),
         .failed => i18n.mark("Your devices cannot be checked, as the encryption keys of this device could not be opened. They are still on the disk, unchanged."),

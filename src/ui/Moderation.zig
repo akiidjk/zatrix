@@ -1385,6 +1385,6 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     body.end();
 
     dialog.footer(c, sys);
-    if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Close"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     return dialog.closed;
 }

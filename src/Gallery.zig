@@ -131,7 +131,7 @@ pub fn view(self: *Gallery, c: *ui.Context, system: design.System, custom: *desi
             if (design.tabButton(c, "g-tab-2", "Files", self.tab_idx == 2, system)) self.tab_idx = 2;
             pills.end();
         }
-        _ = ui.toggle(c, "Notifications", &self.notifications);
+        _ = design.toggle(c, system, "Notifications", &self.notifications);
         _ = design.checkbox(c, system, "Unread only", &self.unread);
         design.hLine(c, tk.outline_variant);
         section(c, system, "Slider and progress");
@@ -142,8 +142,8 @@ pub fn view(self: *Gallery, c: *ui.Context, system: design.System, custom: *desi
         const find = std.ascii.findIgnoreCase;
         const group = self.filter != 1 and find("Zatrix design", self.query.text()) != null;
         const direct = self.filter != 2 and !self.unread and find("Morgan", self.query.text()) != null;
-        if (group) design.room(c, system, "Z", "Zatrix design", 3, 1);
-        if (direct) design.room(c, system, "M", "Morgan", 0, 0);
+        if (group) design.roomRow(c, system, .{ .initial = "Z", .avatars = null, .url = null, .title = "Zatrix design", .subtitle = "12 members", .unread = 3, .highlight = 1, .selected = true });
+        if (direct) design.roomRow(c, system, .{ .initial = "M", .avatars = null, .url = null, .title = "Morgan", .subtitle = "Direct message" });
         if (!group and !direct) ui.text(c, "No matching rooms", .{ .color = tk.on_surface_variant });
     }
 }

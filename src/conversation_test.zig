@@ -237,3 +237,34 @@ fn count(app: *App, text: Text) usize {
     };
     return found;
 }
+
+test "the messages stay where they are while a text begins and while the way to the latest shows" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    for (0..30) |i| try app.hub.receiveAt(now(), room, bob, "m.room.message", t.ctx.print("{{\"msgtype\":\"m.text\",\"body\":\"line {d}\"}}", .{i}));
+    try app.waitText("line 29");
+    ws.show_room = true;
+    const rs = ws.room_states.getPtr(room).?;
+    for ([_]f32{ 1040, 375 }) |width| {
+        t.resize(width, 720);
+        t.settle(0.2);
+        rs.list.scrollToEnd(&t.ctx);
+        t.settle(0.2);
+        const whole = t.ctx.rects.get(rs.scroll_id).?;
+        ws.draftFor(room).?.set("a");
+        t.ctx.changed = true;
+        t.settle(0.2);
+        try std.testing.expectEqual(whole, t.ctx.rects.get(rs.scroll_id).?);
+        ws.draftFor(room).?.set("");
+        t.scroll(whole.x + whole.w / 2, whole.y + 100, 400);
+        t.settle(0.2);
+        try expect(t.hasText("Jump to latest"));
+        try std.testing.expectEqual(whole, t.ctx.rects.get(rs.scroll_id).?);
+        try app.click("Jump to latest");
+        t.settle(0.5);
+        try expect(!t.hasText("Jump to latest"));
+    }
+}
