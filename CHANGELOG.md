@@ -15,6 +15,7 @@
 - The page of a Space uses the whole width.
 - Direct messages notify you also if your homeserver sent no rule for them, encrypted or not.
 - Rooms with encryption can have a picture, which is not encrypted itself, and a new room can get one at once. Who can join changes only after you confirm it.
+- A new message, a typing notice or an action no longer makes Zatrix read all members of all rooms again, which took over half a second in accounts with hundreds of large rooms.
 - Saving an edit without text asks whether to delete the message.
 - **Report a bug & Feedback** in your card and the settings. No build has an address for it yet, so nothing is sent.
 - `zatrix --version` prints the version and exits.
