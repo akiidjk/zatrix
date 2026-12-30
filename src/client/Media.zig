@@ -273,6 +273,7 @@ fn execute(self: *Media, slot: *Slot, job: Job) anyerror!?Outcome {
     const a = slot.action.arena.allocator();
     return switch (slot.action.request) {
         .fetch_media => |r| blk: {
+            if (r.smaller) |wanted| if (try self.smaller(a, slot, job, r.source, wanted, r.max_bytes)) |outcome| break :blk outcome;
             var outcome = try self.fetch(a, slot, job, r.source, r.content_type, r.max_bytes);
             // Only for showing. `save_media` writes the file as it is.
             if (outcome == .media and !r.for_player) if (try Picture.toPng(a, job.io, outcome.media.bytes)) |done| {
@@ -457,6 +458,25 @@ fn thumbnail(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request:
         .progress = slot.callback(),
     };
     return self.fetchPlain(a, slot, job, key, null, options);
+}
+
+/// Null if the whole picture is needed, as the server has no smaller one or it cannot be shown.
+fn smaller(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, source: events.Source, wanted: Action.Smaller, max_bytes: u64) !?Outcome {
+    var outcome = if (wanted.file) |file|
+        try self.fetch(a, slot, job, .{ .encrypted = file }, null, max_bytes)
+    else
+        // Not the thumbnail that the event names, which could be of anything.
+        try self.thumbnail(a, slot, job, .{ .content = .{ .msgtype = .image, .body = "", .source = source }, .width = wanted.width, .height = wanted.height });
+    if (outcome == .failed) return if (outcome.failed.kind == .canceled or outcome.failed.refreshable) outcome else null;
+    if (try Picture.toPng(a, job.io, outcome.media.bytes)) |done| outcome.media = .{ .bytes = done.png, .content_type = "image/png" };
+    if (outcome.media.bytes.len > ImageCache.max_entry_bytes) return null;
+    if (!ImageCache.hasEnd(outcome.media.bytes)) return null;
+    // Only a look at the pixels tells whether it is damaged otherwise.
+    const memory = std.heap.page_allocator;
+    const picture = ui.decodeImage(memory, outcome.media.bytes, @max(wanted.width, wanted.height)) catch return null;
+    defer picture.deinit(memory);
+    // Some are made for a list and would be a blur here.
+    return if (picture.w * 2 < wanted.width and picture.h * 2 < wanted.height) null else outcome;
 }
 
 const Uploaded = union(enum) { uri: matrix.MxcUri, failed: Outcome };

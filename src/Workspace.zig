@@ -965,13 +965,27 @@ fn hasActiveTransferForKey(self: *const Workspace, cache_key: Text) ?u64 {
 /// Starts fetching media bytes into the bounded in-memory image cache and tracks progress.
 pub fn requestFetchMedia(self: *Workspace, source: matrix.media_events.Source, content_type: ?Text, label: Text) ?u64 {
     var key_buf: [256]u8 = undefined;
-    const cache_key = ImageCache.sourceKey(&key_buf, source);
+    return self.fetchAloud(source, content_type, label, if (ImageCache.sourceKey(&key_buf, source)) |key| .{ .key = key } else null);
+}
+
+/// Fetches what the timeline would show of a picture.
+fn requestPreview(self: *Workspace, c: *ui.Context, sys: design.System, content: matrix.media_events.MediaContent) void {
+    var key_buf: [512]u8 = undefined;
+    const preview = if (ImageCache.isSupportedImageContent(content)) self.image_cache.preview(&key_buf, content, sys.chat.pictureBox(), c.scale) else null;
+    const content_type = if (content.info) |info| info.mimetype else null;
+    const label = content.filename orelse content.body;
+    _ = if (preview == null) self.requestFetchMedia(content.source, content_type, label) else self.fetchAloud(content.source, content_type, label, preview);
+}
+
+fn fetchAloud(self: *Workspace, source: matrix.media_events.Source, content_type: ?Text, label: Text, preview: ?ImageCache.Preview) ?u64 {
+    const cache_key = if (preview) |p| p.key else null;
     if (cache_key) |k| {
         if (self.hasActiveTransferForKey(k)) |existing| return existing;
     }
     const id = self.worker.submit(.{ .fetch_media = .{
         .source = source,
         .content_type = content_type,
+        .smaller = if (preview) |p| p.smaller else null,
     } }) orelse {
         self.setNotice(self.roomPlace(), .failed, self.t("Could not start the download."));
         return null;
@@ -982,23 +996,43 @@ pub fn requestFetchMedia(self: *Workspace, source: matrix.media_events.Source, c
 }
 
 /// Loads a picture that came into view, once. One that fails waits for the button.
-fn autoFetch(self: *Workspace, source: matrix.media_events.Source, content_type: ?Text, size: ?u64, cache_key: Text, label: Text, limit: u64) void {
+fn autoFetch(self: *Workspace, source: matrix.media_events.Source, content_type: ?Text, size: ?u64, preview: ImageCache.Preview, label: Text, limit: u64) void {
+    const cache_key = preview.key;
     if (self.worker.offline or !self.worker.ready) return;
-    if ((size orelse 0) > limit) return;
+    if (preview.smaller == null and (size orelse 0) > limit) return;
     const seen = self.auto_fetched.getOrPut(gpa, std.hash.Wyhash.hash(0, cache_key)) catch return;
     if (seen.found_existing) return;
     seen.value_ptr.* = false;
+    if (!self.fetchQuietly(source, content_type, preview, label, limit)) _ = self.auto_fetched.remove(seen.key_ptr.*);
+}
+
+/// Says nothing about the download, also if it fails.
+fn fetchQuietly(self: *Workspace, source: matrix.media_events.Source, content_type: ?Text, preview: ImageCache.Preview, label: Text, limit: u64) bool {
     const id = self.worker.submit(.{ .fetch_media = .{
         .source = source,
         .content_type = content_type,
         .max_bytes = limit,
-    } }) orelse {
-        _ = self.auto_fetched.remove(seen.key_ptr.*);
-        return;
-    };
+        .smaller = preview.smaller,
+    } }) orelse return false;
     self.submitSilentAction(id);
-    self.trackTransfer(id, .thumbnail, label, cache_key, self.roomPlace());
+    self.trackTransfer(id, .thumbnail, label, preview.key, self.roomPlace());
     if (self.findTransferIndex(id)) |index| self.transfers.items[index].quiet = true;
+    return true;
+}
+
+/// Opens the picture that is in the cache by `preview_key`, and gets the whole one.
+fn openPicture(self: *Workspace, c: *ui.Context, content: matrix.media_events.MediaContent, preview_key: Text) void {
+    self.picture_viewer.open(c, content, preview_key, self.selected);
+    // The viewer could not show it.
+    if (content.info) |info| if ((info.size orelse 0) > ImageCache.max_entry_bytes)
+        if (self.picture_viewer.shown) |shown| self.image_cache.putBroken(shown.key);
+    self.loadShown();
+}
+
+fn loadShown(self: *Workspace) void {
+    const shown = self.picture_viewer.shown orelse return;
+    if (self.image_cache.contains(shown.key) or self.hasActiveTransferForKey(shown.key) != null) return;
+    _ = self.fetchQuietly(shown.source, null, .{ .key = shown.key }, shown.label, ImageCache.max_entry_bytes);
 }
 
 /// Starts saving media to `path` via `Action.Request.save_media`. Headless-testable seam.
@@ -3494,13 +3528,16 @@ fn olderMedia(self: *const Workspace) MediaFiles.Older {
     return if (reader.has_older) .offered else .none;
 }
 
-fn handleMedia(self: *Workspace, c: *ui.Context, action: MediaFiles.Action) void {
+fn handleMedia(self: *Workspace, c: *ui.Context, sys: design.System, action: MediaFiles.Action) void {
     switch (action) {
         .none => return,
         .back => self.main_view = .timeline,
-        .fetch => |f| _ = self.requestFetchMedia(f.source, f.content_type, f.label),
+        .fetch => |content| self.requestPreview(c, sys, content),
         .save => |sv| self.openSaveDialogAndSave(sv.source, sv.filename),
-        .show => |content| self.picture_viewer.open(c, content, self.selected),
+        .show => |content| {
+            var key_buf: [512]u8 = undefined;
+            if (self.image_cache.preview(&key_buf, content, sys.chat.pictureBox(), c.scale)) |preview| self.openPicture(c, content, preview.key);
+        },
         .load_older => _ = self.media_reader.loadOlder(),
     }
     c.changed = true;
@@ -3777,7 +3814,7 @@ fn viewSidePanel(
             }
         },
         .files => {
-            self.handleMedia(c, self.media.viewPanel(c, sys, self.media_reader.messages.items, self.olderMedia(), &self.image_cache, &self.playback, is_preview));
+            self.handleMedia(c, sys, self.media.viewPanel(c, sys, self.media_reader.messages.items, self.olderMedia(), &self.image_cache, &self.playback, is_preview));
             self.renderTransferBar(c, io, sys, true);
         },
         .pinned => {
@@ -4130,9 +4167,12 @@ fn viewPicture(self: *Workspace, c: *ui.Context, sys: design.System) void {
         const playing = self.playback.playing.?;
         self.openSaveDialogAndSave(playing.source, playing.label);
     }
-    if (!self.picture_viewer.view(c, sys, &self.image_cache, self.selected)) return;
-    const shown = self.picture_viewer.shown orelse return;
-    self.openSaveDialogAndSave(shown.source, shown.label);
+    const is_loading = if (self.picture_viewer.shown) |shown| self.hasActiveTransferForKey(shown.key) != null else false;
+    switch (self.picture_viewer.view(c, sys, &self.image_cache, self.selected, is_loading)) {
+        .none => return,
+        .load => self.loadShown(),
+        .save => if (self.picture_viewer.shown) |shown| self.openSaveDialogAndSave(shown.source, shown.label),
+    }
     c.changed = true;
 }
 
@@ -4304,8 +4344,8 @@ fn fetchPosters(self: *Workspace, sys: design.System) void {
         if (!video.in_view) self.forgetFetched(key) else if (sys.chat.auto_pictures and self.hasActiveTransferForKey(key) == null) {
             if (Playback.thumbnailOf(video.content)) |source| {
                 const thumbnail = info.thumbnail_info orelse matrix.media_events.ThumbnailInfo{};
-                self.autoFetch(source, thumbnail.mimetype, thumbnail.size, key, label, ImageCache.max_entry_bytes);
-            } else self.autoFetch(video.content.source, info.mimetype, info.size, key, label, Playback.max_cover_bytes);
+                self.autoFetch(source, thumbnail.mimetype, thumbnail.size, .{ .key = key }, label, ImageCache.max_entry_bytes);
+            } else self.autoFetch(video.content.source, info.mimetype, info.size, .{ .key = key }, label, Playback.max_cover_bytes);
         }
     }
 }
@@ -5381,7 +5421,7 @@ fn viewPages(
             return;
         },
         .media_files => {
-            self.handleMedia(c, self.media.viewFull(
+            self.handleMedia(c, system, self.media.viewFull(
                 c,
                 system,
                 if (active) |r| r.title else system.t("Workspace"),
@@ -6283,7 +6323,7 @@ fn renderSticker(self: *Workspace, c: *ui.Context, sys: design.System, content: 
     _ = wrap.bg(sys.tokens.surface_low);
     if (!self.image_cache.contains(key)) {
         if (!in_view) self.forgetFetched(key) else if (sys.chat.auto_pictures and self.hasActiveTransferForKey(key) == null) {
-            self.autoFetch(content.source, if (content.info) |info| info.mimetype else null, if (content.info) |info| info.size else null, key, content.body, ImageCache.max_entry_bytes);
+            self.autoFetch(content.source, if (content.info) |info| info.mimetype else null, if (content.info) |info| info.size else null, .{ .key = key }, content.body, ImageCache.max_entry_bytes);
         }
         if (!sys.chat.auto_pictures and self.hasActiveTransferForKey(key) == null) {
             if (ui.button(c, sys.t("Load preview"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
@@ -6303,14 +6343,16 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
     const size_str = MediaFiles.formatBytes(&size_buf, if (content.info) |info| info.size else null);
     const label = content.filename orelse content.body;
     const mime = if (content.info) |info| info.mimetype orelse @tagName(content.msgtype) else @tagName(content.msgtype);
-    var key_buf: [256]u8 = undefined;
+    var key_buf: [512]u8 = undefined;
     const is_image = ImageCache.isSupportedImageContent(content);
-    const cache_key = if (is_image) ImageCache.sourceKey(&key_buf, content.source) else null;
+    const preview = if (is_image) self.image_cache.preview(&key_buf, content, sys.chat.pictureBox(), c.scale) else null;
+    const cache_key = if (preview) |p| p.key else null;
     const active_id = if (cache_key) |k| self.hasActiveTransferForKey(k) else null;
 
     if (is_image) {
         // The picture knows its size better than its sender.
-        const real = if (cache_key) |k| self.image_cache.sizeOf(c, k) else null;
+        const drawn = if (cache_key) |k| self.image_cache.sizeOf(c, k) else null;
+        const real = if (drawn) |size| ImageCache.wholeSize(size, if (preview.?.smaller != null) content.info else null) else null;
         const largest = sys.chat.pictureBox();
         const box = if (real) |size|
             ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), largest.w, largest.h)
@@ -6328,7 +6370,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
                 const picture = PictureViewer.button(c, sys, label);
                 _ = self.image_cache.draw(c, cache_key.?, .{ .box = box, .radius = design.radii.sm, .in_view = in_view });
                 picture.end();
-                if (c.interact(picture.index, .{ .focusable = true }).clicked) self.picture_viewer.open(c, content, self.selected);
+                if (c.interact(picture.index, .{ .focusable = true }).clicked) self.openPicture(c, content, cache_key.?);
             } else {
                 const fallback = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).p(6).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
                 ui.text(c, sys.t("Cannot show this picture. Save it to open it elsewhere."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
@@ -6338,7 +6380,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
             // Room for the button in the place of a small picture.
             const placeholder = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center().gap(6).column();
             if (!in_view) self.forgetFetched(cache_key.?) else if (sys.chat.auto_pictures and active_id == null) {
-                self.autoFetch(content.source, if (content.info) |info| info.mimetype else null, if (content.info) |info| info.size else null, cache_key.?, label, ImageCache.max_entry_bytes);
+                self.autoFetch(content.source, if (content.info) |info| info.mimetype else null, if (content.info) |info| info.size else null, preview.?, label, ImageCache.max_entry_bytes);
             }
             design.icon(c, .image, 20, tk.on_surface_variant);
             if (active_id) |tid| {
@@ -6354,7 +6396,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
                 }
             } else {
                 if (ui.button(c, sys.t("Load preview"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-                    _ = self.requestFetchMedia(content.source, if (content.info) |info| info.mimetype else null, label);
+                    self.requestPreview(c, sys, content);
                     c.changed = true;
                 }
             }

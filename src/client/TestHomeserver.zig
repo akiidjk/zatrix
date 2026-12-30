@@ -30,6 +30,8 @@ aliases: std.StringHashMapUnmanaged(Text) = .empty,
 profiles: std.StringArrayHashMapUnmanaged(ObjectMap) = .empty,
 backups: std.ArrayList(Backup) = .empty,
 media: std.ArrayList(struct { bytes: Text, content_type: Text }) = .empty,
+/// What it answers instead of the media itself if asked for a thumbnail.
+thumbnail: ?struct { bytes: Text, content_type: Text = "image/png" } = null,
 max_upload: usize = 1024 * 1024,
 /// Index of the registered device that the next password sign-in gets.
 login_device: usize = 0,
@@ -429,6 +431,7 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
     if (std.mem.eql(u8, target, "/_matrix/client/v1/media/config")) return reply(a, .{ .@"m.upload.size" = self.max_upload });
     for ([_]Text{ "/_matrix/client/v1/media/download/matrix.test/media", "/_matrix/client/v1/media/thumbnail/matrix.test/media" }) |path| {
         if (!std.mem.startsWith(u8, target, path)) continue;
+        if (self.thumbnail) |small| if (std.mem.find(u8, path, "/thumbnail/") != null) return .{ .status = "200 OK", .body = small.bytes, .content_type = small.content_type };
         const digits = std.mem.sliceTo(target[path.len..], '?');
         const stored = self.media.items[try std.fmt.parseInt(usize, digits, 10)];
         return .{ .status = "200 OK", .body = stored.bytes, .content_type = stored.content_type };

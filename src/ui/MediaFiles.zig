@@ -36,11 +36,7 @@ pub const AssetTab = enum(usize) {
 pub const Action = union(enum) {
     none,
     back,
-    fetch: struct {
-        source: matrix.media_events.Source,
-        content_type: ?[]const u8,
-        label: []const u8,
-    },
+    fetch: matrix.media_events.MediaContent,
     save: struct {
         source: matrix.media_events.Source,
         filename: []const u8,
@@ -141,9 +137,11 @@ pub fn viewPanel(
                 }
                 var size_buf: [32]u8 = undefined;
                 const size_str = formatBytes(&size_buf, if (media.info) |info| info.size else null);
-                var key_buf: [256]u8 = undefined;
-                const cache_key = if (ImageCache.isSupportedImageContent(media)) ImageCache.sourceKey(&key_buf, media.source) else null;
-                const cache: ?*ImageCache = if (image_cache) |ic| if (cache_key != null and ic.contains(cache_key.?)) ic else null else null;
+                var key_buf: [512]u8 = undefined;
+                // What the timeline shows, so it is not fetched twice.
+                const preview = if (image_cache != null and ImageCache.isSupportedImageContent(media)) image_cache.?.preview(&key_buf, media, sys.chat.pictureBox(), c.scale) else null;
+                const cache_key = if (preview) |p| p.key else null;
+                const cache: ?*ImageCache = if (cache_key != null and image_cache.?.contains(cache_key.?)) image_cache else null;
                 const label = media.filename orelse media.body;
                 ui.key(c, c.print("lm:{d}", .{at}));
                 const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
@@ -166,7 +164,7 @@ pub fn viewPanel(
                 meta.end();
                 const btns = ui.div(c).row().gap(4);
                 if (cache == null and ui.button(c, if (cache_key != null) sys.t("Load preview") else sys.t("Fetch"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-                    action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
+                    action = .{ .fetch = media };
                 }
                 if (ui.button(c, sys.t("Save"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     action = .{ .save = .{ .source = media.source, .filename = label } };
@@ -203,7 +201,7 @@ pub fn viewPanel(
                 meta.end();
                 const btns = ui.div(c).row().gap(4);
                 if (ui.button(c, sys.t("Fetch"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
-                    action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
+                    action = .{ .fetch = media };
                 }
                 if (ui.button(c, sys.t("Save"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     action = .{ .save = .{ .source = media.source, .filename = label } };
