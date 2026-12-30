@@ -19,17 +19,18 @@ test "a message in one room leaves what the snapshot holds of the others in plac
     const members = (try roomOf(&party.worker, "!room:matrix.test")).members;
     try std.testing.expectEqual(3, members.len);
 
+    // The sync under way may have been answered before the change, but the one after it has it.
     const syncs = party.worker.syncs;
     const count = party.worker.room_changes;
     try party.hub.receiveMessage("!other:matrix.test", "@alice:matrix.test", "{\"msgtype\":\"m.text\",\"body\":\"hi\"}");
-    try waitSync(&party, syncs);
+    try waitSync(&party, syncs + 1);
     try std.testing.expect(party.worker.room_changes > count);
     try std.testing.expectEqual(members.ptr, (try roomOf(&party.worker, "!room:matrix.test")).members.ptr);
 
     // A new name is read, also with the rest in place.
     const before = party.worker.syncs;
     try party.hub.setState("!room:matrix.test", "m.room.member", "@bob:matrix.test", "@bob:matrix.test", "{\"membership\":\"join\",\"displayname\":\"Bobby\"}");
-    try waitSync(&party, before);
+    try waitSync(&party, before + 1);
     try std.testing.expectEqualStrings("Bobby", Inbox.nameOf((try roomOf(&party.worker, "!room:matrix.test")).members, "@bob:matrix.test").?);
 }
 
