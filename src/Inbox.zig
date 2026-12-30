@@ -815,6 +815,8 @@ pub const Worker = struct {
             },
             offline: struct {
                 outbox_changed: bool = false,
+                /// How long the server asked to wait.
+                retry_after_ms: u64 = 0,
             },
             storage_failed,
             session_invalid: Text,
@@ -858,7 +860,9 @@ pub const Worker = struct {
     };
 
     const WorkContext = struct {
-        root: Text,
+        // `std.Io.Threaded` of Zig 0.17.1 reserves too little for a result that is aligned more strictly
+        // than the arguments of its job, and the result then overwrites what follows.
+        root: Text align(@alignOf(WorkResult)),
         session: *Session,
         store: SecretStore,
         remembered: bool,
@@ -870,6 +874,7 @@ pub const Worker = struct {
         reconcile_needed: bool,
         sync_retried_after_refresh: bool = false,
         refresh: bool = false,
+        hold_outbox: bool = false,
         commands: std.ArrayList(PendingCommand) = .empty,
         actions: std.ArrayList(Action) = .empty,
         sync_update: ?matrix.SyncClient.Update = null,
@@ -905,6 +910,9 @@ pub const Worker = struct {
     // Single-owner (UI thread only): updated solely in `retry()` and `applyWorkResult()`.
     outbox_dirty: bool = true,
     retry_requested: bool = false,
+    /// The worker reconnected by itself after a message failed. The failed one waits for Retry, or for
+    /// the next message, and those behind it keep their order.
+    outbox_held: bool = false,
     rooms: Rooms = .{},
     /// Syncs applied to `rooms`.
     syncs: u64 = 0,
@@ -929,6 +937,12 @@ pub const Worker = struct {
     ready: bool = false,
     loaded: bool = false,
     offline: bool = false,
+    /// Attempts to reconnect since the last sync or Retry.
+    reconnects: u8 = 0,
+    /// When the next one starts. Set by the first poll that finds the worker offline.
+    reconnect_at: ?std.Io.Timestamp = null,
+    /// The server asked to wait at least this long.
+    server_delay_ms: u64 = 0,
     storage_failed: bool = false,
     verified: bool = true,
     invalid_reason: ?Text = null,
@@ -1090,10 +1104,52 @@ pub const Worker = struct {
         self.verified = false;
     }
 
+    /// Also true while an attempt to reconnect runs, when `offline` is not set, so that what tells the
+    /// user does not come and go with each one.
+    pub fn isConnectionLost(self: *const Worker) bool {
+        return self.offline or self.reconnects > 0;
+    }
+
+    /// Seconds until `poll` has to run to reconnect. Null if nothing is planned.
+    pub fn reconnectIn(self: *const Worker, io: std.Io) ?f32 {
+        if (!self.offline or self.storage_failed or self.invalid_reason != null) return null;
+        const at = self.reconnect_at orelse return 1;
+        const left = std.Io.Timestamp.now(io, .awake).durationTo(at).toMilliseconds();
+        return @as(f32, @floatFromInt(@max(left, 50))) / std.time.ms_per_s;
+    }
+
+    /// Plans the next attempt to reconnect, or returns true once it is due. The random part keeps
+    /// accounts and devices from asking all at once.
+    fn startReconnect(self: *Worker, io: std.Io) bool {
+        const now = std.Io.Timestamp.now(io, .awake);
+        const at = self.reconnect_at orelse {
+            var random: u64 = undefined;
+            io.random(std.mem.asBytes(&random));
+            const policy: matrix.RetryPolicy = .{ .initial_delay_ms = 1000, .max_delay_ms = 30_000 };
+            const delay_ms = @min(@max(policy.backoffDelayMs(self.reconnects, random), self.server_delay_ms), std.time.ms_per_day);
+            self.server_delay_ms = 0;
+            self.reconnect_at = now.addDuration(.fromMilliseconds(@intCast(delay_ms)));
+            return false;
+        };
+        if (now.nanoseconds < at.nanoseconds) return false;
+        self.reconnect_at = null;
+        self.reconnects +|= 1;
+        self.offline = false;
+        // One that waits for the keys was never sent.
+        if (self.outbox_failure) |failure| if (failure.kind != .crypto_unavailable) {
+            self.outbox_held = true;
+        };
+        return true;
+    }
+
     pub fn retry(self: *Worker) void {
         self.offline = false;
+        self.reconnects = 0;
+        self.reconnect_at = null;
+        self.server_delay_ms = 0;
         self.storage_failed = false;
         self.outbox_dirty = true;
+        self.outbox_held = false;
         self.sync_retried_after_refresh = false;
         self.outbox_failure = null;
         self.crypto.retry();
@@ -1120,6 +1176,7 @@ pub const Worker = struct {
             .transaction_id = transaction_id,
         } });
         self.next_request_id += 1;
+        if (!self.isConnectionLost()) self.outbox_held = false;
         return request_id;
     }
 
@@ -1559,7 +1616,11 @@ pub const Worker = struct {
                 self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
                 return null;
             },
-            .offline => return self.goOffline(save_status.*),
+            .offline => |retry_after_ms| {
+                var stopped = self.goOffline(save_status.*);
+                stopped.kind.offline.retry_after_ms = retry_after_ms;
+                return stopped;
+            },
             .invalid => return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status.*),
         }
     }
@@ -1642,7 +1703,7 @@ pub const Worker = struct {
                         }
                         ctx.outbox_report = .{ .finished = failure };
                         self.dropClient();
-                        return .{ .kind = .{ .offline = .{ .outbox_changed = outbox_changed } }, .save_status = save_status.* };
+                        return .{ .kind = .{ .offline = .{ .outbox_changed = outbox_changed, .retry_after_ms = failure.retry_after_ms.? } }, .save_status = save_status.* };
                     },
                 }
             }
@@ -2036,7 +2097,7 @@ pub const Worker = struct {
                 return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status);
             }
             self.dropClient();
-            return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
+            return .{ .kind = .{ .offline = .{ .retry_after_ms = Action.Failure.from(reason, io).retry_after_ms orelse 0 } }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
         }
 
         if (ctx.need_verify) {
@@ -2057,7 +2118,7 @@ pub const Worker = struct {
                         self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
                     }
                     self.dropClient();
-                    return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
+                    return .{ .kind = .{ .offline = .{ .retry_after_ms = o.retry_after_ms } }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
                 },
                 .invalid => |msg| return self.invalidate(io, ctx, msg, save_status),
             }
@@ -2070,7 +2131,7 @@ pub const Worker = struct {
             }
             if (self.flushCrypto(io, ctx, &save_status)) |result| break :blk result;
             if (self.runActions(io, ctx, &db, &save_status)) |result| break :blk result;
-            break :blk self.flushOutbox(io, &db, ctx, &save_status);
+            break :blk if (ctx.hold_outbox) null else self.flushOutbox(io, &db, ctx, &save_status);
         };
         if (stopped) |res| {
             var owned = res;
@@ -2244,12 +2305,16 @@ pub const Worker = struct {
                 if (r.synced) self.syncs += 1;
                 self.loaded = true;
                 self.verified = r.verified;
-                if (r.synced) self.ready = true;
+                if (r.synced) {
+                    self.ready = true;
+                    self.reconnects = 0;
+                }
                 return true;
             },
             .offline => |o| {
                 const was_offline = self.offline;
                 self.offline = true;
+                self.server_delay_ms = o.retry_after_ms;
                 self.ready = false;
                 self.sync_retried_after_refresh = false;
                 return !was_offline or o.outbox_changed or typing_changed;
@@ -2378,10 +2443,11 @@ pub const Worker = struct {
                     const result = job.await(io);
                     self.active_job = .none;
                     if (self.applySyncPollResult(result, false)) changed = true;
-                } else if (self.commands.items.len > 0 or self.actions.items.len > 0 or self.refresh_needed) {
+                } else if (self.commands.items.len > 0 or self.actions.items.len > 0 or self.refresh_needed or self.retry_requested) {
                     // Only the pure `/sync` long-poll future can be cancelled by UI commands.
                     const result = job.cancel(io);
                     self.active_job = .none;
+                    self.retry_requested = false;
                     if (self.applySyncPollResult(result, true)) changed = true;
                 } else {
                     return false;
@@ -2426,7 +2492,7 @@ pub const Worker = struct {
             return changed;
         }
 
-        if (self.offline and self.loaded) return changed;
+        if (self.offline and self.loaded and !self.startReconnect(io)) return changed;
 
         const need_proactive_refresh = s.refresh_token != null and session_mod.shouldRefreshProactively(io, self.token_expires_at);
         // Do not include `reconcile_needed` here: if outbox cleanup fails persistently, `/sync`
@@ -2461,6 +2527,7 @@ pub const Worker = struct {
                 .reconcile_needed = self.reconcile_needed,
                 .sync_retried_after_refresh = self.sync_retried_after_refresh,
                 .refresh = refresh,
+                .hold_outbox = self.outbox_held,
                 .actions = moved_actions,
                 .sync_failure = moved_failure,
             } }) catch {
