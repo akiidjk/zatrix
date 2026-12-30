@@ -406,16 +406,21 @@ const FakeServer = struct {
 
     /// Tells of one participant, with one camera or none.
     fn tell(self: *FakeServer, sid: Text, name: Text, camera: Text) !void {
+        return self.tellTrack(sid, name, camera, .camera, false);
+    }
+
+    fn tellTrack(self: *FakeServer, sid: Text, name: Text, id: Text, source: LiveKit.Source, is_muted: bool) !void {
         var track: LiveKit.Writer = .{ .gpa = testing.allocator };
         defer track.deinit();
-        try track.bytes(1, camera);
-        try track.int(9, @backingInt(LiveKit.Source.camera));
+        try track.bytes(1, id);
+        try track.int(4, @intFromBool(is_muted));
+        try track.int(9, @backingInt(source));
         var participant: LiveKit.Writer = .{ .gpa = testing.allocator };
         defer participant.deinit();
         try participant.bytes(1, sid);
         try participant.bytes(2, name);
         try participant.int(3, 2);
-        if (camera.len > 0) try participant.bytes(4, track.out.items);
+        if (id.len > 0) try participant.bytes(4, track.out.items);
         var update: LiveKit.Writer = .{ .gpa = testing.allocator };
         defer update.deinit();
         try update.bytes(1, participant.out.items);
@@ -711,6 +716,17 @@ test "a track that replaces another is asked for instead of it, and late news of
         }
     }.done);
     try testing.expect((try anna.see("ben")).tracks.get(.camera) != null);
+    // A voice that is back comes at once, but not for long if the app does not ask for it again.
+    try server.tellTrack("PA_eve", "eve", "TR_mic", .microphone, false);
+    try until(&.{&anna}, &anna, struct {
+        fn done(member: *Member) !bool {
+            return (try member.see("eve")).tracks.get(.microphone) != null;
+        }
+    }.done);
+    try anna.want("eve", .microphone, true);
+    try server.awaitWants(&anna, 6);
+    for ([_]bool{ true, false }) |is_muted| try server.tellTrack("PA_eve", "eve", "TR_mic", .microphone, is_muted);
+    try server.awaitWants(&anna, 7);
     try testing.expect(!anna.has_failed);
     for ([_]FakeServer.Subscription{
         .{ .sid = "TR_one".*, .wanted = true },
@@ -718,6 +734,8 @@ test "a track that replaces another is asked for instead of it, and late news of
         .{ .sid = "TR_two".*, .wanted = true },
         .{ .sid = "TR_two".*, .wanted = false },
         .{ .sid = "TR_new".*, .wanted = true },
+        .{ .sid = "TR_mic".*, .wanted = true },
+        .{ .sid = "TR_mic".*, .wanted = false },
     }, server.subscriptions.items) |expected, found| try testing.expectEqualDeep(expected, found);
 }
 

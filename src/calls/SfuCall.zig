@@ -36,6 +36,9 @@ const max_participants = 512;
 const max_identity = 1024;
 /// So long the app has to ask for a voice that is back, before the server stops sending it.
 const unasked_ms = 2_000;
+/// Pictures of the track before are still on their way through the player when a line gets another one.
+/// ponytail: a time well above the 100 ms that WebRTC keeps them. Mark them by SSRC if a slow computer needs more.
+const settle_ms = 500;
 /// The server is gone if it takes this long to take in what was sent.
 const send_timeout_ms: c_int = 15_000;
 
@@ -103,6 +106,8 @@ const Own = struct {
 const Line = struct {
     call: *SfuCall,
     sid: Sid = .{},
+    /// When it got the track after another one.
+    changed_ms: ?u64 = null,
     /// The app does not want the track. Then nothing of it is played or shown.
     track: u64 = no_slot,
     /// Plays or shows it. The pipeline owns it.
@@ -192,9 +197,9 @@ pub fn end(call: *SfuCall) void {
     call.bind();
 }
 
-/// Says goodbye, so that the others know at once. Media goes on until the pipeline ends.
+/// Says goodbye, so that the others know at once.
 pub fn leave(call: *SfuCall) void {
-    call.is_over.store(true, .release);
+    call.end();
     if (call.socket) |*socket| {
         call.send(.leave);
         socket.writeClose() catch {};
@@ -600,7 +605,11 @@ fn receive(call: *SfuCall, sdp: Text) !void {
     {
         call.mutex.lockUncancelable(adapter.io);
         defer call.mutex.unlock(adapter.io);
-        for (parsed.sections(), call.lines[0..parsed.len]) |section, *line| line.sid = .init(section.track);
+        for (parsed.sections(), call.lines[0..parsed.len]) |section, *line| {
+            if (line.sid.is(section.track)) continue;
+            if (line.sid.len > 0) line.changed_ms = call.now();
+            line.sid = .init(section.track);
+        }
     }
     call.bind();
     if (!gst.set(call.subscriber, false, offer)) return error.Failed;
@@ -718,6 +727,7 @@ fn pictureCame(_: *Object, buffer: *Object, pad: *Object, line: *Line) callconv(
     const call = line.call;
     call.mutex.lockUncancelable(adapter.io);
     defer call.mutex.unlock(adapter.io);
+    if (line.changed_ms) |changed| if (call.now() - changed < settle_ms) return;
     if (line.track != no_slot) PeerAdapter.showPicture(call.session.id, line.track, buffer, pad);
 }
 

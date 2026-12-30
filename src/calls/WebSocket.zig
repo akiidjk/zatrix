@@ -138,6 +138,8 @@ fn readAll(self: *WebSocket, out: []u8) !void {
 fn fill(self: *WebSocket, in: *Io.Reader) !void {
     const tls = std.crypto.tls;
     if (self.connection.protocol == .plain) return in.fillMore();
+    // The server said that it is done, but may keep the connection open.
+    if (@as(*const tls.Client, @alignCast(@fieldParentPtr("reader", in))).eof()) return error.EndOfStream;
     const raw = &self.connection.stream_reader.interface;
     const len = std.mem.readInt(u16, (try raw.peek(tls.record_header_len))[3..5], .big);
     if (len > tls.max_ciphertext_len) return error.InvalidFrame;

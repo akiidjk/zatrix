@@ -728,6 +728,8 @@ fn setHold(_: ?*anyopaque, id: u64, held: bool) callconv(.c) void {
     lock();
     defer unlock();
     const session = find(id) orelse return;
+    // Only `SfuCall` knows whom to play. The app does not hold calls in rooms.
+    if (session.sfu != null) return;
     session.is_held.store(held, .release);
     const gst = &self.gst.?;
     setMute(session.pipeline, held);
