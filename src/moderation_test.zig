@@ -427,7 +427,13 @@ test "denied actions are hidden" {
     try app.start(bob, "{\"users\":{\"" ++ bob ++ "\":100}}");
     defer app.deinit();
     try app.click("Robert");
-    try app.waitText("Admin");
+    // Not by the text, which the list of members has too: what is hidden must be known to be denied.
+    for (0..4000) |_| {
+        app.frame();
+        if (app.state.workspace.moderation.state()) |found| if (found.member != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try std.testing.expect(app.tester.hasText("Admin"));
     for ([_]Text{ "Remove from room", "Ban" }) |label| {
         try std.testing.expect(!app.tester.hasText(label));
     }
@@ -612,7 +618,13 @@ test "making someone Admin warns that it cannot be undone, and name and join rul
     try app.clickLabel("Add a role");
     try app.clickLabel("Admin");
     try app.click("Confirm role");
-    try app.waitText("Admin");
+    // The list of members says "Admin" beside alice all the time.
+    for (0..4000) |_| {
+        app.frame();
+        const moderation = &app.state.workspace.moderation;
+        if (moderation.op == null) if (moderation.state()) |found| if (found.member) |member| if (member.level == 100) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
     app.escape();
 
     const ws = &app.state.workspace;
