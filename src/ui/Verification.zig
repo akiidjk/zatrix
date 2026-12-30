@@ -131,12 +131,12 @@ pub fn banner(self: *Verification, c: *ui.Context, sys: design.System, env: Env)
         else if (is_new)
             sys.fmt(c, "Verification request from {s}", .{who})
         else
-            sys.fmt(c, "The verification with {s} is not finished.", .{who}), .{ .size = sys.scaleFont(12), .weight = .medium, .color = tc.fg, .wrap = true });
+            sys.fmt(c, "The verification with {s} is not finished.", .{who}), .{ .size = sys.size(.label), .weight = .medium, .color = tc.fg, .wrap = true });
         words.end();
-        if (ui.button(c, if (is_new) sys.t("Review") else sys.t("Continue"), .{ .variant = .primary, .size = 11, .focusable = true }).clicked) {
+        if (ui.button(c, if (is_new) sys.t("Review") else sys.t("Continue"), .{ .variant = .primary, .size = sys.size(.caption), .focusable = true }).clicked) {
             self.show(flow.flow_id);
             c.changed = true;
-        } else if (ui.button(c, if (is_new) sys.t("Decline") else sys.t("Cancel"), .{ .variant = .ghost, .size = 11, .focusable = true, .disabled = self.running != null }).clicked) {
+        } else if (ui.button(c, if (is_new) sys.t("Decline") else sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true, .disabled = self.running != null }).clicked) {
             self.step(env.worker, flow, .cancel);
         }
     }
@@ -187,20 +187,20 @@ pub fn view(self: *Verification, c: *ui.Context, sys: design.System, io: std.Io,
     });
     defer dialog.end();
     if (found) |flow| {
-        ui.text(c, sys.tr(phaseLabel(flow.phase)), .{ .size = 14, .weight = .semibold, .color = switch (flow.phase) {
+        ui.text(c, sys.tr(phaseLabel(flow.phase)), .{ .size = sys.size(.message), .weight = .semibold, .color = switch (flow.phase) {
             .done => sys.tokens.success,
             .cancelled => sys.tokens.warning,
             else => sys.theme.text,
         } });
-        ui.text(c, explain(c, sys, flow, self.nameOf(c, sys, flow, env.devices)), .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
+        ui.text(c, explain(c, sys, flow, self.nameOf(c, sys, flow, env.devices)), .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant, .wrap = true });
         if (flow.phase == .keys_exchanged) viewCompared(c, sys, flow);
         if (flow.phase == .ready) self.viewCodes(c, sys, io, env.worker, flow);
-    } else if (self.failed == null) ui.text(c, sys.t("Sending the request…"), .{ .size = 13, .color = sys.tokens.on_surface_variant });
+    } else if (self.failed == null) ui.text(c, sys.t("Sending the request…"), .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant });
 
     dialog.footer(c, sys);
     if (found) |flow| {
         self.viewSteps(c, sys, env.worker, flow, &dialog);
-    } else if (ui.button(c, sys.t("Close"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    } else if (ui.button(c, sys.t("Close"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     // The line over the workspace leads back to a flow that is not over.
     if (dialog.closed) {
         self.is_open = false;
@@ -218,7 +218,7 @@ fn viewCodes(self: *Verification, c: *ui.Context, sys: design.System, io: std.Io
     if (flow.can_show_qr) if (self.code) |*code| if (!self.is_entering) QrView.draw(c, sys, code);
     if (!flow.can_scan_qr) return;
     if (!self.is_entering) {
-        if (ui.button(c, sys.t("Enter a code…"), .{ .variant = .secondary, .size = 13, .focusable = true }).clicked) {
+        if (ui.button(c, sys.t("Enter a code…"), .{ .variant = .secondary, .size = sys.size(.body), .focusable = true }).clicked) {
             self.is_entering = true;
             c.changed = true;
         }
@@ -246,10 +246,10 @@ fn viewSteps(self: *Verification, c: *ui.Context, sys: design.System, worker: *I
         else => null,
     };
     const is_busy = self.running != null;
-    if (back) |b| if (ui.button(c, b[0], .{ .variant = if (b[1] == .mismatch) .danger else .ghost, .size = 13, .focusable = true, .disabled = is_busy }).clicked) self.step(worker, flow, b[1]);
+    if (back) |b| if (ui.button(c, b[0], .{ .variant = if (b[1] == .mismatch) .danger else .ghost, .size = sys.size(.body), .focusable = true, .disabled = is_busy }).clicked) self.step(worker, flow, b[1]);
     if (next) |n| {
-        if (ui.button(c, n[0], .{ .variant = .primary, .size = 13, .focusable = true, .disabled = is_busy }).clicked) self.step(worker, flow, n[1]);
-    } else if (back == null and ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+        if (ui.button(c, n[0], .{ .variant = .primary, .size = sys.size(.body), .focusable = true, .disabled = is_busy }).clicked) self.step(worker, flow, n[1]);
+    } else if (back == null and ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
 }
 
 fn viewCompared(c: *ui.Context, sys: design.System, flow: Flow) void {
@@ -258,16 +258,16 @@ fn viewCompared(c: *ui.Context, sys: design.System, flow: Flow) void {
         const row = ui.div(c).row().wFull().p(8).gap(8).wrapRows(8).justifyCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
         defer row.end();
         for (emojis) |emoji| {
-            const cell = ui.div(c).column().w(76).py(6).itemsCenter().gap(2).rounded(design.radii.sm).bg(tk.surface_high).border(tk.outline_variant).borderW(1);
+            const cell = ui.div(c).column().w(76).py(6).itemsCenter().gap(2).rounded(sys.radius_sm).bg(tk.surface_high).border(tk.outline_variant).borderW(1);
             defer cell.end();
             ui.text(c, emoji.symbol, .{ .size = 24 });
-            ui.text(c, emoji.description, .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, emoji.description, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         }
     }
     if (flow.decimals) |numbers| {
         const row = ui.div(c).row().wFull().p(8).justifyCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
         defer row.end();
-        ui.text(c, c.print("{s} {d} {d} {d}", .{ if (flow.emojis != null) sys.t("Or the numbers:") else sys.t("Compare the numbers:"), numbers[0], numbers[1], numbers[2] }), .{ .size = 13, .weight = .semibold });
+        ui.text(c, c.print("{s} {d} {d} {d}", .{ if (flow.emojis != null) sys.t("Or the numbers:") else sys.t("Compare the numbers:"), numbers[0], numbers[1], numbers[2] }), .{ .size = sys.size(.body), .weight = .semibold });
     }
 }
 

@@ -63,7 +63,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             if (design.backButton(c, sys, "home-back", false, sys.fmt(c, "Back to {s}", .{design.clip(title)}))) action = .back;
         }
         design.icon(c, .home, 16, tk.on_surface_variant);
-        ui.text(c, sys.t("Home"), .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, sys.t("Home"), .{ .size = sys.size(.message), .weight = .semibold });
     }
     design.hLine(c, tk.outline_variant);
 
@@ -71,6 +71,9 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
     defer scroll.end();
     const inner = ui.div(c).column().wFull().maxW(1120).gap(26);
     defer inner.end();
+    // Of the frame before. Another width makes another frame.
+    c.node(inner.index).layout_dependent = true;
+    const card_w: ?f32 = if (compact) null else cardWidth(if (c.rects.get(inner.id())) |rect| rect.w else 1120);
     welcome(c, sys, compact, data, &action);
 
     {
@@ -89,17 +92,17 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
             pick(c, row, room.id, data.is_live, &action);
             design.describeRoom(c, sys, row, room.encrypted, room.marked_unread, false, null, room.is_call);
         };
-        if (waiting > max_waiting) ui.text(c, sys.fmt(c, "And {d} more, in the list of rooms", .{waiting - max_waiting}), .{ .size = 12, .color = tk.on_surface_variant });
+        if (waiting > max_waiting) ui.text(c, sys.fmt(c, "And {d} more, in the list of rooms", .{waiting - max_waiting}), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
         if (waiting == 0) {
             const row = ui.div(c).row().wFull().px(14).py(12).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low);
             defer row.end();
             design.icon(c, if (data.has_failed) .warning else .check_circle, 16, if (data.has_failed) tk.warning else if (data.is_loading) tk.on_surface_variant else tk.success);
-            ui.text(c, if (data.has_failed) sys.t("The rooms could not be loaded") else if (data.is_loading) sys.t("Loading rooms…") else sys.t("You're all caught up"), .{ .size = 13 });
+            ui.text(c, if (data.has_failed) sys.t("The rooms could not be loaded") else if (data.is_loading) sys.t("Loading rooms…") else sys.t("You're all caught up"), .{ .size = sys.size(.body) });
         }
     }
 
-    roomCards(c, sys, compact, data, .people, &action);
-    roomCards(c, sys, compact, data, .rooms, &action);
+    roomCards(c, sys, card_w, data, .people, &action);
+    roomCards(c, sys, card_w, data, .rooms, &action);
 
     {
         const sec = section(c, sys, sys.t("Favourites"));
@@ -109,13 +112,13 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
         var count: usize = 0;
         for (data.spaces) |space| if (space.favourite) {
             count += 1;
-            spaceCard(c, sys, compact, space, data, &action);
+            spaceCard(c, sys, card_w, space, data, &action);
         };
         for (data.rooms) |room| if (room.favourite) {
             count += 1;
-            roomCard(c, sys, compact, room, data, &action);
+            roomCard(c, sys, card_w, room, data, &action);
         };
-        if (count == 0) ui.text(c, sys.t("Open the menu of a room and turn on Favourited to keep it here."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        if (count == 0) ui.text(c, sys.t("Open the menu of a room and turn on Favourited to keep it here."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
     }
 
     if (data.spaces.len > 0) {
@@ -123,15 +126,21 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
         defer sec.end();
         const grid = ui.div(c).row().wFull().gap(10).wrapRows(10);
         defer grid.end();
-        for (data.spaces) |space| if (space.top_level or space.favourite) spaceCard(c, sys, compact, space, data, &action);
+        for (data.spaces) |space| if (space.top_level or space.favourite) spaceCard(c, sys, card_w, space, data, &action);
     }
     return action;
+}
+
+/// As many cards of at least 240 as fit beside each other, which end where the sections do.
+fn cardWidth(width: f32) f32 {
+    const columns = @max(1, @floor((width + 10) / (240 + 10)));
+    return @floor((width - (columns - 1) * 10) / columns);
 }
 
 /// Who the user is, the way to any room, and what can be started.
 fn welcome(c: *ui.Context, sys: design.System, compact: bool, data: Data, action: *Action) void {
     const tk = sys.tokens;
-    const hero = ui.div(c).column().wFull().p(if (compact) 16 else 24).gap(16).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+    const hero = ui.div(c).column().wFull().p(if (compact) 16 else 24).gap(16).rounded(sys.radius_md).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
     defer hero.end();
     {
         const top = ui.div(c).row().wFull().gap(14).itemsCenter();
@@ -142,15 +151,15 @@ fn welcome(c: *ui.Context, sys: design.System, compact: bool, data: Data, action
         const words = ui.div(c).column().grow().minW(0).gap(3);
         defer words.end();
         const name = design.localpart(data.user_id);
-        ui.text(c, if (name.len > 0) sys.fmt(c, "Hi, {s}", .{design.clip(name)}) else sys.t("Hi"), .{ .size = sys.scaleFont(24), .weight = .bold });
-        ui.text(c, if (data.is_offline) sys.t("You are offline. This is what is stored on this device.") else sys.t("Pick up a conversation, or start a new one."), .{ .size = 13, .color = if (data.is_offline) tk.warning else tk.on_surface_variant, .wrap = true });
+        ui.text(c, if (name.len > 0) sys.fmt(c, "Hi, {s}", .{design.clip(name)}) else sys.t("Hi"), .{ .size = sys.size(.heading), .weight = .bold });
+        ui.text(c, if (data.is_offline) sys.t("You are offline. This is what is stored on this device.") else sys.t("Pick up a conversation, or start a new one."), .{ .size = sys.size(.body), .color = if (data.is_offline) tk.warning else tk.on_surface_variant, .wrap = true });
     }
     {
         const find = ui.div(c).row().wFull().px(14).py(11).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
         defer find.end();
         design.icon(c, .search, 16, tk.on_surface_variant);
         const prompt = ui.div(c).row().grow().minW(0);
-        ui.text(c, sys.t("Go to a room or a person"), .{ .size = 13, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, sys.t("Go to a room or a person"), .{ .size = sys.size(.body), .color = tk.on_surface_variant, .truncate = .ellipsis });
         prompt.end();
         design.kbdTag(c, sys, sys.keys("K"));
         ui.access.describe(c, find.index, .{ .role = .button, .label = sys.t("Go to a room or a person") });
@@ -166,7 +175,7 @@ fn welcome(c: *ui.Context, sys: design.System, compact: bool, data: Data, action
             .bg(if (is_first) sys.theme.accent else tk.surface).border(if (is_first) sys.theme.accent else tk.outline_variant).borderW(1).hover(if (is_first) sys.theme.accent_hover else tk.surface_high).control();
         defer box.end();
         design.icon(c, kind, 24, if (is_first) sys.theme.accent_text else sys.theme.text);
-        ui.text(c, label, .{ .size = 13, .weight = .semibold, .color = if (is_first) sys.theme.accent_text else sys.theme.text, .wrap = true, .max_lines = 2, .text_align = .center });
+        ui.text(c, label, .{ .size = sys.size(.body), .weight = .semibold, .color = if (is_first) sys.theme.accent_text else sys.theme.text, .wrap = true, .max_lines = 2, .text_align = .center });
         ui.access.describe(c, box.index, .{ .role = .button, .label = label });
         if (c.interact(box.index, .{ .focusable = true }).clicked) action.* = does;
     }
@@ -174,7 +183,7 @@ fn welcome(c: *ui.Context, sys: design.System, compact: bool, data: Data, action
 
 /// The people that the user writes with, or their rooms: those that were just open come first.
 // ponytail: the order is of this session, as the room list has no time of the last message.
-fn roomCards(c: *ui.Context, sys: design.System, compact: bool, data: Data, which: enum { people, rooms }, action: *Action) void {
+fn roomCards(c: *ui.Context, sys: design.System, card_w: ?f32, data: Data, which: enum { people, rooms }, action: *Action) void {
     const max: usize = if (which == .people) max_people else max_recent;
     var some: std.ArrayList(Inbox.Room) = .empty;
     for (data.rooms) |room| if (Sections.isDirect(room) == (which == .people)) some.append(c.alloc(), room) catch return;
@@ -191,13 +200,13 @@ fn roomCards(c: *ui.Context, sys: design.System, compact: bool, data: Data, whic
     defer sec.end();
     const grid = ui.div(c).row().wFull().gap(10).wrapRows(10);
     defer grid.end();
-    for (some.items[0..@min(max, some.items.len)]) |room| roomCard(c, sys, compact, room, data, action);
+    for (some.items[0..@min(max, some.items.len)]) |room| roomCard(c, sys, card_w, room, data, action);
 }
 
-fn roomCard(c: *ui.Context, sys: design.System, compact: bool, room: Inbox.Room, data: Data, action: *Action) void {
+fn roomCard(c: *ui.Context, sys: design.System, card_w: ?f32, room: Inbox.Room, data: Data, action: *Action) void {
     const other = Presence.partner(room);
     const presence = if (other) |id| if (data.avatars.worker) |worker| worker.presenceOf(id) else null else null;
-    card(c, sys, compact, .{
+    card(c, sys, card_w, .{
         .id = room.id,
         .title = room.title,
         .about = if (presence) |entry| Presence.words(c, sys, entry) else detail(c, sys, room),
@@ -213,7 +222,7 @@ fn roomCard(c: *ui.Context, sys: design.System, compact: bool, room: Inbox.Room,
     }, data, action);
 }
 
-fn spaceCard(c: *ui.Context, sys: design.System, compact: bool, space: Inbox.Space, data: Data, action: *Action) void {
+fn spaceCard(c: *ui.Context, sys: design.System, card_w: ?f32, space: Inbox.Space, data: Data, action: *Action) void {
     var joined: usize = 0;
     var unread: u64 = 0;
     var mentions: u64 = 0;
@@ -224,7 +233,7 @@ fn spaceCard(c: *ui.Context, sys: design.System, compact: bool, space: Inbox.Spa
         mentions += room.highlight_count;
         marked = marked or room.marked_unread;
     };
-    card(c, sys, compact, .{
+    card(c, sys, card_w, .{
         .id = space.id,
         .title = space.title,
         .about = if (joined == 1) sys.t("1 room of yours") else sys.fmt(c, "{d} rooms of yours", .{joined}),
@@ -238,7 +247,7 @@ fn spaceCard(c: *ui.Context, sys: design.System, compact: bool, space: Inbox.Spa
 fn section(c: *ui.Context, sys: design.System, title: Text) ui.Div {
     ui.key(c, title);
     const box = ui.div(c).column().wFull().gap(8);
-    ui.text(c, title, .{ .size = sys.scaleFont(14), .weight = .semibold });
+    ui.text(c, title, .{ .size = sys.size(.message), .weight = .semibold });
     return box;
 }
 
@@ -250,12 +259,12 @@ fn detail(c: *ui.Context, sys: design.System, room: Inbox.Room) Text {
     };
 }
 
-fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64, marked: bool, avatar_url: ?Text = null, call: ?RtcRoomBadge.RtcSummary = null, is_call: bool = false, is_person: bool = false, encrypted: bool = false, presence: ?Presence.State = null }, data: Data, action: *Action) void {
+fn card(c: *ui.Context, sys: design.System, card_w: ?f32, of: struct { id: Text, title: Text, about: Text, unread: u64, mentions: u64, marked: bool, avatar_url: ?Text = null, call: ?RtcRoomBadge.RtcSummary = null, is_call: bool = false, is_person: bool = false, encrypted: bool = false, presence: ?Presence.State = null }, data: Data, action: *Action) void {
     const tk = sys.tokens;
     // A favourite is in two sections, which have a key each.
     ui.key(c, c.print("home-card:{s}", .{of.id}));
     var box = ui.div(c).row().p(12).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
-    box = if (compact) box.wFull() else box.w(260);
+    box = if (card_w) |w| box.w(w) else box.wFull();
     const radius: f32 = if (of.is_person) 17 else sys.radius;
     const mark = ui.div(c).size(34, 34).rounded(radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
     if (of.presence) |state| Presence.mark(c, sys, state, 34);
@@ -266,13 +275,13 @@ fn card(c: *ui.Context, sys: design.System, compact: bool, of: struct { id: Text
         const name = ui.div(c).row().wFull().itemsCenter().gap(6);
         defer name.end();
         if (of.call != null) RtcRoomBadge.icon(c, .call_room, 13, tk.on_surface_variant);
-        ui.text(c, design.clip(of.title), .{ .size = 13, .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, design.clip(of.title), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
     }
-    ui.text(c, of.about, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+    ui.text(c, of.about, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
     col.end();
     if (of.call) |summary| RtcRoomBadge.pill(c, sys, summary);
     const count = if (of.mentions > 0) of.mentions else of.unread;
-    if (count > 0) design.badge(c, c.print("{s}{d}", .{ if (of.mentions > 0) "@" else "", count }), if (of.mentions > 0) tk.mention else tk.surface_highest, if (of.mentions > 0) tk.on_mention else sys.theme.text, null) else if (of.marked) design.unreadDot(c, sys);
+    if (count > 0) design.badge(c, sys, c.print("{s}{d}", .{ if (of.mentions > 0) "@" else "", count }), if (of.mentions > 0) tk.mention else tk.surface_highest, if (of.mentions > 0) tk.on_mention else sys.theme.text, null) else if (of.marked) design.unreadDot(c, sys);
     box.end();
     ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("{s}{s}{s}{s}", .{ design.clip(of.title), RtcRoomBadge.rowLabel(c, sys, of.call, of.is_call), if (of.marked) sys.t(", " ++ design.marked_label) else "", if (of.encrypted) sys.t(", Encrypted") else "" }) });
     pick(c, box, of.id, data.is_live, action);
@@ -323,4 +332,13 @@ test "a screen reader is told that a room that waits is encrypted" {
     };
     // Once as waiting, and once among the rooms.
     try std.testing.expectEqual(4, seen);
+}
+
+test "the cards fill the width of the sections" {
+    for ([_]f32{ 420, 700, 1008, 1120 }) |width| {
+        const w = cardWidth(width);
+        const columns = @floor((width + 10) / (w + 10));
+        try std.testing.expect(w >= 200);
+        try std.testing.expect(@abs(columns * (w + 10) - 10 - width) <= columns);
+    }
 }

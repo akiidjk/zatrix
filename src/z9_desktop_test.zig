@@ -732,6 +732,11 @@ fn legible(sys: design.System, name: Text) !void {
         std.debug.print("{s}: {s} has {d:.2}\n", .{ name, case[0], contrast(case[1], case[2]) });
         failed = true;
     };
+    // Its knob tells whether a switch is on. The track of one that is off is light in Paper.
+    for ([_]ui.Color{ theme.success, theme.track }, [_]bool{ true, strong }) |under, is_asked| if (is_asked and contrast(theme.knob, under) < 3) {
+        std.debug.print("{s}: a knob has {d:.2}\n", .{ name, contrast(theme.knob, under) });
+        failed = true;
+    };
     if (failed) return error.TooFaint;
     // White, whatever the preset.
     try expectEqual(ui.Color.white, theme.danger_text.?);
@@ -749,6 +754,16 @@ test "text, badges, buttons, rings and borders are legible in every theme, and m
         };
     };
     try expect(!failed);
+}
+
+test "all corners follow the setting" {
+    const sharp = design.presets[0].withCustomization(.{ .radius_mode = .sharp });
+    const usual = design.presets[0].withCustomization(.{});
+    const soft = design.presets[0].withCustomization(.{ .radius_mode = .soft });
+    try expectEqual([3]f32{ 4, 6, 8 }, .{ usual.radius_sm, usual.radius, usual.radius_md });
+    for ([_][2]design.System{ .{ sharp, usual }, .{ usual, soft } }) |pair| {
+        inline for (.{ "radius_sm", "radius", "radius_md" }) |name| try expect(@field(pair[0], name) < @field(pair[1], name));
+    }
 }
 
 test "less motion is what the user or the system asks for, and stops moving pictures" {
@@ -811,6 +826,42 @@ test "from right to left, the window is turned around at every width, and nothin
             Screen.away(ws, t, "design");
         }
     }
+    try expectEqual(0, found);
+}
+
+test "with the largest text nothing is cut off, in Italian too, and every text of a screen grows" {
+    var p: Preview = undefined;
+    try p.start(1040, 720);
+    defer p.deinit();
+    const ws = &p.state.workspace;
+    const t = &p.tester;
+    ws.show_room = true;
+    const small = t.findText("Preview").?;
+    var found: usize = 0;
+    for ([_]f32{ 1.0, 1.25 }) |scale| {
+        ws.customization.font_scale = scale;
+        t.resize(1040, 720);
+        p.frame();
+        if (scale > 1) try expect(t.findText("Preview").?.h > small.h);
+    }
+    for ([_]i18n.Choice{ .en, .it }) |language| for ([_]f32{ 375, 800, 1040 }) |width| {
+        ws.settings.language = language;
+        t.resize(width, 720);
+        p.frame();
+        const locale: i18n.Locale = if (language == .it) .it else .en;
+        for (std.enums.values(Screen)) |screen| {
+            if (screen.needsServer()) continue;
+            screen.show(ws, t);
+            found += try audit(t, @tagName(screen), locale);
+            Screen.away(ws, t, "design");
+        }
+        for (std.enums.values(Settings.Tab)) |tab| {
+            ws.settings.tab = tab;
+            p.shortcut(settings_key);
+            found += try audit(t, @tagName(tab), locale);
+            Screen.away(ws, t, "design");
+        }
+    };
     try expectEqual(0, found);
 }
 

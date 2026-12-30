@@ -111,7 +111,7 @@ pub fn view(self: *Invites, c: *ui.Context, sys: design.System, invites: []const
         if (which == .rooms and invite.is_space) continue;
         if (is_first) {
             const hdr = ui.div(c).row().wFull().px(6).pt(4).pb(2).itemsCenter();
-            ui.text(c, sys.t("Invites"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("Invites"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant });
             hdr.end();
         }
         is_first = false;
@@ -121,7 +121,7 @@ pub fn view(self: *Invites, c: *ui.Context, sys: design.System, invites: []const
         const card = ui.div(c).column().wFull().p(10).gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
         defer card.end();
         {
-            const about = ui.div(c).row().wFull().gap(10).itemsCenter().p(2).rounded(design.radii.sm).hover(tk.surface_high).control();
+            const about = ui.div(c).row().wFull().gap(10).itemsCenter().p(2).rounded(sys.radius_sm).hover(tk.surface_high).control();
             defer about.end();
             ui.access.describe(c, about.index, .{ .role = .button, .label = sys.fmt(c, "Show the invite to {s}", .{heading}) });
             if (c.interact(about.index, .{ .focusable = true }).clicked) event = .{ .show = invite.room_id };
@@ -135,20 +135,20 @@ pub fn view(self: *Invites, c: *ui.Context, sys: design.System, invites: []const
             tile.end();
             const words = ui.div(c).column().grow().minW(0).gap(2);
             defer words.end();
-            ui.text(c, heading, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+            ui.text(c, heading, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
             {
                 const meta = ui.div(c).row().wFull().itemsCenter().gap(4);
                 defer meta.end();
                 const kind_icon: design.Icon = if (invite.is_space) .spaces else if (invite.is_direct) .forum else .tag;
                 const kind_label = if (invite.is_space) sys.t("Space") else if (invite.is_direct) sys.t("Direct message") else sys.t("Room");
                 design.icon(c, kind_icon, 11, tk.on_surface_variant);
-                ui.text(c, kind_label, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.text(c, kind_label, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
                 if (invite.encrypted) design.icon(c, .lock, 11, tk.on_surface_variant);
             }
             // Wrapped, never cut: the ID is what tells the user who is asking.
-            ui.text(c, if (invite.inviter) |id| design.clip(id) else sys.t("Unknown inviter"), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+            ui.text(c, if (invite.inviter) |id| design.clip(id) else sys.t("Unknown inviter"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
         }
-        if (state == .failed) ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(state.failed.text())}), .{ .size = 11, .color = tk.info, .wrap = true });
+        if (state == .failed) ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(state.failed.text())}), .{ .size = sys.size(.caption), .color = tk.info, .wrap = true });
         const buttons = ui.div(c).row().wFull().gap(6);
         defer buttons.end();
         const free = state != .pending;
@@ -172,7 +172,7 @@ fn cardButton(c: *ui.Context, sys: design.System, key: Text, icon: design.Icon, 
     if (!enabled) box = box.opacity(0.45);
     ui.access.describe(c, box.index, .{ .role = .button, .label = label, .enabled = enabled });
     design.icon(c, icon, 13, fg);
-    ui.text(c, label, .{ .size = 12, .weight = .medium, .color = fg, .truncate = .ellipsis });
+    ui.text(c, label, .{ .size = sys.size(.label), .weight = .medium, .color = fg, .truncate = .ellipsis });
     box.end();
     const it = c.interact(box.index, .{ .focusable = enabled });
     if (!it.clicked or !enabled) return false;
@@ -196,14 +196,14 @@ pub fn page(self: *Invites, c: *ui.Context, sys: design.System, invite: Inbox.In
         defer header.end();
         if (design.backButton(c, sys, "invite-back", compact, sys.t("Back to timeline"))) action = .back;
         design.icon(c, .mail, 16, tk.on_surface_variant);
-        ui.text(c, sys.t("Invite"), .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, sys.t("Invite"), .{ .size = sys.size(.message), .weight = .semibold });
     }
     design.hLine(c, tk.outline_variant);
 
     ui.key(c, invite.room_id);
     const scroll = ui.div(c).column().wFull().grow().scrollY().p(if (compact) 16 else 32).itemsCenter().justifyCenter();
     defer scroll.end();
-    const card = ui.div(c).column().wFull().maxW(440).p(if (compact) 20 else 32).gap(20).itemsCenter().rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+    const card = ui.div(c).column().wFull().maxW(440).p(if (compact) 20 else 32).gap(20).itemsCenter().rounded(sys.radius_md).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
     defer card.end();
     {
         const row = ui.div(c).row().wFull().gap(12).itemsCenter().justifyCenter();
@@ -215,9 +215,9 @@ pub fn page(self: *Invites, c: *ui.Context, sys: design.System, invite: Inbox.In
         face.end();
         const words = ui.div(c).column().gap(2).minW(0).maxW(300);
         defer words.end();
-        ui.text(c, if (name.len > 0) sys.fmt(c, "{s} invites you", .{name}) else sys.t("You are invited"), .{ .size = 14, .weight = .semibold, .wrap = true });
+        ui.text(c, if (name.len > 0) sys.fmt(c, "{s} invites you", .{name}) else sys.t("You are invited"), .{ .size = sys.size(.message), .weight = .semibold, .wrap = true });
         // Names can be faked. The ID cannot.
-        ui.text(c, if (by.len > 0) design.clip(by) else sys.t("Unknown inviter"), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, if (by.len > 0) design.clip(by) else sys.t("Unknown inviter"), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
     }
     {
         const is_person = invite.is_direct and invite.avatar_url == null;
@@ -230,16 +230,16 @@ pub fn page(self: *Invites, c: *ui.Context, sys: design.System, invite: Inbox.In
     {
         const about = ui.div(c).column().wFull().gap(8).itemsCenter();
         defer about.end();
-        ui.text(c, heading, .{ .size = sys.scaleFont(22), .weight = .bold, .wrap = true, .max_lines = 3, .text_align = .center });
+        ui.text(c, heading, .{ .size = sys.size(.heading), .weight = .bold, .wrap = true, .max_lines = 3, .text_align = .center });
         const kind = if (invite.is_space)
             if (invite.is_public) |public| if (public) sys.t("Public Space") else sys.t("Private Space") else sys.t("Space")
         else if (invite.is_direct)
             sys.t("Direct message")
         else if (invite.is_public) |public| if (public) sys.t("Public room") else sys.t("Private room") else sys.t("Room");
-        ui.text(c, if (invite.member_count > 0) c.print("{s} · {s}", .{ kind, sys.count(c, invite.member_count, "1 member", "{d} members") }) else kind, .{ .size = 13, .color = tk.on_surface_variant });
-        if (invite.topic.len > 0) ui.text(c, design.clipTo(invite.topic, 500), .{ .size = 13, .color = tk.on_surface_variant, .wrap = true, .max_lines = 6, .text_align = .center });
+        ui.text(c, if (invite.member_count > 0) c.print("{s} · {s}", .{ kind, sys.count(c, invite.member_count, "1 member", "{d} members") }) else kind, .{ .size = sys.size(.body), .color = tk.on_surface_variant });
+        if (invite.topic.len > 0) ui.text(c, design.clipTo(invite.topic, 500), .{ .size = sys.size(.body), .color = tk.on_surface_variant, .wrap = true, .max_lines = 6, .text_align = .center });
     }
-    if (state == .failed) ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(state.failed.text())}), .{ .size = 12, .color = tk.info, .wrap = true });
+    if (state == .failed) ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(state.failed.text())}), .{ .size = sys.size(.label), .color = tk.info, .wrap = true });
     const row = ui.div(c).row().wFull().gap(12);
     defer row.end();
     const free = state != .pending;

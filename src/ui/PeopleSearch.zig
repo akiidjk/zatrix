@@ -158,8 +158,8 @@ pub fn viewPerson(c: *ui.Context, sys: design.System, avatars: *Avatars, person:
     if (!avatars.picture(c, picture, person.avatar_url, 32, sys.radius)) ui.text(c, @import("../Workspace.zig").initial(label), .{ .size = 12, .weight = .bold });
     picture.end();
     const column = ui.div(c).column().grow().minW(0).gap(1);
-    ui.text(c, label, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
+    ui.text(c, label, .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
     // Names can be taken by anyone, so the ID is always there.
-    if (person.display_name != null) ui.text(c, design.clip(person.user_id), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+    if (person.display_name != null) ui.text(c, design.clip(person.user_id), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
     column.end();
 }

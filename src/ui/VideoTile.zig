@@ -54,10 +54,10 @@ pub fn view(c: *ui.Context, sys: design.System, options: Options) void {
 }
 
 fn badge(c: *ui.Context, sys: design.System, kind: ?design.Icon, label: Text) void {
-    const box = ui.div(c).row().maxW(220).px(7).py(3).gap(5).itemsCenter().rounded(design.radii.sm).bg(sys.tokens.surface_lowest).border(sys.tokens.outline_variant).borderW(1);
+    const box = ui.div(c).row().maxW(220).px(7).py(3).gap(5).itemsCenter().rounded(sys.radius_sm).bg(sys.tokens.surface_lowest).border(sys.tokens.outline_variant).borderW(1);
     defer box.end();
     if (kind) |found| design.icon(c, found, 12, sys.theme.text);
-    ui.text(c, label, .{ .size = 11, .weight = .medium, .color = sys.theme.text, .truncate = .ellipsis });
+    ui.text(c, label, .{ .size = sys.size(.caption), .weight = .medium, .color = sys.theme.text, .truncate = .ellipsis });
 }
 
 /// The largest size of these proportions in `box`.

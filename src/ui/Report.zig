@@ -76,12 +76,12 @@ pub fn view(self: *Report, c: *ui.Context, sys: design.System, worker: *Inbox.Wo
     ui.text(c, if (self.message != null)
         sys.t("The administrators of your homeserver get the ID of this message and your reason. In an encrypted room they cannot read the message itself. Its sender is not told.")
     else
-        sys.t("The administrators of your homeserver get the ID of this user and your reason. The user is not told."), .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
+        sys.t("The administrators of your homeserver get the ID of this user and your reason. The user is not told."), .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant, .wrap = true });
     const is_short = self.reason.text().len <= max_reason;
     const entered = Dialog.field(c, sys, &self.reason, sys.t("Reason (optional)"), sys.t("What is wrong?"), if (is_short) null else sys.t("This reason is too long."));
     dialog.footer(c, sys);
-    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
-    const pressed = ui.button(c, if (busy) sys.t("Sending…") else sys.t("Report"), .{ .variant = .danger, .size = 13, .focusable = true, .disabled = busy or !is_short }).clicked;
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
+    const pressed = ui.button(c, if (busy) sys.t("Sending…") else sys.t("Report"), .{ .variant = .danger, .size = sys.size(.body), .focusable = true, .disabled = busy or !is_short }).clicked;
     if (dialog.closed) {
         self.close();
         c.changed = true;

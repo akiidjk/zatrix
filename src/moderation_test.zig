@@ -706,7 +706,7 @@ test "the room settings open in a dialog, switch pages and leave the conversatio
     try app.click("Banned users");
     try app.waitText("No banned users in this room.");
 
-    try app.click("Done");
+    try app.click("Close");
     try std.testing.expect(app.state.workspace.managed_id == null and !app.tester.hasText("Name, topic and access"));
     try std.testing.expect(app.tester.hasText("from bob") and app.tester.hasText("Members and access"));
 }

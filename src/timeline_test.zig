@@ -138,8 +138,12 @@ test "thousands of messages build a screenful, and the one being read stays thro
         try reading.expectStill(&t);
 
         // Another width wraps every text anew. The first message in view is the one that stays.
+        // With its text in view: of a row that shows only its lower edge, NanoUI holds the upper one.
         const first = s.state().list.top().?;
+        ui.setScrollOffset(&t.ctx, id, .y, ui.scrollOffset(&t.ctx, id, .y) + topOf(&t, first).? - 6);
+        t.settle(0.1);
         const before = topOf(&t, first).?;
+        try std.testing.expect(before >= 0);
         for ([_]f32{ 1000, 500, 700 }) |width| {
             t.resize(width, 600);
             t.settle(0.1);

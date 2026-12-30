@@ -455,25 +455,25 @@ pub fn view(self: *ExportChat, c: *ui.Context, sys: design.System, env: Env) voi
     if (counts) |done| {
         const row = ui.div(c).row().wFull().gap(8).itemsCenter();
         design.icon(c, .check_circle, 16, tk.success);
-        ui.text(c, sys.count(c, done.messages, "Exported 1 message.", "Exported {d} messages."), .{ .size = 13, .wrap = true });
+        ui.text(c, sys.count(c, done.messages, "Exported 1 message.", "Exported {d} messages."), .{ .size = sys.size(.body), .wrap = true });
         row.end();
-        if (done.unreadable > 0) note(c, tk.warning, sys.fmt(c, "{d} of them could not be decrypted, and the file says so.", .{done.unreadable}));
+        if (done.unreadable > 0) note(c, sys, tk.warning, sys.fmt(c, "{d} of them could not be decrypted, and the file says so.", .{done.unreadable}));
     } else {
         choose(c, sys, sys.t("Format"), &.{ "HTML", sys.t("Plain text"), "JSON" }, Format, &self.format, 0);
         const first = @intFromBool(env.loaded == null);
         if (env.loaded == null and self.scope == .loaded) self.scope = .last_1000;
         choose(c, sys, sys.t("Messages"), &.{ sys.t("Loaded"), sys.t("Last 100"), sys.t("Last 1,000"), sys.t("All stored") }, Scope, &self.scope, first);
-        _ = design.toggle(c, sys.t("Include message metadata"), &self.metadata);
-        note(c, tk.on_surface_variant, sys.t("Metadata is user IDs, event IDs and times. Only messages stored on this device are exported, without the files attached to them."));
+        _ = design.toggle(c, sys, sys.t("Include message metadata"), &self.metadata);
+        note(c, sys, tk.on_surface_variant, sys.t("Metadata is user IDs, event IDs and times. Only messages stored on this device are exported, without the files attached to them."));
     }
-    if (room.encrypted) note(c, tk.warning, sys.t("This room is encrypted, but the exported file is not. Everyone who gets the file can read the messages."));
+    if (room.encrypted) note(c, sys, tk.warning, sys.t("This room is encrypted, but the exported file is not. Everyone who gets the file can read the messages."));
     dialog.footer(c, sys);
     if (counts != null) {
-        if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+        if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
         return;
     }
-    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
-    if (ui.button(c, if (is_running) sys.t("Exporting…") else sys.t("Export…"), .{ .variant = .primary, .size = 13, .focusable = true, .disabled = is_running }).clicked) {
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, if (is_running) sys.t("Exporting…") else sys.t("Export…"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true, .disabled = is_running }).clicked) {
         c.changed = true;
         const name = fileName(c.alloc(), room.title, self.format) catch return;
         const picked = nanoui.dialog.save(gpa, .{ .title = sys.t("Export chat"), .name = name }) catch {
@@ -486,18 +486,18 @@ pub fn view(self: *ExportChat, c: *ui.Context, sys: design.System, env: Env) voi
     }
 }
 
-fn note(c: *ui.Context, color: ui.Color, text: Text) void {
-    ui.text(c, text, .{ .size = 12, .color = color, .wrap = true });
+fn note(c: *ui.Context, sys: design.System, color: ui.Color, text: Text) void {
+    ui.text(c, text, .{ .size = sys.size(.label), .color = color, .wrap = true });
 }
 
 /// One of the values of `T` from `first` on.
 fn choose(c: *ui.Context, sys: design.System, label: Text, names: []const Text, comptime T: type, value: *T, first: usize) void {
     const group = ui.div(c).column().wFull().gap(6);
     defer group.end();
-    ui.text(c, label, .{ .size = 12, .weight = .medium, .color = sys.tokens.on_surface_variant });
+    ui.text(c, label, .{ .size = sys.size(.label), .weight = .medium, .color = sys.tokens.on_surface_variant });
     ui.key(c, label);
     var index: usize = @backingInt(value.*) - first;
-    if (design.segmented(c, names[first..], &index)) value.* = @fromBackingInt(@intCast(index + first));
+    if (design.segmented(c, sys, names[first..], &index)) value.* = @fromBackingInt(@intCast(index + first));
 }
 
 test "a file name keeps nothing that a system could take for a path" {

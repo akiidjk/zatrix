@@ -288,7 +288,7 @@ test "the devices page says why devices are not known" {
     try s.has("Offline. This is what this device knew last, and nothing can be verified until the connection is back.");
     try s.has("Phone");
     for ([_]struct { Inbox.Crypto.Status, Text }{
-        .{ .disabled, "This build has no encryption, so it cannot tell which of your devices are verified. Build with -Dcrypto=true to check them." },
+        .{ .disabled, "This copy of Zatrix has no encryption, so it cannot tell which of your devices are verified." },
         .{ .closed, "The encryption keys of this device are being opened." },
         .{ .locked, "Your devices cannot be checked while the system keyring is locked. Unlock it and try again." },
         .{ .failed, "Your devices cannot be checked, as the encryption keys of this device could not be opened. They are still on the disk, unchanged." },

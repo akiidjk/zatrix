@@ -181,12 +181,12 @@ pub fn bar(self: *VoiceRecording, c: *ui.Context, sys: design.System, room: Text
     const is_open = recorder.state.load(.acquire) != .opening;
     ui.div(c).size(8, 8).rounded(4).bg(if (is_open) tk.@"error" else tk.outline_variant).end();
     if (!is_open) {
-        ui.text(c, sys.t("Opening the microphone…"), .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, sys.t("Opening the microphone…"), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.spacer(c);
     } else {
         const seconds = recorder.elapsedMs() / 1000;
-        ui.text(c, if (self.finishing) sys.t("Finishing…") else sys.t("Recording"), .{ .size = 12, .weight = .semibold });
-        ui.text(c, c.print("{d:0>2}:{d:0>2}", .{ seconds / 60, seconds % 60 }), .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, if (self.finishing) sys.t("Finishing…") else sys.t("Recording"), .{ .size = sys.size(.label), .weight = .semibold });
+        ui.text(c, c.print("{d:0>2}:{d:0>2}", .{ seconds / 60, seconds % 60 }), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
         // Takes all that is left, so that the button stays where it is.
         const slot = ui.div(c).row().wFull().minW(16).itemsCenter();
         const track = ui.div(c).row().wFull().maxW(96).h(6).rounded(3).bg(tk.surface_high).clip();
@@ -196,7 +196,7 @@ pub fn bar(self: *VoiceRecording, c: *ui.Context, sys: design.System, room: Text
         track.end();
         slot.end();
     }
-    if (ui.button(c, sys.t("Cancel recording"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+    if (ui.button(c, sys.t("Cancel recording"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
         self.cancel();
         c.changed = true;
     }

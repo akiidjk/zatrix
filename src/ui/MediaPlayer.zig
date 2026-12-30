@@ -107,7 +107,7 @@ pub fn sound(c: *ui.Context, sys: design.System, clip: Player.Snapshot, info: So
     const card = ui.div(c).column().wFull().maxW(420).p(10).gap(6).rounded(sys.radius).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1);
     defer card.end();
     var result: Result = .{ .visible = isVisible(c, card.id()) };
-    ui.text(c, info.label, .{ .size = 12, .line_height = 16, .weight = .medium, .truncate = .ellipsis });
+    ui.text(c, info.label, .{ .size = sys.size(.label), .line_height = 16, .weight = .medium, .truncate = .ellipsis });
     controls(c, sys, clip, info.duration_ms, info.waveform, if (info.is_narrow) .narrow else .wide, null, info.can_save, &result.action);
     if (clip.next_frame_s) |seconds| c.frameIn(seconds);
     return result;
@@ -145,7 +145,7 @@ pub fn fullWindow(c: *ui.Context, sys: design.System, clip: Player.Snapshot, lab
     const backdrop = ui.div(c).fixed().sizeFull().column().bg(sys.tokens.surface_lowest).layer(20).occlude();
     defer backdrop.end();
     const bar = ui.div(c).row().wFull().h(bar_height).px(12).itemsCenter().gap(8);
-    ui.text(c, label, .{ .size = 13, .weight = .semibold, .truncate = .ellipsis });
+    ui.text(c, label, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
     ui.spacer(c);
     if (button(c, sys, "close", .close, sys.t("Close (Escape)"))) action = .expand;
     bar.end();
@@ -203,7 +203,7 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
     const muted_text = sys.tokens.on_surface_variant;
     const broken = clip.state == .unsupported or clip.state == .failed;
     const reason = if (clip.state == .unsupported) sys.t("This format cannot be played here. Save it to open it in another app.") else sys.t("Could not play this file.");
-    const reason_style: ui.TextStyle = .{ .size = 12, .line_height = 16, .color = muted_text, .wrap = true, .max_lines = 3 };
+    const reason_style: ui.TextStyle = .{ .size = sys.size(.label), .line_height = 16, .color = muted_text, .wrap = true, .max_lines = 3 };
     const has_one_line = kind == .wide or kind == .window;
     if (broken and !has_one_line) {
         const box = line(c, 3 * 16);
@@ -259,7 +259,7 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
             row.end();
             row = line(c, 28);
         }
-        ui.text(c, if (clip.state == .loading) sys.t("Loading…") else time, .{ .size = 11, .line_height = 14, .color = muted_text, .truncate = .ellipsis });
+        ui.text(c, if (clip.state == .loading) sys.t("Loading…") else time, .{ .size = sys.size(.caption), .line_height = 14, .color = muted_text, .truncate = .ellipsis });
         switch (kind) {
             .video => ui.spacer(c),
             .window => uprightVolume(c, sys, clip, volume_at, action),
@@ -273,7 +273,7 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
             },
         }
     }
-    if (can_save and ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) action.* = .save;
+    if (can_save and ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) action.* = .save;
 }
 
 fn muteButton(c: *ui.Context, sys: design.System, clip: Player.Snapshot, action: *Action) void {

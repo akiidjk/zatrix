@@ -17,12 +17,12 @@ pub fn view(c: *ui.Context, sys: design.System, card: CallHistory.Card, sender: 
     mark.end();
     const block = ui.div(c).row().w(0).grow().gap(8).itemsCenter().wrapRows(4);
     defer block.end();
-    ui.text(c, design.clip(sender), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+    ui.text(c, design.clip(sender), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
     const line_text: Text = if (card.duration_ms) |ms| blk: {
         var buffer: [16]u8 = undefined;
         break :blk c.print("{s}: {s}, {s}", .{ sys.tr(card.title()), sys.tr(card.text()), CallHistory.duration(&buffer, ms) });
     } else c.print("{s}: {s}", .{ sys.tr(card.title()), sys.tr(card.text()) });
-    ui.text(c, line_text, .{ .size = sys.scaleFont(13), .color = color });
-    ui.text(c, time, .{ .size = 11, .color = tk.on_surface_variant });
-    return can_call and !card.is_outgoing and card.status == .missed and design.textLink(c, sys.t("Call back"), 12);
+    ui.text(c, line_text, .{ .size = sys.size(.body), .color = color });
+    ui.text(c, time, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+    return can_call and !card.is_outgoing and card.status == .missed and design.textLink(c, sys, sys.t("Call back"), .label);
 }

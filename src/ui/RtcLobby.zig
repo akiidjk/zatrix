@@ -32,7 +32,7 @@ pub fn view(self: *RtcLobby, c: *ui.Context, sys: design.System, session: *RtcSe
         ui.access.describe(c, title.index, .{ .role = .static_text, .label = room.name, .header = true, .level = 2 });
         badge.icon(c, .call_room, 20, tk.on_surface_variant);
         const words = ui.div(c).column().grow().minW(0);
-        ui.text(c, room.name, .{ .size = sys.scaleFont(18), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, room.name, .{ .size = sys.size(.heading), .weight = .semibold, .truncate = .ellipsis });
         words.end();
     }
     const refusal = session.refusal();
@@ -48,9 +48,9 @@ pub fn view(self: *RtcLobby, c: *ui.Context, sys: design.System, session: *RtcSe
         self.viewPreview(c, sys, session, pictures);
         // `toggle` writes, and the session has to hear of it.
         var microphone = session.microphone;
-        if (design.toggle(c, sys.t("Join with the microphone on"), &microphone)) session.setMicrophone(microphone);
+        if (design.toggle(c, sys, sys.t("Join with the microphone on"), &microphone)) session.setMicrophone(microphone);
         var camera = session.camera;
-        if (design.toggle(c, sys.t("Join with the camera on"), &camera)) session.setCamera(camera);
+        if (design.toggle(c, sys, sys.t("Join with the camera on"), &camera)) session.setCamera(camera);
         self.viewDevices(c, sys, session);
     }
     const buttons = ui.div(c).row().wFull().itemsCenter().justifyEnd().gap(8);
@@ -77,14 +77,14 @@ pub fn note(c: *ui.Context, sys: design.System, key: Text, icon: design.Icon, wo
     design.icon(c, icon, 15, colors.fg);
     const column = ui.div(c).column().grow().minW(0);
     defer column.end();
-    ui.text(c, words, .{ .size = sys.scaleFont(12), .color = colors.fg, .wrap = true });
+    ui.text(c, words, .{ .size = sys.size(.label), .color = colors.fg, .wrap = true });
 }
 
 fn viewPeople(c: *ui.Context, sys: design.System, session: *RtcSession) void {
     const box = ui.div(c).column().wFull().gap(6);
     defer box.end();
     const summary = session.roster.summary();
-    ui.text(c, badge.countText(c, sys, summary) orelse sys.t("Who is in the call is not known yet"), .{ .size = 13, .weight = .medium, .wrap = true });
+    ui.text(c, badge.countText(c, sys, summary) orelse sys.t("Who is in the call is not known yet"), .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
     const list = ui.div(c).row().wFull().gap(6).wrapRows(6);
     defer list.end();
     ui.access.describe(c, list.index, .{ .role = .list, .label = sys.t("People in the call") });
@@ -93,28 +93,28 @@ fn viewPeople(c: *ui.Context, sys: design.System, session: *RtcSession) void {
     next: for (present, 0..) |member, index| {
         for (present[0..index]) |other| if (std.mem.eql(u8, other.sender, member.sender)) continue :next;
         if (shown == max_names) {
-            ui.text(c, sys.fmt(c, "and {d} more", .{summary.participant_count.? - shown}), .{ .size = 12, .color = sys.tokens.on_surface_variant });
+            ui.text(c, sys.fmt(c, "and {d} more", .{summary.participant_count.? - shown}), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant });
             break;
         }
         shown += 1;
-        const pill = ui.div(c).maxW(200).px(8).py(4).rounded(design.radii.sm).bg(sys.tokens.surface_high);
+        const pill = ui.div(c).maxW(200).px(8).py(4).rounded(sys.radius_sm).bg(sys.tokens.surface_high);
         defer pill.end();
         ui.access.describe(c, pill.index, .{ .role = .static_text, .label = member.sender });
-        ui.text(c, design.localpart(member.sender), .{ .size = 12, .truncate = .ellipsis });
+        ui.text(c, design.localpart(member.sender), .{ .size = sys.size(.label), .truncate = .ellipsis });
     }
 }
 
 fn viewPreview(_: *RtcLobby, c: *ui.Context, sys: design.System, session: *RtcSession, pictures: *Pictures) void {
     var shown = session.preview;
-    if (design.toggle(c, sys.t("Show what my camera sees (only to me)"), &shown)) session.setPreview(shown);
+    if (design.toggle(c, sys, sys.t("Show what my camera sees (only to me)"), &shown)) session.setPreview(shown);
     if (!session.preview) return;
     ui.key(c, "rtc-preview");
-    const box = ui.div(c).wFull().h(200).rounded(design.radii.md).bg(sys.tokens.surface_lowest).clip().center();
+    const box = ui.div(c).wFull().h(200).rounded(sys.radius_md).bg(sys.tokens.surface_lowest).clip().center();
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .image, .label = sys.t("Preview of your camera") });
     const area = c.rects.get(box.id()) orelse ui.Rect{ .x = 0, .y = 0, .w = 200, .h = 200 };
     if (session.preview_track) |track| if (pictures.draw(c, session.engine.?, track, .{ .w = area.w, .h = area.h })) return;
-    ui.text(c, sys.t("Starting the camera…"), .{ .size = 12, .color = sys.tokens.on_surface_variant });
+    ui.text(c, sys.t("Starting the camera…"), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant });
 }
 
 /// One row for each kind of device. A click opens the others under it.
@@ -150,7 +150,7 @@ fn deviceRow(c: *ui.Context, sys: design.System, key: Text, label: Text, look: u
     defer row.end();
     ui.access.describe(c, row.index, .{ .role = .button, .label = label, .selected = look == .choice and look.choice });
     const words = ui.div(c).column().grow().minW(0);
-    ui.text(c, label, .{ .size = 13, .truncate = .ellipsis });
+    ui.text(c, label, .{ .size = sys.size(.body), .truncate = .ellipsis });
     words.end();
     switch (look) {
         .button => |is_open| design.icon(c, if (is_open) .chevron_up else .chevron_down, 14, sys.tokens.on_surface_variant),

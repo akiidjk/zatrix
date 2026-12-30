@@ -45,13 +45,13 @@ pub fn view(self: *SourceDialog, c: *ui.Context, sys: design.System) void {
     if (source) |found| {
         if (found.decrypted) |inner| section(c, sys, sys.t("Decrypted event"), inner);
         section(c, sys, if (found.decrypted != null) sys.t("Encrypted event, as the server has it") else sys.t("Event, as the server has it"), found.event);
-        ui.text(c, sys.t("Keys and tokens are left out."), .{ .size = 12, .color = sys.tokens.on_surface_variant });
-    } else if (self.asked != null) ui.text(c, sys.t("Reading the message…"), .{ .size = 13, .color = sys.tokens.on_surface_variant });
+        ui.text(c, sys.t("Keys and tokens are left out."), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant });
+    } else if (self.asked != null) ui.text(c, sys.t("Reading the message…"), .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant });
     dialog.footer(c, sys);
-    if (ui.button(c, sys.t("Copy JSON"), .{ .variant = .secondary, .size = 13, .focusable = true, .disabled = source == null }).clicked) {
+    if (ui.button(c, sys.t("Copy JSON"), .{ .variant = .secondary, .size = sys.size(.body), .focusable = true, .disabled = source == null }).clicked) {
         if (source) |found| c.clipboard.write(c.clipboard.ctx, found.copy(c.alloc()) catch found.event);
     }
-    if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     if (dialog.closed) {
         self.close();
         c.changed = true;
@@ -62,10 +62,10 @@ fn section(c: *ui.Context, sys: design.System, title: Text, json: Text) void {
     ui.key(c, title);
     const box = ui.div(c).column().wFull().gap(6);
     defer box.end();
-    ui.text(c, title, .{ .size = 13, .weight = .semibold });
-    const code = ui.div(c).column().wFull().px(10).py(8).rounded(design.radii.sm).bg(sys.tokens.surface_lowest).border(sys.tokens.outline_variant).borderW(1);
+    ui.text(c, title, .{ .size = sys.size(.body), .weight = .semibold });
+    const code = ui.div(c).column().wFull().px(10).py(8).rounded(sys.radius_sm).bg(sys.tokens.surface_lowest).border(sys.tokens.outline_variant).borderW(1);
     defer code.end();
     c.node(code.index).style.selectable = true;
     // The action wipes its texts when the dialog closes, and NanoUI draws after that.
-    ui.text(c, c.alloc().dupe(u8, json) catch "", .{ .size = 12, .mono = true, .wrap = true });
+    ui.text(c, c.alloc().dupe(u8, json) catch "", .{ .size = sys.size(.label), .mono = true, .wrap = true });
 }

@@ -46,12 +46,12 @@ pub fn view(self: *Dropdown, c: *ui.Context, sys: design.System, title: Text, en
 pub fn button(self: *Dropdown, c: *ui.Context, sys: design.System, owner: Text, name: Text, current: Text) void {
     const tk = sys.tokens;
     ui.key(c, owner);
-    const box = ui.div(c).row().w(168).h(30).px(10).gap(6).itemsCenter().rounded(sys.radius).bg(tk.surface).border(if (self.isOpenFor(owner)) sys.theme.accent else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
+    const box = ui.div(c).row().w(168).h(30).px(10).gap(6).itemsCenter().rounded(sys.radius).bg(tk.surface).border(if (self.isOpenFor(owner)) tk.outline else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ name, current }) });
     const it = c.interact(box.index, .{ .focusable = true });
     const words = ui.div(c).row().grow().minW(0).clip();
-    ui.text(c, current, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
+    ui.text(c, current, .{ .size = sys.size(.label), .weight = .medium, .truncate = .ellipsis });
     words.end();
     design.icon(c, .chevron_down, 14, tk.on_surface_variant);
     if (it.clicked) self.open(c, owner);

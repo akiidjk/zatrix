@@ -76,12 +76,12 @@ pub fn draw(c: *ui.Context, sys: design.System, code: *const Code) void {
             }
         }
     }
-    if (ui.button(c, sys.t("Copy as text"), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) {
+    if (ui.button(c, sys.t("Copy as text"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true }).clicked) {
         var buf: [max_text]u8 = undefined;
         defer std.crypto.secureZero(u8, &buf);
         if (base64.Encoder.calcSize(code.payload.len) <= buf.len) c.clipboard.write(c.clipboard.ctx, base64.Encoder.encode(&buf, code.payload));
     }
-    ui.text(c, sys.t("For a device without a camera. Whoever has the text can use it like the code, so keep it between your devices."), .{ .size = 11, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, sys.t("For a device without a camera. Whoever has the text can use it like the code, so keep it between your devices."), .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant, .wrap = true });
 }
 
 /// What another device shows. The payload is owned by the caller: see `wipe`.
@@ -92,14 +92,14 @@ pub fn view(self: *QrView, c: *ui.Context, sys: design.System, io: std.Io, is_bu
     ui.key(c, "qr-entry");
     const group = ui.div(c).column().wFull().gap(8);
     defer group.end();
-    ui.text(c, sys.t("Zatrix has no camera. Take the text of the code from the other device itself, or a file with it. Never use a code that somebody sent you."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, sys.t("Zatrix has no camera. Take the text of the code from the other device itself, or a file with it. Never use a code that somebody sent you."), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
     const entered = sys.field(c, &self.text, sys.t("Code as text"), sys.t("Text from the other device"), true);
-    if (self.problem) |words| ui.text(c, sys.tr(words), .{ .size = 12, .color = sys.tokens.@"error", .wrap = true });
+    if (self.problem) |words| ui.text(c, sys.tr(words), .{ .size = sys.size(.label), .color = sys.tokens.@"error", .wrap = true });
     const row = ui.div(c).row().gap(6).wrapRows(6);
     defer row.end();
     const has_text = self.text.text().len > 0;
-    const clicked = ui.button(c, sys.t("Use code"), .{ .variant = .primary, .size = 13, .focusable = true, .disabled = is_busy or !has_text }).clicked;
-    const picked = ui.button(c, sys.t("Choose file…"), .{ .variant = .secondary, .size = 13, .focusable = true, .disabled = is_busy }).clicked;
+    const clicked = ui.button(c, sys.t("Use code"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true, .disabled = is_busy or !has_text }).clicked;
+    const picked = ui.button(c, sys.t("Choose file…"), .{ .variant = .secondary, .size = sys.size(.body), .focusable = true, .disabled = is_busy }).clicked;
     if (is_busy) return null;
     if ((clicked or entered) and has_text) {
         const payload = payloadOf(self.text.text());

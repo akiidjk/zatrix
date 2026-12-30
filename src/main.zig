@@ -774,22 +774,22 @@ pub const State = struct {
 
     /// In place of the form.
     fn qrView(self: *State, c: *ui.Context, system: design.System) void {
-        const card = design.sectionCard(c, system);
+        const card = ui.div(c).column().wFull().gap(system.gap);
         defer card.end();
         system.heading(c, system.t("Sign in with a QR code"));
         const is_running = self.pending != null;
         if (is_running) {
             self.qr.view(c, system, self.io, .new);
         } else {
-            ui.text(c, system.t("Another device of yours, which is signed in, approves this one and gives it the keys of your encrypted messages."), .{ .size = 13, .color = c.theme.muted, .wrap = true });
+            ui.text(c, system.t("Another device of yours, which is signed in, approves this one and gives it the keys of your encrypted messages."), .{ .size = system.size(.body), .color = c.theme.muted, .wrap = true });
             // The code of the other device names it.
             if (!self.qr.is_entering) _ = system.field(c, &self.server, system.t("Homeserver"), "https://matrix.example.org", false);
-            if (self.store_state == .available) _ = ui.checkbox(c, system.t("Remember this device"), &self.remember);
+            if (self.store_state == .available) _ = design.checkbox(c, system, system.t("Remember this device"), &self.remember);
             if (self.qr.choose(c, system, self.io)) {
                 self.submitQr();
                 c.changed = true;
             }
-            if (self.message) |message| ui.text(c, system.tr(message), .{ .size = 13, .color = system.tokens.@"error", .wrap = true });
+            if (self.message) |message| ui.text(c, system.tr(message), .{ .size = system.size(.body), .color = system.tokens.@"error", .wrap = true });
         }
         if (!system.secondary(c, if (is_running) system.t("Cancel") else system.t("Back"), .fill)) return;
         c.changed = true;
@@ -805,14 +805,14 @@ pub const State = struct {
     }
 
     fn waitingView(self: *State, c: *ui.Context, system: design.System) void {
-        const card = design.sectionCard(c, system);
+        const card = ui.div(c).column().wFull().gap(system.gap);
         defer card.end();
         const url = self.handoff.get();
         if (url) |address| if (self.browser == .waiting) self.openBrowser(address);
-        ui.text(c, if (url == null) system.t("Asking the server how to sign in…") else system.t("Waiting for sign-in in your browser…"), .{ .size = 14, .weight = .medium, .wrap = true });
+        ui.text(c, if (url == null) system.t("Asking the server how to sign in…") else system.t("Waiting for sign-in in your browser…"), .{ .size = system.size(.message), .weight = .medium, .wrap = true });
         if (url) |address| {
             const failed = self.browser == .failed;
-            ui.text(c, if (failed) system.t("The browser could not be opened.") else system.t("Finish there and then come back. Zatrix goes on by itself."), .{ .size = 13, .color = if (failed) system.tokens.@"error" else c.theme.muted, .wrap = true });
+            ui.text(c, if (failed) system.t("The browser could not be opened.") else system.t("Finish there and then come back. Zatrix goes on by itself."), .{ .size = system.size(.body), .color = if (failed) system.tokens.@"error" else c.theme.muted, .wrap = true });
             if (system.primary(c, system.t("Open browser again"))) self.openBrowser(address);
         }
         if (system.secondary(c, system.t("Cancel"), .fill)) {
@@ -923,11 +923,11 @@ pub const State = struct {
             const bar = ui.div(c).row().wFull().h(46).itemsCenter().justifyBetween().px(if (compact_bar) 12 else 20).bg(tk.surface_lowest);
             defer bar.end();
             design.brand(c);
-            if (self.components and self.pending == null and design.link(c, system.t("Back"))) {
+            if (self.components and self.pending == null and design.link(c, system, system.t("Back"))) {
                 self.components = false;
                 self.clearSecrets();
             }
-            if (self.is_adding and design.link(c, system.t("Back to accounts"))) {
+            if (self.is_adding and design.link(c, system, system.t("Back to accounts"))) {
                 self.wants_back = true;
                 c.changed = true;
             }
@@ -946,8 +946,8 @@ pub const State = struct {
             if (self.message != null or self.logout_offline_failed) {
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(6).bg(tk.warning_container);
                 defer notice.end();
-                if (self.message) |msg| ui.text(c, system.tr(msg), .{ .size = 13, .color = tk.on_warning_container });
-                if (self.logout_offline_failed and !self.workspace.setup.blocksSignOut() and design.link(c, system.t("Sign out on this device"))) self.workspace.askSignOut(c, .device);
+                if (self.message) |msg| ui.text(c, system.tr(msg), .{ .size = system.size(.body), .color = tk.on_warning_container });
+                if (self.logout_offline_failed and !self.workspace.setup.blocksSignOut() and design.link(c, system, system.t("Sign out on this device"))) self.workspace.askSignOut(c, .device);
             }
             const ws_action = self.workspace.view(c, system, self.io, self.data_root, if (self.session) |*s| s else null, &self.gallery.preset);
             if (ws_action == .local_sign_out) {
@@ -989,7 +989,7 @@ pub const State = struct {
                 .sign_in, .browser, .qr, .none => system.t("Signing in…"),
             };
             const card = design.sectionCard(c, system);
-            ui.text(c, status, .{ .size = 14, .weight = .medium });
+            ui.text(c, status, .{ .size = system.size(.message), .weight = .medium });
             card.end();
             return;
         }
@@ -1001,7 +1001,7 @@ pub const State = struct {
                 const intro = ui.div(c).column().wFull().gap(4).pb(2);
                 defer intro.end();
                 system.heading(c, if (self.registering) system.t("Create a Matrix account") else system.t("Sign in to Matrix"));
-                ui.text(c, if (self.registering) system.t("Choose a username on your homeserver.") else system.t("Use your existing Matrix account."), .{ .color = c.theme.muted, .size = 13, .wrap = true });
+                ui.text(c, if (self.registering) system.t("Choose a username on your homeserver.") else system.t("Use your existing Matrix account."), .{ .color = c.theme.muted, .size = system.size(.body), .wrap = true });
             }
             const server_enter = system.field(c, &self.server, system.t("Homeserver"), "https://matrix.example.org", false);
             const offer = self.currentOffer();
@@ -1016,23 +1016,23 @@ pub const State = struct {
             if (server_enter or user_enter or (self.registering and submitted)) c.changed = true;
             const storage = ui.div(c).column().wFull().gap(6);
             if (self.store_state == .available) {
-                _ = ui.checkbox(c, system.t("Remember this device"), &self.remember);
+                _ = design.checkbox(c, system, system.t("Remember this device"), &self.remember);
             } else if (self.store_state == .read_failed) {
                 const lock_card = ui.div(c).column().wFull().p(10).gap(6).rounded(system.radius).bg(tk.surface).border(tk.warning).borderW(1);
                 {
                     const hdr = ui.div(c).row().wFull().itemsCenter().gap(8);
-                    const ico = ui.div(c).size(28, 28).rounded(design.radii.sm).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
+                    const ico = ui.div(c).size(28, 28).rounded(system.radius_sm).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
                     design.icon(c, .lock, 15, tk.warning);
                     ico.end();
                     const col = ui.div(c).column().grow().gap(1);
-                    ui.text(c, system.t("Keyring locked"), .{ .size = 12, .weight = .semibold, .color = system.theme.text });
-                    ui.text(c, system.t("Unlock to restore your active session."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                    ui.text(c, system.t("Keyring locked"), .{ .size = system.size(.label), .weight = .semibold, .color = system.theme.text });
+                    ui.text(c, system.t("Unlock to restore your active session."), .{ .size = system.size(.caption), .color = tk.on_surface_variant, .wrap = true });
                     col.end();
                     hdr.end();
                 }
                 const notice = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(4);
-                ui.text(c, system.t("System keyring unavailable. Sessions stay in memory only."), .{ .size = 11, .color = c.theme.muted, .wrap = true });
-                if (design.link(c, system.t("Retry keyring"))) {
+                ui.text(c, system.t("System keyring unavailable. Sessions stay in memory only."), .{ .size = system.size(.caption), .color = c.theme.muted, .wrap = true });
+                if (design.link(c, system, system.t("Retry keyring"))) {
                     self.restore_checked = false;
                     self.message = null;
                     c.changed = true;
@@ -1040,9 +1040,9 @@ pub const State = struct {
                 notice.end();
                 lock_card.end();
             } else {
-                ui.text(c, system.t("System keyring unavailable. Sessions stay in memory only."), .{ .size = 12, .color = c.theme.muted, .wrap = true });
+                ui.text(c, system.t("System keyring unavailable. Sessions stay in memory only."), .{ .size = system.size(.label), .color = c.theme.muted, .wrap = true });
             }
-            ui.text(c, system.t("Messages are cached unencrypted on this device, even after sign-out."), .{ .size = 12, .color = c.theme.muted, .wrap = true });
+            ui.text(c, system.t("Messages are cached unencrypted on this device, even after sign-out."), .{ .size = system.size(.label), .color = c.theme.muted, .wrap = true });
             storage.end();
             var wants_submit = false;
             var wants_browser = false;
@@ -1064,7 +1064,7 @@ pub const State = struct {
             if (self.message) |message| {
                 const err_box = ui.div(c).row().wFull().px(8).py(5).gap(6).itemsCenter().rounded(system.radius).bg(tk.error_container).border(tk.@"error").borderW(1);
                 design.icon(c, .warning, 13, tk.on_error_container);
-                ui.text(c, system.tr(message), .{ .size = 12, .color = tk.on_error_container, .wrap = true });
+                ui.text(c, system.tr(message), .{ .size = system.size(.label), .color = tk.on_error_container, .wrap = true });
                 err_box.end();
             }
         }
@@ -1072,25 +1072,26 @@ pub const State = struct {
         {
             const footer = ui.div(c).row().wFull().justifyCenter().gap(8).wrapRows(4);
             defer footer.end();
-            if (self.session == null and self.pending == null and design.link(c, if (self.registering) system.t("Back to sign in") else system.t("Create account"))) {
+            if (self.session == null and self.pending == null and design.link(c, system, if (self.registering) system.t("Back to sign in") else system.t("Create account"))) {
                 self.registering = !self.registering;
                 self.message = null;
                 self.details = false;
                 self.clearSecrets();
             }
             // Without encryption, the other device has nothing to give.
-            if (Inbox.Crypto.enabled and !self.registering and self.pending == null and design.link(c, system.t("QR sign-in"))) {
+            if (Inbox.Crypto.enabled and !self.registering and self.pending == null and design.link(c, system, system.t("QR sign-in"))) {
                 self.is_qr = true;
                 self.message = null;
                 self.clearSecrets();
                 c.changed = true;
             }
-            if (design.link(c, if (self.details) system.t("Close") else system.t("About this build"))) self.details = !self.details;
+            if (design.link(c, system, if (self.details) system.t("Close") else system.t("About this build"))) self.details = !self.details;
         }
         if (self.details) ui.text(c, if (self.store_state == .available)
             system.t("Zatrix is experimental. It keeps you signed in through the system keyring, if you want.")
         else
-            system.t("Zatrix is experimental. You stay signed in until it closes."), .{ .size = 13, .color = c.theme.muted, .wrap = true });
+            system.t("Zatrix is experimental. You stay signed in until it closes."), .{ .size = system.size(.body), .color = c.theme.muted, .wrap = true });
+        if (self.details and !Inbox.Crypto.enabled) ui.text(c, system.t("It was built without encryption (-Dcrypto=true turns it on)."), .{ .size = system.size(.body), .color = c.theme.muted, .wrap = true });
     }
 };
 
@@ -3325,7 +3326,7 @@ test "the settings switches presets, customizes density and accent, and resets c
     try std.testing.expect(!state.workspace.customization.chat.enter_sends and !state.workspace.settings.notification_sounds);
     try std.testing.expectEqual(@as(usize, 0), state.gallery.preset);
     try std.testing.expect(!state.workspace.customization.isCustom());
-    try tester.clickText("Done");
+    try tester.clickText("Close");
     tester.settle(0.2);
     try std.testing.expect(!state.workspace.settings.is_open);
     try std.testing.expectEqual(.timeline, state.workspace.main_view);
@@ -3409,7 +3410,7 @@ test "the colors of a theme can be changed, saved, shared and imported" {
     try clickInSettings(&tester, "Midnight");
     try std.testing.expectEqual(expected, custom.palette.?);
     // The next theme is a preset again, starting with the one it was made from (via the user dock).
-    try tester.clickText("Done");
+    try tester.clickText("Close");
     tester.settle(0.2);
     try clickRect(&tester, labelRect(&tester, "Next theme", 0));
     try std.testing.expect(custom.palette == null and state.gallery.preset == 0);
@@ -3465,7 +3466,7 @@ test "the compact window collapses rail and panels cleanly at 375px" {
     tester.settle(0.2);
     try std.testing.expect(tester.hasText("Appearance"));
     try std.testing.expect(tester.hasText("Account"));
-    try tester.clickText("Done");
+    try tester.clickText("Close");
     tester.settle(0.2);
     try std.testing.expect(!state.workspace.settings.is_open);
     try std.testing.expectEqual(.timeline, state.workspace.main_view);
@@ -3576,7 +3577,7 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     state.password.set("synthetic");
     try tester.clickText("Sign in");
     try settleRequest(&state, &tester);
-    try waitText(&state, &tester, "diagram.png");
+    try waitText(&state, &tester, "diagram.png · 4 KB");
 
     // Side panel Members & Threads must not show preview fixtures in a real session.
     state.workspace.side_panel_open = true;
@@ -5190,7 +5191,7 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
     try std.testing.expect(tester.hasText("Exit preview"));
     try tester.clickText("Appearance");
     tester.settle(0.2);
-    try tester.clickText("Done");
+    try tester.clickText("Close");
     tester.settle(0.2);
 
     // Selected Space view shows the identity banner with monogram and room count.

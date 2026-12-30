@@ -61,13 +61,13 @@ pub fn view(self: *Contacts, c: *ui.Context, sys: design.System, is_offline: boo
     ui.key(c, "contacts");
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, sys.t("Email addresses and phone numbers"), .{ .size = 13, .weight = .semibold });
+    ui.text(c, sys.t("Email addresses and phone numbers"), .{ .size = sys.size(.body), .weight = .semibold });
     hint(c, sys, sys.t("You can use them to get back into your account. They are not shown to other people."));
     if (self.failure) |kind| if (!is_offline) {
-        ui.text(c, sys.fmt(c, "The server did not list them: {s}.", .{sys.tr(kind.text())}), .{ .size = 12, .color = sys.tokens.warning, .wrap = true });
+        ui.text(c, sys.fmt(c, "The server did not list them: {s}.", .{sys.tr(kind.text())}), .{ .size = sys.size(.label), .color = sys.tokens.warning, .wrap = true });
         const row = ui.div(c).row().wFull();
         defer row.end();
-        if (button(c, sys.t("Retry"), .secondary, false)) {
+        if (button(c, sys, sys.t("Retry"), .secondary, false)) {
             self.wanted = true;
             c.changed = true;
         }
@@ -81,24 +81,24 @@ pub fn view(self: *Contacts, c: *ui.Context, sys: design.System, is_offline: boo
             defer row.end();
             const shown = addressOf(c, entry.medium, entry.address);
             const words = ui.div(c).column().grow().minW(0);
-            ui.text(c, shown, .{ .size = 13, .wrap = true });
+            ui.text(c, shown, .{ .size = sys.size(.body), .wrap = true });
             words.end();
             // The server takes no other kind.
             const is_known = std.mem.eql(u8, entry.medium, "email") or std.mem.eql(u8, entry.medium, "msisdn");
-            if (is_known and button(c, sys.t("Remove…"), .danger, is_offline)) asked = .{ .remove = entry };
+            if (is_known and button(c, sys, sys.t("Remove…"), .danger, is_offline)) asked = .{ .remove = entry };
         }
     } else if (self.failure == null) hint(c, sys, if (is_offline) sys.t("You are offline.") else sys.t("Asking the server…"));
     const row = ui.div(c).row().wFull().gap(8).wrapRows(6);
     defer row.end();
-    if (button(c, sys.t("Add email address…"), .secondary, is_offline)) asked = .add_email;
-    if (button(c, sys.t("Add phone number…"), .secondary, is_offline)) asked = .add_phone;
+    if (button(c, sys, sys.t("Add email address…"), .secondary, is_offline)) asked = .add_email;
+    if (button(c, sys, sys.t("Add phone number…"), .secondary, is_offline)) asked = .add_phone;
     return asked;
 }
 
-fn button(c: *ui.Context, text: Text, variant: @FieldType(ui.ButtonOptions, "variant"), is_disabled: bool) bool {
-    return ui.button(c, text, .{ .variant = variant, .size = 12, .focusable = true, .disabled = is_disabled }).clicked and !is_disabled;
+fn button(c: *ui.Context, sys: design.System, text: Text, variant: @FieldType(ui.ButtonOptions, "variant"), is_disabled: bool) bool {
+    return ui.button(c, text, .{ .variant = variant, .size = sys.size(.label), .focusable = true, .disabled = is_disabled }).clicked and !is_disabled;
 }
 
 fn hint(c: *ui.Context, sys: design.System, text: Text) void {
-    ui.text(c, text, .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, text, .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
 }

@@ -97,30 +97,30 @@ pub fn view(self: *Profile, c: *ui.Context, sys: design.System, worker: *Inbox.W
         box.end();
         const column = ui.div(c).column().grow().gap(6);
         defer column.end();
-        ui.text(c, user_id, .{ .size = sys.scaleFont(15), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, user_id, .{ .size = sys.size(.title), .weight = .semibold, .truncate = .ellipsis });
         const buttons = ui.div(c).row().wFull().gap(6).wrapRows(6);
         defer buttons.end();
-        if (ui.button(c, sys.t("Change picture…"), .{ .variant = .secondary, .size = 12, .focusable = true, .disabled = !idle }).clicked) self.pick(worker);
+        if (ui.button(c, sys.t("Change picture…"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true, .disabled = !idle }).clicked) self.pick(worker);
         if (known != null and known.?.avatar_url != null and
-            ui.button(c, sys.t("Remove picture"), .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = !idle }).clicked) self.submit(worker, .remove_avatar);
+            ui.button(c, sys.t("Remove picture"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true, .disabled = !idle }).clicked) self.submit(worker, .remove_avatar);
     }
-    ui.text(c, sys.t("Display name"), .{ .size = 12, .weight = .medium });
+    ui.text(c, sys.t("Display name"), .{ .size = sys.size(.label), .weight = .medium });
     {
         const row = ui.div(c).row().wFull().itemsCenter().gap(8);
         defer row.end();
         const box = ui.div(c).w(0).grow();
-        const enter = ui.textField(c, &self.name, .{ .placeholder = sys.t("Shown instead of your Matrix ID"), .width = .fill, .size = 13 }).submitted;
+        const enter = ui.textField(c, &self.name, .{ .placeholder = sys.t("Shown instead of your Matrix ID"), .width = .fill, .size = sys.size(.body) }).submitted;
         box.end();
         const text = std.mem.trim(u8, self.name.text(), " \t\r\n");
         const changed = known != null and !std.mem.eql(u8, text, known.?.display_name orelse "");
-        const pressed = ui.button(c, sys.t("Save name"), .{ .variant = .primary, .size = 12, .focusable = true, .disabled = !idle or !changed or text.len > max_name }).clicked;
+        const pressed = ui.button(c, sys.t("Save name"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true, .disabled = !idle or !changed or text.len > max_name }).clicked;
         if ((pressed or enter) and idle and changed and text.len <= max_name) {
             self.say("", .{});
             self.submit(worker, .{ .set_display_name = text });
         }
     }
     const hint: Text = if (worker.offline) sys.t("You are offline.") else if (self.running != null) sys.t("Working…") else if (self.notice) |text| text else "";
-    ui.text(c, if (hint.len > 0) hint else sys.t("Everyone who shares a room with you sees your name and picture, and the server may show them to others. They are never encrypted. A photo is sent as it is, also with the place if the camera saved it."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+    ui.text(c, if (hint.len > 0) hint else sys.t("Everyone who shares a room with you sees your name and picture, and the server may show them to others. They are never encrypted. A photo is sent as it is, also with the place if the camera saved it."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
 }
 
 fn pick(self: *Profile, worker: *Inbox.Worker) void {

@@ -108,14 +108,14 @@ pub fn view(self: *NewMessage, c: *ui.Context, sys: design.System, env: Env) ?Te
     {
         const top = ui.div(c).column().wFull().p(14).gap(10);
         defer top.end();
-        submitted = ui.textField(c, &self.search.query, .{ .placeholder = sys.t("Name or @user:server"), .width = .fill, .size = 13 }).submitted;
-        if (!env.can_encrypt) ui.text(c, sys.t("End-to-end encryption is not available here, so the server can read a new chat."), .{ .size = 11, .color = tk.warning, .wrap = true });
+        submitted = ui.textField(c, &self.search.query, .{ .placeholder = sys.t("Name or @user:server"), .width = .fill, .size = sys.size(.body) }).submitted;
+        if (!env.can_encrypt) ui.text(c, sys.t("End-to-end encryption is not available here, so the server can read a new chat."), .{ .size = sys.size(.caption), .color = tk.warning, .wrap = true });
         if (self.failure) |kind| ui.text(c, switch (kind) {
             .forbidden => sys.t("The homeserver does not allow this chat."),
             .offline, .network => sys.t("Could not start the chat. Check the connection and try again."),
             .rate_limited => sys.t("Too many requests. Wait a moment and try again."),
             else => sys.t("Could not start the chat. Check the ID and try again."),
-        }, .{ .size = 12, .color = tk.@"error", .wrap = true });
+        }, .{ .size = sys.size(.label), .color = tk.@"error", .wrap = true });
     }
     design.hLine(c, tk.outline_variant);
     const result = self.search.look(c, env.people, q) catch return null;
@@ -129,7 +129,7 @@ pub fn view(self: *NewMessage, c: *ui.Context, sys: design.System, env: Env) ?Te
     }
     if (if (self.starting != null) sys.t("Starting the chat…") else self.search.emptyText(sys, result, q)) |text| {
         const box = ui.div(c).wFull().p(10);
-        ui.text(c, text, .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, text, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
         box.end();
     }
     return chosen;

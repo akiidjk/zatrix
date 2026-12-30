@@ -32,7 +32,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
         const hdr = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
         if (design.backButton(c, sys, "np-back", compact, sys.t("Back to timeline"))) action = .back;
         design.icon(c, .bell, 16, tk.on_surface_variant);
-        ui.text(c, sys.t("Notifications"), .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, sys.t("Notifications"), .{ .size = sys.size(.message), .weight = .semibold, .truncate = .ellipsis });
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -64,7 +64,7 @@ pub fn view(c: *ui.Context, sys: design.System, data: Data) Action {
         var first = true;
         for (data.rooms) |room| {
             if ((room.highlight_count > 0) != mentions or (!mentions and !room.isUnread())) continue;
-            if (first) ui.text(c, heading, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            if (first) ui.text(c, heading, .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant });
             first = false;
             ui.key(c, c.print("np:{s}", .{room.id}));
             const row = ui.div(c).wFull().px(10).py(8).rounded(sys.radius).clip().bg(tk.surface_low).hover(tk.surface_high).control();

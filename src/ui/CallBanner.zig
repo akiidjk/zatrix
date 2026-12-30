@@ -16,7 +16,7 @@ pub fn view(c: *ui.Context, sys: design.System, calls: *Controller, avatars: *Av
     const title = design.clip(calls.title());
     const w = @min(400, c.size.w - 24);
     ui.key(c, "call-banner");
-    const card = ui.div(c).fixed().offset((c.size.w - w) / 2, 12).w(w).layer(30).column().p(16).gap(14).rounded(design.radii.md)
+    const card = ui.div(c).fixed().offset((c.size.w - w) / 2, 12).w(w).layer(30).column().p(16).gap(14).rounded(sys.radius_md)
         .bg(tk.surface_low).border(tk.outline_variant).borderW(1).shadowLg().occlude();
     defer card.end();
     ui.access.describe(c, card.index, .{ .role = .group, .label = c.print("{s}, {s}", .{ kind, title }), .expose_controls = true });
@@ -35,10 +35,10 @@ pub fn view(c: *ui.Context, sys: design.System, calls: *Controller, avatars: *Av
             badge.end();
         }
         const words = ui.div(c).column().grow().minW(0).gap(2);
-        ui.text(c, title, .{ .size = 15, .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, title, .{ .size = sys.size(.title), .weight = .semibold, .truncate = .ellipsis });
         // A room can have any name, but nobody else has this ID.
-        ui.text(c, design.clip(call.peer), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        ui.text(c, kind, .{ .size = 12, .weight = .medium, .color = tk.success, .truncate = .ellipsis });
+        ui.text(c, design.clip(call.peer), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, kind, .{ .size = sys.size(.label), .weight = .medium, .color = tk.success, .truncate = .ellipsis });
         words.end();
         if (calls.ringtone.isAudible() and design.iconButton(c, "call-silence", .bell_off, false, sys, sys.t("Silence"))) {
             calls.ringtone.silence();
@@ -47,7 +47,7 @@ pub fn view(c: *ui.Context, sys: design.System, calls: *Controller, avatars: *Av
     }
     if (joined) |room| {
         const note = ui.div(c).row().wFull().px(10).py(8).rounded(sys.radius).bg(tk.warning_container);
-        ui.text(c, sys.fmt(c, "Leave the call in {s} first.", .{design.clip(room)}), .{ .size = 12, .color = tk.on_warning_container, .wrap = true });
+        ui.text(c, sys.fmt(c, "Leave the call in {s} first.", .{design.clip(room)}), .{ .size = sys.size(.label), .color = tk.on_warning_container, .wrap = true });
         note.end();
     }
     const Choice = enum { decline, voice, video };

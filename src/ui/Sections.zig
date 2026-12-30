@@ -204,13 +204,13 @@ pub fn customTags(a: std.mem.Allocator, rooms: []const Inbox.Room, choices: *con
 pub fn settings(c: *ui.Context, sys: design.System, choices: *Choices) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, sys.t("Room list"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-    ui.text(c, sys.t("Low priority is always last. Click a heading in the list to fold its rooms, or drag it to another place."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, sys.t("Room list"), .{ .size = sys.size(.title), .weight = .semibold });
+    ui.text(c, sys.t("Low priority is always last. Click a heading in the list to fold its rooms, or drag it to another place."), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
     for (choices.order, 0..) |kind, index| {
         ui.key(c, c.print("section-order:{t}", .{kind}));
         const row = ui.div(c).row().wFull().itemsCenter().gap(4);
         defer row.end();
-        ui.text(c, sys.tr(kind.label()), .{ .size = 13, .color = sys.theme.text });
+        ui.text(c, sys.tr(kind.label()), .{ .size = sys.size(.body), .color = sys.theme.text });
         ui.spacer(c);
         if (index > 0 and design.iconButton(c, "up", .chevron_up, false, sys, sys.fmt(c, "Move {s} up", .{sys.tr(kind.label())}))) {
             std.mem.swap(Kind, &choices.order[index], &choices.order[index - 1]);
@@ -293,20 +293,20 @@ pub fn view(self: *Sections, c: *ui.Context, sys: design.System) ?Answer {
     } });
     defer dialog.end();
     if (question == .delete) {
-        ui.text(c, sys.fmt(c, "{s} goes away on all of your devices. Its rooms stay, and go back to the other sections.", .{design.clip(Rooms.tagName(question.delete))}), .{ .size = 13, .wrap = true });
+        ui.text(c, sys.fmt(c, "{s} goes away on all of your devices. Its rooms stay, and go back to the other sections.", .{design.clip(Rooms.tagName(question.delete))}), .{ .size = sys.size(.body), .wrap = true });
         dialog.footer(c, sys);
-        if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
-        const pressed = ui.button(c, sys.t("Delete section"), .{ .variant = .danger, .size = 13, .focusable = true }).clicked;
+        if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
+        const pressed = ui.button(c, sys.t("Delete section"), .{ .variant = .danger, .size = sys.size(.body), .focusable = true }).clicked;
         if (dialog.closed) self.close(c) else if (pressed) return .{ .delete = question.delete };
         return null;
     }
     const trimmed = std.mem.trim(u8, self.name.text(), " \t\r\n");
     const tag = if (trimmed.len <= Name.max) Rooms.customTag(c.alloc(), trimmed) catch null else null;
     const entered = Dialog.field(c, sys, &self.name, sys.t("Name"), sys.t("Work"), if (tag == null and trimmed.len > 0) sys.t("This name is too long or has characters that do not fit.") else null);
-    if (question == .create) ui.text(c, sys.t("Your other devices get it with its first room. Drag rooms onto it to fill it."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    if (question == .create) ui.text(c, sys.t("Your other devices get it with its first room. Drag rooms onto it to fill it."), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
     dialog.footer(c, sys);
-    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
-    const pressed = ui.button(c, if (question == .create) sys.t("Create section") else sys.t("Rename"), .{ .variant = .primary, .size = 13, .focusable = true, .disabled = tag == null }).clicked;
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
+    const pressed = ui.button(c, if (question == .create) sys.t("Create section") else sys.t("Rename"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true, .disabled = tag == null }).clicked;
     if (dialog.closed) {
         self.close(c);
         return null;

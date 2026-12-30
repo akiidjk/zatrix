@@ -349,15 +349,15 @@ pub fn roomModeView(c: *ui.Context, sys: design.System, current: PushRules.Mode)
         for (modes[line * 2 ..][0..2]) |mode| {
             const selected = mode == current;
             ui.key(c, c.print("mode:{t}", .{mode}));
-            const box = ui.div(c).row().w(0).grow().minW(0).h(36).px(10).gap(6).itemsCenter().rounded(sys.radius).bg(if (selected) tk.surface_high else tk.surface).border(if (selected) sys.theme.accent else tk.outline_variant).borderW(if (selected) 2 else 1).hover(tk.surface_high).control();
+            const box = ui.div(c).row().w(0).grow().minW(0).h(36).px(10).gap(6).itemsCenter().rounded(sys.radius).bg(if (selected) tk.surface_high else tk.surface).border(if (selected) tk.outline else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
             defer box.end();
             const label = modeLabel(sys, mode);
             ui.access.describe(c, box.index, .{ .role = .button, .label = label, .selected = selected });
             const words = ui.div(c).row().grow().minW(0);
-            ui.text(c, label, .{ .size = 12, .weight = if (selected) .semibold else .medium, .truncate = .ellipsis });
+            ui.text(c, label, .{ .size = sys.size(.label), .weight = if (selected) .semibold else .medium, .truncate = .ellipsis });
             words.end();
             // A mark beside the color names the current mode.
-            if (selected) ui.text(c, "✓", .{ .size = 12, .weight = .bold, .color = sys.theme.accent });
+            if (selected) ui.text(c, "✓", .{ .size = sys.size(.label), .weight = .bold, .color = sys.theme.accent });
             if (c.interact(box.index, .{ .focusable = true }).clicked and !selected) picked = mode;
         }
     }

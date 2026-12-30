@@ -84,8 +84,8 @@ pub fn view(self: *Invite, c: *ui.Context, sys: design.System, env: Env) void {
     {
         const top = ui.div(c).column().wFull().p(14).gap(10);
         defer top.end();
-        submitted = ui.textField(c, &self.search.query, .{ .label = sys.t("Invite people"), .placeholder = sys.t("Name or @user:server"), .width = .fill, .size = 13 }).submitted;
-        if (!may) ui.text(c, sys.t("You are not allowed to invite people here."), .{ .size = 12, .color = tk.warning, .wrap = true });
+        submitted = ui.textField(c, &self.search.query, .{ .label = sys.t("Invite people"), .placeholder = sys.t("Name or @user:server"), .width = .fill, .size = sys.size(.body) }).submitted;
+        if (!may) ui.text(c, sys.t("You are not allowed to invite people here."), .{ .size = sys.size(.label), .color = tk.warning, .wrap = true });
     }
     design.hLine(c, tk.outline_variant);
 
@@ -99,12 +99,12 @@ pub fn view(self: *Invite, c: *ui.Context, sys: design.System, env: Env) void {
         }
         if (self.search.emptyText(sys, result, q)) |text| {
             const box = ui.div(c).wFull().p(10);
-            ui.text(c, text, .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+            ui.text(c, text, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
             box.end();
         }
     }
     dialog.footer(c, sys);
-    if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     if (dialog.closed) self.close(c);
 }
 
@@ -140,16 +140,16 @@ fn row(self: *const Invite, c: *ui.Context, sys: design.System, env: Env, person
             .done => sys.t("Invited"),
             .failed => null,
         } else null;
-        if (said) |text| ui.text(c, text, .{ .size = 12, .weight = .medium, .color = tk.on_surface_variant }) else {
+        if (said) |text| ui.text(c, text, .{ .size = sys.size(.label), .weight = .medium, .color = tk.on_surface_variant }) else {
             const button = ui.div(c).row().h(28).px(12).itemsCenter().rounded(sys.radius).bg(sys.theme.accent).opacity(if (may) 1 else 0.45);
             defer button.end();
             const name = design.clip(person.display_name orelse person.user_id);
             ui.access.describe(c, button.index, .{ .role = .button, .label = sys.fmt(c, "Invite {s}", .{name}), .enabled = may });
-            ui.text(c, sys.t("Invite"), .{ .size = 12, .weight = .semibold, .color = sys.theme.accent_text });
+            ui.text(c, sys.t("Invite"), .{ .size = sys.size(.label), .weight = .semibold, .color = sys.theme.accent_text });
             if (may) clicked = c.interact(button.hover(sys.theme.accent_hover).control().index, .{ .focusable = true }).clicked;
         }
     }
-    if (state) |s| if (s == .failed) ui.text(c, sys.fmt(c, "Could not {s}: {s}", .{ sys.t("invite them"), sys.tr(s.failed.text()) }), .{ .size = 11, .color = tk.warning, .wrap = true });
+    if (state) |s| if (s == .failed) ui.text(c, sys.fmt(c, "Could not {s}: {s}", .{ sys.t("invite them"), sys.tr(s.failed.text()) }), .{ .size = sys.size(.caption), .color = tk.warning, .wrap = true });
     if (clicked) c.changed = true;
     return clicked;
 }

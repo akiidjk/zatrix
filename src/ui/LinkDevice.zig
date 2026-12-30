@@ -115,9 +115,9 @@ pub fn view(self: *LinkDevice, c: *ui.Context, sys: design.System, io: std.Io, s
         c.animating = true;
         self.login.view(c, sys, io, .existing);
     } else if (self.is_linked) {
-        ui.text(c, sys.t("The new device is signed in, and it can read your encrypted messages."), .{ .size = 13, .wrap = true });
+        ui.text(c, sys.t("The new device is signed in, and it can read your encrypted messages."), .{ .size = sys.size(.body), .wrap = true });
     } else {
-        ui.text(c, sys.t("This signs in another device with your account, and gives it the keys of your encrypted messages. Do it only with a device that is yours and in front of you. Nobody else ever needs a code from you."), .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
+        ui.text(c, sys.t("This signs in another device with your account, and gives it the keys of your encrypted messages. Do it only with a device that is yours and in front of you. Nobody else ever needs a code from you."), .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant, .wrap = true });
         if (self.login.choose(c, sys, io)) {
             self.begin(io, session);
             c.changed = true;
@@ -125,7 +125,7 @@ pub fn view(self: *LinkDevice, c: *ui.Context, sys: design.System, io: std.Io, s
     }
     dialog.footer(c, sys);
     const label = if (self.job != null) sys.t("Cancel") else if (self.is_linked) sys.t("Done") else sys.t("Close");
-    if (ui.button(c, label, .{ .variant = if (self.is_linked) .primary else .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, label, .{ .variant = if (self.is_linked) .primary else .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     if (dialog.closed) {
         self.close(io);
         c.changed = true;

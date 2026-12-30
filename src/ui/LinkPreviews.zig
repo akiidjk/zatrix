@@ -103,29 +103,29 @@ fn card(self: *LinkPreviews, c: *ui.Context, sys: design.System, url: Text, page
         // A page can claim any name, so its host stays visible.
         const host = LinkPreview.host(url);
         const site = if (page.site) |site| (if (std.ascii.eqlIgnoreCase(site, host)) host else c.print("{s} · {s}", .{ site, host })) else host;
-        ui.text(c, site, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, site, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
         if (page.title) |title| {
-            const link = ui.div(c).rounded(design.radii.sm).control();
+            const link = ui.div(c).rounded(sys.radius_sm).control();
             defer link.end();
             ui.access.describe(c, link.index, .{ .role = .link, .label = title });
             const hit = c.interact(link.index, .{ .focusable = true });
             const color = if (sys.theme.dark) tk.info else tk.info.mix(sys.theme.text, 0.2);
-            ui.text(c, title, .{ .size = sys.scaleFont(14), .weight = .semibold, .color = if (hit.hovered) sys.theme.text else color, .wrap = true, .max_lines = 2 });
+            ui.text(c, title, .{ .size = sys.size(.message), .weight = .semibold, .color = if (hit.hovered) sys.theme.text else color, .wrap = true, .max_lines = 2 });
             if (hit.clicked) MessageText.follow(c, sys, url);
         }
-        if (page.description) |description| ui.text(c, description, .{ .size = sys.scaleFont(12), .wrap = true, .max_lines = 4 });
-        if (wide) draw(c, page.image.?.bytes, picture.?, true);
+        if (page.description) |description| ui.text(c, description, .{ .size = sys.size(.label), .wrap = true, .max_lines = 4 });
+        if (wide) draw(c, sys, page.image.?.bytes, picture.?, true);
     }
-    if (picture) |entry| if (!wide) draw(c, page.image.?.bytes, entry, false);
+    if (picture) |entry| if (!wide) draw(c, sys, page.image.?.bytes, entry, false);
 }
 
-fn draw(c: *ui.Context, uri: Text, entry: ImageCache.Entry, wide: bool) void {
+fn draw(c: *ui.Context, sys: design.System, uri: Text, entry: ImageCache.Entry, wide: bool) void {
     const size: ui.Size = .{ .w = @floatFromInt(entry.width), .h = @floatFromInt(entry.height) };
     _ = ui.image(c, .{
         .key = c.print("preview:{s}", .{uri}),
         .source = .{ .pixels = .{ .bgra = entry.bytes, .width = entry.width, .height = entry.height } },
         .box = if (wide) ImageCache.fittedBox(entry.width, entry.height, picture_box.w, picture_box.h) else .{ .w = thumbnail_side, .h = thumbnail_side },
-        .radius = design.radii.sm,
+        .radius = sys.radius_sm,
         .part = if (wide) .{ 0, 0, 1, 1 } else ImageCache.middle(size),
     });
 }

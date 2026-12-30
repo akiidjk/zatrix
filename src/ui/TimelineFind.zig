@@ -114,12 +114,12 @@ pub fn view(self: *TimelineFind, c: *ui.Context, sys: design.System, rows: *cons
     design.icon(c, .search, 15, tk.on_surface_variant);
     const field = ui.textField(c, &self.query, .{ .placeholder = sys.t("Find in this room…"), .width = .fill, .size = sys.control });
     const has_query = std.mem.trim(u8, self.query.text(), " \t").len > 0;
-    if (has_query and !field.changed) ui.text(c, if (found.rows.len == 0) sys.t("No matches") else c.print("{d} / {d}", .{ found.active + 1, found.rows.len }), .{ .size = 12, .color = tk.on_surface_variant });
+    if (has_query and !field.changed) ui.text(c, if (found.rows.len == 0) sys.t("No matches") else c.print("{d} / {d}", .{ found.active + 1, found.rows.len }), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
     var forward: ?bool = if (field.submitted) !c.input.shift else null;
     if (design.iconButton(c, "find-previous", .chevron_up, false, sys, sys.t("Previous match (Shift+Enter)"))) forward = false;
     if (design.iconButton(c, "find-next", .chevron_down, false, sys, sys.t("Next match (Enter)"))) forward = true;
     if (forward) |on| self.step(rows.keys.items, found, on);
-    if (ui.button(c, sys.t("All rooms"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) out = .all_rooms;
+    if (ui.button(c, sys.t("All rooms"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) out = .all_rooms;
     if (design.iconButton(c, "find-close", .close, false, sys, sys.t("Close find (Escape)"))) out = .close;
     bar.end();
     design.hLine(c, tk.outline_variant);

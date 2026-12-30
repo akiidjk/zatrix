@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The composer is one row, also in wide windows, and grows with the text. **Send** is quiet until there is something to send.
+- **Jump to latest** lies over the messages, so they no longer move when it comes and goes.
+- The cards in **Home** line up with the sections, whatever the width of the window.
+- The command palette draws only real shortcuts as keys. "2 replies" under a message is one button with its sign.
+- The settings no longer repeat the name of each page, and **Done** is **Close** there, as changes count at once.
+- A copy of Zatrix without encryption says so in plain words. How to build it with encryption is under **About this build**.
 - Messages, replies, threads, files, pins and search results name people by their display name instead of their Matrix ID. Where two members have the same name, or a name looks like an ID, the ID follows it. **Find** in a room finds display names too.
 - A message that mentions you has a bar beside it and a tint.
 - The top of a room shows its topic. The green dot beside the number of members is gone, as it told about the connection and not about them.
@@ -10,6 +16,15 @@
 - A bar marks the open room in the room list. It fades while the notifications or another page are open.
 - A message that could not be sent says so under its text, with a sign.
 - **Reset defaults** in the settings is **Reset appearance…** now. It is on the page of the appearance only, asks first, and leaves the notifications, privacy, chat and accessibility settings alone.
+- Messages keep a width that is easy to read in wide windows, and the composer is as wide as they are.
+- A file or picture shows its name once, with "PDF" instead of "application/pdf".
+- The filters over the room list fit on one line.
+- **Rooms and Spaces** shows the members and the topic of your rooms instead of their IDs.
+- **Corner radius** in the settings changes dialogs, menus, pictures and small things too. Buttons and text fields keep theirs.
+- What is chosen looks different from what has the keyboard: it is filled or has a check, and only the keyboard has the bright edge.
+- Choices, tabs and filters look the same everywhere.
+- With high contrast, a switch shows better whether it is on.
+- **Text size** in the settings changes all texts now, and not only some of them. The side panel gets wider with it.
 - Names, reactions, filters and other small buttons are easier to hit.
 - Dates read "Today", "Yesterday" or "30 December" instead of "2026-12-30", also in Italian.
 - Rooms and Spaces have roles: under **Roles** in their settings, give a power level a name and a color, like *Helper* for 25, and see what each role can do. The card of a member shows their roles, takes one away with **×** and gives more from a list with a search. The highest role of a member decides what they can do, and the member lists show it. Cinny shows the same names and colors, but only the highest role, and other apps show its number.

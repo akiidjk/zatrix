@@ -49,7 +49,7 @@ pub fn begin(c: *ui.Context, sys: design.System, options: Options) Dialog {
     ui.key(c, options.key);
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(top).occlude();
     var closed = c.interact(backdrop.index, .{}).clicked and !options.busy;
-    var panel = ui.div(c).column().w(@min(w, c.size.w - 2 * margin)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
+    var panel = ui.div(c).column().w(@min(w, c.size.w - 2 * margin)).rounded(sys.radius_md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
     if (wide) panel = panel.h(h);
 
     const head_h: f32 = title_h + @as(f32, if (options.subtitle != null) subtitle_h else 0);
@@ -61,9 +61,9 @@ pub fn begin(c: *ui.Context, sys: design.System, options: Options) Dialog {
             defer names.end();
             const title = ui.div(c).wFull();
             ui.access.describe(c, title.index, .{ .role = .static_text, .label = options.title, .header = true, .level = 2 });
-            ui.text(c, options.title, .{ .size = sys.scaleFont(15), .weight = .semibold, .truncate = .ellipsis });
+            ui.text(c, options.title, .{ .size = sys.size(.title), .weight = .semibold, .truncate = .ellipsis });
             title.end();
-            if (options.subtitle) |text| ui.text(c, text, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+            if (options.subtitle) |text| ui.text(c, text, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .truncate = .ellipsis });
         }
         if (design.iconButton(c, "dialog-close", .close, false, sys, sys.t("Close (Escape)"))) closed = true;
     }
@@ -84,7 +84,7 @@ pub fn begin(c: *ui.Context, sys: design.System, options: Options) Dialog {
         defer box.end();
         design.icon(c, .warning, 15, tk.on_error_container);
         const words = ui.div(c).column().grow().minW(0);
-        ui.text(c, text, .{ .size = 12, .color = tk.on_error_container, .wrap = true });
+        ui.text(c, text, .{ .size = sys.size(.label), .color = tk.on_error_container, .wrap = true });
         words.end();
     }
     return .{ .backdrop = backdrop, .panel = panel, .part = content, .closed = closed };
@@ -109,6 +109,6 @@ pub fn field(c: *ui.Context, sys: design.System, text: *ui.TextBuffer, label: Te
     const group = ui.div(c).column().wFull().gap(5);
     defer group.end();
     const entered = sys.field(c, text, label, hint, false);
-    if (problem) |words| ui.text(c, words, .{ .size = 12, .color = sys.tokens.@"error", .wrap = true });
+    if (problem) |words| ui.text(c, words, .{ .size = sys.size(.label), .color = sys.tokens.@"error", .wrap = true });
     return entered;
 }

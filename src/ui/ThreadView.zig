@@ -105,7 +105,7 @@ pub fn view(
     {
         const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
         design.icon(c, .forum, 14, tk.on_surface_variant);
-        ui.text(c, sys.fmt(c, "Thread in {s}", .{room_title}), .{ .size = sys.scaleFont(12), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, sys.fmt(c, "Thread in {s}", .{room_title}), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -120,7 +120,7 @@ pub fn view(
     {
         ui.key(c, "thread-replies");
         const stream = ui.div(c).column().wFull().grow().scrollY().p(12).gap(12);
-        ui.text(c, sys.count(c, sample_replies.len + self.local_replies.items.len, "1 reply", "{d} replies"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+        ui.text(c, sys.count(c, sample_replies.len + self.local_replies.items.len, "1 reply", "{d} replies"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant });
         for (sample_replies) |rep| {
             _ = renderReplyRow(c, sys, rep, null);
         }
@@ -142,13 +142,13 @@ pub fn view(
     {
         const comp = ui.div(c).column().wFull().p(10).gap(6).bg(tk.surface);
         if (read_only) {
-            ui.text(c, sys.t("You cannot reply here."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+            ui.text(c, sys.t("You cannot reply here."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
         } else {
             const box = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
-            const submitted = design.composer(c, sys, &self.draft, sys.t("Reply in thread…"), sys.scaleFont(12)).submitted;
+            const submitted = design.composer(c, sys, &self.draft, sys.t("Reply in thread…"), sys.size(.label)).submitted;
             const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-            ui.text(c, sys.t("In thread (preview)"), .{ .size = 11, .color = tk.on_surface_variant });
-            const clicked = ui.button(c, sys.t("Reply"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked;
+            ui.text(c, sys.t("In thread (preview)"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+            const clicked = ui.button(c, sys.t("Reply"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true }).clicked;
             foot.end();
             box.end();
             if (submitted or clicked) {
@@ -186,10 +186,10 @@ fn viewLive(
         };
         {
             const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
-            if (ui.button(c, sys.t("All threads"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            if (ui.button(c, sys.t("All threads"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
                 action = .back_to_list;
             }
-            ui.text(c, sys.fmt(c, "Thread in {s}", .{room_title}), .{ .size = sys.scaleFont(12), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+            ui.text(c, sys.fmt(c, "Thread in {s}", .{room_title}), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
             hdr.end();
         }
         design.hLine(c, tk.outline_variant);
@@ -210,8 +210,8 @@ fn viewLive(
                 ui.key(c, "thread-root");
                 if (renderLiveMessage(c, sys, rm, live, null)) action = .{ .save = rm.media.? };
             } else {
-                ui.text(c, root_id, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-                ui.text(c, sys.t("The first message of this thread is not loaded."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+                ui.text(c, root_id, .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.text(c, sys.t("The first message of this thread is not loaded."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
             }
             root_box.end();
         }
@@ -227,9 +227,9 @@ fn viewLive(
             }
             ui.key(c, c.print("live-thread:{s}", .{root_id}));
             const stream = ui.div(c).column().wFull().grow().scrollY().p(12).gap(12);
-            ui.text(c, sys.count(c, reply_count, "1 reply", "{d} replies"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, sys.count(c, reply_count, "1 reply", "{d} replies"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant });
             if (reply_count == 0) {
-                ui.text(c, sys.t("No replies loaded."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+                ui.text(c, sys.t("No replies loaded."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
             } else {
                 for (messages, 0..) |m, idx| {
                     const rid = m.thread_root_id orelse continue;
@@ -250,7 +250,7 @@ fn viewLive(
     {
         const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
         design.icon(c, .forum, 14, tk.on_surface_variant);
-        ui.text(c, sys.fmt(c, "Threads in {s}", .{room_title}), .{ .size = sys.scaleFont(12), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, sys.fmt(c, "Threads in {s}", .{room_title}), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
@@ -272,9 +272,9 @@ fn viewLive(
         if (orphan_root) |rid| {
             const list = ui.div(c).column().wFull().grow().scrollY().p(12).gap(8);
             const card = design.sectionCard(c, sys);
-            ui.text(c, sys.t("Thread of an older message"), .{ .size = 12, .weight = .semibold });
-            ui.text(c, rid, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
-            if (ui.button(c, sys.t("Open thread"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            ui.text(c, sys.t("Thread of an older message"), .{ .size = sys.size(.label), .weight = .semibold });
+            ui.text(c, rid, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+            if (ui.button(c, sys.t("Open thread"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
                 action = .{ .select_thread = rid };
             }
             card.end();
@@ -283,8 +283,8 @@ fn viewLive(
         }
         const empty = ui.div(c).column().wFull().grow().p(20).itemsCenter().justifyCenter().gap(8);
         design.icon(c, .forum, 22, tk.on_surface_variant);
-        ui.text(c, sys.t("No threads yet"), .{ .size = sys.scaleFont(14), .weight = .semibold });
-        ui.text(c, sys.t("Threads of the loaded messages show here."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
+        ui.text(c, sys.t("No threads yet"), .{ .size = sys.size(.message), .weight = .semibold });
+        ui.text(c, sys.t("Threads of the loaded messages show here."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
         empty.end();
         return action;
     }
@@ -297,13 +297,13 @@ fn viewLive(
         ui.key(c, c.print("troot:{d}", .{idx}));
         const card = design.sectionCard(c, sys);
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
-        ui.text(c, design.personName(c, if (live) |l| l.actions.env.?.members else &.{}, m.sender), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-        ui.text(c, sys.chat.clock.time(c, m), .{ .size = 11, .color = tk.on_surface_variant });
+        ui.text(c, design.personName(c, if (live) |l| l.actions.env.?.members else &.{}, m.sender), .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, sys.chat.clock.time(c, m), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         top.end();
-        ui.text(c, m.preview(c.alloc()), .{ .size = 12, .color = if (m.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
+        ui.text(c, m.preview(c.alloc()), .{ .size = sys.size(.label), .color = if (m.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
         const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
         design.statusChip(c, sys, sys.count(c, m.thread_reply_count, "1 reply", "{d} replies"), .neutral);
-        if (ui.button(c, sys.t("Open thread"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+        if (ui.button(c, sys.t("Open thread"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
             action = .{ .select_thread = eid };
         }
         foot.end();
@@ -323,9 +323,9 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
     var col = ui.div(c).column().wFull().gap(4);
     if (actions) |a| if (a.env) |env| if (MessageActions.mentionsUser(env, m)) design.mentionMark(c, sys, &col);
     if (m.reply_to) |rep| {
-        const q = ui.div(c).row().wFull().px(8).py(4).gap(6).rounded(design.radii.sm).bg(tk.surface_lowest).border(tk.outline_variant).borderW(1);
-        ui.text(c, if (rep.sender) |sender| design.personName(c, members, sender) else sys.t("Reply"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        ui.text(c, rep.body orelse sys.t("Earlier message"), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        const q = ui.div(c).row().wFull().px(8).py(4).gap(6).rounded(sys.radius_sm).bg(tk.surface_lowest).border(tk.outline_variant).borderW(1);
+        ui.text(c, if (rep.sender) |sender| design.personName(c, members, sender) else sys.t("Reply"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
         q.end();
     }
     const user_hit = renderReplyRow(c, sys, .{
@@ -387,18 +387,18 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         const sender = ui.div(c).row().h(design.space.target_min).itemsCenter().control();
         if (c.interact(sender.index, .{ .focusable = true }).clicked) hit = true;
         c.addA11y(sender.index, .button, rep.label orelse rep.sender, "", false, true);
-        ui.text(c, rep.label orelse rep.sender, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, rep.label orelse rep.sender, .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
         sender.end();
-        if (rep.time.len > 0) ui.text(c, rep.time, .{ .size = 11, .color = tk.on_surface_variant });
+        if (rep.time.len > 0) ui.text(c, rep.time, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         if (rep.edited) {
-            ui.text(c, sys.t("(edited)"), .{ .size = 10, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("(edited)"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         }
         meta.end();
         if (rep.redacted)
-            ui.text(c, rep.body, .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true })
+            ui.text(c, rep.body, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true })
         else if (rep.card) |card| {
             if (card.message.poll) |poll| Polls.card(c, sys, card.message, poll, card.actions) else Locations.card(c, sys, card.message, card.message.location.?, card.actions);
-        } else MessageText.message(c, sys, .{ .body = rep.body, .name = rep.name, .msgtype = rep.msgtype, .literal = rep.literal, .rich = rep.rich, .spoilers = rep.spoilers }, .{ .size = sys.scaleFont(12), .color = sys.theme.text }, 2);
+        } else MessageText.message(c, sys, .{ .body = rep.body, .name = rep.name, .msgtype = rep.msgtype, .literal = rep.literal, .rich = rep.rich, .spoilers = rep.spoilers }, .{ .size = sys.size(.label), .color = sys.theme.text }, 2);
         col.end();
     }
     row.end();

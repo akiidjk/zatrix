@@ -1615,12 +1615,12 @@ pub fn monogram(c: *ui.Context, title: Text) Text {
     return c.print("{s}{s}", .{ first, if (words.next()) |word| initial(word) else "" });
 }
 
-fn renderSectionDivider(c: *ui.Context, label: Text, emphasized: bool, mention_color: ui.Color) void {
+fn renderSectionDivider(c: *ui.Context, sys: design.System, label: Text, emphasized: bool, mention_color: ui.Color) void {
     const bar = ui.div(c).row().wFull().itemsCenter().gap(10).py(12);
     defer bar.end();
     ui.div(c).grow().h(1).bg(if (emphasized) mention_color else c.theme.border).end();
     ui.text(c, label, .{
-        .size = 11,
+        .size = sys.size(.caption),
         .weight = if (emphasized) .semibold else .medium,
         .color = if (emphasized) mention_color else c.theme.muted,
     });
@@ -1754,20 +1754,21 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
 
     ui.key(c, c.print("timeline:{d}:{s}", .{ self.session_generation, room.id }));
     const list_padding: f32 = if (c.size.w < design.space.compact_breakpoint) 14 else 20;
+    const side = self.readingMargin(c, list_padding);
     var rows = ui.virtualList(c, &rs.list, .{
         .keys = rs.rows.keys.items,
         .estimate = 60,
-        .padding = .all(list_padding),
+        .padding = .{ .left = side, .right = side, .top = list_padding, .bottom = list_padding },
         .follow_end = true,
         .lead = @intFromBool(bar),
     });
     rs.scroll_id = rows.id;
     const last_box = c.rects.get(rows.id);
-    if (last_box) |box| self.column_w = @max(140, box.w - 2 * list_padding - @as(f32, if (sys.chat.avatars) 34 + 12 else 0));
+    if (last_box) |box| self.column_w = @max(140, box.w - 2 * side - @as(f32, if (sys.chat.avatars) 34 + 12 else 0));
 
     const msg_gap = self.customization.density.messageGap();
     const grp_gap = self.customization.density.groupGap();
-    const body_size = sys.scaleFont(14);
+    const body_size = sys.size(.message);
     const env = self.message_actions.env;
     const members = if (env) |e| e.members else &sample_people;
     const readers: std.AutoHashMapUnmanaged(usize, []const Text) = if (env == null) .empty else SeenBy.place(c.alloc(), rs.rows.rows.items, messages, self.worker.receipts.of(room.id), self.worker.rooms.ignored) catch .empty;
@@ -1783,20 +1784,20 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
                 defer top_bar.end();
                 // It stays once the beginning is reached, so that nothing below it moves.
                 if (self.reader.loading_older) {
-                    ui.text(c, self.t("Loading older messages…"), .{ .size = 13, .color = c.theme.muted });
+                    ui.text(c, self.t("Loading older messages…"), .{ .size = sys.size(.body), .color = c.theme.muted });
                 } else if (!show_load_older and !has_server_gap) {
-                    ui.text(c, self.t("Start of the stored history"), .{ .size = 12, .color = c.theme.muted });
+                    ui.text(c, self.t("Start of the stored history"), .{ .size = sys.size(.label), .color = c.theme.muted });
                 } else if (!show_load_older and self.backfill_action_id != null) {
-                    ui.text(c, self.t("Loading earlier messages…"), .{ .size = 13, .color = c.theme.muted });
-                } else if (design.link(c, if (show_load_older) self.t("Load older messages") else self.t("Load earlier messages"))) {
+                    ui.text(c, self.t("Loading earlier messages…"), .{ .size = sys.size(.body), .color = c.theme.muted });
+                } else if (design.link(c, sys, if (show_load_older) self.t("Load older messages") else self.t("Load earlier messages"))) {
                     rs.empty_loads = 0;
                     self.loadHistory(c, room.id);
                 }
                 continue;
             }
         ];
-        if (planned.day) |day| renderSectionDivider(c, sys.dayText(c, day), false, mention_color);
-        if (planned.unread) renderSectionDivider(c, self.t("New messages"), true, mention_color);
+        if (planned.day) |day| renderSectionDivider(c, sys, sys.dayText(c, day), false, mention_color);
+        if (planned.unread) renderSectionDivider(c, sys, self.t("New messages"), true, mention_color);
 
         const first = row_index == @intFromBool(bar);
         const top_pad: f32 = if (first or planned.day != null or planned.unread) 0 else if (planned.grouped) grp_gap else msg_gap;
@@ -1806,7 +1807,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
         switch (found.mark(row_index)) {
             .none => {},
             .match => item = item.bg(sys.tokens.warning.alpha(0.10)),
-            .active => item = item.bg(sys.tokens.warning.alpha(0.22)).border(sys.tokens.warning).borderW(2).rounded(design.radii.sm),
+            .active => item = item.bg(sys.tokens.warning.alpha(0.22)).border(sys.tokens.warning).borderW(2).rounded(sys.radius_sm),
         }
         if (m.pin) |pin| {
             self.viewPin(c, sys, room.id, members, messages, m, pin);
@@ -1839,7 +1840,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             const sender = ui.div(c).row().h(design.space.target_min).itemsCenter().control();
             const sender_hit = c.interact(sender.index, .{ .focusable = true });
             c.addA11y(sender.index, .button, name, "", false, true);
-            ui.text(c, name, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+            ui.text(c, name, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
             sender.end();
             if (sender_hit.clicked) self.moderation.open(c, m.sender);
             const status_label = switch (m.delivery) {
@@ -1850,9 +1851,9 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
                 // Under the message, with what can be done.
                 .failed => "",
             };
-            if (status_label.len > 0) ui.text(c, status_label, .{ .size = 11, .color = c.theme.muted });
+            if (status_label.len > 0) ui.text(c, status_label, .{ .size = sys.size(.caption), .color = c.theme.muted });
             if (m.edited and !m.redacted) {
-                ui.text(c, self.t("(edited)"), .{ .size = 11, .color = c.theme.muted });
+                ui.text(c, self.t("(edited)"), .{ .size = sys.size(.caption), .color = c.theme.muted });
             }
             if (m.encrypted and m.decrypted and m.trust_state != .verified and m.trust_state != .none) {
                 const trust_lbl = switch (m.trust_state) {
@@ -1912,12 +1913,15 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
     }
 
     if (!rs.list.following() and ui.scrollMax(c, rows.id) > 0) {
-        const jump_bar = ui.div(c).row().wFull().center().px(18).py(6).bg(c.theme.surface);
+        // Over the messages, so that they do not move when it comes and goes.
+        const edge = ui.div(c).wFull().h(0);
+        defer edge.end();
+        const jump_bar = ui.div(c).absolute().offset(0, -44).wFull().h(36).layer(1).row().center();
         const jump_label = if (rs.unread_below_count > 0)
             self.fmt(c, "Jump to latest ({d} new)", .{rs.unread_below_count})
         else
             self.t("Jump to latest");
-        if (ui.button(c, jump_label, .{ .size = 12, .focusable = true }).clicked) rs.list.scrollToEnd(c);
+        if (ui.button(c, jump_label, .{ .size = sys.size(.label), .focusable = true }).clicked) rs.list.scrollToEnd(c);
         jump_bar.end();
     }
 }
@@ -1933,24 +1937,24 @@ fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, 
     mark.end();
     const block = ui.div(c).row().w(0).grow().gap(8).itemsCenter().wrapRows(4);
     defer block.end();
-    ui.text(c, design.personName(c, members, m.sender), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
-    ui.text(c, if (pin.event_id == null) sys.t("changed the pinned messages.") else sys.t("pinned a message."), .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant });
-    ui.text(c, sys.chat.clock.time(c, m), .{ .size = 11, .color = tk.on_surface_variant });
+    ui.text(c, design.personName(c, members, m.sender), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
+    ui.text(c, if (pin.event_id == null) sys.t("changed the pinned messages.") else sys.t("pinned a message."), .{ .size = sys.size(.body), .color = tk.on_surface_variant });
+    ui.text(c, sys.chat.clock.time(c, m), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
     if (pin.event_id) |event_id| {
         const target: ?Inbox.Message = for (messages) |known| {
             if (std.mem.eql(u8, known.event_id orelse continue, event_id)) break known;
         } else null;
         if (target) |known| if (!known.redacted) {
             const quote = ui.div(c).maxW(320);
-            ui.text(c, design.clip(known.preview(c.alloc())), .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant, .truncate = .ellipsis });
+            ui.text(c, design.clip(known.preview(c.alloc())), .{ .size = sys.size(.body), .color = tk.on_surface_variant, .truncate = .ellipsis });
             quote.end();
         };
-        if (design.textLink(c, sys.t("Show message"), 12)) {
+        if (design.textLink(c, sys, sys.t("Show message"), .label)) {
             self.search.startJump(room_id, event_id);
             c.changed = true;
         }
     }
-    if (design.textLink(c, sys.t("All pinned messages"), 12)) self.openSide(c, .pinned);
+    if (design.textLink(c, sys, sys.t("All pinned messages"), .label)) self.openSide(c, .pinned);
 }
 
 pub fn initial(name: Text) Text {
@@ -2979,7 +2983,7 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     ui.text(c, switch (what) {
         .room => |room| design.clip(room.title),
         .section => |kind| sys.tr(kind.label()),
-    }, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
+    }, .{ .size = sys.size(.label), .weight = .medium, .truncate = .ellipsis });
 }
 
 /// A row of one line needs less around it than one of two.
@@ -3076,8 +3080,8 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
         defer heading.end();
         ui.access.describe(c, heading.index, .{ .role = .button, .label = c.print("{s} {s}, {d}", .{ if (is_folded) sys.t("Show") else sys.t("Fold"), sys.tr(section.label()), rooms.len }) });
         design.icon(c, if (is_folded) .chevron_right else .chevron_down, 12, tk.on_surface_variant);
-        ui.text(c, sys.tr(section.label()), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        ui.text(c, c.print("{d}", .{rooms.len}), .{ .size = 11, .color = tk.on_surface_variant });
+        ui.text(c, sys.tr(section.label()), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, c.print("{d}", .{rooms.len}), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         if (is_folded) {
             var unread: u64 = 0;
             var mentions: u64 = 0;
@@ -3087,7 +3091,7 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
                 unread += room.notification_count;
                 mentions += room.highlight_count;
             }
-            if (mentions > 0) design.badge(c, c.print("@{d}", .{mentions}), tk.mention, tk.on_mention, null) else if (unread > 0) design.badge(c, sys.fmt(c, "{d} new", .{unread}), tk.surface_highest, sys.theme.text, null) else if (marked) design.unreadDot(c, sys);
+            if (mentions > 0) design.badge(c, sys, c.print("@{d}", .{mentions}), tk.mention, tk.on_mention, null) else if (unread > 0) design.badge(c, sys, sys.fmt(c, "{d} new", .{unread}), tk.surface_highest, sys.theme.text, null) else if (marked) design.unreadDot(c, sys);
         }
         // Low priority is always last.
         const it = if (is_live and self.worker.ready and section.kind != .low_priority) ui.dragSourceWith(c, heading.index, Dragged.payload(section.kind), .{ .focusable = true }).interaction else c.interact(heading.index, .{ .focusable = true });
@@ -3516,9 +3520,17 @@ fn sidebarWidth(self: *const Workspace, c: *const ui.Context) f32 {
     return if (self.settings.compact_sidebar) 232 else if (c.size.w < 1100) 256 else design.space.sidebar_default;
 }
 
+/// The space at each side of the messages and the composer, at least `least`.
+fn readingMargin(self: *const Workspace, c: *const ui.Context, least: f32) f32 {
+    const around = if (c.size.w < design.space.compact_breakpoint) 0 else design.space.rail + self.sidebarWidth(c) + if (self.sidePlace(c) == .beside) self.sidePanelWidth(c) else 0;
+    return @max(least, @round((c.size.w - around - design.space.reading_max) / 2));
+}
+
 fn sidePanelWidth(self: *const Workspace, c: *const ui.Context) f32 {
     const is_wide = self.side_panel_tab == .threads or self.side_panel_tab == .files;
-    return if (is_wide and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
+    const width = if (is_wide and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
+    // Larger text needs more of it, first of all the tabs.
+    return @round(width * std.math.clamp(self.customization.font_scale, 1, 1.25));
 }
 
 /// Where the side panel is: beside the conversation, over a part of it, or in its place.
@@ -3603,9 +3615,9 @@ fn shortcutRow(c: *ui.Context, sys: design.System, kind: design.Icon, color: ui.
     ui.access.describe(c, row.index, .{ .role = .button, .label = if (value) |text| c.print("{s}, {s}", .{ label, text }) else label });
     design.icon(c, kind, 16, color);
     const words = ui.div(c).row().grow().minW(0);
-    ui.text(c, label, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
+    ui.text(c, label, .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
     words.end();
-    if (value) |text| ui.text(c, text, .{ .size = 12, .color = tk.on_surface_variant }) else design.icon(c, if (sys.rtl) .chevron_left else .chevron_right, 14, tk.on_surface_variant);
+    if (value) |text| ui.text(c, text, .{ .size = sys.size(.label), .color = tk.on_surface_variant }) else design.icon(c, if (sys.rtl) .chevron_left else .chevron_right, 14, tk.on_surface_variant);
     const it = c.interact(row.index, .{ .focusable = true });
     if (it.clicked) c.changed = true;
     return it.clicked;
@@ -3617,10 +3629,10 @@ fn viewInviteField(self: *Workspace, c: *ui.Context, sys: design.System, room: I
     const row = ui.div(c).row().wFull().gap(8).itemsCenter();
     defer row.end();
     const box = ui.div(c).w(0).grow().minW(0);
-    const entered = ui.textField(c, &self.invite_input, .{ .label = sys.t("Invite to room"), .placeholder = "@user:server.org", .width = .fill, .size = 13 }).submitted;
+    const entered = ui.textField(c, &self.invite_input, .{ .label = sys.t("Invite to room"), .placeholder = "@user:server.org", .width = .fill, .size = sys.size(.body) }).submitted;
     box.end();
     self.trackEditId(self.invite_input.last_id);
-    const pressed = ui.button(c, if (self.invite_action_id != null) sys.t("Inviting…") else sys.t("Invite"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked;
+    const pressed = ui.button(c, if (self.invite_action_id != null) sys.t("Inviting…") else sys.t("Invite"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked;
     if (!entered and !pressed or self.invite_action_id != null) return;
     const target = std.mem.trim(u8, self.invite_input.text(), " \t\r\n");
     if (target.len == 0) return;
@@ -3652,9 +3664,9 @@ fn viewSidePanel(
     if (place == .over) panel = panel.border(tk.outline_variant).borderW(1).shadowLg();
     defer panel.end();
 
-    // Tabs, as high as the room header
+    // Tabs, as high as the room header if the font leaves them room in one row
     {
-        const hdr = ui.div(c).row().wFull().h(48).px(8).itemsCenter().gap(if (place == .page) 2 else 4).bg(tk.surface_low);
+        const hdr = ui.div(c).row().wFull().px(8).py(if (place == .page) 9 else 11).itemsCenter().gap(if (place == .page) 2 else 4).wrapRows(2).bg(tk.surface_low);
         if (place == .page and design.backButton(c, sys, "sp-back", true, "")) self.closePage(c);
         if (design.tabButton(c, "sp-details", sys.t("Details"), self.side_panel_tab == .details, sys)) self.side_panel_tab = .details;
         if (design.tabButton(c, "sp-members", sys.t("Members"), self.side_panel_tab == .members, sys)) self.side_panel_tab = .members;
@@ -3715,14 +3727,14 @@ fn viewSidePanel(
                     defer head.end();
                     design.roomIcon(c, sys, room.encrypted, room.is_call, 16);
                     const name = ui.div(c).column().grow().minW(0);
-                    ui.text(c, room.title, .{ .size = sys.scaleFont(16), .weight = .bold, .truncate = .ellipsis });
+                    ui.text(c, room.title, .{ .size = sys.size(.title), .weight = .bold, .truncate = .ellipsis });
                     name.end();
                     if (is_preview) design.statusChip(c, sys, sys.t("Preview"), .neutral) else if (room.joined_member_count > 0) design.statusChip(c, sys, sys.count(c, room.joined_member_count, "1 member", "{d} members"), .neutral);
                 }
                 // The ID tells people nothing. The menu of the room copies it.
-                if (room.aliases.len > 0) ui.text(c, design.clip(room.aliases[0]), .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                if (room.aliases.len > 0) ui.text(c, design.clip(room.aliases[0]), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .truncate = .ellipsis });
                 const topic = if (is_preview) sampleTopic(room.id) orelse "" else room.topic;
-                if (topic.len > 0) ui.text(c, design.clipTo(topic, 500), .{ .size = 12, .wrap = true, .max_lines = 6 });
+                if (topic.len > 0) ui.text(c, design.clipTo(topic, 500), .{ .size = sys.size(.label), .wrap = true, .max_lines = 6 });
             }
 
             if (!is_preview) self.viewInviteField(c, sys, room);
@@ -3756,7 +3768,7 @@ fn viewSidePanel(
             const label = if (leaving) sys.t("Leaving…") else sys.t("Leave room");
             ui.access.describe(c, leave.index, .{ .role = .button, .label = label, .enabled = !leaving });
             design.icon(c, .log_out, 15, tk.@"error");
-            ui.text(c, label, .{ .size = 13, .weight = .semibold, .color = tk.@"error" });
+            ui.text(c, label, .{ .size = sys.size(.body), .weight = .semibold, .color = tk.@"error" });
             leave.end();
             if (c.interact(leave.index, .{ .focusable = true }).clicked and !leaving) {
                 if (self.worker.leaveRoom(room.id)) |aid| {
@@ -3768,23 +3780,23 @@ fn viewSidePanel(
         },
         .members => {
             self.are_members_drawn = true;
-            ui.text(c, sys.t("Room members"), .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("Room members"), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant });
             if (is_preview) {
                 const sample_members = [_][3][]const u8{
                     .{ "ER", "Morgan", "@elena:zatrix.dev" },
                     .{ "MV", "Sam", "@mvance:matrix.org" },
                     .{ "ST", "Kim", "@sora:zatrix.dev" },
-                    .{ initial(user_id), user_id, sys.t("You") },
+                    .{ initial(user_id), sys.t("You (signed in)"), user_id },
                 };
                 for (sample_members) |m| {
                     ui.key(c, m[1]);
                     const row = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
                     const av = ui.div(c).size(28, 28).rounded(sys.radius).bg(tk.surface_high).center();
-                    ui.text(c, m[0], .{ .size = 10, .weight = .bold });
+                    ui.text(c, m[0], .{ .size = sys.size(.caption), .weight = .bold });
                     av.end();
                     const col = ui.div(c).column().grow().gap(1);
-                    ui.text(c, m[1], .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-                    ui.text(c, m[2], .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                    ui.text(c, m[1], .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
+                    ui.text(c, m[2], .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
                     col.end();
                     row.end();
                 }
@@ -3800,8 +3812,8 @@ fn viewSidePanel(
                 if (presence) |entry| Presence.mark(c, sys, entry.presence, 28);
                 av.end();
                 const col = ui.div(c).column().grow().minW(0).gap(1);
-                ui.text(c, user_id, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-                ui.text(c, sys.t("You (signed in)"), .{ .size = 11, .color = tk.on_surface_variant });
+                ui.text(c, sys.t("You (signed in)"), .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
+                ui.text(c, user_id, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
                 col.end();
                 if (self.moderation.badgeOf(c, sys, user_id)) |badge| Moderation.roleChip(c, sys, badge);
                 row.end();
@@ -3809,11 +3821,11 @@ fn viewSidePanel(
                 own.end();
 
                 const inspected_rect = c.rects.get(self.inspected_box);
-                var others: Moderation.Others = .init(c, room.members, user_id, .{
+                var others: Moderation.Others = .init(c, sys, room.members, user_id, .{
                     .box = scroll,
                     .gap = panel_gap,
                     // The padding, and the buttons with the gap before them.
-                    .around = 2 * 8 + if (crypto_ready) 6 + design.lineHeight(c, 11, .medium) + 11 else 0,
+                    .around = 2 * 8 + if (crypto_ready) 6 + design.lineHeight(c, sys, .caption, .medium) + sys.size(.caption) else 0,
                     .focus = self.member_focus,
                     .larger = if (self.inspected_devices) |insp| .{ .user_id = insp.user_id, .height = if (inspected_rect) |rect| rect.h else null } else null,
                 });
@@ -3823,11 +3835,11 @@ fn viewSidePanel(
                     if (Moderation.person(c, sys, &self.avatars, member.user_id, member.display_name, self.moderation.badgeOf(c, sys, member.user_id))) self.moderation.open(c, member.user_id);
                     if (crypto_ready) {
                         const act_row = ui.div(c).row().wFull().gap(6);
-                        if (ui.button(c, sys.t("Verify"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                        if (ui.button(c, sys.t("Verify"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
                             self.verification.start(&self.worker, .{ .request_room_verification = .{ .user_id = member.user_id, .room_id = room.id } });
                             c.changed = true;
                         }
-                        if (ui.button(c, sys.t("Devices"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                        if (ui.button(c, sys.t("Devices"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
                             self.readDevices(member.user_id, .ofRoom(room.id));
                             c.changed = true;
                         }
@@ -3840,21 +3852,21 @@ fn viewSidePanel(
                             c.node(mcard.index).layout_dependent = true;
                             design.hLine(c, tk.outline_variant);
                             if (insp.devices.len == 0) {
-                                ui.text(c, sys.t("No devices reported."), .{ .size = 11, .color = tk.on_surface_variant });
+                                ui.text(c, sys.t("No devices reported."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
                             } else {
                                 for (insp.devices) |dev| {
                                     ui.key(c, c.print("dev:{s}", .{dev.device_id}));
                                     const drow = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
-                                    ui.text(c, dev.name(), .{ .size = 11, .truncate = .ellipsis });
+                                    ui.text(c, dev.name(), .{ .size = sys.size(.caption), .truncate = .ellipsis });
                                     Devices.trustChip(c, sys, dev.trust());
                                     drow.end();
-                                    if (ui.button(c, if (dev.blocked) sys.t("Unblock") else sys.t("Block device"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                                    if (ui.button(c, if (dev.blocked) sys.t("Unblock") else sys.t("Block device"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
                                         _ = self.submitFrom(.ofRoom(room.id), .{ .set_device_trust = .{ .user_id = member.user_id, .device_id = dev.device_id, .trust = if (dev.blocked) .unset else .blacklisted } });
                                         c.changed = true;
                                     }
-                                    if (dev.failed) ui.text(c, sys.t("That did not work. Try again."), .{ .size = 11, .color = tk.warning, .wrap = true });
+                                    if (dev.failed) ui.text(c, sys.t("That did not work. Try again."), .{ .size = sys.size(.caption), .color = tk.warning, .wrap = true });
                                 }
-                                ui.text(c, sys.t("A blocked device gets no new message keys from you. It can still read what it already received."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                                ui.text(c, sys.t("A blocked device gets no new message keys from you. It can still read what it already received."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
                             }
                         }
                     }
@@ -3863,7 +3875,7 @@ fn viewSidePanel(
                 }
                 if (self.managed_id == null) self.moderation.others(c, sys);
                 if (others.rows.heights.len == 0) {
-                    ui.text(c, sys.t("Other room members are not listed here yet."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                    ui.text(c, sys.t("Other room members are not listed here yet."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
                 }
             }
         },
@@ -3872,15 +3884,15 @@ fn viewSidePanel(
             self.renderTransferBar(c, io, sys, true);
         },
         .pinned => {
-            ui.text(c, sys.t("Pinned messages"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("Pinned messages"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant });
             if (is_preview) {
                 const card = design.sectionCard(c, sys);
-                ui.text(c, "Pinned in Zatrix design", .{ .size = 12, .weight = .semibold });
-                ui.text(c, "Compare Mono, Paper and Cobalt before the release.", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+                ui.text(c, "Pinned in Zatrix design", .{ .size = sys.size(.label), .weight = .semibold });
+                ui.text(c, "Compare Mono, Paper and Cobalt before the release.", .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
                 card.end();
             } else if (room.pinned_event_ids.len == 0) {
                 const card = design.sectionCard(c, sys);
-                ui.text(c, sys.t("No pinned messages in this room."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+                ui.text(c, sys.t("No pinned messages in this room."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
                 card.end();
             } else {
                 for (room.pinned_event_ids) |eid| {
@@ -3897,8 +3909,8 @@ fn viewSidePanel(
                     }
                     const hdr = ui.div(c).row().wFull().itemsCenter().gap(2);
                     const who = ui.div(c).column().grow().minW(0).gap(1);
-                    ui.text(c, if (found) |msg| design.personName(c, room.members, msg.sender) else eid, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-                    if (found) |msg| ui.text(c, msg.time, .{ .size = 11, .color = tk.on_surface_variant });
+                    ui.text(c, if (found) |msg| design.personName(c, room.members, msg.sender) else eid, .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
+                    if (found) |msg| ui.text(c, msg.time, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
                     who.end();
                     if (design.iconButton(c, "pin-show", .go_to, false, sys, sys.t("Show message"))) {
                         self.side_page = false;
@@ -3914,9 +3926,9 @@ fn viewSidePanel(
                     };
                     hdr.end();
                     if (found) |msg|
-                        ui.text(c, msg.preview(c.alloc()), .{ .size = 12, .color = sys.theme.text, .wrap = true })
+                        ui.text(c, msg.preview(c.alloc()), .{ .size = sys.size(.label), .color = sys.theme.text, .wrap = true })
                     else
-                        ui.text(c, sys.t("This message is older than the loaded ones."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+                        ui.text(c, sys.t("This message is older than the loaded ones."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
                     card.end();
                 }
             }
@@ -3940,7 +3952,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     c.focusable_ids.clearRetainingCapacity();
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
     defer backdrop.end();
-    const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
+    const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(sys.radius_md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
     defer modal.end();
 
     const bar = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8);
@@ -3952,8 +3964,8 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     if (query_hash != self.overlay_hash) self.overlay_room = null;
     self.overlay_hash = query_hash;
     var moved = false;
-    const title_height = @max(14, design.lineHeight(c, 13, .medium));
-    const counted_height = @max(title_height, design.badgeHeight(c));
+    const title_height = @max(14, design.lineHeight(c, sys, .body, .medium));
+    const counted_height = @max(title_height, design.badgeHeight(c, sys));
     var matches: std.ArrayList(*const Inbox.Room) = .empty;
     var heights: std.ArrayList(f32) = .empty;
     var index: ?usize = null;
@@ -3970,7 +3982,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
         index = ((index orelse 0) + if (key == .up) count - 1 else 1) % count;
         moved = true;
     };
-    const field = ui.textField(c, &self.overlay_query, .{ .placeholder = if (forward == null) sys.t("Go to a room…") else sys.t("Forward to a room…"), .width = .fill, .size = 13 });
+    const field = ui.textField(c, &self.overlay_query, .{ .placeholder = if (forward == null) sys.t("Go to a room…") else sys.t("Forward to a room…"), .width = .fill, .size = sys.size(.body) });
     self.trackEditId(self.overlay_query.last_id);
     if (design.iconButton(c, "qs-close", .close, false, sys, sys.t("Close (Escape)"))) {
         self.quick_switcher_open = false;
@@ -3978,7 +3990,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     bar.end();
     if (forward) |f| if (f.encrypted) {
         const note = ui.div(c).wFull().px(12).pb(8);
-        ui.text(c, sys.t("This message is encrypted. In a room without a lock, the server can read it."), .{ .size = 11, .color = tk.warning, .wrap = true });
+        ui.text(c, sys.t("This message is encrypted. In a room without a lock, the server can read it."), .{ .size = sys.size(.caption), .color = tk.warning, .wrap = true });
         note.end();
     };
     design.hLine(c, tk.outline_variant);
@@ -4003,12 +4015,12 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
         const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).bg(if (current) tk.surface_highest else tk.surface_low).hover(tk.surface_high).control();
         if (moved and current) scrollIntoView(c, list, row);
         if (room.is_call) Rtc.RtcRoomBadge.icon(c, .call_room, 14, tk.on_surface_variant) else design.icon(c, if (room.encrypted) .lock else .tag, 14, if (room.encrypted) tk.lock else tk.on_surface_variant);
-        ui.text(c, room.title, .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
+        ui.text(c, room.title, .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
         ui.spacer(c);
         if (room.highlight_count > 0) {
-            design.badge(c, c.print("@ {d}", .{room.highlight_count}), tk.mention, tk.on_mention, null);
+            design.badge(c, sys, c.print("@ {d}", .{room.highlight_count}), tk.mention, tk.on_mention, null);
         } else if (room.notification_count > 0) {
-            design.badge(c, c.print("{d}", .{room.notification_count}), tk.surface_high, sys.theme.text, tk.outline_variant);
+            design.badge(c, sys, c.print("{d}", .{room.notification_count}), tk.surface_high, sys.theme.text, tk.outline_variant);
         } else if (room.marked_unread) design.unreadDot(c, sys);
         row.end();
         if (LongList.hasFocus(c, row.index)) self.overlay_focus = std.hash.Wyhash.hash(0, room.id);
@@ -4030,7 +4042,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
         }
     }
     if (count == 0) {
-        ui.text(c, sys.t("No matching rooms"), .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("No matching rooms"), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
     }
     list.end();
 }
@@ -4051,12 +4063,12 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
     c.focusable_ids.clearRetainingCapacity();
     const backdrop = ui.div(c).fixed().sizeFull().bg(ui.Color.black.alpha(0.55)).layer(10).itemsCenter().pt(80).px(16).occlude();
     defer backdrop.end();
-    const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
+    const modal = ui.div(c).column().w(@min(500, c.size.w - 32)).rounded(sys.radius_md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip().occlude();
     defer modal.end();
 
-    const Cmd = struct { label: []const u8, hint: []const u8, id: usize };
+    const Cmd = struct { label: []const u8, hint: []const u8, id: usize, is_key: bool = false };
     const cmds = [_]Cmd{
-        .{ .label = sys.t("Open settings"), .hint = sys.keys(","), .id = 0 },
+        .{ .label = sys.t("Open settings"), .hint = sys.keys(","), .id = 0, .is_key = true },
         .{ .label = sys.t("Next theme"), .hint = sys.t("Theme"), .id = 1 },
         .{ .label = sys.t("Open rooms and Spaces"), .hint = sys.t("Spaces"), .id = 2 },
         .{ .label = sys.t("Media and files"), .hint = sys.t("Media"), .id = 3 },
@@ -4065,7 +4077,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
         .{ .label = sys.t("Open threads"), .hint = sys.t("Threads"), .id = 6 },
         .{ .label = sys.t("Clear room filters"), .hint = sys.t("Filter"), .id = 7 },
         .{ .label = sys.t("Search messages"), .hint = sys.t("All rooms"), .id = 8 },
-        .{ .label = sys.t("Find in this room"), .hint = sys.keys("F"), .id = 11 },
+        .{ .label = sys.t("Find in this room"), .hint = sys.keys("F"), .id = 11, .is_key = true },
         .{ .label = sys.t("Export chat…"), .hint = sys.t("File"), .id = 12 },
         .{ .label = sys.t("Create poll…"), .hint = sys.t("Room"), .id = 13 },
         .{ .label = sys.t("Share location…"), .hint = sys.t("Room"), .id = 14 },
@@ -4098,7 +4110,7 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
 
     const bar = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8);
     design.icon(c, .search, 16, tk.on_surface_variant);
-    const field = ui.textField(c, &self.command_query, .{ .placeholder = sys.t("Type a command…"), .width = .fill, .size = 13 });
+    const field = ui.textField(c, &self.command_query, .{ .placeholder = sys.t("Type a command…"), .width = .fill, .size = sys.size(.body) });
     self.trackEditId(self.command_query.last_id);
     if (design.iconButton(c, "cp-close", .close, false, sys, sys.t("Close (Escape)"))) {
         self.command_palette_open = false;
@@ -4112,8 +4124,10 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
         ui.key(c, c.print("cmd:{d}", .{cmd.id}));
         const row = ui.div(c).row().wFull().px(10).py(8).itemsCenter().justifyBetween().rounded(sys.radius).bg(if (current) tk.surface_highest else tk.surface_low).hover(tk.surface_high).control();
         if (moved and current) scrollIntoView(c, list, row);
-        ui.text(c, cmd.label, .{ .size = 13, .weight = .medium });
-        design.kbdTag(c, sys, cmd.hint);
+        const label = ui.div(c).row().grow().minW(0);
+        ui.text(c, cmd.label, .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
+        label.end();
+        if (cmd.is_key) design.kbdTag(c, sys, cmd.hint) else ui.text(c, cmd.hint, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         row.end();
         ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ cmd.label, cmd.hint }), .selected = current });
         if (c.interact(row.index, .{ .focusable = true }).clicked or (field.submitted and current)) {
@@ -4355,8 +4369,8 @@ fn canEncrypt(self: *Workspace) bool {
 /// A direct chat tells how the other person is under its name.
 fn headerTitle(c: *ui.Context, sys: design.System, title: Text, presence: ?Inbox.Presence.Entry) void {
     const column = if (presence != null) ui.div(c).column().grow().minW(0) else null;
-    ui.text(c, title, .{ .weight = .semibold, .size = sysFont(sys, 14), .truncate = .ellipsis });
-    if (presence) |entry| Presence.line(c, sys, entry, 11);
+    ui.text(c, title, .{ .weight = .semibold, .size = sys.size(.message), .truncate = .ellipsis });
+    if (presence) |entry| Presence.line(c, sys, entry, .caption);
     if (column) |box| box.end();
 }
 
@@ -5214,12 +5228,12 @@ fn viewPages(
                 const name = ui.div(c).row().grow().minW(0).h(32).gap(8).itemsCenter().rounded(system.radius).hover(tk.surface_high).control().tooltip(system.t("Space overview"), .{});
                 ui.access.describe(c, name.index, .{ .role = .button, .label = system.t("Space overview"), .selected = is_on });
                 if (selected_space.avatar_url) |url| self.avatars.space(c, system, url, selected_space.title, 22) else design.icon(c, .spaces, 16, tk.on_surface_variant);
-                ui.text(c, design.clip(selected_space.title), .{ .size = system.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+                ui.text(c, design.clip(selected_space.title), .{ .size = system.size(.message), .weight = .semibold, .truncate = .ellipsis });
                 name.end();
                 if (c.interact(name.index, .{ .focusable = true }).clicked) self.toggleOverview(selected_space);
             } else {
                 const name = ui.div(c).row().grow().minW(0);
-                ui.text(c, system.t("Home"), .{ .size = system.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+                ui.text(c, system.t("Home"), .{ .size = system.size(.message), .weight = .semibold, .truncate = .ellipsis });
                 name.end();
             }
             if (!compact and !self.settings.compact_sidebar and design.kbdButton(c, "sb-qs", system.keys("K"), system, system.fmt(c, "Quick switcher ({s})", .{system.keys("K")}))) {
@@ -5248,6 +5262,12 @@ fn viewPages(
                 defer pills.end();
                 for ([_]RoomFilter{ .unread, .direct, .rooms, .mentions }, [_]Text{ system.t("Unreads"), system.t("People"), system.t("Rooms"), system.t("Mentions") }) |filter, label| {
                     ui.key(c, c.print("filter:{t}", .{filter}));
+                    // They share the width, so that they fit on one line.
+                    const pill: u32 = @intCast(c.nodes.items.len);
+                    defer {
+                        c.node(pill).style.grow = 1;
+                        c.node(pill).style.padding = .xy(5, 0);
+                    }
                     if (design.listPill(c, system, label, self.room_filter == filter)) self.room_filter = if (self.room_filter == filter) .all else filter;
                 }
             }
@@ -5265,8 +5285,8 @@ fn viewPages(
         if (shown.len == 0) {
             if (session != null and space == null and self.room_filter == .direct and self.query.text().len == 0) {
                 const empty = ui.div(c).column().wFull().p(16).itemsCenter().gap(10);
-                ui.text(c, system.t("No direct messages yet"), .{ .size = 12, .weight = .semibold });
-                if (ui.button(c, system.t("Start one"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked) self.new_message.open(c, "");
+                ui.text(c, system.t("No direct messages yet"), .{ .size = system.size(.label), .weight = .semibold });
+                if (ui.button(c, system.t("Start one"), .{ .variant = .primary, .size = system.size(.label), .focusable = true }).clicked) self.new_message.open(c, "");
                 empty.end();
             } else if (rooms.len > 0) {
                 if (OnboardingEmpty.emptyFilter(c, system, system.t("No matching rooms"), system.t("Nothing matches the search and the filters."), system.t("Clear filters"))) {
@@ -5278,7 +5298,7 @@ fn viewPages(
                 }
             } else if (self.worker.rooms.items.len == 0 and self.worker.isBusy() and !self.worker.ready) {
                 const skel = ui.div(c).column().wFull().p(6).gap(6);
-                ui.text(c, system.t("Loading rooms…"), .{ .size = 12, .color = c.theme.muted });
+                ui.text(c, system.t("Loading rooms…"), .{ .size = system.size(.label), .color = c.theme.muted });
                 design.skeletonRoomRow(c, "skel-0", system, 1.0);
                 design.skeletonRoomRow(c, "skel-1", system, 0.72);
                 design.skeletonRoomRow(c, "skel-2", system, 0.48);
@@ -5286,8 +5306,8 @@ fn viewPages(
             } else {
                 const empty = ui.div(c).column().wFull().p(16).itemsCenter().gap(6);
                 design.icon(c, .inbox, 20, tk.on_surface_variant);
-                ui.text(c, system.t("No rooms yet"), .{ .size = 12, .weight = .semibold, .color = system.theme.text });
-                ui.text(c, system.t("Join a room or write to someone, and it shows here."), .{ .size = 11, .color = c.theme.muted, .wrap = true, .text_align = .center });
+                ui.text(c, system.t("No rooms yet"), .{ .size = system.size(.label), .weight = .semibold, .color = system.theme.text });
+                ui.text(c, system.t("Join a room or write to someone, and it shows here."), .{ .size = system.size(.caption), .color = c.theme.muted, .wrap = true, .text_align = .center });
                 empty.end();
             }
         }
@@ -5304,7 +5324,7 @@ fn viewPages(
             design.hLine(c, tk.outline_variant);
             const strip = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(6).bg(tk.surface_lowest);
             design.icon(c, if (self.worker.isConnectionLost()) .wifi_off else .warning, 13, sync_dot);
-            if (design.textLink(c, system.t("Connection details"), 11)) self.openSettings(c, .connection);
+            if (design.textLink(c, system, system.t("Connection details"), .caption)) self.openSettings(c, .connection);
             strip.end();
         }
         design.hLine(c, tk.outline_variant);
@@ -5335,8 +5355,8 @@ fn viewPages(
                 }
                 {
                     const info = ui.div(c).column().grow().minW(0).gap(1);
-                    ui.text(c, design.clip(design.localpart(user_id)), .{ .size = 13, .weight = .semibold, .color = system.theme.text, .truncate = .ellipsis });
-                    ui.text(c, if (presence) |entry| Presence.messageOf(entry) orelse status_label else status_label, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                    ui.text(c, design.clip(design.localpart(user_id)), .{ .size = system.size(.body), .weight = .semibold, .color = system.theme.text, .truncate = .ellipsis });
+                    ui.text(c, if (presence) |entry| Presence.messageOf(entry) orelse status_label else status_label, .{ .size = system.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
                     info.end();
                 }
                 if (has_news) design.countBadge(c, system, others.unread, others.mentions);
@@ -5577,7 +5597,7 @@ fn viewPages(
     {
         const tight_header = side_place == .beside and c.size.w < 1200;
         const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact or tight_header) 6 else 12).px(if (compact or tight_header) 10 else 16).bg(tk.surface_lowest);
-        if (compact and design.link(c, system.t("Rooms"))) self.show_room = false;
+        if (compact and design.link(c, system, system.t("Rooms"))) self.show_room = false;
         const presence = if (session == null) null else if (Presence.partner(room)) |other| self.worker.presenceOf(other) else null;
         const crypto_status = self.worker.crypto.getStatus();
         const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
@@ -5595,7 +5615,7 @@ fn viewPages(
                 ui.div(c).w(1).h(16).bg(tk.surface_highest).end();
                 // The name of the room comes first where both do not fit.
                 const topic_wrap = ui.div(c).row().w(0).grow().minW(0).itemsCenter().clip();
-                ui.text(c, room_status, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.text(c, room_status, .{ .size = system.size(.label), .color = tk.on_surface_variant, .truncate = .ellipsis });
                 topic_wrap.end();
             }
             left.end();
@@ -5619,7 +5639,7 @@ fn viewPages(
                         system.t("Syncing…")
                     else
                         system.t("Online");
-                    ui.text(c, metric, .{ .size = 11, .color = tk.on_surface_variant });
+                    ui.text(c, metric, .{ .size = system.size(.caption), .color = tk.on_surface_variant });
                     status_grp.end();
                 }
                 if (session != null) self.viewKnockBadge(c, system, room.id);
@@ -5732,7 +5752,7 @@ fn viewPages(
                 if (r.contains(drag_pt)) {
                     const drop_bar = ui.div(c).row().wFull().px(18).py(6).itemsCenter().gap(8).bg(tk.primary_container);
                     design.icon(c, .paperclip, 14, tk.on_primary_container);
-                    ui.text(c, system.t("Drop the file to attach it"), .{ .size = 12, .weight = .medium, .color = tk.on_primary_container });
+                    ui.text(c, system.t("Drop the file to attach it"), .{ .size = system.size(.label), .weight = .medium, .color = tk.on_primary_container });
                     drop_bar.end();
                 }
             }
@@ -5741,7 +5761,7 @@ fn viewPages(
 
     // Composer
     ui.key(c, "ws-composer");
-    const composer = ui.div(c).column().wFull().px(if (compact) 12 else 18).py(10).gap(6).bg(tk.surface_low);
+    const composer = ui.div(c).column().wFull().px(self.readingMargin(c, if (compact) 12 else 18)).py(10).gap(6).bg(tk.surface_low);
     self.composer_id = c.node(composer.index).id;
     defer composer.end();
     const crypto_status = self.worker.crypto.getStatus();
@@ -5754,9 +5774,9 @@ fn viewPages(
         }
         const typers = typing.items;
         if (typers.len == 1) {
-            ui.text(c, system.fmt(c, "{s} is typing…", .{typers[0]}), .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, system.fmt(c, "{s} is typing…", .{typers[0]}), .{ .size = system.size(.caption), .color = tk.on_surface_variant });
         } else if (typers.len > 1) {
-            ui.text(c, system.fmt(c, "{d} people are typing…", .{typers.len}), .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, system.fmt(c, "{d} people are typing…", .{typers.len}), .{ .size = system.size(.caption), .color = tk.on_surface_variant });
         }
     }
 
@@ -5767,11 +5787,11 @@ fn viewPages(
     self.message_actions.failures(c, system);
     const is_transfer = if (self.action_notice) |notice| notice.is_transfer else false;
     if (!is_transfer) if (self.noticeAt(.ofRoom(room.id))) |msg| {
-        ui.text(c, msg, .{ .size = 11, .color = if (self.action_notice.?.kind == .failed) tk.warning else tk.on_surface_variant, .wrap = true });
+        ui.text(c, msg, .{ .size = system.size(.caption), .color = if (self.action_notice.?.kind == .failed) tk.warning else tk.on_surface_variant, .wrap = true });
     };
 
     if (session == null) {
-        ui.text(c, if (room.encrypted) system.t("Encrypted rooms are read only until encryption is ready.") else system.t("Preview mode. Sign in to send messages."), .{ .size = 12, .color = c.theme.muted, .wrap = true });
+        ui.text(c, if (room.encrypted) system.t("Encrypted rooms are read only until encryption is ready.") else system.t("Preview mode. Sign in to send messages."), .{ .size = system.size(.label), .color = c.theme.muted, .wrap = true });
     } else if (room.tombstone) |stone| {
         self.viewReplaced(c, system, shown_now.rooms, room, stone);
     } else if (room.encrypted and !can_send_encrypted) {
@@ -5780,39 +5800,39 @@ fn viewPages(
             const size_str = MediaFiles.formatBytes(&size_buf, att.size);
             const bar = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(8).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
             design.icon(c, .paperclip, 14, tk.warning);
-            ui.text(c, c.print("{s} ({s}, {s})", .{ att.filename, @tagName(att.msgtype), size_str }), .{ .size = 12, .truncate = .ellipsis });
+            ui.text(c, c.print("{s} ({s}, {s})", .{ att.filename, @tagName(att.msgtype), size_str }), .{ .size = system.size(.label), .truncate = .ellipsis });
             ui.spacer(c);
-            if (ui.button(c, system.t("Remove"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            if (ui.button(c, system.t("Remove"), .{ .variant = .ghost, .size = system.size(.caption), .focusable = true }).clicked) {
                 self.clearStagedAttachment();
                 c.changed = true;
             }
             bar.end();
         }
         if (self.staged_notice) |msg| {
-            ui.text(c, msg, .{ .size = 11, .color = tk.warning, .wrap = true });
+            ui.text(c, msg, .{ .size = system.size(.caption), .color = tk.warning, .wrap = true });
         }
         if (!Inbox.Crypto.enabled) {
-            ui.text(c, system.t("Encrypted rooms are read only until encryption is ready."), .{ .size = 12, .color = c.theme.muted, .wrap = true });
+            ui.text(c, system.t("Encrypted rooms are read only until encryption is ready."), .{ .size = system.size(.label), .color = c.theme.muted, .wrap = true });
         } else if (crypto_status == .locked) {
             const lock_row = ui.div(c).row().wFull().itemsCenter().gap(10);
-            ui.text(c, system.t("The system keyring is locked. Unlock it to send encrypted messages."), .{ .size = 12, .color = tk.warning, .wrap = true });
-            if (design.link(c, system.t("Retry"))) {
+            ui.text(c, system.t("The system keyring is locked. Unlock it to send encrypted messages."), .{ .size = system.size(.label), .color = tk.warning, .wrap = true });
+            if (design.link(c, system, system.t("Retry"))) {
                 self.worker.retry();
                 c.changed = true;
             }
             lock_row.end();
         } else if (crypto_status == .closed) {
-            ui.text(c, system.t("Opening the encryption keys…"), .{ .size = 12, .color = c.theme.muted });
+            ui.text(c, system.t("Opening the encryption keys…"), .{ .size = system.size(.label), .color = c.theme.muted });
         } else {
-            ui.text(c, system.t("The encryption keys of this device cannot be opened. Encrypted rooms stay read only."), .{ .size = 12, .color = tk.@"error", .wrap = true });
+            ui.text(c, system.t("The encryption keys of this device cannot be opened. Encrypted rooms stay read only."), .{ .size = system.size(.label), .color = tk.@"error", .wrap = true });
         }
     } else if (self.draftEntryAlloc(room.id) catch null) |draft| {
         if (self.worker.storage_failed) {
-            ui.text(c, system.t("The local storage cannot be opened, so messages cannot be sent."), .{ .size = 12, .color = tk.@"error" });
+            ui.text(c, system.t("The local storage cannot be opened, so messages cannot be sent."), .{ .size = system.size(.label), .color = tk.@"error" });
         } else if (self.send_error) {
-            ui.text(c, system.t("Could not send the message. Try again."), .{ .size = 12, .color = tk.@"error" });
+            ui.text(c, system.t("Could not send the message. Try again."), .{ .size = system.size(.label), .color = tk.@"error" });
         } else if (self.staged_notice) |msg| {
-            ui.text(c, msg, .{ .size = 11, .color = tk.warning, .wrap = true });
+            ui.text(c, msg, .{ .size = system.size(.caption), .color = tk.warning, .wrap = true });
         }
 
         if (self.staged_attachment) |att| {
@@ -5825,17 +5845,17 @@ fn viewPages(
             const picture_key = stagedKey(c, att.id);
             const picture_size = if (att.preview()) |bytes| ui.imageSize(c, picture_key, bytes) else null;
             if (picture_size) |size| {
-                _ = ui.image(c, .{ .key = picture_key, .bytes = att.preview().?, .box = ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), 120, 72), .radius = design.radii.sm });
+                _ = ui.image(c, .{ .key = picture_key, .bytes = att.preview().?, .box = ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), 120, 72), .radius = system.radius_sm });
             } else if (att.voice == null) design.icon(c, if (att.msgtype == .image or att.msgtype == .video) .image else .file_text, 14, tk.on_surface_variant);
             if (att.voice) |voice| {
                 self.playback.viewOwn(c, system, att.id, att.bytes.?, voice.duration_ms, player_view.barsOf(&voice.waveform));
             } else {
-                ui.text(c, att.filename, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+                ui.text(c, att.filename, .{ .size = system.size(.label), .weight = .semibold, .truncate = .ellipsis });
                 design.statusChip(c, system, @tagName(att.msgtype), .neutral);
-                ui.text(c, if (att.is_sent) system.t("Sending when the picture is ready") else c.print("{s} · {s}", .{ att.content_type, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.text(c, if (att.is_sent) system.t("Sending when the picture is ready") else c.print("{s} · {s}", .{ att.content_type, size_str }), .{ .size = system.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
                 ui.spacer(c);
             }
-            if (ui.button(c, if (att.is_sent) system.t("Cancel sending") else system.t("Remove"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            if (ui.button(c, if (att.is_sent) system.t("Cancel sending") else system.t("Remove"), .{ .variant = .ghost, .size = system.size(.caption), .focusable = true }).clicked) {
                 if (att.is_sent) self.staged_attachment.?.is_sent = false else self.clearStagedAttachment();
                 self.setStagedNotice(null);
                 c.changed = true;
@@ -5845,7 +5865,7 @@ fn viewPages(
         // Not under what fills the window, so that the microphone goes off.
         if (self.picture_viewer.shown == null and !self.playback.expanded and !self.hasDialog()) self.voices.bar(c, system, room.id);
         if (self.held_caption) |caption| if (!self.isSending() and caption.len > 0) {
-            ui.text(c, system.fmt(c, "Not sent, comes back when this field is empty: {s}", .{caption}), .{ .size = 11, .color = tk.warning, .truncate = .ellipsis });
+            ui.text(c, system.fmt(c, "Not sent, comes back when this field is empty: {s}", .{caption}), .{ .size = system.size(.caption), .color = tk.warning, .truncate = .ellipsis });
         };
         const captioned = self.staged_attachment != null and self.held_caption == null;
         const is_recording = self.voices.isIn(room.id);
@@ -5882,63 +5902,26 @@ fn viewPages(
             self.slash.view(c, system, field_text);
         }
         self.spelling.view(c, system, field_text);
-        var field: ui.TextFieldResult = undefined;
-        var clicked = false;
-        if (compact) {
-            ui.key(c, "ws-composer-bar");
-            const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-            if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, system.t("Attach file"))) {
-                self.openAttachDialog(io);
-                field_text.focus();
-                c.changed = true;
-            }
-            if (self.voices.button(c, system, room.id)) {
-                self.toggleVoice(room.id);
-                // Enter sends what is recorded.
-                field_text.focus();
-            }
-            self.message_actions.emojiButton(c, system);
-            // A text needs the space.
-            if (!moded and !captioned and field_text.text().len == 0) self.composerMore(c, system);
-            ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
-            field = design.composer(c, system, field_text, hint, system.control);
-            clicked = ui.button(c, if (editing) system.t("Save") else system.t("Send"), .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
-            bar.end();
-        } else {
-            ui.key(c, "ws-composer-bar");
-            const card = ui.div(c).column().wFull().rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-            {
-                const top = ui.div(c).wFull().p(8);
-                ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
-                field = design.composer(c, system, field_text, hint, system.control);
-                top.end();
-            }
-            design.hLine(c, tk.outline_variant);
-            {
-                const tools = ui.div(c).row().wFull().px(8).py(6).itemsCenter().justifyBetween().gap(8);
-                const left_tools = ui.div(c).row().itemsCenter().gap(4);
-                if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, system.t("Attach file"))) {
-                    self.openAttachDialog(io);
-                    field_text.focus();
-                    c.changed = true;
-                }
-                if (self.voices.button(c, system, room.id)) {
-                    self.toggleVoice(room.id);
-                    field_text.focus();
-                }
-                self.message_actions.emojiButton(c, system);
-                if (!moded and !captioned) self.composerMore(c, system);
-                left_tools.end();
-                const right_tools = ui.div(c).row().itemsCenter().gap(8);
-                if (!editing and std.mem.trim(u8, draft.buffer.text(), " \t\r\n").len > 0) {
-                    ui.text(c, system.t("Draft"), .{ .size = 11, .color = tk.on_surface_variant });
-                }
-                clicked = ui.button(c, if (editing) system.t("Save") else system.t("Send"), .{ .variant = .primary, .size = system.control, .focusable = true }).clicked;
-                right_tools.end();
-                tools.end();
-            }
-            card.end();
+        ui.key(c, "ws-composer-bar");
+        const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
+        if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, system.t("Attach file"))) {
+            self.openAttachDialog(io);
+            field_text.focus();
+            c.changed = true;
         }
+        if (self.voices.button(c, system, room.id)) {
+            self.toggleVoice(room.id);
+            // Enter sends what is recorded.
+            field_text.focus();
+        }
+        self.message_actions.emojiButton(c, system);
+        // In a narrow window a text needs the space.
+        if (!moded and !captioned and (!compact or field_text.text().len == 0)) self.composerMore(c, system);
+        ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
+        const field = design.composer(c, system, field_text, hint, system.control);
+        const has_content = captioned or is_recording or std.mem.trim(u8, field_text.text(), " \t\r\n").len > 0;
+        const clicked = ui.button(c, if (editing) system.t("Save") else system.t("Send"), .{ .variant = if (has_content) .primary else .secondary, .size = system.control, .focusable = true }).clicked;
+        bar.end();
         self.message_actions.afterField(c, field, field_text);
         self.updateLocalTyping(c, io, room.id, draft.buffer.text());
         if (field.submitted or clicked) {
@@ -6049,13 +6032,13 @@ fn viewReplaced(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
         defer row.end();
         design.icon(c, .warning, 15, tk.on_warning_container);
         const words = ui.div(c).column().grow().minW(0);
-        ui.text(c, sys.t("This room has been replaced and takes no new messages."), .{ .size = 13, .weight = .semibold, .color = tk.on_warning_container, .wrap = true });
+        ui.text(c, sys.t("This room has been replaced and takes no new messages."), .{ .size = sys.size(.body), .weight = .semibold, .color = tk.on_warning_container, .wrap = true });
         words.end();
     }
-    if (stone.body.len > 0) ui.text(c, design.clipTo(stone.body, 500), .{ .size = 12, .color = tk.on_warning_container, .wrap = true });
+    if (stone.body.len > 0) ui.text(c, design.clipTo(stone.body, 500), .{ .size = sys.size(.label), .color = tk.on_warning_container, .wrap = true });
     if (stone.replacement == null) return;
     const busy = self.follow_action_id != null or self.awaited != null;
-    if (ui.button(c, if (busy) sys.t("Joining the new room…") else sys.t("Open new room"), .{ .variant = .primary, .size = 12, .focusable = true, .disabled = busy }).clicked and !busy) {
+    if (ui.button(c, if (busy) sys.t("Joining the new room…") else sys.t("Open new room"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true, .disabled = busy }).clicked and !busy) {
         self.followTo(rooms, room);
         c.changed = true;
     }
@@ -6068,8 +6051,8 @@ fn viewPredecessor(self: *Workspace, c: *ui.Context, sys: design.System, rooms: 
     ui.key(c, "ws-predecessor");
     const bar = ui.div(c).row().wFull().h(34).px(12).itemsCenter().justifyCenter().gap(6).bg(sys.tokens.surface_low);
     defer bar.end();
-    if (c.size.w >= design.space.compact_breakpoint) ui.text(c, sys.t("This room goes on from an older one."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
-    if (ui.button(c, sys.t("View older messages"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+    if (c.size.w >= design.space.compact_breakpoint) ui.text(c, sys.t("This room goes on from an older one."), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+    if (ui.button(c, sys.t("View older messages"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) {
         self.goToRoom(old.id);
         c.changed = true;
     }
@@ -6092,7 +6075,7 @@ fn viewKnockBadge(self: *Workspace, c: *ui.Context, sys: design.System, room_id:
     ui.key(c, "hdr-knocks");
     const box = ui.div(c).row().h(28).px(7).gap(4).itemsCenter().rounded(sys.radius).bg(sys.tokens.surface_high).border(sys.tokens.outline_variant).borderW(1).control().tooltip(label, .{});
     design.icon(c, .users, 14, sys.theme.text);
-    ui.text(c, c.print("{d}", .{count}), .{ .size = 11, .weight = .semibold });
+    ui.text(c, c.print("{d}", .{count}), .{ .size = sys.size(.caption), .weight = .semibold });
     box.end();
     ui.access.describe(c, box.index, .{ .role = .button, .label = label });
     if (c.interact(box.index, .{ .focusable = true }).clicked) {
@@ -6241,18 +6224,18 @@ fn renderTransferBar(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
                     const tot_str = MediaFiles.formatBytes(&b_buf, tot);
                     const frac: f32 = if (tot > 0) @min(1.0, @as(f32, @floatFromInt(prog.bytes_transferred)) / @as(f32, @floatFromInt(tot))) else 0;
                     const col = ui.div(c).column().grow().gap(3);
-                    ui.text(c, c.print("{s} {s} ({s} / {s})", .{ kind_label, transfer.label, done_str, tot_str }), .{ .size = 11, .truncate = .ellipsis });
+                    ui.text(c, c.print("{s} {s} ({s} / {s})", .{ kind_label, transfer.label, done_str, tot_str }), .{ .size = sys.size(.caption), .truncate = .ellipsis });
                     ui.progress(c, frac, .fill);
                     col.end();
                 } else {
-                    ui.text(c, c.print("{s} {s} ({s})", .{ kind_label, transfer.label, done_str }), .{ .size = 11, .truncate = .ellipsis });
+                    ui.text(c, c.print("{s} {s} ({s})", .{ kind_label, transfer.label, done_str }), .{ .size = sys.size(.caption), .truncate = .ellipsis });
                     ui.spacer(c);
                 }
             } else {
-                ui.text(c, c.print("{s} {s}...", .{ kind_label, transfer.label }), .{ .size = 11, .truncate = .ellipsis });
+                ui.text(c, c.print("{s} {s}...", .{ kind_label, transfer.label }), .{ .size = sys.size(.caption), .truncate = .ellipsis });
                 ui.spacer(c);
             }
-            if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
                 _ = self.worker.cancelAction(io, transfer.id);
                 c.changed = true;
             }
@@ -6260,11 +6243,11 @@ fn renderTransferBar(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
             i += 1;
         } else {
             const fail_name = if (transfer.failure) |f| sys.tr(f.text()) else if (transfer.state == .canceled) sys.t("canceled") else sys.t("failed");
-            ui.text(c, c.print("{s}: {s}", .{ transfer.label, fail_name }), .{ .size = 11, .color = if (transfer.state == .canceled) tk.on_surface_variant else tk.@"error", .truncate = .ellipsis });
+            ui.text(c, c.print("{s}: {s}", .{ transfer.label, fail_name }), .{ .size = sys.size(.caption), .color = if (transfer.state == .canceled) tk.on_surface_variant else tk.@"error", .truncate = .ellipsis });
             ui.spacer(c);
             if (!compact_panel or transfer.failed_action != null) {
                 if (transfer.failed_action) |failed| {
-                    if (ui.button(c, sys.t("Retry"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                    if (ui.button(c, sys.t("Retry"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
                         if (self.worker.retryAction(failed)) {
                             transfer.failed_action = null;
                             transfer.state = .active;
@@ -6275,7 +6258,7 @@ fn renderTransferBar(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
                     }
                 }
             }
-            if (ui.button(c, sys.t("Dismiss"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            if (ui.button(c, sys.t("Dismiss"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
                 self.clearTransferNotice(transfer.place);
                 var removed = self.transfers.orderedRemove(i);
                 removed.deinit();
@@ -6305,28 +6288,29 @@ fn renderMessageContent(
         ui.key(c, "pinned");
         const mark = ui.div(c).row().itemsCenter().gap(4);
         design.icon(c, .pin, 12, tk.on_surface_variant);
-        ui.text(c, sys.t("Pinned"), .{ .size = 11, .weight = .medium, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("Pinned"), .{ .size = sys.size(.caption), .weight = .medium, .color = tk.on_surface_variant });
         mark.end();
     }
     const members = if (self.message_actions.env) |env| env.members else &sample_people;
     if (m.reply_to) |rep| {
-        const q = ui.div(c).row().wFull().maxW(520).px(8).py(4).gap(6).itemsCenter().rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
-        ui.text(c, if (rep.sender) |sender| design.personName(c, members, sender) else sys.t("Reply"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        ui.text(c, rep.body orelse sys.t("Earlier message"), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        const q = ui.div(c).row().wFull().maxW(520).px(8).py(4).gap(6).itemsCenter().rounded(sys.radius_sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+        ui.text(c, if (rep.sender) |sender| design.personName(c, members, sender) else sys.t("Reply"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
         q.end();
     }
     if (m.redacted) {
         ui.text(c, m.body, .{ .size = body_size, .color = tk.on_surface_variant, .wrap = true });
     } else if (m.poll) |poll| {
         Polls.card(c, sys, m, poll, if (self.message_actions.env != null) &self.message_actions else null);
-        if (grouped and m.edited) ui.text(c, self.t("(edited)"), .{ .size = 11, .color = tk.on_surface_variant });
+        if (grouped and m.edited) ui.text(c, self.t("(edited)"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
     } else if (m.location) |location| {
         Locations.card(c, sys, m, location, if (self.message_actions.env != null) &self.message_actions else null);
-        if (grouped and m.edited) ui.text(c, self.t("(edited)"), .{ .size = 11, .color = tk.on_surface_variant });
+        if (grouped and m.edited) ui.text(c, self.t("(edited)"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
     } else {
         // Muted until the server has it.
-        // The picture says it all.
-        if (!m.sticker or m.media == null) MessageText.message(c, sys, .{
+        // The picture says it all, and the card of a file has its name. A caption is something else.
+        const says_all = if (m.media) |media| m.sticker or !self.playback.canPlay(m) and std.mem.eql(u8, m.body, media.filename orelse media.body) else false;
+        if (!says_all) MessageText.message(c, sys, .{
             .body = m.body,
             .name = Inbox.nameOf(members, m.sender) orelse design.localpart(m.sender),
             .msgtype = m.msgtype,
@@ -6335,7 +6319,7 @@ fn renderMessageContent(
             .spoilers = .{ .segments = m.segments, .message = m.event_id orelse m.transaction_id orelse "", .revealed = if (self.message_actions.env != null) &self.message_actions.revealed else null },
         }, .{ .size = body_size, .color = if (m.delivery == .pending) tk.on_surface_variant else null }, 4);
         if (grouped and m.edited) {
-            ui.text(c, self.t("(edited)"), .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, self.t("(edited)"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         }
     }
     self.link_previews.view(c, sys, m, room_encrypted);
@@ -6345,23 +6329,28 @@ fn renderMessageContent(
     self.message_actions.pills(c, sys, m);
     if (m.thread_reply_count > 0) {
         if (m.event_id) |eid| {
-            const trow = ui.div(c).row().itemsCenter().gap(6);
-            design.icon(c, .forum, 13, tk.on_surface_variant);
-            if (ui.button(c, sys.count(c, m.thread_reply_count, "1 reply", "{d} replies"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            if (threadButton(c, sys, sys.count(c, m.thread_reply_count, "1 reply", "{d} replies"))) {
                 self.setActiveThreadRoot(eid);
                 self.openSide(c, .threads);
             }
-            trow.end();
         }
     } else if (m.thread_root_id) |root_id| {
-        const trow = ui.div(c).row().itemsCenter().gap(6);
-        design.icon(c, .forum, 13, tk.on_surface_variant);
-        if (ui.button(c, sys.t("View thread"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+        if (threadButton(c, sys, sys.t("View thread"))) {
             self.setActiveThreadRoot(root_id);
             self.openSide(c, .threads);
         }
-        trow.end();
     }
+}
+
+fn threadButton(c: *ui.Context, sys: design.System, label: Text) bool {
+    const tk = sys.tokens;
+    ui.key(c, "msg-thread");
+    const box = ui.div(c).row().h(design.space.target_min).px(8).gap(6).itemsCenter().rounded(sys.radius_sm).bg(tk.surface_high).hover(tk.surface_highest).control();
+    design.icon(c, .forum, 13, tk.on_surface_variant);
+    ui.text(c, label, .{ .size = sys.size(.caption), .weight = .medium });
+    box.end();
+    ui.access.describe(c, box.index, .{ .role = .button, .label = label });
+    return c.interact(box.index, .{ .focusable = true }).clicked;
 }
 
 /// The largest side of a sticker.
@@ -6379,7 +6368,7 @@ fn renderSticker(self: *Workspace, c: *ui.Context, sys: design.System, content: 
     else
         ui.Size{ .w = 128, .h = 128 };
     ui.key(c, "sticker");
-    const wrap = ui.div(c).size(box.w, box.h).center().rounded(design.radii.sm).tooltip(design.clip(content.body), .{});
+    const wrap = ui.div(c).size(box.w, box.h).center().rounded(sys.radius_sm).tooltip(design.clip(content.body), .{});
     defer wrap.end();
     ui.access.describe(c, wrap.index, .{ .role = .image, .label = sys.fmt(c, "Sticker: {s}", .{content.body}) });
     _ = c.interact(wrap.index, .{});
@@ -6395,14 +6384,14 @@ fn renderSticker(self: *Workspace, c: *ui.Context, sys: design.System, content: 
             self.autoFetch(content.source, if (content.info) |info| info.mimetype else null, if (content.info) |info| info.size else null, .{ .key = key }, content.body, ImageCache.max_entry_bytes);
         }
         if (!sys.chat.auto_pictures and self.hasActiveTransferForKey(key) == null) {
-            if (ui.button(c, sys.t("Load preview"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+            if (ui.button(c, sys.t("Load preview"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
                 _ = self.requestFetchMedia(content.source, if (content.info) |info| info.mimetype else null, content.body);
                 c.changed = true;
             }
             return;
         }
     }
-    ui.text(c, content.body, .{ .size = 11, .color = sys.tokens.on_surface_variant, .wrap = true, .text_align = .center });
+    ui.text(c, content.body, .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant, .wrap = true, .text_align = .center });
 }
 
 fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, io: std.Io, room_id: Text, content: matrix.media_events.MediaContent) void {
@@ -6411,7 +6400,6 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
     var size_buf: [32]u8 = undefined;
     const size_str = MediaFiles.formatBytes(&size_buf, if (content.info) |info| info.size else null);
     const label = content.filename orelse content.body;
-    const mime = if (content.info) |info| info.mimetype orelse @tagName(content.msgtype) else @tagName(content.msgtype);
     var key_buf: [512]u8 = undefined;
     const is_image = ImageCache.isSupportedImageContent(content);
     const preview = if (is_image) self.image_cache.preview(&key_buf, content, sys.chat.pictureBox(), c.scale) else null;
@@ -6439,17 +6427,17 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         if (cache_key != null and self.image_cache.contains(cache_key.?)) {
             if (real != null) {
                 const picture = PictureViewer.button(c, sys, label);
-                _ = self.image_cache.draw(c, cache_key.?, .{ .box = box, .radius = design.radii.sm, .in_view = in_view });
+                _ = self.image_cache.draw(c, cache_key.?, .{ .box = box, .radius = sys.radius_sm, .in_view = in_view });
                 picture.end();
                 if (c.interact(picture.index, .{ .focusable = true }).clicked) self.openPicture(c, content, cache_key.?);
             } else {
-                const fallback = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).p(6).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
-                ui.text(c, sys.t("Cannot show this picture. Save it to open it elsewhere."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
+                const fallback = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).p(6).rounded(sys.radius_sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center();
+                ui.text(c, sys.t("Cannot show this picture. Save it to open it elsewhere."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
                 fallback.end();
             }
         } else {
             // Room for the button in the place of a small picture.
-            const placeholder = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center().gap(6).column();
+            const placeholder = ui.div(c).size(@max(box.w, 140), @max(box.h, 72)).rounded(sys.radius_sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).center().gap(6).column();
             if (!in_view) self.forgetFetched(cache_key.?) else if (sys.chat.auto_pictures and active_id == null) {
                 self.autoFetch(content.source, if (content.info) |info| info.mimetype else null, if (content.info) |info| info.size else null, preview.?, label, ImageCache.max_entry_bytes);
             }
@@ -6457,16 +6445,16 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
             if (active_id) |tid| {
                 if (self.worker.media.progress(tid)) |prog| {
                     var p_buf: [32]u8 = undefined;
-                    ui.text(c, c.print("{s}", .{MediaFiles.formatBytes(&p_buf, prog.bytes_transferred)}), .{ .size = 11, .color = tk.on_surface_variant });
+                    ui.text(c, c.print("{s}", .{MediaFiles.formatBytes(&p_buf, prog.bytes_transferred)}), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
                 } else {
-                    ui.text(c, sys.t("Loading preview…"), .{ .size = 11, .color = tk.on_surface_variant });
+                    ui.text(c, sys.t("Loading preview…"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
                 }
-                if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
                     _ = self.worker.cancelAction(io, tid);
                     c.changed = true;
                 }
             } else {
-                if (ui.button(c, sys.t("Load preview"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                if (ui.button(c, sys.t("Load preview"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
                     self.requestPreview(c, sys, content);
                     c.changed = true;
                 }
@@ -6474,9 +6462,9 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
             placeholder.end();
         }
         const foot = ui.div(c).row().wFull().itemsCenter().gap(8);
-        ui.text(c, c.print("{s} · {s} · {s}", .{ label, mime, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, c.print("{s} · {s}", .{ label, size_str }), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.spacer(c);
-        if (ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+        if (ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
             self.openSaveDialogAndSave(content.source, label);
             c.changed = true;
         }
@@ -6487,22 +6475,18 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
 
     const kind_icon: design.Icon = if (content.msgtype == .image or content.msgtype == .video) .image else .file_text;
     const card = ui.div(c).row().wFull().maxW(380).p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
-    const ico = ui.div(c).size(30, 30).rounded(design.radii.sm).bg(tk.surface_high).center();
+    const ico = ui.div(c).size(30, 30).rounded(sys.radius_sm).bg(tk.surface_high).center();
     design.icon(c, kind_icon, 15, tk.on_surface_variant);
     ico.end();
     const meta = ui.div(c).column().grow().gap(2);
-    ui.text(c, label, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-    ui.text(c, c.print("{s} · {s}", .{ mime, size_str }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+    ui.text(c, label, .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
+    ui.text(c, c.print("{s} · {s}", .{ MediaFiles.typeLabel(c, sys, content), size_str }), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
     meta.end();
-    if (ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+    if (ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
         self.openSaveDialogAndSave(content.source, label);
         c.changed = true;
     }
     card.end();
-}
-
-fn sysFont(system: design.System, base: f32) f32 {
-    return system.scaleFont(base);
 }
 
 fn sampleTopic(id: Text) ?Text {

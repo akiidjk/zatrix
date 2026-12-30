@@ -227,14 +227,14 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
         const bar = ui.div(c).row().wFull().h(44).px(8).itemsCenter().gap(6);
         defer bar.end();
         const hint = if (self.tab == .stickers) sys.t("Search stickers") else sys.t("Search emojis");
-        _ = ui.textField(c, &self.query, .{ .placeholder = hint, .width = .fill, .size = 13 });
+        _ = ui.textField(c, &self.query, .{ .placeholder = hint, .width = .fill, .size = sys.size(.body) });
     }
     {
         const bar = ui.div(c).row().wFull().h(44).px(8).itemsCenter();
         defer bar.end();
         var index: usize = @backingInt(self.tab);
         const names: []const Text = &.{ sys.t("Emoji"), sys.t("Custom emoji"), sys.t("Stickers") };
-        if (design.segmented(c, names[0..if (offer.stickers) 3 else 2], &index)) {
+        if (design.segmented(c, sys, names[0..if (offer.stickers) 3 else 2], &index)) {
             self.tab = @fromBackingInt(@as(u2, @intCast(index)));
             self.toTop(c);
             self.query.focus();
@@ -322,7 +322,7 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
                 sys.t("No sticker found")
             else
                 sys.t("Neither your account nor this room has a pack with any. Packs that you add in another Matrix app show here.");
-            ui.text(c, text, .{ .size = 12, .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
+            ui.text(c, text, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
             none.end();
         }
         // Only what is in view is built.
@@ -336,7 +336,7 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
             if (line.header) |name| {
                 ui.key(c, c.print("head:{d}", .{line.y}));
                 const head = ui.div(c).row().wFull().h(header_h).px(4).itemsCenter();
-                ui.text(c, if (line.is_pack) name else sys.tr(name), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.text(c, if (line.is_pack) name else sys.tr(name), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 head.end();
                 continue;
             }
@@ -368,7 +368,7 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
         if (self.tab != .emoji) {
             if (named) |id| {
                 const chosen = shown.images.items[id];
-                ui.text(c, if (self.tab == .stickers) chosen.body else c.print(":{s}:", .{chosen.shortcode}), .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
+                ui.text(c, if (self.tab == .stickers) chosen.body else c.print(":{s}:", .{chosen.shortcode}), .{ .size = sys.size(.label), .weight = .medium, .truncate = .ellipsis });
             }
         } else if (self.tones_open) {
             for (0..6) |tone| {
@@ -382,7 +382,7 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
         } else {
             if (named) |id| {
                 ui.text(c, c.print("{s}", .{Emoji.withTone(entries[id], self.tone, &buf)}), .{ .size = 22 });
-                ui.text(c, entries[id].name, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
+                ui.text(c, entries[id].name, .{ .size = sys.size(.label), .weight = .medium, .truncate = .ellipsis });
             }
             ui.spacer(c);
             ui.key(c, "tone");
@@ -408,7 +408,7 @@ fn drawImage(c: *ui.Context, sys: design.System, box: ui.Div, chosen: Emotes.Ima
     if (rect == null) c.frameIn(0);
     const seen = if (rect) |r| r.y < c.size.h and r.y + r.h > 0 else false;
     if (sys.pictures) |pictures| if (pictures.emote(c, chosen.url, side, side, seen)) return;
-    ui.text(c, chosen.shortcode, .{ .size = 10, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+    ui.text(c, chosen.shortcode, .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
 }
 
 const tone_names = [_]Text{ i18n.mark("Default skin tone"), i18n.mark("Light skin tone"), i18n.mark("Medium-light skin tone"), i18n.mark("Medium skin tone"), i18n.mark("Medium-dark skin tone"), i18n.mark("Dark skin tone") };

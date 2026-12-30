@@ -112,7 +112,7 @@ pub fn mark(c: *ui.Context, sys: design.System, state: State, side: f32) void {
 }
 
 /// The dot and the words, cut to one line.
-pub fn line(c: *ui.Context, sys: design.System, entry: Entry, size: f32) void {
+pub fn line(c: *ui.Context, sys: design.System, entry: Entry, role: design.TextRole) void {
     ui.key(c, "presence-line");
     const said = words(c, sys, entry);
     const row = ui.div(c).row().wFull().minW(0).itemsCenter().gap(6).tooltip(said, .{});
@@ -121,7 +121,7 @@ pub fn line(c: *ui.Context, sys: design.System, entry: Entry, size: f32) void {
     ui.access.describe(c, row.index, .{ .role = .static_text, .label = said });
     dot(c, sys, entry.presence, 8);
     const text = ui.div(c).row().grow().minW(0).clip();
-    ui.text(c, said, .{ .size = size, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+    ui.text(c, said, .{ .size = sys.size(role), .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
     text.end();
 }
 
@@ -151,9 +151,9 @@ pub fn view(self: *Presence, c: *ui.Context, sys: design.System, worker: *Inbox.
     const tk = sys.tokens;
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, sys.t("Status"), .{ .size = sys.scaleFont(14), .weight = .semibold });
+    ui.text(c, sys.t("Status"), .{ .size = sys.size(.message), .weight = .semibold });
     const known = self.own(worker, me);
-    if (known) |entry| line(c, sys, entry, 12);
+    if (known) |entry| line(c, sys, entry, .label);
     const kept = if (known) |entry| entry.status_msg orelse "" else "";
     const hash = std.hash.Wyhash.hash(0, kept);
     if (known != null and hash != self.saved) {
@@ -164,27 +164,22 @@ pub fn view(self: *Presence, c: *ui.Context, sys: design.System, worker: *Inbox.
 
     const idle = self.running == null and worker.ready and !worker.offline;
     const chosen = self.wanted orelse worker.sync_presence orelse .online;
-    {
-        const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
-        defer row.end();
-        for ([_]State{ .online, .unavailable, .offline }) |state| {
-            const clicked = design.filterPill(c, c.print("presence:{t}", .{state}), choiceLabel(sys, state), state == chosen, sys);
-            if (clicked and state != chosen) self.choose(c, worker, me, state);
-        }
-    }
-    ui.text(c, sys.t("Status message"), .{ .size = 12, .weight = .medium });
+    const states = [_]State{ .online, .unavailable, .offline };
+    var index = std.mem.findScalar(State, &states, chosen) orelse 0;
+    if (design.segmented(c, sys, &.{ choiceLabel(sys, .online), choiceLabel(sys, .unavailable), choiceLabel(sys, .offline) }, &index)) self.choose(c, worker, me, states[index]);
+    ui.text(c, sys.t("Status message"), .{ .size = sys.size(.label), .weight = .medium });
     const text = trimmed(self.message.text());
     const problem = problemOf(c, sys, text);
     {
         const row = ui.div(c).row().wFull().itemsCenter().gap(8);
         defer row.end();
         const box = ui.div(c).w(0).grow().minW(0);
-        const entered = ui.textField(c, &self.message, .{ .label = sys.t("Status message"), .placeholder = sys.t("What are you up to?"), .width = .fill, .size = 13 }).submitted;
+        const entered = ui.textField(c, &self.message, .{ .label = sys.t("Status message"), .placeholder = sys.t("What are you up to?"), .width = .fill, .size = sys.size(.body) }).submitted;
         box.end();
         const can_save = idle and problem == null and !std.mem.eql(u8, text, kept);
-        const pressed = ui.button(c, sys.t("Save status"), .{ .variant = .primary, .size = 12, .focusable = true, .disabled = !can_save }).clicked;
+        const pressed = ui.button(c, sys.t("Save status"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true, .disabled = !can_save }).clicked;
         if ((pressed or entered) and can_save) self.submit(c, worker, chosen, text);
-        if (kept.len > 0 and ui.button(c, sys.t("Clear"), .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = !idle }).clicked and idle) {
+        if (kept.len > 0 and ui.button(c, sys.t("Clear"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true, .disabled = !idle }).clicked and idle) {
             self.message.set("");
             self.saved = std.hash.Wyhash.hash(0, "");
             self.submit(c, worker, chosen, "");
@@ -204,7 +199,7 @@ pub fn view(self: *Presence, c: *ui.Context, sys: design.System, worker: *Inbox.
         sys.t("People you share a room with can see it. It is never encrypted.")
     else
         sys.t("People you share a room with can see it. It is never encrypted. You are online again when you next start Zatrix.");
-    ui.text(c, hint, .{ .size = 11, .color = if (is_wrong) tk.warning else tk.on_surface_variant, .wrap = true });
+    ui.text(c, hint, .{ .size = sys.size(.caption), .color = if (is_wrong) tk.warning else tk.on_surface_variant, .wrap = true });
 }
 
 fn trimmed(text: Text) Text {

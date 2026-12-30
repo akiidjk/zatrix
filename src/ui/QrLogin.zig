@@ -50,7 +50,7 @@ pub fn start(self: *const QrLogin, server: Text) Client.Start {
 }
 
 fn say(c: *ui.Context, sys: design.System, text: Text) void {
-    ui.text(c, text, .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, text, .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant, .wrap = true });
 }
 
 /// Where a running job is.
@@ -76,7 +76,7 @@ pub fn view(self: *QrLogin, c: *ui.Context, sys: design.System, io: std.Io, side
             const text = std.mem.trim(u8, self.digits.text(), " \t\r\n");
             const is_complete = text.len == 2 and std.ascii.isDigit(text[0]) and std.ascii.isDigit(text[1]);
             const is_sent = progress.is_typed.isSet();
-            const clicked = ui.button(c, sys.t("Continue"), .{ .variant = .primary, .size = 13, .focusable = true, .disabled = !is_complete or is_sent }).clicked;
+            const clicked = ui.button(c, sys.t("Continue"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true, .disabled = !is_complete or is_sent }).clicked;
             if ((clicked or entered) and is_complete) {
                 progress.enterDigits(io, text[0..2].*);
                 c.changed = true;
@@ -92,9 +92,9 @@ pub fn view(self: *QrLogin, c: *ui.Context, sys: design.System, io: std.Io, side
         } else {
             if (self.browser == .waiting) self.openPage();
             const failed = self.browser == .failed;
-            if (failed) ui.text(c, sys.t("The browser could not be opened."), .{ .size = 13, .color = sys.tokens.@"error", .wrap = true });
+            if (failed) ui.text(c, sys.t("The browser could not be opened."), .{ .size = sys.size(.body), .color = sys.tokens.@"error", .wrap = true });
             say(c, sys, sys.t("Approve the sign-in in your browser. Go on only if the page shows the same code as the new device."));
-            if (ui.button(c, sys.t("Open browser again"), .{ .variant = .secondary, .size = 13, .focusable = true }).clicked) self.openPage();
+            if (ui.button(c, sys.t("Open browser again"), .{ .variant = .secondary, .size = sys.size(.body), .focusable = true }).clicked) self.openPage();
         },
         .finishing => say(c, sys, if (is_new) sys.t("Signed in. Waiting for the keys of your messages…") else sys.t("The new device is signed in. Giving it the keys of your messages…")),
     }
@@ -107,7 +107,7 @@ fn openPage(self: *QrLogin) void {
 fn large(c: *ui.Context, sys: design.System, text: Text) void {
     const box = ui.div(c).row().wFull().p(12).justifyCenter().rounded(sys.radius).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1);
     defer box.end();
-    ui.text(c, c.print("{s}", .{design.clip(text)}), .{ .size = 24, .weight = .bold });
+    ui.text(c, c.print("{s}", .{design.clip(text)}), .{ .size = sys.size(.heading), .weight = .bold });
 }
 
 /// How the two devices get together. True once the job can start: with `payload`, or else with a code of
@@ -122,8 +122,8 @@ pub fn choose(self: *QrLogin, c: *ui.Context, sys: design.System, io: std.Io) bo
     }
     const row = ui.div(c).row().wFull().gap(8).wrapRows(8);
     defer row.end();
-    const wants_code = ui.button(c, sys.t("Show a code"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked;
-    if (ui.button(c, sys.t("Enter a code…"), .{ .variant = .secondary, .size = 13, .focusable = true }).clicked) {
+    const wants_code = ui.button(c, sys.t("Show a code"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked;
+    if (ui.button(c, sys.t("Enter a code…"), .{ .variant = .secondary, .size = sys.size(.body), .focusable = true }).clicked) {
         self.is_entering = true;
         c.changed = true;
     }

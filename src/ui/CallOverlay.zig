@@ -88,7 +88,7 @@ pub fn bar(c: *ui.Context, sys: design.System, calls: *Controller) void {
     ui.access.describe(c, line.index, .{ .role = .group, .label = sys.fmt(c, "Call with {s}", .{design.clip(calls.title())}), .expose_controls = true });
     design.icon(c, if (calls.call.state == .ended) .phone_off else .phone, 16, sys.theme.text);
     const words = ui.div(c).column().grow().minW(0);
-    ui.text(c, design.clip(calls.title()), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+    ui.text(c, design.clip(calls.title()), .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
     CallView.status(c, sys, calls);
     words.end();
     buttons(c, sys, calls);

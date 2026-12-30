@@ -37,11 +37,11 @@ fn area(c: *ui.Context, sys: design.System, buffer: *ui.TextBuffer, label: []con
     const tk = sys.tokens;
     const group = ui.div(c).column().wFull().gap(6);
     defer group.end();
-    ui.text(c, label, .{ .size = sys.scaleFont(12), .weight = .medium });
+    ui.text(c, label, .{ .size = sys.size(.label), .weight = .medium });
     const box = ui.div(c).wFull().h(height).scrollY().p(10).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
     defer box.end();
     if (box.clicked()) buffer.focus();
-    _ = ui.textArea(c, buffer, .{ .placeholder = placeholder, .size = 13, .submit_on_return = false });
+    _ = ui.textArea(c, buffer, .{ .placeholder = placeholder, .size = sys.size(.body), .submit_on_return = false });
 }
 
 pub fn view(self: *Feedback, c: *ui.Context, sys: design.System) void {
@@ -49,18 +49,18 @@ pub fn view(self: *Feedback, c: *ui.Context, sys: design.System) void {
     const is_bug = self.kind == 0;
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, sys.t("Report a bug & Feedback"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-    ui.text(c, sys.fmt(c, "This becomes an email to {s} in your mail program. You can read and change it there, and nothing goes out before you send it. We then see your email address.", .{Backend.address}), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
-    _ = design.segmented(c, &.{ sys.t("Bug report"), sys.t("Feedback") }, &self.kind);
+    ui.text(c, sys.t("Report a bug & Feedback"), .{ .size = sys.size(.title), .weight = .semibold });
+    ui.text(c, sys.fmt(c, "This becomes an email to {s} in your mail program. You can read and change it there, and nothing goes out before you send it. We then see your email address.", .{Backend.address}), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
+    _ = design.segmented(c, sys, &.{ sys.t("Bug report"), sys.t("Feedback") }, &self.kind);
     _ = sys.field(c, &self.subject, sys.t("Subject"), sys.t("What it is about, in a few words"), false);
     if (is_bug) {
         area(c, sys, &self.description, sys.t("What happened"), sys.t("What did you see? Leave out what others should not read."), 110);
         area(c, sys, &self.steps, sys.t("Steps to reproduce (optional)"), sys.t("1. Open a room\n2. Click…"), 80);
         area(c, sys, &self.expected, sys.t("What you expected (optional)"), sys.t("What should have happened instead?"), 60);
     } else area(c, sys, &self.description, sys.t("Description"), sys.t("What do you like, and what is missing?"), 140);
-    _ = design.toggle(c, sys.t("Include facts about this program"), &self.with_diagnostics);
+    _ = design.toggle(c, sys, sys.t("Include facts about this program"), &self.with_diagnostics);
     const facts: Backend.Diagnostics = .{};
-    ui.text(c, sys.fmt(c, "Zatrix {s} for {s} on {s}, and which parts it was built with. Never accounts, rooms, messages or keys.", .{ facts.version, facts.os, facts.arch }), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+    ui.text(c, sys.fmt(c, "Zatrix {s} for {s} on {s}, and which parts it was built with. Never accounts, rooms, messages or keys.", .{ facts.version, facts.os, facts.arch }), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
     const report: Backend.Report = .{
         .kind = if (is_bug) .bug else .feedback,
         .subject = self.subject.text(),
@@ -69,7 +69,7 @@ pub fn view(self: *Feedback, c: *ui.Context, sys: design.System) void {
         .expected = self.expected.text(),
         .diagnostics = if (self.with_diagnostics) facts else null,
     };
-    if (report.isTooLong()) ui.text(c, sys.t("This text is too long."), .{ .size = 12, .color = tk.@"error", .wrap = true });
+    if (report.isTooLong()) ui.text(c, sys.t("This text is too long."), .{ .size = sys.size(.label), .color = tk.@"error", .wrap = true });
     const row = ui.div(c).row().wFull().gap(12).itemsCenter().wrapRows(8);
     if (design.actionButton(c, sys, "feedback-email", .send, sys.t("Write the email"), .{ .style = .primary, .enabled = report.isValid() })) {
         self.status = write(c, report) catch null;
@@ -87,7 +87,7 @@ pub fn view(self: *Feedback, c: *ui.Context, sys: design.System) void {
         .opened_to_paste => sys.fmt(c, "The text is too long for a link, so it was copied. Paste it into the email. If none opened, send it to {s}.", .{Backend.address}),
         .no_program => sys.fmt(c, "No mail program could be opened. Copy the text and send it to {s}.", .{Backend.address}),
         .copied => sys.fmt(c, "Copied. Send it to {s}.", .{Backend.address}),
-    }, .{ .size = 12, .color = tk.info, .wrap = true });
+    }, .{ .size = sys.size(.label), .color = tk.info, .wrap = true });
 }
 
 const Form = struct {

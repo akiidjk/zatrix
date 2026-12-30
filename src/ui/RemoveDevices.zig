@@ -156,7 +156,7 @@ pub fn view(self: *RemoveDevices, c: *ui.Context, sys: design.System, env: Env) 
             words(c, sys, sys.t("The server asks you to confirm this in the browser. Come back when you are done, and then continue."));
             const row = ui.div(c).row().wFull();
             defer row.end();
-            if (ui.button(c, sys.t("Open in browser"), .{ .variant = .secondary, .size = 13, .focusable = true, .disabled = is_running }).clicked) {
+            if (ui.button(c, sys.t("Open in browser"), .{ .variant = .secondary, .size = sys.size(.body), .focusable = true, .disabled = is_running }).clicked) {
                 self.failure = null;
                 if (!MessageText.open_url(self.url)) self.say(i18n.mark("The browser could not be opened."), .{});
                 c.changed = true;
@@ -168,17 +168,17 @@ pub fn view(self: *RemoveDevices, c: *ui.Context, sys: design.System, env: Env) 
         ui.key(c, c.print("rm:{s}", .{item.id}));
         const box = ui.div(c).column().wFull().gap(2);
         defer box.end();
-        ui.text(c, c.print("{s}", .{design.clip(item.name)}), .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
+        ui.text(c, c.print("{s}", .{design.clip(item.name)}), .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
         // Without a name, the ID stands for it.
-        if (!std.mem.eql(u8, item.name, item.id)) ui.text(c, c.print("{s}", .{design.clip(item.id)}), .{ .size = 12, .mono = true, .color = sys.tokens.on_surface_variant, .wrap = true });
+        if (!std.mem.eql(u8, item.name, item.id)) ui.text(c, c.print("{s}", .{design.clip(item.id)}), .{ .size = sys.size(.label), .mono = true, .color = sys.tokens.on_surface_variant, .wrap = true });
     }
 
     dialog.footer(c, sys);
-    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     if (self.stage != .unsupported) {
         const label: Text = if (is_running) sys.t("Removing…") else if (self.stage == .browser) sys.t("Continue") else if (count == 1) sys.t("Remove device") else sys.fmt(c, "Remove {d} devices", .{count});
         const is_empty = self.stage == .password and self.password.text().len == 0;
-        if (ui.button(c, label, .{ .variant = .danger, .size = 13, .focusable = true, .disabled = is_running or is_empty }).clicked) confirmed = true;
+        if (ui.button(c, label, .{ .variant = .danger, .size = sys.size(.body), .focusable = true, .disabled = is_running or is_empty }).clicked) confirmed = true;
     }
     if (dialog.closed) {
         self.close();
@@ -190,5 +190,5 @@ pub fn view(self: *RemoveDevices, c: *ui.Context, sys: design.System, env: Env) 
 }
 
 fn words(c: *ui.Context, sys: design.System, text: Text) void {
-    ui.text(c, text, .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, text, .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant, .wrap = true });
 }
