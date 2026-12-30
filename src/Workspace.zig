@@ -399,6 +399,10 @@ space_id: ?[]u8 = null,
 /// The room that was last open in each Space.
 last_space_room: std.StringHashMapUnmanaged([]u8) = .empty,
 side_panel_open: bool = false,
+/// The same panel as a page over the conversation, in a window too narrow for both.
+side_page: bool = false,
+/// How wide the messages can be, as of the last frame.
+column_w: f32 = std.math.floatMax(f32),
 side_panel_tab: SideTab = .details,
 /// The last frame drew the members in the side panel.
 are_members_drawn: bool = false,
@@ -1500,6 +1504,7 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     if (!std.mem.eql(u8, self.selected orelse "", id orelse "")) {
         // The call goes on beside the other room.
         self.calls.is_full = false;
+        self.side_page = false;
         self.show_call = false;
         self.show_messages = false;
         self.voices.finish();
@@ -1748,15 +1753,17 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
     self.find.jump = null;
 
     ui.key(c, c.print("timeline:{d}:{s}", .{ self.session_generation, room.id }));
+    const list_padding: f32 = if (c.size.w < design.space.compact_breakpoint) 14 else 20;
     var rows = ui.virtualList(c, &rs.list, .{
         .keys = rs.rows.keys.items,
         .estimate = 60,
-        .padding = .all(if (c.size.w < design.space.compact_breakpoint) 14 else 20),
+        .padding = .all(list_padding),
         .follow_end = true,
         .lead = @intFromBool(bar),
     });
     rs.scroll_id = rows.id;
     const last_box = c.rects.get(rows.id);
+    if (last_box) |box| self.column_w = @max(140, box.w - 2 * list_padding - @as(f32, if (sys.chat.avatars) 34 + 12 else 0));
 
     const msg_gap = self.customization.density.messageGap();
     const grp_gap = self.customization.density.groupGap();
@@ -1947,11 +1954,7 @@ fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, 
             c.changed = true;
         }
     }
-    if (c.size.w >= design.space.compact_breakpoint and design.textLink(c, sys.t("All pinned messages"), 12)) {
-        self.side_panel_open = true;
-        self.side_panel_tab = .pinned;
-        c.changed = true;
-    }
+    if (design.textLink(c, sys.t("All pinned messages"), 12)) self.openSide(c, .pinned);
 }
 
 pub fn initial(name: Text) Text {
@@ -2593,7 +2596,7 @@ fn planPoll(self: *Workspace, c: *ui.Context, io: std.Io) void {
 const progress_s = 0.25;
 
 fn showsMedia(self: *const Workspace) bool {
-    return self.main_view == .media_files or self.showsSide(.files);
+    return self.main_view == .media_files or (self.side_panel_open or self.side_page) and self.side_panel_tab == .files;
 }
 
 fn countUnread(self: *Workspace, rooms: []const Inbox.Room) void {
@@ -2772,7 +2775,7 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             return;
         } else if (self.main_view == .timeline and self.spelling.escape(c)) {
             return;
-        } else if (self.main_view == .timeline and self.find.is_open and !self.message_actions.isFloating() and !self.message_actions.mentions.open) {
+        } else if (self.main_view == .timeline and self.find.is_open and !self.side_page and !self.message_actions.isFloating() and !self.message_actions.mentions.open) {
             self.closeFind(c);
         } else if (self.main_view == .timeline and self.message_actions.escape(c)) {
             return;
@@ -2784,6 +2787,8 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             c.focus = 0;
         } else if (self.main_view != .timeline) {
             self.main_view = .timeline;
+        } else if (self.side_page) {
+            self.closePage(c);
         } else if (self.side_panel_open) {
             self.side_panel_open = false;
             c.focus = 0;
@@ -2897,8 +2902,10 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     var parts: std.ArrayList(Part) = .empty;
     const heights = c.alloc().alloc(f32, shown.len) catch return;
     const sizes: design.RoomRowSizes = .of(c, sys, self.settings.compact_sidebar);
-    const padding = 2 * self.rowPadding();
-    for (heights, shown) |*height, room| height.* = sizes.height(self.roomRow(c, sys, room.*, is_live)) + padding;
+    for (heights, shown) |*height, room| {
+        const row = self.roomRow(c, sys, room.*, is_live);
+        height.* = sizes.height(row) + 2 * self.rowPadding(row);
+    }
     var total = heightAbove(c, list);
     const top = total orelse 0;
     var next: usize = 0;
@@ -2978,8 +2985,11 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     }, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
 }
 
-fn rowPadding(self: *const Workspace) f32 {
-    return if (self.settings.compact_sidebar) 4 else self.customization.density.rowPadY();
+/// A row of one line needs less around it than one of two.
+fn rowPadding(self: *const Workspace, row: design.RoomRow) f32 {
+    if (self.settings.compact_sidebar) return 4;
+    const padding = self.customization.density.rowPadY();
+    return if (row.subtitle == null) padding - 2 else padding;
 }
 
 /// What the row of the room shows, but for what does not change its height.
@@ -3025,9 +3035,9 @@ fn viewRoomRow(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox
     const has_actions = can_change and ui.dragging(c) == null and (is_hovered or current or has_menu or has_focus);
     {
         ui.key(c, "row-main");
-        const main = ui.div(c).grow().minW(0).px(8).py(self.rowPadding()).control();
-        const presence = if (Presence.partner(room)) |other| self.worker.presenceOf(other) else null;
         var look = self.roomRow(c, sys, room, is_live);
+        const main = ui.div(c).grow().minW(0).px(8).py(self.rowPadding(look)).control();
+        const presence = if (Presence.partner(room)) |other| self.worker.presenceOf(other) else null;
         look.avatars = &self.avatars;
         look.muted = room.notify_mode == .mute and !has_actions;
         look.presence = if (presence) |entry| entry.presence else null;
@@ -3499,13 +3509,50 @@ fn viewSpacesRail(
     if (design.railButton(c, "rail-add-space", .plus, null, self.create.is_open and self.create.kind == .space, 0, true, sys, sys.t("New Space"))) self.create.open(c, .space, null);
 }
 
-fn showsSide(self: *const Workspace, tab: SideTab) bool {
-    return self.side_panel_open and self.side_panel_tab == tab;
+fn sidebarWidth(self: *const Workspace, c: *const ui.Context) f32 {
+    return if (self.settings.compact_sidebar) 232 else if (c.size.w < 1100) 256 else design.space.sidebar_default;
 }
 
-fn toggleSide(self: *Workspace, tab: SideTab) void {
-    self.side_panel_open = !self.showsSide(tab);
+fn sidePanelWidth(self: *const Workspace, c: *const ui.Context) f32 {
+    const is_wide = self.side_panel_tab == .threads or self.side_panel_tab == .files;
+    return if (is_wide and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
+}
+
+/// Where the side panel is: beside the conversation, over a part of it, or in its place.
+fn sidePlace(self: *const Workspace, c: *const ui.Context) enum { closed, beside, over, page } {
+    if (c.size.w < design.space.compact_breakpoint) return if (self.side_page) .page else .closed;
+    if (!self.side_panel_open) return .closed;
+    const left = c.size.w - design.space.rail - self.sidebarWidth(c) - self.sidePanelWidth(c);
+    return if (left >= design.space.conversation_min) .beside else .over;
+}
+
+fn openSide(self: *Workspace, c: *ui.Context, tab: SideTab) void {
     self.side_panel_tab = tab;
+    if (c.size.w < design.space.compact_breakpoint) {
+        self.side_page = true;
+        // Nothing is typed into what the page covers.
+        c.focus = 0;
+    } else self.side_panel_open = true;
+    c.changed = true;
+}
+
+fn closeSide(self: *Workspace) void {
+    self.side_panel_open = false;
+    self.side_page = false;
+}
+
+fn closePage(self: *Workspace, c: *ui.Context) void {
+    self.side_page = false;
+    c.focus = 0;
+    c.changed = true;
+}
+
+fn showsSide(self: *const Workspace, c: *const ui.Context, tab: SideTab) bool {
+    return self.sidePlace(c) != .closed and self.side_panel_tab == tab;
+}
+
+fn toggleSide(self: *Workspace, c: *ui.Context, tab: SideTab) void {
+    if (self.showsSide(c, tab)) self.closeSide() else self.openSide(c, tab);
 }
 
 /// Below this width a docked side panel leaves too little room for the room header and media list.
@@ -3519,8 +3566,7 @@ fn openMedia(self: *Workspace, c: *ui.Context) void {
         return;
     }
     self.main_view = .timeline;
-    self.side_panel_open = true;
-    self.side_panel_tab = .files;
+    self.openSide(c, .files);
 }
 
 fn olderMedia(self: *const Workspace) MediaFiles.Older {
@@ -3592,19 +3638,21 @@ fn viewSidePanel(
     is_preview: bool,
 ) void {
     const tk = sys.tokens;
-    design.vLine(c, tk.outline_variant);
+    const place = self.sidePlace(c);
+    if (place == .beside) design.vLine(c, tk.outline_variant);
+    // What is behind a page cannot be reached with Tab.
+    if (place == .page) c.focusable_ids.clearRetainingCapacity();
     ui.key(c, "ws-side-panel");
-    const is_wide = self.side_panel_tab == .threads or self.side_panel_tab == .files;
-    const wanted_w = if (is_wide and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
-    // Leave room for the chat header icons even just above the compact breakpoint.
-    const max_panel_w = @max(@as(f32, 220), c.size.w - design.space.rail - 256 - 220);
-    const panel_w = @min(wanted_w, max_panel_w);
-    const panel = ui.div(c).column().w(panel_w).hFull().bg(tk.surface_low);
+    var panel = ui.div(c).column().hFull().bg(tk.surface_low);
+    panel = if (place == .page) panel.wFull() else panel.w(self.sidePanelWidth(c));
+    if (place != .beside) panel = panel.occlude();
+    if (place == .over) panel = panel.border(tk.outline_variant).borderW(1).shadowLg();
     defer panel.end();
 
     // Tabs, as high as the room header
     {
-        const hdr = ui.div(c).row().wFull().h(48).px(8).itemsCenter().gap(4).bg(tk.surface_low);
+        const hdr = ui.div(c).row().wFull().h(48).px(8).itemsCenter().gap(if (place == .page) 2 else 4).bg(tk.surface_low);
+        if (place == .page and design.backButton(c, sys, "sp-back", true, "")) self.closePage(c);
         if (design.tabButton(c, "sp-details", sys.t("Details"), self.side_panel_tab == .details, sys)) self.side_panel_tab = .details;
         if (design.tabButton(c, "sp-members", sys.t("Members"), self.side_panel_tab == .members, sys)) self.side_panel_tab = .members;
         if (design.tabButton(c, "sp-media", sys.t("Files"), self.side_panel_tab == .files, sys)) self.side_panel_tab = .files;
@@ -3850,6 +3898,7 @@ fn viewSidePanel(
                     if (found) |msg| ui.text(c, msg.time, .{ .size = 11, .color = tk.on_surface_variant });
                     who.end();
                     if (design.iconButton(c, "pin-show", .go_to, false, sys, sys.t("Show message"))) {
+                        self.side_page = false;
                         self.search.startJump(room.id, eid);
                         self.main_view = .timeline;
                         c.changed = true;
@@ -4074,12 +4123,11 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
                 4 => self.openSettings(c, .connection),
                 5 => {
                     self.main_view = .timeline;
-                    self.side_panel_open = !self.side_panel_open;
+                    if (self.sidePlace(c) != .closed) self.closeSide() else self.openSide(c, self.side_panel_tab);
                 },
                 6 => {
                     self.main_view = .timeline;
-                    self.side_panel_open = true;
-                    self.side_panel_tab = .threads;
+                    self.openSide(c, .threads);
                 },
                 7 => {
                     self.room_filter = .all;
@@ -4568,6 +4616,11 @@ pub fn view(
     self.dock_status = null;
     self.settleNotice(c);
     const compact = c.size.w < design.space.compact_breakpoint;
+    if (compact and !self.show_room) self.side_page = false;
+    if (!compact and self.side_page) {
+        self.side_page = false;
+        self.side_panel_open = true;
+    }
     if (self.main_view != .timeline or compact and !self.show_room) self.marked_here = false;
     // The window grew: the media screen is only for narrow ones.
     if (c.size.w >= media_panel_min_w and self.main_view == .media_files) self.openMedia(c);
@@ -4710,7 +4763,7 @@ pub fn view(
         self.playback.check(self.reader.messages.items, self.media_reader.messages.items, self.media_reader.has_older);
     };
 
-    const visible: ?Text = if (self.main_view == .timeline and !self.hasDialog() and c.input.window_active and (!compact or self.show_room)) blk: {
+    const visible: ?Text = if (self.main_view == .timeline and !self.hasDialog() and c.input.window_active and !self.side_page and (!compact or self.show_room)) blk: {
         const id = self.selected orelse break :blk null;
         const rs = self.room_states.getPtr(id) orelse break :blk null;
         if (call_room != null) break :blk null;
@@ -5146,7 +5199,7 @@ fn viewPages(
         true;
     if (show_sidebar) {
         ui.key(c, "ws-side");
-        const side_w: f32 = if (compact) c.size.w else if (self.settings.compact_sidebar) 232 else if (c.size.w < 1100) 256 else design.space.sidebar_default;
+        const side_w: f32 = if (compact) c.size.w else self.sidebarWidth(c);
         const side = ui.div(c).column().w(side_w).hFull().bg(tk.surface_low);
         defer side.end();
 
@@ -5491,11 +5544,23 @@ fn viewPages(
             }
         }
     }
+    const side_place = self.sidePlace(c);
     defer {
-        chat.end();
-        if (!compact and self.side_panel_open and active != null) {
+        if ((side_place == .over or side_place == .page) and active != null) {
+            // Under the header of the room, whose buttons close it, unless it has one of its own.
+            const top: f32 = if (side_place == .over) 49 else 0;
+            const h = if (c.rects.get(self.chat_id)) |rect| rect.h else c.size.h;
+            const over = ui.div(c).absolute().offset(0, top).wFull().h(@max(0, h - top)).layer(2).row().justifyEnd();
+            if (side_place == .page) {
+                // For a screen reader, only the page is there.
+                var under = c.node(chat.index).first_child;
+                while (under != over.index) : (under = c.node(under).next) ui.access.hide(c, under);
+            }
             self.viewSidePanel(c, io, system, active.?, user_id, session == null);
+            over.end();
         }
+        chat.end();
+        if (side_place == .beside and active != null) self.viewSidePanel(c, io, system, active.?, user_id, session == null);
     }
 
     const room = active orelse {
@@ -5507,7 +5572,7 @@ fn viewPages(
 
     // Room header
     {
-        const tight_header = !compact and self.side_panel_open and c.size.w < 1200;
+        const tight_header = side_place == .beside and c.size.w < 1200;
         const header = ui.div(c).row().wFull().h(48).itemsCenter().gap(if (compact or tight_header) 6 else 12).px(if (compact or tight_header) 10 else 16).bg(tk.surface_lowest);
         if (compact and design.link(c, system.t("Rooms"))) self.show_room = false;
         const presence = if (session == null) null else if (Presence.partner(room)) |other| self.worker.presenceOf(other) else null;
@@ -5569,15 +5634,14 @@ fn viewPages(
             title_grp.end();
             const right = ui.div(c).row().itemsCenter().gap(4);
             if (session != null) self.viewKnockBadge(c, system, room.id);
-            // There is no room for all, and the settings have the themes too.
-            if (!self.viewCallButtons(c, system, room, session != null) and design.iconButton(c, "hdr-theme-m", .contrast, false, system, system.t("Next theme"))) {
-                design.cycleTheme(c, preset, &self.customization);
-            }
+            const has_calls = self.viewCallButtons(c, system, room, session != null);
             if (design.iconButton(c, "hdr-search-m", .search, self.quick_switcher_open, system, system.t("Quick switcher"))) {
                 if (self.quick_switcher_open) self.quick_switcher_open = false else self.openQuickSwitcher(c);
             }
-            if (design.iconButton(c, "hdr-media-m", .folder, false, system, system.t("Media and files"))) self.openMedia(c);
-            if (design.iconButton(c, "hdr-settings-m", .settings, false, system, system.t("Settings"))) self.openSettings(c, null);
+            // There is no room for all, and the menu has it too.
+            if (!has_calls and design.iconButton(c, "hdr-media-m", .folder, false, system, system.t("Media and files"))) self.openMedia(c);
+            if (design.iconButton(c, "hdr-details-m", .panel_right, false, system, system.t("Side panel"))) self.openSide(c, .details);
+            if (design.iconButton(c, header_menu, .more, self.more_menu.isOpenFor(header_menu), system, system.t("More about this room"))) self.more_menu.open(c, header_menu);
             right.end();
         }
         header.end();
@@ -5622,7 +5686,7 @@ fn viewPages(
         // Also a deletion that is still on its way.
         self.playback.check(messages, self.media_reader.messages.items, self.media_reader.has_older);
         self.message_actions.env.?.shown = messages;
-        if (!compact and self.side_panel_open and self.side_panel_tab == .threads) self.message_actions.env.?.open_root = self.active_thread_root;
+        if (self.showsSide(c, .threads)) self.message_actions.env.?.open_root = self.active_thread_root;
         // A mode of the thread panel ends with the panel.
         if (self.message_actions.panel_root) |thread| {
             if (!std.mem.eql(u8, self.message_actions.env.?.open_root orelse "", thread)) self.message_actions.cancel();
@@ -5635,10 +5699,9 @@ fn viewPages(
         .backfill = &self.backfill_action_id,
     })) {
         .wait => {},
-        .open_thread => |thread| if (!compact) {
+        .open_thread => |thread| {
             self.setActiveThreadRoot(thread);
-            self.side_panel_open = true;
-            self.side_panel_tab = .threads;
+            self.openSide(c, .threads);
         },
         .too_old => self.setStagedNotice(system.t("This message is too old to jump to.")),
     };
@@ -5654,8 +5717,7 @@ fn viewPages(
         self.message_actions.open_thread = null;
         defer gpa.free(thread);
         self.setActiveThreadRoot(thread);
-        self.side_panel_open = true;
-        self.side_panel_tab = .threads;
+        self.openSide(c, .threads);
         if (self.threadDraft(room.id, thread)) |entry| entry.draft.buffer.focus() else |_| {}
         c.changed = true;
     }
@@ -5950,17 +6012,17 @@ fn viewMoreMenu(self: *Workspace, c: *ui.Context, sys: design.System) void {
         return;
     }
     const entries = [_]design.MenuEntry{
-        .{ .label = sys.t("Threads"), .icon = .forum, .is_current = self.showsSide(.threads) },
-        .{ .label = sys.t("Pinned messages"), .icon = .pin, .is_current = self.showsSide(.pinned) },
-        .{ .label = sys.t("Media and files"), .icon = .folder, .is_current = self.showsSide(.files) },
+        .{ .label = sys.t("Threads"), .icon = .forum, .is_current = self.showsSide(c, .threads) },
+        .{ .label = sys.t("Pinned messages"), .icon = .pin, .is_current = self.showsSide(c, .pinned) },
+        .{ .label = sys.t("Media and files"), .icon = .folder, .is_current = self.showsSide(c, .files) },
         .{ .label = sys.t("Room settings"), .icon = .settings, .apart = true },
     };
     // The preview has none.
     const shown = entries[0..if (self.worker.ready) entries.len else entries.len - 1];
     switch (self.more_menu.view(c, sys, sys.t("More about this room"), shown) orelse return) {
-        0 => self.toggleSide(.threads),
-        1 => self.toggleSide(.pinned),
-        2 => if (c.size.w < media_panel_min_w) self.openMedia(c) else self.toggleSide(.files),
+        0 => self.toggleSide(c, .threads),
+        1 => self.toggleSide(c, .pinned),
+        2 => if (c.size.w < media_panel_min_w) self.openMedia(c) else self.toggleSide(c, .files),
         else => self.manage(room_id, .general),
     }
     c.changed = true;
@@ -6038,7 +6100,7 @@ fn viewKnockBadge(self: *Workspace, c: *ui.Context, sys: design.System, room_id:
 
 fn maybeSendReadReceipt(self: *Workspace, c: *ui.Context, io: std.Io, room_id: Text, messages: []const Inbox.Message) void {
     // A message is not read while the window is in the background, or under a dialog.
-    if (!c.input.window_active or self.hasDialog()) return;
+    if (!c.input.window_active or self.hasDialog() or self.side_page) return;
     if (!self.settings.send_read_receipts or self.worker.offline or self.worker.storage_failed or !self.worker.ready) return;
     var latest_eid: ?Text = null;
     var i = messages.len;
@@ -6284,9 +6346,7 @@ fn renderMessageContent(
             design.icon(c, .forum, 13, tk.on_surface_variant);
             if (ui.button(c, sys.count(c, m.thread_reply_count, "1 reply", "{d} replies"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                 self.setActiveThreadRoot(eid);
-                self.side_panel_open = true;
-                self.side_panel_tab = .threads;
-                c.changed = true;
+                self.openSide(c, .threads);
             }
             trow.end();
         }
@@ -6295,9 +6355,7 @@ fn renderMessageContent(
         design.icon(c, .forum, 13, tk.on_surface_variant);
         if (ui.button(c, sys.t("View thread"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
             self.setActiveThreadRoot(root_id);
-            self.side_panel_open = true;
-            self.side_panel_tab = .threads;
-            c.changed = true;
+            self.openSide(c, .threads);
         }
         trow.end();
     }
@@ -6361,12 +6419,14 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         // The picture knows its size better than its sender.
         const drawn = if (cache_key) |k| self.image_cache.sizeOf(c, k) else null;
         const real = if (drawn) |size| ImageCache.wholeSize(size, if (preview.?.smaller != null) content.info else null) else null;
-        const largest = sys.chat.pictureBox();
+        // The key above is for the whole box, so that no other size loads when the window changes.
+        const whole = sys.chat.pictureBox();
+        const largest: ui.Size = .{ .w = @min(whole.w, self.column_w), .h = whole.h };
         const box = if (real) |size|
             ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), largest.w, largest.h)
         else
             ImageCache.fittedBox(if (content.info) |info| info.w else null, if (content.info) |info| info.h else null, largest.w, largest.h);
-        const wrap = ui.div(c).column().gap(4).maxW(@max(box.w, 220));
+        const wrap = ui.div(c).column().gap(4).maxW(@min(@max(box.w, 220), self.column_w));
         // As of the last frame. A row that was not in it asks for another one.
         const last_rect = c.rects.get(c.node(wrap.index).id);
         if (last_rect == null) c.frameIn(0);

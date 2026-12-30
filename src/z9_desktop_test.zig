@@ -270,7 +270,7 @@ const Screen = enum {
             .media_files => ws.main_view = .media_files,
             .search => ws.main_view = .search,
             .side_details, .side_members, .side_files, .side_threads, .side_pinned => {
-                ws.side_panel_open = true;
+                if (c.size.w < design.space.compact_breakpoint) ws.side_page = true else ws.side_panel_open = true;
                 ws.side_panel_tab = switch (self) {
                     .side_details => .details,
                     .side_members => .members,
@@ -382,6 +382,7 @@ const Screen = enum {
         ws.room_filter = .all;
         ws.pending_select = std.heap.c_allocator.dupe(u8, home) catch null;
         ws.side_panel_open = false;
+        ws.side_page = false;
         ws.settings.compact_sidebar = false;
         t.ctx.changed = true;
         t.settle(0.2);
@@ -396,7 +397,7 @@ test "every control of the preview has a name, a stop for Tab, a place in the wi
     var found: usize = 0;
     for (std.enums.values(i18n.Locale)) |locale| {
         ws.settings.language = if (locale == .en) .en else .it;
-        for ([_][2]f32{ .{ 1440, 900 }, .{ 1040, 720 }, .{ 700, 600 }, .{ 375, 640 } }) |size| {
+        for ([_][2]f32{ .{ 1440, 900 }, .{ 1040, 720 }, .{ 800, 640 }, .{ 700, 600 }, .{ 375, 640 } }) |size| {
             p.tester.resize(size[0], size[1]);
             p.frame();
             for (std.enums.values(Screen)) |screen| {
@@ -772,12 +773,12 @@ test "from right to left, the window is turned around at every width, and nothin
     const t = &p.tester;
     ws.show_room = true;
     var found: usize = 0;
-    for ([_]f32{ 375, 700, 1040, 1440 }) |width| {
+    for ([_]f32{ 375, 700, 800, 1040, 1440 }) |width| {
         ws.customization.rtl = false;
         t.resize(width, 720);
         p.frame();
         // Of the shell, the header, and a message.
-        const labels = [_]Text{ if (width < design.space.compact_breakpoint) "Media and files" else "More about this room", "Next theme", "Sam" };
+        const labels = [_]Text{ if (width < design.space.compact_breakpoint) "Media and files" else "Next theme", "More about this room", "Sam" };
         var before: [labels.len]ui.Rect = undefined;
         for (labels, &before) |label, *rect| rect.* = (try find(t, label)).rect;
         const text = t.findText("They follow the notes from yesterday.").?;

@@ -5,6 +5,8 @@
 - Messages, replies, threads, files, pins and search results name people by their display name instead of their Matrix ID. Where two members have the same name, or a name looks like an ID, the ID follows it. **Find** in a room finds display names too.
 - A message that mentions you has a bar beside it and a tint.
 - The top of a room shows its topic. The green dot beside the number of members is gone, as it told about the connection and not about them.
+- The side panel no longer squeezes the conversation in windows between 780 and about 1030 pixels: it lies over a part of it. Pictures shrink to their column instead of running under the panel.
+- Windows narrower than 780 pixels show details, members, threads and pinned messages of a room as a page, and have the menu of the room at the top. A click on "2 replies" did nothing there. **Next theme** and **Settings** are below the room list, and in the command palette.
 - Dates read "Today", "Yesterday" or "30 December" instead of "2026-12-30", also in Italian.
 - Rooms and Spaces have roles: under **Roles** in their settings, give a power level a name and a color, like *Helper* for 25, and see what each role can do. The card of a member shows their roles, takes one away with **×** and gives more from a list with a search. The highest role of a member decides what they can do, and the member lists show it. Cinny shows the same names and colors, but only the highest role, and other apps show its number.
 - Releases have an installer for Windows, which needs no administrator and offers Zatrix for `matrix:` links. The program has an icon and a version now.

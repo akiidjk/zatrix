@@ -3514,8 +3514,8 @@ test "a compact window shows media on its own screen, which becomes the panel wh
     try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 375, .height = 680 });
     defer tester.deinit();
     tester.settle(0.2);
-    const settings = labelRect(&tester, "Settings", 0) orelse return error.MissingElement;
-    try std.testing.expect(settings.x + settings.w <= 375);
+    const last = labelRect(&tester, "More about this room", 0) orelse return error.MissingElement;
+    try std.testing.expect(last.x + last.w <= 375);
     try clickRect(&tester, labelRect(&tester, "Media and files", 0));
     try std.testing.expect(tester.hasText("Media and files in Zatrix design") and tester.hasText("Shared media"));
     try clickRect(&tester, labelRect(&tester, "Back", 0));

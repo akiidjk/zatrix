@@ -189,7 +189,7 @@ pub fn page(self: *Invites, c: *ui.Context, sys: design.System, invite: Inbox.In
     const state = self.stateOf(invite.room_id);
     const heading = displayTitle(invite, sys);
     var action: PageAction = .none;
-    const root = ui.div(c).column().grow().hFull().bg(sys.theme.background);
+    const root = ui.div(c).column().w(0).grow().hFull().bg(sys.theme.background);
     defer root.end();
     {
         const header = ui.div(c).row().wFull().h(48).px(if (compact) 12 else 18).itemsCenter().gap(10).bg(tk.surface_lowest);
@@ -203,7 +203,7 @@ pub fn page(self: *Invites, c: *ui.Context, sys: design.System, invite: Inbox.In
     ui.key(c, invite.room_id);
     const scroll = ui.div(c).column().wFull().grow().scrollY().p(if (compact) 16 else 32).itemsCenter().justifyCenter();
     defer scroll.end();
-    const card = ui.div(c).column().w(@min(440, c.size.w - 32)).p(if (compact) 20 else 32).gap(20).itemsCenter().rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+    const card = ui.div(c).column().wFull().maxW(440).p(if (compact) 20 else 32).gap(20).itemsCenter().rounded(design.radii.md).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
     defer card.end();
     {
         const row = ui.div(c).row().wFull().gap(12).itemsCenter().justifyCenter();

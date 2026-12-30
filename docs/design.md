@@ -10,7 +10,7 @@ Add a preset to `presets` in [design.zig](../src/design.zig). Each entry supplie
 
 ## Workspace
 
-Use a Spaces rail, resizable conversation list with a compact bottom-left user dock, and left-aligned timeline. Open details, members, media and threads in an optional side panel. Collapse secondary panels on narrow windows. Keep Home useful without Spaces. Group favorites, direct messages, rooms and the sections that the user makes; filter direct messages from the rail, and the whole list with the pills above it, which a button folds away. A second click on a pill shows all rooms again. Distinguish unread activity from mentions without relying on color alone.
+Use a Spaces rail, resizable conversation list with a compact bottom-left user dock, and left-aligned timeline. Open details, members, media and threads in an optional side panel. It is beside the conversation while that keeps `space.conversation_min`, else over a part of it below the header of the room, and below 780 px a page of its own with **Back**. A picture is never wider than its column. Keep Home useful without Spaces. Group favorites, direct messages, rooms and the sections that the user makes; filter direct messages from the rail, and the whole list with the pills above it, which a button folds away. A second click on a pill shows all rooms again. Distinguish unread activity from mentions without relying on color alone.
 
 The bell of the rail opens the notifications view: rooms with mentions, other unread rooms, then invites. It shows names and counts, never message text. The rail holds places to go to, not diagnostics: the connection is a tab of the settings, which the command palette and, while something is wrong, the foot of the room list open directly.
 
