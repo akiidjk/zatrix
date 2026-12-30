@@ -44,7 +44,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) bool {
         const card = design.sectionCard(c, sys);
         defer card.end();
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().wrapRows(2);
-        ui.text(c, sys.t("Updating conversations"), .{ .size = sys.size(.message), .weight = .semibold });
+        ui.text(c, sys.t("Updating conversations"), .{ .size = sys.size(.message), .weight = .semibold, .wrap = true });
         const progress_text = if (st.is_preview)
             sys.fmt(c, "Preview with {d} sample rooms", .{st.room_count})
         else if (st.ready and !st.syncing and !st.offline)
