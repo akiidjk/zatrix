@@ -694,6 +694,13 @@ test "a device is renamed, a failure keeps what was typed, and one that is gone 
 
     try live.click("Work phone");
     try live.click("Rename");
+    // A list on its way would take the device away together with the field.
+    try live.wait(struct {
+        fn done(x: *Live) bool {
+            const own = &x.app.state.workspace.own_devices;
+            return !own.wanted and own.listed_id == null;
+        }
+    }.done);
     {
         app.hub.mutex.lockUncancelable(io);
         defer app.hub.mutex.unlock(io);

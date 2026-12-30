@@ -124,7 +124,7 @@ jobs:
           cache-size-limit: 4096
       - name: Install the picture loaders and the decoders
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgdk-pixbuf-2.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgdk-pixbuf-2.0-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-nice
       - run: zig build ci -Doptimize=ReleaseSafe -Drequire-decoders=true -Dtest-shards=3
 
   crypto-debug:
@@ -152,7 +152,7 @@ jobs:
           (cd native/ratex && rustup toolchain install --no-self-update)
       - name: Install the decoders
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-nice
       - env:
           # Avoid unoptimized Rust PBKDF2/Argon2 bottlenecks during Zig Debug test runs.
           CARGO_PROFILE_DEV_OPT_LEVEL: '1'
@@ -186,7 +186,7 @@ jobs:
           (cd native/ratex && rustup toolchain install --no-self-update)
       - name: Install the decoders
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav gstreamer1.0-nice
       - run: zig build ci -Dcrypto=true -Dmath=true -Doptimize=ReleaseSafe -Drequire-decoders=true -Dtest-shards=3
 
   # The only check that main requires. It always runs, because a check that never reports blocks a merge.

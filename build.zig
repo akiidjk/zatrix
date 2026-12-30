@@ -287,6 +287,8 @@ pub fn build(b: *std.Build) void {
 
     // The call rooms alone, which are part of `test` too. The root is a file of its own, so it needs its own module.
     const rtc_options = b.addOptions();
+    rtc_options.addOption([]const u8, "version", version);
+    rtc_options.addOption(bool, "calls_native", calls == .native);
     rtc_options.addOption(bool, "crypto_enabled", crypto_enabled);
     rtc_options.addOption(bool, "math_enabled", false);
     rtc_options.addOption(usize, "fuzz_rounds", fuzz_rounds);

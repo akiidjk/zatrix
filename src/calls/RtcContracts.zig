@@ -19,30 +19,7 @@ pub const RtcSummary = struct {
 };
 
 /// Zeroes what it frees, so the copies that a JSON parser makes of a token do not outlive it.
-pub const Wiping = struct {
-    child: Allocator,
-
-    pub fn allocator(self: *Wiping) Allocator {
-        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = Allocator.noRemap, .free = free } };
-    }
-
-    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret: usize) ?[*]u8 {
-        const self: *Wiping = @ptrCast(@alignCast(ctx));
-        return self.child.rawAlloc(len, alignment, ret);
-    }
-
-    // Shrinking would leave the tail behind, so callers have to copy and free.
-    fn resize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, ret: usize) bool {
-        const self: *Wiping = @ptrCast(@alignCast(ctx));
-        return len >= memory.len and self.child.rawResize(memory, alignment, len, ret);
-    }
-
-    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret: usize) void {
-        const self: *Wiping = @ptrCast(@alignCast(ctx));
-        std.crypto.secureZero(u8, memory);
-        self.child.rawFree(memory, alignment, ret);
-    }
-};
+pub const Wiping = @import("Wiping.zig");
 
 pub fn freeSecret(allocator: Allocator, bytes: []u8) void {
     std.crypto.secureZero(u8, bytes);

@@ -693,6 +693,23 @@ test "rtc_rooms: without a way to an SFU the call says so, and the room hears no
     try expect(try call.session.takeTask(call.now) == null);
 }
 
+test "rtc_rooms: a helper that never had WebRTC is not asked again and again" {
+    var call: Call = .{};
+    call.start();
+    defer call.deinit();
+    try call.session.open(Call.room, call.now);
+    call.session.join(call.now);
+    var task = try call.take(.discover);
+    defer task.deinit();
+    call.session.complete(task.id, try Call.found(false), call.now);
+    try call.authorize();
+    try call.say(.{ .failed = .{ .session = call.session.media, .reason = .unavailable } });
+    try expect(!call.session.isActive());
+    try call.settle();
+    try expectEqual(.failed, call.session.machine.state);
+    try expectEqual(.no_media, call.session.machine.reason.?);
+}
+
 test "rtc_rooms: a missing camera ends the preview, and a missing microphone does not" {
     var call: Call = .{};
     call.start();

@@ -340,7 +340,7 @@ fn reserveFrame(ctx: ?*anyopaque, track: u64, width: u32, height: u32, stride: u
     const index: usize = @intCast(track & 0xff);
     // A second one without a commit would lose the slot of the first.
     if (index >= self.mailboxes.len or self.reserved[index] != null) return null;
-    const room = self.mailboxes[index].reserve(width, height, stride) orelse return null;
+    const room = self.mailboxes[index].reserve(track, width, height, stride) orelse return null;
     self.reserved[index] = room;
     return room.pixels.ptr;
 }
