@@ -1682,3 +1682,131 @@ test "space and public directory requests page with the server token, refresh on
     a.worker.offline = true;
     _ = try a.expectFailure(.{ .public_rooms = .{} }, .offline);
 }
+
+/// Polls as the window does, and never clicks Retry.
+fn waitReady(party: *Party) !void {
+    for (0..15_000) |_| {
+        party.poll();
+        if (party.worker.ready) return;
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    }
+    return error.Timeout;
+}
+
+test "a lost connection comes back without Retry, and a message that failed waits for it" {
+    var hub: TestHomeserver = undefined;
+    try hub.start(&rooms);
+    defer hub.deinit();
+    var a: Party = undefined;
+    try startAll(&hub, &.{.{ &a, alice, "A" }});
+    defer a.deinit();
+    try a.sync(1);
+
+    hub.fault = .{ .match = "/send/m.room.message/", .status = "503 Service Unavailable" };
+    try std.testing.expectError(error.WorkerStopped, a.send(plain_room, "failed"));
+    try std.testing.expect(a.worker.offline and !a.worker.ready);
+    try waitReady(&a);
+    // Neither does other work send it.
+    try a.expectOutcome(.{ .set_typing = .{ .room_id = plain_room, .typing = true } }, .done);
+    try a.sync(1);
+    try std.testing.expectEqual(1, hub.count("/send/m.room.message/"));
+    try std.testing.expectEqual(.server, a.worker.outbox_failure.?.kind);
+    {
+        var reader = try a.read(plain_room, .all);
+        defer reader.deinit(io);
+        try std.testing.expectEqual(.pending, reader.messages.items[0].delivery);
+    }
+
+    // Retry does not wait for the long poll that runs since.
+    hub.hold_target = "/sync";
+    hub.hold_request.store(true, .release);
+    defer hub.hold_request.store(false, .release);
+    const syncs = hub.count("/sync");
+    for (0..4000) |_| {
+        a.poll();
+        if (hub.count("/sync") > syncs) break;
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    }
+    a.worker.retry();
+    for (0..4000) |_| {
+        a.poll();
+        if (hub.count("/send/m.room.message/") == 2) break;
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    } else return error.Timeout;
+    try std.testing.expectEqual(1, hub.events.items.len);
+}
+
+test "a message queued offline goes out once the connection is back, and an account opened offline too" {
+    var hub: TestHomeserver = undefined;
+    try hub.start(&rooms);
+    defer hub.deinit();
+    var a: Party = undefined;
+    try startAll(&hub, &.{.{ &a, alice, "A" }});
+    defer a.deinit();
+    try a.sync(1);
+    a.restart();
+    a.worker.startOffline();
+    _ = a.worker.enqueueText(plain_room, "queued").?;
+    try waitReady(&a);
+    try std.testing.expect(a.worker.verified and !a.worker.isConnectionLost());
+    try std.testing.expectEqual(1, hub.count("/whoami"));
+    try std.testing.expectEqual(1, hub.count("/send/m.room.message/"));
+}
+
+test "reconnecting waits as long as the server asks, and Retry does not" {
+    for ([_]Text{ "/whoami", "/sync", "/refresh" }) |match| {
+        var hub: TestHomeserver = undefined;
+        try hub.start(&rooms);
+        defer hub.deinit();
+        var a: Party = undefined;
+        try startAll(&hub, &.{.{ &a, alice, "A" }});
+        defer a.deinit();
+        a.worker.verified = !std.mem.eql(u8, match, "/whoami");
+        a.worker.refresh_needed = std.mem.eql(u8, match, "/refresh");
+        hub.fault = .{ .match = match, .status = "429 Too Many Requests", .body = "{\"errcode\":\"M_LIMIT_EXCEEDED\",\"error\":\"slow\",\"retry_after_ms\":90000}" };
+        while (!a.worker.offline) {
+            a.poll();
+            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+        }
+        const before = hub.log.items.len;
+        // Longer than the first delay without the server's.
+        for (0..1500) |_| {
+            a.poll();
+            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+        }
+        try std.testing.expect(a.worker.offline);
+        try std.testing.expectEqual(before, hub.log.items.len);
+        a.worker.retry();
+        a.poll();
+        try std.testing.expect(a.worker.isBusy());
+        try waitReady(&a);
+    }
+}
+
+test "an ended session and a closed storage never reconnect" {
+    var hub: TestHomeserver = undefined;
+    try hub.start(&rooms);
+    defer hub.deinit();
+    var parties: [2]Party = undefined;
+    try startAll(&hub, &.{ .{ &parties[0], alice, "A" }, .{ &parties[1], bob, "B" } });
+    defer for (&parties) |*party| party.deinit();
+    for (&parties) |*party| {
+        try party.sync(1);
+    }
+    parties[0].worker.invalid_reason = session_mod.invalid_session_message;
+    parties[1].worker.storage_failed = true;
+    for (&parties) |*party| {
+        // Lets the job that runs end.
+        for (0..4000) |_| {
+            if (party.worker.active_job == .none) break;
+            party.poll();
+            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+        }
+        party.worker.offline = true;
+    }
+    for (0..1500) |_| {
+        for (&parties) |*party| party.poll();
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    }
+    for (&parties) |*party| try std.testing.expect(party.worker.offline and party.worker.active_job == .none);
+}

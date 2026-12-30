@@ -561,7 +561,8 @@ pub fn matchesIdentity(s: *const auth.Session, info: auth.Whoami) bool {
 
 pub const RefreshResult = union(enum) {
     refreshed: struct { save_failed: bool },
-    offline,
+    /// How long the server asked to wait, in milliseconds, or 0.
+    offline: u64,
     invalid,
 };
 
@@ -578,11 +579,11 @@ pub fn refreshAndSave(
 ) auth.RefreshError!RefreshResult {
     const deadline = matrix.HttpClient.default_timeout.toDeadline(io);
     if (oauth) |o| {
-        if (try refreshOAuth(client, allocator, s, o, deadline)) |class| return if (class == .invalid_session) .invalid else .offline;
+        if (try refreshOAuth(client, allocator, s, o, deadline)) |stopped| return stopped;
     } else {
         var out = try s.refresh(client, allocator, .{ .timeout = deadline });
         defer out.deinit(allocator);
-        if (out == .failed) return if (classifyRefreshFailure(out.failed) == .invalid_session) .invalid else .offline;
+        if (out == .failed) return if (classifyRefreshFailure(out.failed) == .invalid_session) .invalid else .{ .offline = serverDelay(out.failed, client.client.io) };
     }
     var save_failed = false;
     if (remembered) {
@@ -593,9 +594,13 @@ pub fn refreshAndSave(
     return .{ .refreshed = .{ .save_failed = save_failed } };
 }
 
-/// Swaps the new tokens into `s`, as `Session.refresh` does. Returns null then, or the kind of failure.
-fn refreshOAuth(client: *matrix.HttpClient, allocator: std.mem.Allocator, s: *auth.Session, oauth: OAuth, deadline: std.Io.Timeout) auth.RefreshError!?AuthClass {
-    const refresh_token = s.refresh_token orelse return .invalid_session;
+fn serverDelay(reason: anytype, io: std.Io) u64 {
+    return @import("client/Action.zig").Failure.from(reason, io).retry_after_ms orelse 0;
+}
+
+/// Swaps the new tokens into `s`, as `Session.refresh` does. Returns null then, or why it failed.
+fn refreshOAuth(client: *matrix.HttpClient, allocator: std.mem.Allocator, s: *auth.Session, oauth: OAuth, deadline: std.Io.Timeout) auth.RefreshError!?RefreshResult {
+    const refresh_token = s.refresh_token orelse return .invalid;
     var out = try matrix.oauth.refreshOAuthToken(client, allocator, oauth.token_endpoint, .{
         .client_id = oauth.client_id,
         .refresh_token = refresh_token,
@@ -609,13 +614,13 @@ fn refreshOAuth(client: *matrix.HttpClient, allocator: std.mem.Allocator, s: *au
             s.expires_in_ms = tokens.expiresInMs();
             return null;
         },
-        .failed => |reason| return classifyTokenFailure(reason),
+        .failed => |reason| return if (classifyTokenFailure(reason) == .invalid_session) .invalid else .{ .offline = serverDelay(reason, client.client.io) },
     }
 }
 
 pub const VerifyOutcome = union(enum) {
     verified: struct { rotated: bool = false, save_failed: bool = false },
-    offline: struct { rotated: bool = false, save_failed: bool = false },
+    offline: struct { rotated: bool = false, save_failed: bool = false, retry_after_ms: u64 = 0 },
     invalid: []const u8,
 };
 
@@ -651,17 +656,17 @@ pub fn verify(
                             .failed => |reason2| if (classifyWhoamiFailure(reason2) == .invalid_session)
                                 .{ .invalid = invalid_session_message }
                             else
-                                .{ .offline = .{ .rotated = true, .save_failed = ref.save_failed } },
+                                .{ .offline = .{ .rotated = true, .save_failed = ref.save_failed, .retry_after_ms = serverDelay(reason2, io) } },
                         };
                     },
-                    .offline => return .{ .offline = .{} },
+                    .offline => |retry_after_ms| return .{ .offline = .{ .retry_after_ms = retry_after_ms } },
                     .invalid => return .{ .invalid = invalid_session_message },
                 }
             }
             return if (classifyWhoamiFailure(reason) == .invalid_session)
                 .{ .invalid = invalid_session_message }
             else
-                .{ .offline = .{} };
+                .{ .offline = .{ .retry_after_ms = serverDelay(reason, io) } };
         },
     }
 }

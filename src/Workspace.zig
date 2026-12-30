@@ -44,6 +44,7 @@ const MathCache = @import("ui/MathCache.zig");
 const NewMessage = @import("ui/NewMessage.zig");
 const DeepLink = @import("client/DeepLink.zig");
 const RoomMenu = @import("ui/RoomMenu.zig");
+const LongList = @import("ui/LongList.zig");
 const Sections = @import("ui/Sections.zig");
 const Section = Sections.Section;
 const Profile = @import("ui/Profile.zig");
@@ -371,6 +372,8 @@ overlay_query: ui.TextBuffer = .{},
 /// The room that the arrows chose in the quick switcher, by the hash of its ID, and the text it belongs to.
 overlay_room: ?u64 = null,
 overlay_hash: u64 = 0,
+/// The one whose row had the keyboard last.
+overlay_focus: u64 = 0,
 command_query: ui.TextBuffer = .{},
 /// The command that Enter runs, among the ones that show.
 command_index: usize = 0,
@@ -484,6 +487,8 @@ create: Create = .{},
 room_menu: RoomMenu = .{},
 /// The dialog for a new section of the room list.
 sections: Sections = .{},
+/// The room whose row had the keyboard last, by `Dragged.payloadOf`. Dialogs give it back.
+list_focus: u64 = 0,
 create_menu: CreateMenu = .{},
 /// What can be done with the room list, or with one of the user's own sections. Their tag owns it then.
 list_menu: Dropdown = .{},
@@ -1916,35 +1921,73 @@ pub fn initial(name: Text) Text {
     return name[start..@min(name.len, start + len)];
 }
 
-/// The rooms that the list shows, in its order, also those of folded sections.
-pub fn listed(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, space: ?Inbox.Space) []const Inbox.Room {
-    var list: std.ArrayList(Listed) = .empty;
-    for (rooms) |room| {
-        if (space) |s| if (!s.contains(room.id)) continue;
-        if (!matchesFilter(room, self.room_filter, self.query.text())) continue;
-        list.append(a, .of(room, space)) catch break;
+/// The rooms that the list shows, in its order, also those of folded sections. They point into `rooms`.
+pub fn listed(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, space: ?Inbox.Space) []const *const Inbox.Room {
+    return self.listedAlloc(a, rooms, space) catch &.{};
+}
+
+fn listedAlloc(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, space: ?Inbox.Space) ![]const *const Inbox.Room {
+    // What the open Space reaches, with the place it gives to its own children.
+    var places: std.StringHashMapUnmanaged(?Text) = .empty;
+    defer places.deinit(a);
+    if (space) |s| {
+        try places.ensureTotalCapacity(a, std.math.cast(u32, s.reachable.len) orelse return error.OutOfMemory);
+        for (s.reachable) |id| places.putAssumeCapacity(id, null);
+        // Backwards, as the first one counts if an ID is there twice.
+        var i = s.children.len;
+        while (i > 0) {
+            i -= 1;
+            if (places.getPtr(s.children[i].id)) |place| place.* = s.children[i].order;
+        }
     }
-    // It keeps the order of the names where nothing else tells.
-    std.mem.sort(Listed, list.items, self.settings.sections, Listed.isBefore);
-    const shown = a.alloc(Inbox.Room, list.items.len) catch return &.{};
-    for (shown, list.items) |*room, item| room.* = item.room;
+    const search = self.query.text();
+    var list: std.ArrayList(Listed) = try .initCapacity(a, rooms.len);
+    defer list.deinit(a);
+    for (rooms, 0..) |*room, index| {
+        const place: ?Text = if (space != null) places.get(room.id) orelse continue else null;
+        if (!matchesFilter(room, self.room_filter, search)) continue;
+        const section: Section = .of(room.*);
+        list.appendAssumeCapacity(.{
+            .index = index,
+            .section = section,
+            // The favourites are the user's own, so they stay as they are.
+            .order = if (room.favourite) null else place,
+        });
+    }
+    const sorted = try a.alloc(Listed, list.items.len);
+    defer a.free(sorted);
+    var end: usize = 0;
+    for (self.settings.sections.all()) |kind| {
+        const start = end;
+        for (list.items) |item| if (item.section.kind == kind) {
+            sorted[end] = item;
+            end += 1;
+        };
+        // The rooms come sorted by name, which is all that the others need.
+        if (kind == .custom or space != null) std.mem.sortUnstable(Listed, sorted[start..end], {}, Listed.isBefore);
+    }
+    const shown = try a.alloc(*const Inbox.Room, sorted.len);
+    for (shown, sorted) |*room, item| room.* = &rooms[item.index];
     return shown;
 }
 
-/// A room with its place in the open Space. The favourites are the user's own, so they stay as they are.
+/// What sorts a room, which is much smaller than the room.
 const Listed = struct {
-    room: Inbox.Room,
+    index: usize,
+    section: Section,
+    /// Its place in the open Space.
     order: ?Text,
 
-    fn of(room: Inbox.Room, space: ?Inbox.Space) Listed {
-        const child = if (space) |s| if (room.favourite) null else s.child(room.id) else null;
-        return .{ .room = room, .order = if (child) |found| found.order else null };
-    }
-
-    fn isBefore(sections: Sections.Choices, x: Listed, y: Listed) bool {
-        if (sections.isBefore(.of(x.room), .of(y.room))) return true;
-        if (sections.isBefore(.of(y.room), .of(x.room))) return false;
-        return Inbox.SpaceChildren.compare(x.order, y.order) == .lt;
+    /// For two of the same kind of section.
+    fn isBefore(_: void, x: Listed, y: Listed) bool {
+        if (Inbox.RoomActions.lessThan({}, x.section.tag, y.section.tag)) return true;
+        if (Inbox.RoomActions.lessThan({}, y.section.tag, x.section.tag)) return false;
+        // It keeps the order of the names where nothing else tells.
+        return switch (Inbox.SpaceChildren.compare(x.order, y.order)) {
+            .lt => true,
+            .gt => false,
+            .eq => x.index < y.index,
+        };
     }
 };
 
@@ -1957,13 +2000,13 @@ fn isFolded(self: *const Workspace, section: Section) bool {
     return !self.isFiltered() and self.settings.sections.isFolded(section);
 }
 
-fn matchesFilter(room: Inbox.Room, filter: RoomFilter, search: Text) bool {
+fn matchesFilter(room: *const Inbox.Room, filter: RoomFilter, search: Text) bool {
     if (search.len > 0 and std.ascii.findIgnoreCase(room.title, search) == null) return false;
     return switch (filter) {
         .all => true,
         .unread => room.isUnread(),
-        .direct => Sections.isDirect(room),
-        .rooms => !Sections.isDirect(room),
+        .direct => Sections.isDirect(room.*),
+        .rooms => !Sections.isDirect(room.*),
         .mentions => room.highlight_count > 0,
     };
 }
@@ -2491,12 +2534,14 @@ pub fn background(self: *Workspace, c: *ui.Context, io: std.Io, session: *const 
     self.notifications.receive(&self.worker.notices, &self.settings, null);
     self.countUnread(rooms);
     if (self.worker.nextPoll()) |seconds| c.frameIn(seconds);
+    if (self.worker.reconnectIn(io)) |seconds| c.frameIn(seconds);
 }
 
 /// Asks for the next frame of an account on the screen, once everything drawn has left its requests. Not in
 /// `afterFrame`, as a hidden window gets no frame that is asked for there.
-fn planPoll(self: *Workspace, c: *ui.Context) void {
+fn planPoll(self: *Workspace, c: *ui.Context, io: std.Io) void {
     if (self.worker.nextPoll()) |seconds| c.frameIn(seconds);
+    if (self.worker.reconnectIn(io)) |seconds| c.frameIn(seconds);
     if (self.worker.media.isTransferring()) c.frameIn(progress_s);
     if (self.pending_select != null) c.frameIn(0.01);
     if (self.selected == null) return;
@@ -2728,7 +2773,7 @@ fn stepRoom(self: *Workspace, c: *ui.Context, all: []const Inbox.Room, space: ?I
         if (std.mem.eql(u8, self.selected orelse "", room.id)) continue;
         if (step.unread and !room.isUnread()) continue;
         // What is new is worth going to where the list does not show it.
-        if (!step.unread and self.isFolded(.of(room))) continue;
+        if (!step.unread and self.isFolded(.of(room.*))) continue;
         self.queueSelect(room.id);
         self.show_room = true;
         self.main_view = .timeline;
@@ -2771,8 +2816,34 @@ const Dragged = union(enum) {
     }
 };
 
+const list_gap = 2;
+const heading_height = 30;
+
+/// The height of what the list has so far, with the gap after it. Null if some of it is new.
+fn heightAbove(c: *ui.Context, list: ui.Div) ?f32 {
+    const box = c.node(list.index);
+    var height = box.style.padding.top;
+    var child = box.first_child;
+    while (child != std.math.maxInt(u32)) : (child = c.node(child).next) height += (c.rects.get(c.node(child).id) orelse return null).h + list_gap;
+    return height;
+}
+
+/// The rooms whose rows have to be there while they are out of view: the one with the keyboard, the one
+/// with the open menu, and the dragged one.
+fn keptRows(self: *const Workspace, c: *ui.Context, shown: []const *const Inbox.Room) []const usize {
+    const hashes = [_]u64{
+        self.list_focus,
+        if (self.room_menu.id) |id| Dragged.payloadOf(id) else 0,
+        if (ui.dragging(c)) |drag| drag.payload else 0,
+    };
+    var kept: std.ArrayList(usize) = .empty;
+    if (std.mem.allEqual(u64, &hashes, 0)) return &.{};
+    for (shown, 0..) |room, index| if (std.mem.findScalar(u64, &hashes, Dragged.payloadOf(room.id)) != null) kept.append(c.alloc(), index) catch break;
+    return kept.items;
+}
+
 /// Every part of the room list that is there now, in order, each with its rooms.
-fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.Div, rooms: []const Inbox.Room, shown: []const Inbox.Room, space: ?Inbox.Space, is_live: bool) void {
+fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.Div, rooms: []const Inbox.Room, shown: []const *const Inbox.Room, space: ?Inbox.Space, is_live: bool) void {
     const tk = sys.tokens;
     const can_drag = is_live and self.worker.ready;
     const active = if (can_drag) ui.dragging(c) else null;
@@ -2782,12 +2853,19 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     // Where something new starts, those sections are there without a room too.
     const is_whole = can_drag and !self.isFiltered();
     const tags = Sections.customTags(c.alloc(), rooms, &self.settings.sections) catch &.{};
-    var dropped: ?struct { what: Dragged, on: Section } = null;
+    const Part = struct { section: Section, rooms: []const *const Inbox.Room, heights: []const f32, fits: bool };
+    var parts: std.ArrayList(Part) = .empty;
+    const heights = c.alloc().alloc(f32, shown.len) catch return;
+    const sizes: design.RoomRowSizes = .of(c, sys, self.settings.compact_sidebar);
+    const padding = 2 * self.rowPadding();
+    for (heights, shown) |*height, room| height.* = sizes.height(self.roomRow(c, sys, room.*, is_live)) + padding;
+    var total = heightAbove(c, list);
+    const top = total orelse 0;
     var next: usize = 0;
     for (self.settings.sections.all()) |kind| for (if (kind == .custom) tags else &[_]Text{""}) |tag| {
         const section: Section = .{ .kind = kind, .tag = tag };
         const first = next;
-        while (next < shown.len and Section.of(shown[next]).eql(section)) next += 1;
+        while (next < shown.len and Section.of(shown[next].*).eql(section)) next += 1;
         const fits = if (dragged) |what| what.fits(section) else false;
         // A Space has only rooms to add, and the user's own sections are not about one Space.
         const stays = is_whole and switch (kind) {
@@ -2797,17 +2875,40 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
             .favourites, .low_priority => false,
         };
         if (next == first and !stays and !(fits and dragged.? == .room)) continue;
-
-        ui.key(c, c.print("section-box:{t}:{s}", .{ kind, tag }));
-        var box = ui.div(c).column().wFull().gap(2).rounded(sys.radius).border(tk.surface_low.alpha(0)).borderW(1);
+        const part: Part = .{ .section = section, .rooms = shown[first..next], .heights = if (self.isFolded(section)) &.{} else heights[first..next], .fits = fits };
+        parts.append(c.alloc(), part) catch return;
+        if (total) |*sum| sum.* += heading_height + LongList.heightOf(part.heights, list_gap) + list_gap;
+    };
+    // Layout keeps the offset within the list, which can be shorter than in the last frame.
+    const from = @min(c.scroll.get(list.id()) orelse 0, @max(0, (total orelse 0) - c.size.h));
+    const keep = self.keptRows(c, shown);
+    var dropped: ?struct { what: Dragged, on: Section } = null;
+    var y = top;
+    var first: usize = 0;
+    for (parts.items) |part| {
+        const section = part.section;
+        ui.key(c, c.print("section-box:{t}:{s}", .{ section.kind, section.tag }));
+        var box = ui.div(c).column().wFull().gap(list_gap).rounded(sys.radius).border(tk.surface_low.alpha(0)).borderW(1);
         defer box.end();
-        if (fits and list_rect.contains(c.input.mouse)) if (c.rects.get(box.id())) |rect| {
+        if (part.fits and list_rect.contains(c.input.mouse)) if (c.rects.get(box.id())) |rect| {
             if (ui.dropTarget(c, rect) != null) dropped = .{ .what = dragged.?, .on = section };
             if (rect.contains(c.input.mouse)) box = box.bg(sys.theme.accent.alpha(0.14)).border(sys.theme.accent);
         };
-        self.viewSection(c, sys, section, shown[first..next], is_live);
-        if (!self.isFolded(section)) for (shown[first..next]) |room| self.viewRoomRow(c, sys, room, is_live);
-    };
+        self.viewSection(c, sys, section, part.rooms, is_live);
+        const rows_top = y + heading_height + list_gap;
+        var rows: LongList = .{
+            .heights = part.heights,
+            .gap = list_gap,
+            // An unknown height above the rows leaves none out.
+            .from = if (total == null) 0 else from - rows_top,
+            .to = if (total == null) std.math.inf(f32) else from + c.size.h - rows_top,
+            .keep = keep,
+            .first = first,
+        };
+        while (rows.next(c)) |index| self.viewRoomRow(c, sys, part.rooms[index].*, is_live);
+        first += part.rooms.len;
+        y += heading_height + LongList.heightOf(part.heights, list_gap) + list_gap;
+    }
     if (dropped) |drop| {
         switch (drop.what) {
             .section => |kind| self.settings.sections.place(kind, drop.on.kind),
@@ -2837,46 +2938,60 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     }, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
 }
 
+fn rowPadding(self: *const Workspace) f32 {
+    return if (self.settings.compact_sidebar) 4 else self.customization.density.rowPadY();
+}
+
+/// What the row of the room shows, but for what does not change its height.
+fn roomRow(self: *const Workspace, c: *ui.Context, sys: design.System, room: Inbox.Room, is_live: bool) design.RoomRow {
+    const current = std.mem.eql(u8, self.selected orelse "", room.id);
+    const draft_sub: ?Text = if (!current) blk: {
+        const d = self.drafts.get(room.id) orelse break :blk null;
+        const txt = std.mem.trim(u8, d.buffer.text(), " \t\r\n");
+        break :blk if (txt.len > 0) sys.fmt(c, "[Draft] {s}", .{design.clip(txt)}) else null;
+    } else null;
+    return .{
+        .initial = initial(room.title),
+        .avatars = null,
+        .url = room.avatar_url,
+        .title = room.title,
+        .subtitle = draft_sub orelse if (!is_live) sampleSubtitle(room.id) else null,
+        .timestamp = if (!is_live) sampleTimestamp(room.id) else null,
+        .unread = room.notification_count,
+        .highlight = room.highlight_count,
+        .encrypted = room.encrypted,
+        .selected = current,
+        .marked = room.marked_unread,
+        .call = self.callSummary(room),
+        .compact = self.settings.compact_sidebar,
+    };
+}
+
 /// A room of the list. What can be done with it shows under the pointer, for the keyboard and on the
 /// open one.
 fn viewRoomRow(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox.Room, is_live: bool) void {
     const tk = sys.tokens;
-    const compact = self.settings.compact_sidebar;
     const current = std.mem.eql(u8, self.selected orelse "", room.id);
     const can_change = is_live and self.worker.ready;
     ui.key(c, room.id);
     const row = ui.div(c).row().wFull().itemsCenter().rounded(sys.radius).clip().bg(if (current) tk.surface_high else tk.surface_low).hover(tk.surface_high);
-    defer row.end();
+    defer {
+        row.end();
+        if (LongList.hasFocus(c, row.index)) self.list_focus = Dragged.payloadOf(room.id);
+    }
     const is_hovered = c.interact(row.index, .{}).hovered;
     const has_menu = self.room_menu.id != null and std.mem.eql(u8, self.room_menu.id.?, room.id);
     const has_focus = c.focus_indicated and if (c.rects.get(c.focus)) |f| if (c.rects.get(row.id())) |r| r.contains(.{ .x = f.x + f.w / 2, .y = f.y + f.h / 2 }) else false else false;
     const has_actions = can_change and ui.dragging(c) == null and (is_hovered or current or has_menu or has_focus);
     {
         ui.key(c, "row-main");
-        const main = ui.div(c).grow().minW(0).px(8).py(if (compact) 4 else self.customization.density.rowPadY()).control();
-        const draft_sub: ?Text = if (!current) blk: {
-            const d = self.drafts.get(room.id) orelse break :blk null;
-            const txt = std.mem.trim(u8, d.buffer.text(), " \t\r\n");
-            break :blk if (txt.len > 0) sys.fmt(c, "[Draft] {s}", .{design.clip(txt)}) else null;
-        } else null;
+        const main = ui.div(c).grow().minW(0).px(8).py(self.rowPadding()).control();
         const presence = if (Presence.partner(room)) |other| self.worker.presenceOf(other) else null;
-        design.roomRow(c, sys, .{
-            .initial = initial(room.title),
-            .avatars = &self.avatars,
-            .url = room.avatar_url,
-            .title = room.title,
-            .subtitle = draft_sub orelse if (!is_live) sampleSubtitle(room.id) else null,
-            .timestamp = if (!is_live) sampleTimestamp(room.id) else null,
-            .unread = room.notification_count,
-            .highlight = room.highlight_count,
-            .encrypted = room.encrypted,
-            .selected = current,
-            .marked = room.marked_unread,
-            .muted = room.notify_mode == .mute and !has_actions,
-            .presence = if (presence) |entry| entry.presence else null,
-            .call = self.callSummary(room),
-            .compact = compact,
-        });
+        var look = self.roomRow(c, sys, room, is_live);
+        look.avatars = &self.avatars;
+        look.muted = room.notify_mode == .mute and !has_actions;
+        look.presence = if (presence) |entry| entry.presence else null;
+        design.roomRow(c, sys, look);
         main.end();
         design.describeRoom(c, sys, main, room.encrypted, room.marked_unread, current, if (presence) |entry| sys.tr(Presence.label(entry)) else null, room.is_call);
         const it = if (can_change) ui.dragSourceWith(c, main.index, Dragged.payloadOf(room.id), .{ .focusable = true }).interaction else c.interact(main.index, .{ .focusable = true });
@@ -2897,11 +3012,11 @@ fn viewRoomRow(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox
 }
 
 /// The heading of a part of the room list, which folds it, with how to start something new in it.
-fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Section, rooms: []const Inbox.Room, is_live: bool) void {
+fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Section, rooms: []const *const Inbox.Room, is_live: bool) void {
     const tk = sys.tokens;
     const is_folded = self.isFolded(section);
     ui.key(c, c.print("section:{t}:{s}", .{ section.kind, section.tag }));
-    const row = ui.div(c).row().wFull().h(30).itemsCenter().gap(6);
+    const row = ui.div(c).row().wFull().h(heading_height).itemsCenter().gap(6);
     defer row.end();
     {
         const heading = ui.div(c).row().grow().minW(0).h(24).px(4).itemsCenter().gap(4).rounded(sys.radius).hover(tk.surface_high).control();
@@ -3730,14 +3845,22 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     if (query_hash != self.overlay_hash) self.overlay_room = null;
     self.overlay_hash = query_hash;
     var moved = false;
-    var matches: usize = 0;
+    const title_height = @max(14, design.lineHeight(c, 13, .medium));
+    const counted_height = @max(title_height, design.badgeHeight(c));
+    var matches: std.ArrayList(*const Inbox.Room) = .empty;
+    var heights: std.ArrayList(f32) = .empty;
     var index: ?usize = null;
-    for (rooms) |room| if (switches(room, q, forward != null, ready)) {
-        if (self.overlay_room == std.hash.Wyhash.hash(0, room.id)) index = matches;
-        matches += 1;
+    var focused: ?usize = null;
+    for (rooms) |*room| if (switches(room.*, q, forward != null, ready)) {
+        const hash = std.hash.Wyhash.hash(0, room.id);
+        if (self.overlay_room == hash) index = matches.items.len;
+        if (self.overlay_focus == hash) focused = matches.items.len;
+        heights.append(c.alloc(), 16 + if (room.highlight_count > 0 or room.notification_count > 0) counted_height else title_height) catch break;
+        matches.append(c.alloc(), room) catch break;
     };
-    if (matches > 0) if (design.takeListKey(c, false)) |key| {
-        index = ((index orelse 0) + if (key == .up) matches - 1 else 1) % matches;
+    const count = matches.items.len;
+    if (count > 0) if (design.takeListKey(c, false)) |key| {
+        index = ((index orelse 0) + if (key == .up) count - 1 else 1) % count;
         moved = true;
     };
     const field = ui.textField(c, &self.overlay_query, .{ .placeholder = if (forward == null) sys.t("Go to a room…") else sys.t("Forward to a room…"), .width = .fill, .size = 13 });
@@ -3753,13 +3876,22 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     };
     design.hLine(c, tk.outline_variant);
 
-    const list = ui.div(c).column().wFull().maxH(280).scrollY().p(6).gap(2);
-    var count: usize = 0;
-    for (rooms) |room| {
-        if (!switches(room, q, forward != null, ready)) continue;
-        const current = count == index orelse 0;
+    const list_height = 280;
+    const list = ui.div(c).column().wFull().maxH(list_height).scrollY().p(6).gap(list_gap);
+    // Layout keeps the offset within the list, which can be shorter than in the last frame.
+    const from = @min(c.scroll.get(list.id()) orelse 0, @max(0, LongList.heightOf(heights.items, list_gap) - list_height));
+    var shown: LongList = .{
+        .heights = heights.items[0..count],
+        .gap = list_gap,
+        .from = from,
+        .to = from + list_height,
+        // Enter opens the first, and the arrows go on from it.
+        .keep = &.{ index orelse 0, focused orelse 0 },
+    };
+    while (shown.next(c)) |at| {
+        const room = matches.items[at].*;
+        const current = at == index orelse 0;
         if (moved and current) self.overlay_room = std.hash.Wyhash.hash(0, room.id);
-        count += 1;
         ui.key(c, c.print("qs:{s}", .{room.id}));
         const row = ui.div(c).row().wFull().px(10).py(8).gap(8).itemsCenter().rounded(sys.radius).bg(if (current) tk.surface_highest else tk.surface_low).hover(tk.surface_high).control();
         if (moved and current) scrollIntoView(c, list, row);
@@ -3772,6 +3904,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
             design.badge(c, c.print("{d}", .{room.notification_count}), tk.surface_high, sys.theme.text, tk.outline_variant);
         } else if (room.marked_unread) design.unreadDot(c, sys);
         row.end();
+        if (LongList.hasFocus(c, row.index)) self.overlay_focus = std.hash.Wyhash.hash(0, room.id);
         design.describeRoom(c, sys, row, room.encrypted, room.marked_unread, current, null, room.is_call);
         // Enter never sends a message to a room nobody named.
         if (c.interact(row.index, .{ .focusable = true }).clicked or (field.submitted and current and (forward == null or q.len > 0 or index != null))) {
@@ -4237,7 +4370,7 @@ fn viewSettings(
         .devices_failure = self.own_devices.failure,
         .now_ms = now_ms,
         .connection = .{
-            .offline = self.worker.offline,
+            .offline = self.worker.isConnectionLost(),
             .storage_failed = self.worker.storage_failed,
             .syncing = self.worker.isBusy(),
             .ready = self.worker.ready,
@@ -4351,7 +4484,7 @@ pub fn view(
     self.spelling.update(c, io, self.settings.spellcheck, self.settings.language);
     self.holdRecoveryKey(c, io);
     self.settleFocus(c);
-    defer if (session != null) self.planPoll(c);
+    defer if (session != null) self.planPoll(c, io);
     if (session) |signed_in| {
         self.setup.poll(&self.worker, signed_in.user_id);
         self.link_device.poll(io, &self.worker);
@@ -4533,7 +4666,7 @@ pub fn view(
     const total_mentions = self.counts.mentions;
 
     // Persistent status alert banners
-    if (self.worker.storage_failed or self.worker.offline) {
+    if (self.worker.storage_failed or self.worker.isConnectionLost()) {
         const msg = if (self.worker.storage_failed) self.t("The local storage cannot be opened") else self.t("Offline. Rooms show what is stored on this device.");
         if (design.statusBanner(c, system, if (self.worker.storage_failed) .warning else .wifi_off, msg, self.t("Retry"), .danger)) {
             self.worker.retry();
@@ -5009,7 +5142,7 @@ fn viewPages(
 
         // Conversation list
         ui.key(c, c.print("room-list:{d}", .{self.session_generation}));
-        const list = ui.div(c).column().wFull().grow().scrollY().p(6).gap(2);
+        const list = ui.div(c).column().wFull().grow().scrollY().p(6).gap(list_gap);
         self.trackScrollId(list.c.node(list.index).id);
         // The rail has the Spaces.
         if (self.invites.view(c, system, self.worker.rooms.invites, &self.avatars, if (compact) .all else .rooms)) |event| self.handleInvite(c, event);
@@ -5051,19 +5184,19 @@ fn viewPages(
             .ready, .closed, .disabled => false,
         };
         const is_degraded = self.reader.failed or keys_closed or self.worker.outbox_failure != null;
-        const sync_dot = if (self.worker.storage_failed or self.worker.offline) tk.@"error" else if (is_degraded) tk.warning else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
-        const sync_label = if (session == null) system.t("Preview") else if (self.worker.storage_failed) system.t("Storage unavailable") else if (self.worker.offline) system.t("Offline") else if (self.reader.failed) system.t("Showing cached messages") else if (keys_closed) system.t("Keys not open") else if (self.worker.outbox_failure != null) system.t("Messages waiting") else if (self.worker.ready) system.t("Synced") else system.t("Syncing…");
-        if (self.worker.storage_failed or self.worker.offline or is_degraded) {
+        const sync_dot = if (self.worker.storage_failed or self.worker.isConnectionLost()) tk.@"error" else if (is_degraded) tk.warning else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
+        const sync_label = if (session == null) system.t("Preview") else if (self.worker.storage_failed) system.t("Storage unavailable") else if (self.worker.isConnectionLost()) system.t("Offline") else if (self.reader.failed) system.t("Showing cached messages") else if (keys_closed) system.t("Keys not open") else if (self.worker.outbox_failure != null) system.t("Messages waiting") else if (self.worker.ready) system.t("Synced") else system.t("Syncing…");
+        if (self.worker.storage_failed or self.worker.isConnectionLost() or is_degraded) {
             design.hLine(c, tk.outline_variant);
             const strip = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(6).bg(tk.surface_lowest);
-            design.icon(c, if (self.worker.offline) .wifi_off else .warning, 13, sync_dot);
+            design.icon(c, if (self.worker.isConnectionLost()) .wifi_off else .warning, 13, sync_dot);
             if (design.textLink(c, system.t("Connection details"), 11)) self.openSettings(c, .connection);
             strip.end();
         }
         design.hLine(c, tk.outline_variant);
         {
             // Trouble goes first.
-            const is_synced = session != null and self.worker.ready and !self.worker.storage_failed and !self.worker.offline and !is_degraded;
+            const is_synced = session != null and self.worker.ready and !self.worker.storage_failed and !self.worker.isConnectionLost() and !is_degraded;
             const presence = if (is_synced) self.presence.own(&self.worker, user_id) else null;
             const status_label = if (presence) |entry| Presence.words(c, system, entry) else sync_label;
             const dock = ui.div(c).row().wFull().px(8).py(8).itemsCenter().gap(4).bg(tk.surface_lowest);
@@ -5343,11 +5476,11 @@ fn viewPages(
                 const right = ui.div(c).row().itemsCenter().gap(4);
                 if (!tight_header) {
                     const status_grp = ui.div(c).row().px(8).py(4).itemsCenter().gap(6);
-                    const dot_col = if (self.worker.offline or self.worker.storage_failed) tk.warning else tk.success;
+                    const dot_col = if (self.worker.isConnectionLost() or self.worker.storage_failed) tk.warning else tk.success;
                     ui.div(c).size(6, 6).roundedFull().bg(dot_col).end();
                     const metric = if (session == null)
                         system.count(c, 14, "1 member", "{d} members")
-                    else if (self.worker.offline)
+                    else if (self.worker.isConnectionLost())
                         system.t("Offline")
                     else if (room.joined_member_count > 0)
                         system.count(c, room.joined_member_count, "1 member", "{d} members")
