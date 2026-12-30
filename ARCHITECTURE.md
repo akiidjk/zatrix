@@ -111,7 +111,7 @@ Link previews (`src/client/LinkPreview.zig`, `src/ui/LinkPreviews.zig`) are tran
 
 `src/client/DeepLink.zig` parses links to rooms, messages and people. Whatever finds one, the system, the command line, a second start or a click in a message through `design.System.matrix_links`, only puts it into the one place that `Workspace.link` has. `Workspace.followLink` takes it from there between frames, once rooms are known and no dialog is open.
 
-`src/client/Feedback.zig` sends the feedback form (`src/ui/Feedback.zig`) as JSON to one HTTPS address, on a client of its own without the access token. `Diagnostics` holds all that is added to the typed text: version, system and build options. `Config.endpoint_url` is null until there is a server for it.
+`src/client/Feedback.zig` turns the feedback form (`src/ui/Feedback.zig`) into a `mailto:` link for the mail program and connects to nothing. `Diagnostics` holds all that is added to the typed text: version, system and build options. A text that does not fit in a link of 2,000 bytes goes to the clipboard, and the email asks to paste it.
 
 `src/ui/Sections.zig` decides which one section of the room list a room is in, from the tags of its `m.tag` event. `src/client/Rooms.zig` writes one tag at a time, and `src/ui/Echoes.zig` shows the change until a sync has it. The settings keep the order of the sections and hashes of the folded ones, as the names of tags are account data. Only the names of sections made on this device are kept in full, so that they stay while they are empty. The `order` of `m.favourite` sorts the favourite Spaces.
 

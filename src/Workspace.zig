@@ -1282,7 +1282,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.commands = .empty;
     self.spelling.close(io);
     if (c) |ctx| for (self.settings.feedback.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
-    self.settings.feedback.close(io);
+    self.settings.feedback.close();
     self.settings.deinit();
     if (c) |ctx| ctx.selection.clear();
     // Deinitialize readers before worker so neither reader can dereference `worker.crypto` after deinit.
@@ -4350,7 +4350,6 @@ fn viewSignOut(self: *Workspace, c: *ui.Context, sys: design.System, session: *c
 fn viewSettings(
     self: *Workspace,
     c: *ui.Context,
-    io: std.Io,
     system: design.System,
     session: ?*const @import("matrix").auth.Session,
     preset: *usize,
@@ -4400,7 +4399,7 @@ fn viewSettings(
             .crypto_status = self.worker.crypto.getStatus(),
             .outbox_failure = self.worker.outbox_failure,
         },
-    }, io)) {
+    })) {
         .account => |asked| {
             switch (asked) {
                 .none => {},
@@ -4789,7 +4788,7 @@ pub fn view(
         const loaded: ?usize = if (std.mem.eql(u8, id, self.selected orelse "")) self.reader.limit else null;
         self.export_chat.view(c, system, .{ .io = io, .root = root, .session = session.?, .worker = &self.worker, .rooms = rooms, .loaded = loaded });
     } else if (self.settings.is_open) {
-        action = self.viewSettings(c, io, system, session, preset, rooms, user_id, std.Io.Clock.real.now(io).toMilliseconds());
+        action = self.viewSettings(c, system, session, preset, rooms, user_id, std.Io.Clock.real.now(io).toMilliseconds());
     } else if (managed != null and self.managed_id != null) {
         const m = managed.?;
         // Its members, not those of the room behind.
