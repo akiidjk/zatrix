@@ -10,6 +10,7 @@
 - A bar marks the open room in the room list. It fades while the notifications or another page are open.
 - A message that could not be sent says so under its text, with a sign.
 - **Reset defaults** in the settings is **Reset appearance…** now. It is on the page of the appearance only, asks first, and leaves the notifications, privacy, chat and accessibility settings alone.
+- **Text size** in the settings changes all texts now, and not only some of them. The side panel gets wider with it.
 - Names, reactions, filters and other small buttons are easier to hit.
 - Dates read "Today", "Yesterday" or "30 December" instead of "2026-12-30", also in Italian.
 - Releases have an installer for Windows, which needs no administrator and offers Zatrix for `matrix:` links. The program has an icon and a version now.

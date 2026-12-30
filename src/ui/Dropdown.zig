@@ -51,7 +51,7 @@ pub fn button(self: *Dropdown, c: *ui.Context, sys: design.System, owner: Text, 
     ui.access.describe(c, box.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ name, current }) });
     const it = c.interact(box.index, .{ .focusable = true });
     const words = ui.div(c).row().grow().minW(0).clip();
-    ui.text(c, current, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
+    ui.text(c, current, .{ .size = sys.size(.label), .weight = .medium, .truncate = .ellipsis });
     words.end();
     design.icon(c, .chevron_down, 14, tk.on_surface_variant);
     if (it.clicked) self.open(c, owner);

@@ -79,9 +79,9 @@ pub fn view(self: *ProfileCard, c: *ui.Context, sys: design.System, env: Env) ?C
     {
         const about = ui.div(c).column().wFull().px(16).pt(picture / 2 + 8).pb(10).gap(2);
         defer about.end();
-        ui.text(c, name, .{ .size = sys.scaleFont(17), .weight = .bold, .truncate = .ellipsis });
-        ui.text(c, design.clip(env.user_id), .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        if (entry) |own| Presence.line(c, sys, own, 12) else ui.text(c, env.status, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, name, .{ .size = sys.size(.title), .weight = .bold, .truncate = .ellipsis });
+        ui.text(c, design.clip(env.user_id), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .truncate = .ellipsis });
+        if (entry) |own| Presence.line(c, sys, own, .label) else ui.text(c, env.status, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .truncate = .ellipsis });
     }
     var chosen: ?Choice = null;
     const list = ui.div(c).column().wFull().px(6).pb(6);
@@ -119,7 +119,7 @@ fn row(c: *ui.Context, sys: design.System, label: Text, mark: Mark, is_current: 
     }
     slot.end();
     const words = ui.div(c).row().grow().minW(0);
-    ui.text(c, label, .{ .size = 13, .weight = .medium, .color = color, .truncate = .ellipsis });
+    ui.text(c, label, .{ .size = sys.size(.body), .weight = .medium, .color = color, .truncate = .ellipsis });
     words.end();
     if (is_current) design.icon(c, .check_circle, 16, sys.theme.accent);
     const hit = c.interact(box.index, .{ .focusable = true });

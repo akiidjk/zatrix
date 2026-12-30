@@ -69,7 +69,7 @@ pub fn pill(c: *ui.Context, sys: design.System, summary: RtcSummary) void {
     defer box.end();
     design.icon(c, if (summary.has_screen_share) .monitor else .users, 12, tone.fg);
     const number: u32 = @intCast(c.nodes.items.len);
-    ui.text(c, if (count > 99) "99+" else c.print("{d}", .{count}), .{ .size = 11, .weight = .semibold, .color = tone.fg });
+    ui.text(c, if (count > 99) "99+" else c.print("{d}", .{count}), .{ .size = sys.size(.caption), .weight = .semibold, .color = tone.fg });
     // A number alone tells a screen reader nothing.
     c.node(number).content.text.whole = countText(c, sys, summary).?;
 }

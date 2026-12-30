@@ -287,7 +287,7 @@ pub fn viewHelp(self: *SlashCommands, c: *ui.Context, sys: design.System) void {
     {
         const head = ui.div(c).row().wFull().px(10).py(4).itemsCenter();
         defer head.end();
-        ui.text(c, sys.t("Commands"), .{ .size = 12, .weight = .semibold });
+        ui.text(c, sys.t("Commands"), .{ .size = sys.size(.label), .weight = .semibold });
         ui.spacer(c);
         if (design.iconButton(c, "slash-help-close", .close, false, sys, sys.t("Close the list of commands (Escape)"))) self.help = false;
     }
@@ -299,11 +299,11 @@ pub fn viewHelp(self: *SlashCommands, c: *ui.Context, sys: design.System) void {
         describe(c, sys, command);
         row.end();
     }
-    ui.text(c, sys.t("Start with // to send a text that begins with a slash."), .{ .size = 11, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, sys.t("Start with // to send a text that begins with a slash."), .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant, .wrap = true });
 }
 
 fn describe(c: *ui.Context, sys: design.System, command: Command) void {
-    ui.text(c, command.usage(), .{ .size = 13, .weight = .medium });
+    ui.text(c, command.usage(), .{ .size = sys.size(.body), .weight = .medium });
     ui.spacer(c);
-    ui.text(c, sys.tr(command.about()), .{ .size = 11, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+    ui.text(c, sys.tr(command.about()), .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
 }

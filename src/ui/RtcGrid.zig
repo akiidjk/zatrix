@@ -269,7 +269,7 @@ fn viewPage(self: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSes
     const pager = ui.div(c).row().wFull().h(32).itemsCenter().justifyCenter().gap(8);
     defer pager.end();
     if (design.iconButton(c, "rtc-page-back", .chevron_left, false, sys, sys.t("Previous people")) and self.page > 0) self.page -= 1;
-    ui.text(c, sys.fmt(c, "{d} of {d}", .{ self.page + 1, pages }), .{ .size = 12, .color = sys.tokens.on_surface_variant });
+    ui.text(c, sys.fmt(c, "{d} of {d}", .{ self.page + 1, pages }), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant });
     if (design.iconButton(c, "rtc-page-next", .chevron_right, false, sys, sys.t("More people")) and self.page + 1 < pages) self.page += 1;
 }
 
@@ -294,7 +294,7 @@ fn viewTile(_: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSessio
     const label = ui.div(c).absolute().offset(6, size.h - 28).maxW(size.w - 12).row().itemsCenter().gap(4).px(6).py(3).rounded(design.radii.sm).bg(sys.tokens.surface_low);
     defer label.end();
     if (tile.is_muted) badge.icon(c, .microphone_off, 12, sys.tokens.on_surface_variant);
-    ui.text(c, if (tile.is_screen) sys.fmt(c, "Screen of {s}", .{name}) else name, .{ .size = 11, .weight = .medium, .truncate = .ellipsis });
+    ui.text(c, if (tile.is_screen) sys.fmt(c, "Screen of {s}", .{name}) else name, .{ .size = sys.size(.caption), .weight = .medium, .truncate = .ellipsis });
 }
 
 fn viewControls(self: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSession, now_ms: u64) void {

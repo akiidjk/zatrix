@@ -61,9 +61,9 @@ pub fn begin(c: *ui.Context, sys: design.System, options: Options) Dialog {
             defer names.end();
             const title = ui.div(c).wFull();
             ui.access.describe(c, title.index, .{ .role = .static_text, .label = options.title, .header = true, .level = 2 });
-            ui.text(c, options.title, .{ .size = sys.scaleFont(15), .weight = .semibold, .truncate = .ellipsis });
+            ui.text(c, options.title, .{ .size = sys.size(.title), .weight = .semibold, .truncate = .ellipsis });
             title.end();
-            if (options.subtitle) |text| ui.text(c, text, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+            if (options.subtitle) |text| ui.text(c, text, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .truncate = .ellipsis });
         }
         if (design.iconButton(c, "dialog-close", .close, false, sys, sys.t("Close (Escape)"))) closed = true;
     }
@@ -84,7 +84,7 @@ pub fn begin(c: *ui.Context, sys: design.System, options: Options) Dialog {
         defer box.end();
         design.icon(c, .warning, 15, tk.on_error_container);
         const words = ui.div(c).column().grow().minW(0);
-        ui.text(c, text, .{ .size = 12, .color = tk.on_error_container, .wrap = true });
+        ui.text(c, text, .{ .size = sys.size(.label), .color = tk.on_error_container, .wrap = true });
         words.end();
     }
     return .{ .backdrop = backdrop, .panel = panel, .part = content, .closed = closed };
@@ -109,6 +109,6 @@ pub fn field(c: *ui.Context, sys: design.System, text: *ui.TextBuffer, label: Te
     const group = ui.div(c).column().wFull().gap(5);
     defer group.end();
     const entered = sys.field(c, text, label, hint, false);
-    if (problem) |words| ui.text(c, words, .{ .size = 12, .color = sys.tokens.@"error", .wrap = true });
+    if (problem) |words| ui.text(c, words, .{ .size = sys.size(.label), .color = sys.tokens.@"error", .wrap = true });
     return entered;
 }

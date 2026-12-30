@@ -37,8 +37,8 @@ pub fn view(c: *ui.Context, sys: design.System, session: *RtcSession, top: f32) 
         badge.icon(c, .call_room, 18, design.toneColors(sys, .success).fg);
         const lines = ui.div(c).column().grow().minW(0).gap(1);
         defer lines.end();
-        ui.text(c, room.name, .{ .size = 13, .weight = .semibold, .truncate = .ellipsis });
-        ui.text(c, status, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, room.name, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, status, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
     }
     if (badge.microphoneButton(c, sys, "rtc-mini-mute", session.microphone, 32)) session.setMicrophone(!session.microphone);
     if (badge.button(c, sys, "rtc-mini-leave", .{ .call = .hang_up }, .danger, 32, sys.t("Leave the call"))) action = .leave;

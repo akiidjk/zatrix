@@ -367,11 +367,11 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
         }
         design.icon(c, .spaces, 16, tk.on_surface_variant);
         const title = if (data.space) |space| c.print("{s}", .{design.clip(space.title)}) else sys.t("Rooms and Spaces");
-        ui.text(c, title, .{ .size = sys.scaleFont(14), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, title, .{ .size = sys.size(.message), .weight = .semibold, .truncate = .ellipsis });
         ui.spacer(c);
         if (data.space == null) {
-            if (!compact and ui.button(c, sys.t("Join a room"), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) action = .{ .create = .join };
-            if (ui.button(c, sys.t("Create"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked) action = .create_menu;
+            if (!compact and ui.button(c, sys.t("Join a room"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true }).clicked) action = .{ .create = .join };
+            if (ui.button(c, sys.t("Create"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true }).clicked) action = .create_menu;
         }
         if (data.space != null and data.is_live) {
             // The room list has it in a wide window.
@@ -404,13 +404,13 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             }
             {
                 const info = ui.div(c).column().gap(3).grow().minW(0);
-                ui.text(c, design.clip(space.title), .{ .size = sys.scaleFont(20), .weight = .bold, .truncate = .ellipsis });
+                ui.text(c, design.clip(space.title), .{ .size = sys.size(.heading), .weight = .bold, .truncate = .ellipsis });
                 // The listing starts with the Space itself.
                 const about: ?Room = for (self.listing.rooms.items) |r| {
                     if (std.mem.eql(u8, r.id, space.id)) break r;
                 } else null;
-                ui.text(c, design.clip(if (about) |a| a.alias orelse space.id else space.id), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
-                if (about) |a| if (a.topic) |topic| ui.text(c, design.clipTo(topic, 300), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true, .max_lines = 2 });
+                ui.text(c, design.clip(if (about) |a| a.alias orelse space.id else space.id), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+                if (about) |a| if (a.topic) |topic| ui.text(c, design.clipTo(topic, 300), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true, .max_lines = 2 });
                 info.end();
             }
             left.end();
@@ -428,22 +428,22 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             const stats = ui.div(c).row().itemsCenter().gap(16);
             if (space.room.joined_member_count > 0) {
                 const s0 = ui.div(c).column().gap(1);
-                ui.text(c, c.print("{d}", .{space.room.joined_member_count}), .{ .size = 14, .weight = .semibold });
-                ui.text(c, sys.t("Members"), .{ .size = 11, .color = tk.on_surface_variant });
+                ui.text(c, c.print("{d}", .{space.room.joined_member_count}), .{ .size = sys.size(.message), .weight = .semibold });
+                ui.text(c, sys.t("Members"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
                 s0.end();
                 ui.div(c).w(1).h(28).bg(tk.surface_highest).end();
             }
             {
                 const s1 = ui.div(c).column().gap(1);
-                ui.text(c, c.print("{d}", .{@max(listed_rooms, space.children.len)}), .{ .size = 14, .weight = .semibold });
-                ui.text(c, sys.t("Rooms"), .{ .size = 11, .color = tk.on_surface_variant });
+                ui.text(c, c.print("{d}", .{@max(listed_rooms, space.children.len)}), .{ .size = sys.size(.message), .weight = .semibold });
+                ui.text(c, sys.t("Rooms"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
                 s1.end();
             }
             ui.div(c).w(1).h(28).bg(tk.surface_highest).end();
             {
                 const s2 = ui.div(c).column().gap(1);
-                ui.text(c, c.print("{d}", .{joined_in_space}), .{ .size = 14, .weight = .semibold, .color = tk.success });
-                ui.text(c, sys.t("Joined"), .{ .size = 11, .color = tk.on_surface_variant });
+                ui.text(c, c.print("{d}", .{joined_in_space}), .{ .size = sys.size(.message), .weight = .semibold, .color = tk.success });
+                ui.text(c, sys.t("Joined"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
                 s2.end();
             }
             stats.end();
@@ -456,7 +456,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
         }
         {
             const bar = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
-            ui.text(c, sys.t("Rooms in this Space"), .{ .size = sys.scaleFont(15), .weight = .semibold });
+            ui.text(c, sys.t("Rooms in this Space"), .{ .size = sys.size(.title), .weight = .semibold });
             self.filterField(c, sys, compact);
             bar.end();
         }
@@ -468,13 +468,13 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
         return action;
     }
 
-    ui.text(c, sys.t("Explore public rooms"), .{ .size = sys.scaleFont(15), .weight = .semibold });
+    ui.text(c, sys.t("Explore public rooms"), .{ .size = sys.size(.title), .weight = .semibold });
     {
         const row = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().gap(8).itemsCenter();
         defer row.end();
-        const by_term = ui.textField(c, &self.search, .{ .placeholder = sys.t("Search name, topic or alias"), .width = .fill, .size = 12 }).submitted;
-        const by_server = ui.textField(c, &self.server, .{ .placeholder = sys.t("Server (optional)"), .width = .fill, .size = 12 }).submitted;
-        const clicked = ui.button(c, sys.t("Search"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked;
+        const by_term = ui.textField(c, &self.search, .{ .placeholder = sys.t("Search name, topic or alias"), .width = .fill, .size = sys.size(.label) }).submitted;
+        const by_server = ui.textField(c, &self.server, .{ .placeholder = sys.t("Server (optional)"), .width = .fill, .size = sys.size(.label) }).submitted;
+        const clicked = ui.button(c, sys.t("Search"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true }).clicked;
         if (by_term or by_server or clicked) if (self.startSearch()) |request| {
             action = .{ .submit = request };
         };
@@ -482,7 +482,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
     if (self.listing.source == .public) self.viewListing(c, sys, data, &action);
 
     if (data.spaces.len > 0) {
-        ui.text(c, sys.t("Your Spaces"), .{ .size = sys.scaleFont(15), .weight = .semibold });
+        ui.text(c, sys.t("Your Spaces"), .{ .size = sys.size(.title), .weight = .semibold });
         const table = tableBox(c, sys);
         defer table.end();
         for (data.spaces, 0..) |space, index| {
@@ -490,7 +490,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             const row = Row.begin(c, sys, c.print("space:{s}", .{space.id}), space.title, false, null, false, true);
             data.avatars.space(c, sys, space.avatar_url, space.title, 28);
             const col = ui.div(c).column().grow().minW(0);
-            ui.text(c, design.clip(space.title), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+            ui.text(c, design.clip(space.title), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
             col.end();
             row.main.end();
             row.end(data, space.id, true, &action);
@@ -499,7 +499,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
 
     {
         const bar = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
-        ui.text(c, sys.fmt(c, "Joined rooms ({d})", .{data.rooms.len}), .{ .size = sys.scaleFont(15), .weight = .semibold });
+        ui.text(c, sys.fmt(c, "Joined rooms ({d})", .{data.rooms.len}), .{ .size = sys.size(.title), .weight = .semibold });
         self.filterField(c, sys, compact);
         bar.end();
     }
@@ -517,10 +517,10 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             const name = ui.div(c).row().wFull().itemsCenter().gap(6);
             if (room.avatar_url != null and room.encrypted) design.lock(c, sys, 12);
             if (room.avatar_url != null and room.is_call) RtcRoomBadge.mark(c, sys, 12);
-            ui.text(c, design.clip(room.title), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+            ui.text(c, design.clip(room.title), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
             if (room.rtc) |summary| RtcRoomBadge.view(c, sys, summary);
             name.end();
-            ui.text(c, room.id, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+            ui.text(c, room.id, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
             col.end();
             row.main.end();
             row.end(data, room.id, false, &action);
@@ -594,7 +594,7 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             for ([_]Text{ sys.t("Room"), sys.t("Topic") }) |label| {
                 const box = column(c);
                 defer box.end();
-                ui.text(c, label, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant });
+                ui.text(c, label, .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant });
             }
             cell(c, sys, members_w, sys.t("Members"));
             cell(c, sys, access_w, sys.t("Who can join"));
@@ -623,9 +623,9 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
                 const title_row = ui.div(c).row().itemsCenter().gap(6).wrapRows(2);
                 if (url != null and room.encrypted and !room.is_space) design.lock(c, sys, 12);
                 if (url != null and room.is_call) RtcRoomBadge.mark(c, sys, 12);
-                ui.text(c, name, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+                ui.text(c, name, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
                 if (call) |summary| RtcRoomBadge.view(c, sys, summary);
-                if (room.is_space) design.badge(c, sys.t("Space"), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
+                if (room.is_space) design.badge(c, sys, sys.t("Space"), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
                 // Who can change it has the star as a button.
                 if (entry.suggested and !may_change) {
                     const mark = ui.div(c).tooltip(sys.t("Suggested"), .{});
@@ -634,17 +634,17 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
                     mark.end();
                 }
                 title_row.end();
-                if (!is_wide and topic.len > 0) ui.text(c, topic, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
-                if (room.alias) |alias| ui.text(c, design.clip(alias), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                if (!is_wide and topic.len > 0) ui.text(c, topic, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .truncate = .ellipsis });
+                if (room.alias) |alias| ui.text(c, design.clip(alias), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
                 if (self.answer(room.id)) |item| if (item.state == .failed) {
-                    ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(item.state.failed.text())}), .{ .size = 11, .color = tk.info, .wrap = true });
+                    ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(item.state.failed.text())}), .{ .size = sys.size(.caption), .color = tk.info, .wrap = true });
                 };
             }
-            if (!is_wide) ui.text(c, sys.count(c, room.members, "1 member", "{d} members"), .{ .size = 11, .color = tk.on_surface_variant }) else {
+            if (!is_wide) ui.text(c, sys.count(c, room.members, "1 member", "{d} members"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant }) else {
                 {
                     const box = column(c);
                     defer box.end();
-                    ui.text(c, if (topic.len > 0) topic else "–", .{ .size = 12, .color = tk.on_surface_variant, .wrap = true, .max_lines = 2 });
+                    ui.text(c, if (topic.len > 0) topic else "–", .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true, .max_lines = 2 });
                 }
                 cell(c, sys, members_w, c.print("{d}", .{room.members}));
                 cell(c, sys, access_w, switch (room.join_rule) {
@@ -658,7 +658,7 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             row.main.end();
             if (may_change and !compact) self.viewControls(c, sys, data.space.?.id, rows, entry, name, action);
             const end = (if (is_wide) ui.div(c).row().w(action_w) else ui.div(c).row()).itemsCenter().justifyEnd().gap(4);
-            if (joined != null) ui.text(c, sys.t("Joined"), .{ .size = 12, .color = tk.on_surface_variant }) else self.viewRoomAction(c, sys, room, action);
+            if (joined != null) ui.text(c, sys.t("Joined"), .{ .size = sys.size(.label), .color = tk.on_surface_variant }) else self.viewRoomAction(c, sys, room, action);
             end.end();
             if (joined) |id| row.end(data, id, room.is_space, action) else row.box.end();
             if (may_change and compact and entry.is_child) {
@@ -672,14 +672,14 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
         }
     }
     if (listing.pending != null or listing.is_due) {
-        ui.text(c, sys.t("Loading rooms…"), .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("Loading rooms…"), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
     } else if (listing.failure) |kind| {
-        ui.text(c, sys.fmt(c, "Could not load rooms: {s}", .{sys.tr(kind.text())}), .{ .size = 12, .color = tk.info, .wrap = true });
-        if (ui.button(c, sys.t("Retry"), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) {
+        ui.text(c, sys.fmt(c, "Could not load rooms: {s}", .{sys.tr(kind.text())}), .{ .size = sys.size(.label), .color = tk.info, .wrap = true });
+        if (ui.button(c, sys.t("Retry"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true }).clicked) {
             action.* = .{ .submit = listing.request(listing.token) };
         }
     } else if (listing.next_batch) |next| {
-        if (ui.button(c, sys.t("Load more"), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) {
+        if (ui.button(c, sys.t("Load more"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true }).clicked) {
             listing.token = next;
             action.* = .{ .submit = listing.request(next) };
         }
@@ -750,19 +750,19 @@ fn viewRoomAction(self: *SpaceOverview, c: *ui.Context, sys: design.System, room
     const busy = item != null and item.?.state != .failed;
     const knock = room.join_rule == .knock or room.join_rule == .knock_restricted;
     if (knock and item != null and item.?.state == .done) {
-        ui.text(c, sys.t("Request sent"), .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("Request sent"), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
         return;
     }
     switch (room.join_rule) {
         .public, .restricted, .knock, .knock_restricted => {
             const label = if (knock) sys.t("Request to join") else if (busy) sys.t("Joining…") else sys.t("Join");
-            if (ui.button(c, label, .{ .variant = .primary, .size = 12, .disabled = busy, .focusable = true }).clicked) {
+            if (ui.button(c, label, .{ .variant = .primary, .size = sys.size(.label), .disabled = busy, .focusable = true }).clicked) {
                 const request: matrix.rooms.JoinRequest = .{ .room = room.id, .via = self.listing.via(room) };
                 action.* = .{ .submit = if (knock) .{ .knock_room = request } else .{ .join_room = request } };
             }
         },
-        .invite => ui.text(c, sys.t("Invite only"), .{ .size = 12, .color = tk.on_surface_variant }),
-        else => ui.text(c, sys.t("Private"), .{ .size = 12, .color = tk.on_surface_variant }),
+        .invite => ui.text(c, sys.t("Invite only"), .{ .size = sys.size(.label), .color = tk.on_surface_variant }),
+        else => ui.text(c, sys.t("Private"), .{ .size = sys.size(.label), .color = tk.on_surface_variant }),
     }
 }
 
@@ -785,15 +785,15 @@ fn matches(self: *const SpaceOverview, texts: []const Text) bool {
 
 fn filterField(self: *SpaceOverview, c: *ui.Context, sys: design.System, compact: bool) void {
     const wrap = ui.div(c).w(if (compact) c.size.w - 28 else 240);
-    _ = ui.textField(c, &self.filter, .{ .placeholder = sys.t("Filter rooms…"), .width = .fill, .size = 12 });
+    _ = ui.textField(c, &self.filter, .{ .placeholder = sys.t("Filter rooms…"), .width = .fill, .size = sys.size(.label) });
     wrap.end();
 }
 
 fn viewEmpty(self: *SpaceOverview, c: *ui.Context, sys: design.System, message: Text) void {
     const empty = ui.div(c).column().wFull().p(24).itemsCenter().gap(8);
     defer empty.end();
-    ui.text(c, message, .{ .size = 13, .color = sys.tokens.on_surface_variant });
-    if (self.filter.text().len > 0 and ui.button(c, sys.t("Clear filters"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+    ui.text(c, message, .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant });
+    if (self.filter.text().len > 0 and ui.button(c, sys.t("Clear filters"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) {
         self.filter.set("");
     }
 }
@@ -805,7 +805,7 @@ fn column(c: *ui.Context) ui.Div {
 
 fn cell(c: *ui.Context, sys: design.System, w: f32, text: Text) void {
     const box = ui.div(c).w(w);
-    ui.text(c, text, .{ .size = 12, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+    ui.text(c, text, .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
     box.end();
 }
 

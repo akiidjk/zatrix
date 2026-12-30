@@ -311,15 +311,15 @@ fn enableBackup(self: *EncryptionSetup, worker: *Inbox.Worker, recovery_key: ?Te
 }
 
 fn say(c: *ui.Context, sys: design.System, message: Text) void {
-    ui.text(c, message, .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, message, .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
 }
 
 fn warn(c: *ui.Context, sys: design.System, message: Text) void {
-    ui.text(c, message, .{ .size = 12, .color = sys.tokens.warning, .wrap = true });
+    ui.text(c, message, .{ .size = sys.size(.label), .color = sys.tokens.warning, .wrap = true });
 }
 
-fn button(self: *const EncryptionSetup, c: *ui.Context, title: Text, variant: anytype) bool {
-    return ui.button(c, title, .{ .variant = variant, .size = 12, .focusable = true, .disabled = self.running != null }).clicked;
+fn button(self: *const EncryptionSetup, c: *ui.Context, sys: design.System, title: Text, variant: anytype) bool {
+    return ui.button(c, title, .{ .variant = variant, .size = sys.size(.label), .focusable = true, .disabled = self.running != null }).clicked;
 }
 
 fn trimmed(buffer: *const ui.TextBuffer) Text {
@@ -348,7 +348,7 @@ pub fn view(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: 
             .no_recovery_key => sys.t("Key backup is on, but no recovery key can open it."),
             .ready => sys.t("Cross-signing and key backup are ready."),
         });
-        if (ui.button(c, sys.t("Refresh status"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+        if (ui.button(c, sys.t("Refresh status"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) {
             // A failed request stays reported: an unfinished backup setup has no recovery key.
             self.stale = true;
         }
@@ -363,7 +363,7 @@ pub fn view(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: 
     }
     self.viewFailure(c, sys, worker);
     if (self.running != null) say(c, sys, sys.t("Working…"));
-    if (self.note) |message| ui.text(c, sys.tr(message), .{ .size = 12, .color = sys.tokens.info, .wrap = true });
+    if (self.note) |message| ui.text(c, sys.tr(message), .{ .size = sys.size(.label), .color = sys.tokens.info, .wrap = true });
     self.viewKeyFile(c, sys, worker);
 }
 
@@ -371,7 +371,7 @@ fn viewSetUp(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker:
     say(c, sys, sys.t("Encryption setup creates your identity, which lets you and others check that your devices are yours. A key backup follows."));
     if (self.asks_password) return self.viewPassword(c, sys, worker);
     if (self.unsupported_uia) return viewUnsupported(c, sys);
-    if (self.button(c, sys.t("Set up encryption"), .primary)) {
+    if (self.button(c, sys, sys.t("Set up encryption"), .primary)) {
         self.reset = false;
         self.bootstrap(worker, null);
     }
@@ -386,8 +386,8 @@ fn viewPassword(self: *EncryptionSetup, c: *ui.Context, sys: design.System, work
     const submitted = sys.field(c, &self.password, sys.t("Account password"), sys.t("Password of your account"), true);
     const row = ui.div(c).row().gap(6);
     defer row.end();
-    const clicked = self.button(c, sys.t("Confirm password"), .primary);
-    if (self.button(c, sys.t("Cancel"), .ghost)) {
+    const clicked = self.button(c, sys, sys.t("Confirm password"), .primary);
+    if (self.button(c, sys, sys.t("Cancel"), .ghost)) {
         wipe(&self.password);
         self.asks_password = false;
         self.reset = false;
@@ -399,7 +399,7 @@ fn viewPassword(self: *EncryptionSetup, c: *ui.Context, sys: design.System, work
 
 fn viewRecoveryField(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: *Inbox.Worker, label: Text) void {
     const submitted = sys.field(c, &self.recovery_key, sys.t("Recovery key"), "EsT… recovery key", true);
-    if ((self.button(c, label, .ghost) or submitted) and trimmed(&self.recovery_key).len > 0 and self.running == null) {
+    if ((self.button(c, sys, label, .ghost) or submitted) and trimmed(&self.recovery_key).len > 0 and self.running == null) {
         self.submit(worker, .recover, .{ .recover = .{ .recovery_key = trimmed(&self.recovery_key) } });
         wipe(&self.recovery_key);
     }
@@ -407,24 +407,24 @@ fn viewRecoveryField(self: *EncryptionSetup, c: *ui.Context, sys: design.System,
 
 fn viewNotHeld(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: *Inbox.Worker, user_id: Text) void {
     say(c, sys, sys.t("Verify it from one of your other devices, or use your recovery key."));
-    if (self.button(c, sys.t("Verify this device"), .primary)) self.submit(worker, .verify, .{ .request_verification = .{ .user_id = user_id } });
+    if (self.button(c, sys, sys.t("Verify this device"), .primary)) self.submit(worker, .verify, .{ .request_verification = .{ .user_id = user_id } });
     self.viewRecoveryField(c, sys, worker, sys.t("Use recovery key"));
     design.hLine(c, sys.tokens.outline_variant);
     if (self.asks_password) return self.viewPassword(c, sys, worker);
     if (self.unsupported_uia) return viewUnsupported(c, sys);
     if (self.confirm != .reset) {
-        if (self.button(c, sys.t("Reset identity…"), .ghost)) self.confirm = .reset;
+        if (self.button(c, sys, sys.t("Reset identity…"), .ghost)) self.confirm = .reset;
         return;
     }
     warn(c, sys, sys.t("Resetting replaces your encryption identity. Other users will see that your identity changed, and your other devices must be verified again. Do this only if you cannot verify this device and have no recovery key."));
     const row = ui.div(c).row().gap(6);
     defer row.end();
-    if (self.button(c, sys.t("Reset identity"), .danger)) {
+    if (self.button(c, sys, sys.t("Reset identity"), .danger)) {
         self.confirm = .none;
         self.reset = true;
         self.bootstrap(worker, null);
     }
-    if (self.button(c, sys.t("Cancel"), .ghost)) self.confirm = .none;
+    if (self.button(c, sys, sys.t("Cancel"), .ghost)) self.confirm = .none;
 }
 
 fn viewNoBackup(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: *Inbox.Worker) void {
@@ -437,7 +437,7 @@ fn viewNoBackup(self: *EncryptionSetup, c: *ui.Context, sys: design.System, work
     } else if (self.found == .secret_storage) {
         say(c, sys, sys.t("This account already has secret storage. Enter its recovery key to use it, or replace it."));
         const submitted = sys.field(c, &self.recovery_key, sys.t("Existing recovery key"), "EsT… recovery key", true);
-        if ((self.button(c, sys.t("Turn on with this key"), .primary) or submitted) and trimmed(&self.recovery_key).len > 0 and self.running == null) {
+        if ((self.button(c, sys, sys.t("Turn on with this key"), .primary) or submitted) and trimmed(&self.recovery_key).len > 0 and self.running == null) {
             self.replace = false;
             self.enableBackup(worker, trimmed(&self.recovery_key));
             wipe(&self.recovery_key);
@@ -445,7 +445,7 @@ fn viewNoBackup(self: *EncryptionSetup, c: *ui.Context, sys: design.System, work
         self.viewReplace(c, sys, worker);
     } else {
         say(c, sys, sys.t("Key backup keeps your encrypted history readable on a new device. A recovery key is shown once at the end: have somewhere ready to save it."));
-        if (self.button(c, if (backup.on) sys.t("Create recovery key") else sys.t("Turn on key backup"), .primary)) {
+        if (self.button(c, sys, if (backup.on) sys.t("Create recovery key") else sys.t("Turn on key backup"), .primary)) {
             self.replace = false;
             self.enableBackup(worker, null);
         }
@@ -454,13 +454,13 @@ fn viewNoBackup(self: *EncryptionSetup, c: *ui.Context, sys: design.System, work
 
 fn viewReplace(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: *Inbox.Worker) void {
     if (self.confirm != .replace) {
-        if (self.button(c, sys.t("Replace backup…"), .ghost)) self.confirm = .replace;
+        if (self.button(c, sys, sys.t("Replace backup…"), .ghost)) self.confirm = .replace;
         return;
     }
     warn(c, sys, sys.t("Replacing creates a new backup and a new recovery key. The old recovery key stops working, and keys that are only in the old backup are lost."));
     const row = ui.div(c).row().gap(6);
     defer row.end();
-    if (self.button(c, sys.t("Replace and create a new key"), .danger)) {
+    if (self.button(c, sys, sys.t("Replace and create a new key"), .danger)) {
         self.confirm = .none;
         self.replace = true;
         // The user decided about it, so it is not offered again if this breaks off.
@@ -468,27 +468,27 @@ fn viewReplace(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worke
         wipe(&self.recovery_key);
         self.enableBackup(worker, null);
     }
-    if (self.button(c, sys.t("Cancel"), .ghost)) self.confirm = .none;
+    if (self.button(c, sys, sys.t("Cancel"), .ghost)) self.confirm = .none;
 }
 
 fn viewReady(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: *Inbox.Worker) void {
     const backup = self.backup.?;
-    ui.text(c, sys.fmt(c, "{d}/{d} room keys backed up", .{ backup.backed_up, backup.total }), .{ .size = 12, .color = sys.tokens.success });
+    ui.text(c, sys.fmt(c, "{d}/{d} room keys backed up", .{ backup.backed_up, backup.total }), .{ .size = sys.size(.label), .color = sys.tokens.success });
     {
         const row = ui.div(c).row().gap(6).wrapRows(6);
         defer row.end();
-        if (self.button(c, sys.t("Back up now"), .primary)) self.backUp(worker);
-        if (self.confirm != .turn_off and self.button(c, sys.t("Turn off backup…"), .ghost)) self.confirm = .turn_off;
+        if (self.button(c, sys, sys.t("Back up now"), .primary)) self.backUp(worker);
+        if (self.confirm != .turn_off and self.button(c, sys, sys.t("Turn off backup…"), .ghost)) self.confirm = .turn_off;
     }
     if (self.confirm == .turn_off) {
         warn(c, sys, sys.t("This device stops adding keys to the backup. The backup and the keys already in it stay on the server, and the recovery key keeps working."));
         const row = ui.div(c).row().gap(6);
         defer row.end();
-        if (self.button(c, sys.t("Turn off backup"), .danger)) {
+        if (self.button(c, sys, sys.t("Turn off backup"), .danger)) {
             self.confirm = .none;
             self.submit(worker, .turn_off, .disable_backup);
         }
-        if (self.button(c, sys.t("Cancel"), .ghost)) self.confirm = .none;
+        if (self.button(c, sys, sys.t("Cancel"), .ghost)) self.confirm = .none;
     }
     self.viewRecoveryField(c, sys, worker, sys.t("Recover encrypted history"));
 }
@@ -538,7 +538,7 @@ fn viewFailure(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worke
         if (failure.op != .verify and failure.op != .save_key) say(c, sys, sys.t("Enter it again to retry."));
         return;
     }
-    if (!self.button(c, sys.t("Retry"), .primary)) return;
+    if (!self.button(c, sys, sys.t("Retry"), .primary)) return;
     if (retry) |request| return self.submit(worker, failure.op, request);
     self.failure = null;
     self.stale = true;
@@ -546,7 +546,7 @@ fn viewFailure(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worke
 
 fn viewNewKey(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: *Inbox.Worker) void {
     const key = self.new_key.?;
-    ui.text(c, sys.t("Your new recovery key"), .{ .size = sys.scaleFont(13), .weight = .semibold });
+    ui.text(c, sys.t("Your new recovery key"), .{ .size = sys.size(.body), .weight = .semibold });
     warn(c, sys, sys.t("It is shown only now, and Zatrix does not keep it. Save it before you continue: if Zatrix closes or you are signed out, it is lost for good."));
     {
         const box = ui.div(c).wFull().p(10).rounded(sys.radius).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1);
@@ -554,16 +554,16 @@ fn viewNewKey(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker
         box.c.node(box.index).style.selectable = true;
         // Never read out: screen reader users copy or save it instead.
         ui.access.hide(c, box.index);
-        ui.text(c, key, .{ .size = sys.scaleFont(14), .weight = .semibold, .wrap = true });
+        ui.text(c, key, .{ .size = sys.size(.message), .weight = .semibold, .wrap = true });
     }
     {
         const row = ui.div(c).row().gap(6).wrapRows(6);
         defer row.end();
-        if (ui.button(c, sys.t("Copy"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+        if (ui.button(c, sys.t("Copy"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) {
             c.clipboard.write(c.clipboard.ctx, key);
             self.note = sys.t("Copied to the clipboard.");
         }
-        if (self.button(c, sys.t("Save to file…"), .ghost)) {
+        if (self.button(c, sys, sys.t("Save to file…"), .ghost)) {
             if (self.pickSave("zatrix-recovery-key.txt")) |path| {
                 defer gpa.free(path);
                 self.submit(worker, .save_key, .{ .save_recovery_key = .{ .path = path, .recovery_key = key } });
@@ -572,8 +572,8 @@ fn viewNewKey(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker
     }
     say(c, sys, sys.t("Copy puts the key on the system clipboard, where other apps can read it."));
     self.viewFailure(c, sys, worker);
-    if (self.note) |message| ui.text(c, sys.tr(message), .{ .size = 12, .color = sys.tokens.info, .wrap = true });
-    if (self.button(c, sys.t("I saved my recovery key"), .primary)) {
+    if (self.note) |message| ui.text(c, sys.tr(message), .{ .size = sys.size(.label), .color = sys.tokens.info, .wrap = true });
+    if (self.button(c, sys, sys.t("I saved my recovery key"), .primary)) {
         self.forgetKey();
         self.note = null;
         self.failure = null;
@@ -583,13 +583,13 @@ fn viewNewKey(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker
 
 fn viewKeyFile(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: *Inbox.Worker) void {
     design.hLine(c, sys.tokens.outline_variant);
-    ui.text(c, sys.t("Room key file"), .{ .size = sys.scaleFont(13), .weight = .semibold });
+    ui.text(c, sys.t("Room key file"), .{ .size = sys.size(.body), .weight = .semibold });
     switch (self.file_form) {
         .none => {
             const row = ui.div(c).row().gap(6).wrapRows(6);
             defer row.end();
-            if (self.button(c, sys.t("Export room keys…"), .ghost)) self.file_form = .exporting;
-            if (self.button(c, sys.t("Import room keys…"), .ghost)) self.file_form = .importing;
+            if (self.button(c, sys, sys.t("Export room keys…"), .ghost)) self.file_form = .exporting;
+            if (self.button(c, sys, sys.t("Import room keys…"), .ghost)) self.file_form = .importing;
         },
         .exporting => {
             warn(c, sys, sys.t("The file can decrypt your encrypted messages. Keep it private and delete it when you no longer need it."));
@@ -601,7 +601,7 @@ fn viewKeyFile(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worke
             if (first.len > 0 and !long_enough) say(c, sys, sys.t("Use at least 8 characters.")) else if (self.passphrase_again.text().len > 0 and !same) say(c, sys, sys.t("The passphrases differ."));
             const row = ui.div(c).row().gap(6);
             defer row.end();
-            const clicked = self.button(c, sys.t("Choose file and export"), .primary);
+            const clicked = self.button(c, sys, sys.t("Choose file and export"), .primary);
             if ((clicked or submitted) and long_enough and same and self.running == null) {
                 if (self.pickSave("zatrix-room-keys.txt")) |path| {
                     defer gpa.free(path);
@@ -610,7 +610,7 @@ fn viewKeyFile(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worke
                     wipe(&self.passphrase_again);
                 }
             }
-            if (self.button(c, sys.t("Cancel"), .ghost)) {
+            if (self.button(c, sys, sys.t("Cancel"), .ghost)) {
                 wipe(&self.passphrase);
                 wipe(&self.passphrase_again);
                 self.file_form = .none;
@@ -620,7 +620,7 @@ fn viewKeyFile(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worke
             const submitted = sys.field(c, &self.import_passphrase, sys.t("Passphrase of the file"), sys.t("Passphrase used for the export"), true);
             const row = ui.div(c).row().gap(6);
             defer row.end();
-            const clicked = self.button(c, sys.t("Choose file and import"), .primary);
+            const clicked = self.button(c, sys, sys.t("Choose file and import"), .primary);
             if ((clicked or submitted) and self.import_passphrase.text().len > 0 and self.running == null) {
                 if (self.pickOpen()) |path| {
                     defer gpa.free(path);
@@ -628,7 +628,7 @@ fn viewKeyFile(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worke
                     wipe(&self.import_passphrase);
                 }
             }
-            if (self.button(c, sys.t("Cancel"), .ghost)) {
+            if (self.button(c, sys, sys.t("Cancel"), .ghost)) {
                 wipe(&self.import_passphrase);
                 self.file_form = .none;
             }
@@ -671,10 +671,10 @@ pub fn banner(self: *EncryptionSetup, c: *ui.Context, sys: design.System) bool {
     defer wrap.end();
     const bar = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(6).bg(sys.tokens.warning_container);
     design.icon(c, .shield, 15, sys.tokens.on_warning_container);
-    ui.text(c, message, .{ .size = sys.scaleFont(12), .weight = .medium, .color = sys.tokens.on_warning_container, .wrap = true });
+    ui.text(c, message, .{ .size = sys.size(.label), .weight = .medium, .color = sys.tokens.on_warning_container, .wrap = true });
     ui.spacer(c);
-    const open = ui.button(c, sys.t("Review encryption"), .{ .variant = .primary, .size = 11, .focusable = true }).clicked;
-    if (ui.button(c, sys.t("Dismiss"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+    const open = ui.button(c, sys.t("Review encryption"), .{ .variant = .primary, .size = sys.size(.caption), .focusable = true }).clicked;
+    if (ui.button(c, sys.t("Dismiss"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
         self.banner_dismissed = true;
         c.changed = true;
     }

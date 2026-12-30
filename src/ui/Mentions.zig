@@ -66,8 +66,8 @@ pub fn view(self: *Mentions, c: *ui.Context, sys: design.System, members: []cons
             ui.key(c, member.user_id);
             const row = ui.div(c).row().wFull().h(row_h).px(8).gap(8).itemsCenter().rounded(sys.radius)
                 .bg(if (i == self.index) sys.tokens.primary_container else sys.tokens.surface_low).hover(sys.tokens.primary_container).control();
-            if (member.display_name) |name| ui.text(c, design.clip(name), .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
-            ui.text(c, design.clip(member.user_id), .{ .size = 11, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+            if (member.display_name) |name| ui.text(c, design.clip(name), .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
+            ui.text(c, design.clip(member.user_id), .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
             row.end();
             // The press, as it also takes the focus from the field.
             if (row.hovered() and c.input.pressed and c.input.button == .left) chosen = i;

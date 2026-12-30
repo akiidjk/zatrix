@@ -96,10 +96,10 @@ pub fn view(self: *SignOut, c: *ui.Context, sys: design.System, env: Env) Choice
         else => null,
     };
     // A third button does not fit in a narrow window.
-    if (primary == null and ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (primary == null and ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     const label: Text = if (primary != null or found == .checking) sys.t("Sign out anyway") else sys.t("Sign out");
-    if (ui.button(c, label, .{ .variant = if (primary != null) .ghost else .danger, .size = 13, .focusable = true }).clicked) choice = .sign_out;
-    if (primary) |button| if (ui.button(c, button[0], .{ .variant = .primary, .size = 13, .focusable = true }).clicked) {
+    if (ui.button(c, label, .{ .variant = if (primary != null) .ghost else .danger, .size = sys.size(.body), .focusable = true }).clicked) choice = .sign_out;
+    if (primary) |button| if (ui.button(c, button[0], .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) {
         choice = button[1];
     };
     if (dialog.closed) choice = .none;
@@ -111,7 +111,7 @@ pub fn view(self: *SignOut, c: *ui.Context, sys: design.System, env: Env) Choice
 }
 
 fn say(c: *ui.Context, sys: design.System, text: Text) void {
-    ui.text(c, text, .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, text, .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant, .wrap = true });
 }
 
 fn warn(c: *ui.Context, sys: design.System, title: Text, text: Text) void {
@@ -121,6 +121,6 @@ fn warn(c: *ui.Context, sys: design.System, title: Text, text: Text) void {
     design.icon(c, .warning, 16, tc.fg);
     const words = ui.div(c).column().grow().minW(0).gap(4);
     defer words.end();
-    ui.text(c, title, .{ .size = 13, .weight = .semibold, .color = tc.fg, .wrap = true });
-    ui.text(c, text, .{ .size = 12, .color = tc.fg, .wrap = true });
+    ui.text(c, title, .{ .size = sys.size(.body), .weight = .semibold, .color = tc.fg, .wrap = true });
+    ui.text(c, text, .{ .size = sys.size(.label), .color = tc.fg, .wrap = true });
 }

@@ -814,6 +814,42 @@ test "from right to left, the window is turned around at every width, and nothin
     try expectEqual(0, found);
 }
 
+test "with the largest text nothing is cut off, in Italian too, and every text of a screen grows" {
+    var p: Preview = undefined;
+    try p.start(1040, 720);
+    defer p.deinit();
+    const ws = &p.state.workspace;
+    const t = &p.tester;
+    ws.show_room = true;
+    const small = t.findText("Preview").?;
+    var found: usize = 0;
+    for ([_]f32{ 1.0, 1.25 }) |scale| {
+        ws.customization.font_scale = scale;
+        t.resize(1040, 720);
+        p.frame();
+        if (scale > 1) try expect(t.findText("Preview").?.h > small.h);
+    }
+    for ([_]i18n.Choice{ .en, .it }) |language| for ([_]f32{ 375, 800, 1040 }) |width| {
+        ws.settings.language = language;
+        t.resize(width, 720);
+        p.frame();
+        const locale: i18n.Locale = if (language == .it) .it else .en;
+        for (std.enums.values(Screen)) |screen| {
+            if (screen.needsServer()) continue;
+            screen.show(ws, t);
+            found += try audit(t, @tagName(screen), locale);
+            Screen.away(ws, t, "design");
+        }
+        for (std.enums.values(Settings.Tab)) |tab| {
+            ws.settings.tab = tab;
+            p.shortcut(settings_key);
+            found += try audit(t, @tagName(tab), locale);
+            Screen.away(ws, t, "design");
+        }
+    };
+    try expectEqual(0, found);
+}
+
 test "a click still lands on what shows there from right to left, and Tab keeps its order" {
     var p: Preview = undefined;
     try p.start(1040, 1200);

@@ -25,12 +25,12 @@ pub fn view(self: *Gallery, c: *ui.Context, system: design.System, custom: *desi
         defer top.end();
         const heading_col = ui.div(c).column().gap(4);
         system.heading(c, "UI components");
-        ui.text(c, "Mono, Paper, and Cobalt themes.", .{ .size = 13, .color = tk.on_surface_variant });
+        ui.text(c, "Mono, Paper, and Cobalt themes.", .{ .size = system.size(.body), .color = tk.on_surface_variant });
         heading_col.end();
         const choices = ui.div(c).row().gap(4);
         defer choices.end();
         for (design.presets, 0..) |preset, i| {
-            if (ui.button(c, preset.name, .{ .variant = if (self.preset == i and custom.palette == null) .primary else .ghost, .focusable = true, .size = 13 }).clicked) {
+            if (ui.button(c, preset.name, .{ .variant = if (self.preset == i and custom.palette == null) .primary else .ghost, .focusable = true, .size = system.size(.body) }).clicked) {
                 self.preset = i;
                 custom.palette = null;
             }
@@ -41,7 +41,7 @@ pub fn view(self: *Gallery, c: *ui.Context, system: design.System, custom: *desi
     // Tonal surface hierarchy ramp
     {
         const ramp = ui.div(c).column().wFull().gap(8);
-        section(c, "Tonal surfaces");
+        section(c, system, "Tonal surfaces");
         const colors = ui.div(c).row().wFull().gap(8).wrapRows(8);
         for ([_]ui.Color{
             tk.surface_lowest,
@@ -64,7 +64,7 @@ pub fn view(self: *Gallery, c: *ui.Context, system: design.System, custom: *desi
         }) |color, name| {
             const item = ui.div(c).column().grow().gap(5);
             ui.div(c).wFull().h(36).bg(color).border(tk.outline_variant).borderW(1).rounded(system.radius).end();
-            ui.text(c, name, .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, name, .{ .size = system.size(.caption), .color = tk.on_surface_variant });
             item.end();
         }
         colors.end();
@@ -74,13 +74,13 @@ pub fn view(self: *Gallery, c: *ui.Context, system: design.System, custom: *desi
     // Semantic status tokens & badges
     {
         const row = ui.div(c).row().wFull().gap(8).wrapRows(6).itemsCenter();
-        ui.text(c, "Status:", .{ .size = 12, .weight = .medium, .color = tk.on_surface_variant });
+        ui.text(c, "Status:", .{ .size = system.size(.label), .weight = .medium, .color = tk.on_surface_variant });
         design.statusChip(c, system, "Verified", .success);
         design.statusChip(c, system, "Syncing", .info);
         design.statusChip(c, system, "Queued", .warning);
         design.statusChip(c, system, "Offline", .danger);
-        design.badge(c, "12", system.theme.accent, system.theme.accent_text, null);
-        design.badge(c, "@ 3", tk.mention, tk.on_mention, null);
+        design.badge(c, system, "12", system.theme.accent, system.theme.accent_text, null);
+        design.badge(c, system, "@ 3", tk.mention, tk.on_mention, null);
         design.kbdTag(c, system, system.keys("K"));
         row.end();
     }
@@ -91,7 +91,7 @@ pub fn view(self: *Gallery, c: *ui.Context, system: design.System, custom: *desi
     {
         const left = ui.div(c).column().grow().gap(system.gap);
         defer left.end();
-        section(c, "Buttons");
+        section(c, system, "Buttons");
         if (system.primary(c, if (self.saved) "Saved" else "Save changes")) self.saved = !self.saved;
         {
             const buttons = ui.div(c).row().gap(8).wrapRows(6);
@@ -105,25 +105,25 @@ pub fn view(self: *Gallery, c: *ui.Context, system: design.System, custom: *desi
                 self.filter = 0;
                 self.tab_idx = 0;
             }
-            if (design.link(c, "Clear search")) self.query.set("");
+            if (design.link(c, system, "Clear search")) self.query.set("");
             _ = ui.button(c, "Disabled", .{ .disabled = true });
-            _ = ui.button(c, "Leave room", .{ .variant = .danger, .size = 13 });
+            _ = ui.button(c, "Leave room", .{ .variant = .danger, .size = system.size(.body) });
         }
         design.hLine(c, tk.outline_variant);
-        section(c, "Text input");
+        section(c, system, "Text input");
         _ = system.field(c, &self.query, "Search", "Find a room", false);
 
         design.hLine(c, tk.outline_variant);
-        section(c, "Typography");
+        section(c, system, "Typography");
         system.heading(c, "Room title");
         ui.text(c, "Message text", .{ .size = system.control });
-        ui.text(c, "@elena:zatrix.dev · 14:22 UTC", .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, "@elena:zatrix.dev · 14:22 UTC", .{ .size = system.size(.label), .color = tk.on_surface_variant });
     }
     {
         const right = ui.div(c).column().grow().gap(system.gap);
         defer right.end();
-        section(c, "Selection & tabs");
-        _ = design.segmented(c, &.{ "All", "Direct", "Groups" }, &self.filter);
+        section(c, system, "Selection & tabs");
+        _ = design.segmented(c, system, &.{ "All", "Direct", "Groups" }, &self.filter);
         {
             const pills = ui.div(c).row().wFull().gap(6).wrapRows(4);
             if (design.filterPill(c, "g-tab-0", "Members", self.tab_idx == 0, system)) self.tab_idx = 0;
@@ -132,22 +132,22 @@ pub fn view(self: *Gallery, c: *ui.Context, system: design.System, custom: *desi
             pills.end();
         }
         _ = ui.toggle(c, "Notifications", &self.notifications);
-        _ = ui.checkbox(c, "Unread only", &self.unread);
+        _ = design.checkbox(c, system, "Unread only", &self.unread);
         design.hLine(c, tk.outline_variant);
-        section(c, "Slider and progress");
+        section(c, system, "Slider and progress");
         _ = ui.slider(c, &self.volume, .{ .label = "Progress", .width = .fill });
         ui.progress(c, self.volume, .fill);
         design.hLine(c, tk.outline_variant);
-        section(c, "Room list");
+        section(c, system, "Room list");
         const find = std.ascii.findIgnoreCase;
         const group = self.filter != 1 and find("Zatrix design", self.query.text()) != null;
         const direct = self.filter != 2 and !self.unread and find("Morgan", self.query.text()) != null;
-        if (group) design.room(c, "Z", "Zatrix design", 3, 1);
-        if (direct) design.room(c, "M", "Morgan", 0, 0);
+        if (group) design.room(c, system, "Z", "Zatrix design", 3, 1);
+        if (direct) design.room(c, system, "M", "Morgan", 0, 0);
         if (!group and !direct) ui.text(c, "No matching rooms", .{ .color = tk.on_surface_variant });
     }
 }
 
-fn section(c: *ui.Context, name: []const u8) void {
-    ui.text(c, name, .{ .size = 15, .weight = .semibold });
+fn section(c: *ui.Context, system: design.System, name: []const u8) void {
+    ui.text(c, name, .{ .size = system.size(.title), .weight = .semibold });
 }

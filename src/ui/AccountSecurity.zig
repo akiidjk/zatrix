@@ -335,7 +335,7 @@ pub fn view(self: *AccountSecurity, c: *ui.Context, sys: design.System, env: Env
             .deactivation => self.deactivationForm(c, sys, env.user_id),
             .email, .phone => self.contactForm(c, sys),
             .removal => removed: {
-                ui.text(c, Contacts.addressOf(c, self.removed.medium, self.removed.address), .{ .size = 13, .weight = .semibold, .wrap = true });
+                ui.text(c, Contacts.addressOf(c, self.removed.medium, self.removed.address), .{ .size = sys.size(.body), .weight = .semibold, .wrap = true });
                 words(c, sys, sys.t("You can no longer use it to get back into your account."));
                 break :removed false;
             },
@@ -347,7 +347,7 @@ pub fn view(self: *AccountSecurity, c: *ui.Context, sys: design.System, env: Env
             } else if (self.wantsCode()) confirmed = sys.field(c, &self.code, sys.t("Code"), sys.t("Code in the message"), false);
             const row = ui.div(c).row().wFull();
             defer row.end();
-            wants_message = ui.button(c, sys.t("Send again"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
+            wants_message = ui.button(c, sys.t("Send again"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked;
         },
         .password => {
             words(c, sys, switch (kind) {
@@ -361,7 +361,7 @@ pub fn view(self: *AccountSecurity, c: *ui.Context, sys: design.System, env: Env
             words(c, sys, sys.t("The server asks you to confirm this in the browser. Come back when you are done, and then continue."));
             const row = ui.div(c).row().wFull();
             defer row.end();
-            if (ui.button(c, sys.t("Open in browser"), .{ .variant = .secondary, .size = 13, .focusable = true }).clicked) {
+            if (ui.button(c, sys.t("Open in browser"), .{ .variant = .secondary, .size = sys.size(.body), .focusable = true }).clicked) {
                 self.failure = null;
                 if (!MessageText.open_url(self.url)) self.say("The browser could not be opened.", .{});
                 c.changed = true;
@@ -371,7 +371,7 @@ pub fn view(self: *AccountSecurity, c: *ui.Context, sys: design.System, env: Env
     }
 
     dialog.footer(c, sys);
-    if (ui.button(c, if (is_running) sys.t("Close") else sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, if (is_running) sys.t("Close") else sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     if (self.stage != .unsupported) {
         const text: Text = if (is_running) sys.t("Working…") else if (self.stage == .browser or self.stage == .message) sys.t("Continue") else switch (kind) {
             .password => sys.t("Change password"),
@@ -379,7 +379,7 @@ pub fn view(self: *AccountSecurity, c: *ui.Context, sys: design.System, env: Env
             .email, .phone => if (self.stage == .form) sys.t("Continue") else sys.t("Add"),
             .removal => sys.t("Remove"),
         };
-        if (ui.button(c, text, .{ .variant = if (kind == .deactivation or kind == .removal) .danger else .primary, .size = 13, .focusable = true, .disabled = is_running or !self.isComplete(env) }).clicked) confirmed = true;
+        if (ui.button(c, text, .{ .variant = if (kind == .deactivation or kind == .removal) .danger else .primary, .size = sys.size(.body), .focusable = true, .disabled = is_running or !self.isComplete(env) }).clicked) confirmed = true;
     }
     if (dialog.closed) {
         // It may still wait for its turn, and then it is not sent at all.
@@ -401,8 +401,8 @@ fn passwordForm(self: *AccountSecurity, c: *ui.Context, sys: design.System) bool
         c.changed = true;
     }
     const entered = sys.field(c, &self.repeated, sys.t("New password again"), sys.t("The same password"), true);
-    if (self.problem()) |text| ui.text(c, text, .{ .size = 12, .color = sys.tokens.@"error", .wrap = true });
-    _ = ui.checkbox(c, sys.t("Sign out other devices"), &self.sign_out_others);
+    if (self.problem()) |text| ui.text(c, text, .{ .size = sys.size(.label), .color = sys.tokens.@"error", .wrap = true });
+    _ = design.checkbox(c, sys, sys.t("Sign out other devices"), &self.sign_out_others);
     hint(c, sys, sys.t("Encrypted messages that only they can read are lost. This device stays signed in."));
     return entered;
 }
@@ -428,14 +428,14 @@ fn deactivationForm(self: *AccountSecurity, c: *ui.Context, sys: design.System, 
         design.icon(c, .warning, 16, tones.fg);
         const column = ui.div(c).column().grow().minW(0).gap(4);
         defer column.end();
-        ui.text(c, sys.t("This cannot be undone"), .{ .size = 13, .weight = .semibold, .color = tones.fg, .wrap = true });
-        ui.text(c, sys.t("You leave all rooms and are signed out everywhere. Nobody can sign in with this Matrix ID again, and it is never given to anyone else. Encrypted messages are lost."), .{ .size = 12, .color = tones.fg, .wrap = true });
+        ui.text(c, sys.t("This cannot be undone"), .{ .size = sys.size(.body), .weight = .semibold, .color = tones.fg, .wrap = true });
+        ui.text(c, sys.t("You leave all rooms and are signed out everywhere. Nobody can sign in with this Matrix ID again, and it is never given to anyone else. Encrypted messages are lost."), .{ .size = sys.size(.label), .color = tones.fg, .wrap = true });
     }
-    _ = ui.checkbox(c, sys.t("Erase my message history"), &self.erase);
+    _ = design.checkbox(c, sys, sys.t("Erase my message history"), &self.erase);
     hint(c, sys, sys.t("People who join your rooms later do not see your messages. Whoever has them already keeps them."));
     hint(c, sys, sys.t("Rooms stay stored on this device, without encryption."));
-    ui.text(c, sys.t("To confirm, type your Matrix ID:"), .{ .size = 13, .wrap = true });
-    ui.text(c, design.clip(user_id), .{ .size = 13, .mono = true, .wrap = true });
+    ui.text(c, sys.t("To confirm, type your Matrix ID:"), .{ .size = sys.size(.body), .wrap = true });
+    ui.text(c, design.clip(user_id), .{ .size = sys.size(.body), .mono = true, .wrap = true });
     return sys.field(c, &self.typed_id, sys.t("Your Matrix ID"), "@name:server", false);
 }
 
@@ -445,20 +445,20 @@ pub fn cards(c: *ui.Context, sys: design.System, management: OwnDevices.Manageme
     if (management != .here) {
         const card = design.sectionCard(c, sys);
         defer card.end();
-        ui.text(c, sys.t("Password, email and account"), .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, sys.t("Password, email and account"), .{ .size = sys.size(.message), .weight = .semibold });
         switch (management) {
             .here => unreachable,
             .checking => hint(c, sys, if (is_offline) sys.t("You are offline, so nobody can tell how your account is managed.") else sys.t("Asking the server how your account is managed…")),
             .failed => {
                 hint(c, sys, sys.t("The server did not say how your account is managed."));
-                if (button(c, sys.t("Retry"), .secondary, is_offline)) asked = .retry;
+                if (button(c, sys, sys.t("Retry"), .secondary, is_offline)) asked = .retry;
             },
             .browser => {
                 hint(c, sys, sys.t("Your server manages your account on its own page. Change your password, your email addresses and phone numbers there, or deactivate your account."));
                 const row = ui.div(c).row().wFull().gap(8).wrapRows(6);
                 defer row.end();
-                if (button(c, sys.t("Manage account in browser"), .secondary, false)) asked = .open_page;
-                if (button(c, sys.t("Deactivate in browser"), .danger, false)) asked = .open_deactivation_page;
+                if (button(c, sys, sys.t("Manage account in browser"), .secondary, false)) asked = .open_page;
+                if (button(c, sys, sys.t("Deactivate in browser"), .danger, false)) asked = .open_deactivation_page;
             },
             .elsewhere => hint(c, sys, sys.t("Your server manages your account on its own page, but does not say where. Look on the website of your homeserver to change your password, your email addresses and phone numbers, or to deactivate your account.")),
         }
@@ -476,22 +476,22 @@ pub fn cards(c: *ui.Context, sys: design.System, management: OwnDevices.Manageme
         const row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12).wrapRows(8);
         defer row.end();
         const column = ui.div(c).column().grow().minW(0).gap(2);
-        ui.text(c, entry[0], .{ .size = 13, .weight = .semibold });
+        ui.text(c, entry[0], .{ .size = sys.size(.body), .weight = .semibold });
         hint(c, sys, entry[1]);
         column.end();
-        if (button(c, entry[2], if (entry[3] == .deactivate) .danger else .secondary, is_offline)) asked = entry[3];
+        if (button(c, sys, entry[2], if (entry[3] == .deactivate) .danger else .secondary, is_offline)) asked = entry[3];
     }
     return asked;
 }
 
-fn button(c: *ui.Context, text: Text, variant: @FieldType(ui.ButtonOptions, "variant"), is_disabled: bool) bool {
-    return ui.button(c, text, .{ .variant = variant, .size = 12, .focusable = true, .disabled = is_disabled }).clicked and !is_disabled;
+fn button(c: *ui.Context, sys: design.System, text: Text, variant: @FieldType(ui.ButtonOptions, "variant"), is_disabled: bool) bool {
+    return ui.button(c, text, .{ .variant = variant, .size = sys.size(.label), .focusable = true, .disabled = is_disabled }).clicked and !is_disabled;
 }
 
 fn hint(c: *ui.Context, sys: design.System, text: Text) void {
-    ui.text(c, text, .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, text, .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
 }
 
 fn words(c: *ui.Context, sys: design.System, text: Text) void {
-    ui.text(c, text, .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, text, .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant, .wrap = true });
 }

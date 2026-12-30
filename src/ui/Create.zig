@@ -230,17 +230,17 @@ pub fn view(self: *Create, c: *ui.Context, sys: design.System, env: Env) void {
         .join => self.viewAddress(c, sys),
         .room, .call, .space => self.viewForm(c, sys, space != null, busy),
     };
-    if (!env.is_live) ui.text(c, sys.t("This is a preview. Sign in to create and join rooms."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    if (!env.is_live) ui.text(c, sys.t("This is a preview. Sign in to create and join rooms."), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
 
     dialog.footer(c, sys);
-    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     const label: Text = switch (self.kind) {
         .room, .call => if (busy) sys.t("Creating…") else if (space != null) sys.t("Create in this Space") else sys.t("Create room"),
         .space => if (busy) sys.t("Creating…") else sys.t("Create Space"),
         .join => if (busy) sys.t("Joining…") else sys.t("Join room"),
         .add_rooms => unreachable,
     };
-    const clicked = ui.button(c, label, .{ .variant = .primary, .size = 13, .disabled = busy or !env.is_live, .focusable = true }).clicked;
+    const clicked = ui.button(c, label, .{ .variant = .primary, .size = sys.size(.body), .disabled = busy or !env.is_live, .focusable = true }).clicked;
     if (dialog.closed) return self.close(c);
     if (busy or !env.is_live or !(send or clicked)) return;
     c.changed = true;
@@ -340,7 +340,7 @@ fn viewAddress(self: *Create, c: *ui.Context, sys: design.System) bool {
     // A link chooses the servers, so the user sees them before they are asked.
     defer if (self.destination(c.alloc())) |room| if (room.via.len > 0) {
         const servers = std.mem.join(c.alloc(), ", ", room.via) catch "";
-        ui.text(c, sys.fmt(c, "Joins through {s}", .{design.clipTo(servers, 300)}), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+        ui.text(c, sys.fmt(c, "Joins through {s}", .{design.clipTo(servers, 300)}), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
     };
     return Dialog.field(c, sys, &self.address, sys.t("Address, room ID or link"), "#room:example.org", if (self.addressProblem()) |text| sys.tr(text) else null);
 }
@@ -352,7 +352,7 @@ fn viewForm(self: *Create, c: *ui.Context, sys: design.System, in_space: bool, b
     {
         const group = ui.div(c).column().wFull().gap(6);
         defer group.end();
-        ui.text(c, sys.t("Who can join"), .{ .size = sys.scaleFont(12), .weight = .medium });
+        ui.text(c, sys.t("Who can join"), .{ .size = sys.size(.label), .weight = .medium });
         const pills = ui.div(c).row().wFull().gap(6).wrapRows(6);
         for ([_]struct { Access, Text }{ .{ .spaces, sys.t("Members of this Space") }, .{ .invite, sys.t("Invited people") }, .{ .public, sys.t("Everyone") } }) |choice| {
             if (choice[0] == .spaces and !in_space) continue;
@@ -364,8 +364,8 @@ fn viewForm(self: *Create, c: *ui.Context, sys: design.System, in_space: bool, b
     if (self.kind == .room and Inbox.Crypto.enabled) {
         const group = ui.div(c).column().wFull().gap(4);
         defer group.end();
-        _ = ui.checkbox(c, sys.t("Enable end-to-end encryption"), &self.encrypted);
-        ui.text(c, sys.t("It cannot be turned off later."), .{ .size = 11, .color = sys.tokens.on_surface_variant });
+        _ = design.checkbox(c, sys, sys.t("Enable end-to-end encryption"), &self.encrypted);
+        ui.text(c, sys.t("It cannot be turned off later."), .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant });
     }
     if (self.kind == .call) RtcLobby.note(c, sys, "new-call-security", .shield, sys.t("Calls and messages in this room are not end-to-end encrypted yet. The servers can hear, see and read them."), .warning);
     return by_name or by_topic;
@@ -376,23 +376,23 @@ fn viewPicture(self: *Create, c: *ui.Context, sys: design.System, busy: bool) vo
     ui.key(c, "new-picture");
     const group = ui.div(c).column().wFull().gap(6);
     defer group.end();
-    ui.text(c, sys.t("Picture (optional)"), .{ .size = sys.scaleFont(12), .weight = .medium });
-    if (self.picture) |path| ui.text(c, design.clip(std.fs.path.basename(path)), .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+    ui.text(c, sys.t("Picture (optional)"), .{ .size = sys.size(.label), .weight = .medium });
+    if (self.picture) |path| ui.text(c, design.clip(std.fs.path.basename(path)), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .truncate = .ellipsis });
     {
         const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
         defer row.end();
         const label: Text = if (self.picture == null) sys.t("Choose picture…") else sys.t("Change picture…");
-        if (ui.button(c, label, .{ .variant = .secondary, .size = 12, .disabled = busy, .focusable = true }).clicked and !busy) {
+        if (ui.button(c, label, .{ .variant = .secondary, .size = sys.size(.label), .disabled = busy, .focusable = true }).clicked and !busy) {
             self.pickPicture();
             c.changed = true;
         }
-        if (self.picture != null and ui.button(c, sys.t("Remove picture"), .{ .variant = .ghost, .size = 12, .disabled = busy, .focusable = true }).clicked and !busy) {
+        if (self.picture != null and ui.button(c, sys.t("Remove picture"), .{ .variant = .ghost, .size = sys.size(.label), .disabled = busy, .focusable = true }).clicked and !busy) {
             self.setPicture(null);
             c.changed = true;
         }
     }
-    if (self.cannot_pick) ui.text(c, sys.t("The dialog to open files is not available on this system."), .{ .size = 11, .color = tk.warning, .wrap = true });
-    ui.text(c, sys.tr(picture_note), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+    if (self.cannot_pick) ui.text(c, sys.t("The dialog to open files is not available on this system."), .{ .size = sys.size(.caption), .color = tk.warning, .wrap = true });
+    ui.text(c, sys.tr(picture_note), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
 }
 
 /// The rooms that the Space could take. It stays open, to add several.
@@ -408,17 +408,17 @@ fn viewRooms(self: *Create, c: *ui.Context, sys: design.System, env: Env, space:
         defer row.end();
         design.roomIcon(c, sys, room.encrypted, room.is_call, 14);
         const title = ui.div(c).column().grow().minW(0);
-        ui.text(c, design.clip(room.title), .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
+        ui.text(c, design.clip(room.title), .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
         title.end();
-        const add = ui.button(c, sys.t("Add"), .{ .variant = .secondary, .size = 12, .disabled = self.running != null or !env.is_live, .focusable = true });
+        const add = ui.button(c, sys.t("Add"), .{ .variant = .secondary, .size = sys.size(.label), .disabled = self.running != null or !env.is_live, .focusable = true });
         if (add.clicked) {
             self.running = env.worker.submit(.{ .link_child = .{ .space_id = space.id, .room_id = room.id, .linked = true } });
             self.failure = if (self.running == null) .internal else null;
             c.changed = true;
         }
     }
-    if (shown == 0) ui.text(c, sys.t("All of your rooms are in this Space."), .{ .size = 13, .color = tk.on_surface_variant });
+    if (shown == 0) ui.text(c, sys.t("All of your rooms are in this Space."), .{ .size = sys.size(.body), .color = tk.on_surface_variant });
     dialog.footer(c, sys);
-    if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     if (dialog.closed) self.close(c);
 }

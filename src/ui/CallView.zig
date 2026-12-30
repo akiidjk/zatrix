@@ -46,14 +46,14 @@ pub fn view(self: *CallView, c: *ui.Context, sys: design.System, calls: *Control
         defer bar.end();
         design.icon(c, if (call.video) .video else .phone, 16, tk.on_surface_variant);
         const names = ui.div(c).column().grow().minW(0);
-        ui.text(c, design.clip(calls.title()), .{ .size = 14, .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, design.clip(calls.title()), .{ .size = sys.size(.message), .weight = .semibold, .truncate = .ellipsis });
         status(c, sys, calls);
         names.end();
         if (design.iconButton(c, "call-minimize", .chevron_down, false, sys, sys.t("Back to the chat (Escape)"))) calls.is_full = false;
     }
     if (calls.notice) |text| {
         const line = ui.div(c).row().wFull().px(12).py(6).bg(tk.warning_container);
-        ui.text(c, sys.tr(text), .{ .size = 12, .color = tk.on_warning_container, .wrap = true });
+        ui.text(c, sys.tr(text), .{ .size = sys.size(.label), .color = tk.on_warning_container, .wrap = true });
         line.end();
     }
     const area: ui.Size = .{ .w = c.size.w - 24, .h = @max(80, c.size.h - bar_h - controls_h - 16 - @as(f32, if (calls.notice != null) 44 else 0)) };
@@ -92,7 +92,7 @@ pub fn status(c: *ui.Context, sys: design.System, calls: *Controller) void {
             break :time c.print("{s}", .{CallHistory.duration(&buffer, ms)});
         },
     };
-    ui.text(c, text, .{ .size = 12, .color = if (call.state == .ended) sys.tokens.warning else sys.tokens.on_surface_variant, .truncate = .ellipsis });
+    ui.text(c, text, .{ .size = sys.size(.label), .color = if (call.state == .ended) sys.tokens.warning else sys.tokens.on_surface_variant, .truncate = .ellipsis });
 }
 
 pub fn endText(reason: DirectCall.EndReason) Text {
@@ -162,7 +162,7 @@ fn control(c: *ui.Context, sys: design.System, key: Text, kind: design.Icon, wor
     const face = ui.div(c).size(40, 40).roundedFull().center().bg(if (look.danger) tk.error_fill else if (look.on) sys.theme.accent else tk.surface_highest);
     design.icon(c, kind, 18, if (look.danger) tk.on_error else if (look.on) sys.theme.accent_text else sys.theme.text);
     face.end();
-    ui.text(c, word, .{ .size = 11, .weight = .medium, .truncate = .ellipsis });
+    ui.text(c, word, .{ .size = sys.size(.caption), .weight = .medium, .truncate = .ellipsis });
     const hit = it orelse return .{ .clicked = false, .rect = null };
     if (hit.clicked) c.changed = true;
     return .{ .clicked = hit.clicked, .rect = hit.rect };
@@ -173,7 +173,7 @@ fn controls(self: *CallView, c: *ui.Context, sys: design.System, calls: *Control
     const row = ui.div(c).row().wFull().h(controls_h).px(8).gap(4).center().bg(sys.tokens.surface_low);
     defer row.end();
     if (!call.isLive()) {
-        if (ui.button(c, sys.t("Close"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) calls.dismiss();
+        if (ui.button(c, sys.t("Close"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) calls.dismiss();
         return;
     }
     const connected = call.isConnected();

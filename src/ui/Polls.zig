@@ -147,25 +147,25 @@ fn viewForm(self: *Polls, c: *ui.Context, sys: design.System, env: Env, failure:
     }
     if (remove) |index| self.removeAnswer(index);
     if (self.count < Client.max_answers) {
-        if (ui.button(c, sys.t("Add option"), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) {
+        if (ui.button(c, sys.t("Add option"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true }).clicked) {
             self.answers[self.count].focus();
             self.count += 1;
             c.changed = true;
         }
-    } else ui.text(c, sys.t("A poll has at most 20 options."), .{ .size = 12, .color = sys.tokens.on_surface_variant });
+    } else ui.text(c, sys.t("A poll has at most 20 options."), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant });
     {
         const group = ui.div(c).column().wFull().gap(6);
         defer group.end();
-        ui.text(c, sys.t("Votes"), .{ .size = 12, .weight = .medium, .color = sys.tokens.on_surface_variant });
-        _ = design.segmented(c, &.{ sys.t("Show while open"), sys.t("Hide until it ends") }, &self.shows_votes);
-        ui.text(c, sys.t("A vote is never secret: every app in the room can read who voted for what."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+        ui.text(c, sys.t("Votes"), .{ .size = sys.size(.label), .weight = .medium, .color = sys.tokens.on_surface_variant });
+        _ = design.segmented(c, sys, &.{ sys.t("Show while open"), sys.t("Hide until it ends") }, &self.shows_votes);
+        ui.text(c, sys.t("A vote is never secret: every app in the room can read who voted for what."), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
     }
-    if (open.event_id != null) ui.text(c, sys.t("Votes for an option that you remove no longer count. Votes for one that you rename stay."), .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    if (open.event_id != null) ui.text(c, sys.t("Votes for an option that you remove no longer count. Votes for one that you rename stay."), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
     dialog.footer(c, sys);
-    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     const valid = self.isValid();
     const label: Text = if (busy) sys.t("Sending…") else if (open.event_id == null) sys.t("Create poll") else sys.t("Save poll");
-    const pressed = ui.button(c, label, .{ .variant = .primary, .size = 13, .focusable = true, .disabled = !valid or busy }).clicked;
+    const pressed = ui.button(c, label, .{ .variant = .primary, .size = sys.size(.body), .focusable = true, .disabled = !valid or busy }).clicked;
     if (dialog.closed) {
         self.close();
         c.changed = true;
@@ -246,17 +246,17 @@ fn viewEnd(self: *Polls, c: *ui.Context, sys: design.System, env: Env, failure: 
     const busy = self.sending != null;
     var dialog = Dialog.begin(c, sys, .{ .key = "poll-end", .title = sys.t("End this poll?"), .busy = busy, .failure = failure });
     defer dialog.end();
-    if (poll) |found| ui.text(c, found.question, .{ .size = 13, .weight = .semibold, .wrap = true });
+    if (poll) |found| ui.text(c, found.question, .{ .size = sys.size(.body), .weight = .semibold, .wrap = true });
     ui.text(c, if (poll == null)
         sys.t("This poll is no longer there.")
     else if (poll.?.ended)
         sys.t("This poll has ended already.")
     else
-        sys.t("Nobody can vote after that, and everyone in the room sees the result. A poll cannot start again."), .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
+        sys.t("Nobody can vote after that, and everyone in the room sees the result. A poll cannot start again."), .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant, .wrap = true });
     dialog.footer(c, sys);
-    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     const can_end = !busy and poll != null and !poll.?.ended;
-    if (ui.button(c, if (busy) sys.t("Sending…") else sys.t("End poll"), .{ .variant = .danger, .size = 13, .focusable = true, .disabled = !can_end }).clicked and can_end) {
+    if (ui.button(c, if (busy) sys.t("Sending…") else sys.t("End poll"), .{ .variant = .danger, .size = sys.size(.body), .focusable = true, .disabled = !can_end }).clicked and can_end) {
         self.submitEnd(c, env, open.event_id.?, poll.?) catch {
             self.failure = .internal;
         };
@@ -296,9 +296,9 @@ pub fn card(c: *ui.Context, sys: design.System, m: Inbox.Message, poll: Client.P
         else if (poll.max_selections > 1)
             sys.fmt(c, "Choose up to {d}", .{poll.max_selections})
         else
-            sys.t("Results show while it is open"), .{ .size = 11, .color = tk.on_surface_variant });
+            sys.t("Results show while it is open"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
     }
-    ui.text(c, poll.question, .{ .size = sys.scaleFont(14), .weight = .semibold, .wrap = true });
+    ui.text(c, poll.question, .{ .size = sys.size(.message), .weight = .semibold, .wrap = true });
     for (poll.answers, 0..) |answer, index| {
         ui.key(c, c.print("answer:{d}", .{index}));
         if (viewAnswer(c, sys, poll, answer, is_open)) if (Client.choose(c.alloc(), poll, answer.id) catch null) |selections| {
@@ -310,14 +310,14 @@ pub fn card(c: *ui.Context, sys: design.System, m: Inbox.Message, poll: Client.P
     const foot = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(4);
     defer foot.end();
     if (poll.ended) {
-        ui.text(c, if (poll.voters == 0) sys.t("Poll ended without votes") else sys.fmt(c, "Poll ended · {s} · Winner: {s}", .{ total, poll.result(c.alloc()) catch "" }), .{ .size = 12, .weight = .medium, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, if (poll.voters == 0) sys.t("Poll ended without votes") else sys.fmt(c, "Poll ended · {s} · Winner: {s}", .{ total, poll.result(c.alloc()) catch "" }), .{ .size = sys.size(.label), .weight = .medium, .color = tk.on_surface_variant, .wrap = true });
         return;
     }
-    ui.text(c, if (poll.hasVoted()) sys.fmt(c, "{s} · You voted", .{total}) else total, .{ .size = 12, .color = tk.on_surface_variant });
+    ui.text(c, if (poll.hasVoted()) sys.fmt(c, "{s} · You voted", .{total}) else total, .{ .size = sys.size(.label), .color = tk.on_surface_variant });
     if (!is_open) return;
     const is_mine = std.mem.eql(u8, m.sender, env.?.me);
-    if (is_mine and ui.button(c, sys.t("Edit poll"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) actions.?.ask(.edit_poll, m);
-    if ((is_mine or env.?.can_redact_others) and ui.button(c, sys.t("End poll"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) actions.?.ask(.end_poll, m);
+    if (is_mine and ui.button(c, sys.t("Edit poll"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) actions.?.ask(.edit_poll, m);
+    if ((is_mine or env.?.can_redact_others) and ui.button(c, sys.t("End poll"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) actions.?.ask(.end_poll, m);
 }
 
 /// True once it is chosen or taken back.
@@ -342,9 +342,9 @@ fn viewAnswer(c: *ui.Context, sys: design.System, poll: Client.Poll, answer: Cli
         if (answer.mine) ui.div(c).size(8, 8).rounded(if (poll.max_selections > 1) 2 else 4).bg(sys.theme.text).end();
         mark.end();
         const words = ui.div(c).column().grow().minW(0);
-        ui.text(c, answer.text, .{ .size = sys.scaleFont(13), .weight = if (is_best) .semibold else .regular, .wrap = true });
+        ui.text(c, answer.text, .{ .size = sys.size(.body), .weight = if (is_best) .semibold else .regular, .wrap = true });
         words.end();
-        if (poll.showsVotes()) ui.text(c, c.print("{d}% · {d}", .{ poll.percent(answer), answer.votes }), .{ .size = 11, .color = tk.on_surface_variant });
+        if (poll.showsVotes()) ui.text(c, c.print("{d}% · {d}", .{ poll.percent(answer), answer.votes }), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
     }
     if (poll.showsVotes()) {
         ui.key(c, "bar");

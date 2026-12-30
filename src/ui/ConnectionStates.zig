@@ -27,7 +27,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) bool {
         const top = ui.div(c).row().wFull().itemsCenter().gap(12);
         defer top.end();
         const about = ui.div(c).column().grow().minW(0);
-        ui.text(c, sys.t("Whether this device reaches your homeserver, can open its encryption keys and has sent your messages."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, sys.t("Whether this device reaches your homeserver, can open its encryption keys and has sent your messages."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
         about.end();
         const chip_label = if (st.storage_failed) sys.t("Storage error") else if (st.offline) sys.t("Offline") else if (st.is_preview) sys.t("Preview") else if (st.syncing) sys.t("Syncing") else sys.t("Connected");
         const chip_tone: design.Tone = if (st.storage_failed or st.offline) .danger else if (st.syncing) .info else .success;
@@ -44,7 +44,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) bool {
         const card = design.sectionCard(c, sys);
         defer card.end();
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().wrapRows(2);
-        ui.text(c, sys.t("Updating conversations"), .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, sys.t("Updating conversations"), .{ .size = sys.size(.message), .weight = .semibold });
         const progress_text = if (st.is_preview)
             sys.fmt(c, "Preview with {d} sample rooms", .{st.room_count})
         else if (st.ready and !st.syncing and !st.offline)
@@ -53,18 +53,18 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) bool {
             sys.fmt(c, "Offline, {d} rooms stored", .{st.room_count})
         else
             sys.fmt(c, "Syncing {d} rooms", .{st.room_count});
-        ui.text(c, progress_text, .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, progress_text, .{ .size = sys.size(.label), .color = tk.on_surface_variant });
         top.end();
         const prog: f32 = if (st.offline or st.storage_failed) 0.25 else if (st.syncing and !st.ready) 0.6 else 1.0;
         ui.progress(c, prog, .fill);
-        ui.text(c, if (st.offline) sys.t("You can read what is stored on this device until the connection is back.") else sys.t("Loading recent messages and changes from your homeserver."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, if (st.offline) sys.t("You can read what is stored on this device until the connection is back.") else sys.t("Loading recent messages and changes from your homeserver."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
     }
 
     if (!st.is_preview) {
         const card = design.sectionCard(c, sys);
         defer card.end();
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-        ui.text(c, sys.t("Encryption keys"), .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, sys.t("Encryption keys"), .{ .size = sys.size(.message), .weight = .semibold });
         const crypto_chip: struct { []const u8, design.Tone } = switch (st.crypto_status) {
             .ready => .{ sys.t("Ready"), .success },
             .closed => .{ sys.t("Opening"), .info },
@@ -81,9 +81,9 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) bool {
             .failed => sys.t("The keys could not be opened. They are still on the disk, unchanged."),
             .disabled => sys.t("This build has no encryption, so encrypted rooms are read only."),
         };
-        ui.text(c, crypto_desc, .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, crypto_desc, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
         if (st.crypto_status == .locked or st.crypto_status == .failed) {
-            if (ui.button(c, sys.t("Retry unlock"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+            if (ui.button(c, sys.t("Retry unlock"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) {
                 retry = true;
             }
         }
@@ -95,10 +95,10 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) bool {
         const card = ui.div(c).row().wFull().p(14).gap(12).itemsCenter().rounded(sys.radius).bg(tc.bg).border(tc.border).borderW(1);
         design.icon(c, .warning, 16, tc.fg);
         const col = ui.div(c).column().grow().gap(2);
-        ui.text(c, if (st.loading_older) sys.t("Loading earlier messages") else sys.t("Could not refresh the messages"), .{ .size = 13, .weight = .semibold, .color = tc.fg });
-        ui.text(c, if (st.loading_older) sys.t("Reading older messages from this device.") else sys.t("The messages already loaded stay visible."), .{ .size = 12, .color = tc.fg, .wrap = true });
+        ui.text(c, if (st.loading_older) sys.t("Loading earlier messages") else sys.t("Could not refresh the messages"), .{ .size = sys.size(.body), .weight = .semibold, .color = tc.fg });
+        ui.text(c, if (st.loading_older) sys.t("Reading older messages from this device.") else sys.t("The messages already loaded stay visible."), .{ .size = sys.size(.label), .color = tc.fg, .wrap = true });
         col.end();
-        if (st.reader_failed and ui.button(c, sys.t("Retry now"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+        if (st.reader_failed and ui.button(c, sys.t("Retry now"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) {
             retry = true;
         }
         card.end();
@@ -113,8 +113,8 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) bool {
         const card = design.sectionCard(c, sys);
         defer card.end();
         const hdr = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-        ui.text(c, sys.fmt(c, "Messages waiting to be sent ({d})", .{queued_count}), .{ .size = sys.scaleFont(14), .weight = .semibold });
-        if (queued_count > 0 and ui.button(c, sys.t("Retry all"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+        ui.text(c, sys.fmt(c, "Messages waiting to be sent ({d})", .{queued_count}), .{ .size = sys.size(.message), .weight = .semibold });
+        if (queued_count > 0 and ui.button(c, sys.t("Retry all"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) {
             retry = true;
         }
         hdr.end();
@@ -123,18 +123,18 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) bool {
                 sys.fmt(c, "Paused: {s}. The server asked to wait {d} s.", .{ sys.tr(fail.kind.text()), (ms + 999) / 1000 })
             else
                 sys.fmt(c, "Waiting: {s}.", .{sys.tr(fail.kind.text())});
-            ui.text(c, detail, .{ .size = 12, .color = tk.warning, .wrap = true });
+            ui.text(c, detail, .{ .size = sys.size(.label), .color = tk.warning, .wrap = true });
         }
         if (queued_count == 0) {
-            ui.text(c, sys.t("Everything in this room is sent."), .{ .size = 12, .color = tk.on_surface_variant });
+            ui.text(c, sys.t("Everything in this room is sent."), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
         } else {
             for (st.messages) |m| {
                 if (m.delivery != .pending and m.delivery != .queued_offline and m.delivery != .failed) continue;
                 const item = ui.div(c).row().wFull().p(10).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
                 const col = ui.div(c).column().grow().gap(2);
                 const room_lbl = st.room_title orelse sys.t("Active room");
-                ui.text(c, c.print("{s} · {s}", .{ room_lbl, if (m.time.len > 0) sys.chat.clock.time(c, m) else sys.t("Outbox") }), .{ .size = 11, .color = tk.on_surface_variant });
-                ui.text(c, m.body, .{ .size = 12, .truncate = .ellipsis });
+                ui.text(c, c.print("{s} · {s}", .{ room_lbl, if (m.time.len > 0) sys.chat.clock.time(c, m) else sys.t("Outbox") }), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+                ui.text(c, m.body, .{ .size = sys.size(.label), .truncate = .ellipsis });
                 col.end();
                 const tone: design.Tone = switch (m.delivery) {
                     .failed => .danger,

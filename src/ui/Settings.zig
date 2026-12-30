@@ -261,7 +261,7 @@ pub fn view(
     if (e2ee.notice) |msg| {
         ui.key(c, "set-notice");
         const bar = ui.div(c).wFull().px(if (compact) 14 else 24).py(8).bg(tk.surface_low);
-        ui.text(c, msg, .{ .size = 12, .color = if (e2ee.notice_failed) tk.warning else tk.info, .wrap = true });
+        ui.text(c, msg, .{ .size = sys.size(.label), .color = if (e2ee.notice_failed) tk.warning else tk.info, .wrap = true });
         bar.end();
         design.hLine(c, tk.outline_variant);
     }
@@ -280,7 +280,7 @@ pub fn view(
             var item = ui.div(c).row().wFull().px(10).py(8).gap(9).itemsCenter().rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
             if (active) item = item.border(tk.outline_variant).borderW(1);
             design.icon(c, t.iconKind(), 15, if (active) sys.theme.text else tk.on_surface_variant);
-            ui.text(c, sys.tr(t.shortLabel()), .{ .size = 13, .weight = if (active) .semibold else .medium, .color = if (active) sys.theme.text else tk.on_surface_variant });
+            ui.text(c, sys.tr(t.shortLabel()), .{ .size = sys.size(.body), .weight = if (active) .semibold else .medium, .color = if (active) sys.theme.text else tk.on_surface_variant });
             item.end();
             ui.access.describe(c, item.index, .{ .role = .tab, .label = sys.tr(t.shortLabel()), .selected = active });
             if (c.interact(item.index, .{ .focusable = true }).clicked) {
@@ -304,9 +304,9 @@ pub fn view(
             ui.access.describe(c, item.index, .{ .role = .button, .label = out_label, .enabled = !blocked });
             const hit = if (!blocked) c.interact(item.index, .{ .focusable = true }) else null;
             design.icon(c, .log_out, 15, tk.@"error");
-            ui.text(c, out_label, .{ .size = 13, .weight = .medium, .color = tk.@"error" });
+            ui.text(c, out_label, .{ .size = sys.size(.body), .weight = .medium, .color = tk.@"error" });
             item.end();
-            if (blocked) ui.text(c, sys.t("Wait until the key backup is set up."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+            if (blocked) ui.text(c, sys.t("Wait until the key backup is set up."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
             if (hit) |h| if (h.clicked) {
                 action = .sign_out;
                 c.changed = true;
@@ -314,7 +314,7 @@ pub fn view(
         }
         design.hLine(c, tk.outline_variant);
         const foot = ui.div(c).column().wFull().pt(8).gap(2);
-        ui.text(c, user_id, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
+        ui.text(c, user_id, .{ .size = sys.size(.label), .weight = .medium, .truncate = .ellipsis });
         const unverified = count: {
             var n: usize = 0;
             for (e2ee.devices orelse &.{}) |device| n += @intFromBool(!device.isTrusted() and device.trust() != .unknown);
@@ -323,7 +323,7 @@ pub fn view(
         ui.text(c, if (is_preview) sys.t("Preview session") else if (e2ee.devices) |devices| c.print("{s}{s}", .{
             sys.count(c, devices.len, "1 device", "{d} devices"),
             if (unverified > 0) sys.fmt(c, " · {d} unverified", .{unverified}) else "",
-        }) else sys.t("Active session"), .{ .size = 11, .color = tk.on_surface_variant });
+        }) else sys.t("Active session"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         foot.end();
         nav.end();
         design.vLine(c, tk.outline_variant);
@@ -380,7 +380,7 @@ pub fn view(
     body.end();
 
     dialog.footer(c, sys);
-    if (self.tab == .appearance and ui.button(c, sys.t("Reset appearance…"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) {
+    if (self.tab == .appearance and ui.button(c, sys.t("Reset appearance…"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) {
         self.asks_reset = true;
         c.changed = true;
     }
@@ -390,7 +390,7 @@ pub fn view(
     } else if (self.saved_notice) {
         design.statusChip(c, sys, sys.t("Saved"), .success);
     }
-    if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     if (dialog.closed and action == .none) action = .close;
     dialog.end();
     if (dialog.closed or self.tab != .notifications) self.room_mode.close(c);
@@ -407,11 +407,11 @@ pub fn view(
 fn viewReset(self: *Settings, c: *ui.Context, sys: design.System, preset: *usize, custom: *design.ThemeCustomization) void {
     var question = Dialog.begin(c, sys, .{ .key = "reset-appearance", .title = sys.t("Reset the appearance?") });
     defer question.end();
-    ui.text(c, sys.t("The theme, its colors, the spacing, the corners, the room list and the text size go back to how they were at first."), .{ .size = 13, .wrap = true });
-    ui.text(c, sys.t("Your saved themes, the language and all other settings stay."), .{ .size = 13, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, sys.t("The theme, its colors, the spacing, the corners, the room list and the text size go back to how they were at first."), .{ .size = sys.size(.body), .wrap = true });
+    ui.text(c, sys.t("Your saved themes, the language and all other settings stay."), .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant, .wrap = true });
     question.footer(c, sys);
-    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) question.closed = true;
-    if (ui.button(c, sys.t("Reset"), .{ .variant = .danger, .size = 13, .focusable = true }).clicked) {
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) question.closed = true;
+    if (ui.button(c, sys.t("Reset"), .{ .variant = .danger, .size = sys.size(.body), .focusable = true }).clicked) {
         preset.* = 0;
         custom.resetAppearance();
         self.compact_sidebar = false;
@@ -465,7 +465,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
     // Accent override swatches
     {
         const sec = ui.div(c).column().wFull().gap(8);
-        ui.text(c, sys.t("Accent color"), .{ .size = sys.scaleFont(14), .weight = .semibold });
+        ui.text(c, sys.t("Accent color"), .{ .size = sys.size(.message), .weight = .semibold });
         const row = ui.div(c).row().wFull().gap(8).wrapRows(6);
         for (design.accent_swatches, 0..) |sw, idx| {
             ui.key(c, c.print("accent:{d}", .{idx}));
@@ -475,7 +475,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
             const chip = ui.div(c).row().px(10).py(6).gap(6).itemsCenter().rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).border(if (active) sys.theme.accent else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
             const dot_color = sw.color orelse design.presets[preset.*].theme.accent;
             ui.div(c).size(12, 12).roundedFull().bg(dot_color).border(tk.outline_variant).borderW(1).end();
-            ui.text(c, sys.tr(sw.name), .{ .size = 12, .weight = if (active) .semibold else .medium });
+            ui.text(c, sys.tr(sw.name), .{ .size = sys.size(.label), .weight = if (active) .semibold else .medium });
             chip.end();
             ui.access.describe(c, chip.index, .{ .role = .button, .label = sys.tr(sw.name), .selected = active });
             if (c.interact(chip.index, .{ .focusable = true }).clicked) {
@@ -501,9 +501,9 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         const grid = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().gap(12);
         {
             const card = design.sectionCard(c, sys);
-            ui.text(c, sys.t("Spacing"), .{ .size = 13, .weight = .semibold });
+            ui.text(c, sys.t("Spacing"), .{ .size = sys.size(.body), .weight = .semibold });
             var dens = custom.density.index();
-            if (design.segmented(c, &.{ sys.t("Compact"), sys.t("Default"), sys.t("Spacious") }, &dens)) {
+            if (design.segmented(c, sys, &.{ sys.t("Compact"), sys.t("Default"), sys.t("Spacious") }, &dens)) {
                 custom.density = design.Density.fromIndex(dens);
                 self.saved_notice = true;
                 c.changed = true;
@@ -512,9 +512,9 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         }
         {
             const card = design.sectionCard(c, sys);
-            ui.text(c, sys.t("Corner radius"), .{ .size = 13, .weight = .semibold });
+            ui.text(c, sys.t("Corner radius"), .{ .size = sys.size(.body), .weight = .semibold });
             var rad = custom.radius_mode.index();
-            if (design.segmented(c, &.{ sys.t("Sharp"), sys.t("Default"), sys.t("Soft") }, &rad)) {
+            if (design.segmented(c, sys, &.{ sys.t("Sharp"), sys.t("Default"), sys.t("Soft") }, &rad)) {
                 custom.radius_mode = design.RadiusMode.fromIndex(rad);
                 self.saved_notice = true;
                 c.changed = true;
@@ -527,19 +527,19 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
     {
         const card = design.sectionCard(c, sys);
         defer card.end();
-        if (design.toggle(c, sys.t("Compact room list"), &self.compact_sidebar)) {
+        if (design.toggle(c, sys, sys.t("Compact room list"), &self.compact_sidebar)) {
             self.saved_notice = true;
             c.changed = true;
         }
-        ui.text(c, sys.t("One line for each room, with smaller pictures, in a narrower list."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, sys.t("One line for each room, with smaller pictures, in a narrower list."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
     }
 
     // Font scale slider
     {
         const card = design.sectionCard(c, sys);
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-        ui.text(c, sys.t("Text size"), .{ .size = 13, .weight = .semibold });
-        ui.text(c, c.print("{d}px", .{@as(i32, @intFromFloat(@round(13.0 * custom.font_scale)))}), .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("Text size"), .{ .size = sys.size(.body), .weight = .semibold });
+        ui.text(c, c.print("{d}px", .{@as(i32, @intFromFloat(@round(13.0 * custom.font_scale)))}), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
         top.end();
         const line = ui.div(c).row().wFull().itemsCenter().gap(6);
         const before = custom.font_scale;
@@ -576,19 +576,19 @@ fn viewThemes(self: *Settings, c: *ui.Context, sys: design.System, preset: *usiz
     {
         const hdr = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(6);
         defer hdr.end();
-        ui.text(c, sys.t("Theme"), .{ .size = sys.scaleFont(16), .weight = .semibold });
+        ui.text(c, sys.t("Theme"), .{ .size = sys.size(.title), .weight = .semibold });
         if (custom.isCustom()) design.statusChip(c, sys, sys.t("Custom"), .info);
         ui.spacer(c);
-        if (ui.button(c, sys.t("Save theme"), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) self.openForm(.save);
-        if (ui.button(c, sys.t("Import theme"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) self.openForm(.import);
+        if (ui.button(c, sys.t("Save theme"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true }).clicked) self.openForm(.save);
+        if (ui.button(c, sys.t("Import theme"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) self.openForm(.import);
     }
     {
         const row = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(6);
         defer row.end();
-        ui.text(c, sys.t("Mono and Cobalt are dark, Paper is light."), .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("Mono and Cobalt are dark, Paper is light."), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
         ui.spacer(c);
         // Paper while the system is light, and Mono while it is dark.
-        if (design.toggle(c, sys.t("Follow the system"), &custom.follow_system_theme)) {
+        if (design.toggle(c, sys, sys.t("Follow the system"), &custom.follow_system_theme)) {
             if (custom.follow_system_theme) custom.palette = null;
             self.part = null;
             self.saved_notice = true;
@@ -597,7 +597,7 @@ fn viewThemes(self: *Settings, c: *ui.Context, sys: design.System, preset: *usiz
     }
 
     if (self.theme_form != .none) self.viewThemeForm(c, sys, preset.*, custom);
-    if (self.theme_notice.len > 0) ui.text(c, sys.tr(self.theme_notice), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+    if (self.theme_notice.len > 0) ui.text(c, sys.tr(self.theme_notice), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
 
     const grid = if (compact) ui.div(c).column().wFull().gap(8) else ui.div(c).row().wFull().gap(10);
     const descs = [_][]const u8{ sys.t("Dark gray"), sys.t("Warm and light"), sys.t("Dark blue") };
@@ -607,10 +607,10 @@ fn viewThemes(self: *Settings, c: *ui.Context, sys: design.System, preset: *usiz
         const box = ui.div(c).column();
         const card = (if (compact) box.wFull() else box.w(0).grow()).p(12).gap(6).rounded(sys.radius).bg(if (selected) tk.surface_high else tk.surface_low).border(if (selected) sys.theme.accent else tk.outline_variant).borderW(if (selected) 2 else 1).hover(tk.surface_high).control();
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-        ui.text(c, p.name, .{ .size = 13, .weight = .semibold, .color = sys.theme.text });
+        ui.text(c, p.name, .{ .size = sys.size(.body), .weight = .semibold, .color = sys.theme.text });
         dots(c, p.palette());
         top.end();
-        ui.text(c, descs[idx], .{ .size = 11, .color = tk.on_surface_variant });
+        ui.text(c, descs[idx], .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         card.end();
         ui.access.describe(c, card.index, .{ .role = .button, .label = p.name, .selected = selected });
         if (c.interact(card.index, .{ .focusable = true }).clicked) {
@@ -625,7 +625,7 @@ fn viewThemes(self: *Settings, c: *ui.Context, sys: design.System, preset: *usiz
     grid.end();
 
     if (self.themes.len == 0) return;
-    ui.text(c, sys.t("Saved themes"), .{ .size = sys.scaleFont(13), .weight = .semibold });
+    ui.text(c, sys.t("Saved themes"), .{ .size = sys.size(.body), .weight = .semibold });
     const list = ui.div(c).row().wFull().gap(8).wrapRows(8);
     defer list.end();
     var gone: ?usize = null;
@@ -638,7 +638,7 @@ fn viewThemes(self: *Settings, c: *ui.Context, sys: design.System, preset: *usiz
         const pick = ui.div(c).row().px(4).py(3).gap(8).itemsCenter().rounded(design.radii.sm).hover(tk.surface_high).control();
         dots(c, theme.palette);
         const title = ui.div(c).maxW(200);
-        ui.text(c, name, .{ .size = 12, .weight = if (selected) .semibold else .medium, .truncate = .ellipsis });
+        ui.text(c, name, .{ .size = sys.size(.label), .weight = if (selected) .semibold else .medium, .truncate = .ellipsis });
         title.end();
         pick.end();
         ui.access.describe(c, pick.index, .{ .role = .button, .label = name, .selected = selected });
@@ -681,9 +681,9 @@ fn viewThemeForm(self: *Settings, c: *ui.Context, sys: design.System, preset: us
     ui.key(c, c.print("theme-form:{t}", .{self.theme_form}));
     const row = ui.div(c).row().wFull().gap(8).itemsCenter();
     defer row.end();
-    const entered = ui.textField(c, &self.theme_input, .{ .placeholder = if (saves) sys.t("Name of the theme") else sys.t("Paste a theme: Name #0B100E …"), .width = .fill, .size = 12 }).submitted;
-    const clicked = ui.button(c, if (saves) sys.t("Save") else sys.t("Import"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked;
-    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) return self.openForm(.none);
+    const entered = ui.textField(c, &self.theme_input, .{ .placeholder = if (saves) sys.t("Name of the theme") else sys.t("Paste a theme: Name #0B100E …"), .width = .fill, .size = sys.size(.label) }).submitted;
+    const clicked = ui.button(c, if (saves) sys.t("Save") else sys.t("Import"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true }).clicked;
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) return self.openForm(.none);
     if (!entered and !clicked) return;
     c.changed = true;
     const theme = if (saves) Palette.Named.init(self.theme_input.text(), paletteOf(preset, custom.*)) else Palette.Named.parse(self.theme_input.text());
@@ -707,7 +707,7 @@ fn viewColors(self: *Settings, c: *ui.Context, sys: design.System, preset: usize
     const tk = sys.tokens;
     const col = ui.div(c).column().wFull().gap(6);
     defer col.end();
-    ui.text(c, sys.t("Colors"), .{ .size = sys.scaleFont(14), .weight = .semibold });
+    ui.text(c, sys.t("Colors"), .{ .size = sys.size(.message), .weight = .semibold });
     var palette = paletteOf(preset, custom.*);
     const before = palette;
     for (std.enums.values(Palette.Part)) |part| {
@@ -717,10 +717,11 @@ fn viewColors(self: *Settings, c: *ui.Context, sys: design.System, preset: usize
         const box = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(if (is_open) sys.theme.accent else tk.outline_variant).borderW(1);
         defer box.end();
         const row = ui.div(c).row().wFull().px(10).py(7).gap(8).itemsCenter().rounded(sys.radius).hover(tk.surface_high).control();
-        ui.text(c, sys.tr(part.label()), .{ .size = 12, .weight = .medium });
-        ui.spacer(c);
+        const words = ui.div(c).row().grow().minW(0);
+        ui.text(c, sys.tr(part.label()), .{ .size = sys.size(.label), .weight = .medium, .truncate = .ellipsis });
+        words.end();
         const digits = c.print("#{X:0>6}", .{color.*});
-        ui.text(c, digits, .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, digits, .{ .size = sys.size(.label), .color = tk.on_surface_variant });
         ui.div(c).size(18, 18).rounded(design.radii.sm).bg(.hex(color.*)).border(tk.outline).borderW(1).end();
         row.end();
         ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ sys.tr(part.label()), digits }), .selected = is_open });
@@ -734,13 +735,13 @@ fn viewColors(self: *Settings, c: *ui.Context, sys: design.System, preset: usize
         defer edit.end();
         if (color.* != self.hex_color) self.hex_input.set(digits);
         defer self.hex_color = color.*;
-        _ = ui.textField(c, &self.hex_input, .{ .label = sys.fmt(c, "{s} as hex", .{sys.tr(part.label())}), .placeholder = "#0B100E", .width = .fill, .size = 12 });
-        if (Palette.parseColor(self.hex_input.text())) |value| color.* = value else ui.text(c, sys.t("Six hex digits, like #0B100E."), .{ .size = 11, .color = tk.warning });
+        _ = ui.textField(c, &self.hex_input, .{ .label = sys.fmt(c, "{s} as hex", .{sys.tr(part.label())}), .placeholder = "#0B100E", .width = .fill, .size = sys.size(.label) });
+        if (Palette.parseColor(self.hex_input.text())) |value| color.* = value else ui.text(c, sys.t("Six hex digits, like #0B100E."), .{ .size = sys.size(.caption), .color = tk.warning });
         for ([_]struct { []const u8, u5 }{ .{ sys.t("Red"), 16 }, .{ sys.t("Green"), 8 }, .{ sys.t("Blue"), 0 } }) |channel| {
             const line = ui.div(c).row().wFull().gap(8).itemsCenter();
             defer line.end();
             const name = ui.div(c).w(44);
-            ui.text(c, channel[0], .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, channel[0], .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
             name.end();
             var value: f32 = @floatFromInt(color.* >> channel[1] & 0xff);
             if (ui.slider(c, &value, .{ .min = 0, .max = 255, .width = .fill, .label = channel[0] })) {
@@ -749,7 +750,7 @@ fn viewColors(self: *Settings, c: *ui.Context, sys: design.System, preset: usize
             }
         }
     }
-    if (!palette.isReadable()) ui.text(c, sys.t("Some text will be hard to read with these colors."), .{ .size = 12, .color = tk.warning, .wrap = true });
+    if (!palette.isReadable()) ui.text(c, sys.t("Some text will be hard to read with these colors."), .{ .size = sys.size(.label), .color = tk.warning, .wrap = true });
     if (std.meta.eql(palette, before)) return;
     custom.palette = palette;
     custom.accent_swatch = 0;
@@ -761,13 +762,13 @@ fn viewSample(c: *ui.Context, sys: design.System, custom: *const design.ThemeCus
     const tk = sys.tokens;
     {
         const wrap = ui.div(c).column().wFull().gap(6);
-        ui.text(c, sys.t("Live preview"), .{ .size = 12, .weight = .semibold, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("Live preview"), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant });
         const preview = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
         const ph = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(6).bg(tk.surface_lowest);
         design.icon(c, .tag, 13, tk.on_surface_variant);
-        ui.text(c, "general", .{ .size = 12, .weight = .semibold });
+        ui.text(c, "general", .{ .size = sys.size(.label), .weight = .semibold });
         ui.spacer(c);
-        ui.text(c, sys.t("14 online"), .{ .size = 11, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("14 online"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         ph.end();
         design.hLine(c, tk.outline_variant);
         const pm = ui.div(c).column().wFull().p(12).gap(custom.density.messageGap()).bg(sys.theme.background);
@@ -775,7 +776,7 @@ fn viewSample(c: *ui.Context, sys: design.System, custom: *const design.ThemeCus
         {
             const div = ui.div(c).row().wFull().itemsCenter().gap(8);
             ui.div(c).grow().h(1).bg(tk.mention).end();
-            ui.text(c, sys.t("NEW"), .{ .size = 10, .weight = .semibold, .color = tk.mention });
+            ui.text(c, sys.t("NEW"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.mention });
             ui.div(c).grow().h(1).bg(tk.mention).end();
             div.end();
         }
@@ -784,8 +785,8 @@ fn viewSample(c: *ui.Context, sys: design.System, custom: *const design.ThemeCus
         design.hLine(c, tk.outline_variant);
         {
             const pc = ui.div(c).row().wFull().px(12).py(8).itemsCenter().justifyBetween().gap(8).bg(tk.surface);
-            ui.text(c, sys.t("Message #general…"), .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
-            design.badge(c, sys.t("Send"), sys.theme.accent, sys.theme.accent_text, null);
+            ui.text(c, sys.t("Message #general…"), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .truncate = .ellipsis });
+            design.badge(c, sys, sys.t("Send"), sys.theme.accent, sys.theme.accent_text, null);
             pc.end();
         }
         preview.end();
@@ -801,10 +802,10 @@ fn previewMsg(c: *ui.Context, sys: design.System, initials: []const u8, author: 
     av.end();
     const col = ui.div(c).column().grow().gap(2);
     const meta = ui.div(c).row().gap(6).itemsCenter();
-    ui.text(c, author, .{ .size = sys.scaleFont(12), .weight = .semibold });
-    ui.text(c, ts, .{ .size = 11, .color = tk.on_surface_variant });
+    ui.text(c, author, .{ .size = sys.size(.label), .weight = .semibold });
+    ui.text(c, ts, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
     meta.end();
-    ui.text(c, body, .{ .size = sys.scaleFont(13), .wrap = true });
+    ui.text(c, body, .{ .size = sys.size(.body), .wrap = true });
     col.end();
     row.end();
 }
@@ -829,8 +830,8 @@ fn viewAccount(
         design.icon(c, .users, 20, sys.theme.text);
         av.end();
         const info = ui.div(c).column().grow().gap(3);
-        ui.text(c, user_id, .{ .size = sys.scaleFont(15), .weight = .semibold, .truncate = .ellipsis });
-        ui.text(c, if (is_preview) sys.t("Offline UI preview account") else sys.t("Signed-in Matrix account"), .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, user_id, .{ .size = sys.size(.title), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, if (is_preview) sys.t("Offline UI preview account") else sys.t("Signed-in Matrix account"), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
         info.end();
         row.end();
     }
@@ -844,11 +845,11 @@ fn viewAccount(
     const out_card = design.sectionCard(c, sys);
     const out_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
     const out_col = ui.div(c).column().grow().gap(2);
-    ui.text(c, if (is_preview) sys.t("Exit preview session") else sys.t("Sign out of Zatrix"), .{ .size = 13, .weight = .semibold });
+    ui.text(c, if (is_preview) sys.t("Exit preview session") else sys.t("Sign out of Zatrix"), .{ .size = sys.size(.body), .weight = .semibold });
     const blocked = if (e2ee.setup) |setup| setup.blocksSignOut() else false;
-    ui.text(c, if (blocked) sys.t("Wait until the key backup is set up.") else if (is_preview) sys.t("Return to the sign-in screen.") else sys.t("Rooms stay stored on this device, without encryption, after you sign out."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+    ui.text(c, if (blocked) sys.t("Wait until the key backup is set up.") else if (is_preview) sys.t("Return to the sign-in screen.") else sys.t("Rooms stay stored on this device, without encryption, after you sign out."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
     out_col.end();
-    if (ui.button(c, if (is_preview) sys.t("Exit preview") else sys.t("Sign out"), .{ .variant = .danger, .size = 12, .focusable = true, .disabled = blocked }).clicked) {
+    if (ui.button(c, if (is_preview) sys.t("Exit preview") else sys.t("Sign out"), .{ .variant = .danger, .size = sys.size(.label), .focusable = true, .disabled = blocked }).clicked) {
         action = .sign_out;
     }
     out_row.end();
@@ -869,7 +870,7 @@ fn viewEncryption(
     var action = existing;
     const sec_card = design.sectionCard(c, sys);
     const sec_hdr = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8);
-    ui.text(c, sys.t("Encryption"), .{ .size = sys.scaleFont(14), .weight = .semibold });
+    ui.text(c, sys.t("Encryption"), .{ .size = sys.size(.message), .weight = .semibold });
     const chip: struct { []const u8, design.Tone } = if (is_preview)
         .{ sys.t("Preview"), .neutral }
     else switch (e2ee.status) {
@@ -883,12 +884,12 @@ fn viewEncryption(
     sec_hdr.end();
 
     if (is_preview) {
-        ui.text(c, sys.t("Sign in to verify devices and recover encrypted messages."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, sys.t("Sign in to verify devices and recover encrypted messages."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
     } else if (e2ee.status == .disabled) {
-        ui.text(c, sys.t("This build has no encryption. Build with -Dcrypto=true to use encrypted rooms, device verification and key backup."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, sys.t("This build has no encryption. Build with -Dcrypto=true to use encrypted rooms, device verification and key backup."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
     } else if (e2ee.status == .locked or e2ee.status == .failed) {
-        ui.text(c, sys.t("Unlock the system keyring and try again to open the keys of this device."), .{ .size = 12, .color = tk.warning, .wrap = true });
-        if (ui.button(c, sys.t("Retry unlock"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked) {
+        ui.text(c, sys.t("Unlock the system keyring and try again to open the keys of this device."), .{ .size = sys.size(.label), .color = tk.warning, .wrap = true });
+        if (ui.button(c, sys.t("Retry unlock"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true }).clicked) {
             action = .retry_crypto;
         }
     } else if (e2ee.status == .ready) {
@@ -903,27 +904,27 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
     system: {
         const card = design.sectionCard(c, sys);
         defer card.end();
-        ui.text(c, sys.t("Notifications"), .{ .size = sys.scaleFont(16), .weight = .semibold });
+        ui.text(c, sys.t("Notifications"), .{ .size = sys.size(.title), .weight = .semibold });
         const muted = tk.on_surface_variant;
         if (self.system_notifications == .unavailable) {
-            ui.text(c, sys.t("Not available on this system yet"), .{ .size = 12, .color = muted, .wrap = true });
+            ui.text(c, sys.t("Not available on this system yet"), .{ .size = sys.size(.label), .color = muted, .wrap = true });
             // The modes below are push rules of the account and apply to its other devices too.
             break :system;
         }
         if (self.system_notifications == .failing) {
-            ui.text(c, sys.t("The last notification could not be shown. The system may not allow it."), .{ .size = 12, .color = tk.warning, .wrap = true });
+            ui.text(c, sys.t("The last notification could not be shown. The system may not allow it."), .{ .size = sys.size(.label), .color = tk.warning, .wrap = true });
         }
-        _ = design.toggle(c, sys.t("Desktop notifications"), &self.desktop_notifications);
-        _ = design.toggle(c, sys.t("Notification sounds"), &self.notification_sounds);
+        _ = design.toggle(c, sys, sys.t("Desktop notifications"), &self.desktop_notifications);
+        _ = design.toggle(c, sys, sys.t("Notification sounds"), &self.notification_sounds);
         design.hLine(c, tk.outline_variant);
-        ui.text(c, sys.t("What a notification shows"), .{ .size = 13, .weight = .medium });
+        ui.text(c, sys.t("What a notification shows"), .{ .size = sys.size(.body), .weight = .medium });
         var shows_sender = self.notification_mode >= 1;
         var shows_text = self.notification_mode == 2;
         // The text says little without who wrote it.
-        if (design.toggle(c, sys.t("Show sender name"), &shows_sender)) self.notification_mode = @intFromBool(shows_sender);
-        if (design.toggle(c, sys.t("Show message preview"), &shows_text)) self.notification_mode = if (shows_text) 2 else 1;
+        if (design.toggle(c, sys, sys.t("Show sender name"), &shows_sender)) self.notification_mode = @intFromBool(shows_sender);
+        if (design.toggle(c, sys, sys.t("Show message preview"), &shows_text)) self.notification_mode = if (shows_text) 2 else 1;
         if (self.notification_mode == 2) {
-            ui.text(c, sys.t("The system may store notification text, including text of encrypted messages."), .{ .size = 12, .color = tk.warning, .wrap = true });
+            ui.text(c, sys.t("The system may store notification text, including text of encrypted messages."), .{ .size = sys.size(.label), .color = tk.warning, .wrap = true });
         }
 
         // An example of what a notification shows
@@ -931,7 +932,7 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
             const preview = ui.div(c).row().wFull().p(12).gap(12).itemsCenter().justifyBetween().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
             const left = ui.div(c).row().grow().itemsCenter().gap(10);
             const badge = ui.div(c).size(30, 30).rounded(sys.radius).bg(sys.theme.accent).center();
-            ui.text(c, "Z", .{ .size = 12, .weight = .bold, .color = sys.theme.accent_text });
+            ui.text(c, "Z", .{ .size = sys.size(.label), .weight = .bold, .color = sys.theme.accent_text });
             badge.end();
             const text_col = ui.div(c).column().grow().gap(2);
             const prev_title: []const u8 = if (self.notification_mode == 0) "Zatrix" else "#general";
@@ -940,11 +941,11 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
                 2 => "Morgan: The new plan is in the design room.",
                 else => sys.t("New message"),
             };
-            ui.text(c, prev_title, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
-            ui.text(c, prev_body, .{ .size = 12, .color = muted, .wrap = true });
+            ui.text(c, prev_title, .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
+            ui.text(c, prev_body, .{ .size = sys.size(.label), .color = muted, .wrap = true });
             text_col.end();
             left.end();
-            ui.text(c, sys.t("Live preview"), .{ .size = 11, .color = muted });
+            ui.text(c, sys.t("Live preview"), .{ .size = sys.size(.caption), .color = muted });
             preview.end();
         }
     }
@@ -957,8 +958,8 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
     if (has_modes) {
         const sec = ui.div(c).column().wFull().gap(8);
         defer sec.end();
-        ui.text(c, sys.t("Rooms"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-        ui.text(c, sys.t("Choose for each room what notifies you."), .{ .size = 12, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("Rooms"), .{ .size = sys.size(.title), .weight = .semibold });
+        ui.text(c, sys.t("Choose for each room what notifies you."), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
         const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
         var shown: usize = 0;
         for (rooms) |room| {
@@ -968,7 +969,7 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
             ui.key(c, c.print("rmode:{s}", .{room.id}));
             const row = ui.div(c).row().wFull().px(14).py(8).itemsCenter().gap(10);
             const name = ui.div(c).row().grow().minW(0);
-            ui.text(c, design.clip(room.title), .{ .size = 13, .weight = .medium, .truncate = .ellipsis });
+            ui.text(c, design.clip(room.title), .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
             name.end();
             self.room_mode.button(c, sys, room.id, design.clip(room.title), Notifications.modeLabel(sys, current));
             row.end();
@@ -980,10 +981,10 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
 fn viewAccessibility(_: *Settings, c: *ui.Context, sys: design.System, custom: *design.ThemeCustomization) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, sys.t("Accessibility"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-    if (design.toggle(c, sys.t("High contrast borders"), &custom.high_contrast)) c.changed = true;
-    if (design.toggle(c, sys.t("Reduce motion"), &custom.reduced_motion)) c.changed = true;
-    if (design.toggle(c, sys.t("Right-to-left (RTL) layout"), &custom.rtl)) c.changed = true;
+    ui.text(c, sys.t("Accessibility"), .{ .size = sys.size(.title), .weight = .semibold });
+    if (design.toggle(c, sys, sys.t("High contrast borders"), &custom.high_contrast)) c.changed = true;
+    if (design.toggle(c, sys, sys.t("Reduce motion"), &custom.reduced_motion)) c.changed = true;
+    if (design.toggle(c, sys, sys.t("Right-to-left (RTL) layout"), &custom.rtl)) c.changed = true;
 }
 
 fn viewChat(self: *Settings, c: *ui.Context, sys: design.System, chat: *design.Chat, compact: bool) void {
@@ -994,10 +995,10 @@ fn viewChat(self: *Settings, c: *ui.Context, sys: design.System, chat: *design.C
     {
         const card = design.sectionCard(c, sys);
         defer card.end();
-        ui.text(c, sys.t("Writing"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-        _ = design.toggle(c, sys.t("Enter sends the message"), &chat.enter_sends);
+        ui.text(c, sys.t("Writing"), .{ .size = sys.size(.title), .weight = .semibold });
+        _ = design.toggle(c, sys, sys.t("Enter sends the message"), &chat.enter_sends);
         hint(c, sys, if (chat.enter_sends) sys.t("Shift+Enter starts a new line.") else sys.fmt(c, "{s} sends. Enter starts a new line.", .{sys.keys("Enter")}));
-        _ = design.toggle(c, sys.t("Check spelling"), &self.spellcheck);
+        _ = design.toggle(c, sys, sys.t("Check spelling"), &self.spellcheck);
         hint(c, sys, if (self.spellcheck and self.system_spelling == .unavailable)
             sys.t("There is no dictionary for your language on this computer, so spelling is not checked.")
         else
@@ -1006,49 +1007,49 @@ fn viewChat(self: *Settings, c: *ui.Context, sys: design.System, chat: *design.C
     {
         const card = design.sectionCard(c, sys);
         defer card.end();
-        ui.text(c, sys.t("Messages"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-        _ = design.toggle(c, sys.t("Show avatars"), &chat.avatars);
-        _ = design.toggle(c, sys.t("Group messages of the same author"), &chat.grouped);
-        _ = design.toggle(c, sys.t("Format Markdown"), &chat.markdown);
+        ui.text(c, sys.t("Messages"), .{ .size = sys.size(.title), .weight = .semibold });
+        _ = design.toggle(c, sys, sys.t("Show avatars"), &chat.avatars);
+        _ = design.toggle(c, sys, sys.t("Group messages of the same author"), &chat.grouped);
+        _ = design.toggle(c, sys, sys.t("Format Markdown"), &chat.markdown);
         hint(c, sys, sys.t("Bold, lists, code, quotes and links. Otherwise texts show as they were typed."));
-        _ = design.toggle(c, sys.t("Show actions under the pointer"), &chat.hover_actions);
+        _ = design.toggle(c, sys, sys.t("Show actions under the pointer"), &chat.hover_actions);
         hint(c, sys, sys.t("They are always in the menu of a message: right-click it."));
     }
     {
         const card = design.sectionCard(c, sys);
         defer card.end();
-        ui.text(c, sys.t("Pictures"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-        _ = design.toggle(c, sys.t("Load pictures automatically"), &chat.auto_pictures);
+        ui.text(c, sys.t("Pictures"), .{ .size = sys.size(.title), .weight = .semibold });
+        _ = design.toggle(c, sys, sys.t("Load pictures automatically"), &chat.auto_pictures);
         hint(c, sys, sys.t("Up to 8 MB each, once they are in view."));
         choice(c, sys, sys.t("Largest size"), &.{ sys.t("Small"), sys.t("Medium"), sys.t("Large") }, &chat.picture_size, compact);
     }
     {
         const card = design.sectionCard(c, sys);
         defer card.end();
-        ui.text(c, sys.t("Time"), .{ .size = sys.scaleFont(16), .weight = .semibold });
+        ui.text(c, sys.t("Time"), .{ .size = sys.size(.title), .weight = .semibold });
         choice(c, sys, sys.t("Clock"), &.{ sys.t("24 hours"), sys.t("12 hours") }, &chat.clock.hours, compact);
         choice(c, sys, sys.t("Time zone"), &.{ sys.t("This computer"), sys.t("UTC") }, &chat.clock.zone, compact);
     }
 }
 
 fn hint(c: *ui.Context, sys: design.System, text: []const u8) void {
-    ui.text(c, text, .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, text, .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
 }
 
 /// One of the values of an enum, whose names are in its order.
 fn choice(c: *ui.Context, sys: design.System, label: []const u8, names: []const []const u8, value: anytype, compact: bool) void {
     const row = if (compact) ui.div(c).column().wFull().gap(6) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
     defer row.end();
-    ui.text(c, label, .{ .size = 13, .color = sys.theme.text });
+    ui.text(c, label, .{ .size = sys.size(.body), .color = sys.theme.text });
     ui.key(c, label);
     var index: usize = @backingInt(value.*);
-    if (design.segmented(c, names, &index)) value.* = @fromBackingInt(@intCast(index));
+    if (design.segmented(c, sys, names, &index)) value.* = @fromBackingInt(@intCast(index));
 }
 
 fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, sys.t("Keyboard shortcuts"), .{ .size = sys.scaleFont(16), .weight = .semibold });
+    ui.text(c, sys.t("Keyboard shortcuts"), .{ .size = sys.size(.title), .weight = .semibold });
     const all = [_][2][]const u8{
         .{ sys.t("Quick switcher"), sys.keys("K") },
         .{ sys.t("Previous / next room"), sys.t("Alt+Up / Alt+Down") },
@@ -1066,7 +1067,7 @@ fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
     for (all, 0..) |pair, i| {
         if (i > 0) design.hLine(c, sys.tokens.outline_variant);
         const row = ui.div(c).row().wFull().itemsCenter().justifyBetween().py(4);
-        ui.text(c, pair[0], .{ .size = 13, .color = sys.theme.text });
+        ui.text(c, pair[0], .{ .size = sys.size(.body), .color = sys.theme.text });
         design.kbdTag(c, sys, pair[1]);
         row.end();
     }
@@ -1076,12 +1077,12 @@ fn viewPrivacy(self: *Settings, c: *ui.Context, sys: design.System) void {
     const tk = sys.tokens;
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, sys.t("Privacy"), .{ .size = sys.scaleFont(16), .weight = .semibold });
-    _ = design.toggle(c, sys.t("Send read receipts"), &self.send_read_receipts);
-    _ = design.toggle(c, sys.t("Show typing indicators"), &self.show_typing);
-    _ = design.toggle(c, sys.t("Link previews"), &self.show_link_previews);
-    if (self.show_link_previews) _ = design.toggle(c, sys.t("Link previews in encrypted rooms"), &self.encrypted_link_previews);
-    ui.text(c, sys.t("Your homeserver opens the linked page, not this device. In an encrypted room, it learns the link that way."), .{ .size = 12, .color = tk.on_surface_variant, .wrap = true });
+    ui.text(c, sys.t("Privacy"), .{ .size = sys.size(.title), .weight = .semibold });
+    _ = design.toggle(c, sys, sys.t("Send read receipts"), &self.send_read_receipts);
+    _ = design.toggle(c, sys, sys.t("Show typing indicators"), &self.show_typing);
+    _ = design.toggle(c, sys, sys.t("Link previews"), &self.show_link_previews);
+    if (self.show_link_previews) _ = design.toggle(c, sys, sys.t("Link previews in encrypted rooms"), &self.encrypted_link_previews);
+    ui.text(c, sys.t("Your homeserver opens the linked page, not this device. In an encrypted room, it learns the link that way."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
 }
 
 fn viewIgnored(c: *ui.Context, sys: design.System, ignored: []const []const u8, is_preview: bool) ?[]const u8 {
@@ -1089,10 +1090,10 @@ fn viewIgnored(c: *ui.Context, sys: design.System, ignored: []const []const u8, 
     var chosen: ?[]const u8 = null;
     const card = design.sectionCard(c, sys);
     defer card.end();
-    ui.text(c, sys.t("Ignored users"), .{ .size = sys.scaleFont(16), .weight = .semibold });
+    ui.text(c, sys.t("Ignored users"), .{ .size = sys.size(.title), .weight = .semibold });
     hint(c, sys, sys.t("You do not see their messages and invites, on all your devices. They are not told. Click a name in a room to ignore someone."));
     if (ignored.len == 0) {
-        ui.text(c, sys.t("You ignore nobody."), .{ .size = 13, .color = tk.on_surface_variant });
+        ui.text(c, sys.t("You ignore nobody."), .{ .size = sys.size(.body), .color = tk.on_surface_variant });
         return null;
     }
     for (ignored) |user| {
@@ -1100,9 +1101,9 @@ fn viewIgnored(c: *ui.Context, sys: design.System, ignored: []const []const u8, 
         const row = ui.div(c).row().wFull().itemsCenter().gap(10);
         defer row.end();
         const name = ui.div(c).column().grow().minW(0);
-        ui.text(c, design.clip(user), .{ .size = 13, .weight = .medium, .wrap = true });
+        ui.text(c, design.clip(user), .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
         name.end();
-        const it = ui.button(c, sys.t("Unignore"), .{ .variant = .secondary, .size = 12, .focusable = true, .disabled = is_preview });
+        const it = ui.button(c, sys.t("Unignore"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true, .disabled = is_preview });
         if (it.clicked) chosen = user;
     }
     hint(c, sys, sys.t("What someone wrote while you ignored them may stay missing."));

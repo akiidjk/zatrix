@@ -231,11 +231,11 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
     var w: f32 = 264;
     // With its icon and what is around both.
     for (entries) |entry| {
-        var needed = @ceil(ui.measureText(c, entry.label, .{ .size = 13, .weight = .medium }, null).w) + 66;
+        var needed = @ceil(ui.measureText(c, entry.label, .{ .size = sys.size(.body), .weight = .medium }, null).w) + 66;
         if (entry.on != null) needed += 42;
         if (entry.leads_on) needed += 24;
         if (entry.monogram != null) needed += 32;
-        if (entry.badge) |text| needed += @ceil(ui.measureText(c, text, .{ .size = 11, .weight = .semibold }, null).w) + 22;
+        if (entry.badge) |text| needed += @ceil(ui.measureText(c, text, .{ .size = sys.size(.caption), .weight = .semibold }, null).w) + 22;
         w = @max(w, needed);
     }
     const pop = popover(c, sys, key, anchor, @min(w, c.size.w - 16), h);
@@ -243,12 +243,12 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
     _ = pop.panel.p(6);
     {
         const head = ui.div(c).wFull().h(26).px(8).column().justifyCenter();
-        ui.text(c, title, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, title, .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
         head.end();
     }
     if (note) |text| {
         const box = ui.div(c).wFull().h(36).px(8);
-        ui.text(c, text, .{ .size = 12, .color = tk.on_surface_variant, .wrap = true, .max_lines = 2 });
+        ui.text(c, text, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true, .max_lines = 2 });
         box.end();
     }
     const ids = c.alloc().alloc(u64, entries.len) catch return .{ .chosen = null, .beside = pop.beside };
@@ -271,13 +271,13 @@ pub fn menu(c: *ui.Context, sys: System, key: []const u8, anchor: ui.Rect, title
         if (entry.icon) |kind| icon(c, kind, 16, if (entry.danger) color else tk.on_surface_variant);
         if (entry.monogram) |letter| {
             const mark = ui.div(c).size(22, 22).roundedFull().bg(tk.surface_highest).border(tk.outline_variant).borderW(1).center();
-            ui.text(c, letter, .{ .size = 11, .weight = .semibold, .color = color });
+            ui.text(c, letter, .{ .size = sys.size(.caption), .weight = .semibold, .color = color });
             mark.end();
         }
         const words = ui.div(c).row().grow().minW(0);
-        ui.text(c, entry.label, .{ .size = 13, .weight = .medium, .color = color, .truncate = .ellipsis });
+        ui.text(c, entry.label, .{ .size = sys.size(.body), .weight = .medium, .color = color, .truncate = .ellipsis });
         words.end();
-        if (entry.badge) |text| badge(c, text, sys.theme.accent, sys.theme.accent_text, null);
+        if (entry.badge) |text| badge(c, sys, text, sys.theme.accent, sys.theme.accent_text, null);
         if (entry.on) |on| switchMark(c, sys, on);
         if (entry.leads_on) icon(c, .chevron_right, 16, tk.on_surface_variant);
         const it = c.interact(row.index, .{ .focusable = true });
@@ -418,6 +418,23 @@ pub const ThemeCustomization = struct {
     pub fn resetAppearance(self: *ThemeCustomization) void {
         self.* = .{ .high_contrast = self.high_contrast, .reduced_motion = self.reduced_motion, .rtl = self.rtl, .chat = self.chat };
     }
+};
+
+/// What a text is, which decides its size. Letters and signs that fill a box of a fixed size, like the
+/// initial of an avatar or an emoji to choose, have a size of their own.
+pub const TextRole = enum {
+    /// Times, counts and hints beside something else.
+    caption,
+    /// Names of fields and explanations.
+    label,
+    /// Controls, lists and names.
+    body,
+    /// What people write.
+    message,
+    /// Over a page, a dialog or a part of one.
+    title,
+    /// The one big line of a page.
+    heading,
 };
 
 pub const System = struct {
@@ -619,8 +636,16 @@ pub const System = struct {
         theme.knob = if (theme.dark) text else .white;
     }
 
-    pub fn scaleFont(self: System, base: f32) f32 {
-        return @round(base * self.font_scale);
+    /// The size of text of this role, with the text size that the user chose.
+    pub fn size(self: System, role: TextRole) f32 {
+        return @round(@as(f32, switch (role) {
+            .caption => 11,
+            .label => 12,
+            .body => 13,
+            .message => 14,
+            .title => 16,
+            .heading => 22,
+        }) * self.font_scale);
     }
 
     pub fn heading(self: System, c: *ui.Context, title: []const u8) void {
@@ -647,7 +672,7 @@ pub const System = struct {
     pub fn field(self: System, c: *ui.Context, buf: *ui.TextBuffer, label: []const u8, hint: []const u8, secret: bool) bool {
         const group = ui.div(c).column().wFull().gap(6);
         defer group.end();
-        ui.text(c, label, .{ .size = self.scaleFont(12), .weight = .medium, .color = c.theme.text });
+        ui.text(c, label, .{ .size = self.size(.label), .weight = .medium, .color = c.theme.text });
         const result = ui.textField(c, buf, .{
             .size = @max(self.control, 13),
             .label = label,
@@ -666,12 +691,12 @@ pub const System = struct {
         {
             const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
             defer top.end();
-            ui.text(c, label, .{ .size = self.scaleFont(12), .weight = .medium, .color = c.theme.text });
+            ui.text(c, label, .{ .size = self.size(.label), .weight = .medium, .color = c.theme.text });
             ui.key(c, "secret-toggle");
             const reveal = ui.div(c).h(space.target_min).px(5).center().rounded(radii.sm).hover(self.tokens.surface_high).control();
             const hit = c.interact(reveal.index, .{ .focusable = true });
             c.addA11y(reveal.index, .button, if (revealed.*) self.t("Hide password") else self.t("Show password"), "", false, true);
-            ui.text(c, if (revealed.*) self.t("Hide") else self.t("Show"), .{ .size = 11, .weight = .medium, .color = self.tokens.on_surface_variant });
+            ui.text(c, if (revealed.*) self.t("Hide") else self.t("Show"), .{ .size = self.size(.caption), .weight = .medium, .color = self.tokens.on_surface_variant });
             reveal.end();
             if (hit.clicked) {
                 revealed.* = !revealed.*;
@@ -1309,18 +1334,18 @@ pub fn vLine(c: *ui.Context, color: Color) void {
     ui.div(c).w(1).hFull().bg(color).end();
 }
 
-pub fn link(c: *ui.Context, label: []const u8) bool {
-    return ui.button(c, label, .{ .variant = .ghost, .size = 13, .focusable = true }).clicked;
+pub fn link(c: *ui.Context, sys: System, label: []const u8) bool {
+    return ui.button(c, label, .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked;
 }
 
 /// A link in a line of text, without space of its own.
-pub fn textLink(c: *ui.Context, label: []const u8, size: f32) bool {
+pub fn textLink(c: *ui.Context, sys: System, label: []const u8, role: TextRole) bool {
     ui.key(c, label);
     const box = ui.div(c).h(space.target_min).row().itemsCenter().rounded(radii.sm).control();
     defer box.end();
     ui.access.describe(c, box.index, .{ .role = .link, .label = label });
     const it = c.interact(box.index, .{ .focusable = true });
-    ui.text(c, label, .{ .size = size, .weight = .medium, .color = if (it.hovered) c.theme.muted else c.theme.text });
+    ui.text(c, label, .{ .size = sys.size(role), .weight = .medium, .color = if (it.hovered) c.theme.muted else c.theme.text });
     return it.clicked;
 }
 
@@ -1353,11 +1378,11 @@ pub fn artwork(c: *ui.Context) void {
     }
 }
 
-pub fn badge(c: *ui.Context, label: []const u8, bg: Color, fg: Color, border_color: ?Color) void {
+pub fn badge(c: *ui.Context, sys: System, label: []const u8, bg: Color, fg: Color, border_color: ?Color) void {
     var box = ui.div(c).px(6).py(2).rounded(radii.sm).bg(bg).center();
     if (border_color) |b| box = box.border(b).borderW(1);
     defer box.end();
-    ui.text(c, label, .{ .size = 11, .weight = .semibold, .color = fg });
+    ui.text(c, label, .{ .size = sys.size(.caption), .weight = .semibold, .color = fg });
 }
 
 pub fn toneColors(sys: System, tone: Tone) struct { bg: Color, fg: Color, border: Color, solid: Color, on_solid: Color } {
@@ -1373,7 +1398,7 @@ pub fn toneColors(sys: System, tone: Tone) struct { bg: Color, fg: Color, border
 
 pub fn statusChip(c: *ui.Context, sys: System, label: []const u8, tone: Tone) void {
     const tc = toneColors(sys, tone);
-    badge(c, label, tc.bg, tc.fg, tc.border);
+    badge(c, sys, label, tc.bg, tc.fg, tc.border);
 }
 
 /// The mark of a choice of one, in a control that says so itself.
@@ -1386,7 +1411,7 @@ pub fn radio(c: *ui.Context, sys: System, on: bool) void {
 /// The mark of a choice of several.
 pub fn checkMark(c: *ui.Context, sys: System, on: bool) void {
     const box = ui.div(c).size(18, 18).rounded(5).center().border(if (on) sys.theme.accent else sys.tokens.outline).borderW(1).bg(if (on) sys.theme.accent else sys.tokens.surface);
-    if (on) ui.text(c, "✓", .{ .size = 12, .weight = .bold, .color = sys.theme.accent_text });
+    if (on) ui.text(c, "✓", .{ .size = sys.size(.label), .weight = .bold, .color = sys.theme.accent_text });
     box.end();
 }
 
@@ -1403,12 +1428,12 @@ pub fn statusBanner(
     defer wrap.end();
     const bar = ui.div(c).row().wFull().itemsCenter().gap(10).px(16).py(7).bg(tc.bg);
     icon(c, icon_kind, 15, tc.fg);
-    ui.text(c, message, .{ .size = sys.scaleFont(12), .weight = .medium, .color = tc.fg, .wrap = true });
+    ui.text(c, message, .{ .size = sys.size(.label), .weight = .medium, .color = tc.fg, .wrap = true });
     ui.spacer(c);
     var acted = false;
     if (action_label) |lbl| {
         const btn = ui.div(c).px(10).py(4).rounded(radii.sm).bg(tc.solid).center().hover(tc.solid.mix(tc.on_solid, 0.14)).control();
-        ui.text(c, lbl, .{ .size = 11, .weight = .semibold, .color = tc.on_solid });
+        ui.text(c, lbl, .{ .size = sys.size(.caption), .weight = .semibold, .color = tc.on_solid });
         btn.end();
         if (c.interact(btn.index, .{ .focusable = true }).clicked) acted = true;
     }
@@ -1420,7 +1445,7 @@ pub fn statusBanner(
 pub fn kbdTag(c: *ui.Context, sys: System, shortcut: []const u8) void {
     const box = ui.div(c).px(6).py(2).rounded(radii.sm).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1).center();
     defer box.end();
-    ui.text(c, shortcut, .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
+    ui.text(c, shortcut, .{ .size = sys.size(.caption), .weight = .medium, .color = sys.tokens.on_surface_variant });
 }
 
 pub fn kbdButton(c: *ui.Context, key_str: []const u8, shortcut: []const u8, sys: System, help_text: ?[]const u8) bool {
@@ -1430,7 +1455,7 @@ pub fn kbdButton(c: *ui.Context, key_str: []const u8, shortcut: []const u8, sys:
         box = box.tooltip(tip, .{});
         ui.access.describe(c, box.index, .{ .role = .button, .label = tip });
     }
-    ui.text(c, shortcut, .{ .size = 11, .weight = .medium, .color = sys.tokens.on_surface_variant });
+    ui.text(c, shortcut, .{ .size = sys.size(.caption), .weight = .medium, .color = sys.tokens.on_surface_variant });
     box.end();
     return c.interact(box.index, .{ .focusable = true }).clicked;
 }
@@ -1440,7 +1465,7 @@ pub fn tabButton(c: *ui.Context, key_str: []const u8, label: []const u8, active:
     const bg = if (active) sys.tokens.surface_high else sys.tokens.surface_lowest.alpha(0);
     const fg = if (active) sys.theme.text else sys.tokens.on_surface_variant;
     const box = ui.div(c).h(26).px(7).rounded(radii.sm).bg(bg).center().hover(sys.tokens.surface_high).control();
-    ui.text(c, label, .{ .size = 12, .weight = if (active) .medium else .regular, .color = fg });
+    ui.text(c, label, .{ .size = sys.size(.label), .weight = if (active) .medium else .regular, .color = fg });
     box.end();
     ui.access.describe(c, box.index, .{ .role = .tab, .label = label, .selected = active });
     return c.interact(box.index, .{ .focusable = true }).clicked;
@@ -1504,7 +1529,7 @@ pub fn actionButton(c: *ui.Context, sys: System, key: []const u8, kind: Icon, la
     if (!options.enabled) box = box.opacity(0.45);
     ui.access.describe(c, box.index, .{ .role = .button, .label = label, .selected = options.active, .enabled = options.enabled });
     icon(c, kind, 16, fg);
-    if (!options.icon_only) ui.text(c, label, .{ .size = 13, .weight = .medium, .color = fg, .truncate = .ellipsis });
+    if (!options.icon_only) ui.text(c, label, .{ .size = sys.size(.body), .weight = .medium, .color = fg, .truncate = .ellipsis });
     box.end();
     const it = c.interact(box.index, .{ .focusable = options.enabled });
     if (!it.clicked or !options.enabled) return false;
@@ -1563,14 +1588,14 @@ pub fn railPicture(
     if (avatars != null and avatars.?.picture(c, box, url, 36 - 2 * inset, @max(0, sys.radius - inset))) {
         // Nothing else belongs on it.
     } else if (monogram) |txt| {
-        ui.text(c, txt, .{ .size = 11, .weight = .bold, .color = if (active) sys.theme.accent_text else sys.theme.text });
+        ui.text(c, txt, .{ .size = sys.size(.caption), .weight = .bold, .color = if (active) sys.theme.accent_text else sys.theme.text });
     } else if (kind) |k| {
         icon(c, k, 18, fg);
     }
     if (mention_count > 0) {
         const dot_wrap = ui.div(c).absolute().offset(22, -3).px(4).py(1).roundedFull().bg(sys.tokens.mention).center();
         const label = if (mention_count > 9) "9+" else c.print("{d}", .{mention_count});
-        ui.text(c, label, .{ .size = 9, .weight = .bold, .color = sys.tokens.on_mention });
+        ui.text(c, label, .{ .size = sys.size(.caption), .weight = .bold, .color = sys.tokens.on_mention });
         dot_wrap.end();
     }
     box.end();
@@ -1657,7 +1682,7 @@ pub fn listPill(c: *ui.Context, sys: System, label: []const u8, active: bool) bo
     ui.key(c, label);
     const bg = if (active) sys.theme.accent else tk.surface_low;
     const box = ui.div(c).h(24).px(9).roundedFull().center().bg(bg).border(if (active) sys.theme.accent else tk.outline_variant).borderW(1).hover(if (active) sys.theme.accent_hover else tk.surface_high).control();
-    ui.text(c, label, .{ .size = 11, .weight = .medium, .color = if (active) sys.theme.accent_text else tk.on_surface_variant });
+    ui.text(c, label, .{ .size = sys.size(.caption), .weight = .medium, .color = if (active) sys.theme.accent_text else tk.on_surface_variant });
     box.end();
     ui.access.describe(c, box.index, .{ .role = .switch_toggle, .label = label, .selected = active });
     const clicked = c.interact(box.index, .{ .focusable = true }).clicked;
@@ -1676,7 +1701,7 @@ fn pill(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sy
     const fg = if (active) sys.theme.accent_text else sys.tokens.on_surface_variant;
     var box = ui.div(c).h(space.target_min).px(8).rounded(radii.sm).bg(bg).center().hover(if (active) sys.theme.accent_hover else sys.tokens.surface_high).control();
     if (!active) box = box.border(sys.tokens.outline_variant).borderW(1);
-    ui.text(c, label, .{ .size = 11, .weight = .medium, .color = fg });
+    ui.text(c, label, .{ .size = sys.size(.caption), .weight = .medium, .color = fg });
     box.end();
     ui.access.describe(c, box.index, .{ .role = role, .label = label, .selected = active });
     const clicked = c.interact(box.index, .{ .focusable = true }).clicked;
@@ -1706,11 +1731,24 @@ pub fn revealFocus(c: *ui.Context) void {
     }
 }
 
-/// NanoUI's choice of one, which the keyboard does not reach by itself.
+/// Gives the texts that NanoUI added since the node `from` the size that the user chose.
+fn scaleTexts(c: *ui.Context, sys: System, from: u32) void {
+    for (c.nodes.items[from..]) |*node| if (node.content == .text) {
+        node.content.text.style.size = @round(node.content.text.style.size * sys.font_scale);
+    };
+}
+
+pub fn checkbox(c: *ui.Context, sys: System, title: []const u8, value: *bool) bool {
+    const from: u32 = @intCast(c.nodes.items.len);
+    defer scaleTexts(c, sys, from);
+    return ui.checkbox(c, title, value);
+}
+
 /// A toggle whose label wraps when the window is narrow, instead of running past its card.
-pub fn toggle(c: *ui.Context, title: []const u8, value: *bool) bool {
+pub fn toggle(c: *ui.Context, sys: System, title: []const u8, value: *bool) bool {
     const box: u32 = @intCast(c.nodes.items.len);
     const changed = ui.toggle(c, title, value);
+    scaleTexts(c, sys, box);
     c.node(box).style.width = .fill;
     const label_idx = c.node(c.node(box).first_child).next;
     c.node(label_idx).style.grow = 1;
@@ -1719,9 +1757,11 @@ pub fn toggle(c: *ui.Context, title: []const u8, value: *bool) bool {
     return changed;
 }
 
-pub fn segmented(c: *ui.Context, options: []const []const u8, selected: *usize) bool {
+/// NanoUI's choice of one, which the keyboard does not reach by itself.
+pub fn segmented(c: *ui.Context, sys: System, options: []const []const u8, selected: *usize) bool {
     const box: u32 = @intCast(c.nodes.items.len);
     var changed = ui.segmented(c, options, selected);
+    scaleTexts(c, sys, box);
     c.node(box).style.wrap_rows = 4;
     var part = c.node(box).first_child;
     for (0..options.len) |index| {
@@ -1748,7 +1788,7 @@ pub fn reactionPill(c: *ui.Context, sys: System, label: []const u8, emote: ?[]co
         _ = box.gap(4).tooltip(label, .{});
         break :drawn pictures.emote(c, url, 32, 16, seen);
     } else false else false;
-    ui.text(c, if (drawn) count else label, .{ .size = 12, .weight = if (own) .semibold else .medium, .color = if (own) sys.theme.text else sys.tokens.on_surface_variant });
+    ui.text(c, if (drawn) count else label, .{ .size = sys.size(.label), .weight = if (own) .semibold else .medium, .color = if (own) sys.theme.text else sys.tokens.on_surface_variant });
     if (!enabled) return false;
     _ = box.hover(sys.tokens.surface_high).control();
     const clicked = c.interact(box.index, .{ .focusable = true }).clicked;
@@ -1758,7 +1798,7 @@ pub fn reactionPill(c: *ui.Context, sys: System, label: []const u8, emote: ?[]co
 
 /// The small heading over a part of a panel.
 pub fn sectionTitle(c: *ui.Context, sys: System, title: []const u8) void {
-    ui.text(c, title, .{ .size = 11, .weight = .bold, .color = sys.tokens.on_surface_variant });
+    ui.text(c, title, .{ .size = sys.size(.caption), .weight = .bold, .color = sys.tokens.on_surface_variant });
 }
 
 pub fn sectionCard(c: *ui.Context, sys: System) ui.Div {
@@ -1771,8 +1811,8 @@ pub fn emptyState(c: *ui.Context, sys: System, icon_kind: ?Icon, icon_color: ?Co
     const box = ui.div(c).column().wFull().maxW(360).itemsCenter().gap(8);
     defer box.end();
     if (icon_kind) |k| icon(c, k, 22, icon_color orelse tk.on_surface_variant);
-    if (heading) |h| ui.text(c, h, .{ .size = sys.scaleFont(14), .weight = .semibold, .color = sys.theme.text, .wrap = true, .text_align = .center });
-    if (detail) |d| ui.text(c, d, .{ .size = sys.scaleFont(12), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
+    if (heading) |h| ui.text(c, h, .{ .size = sys.size(.message), .weight = .semibold, .color = sys.theme.text, .wrap = true, .text_align = .center });
+    if (detail) |d| ui.text(c, d, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
 }
 
 /// The next preset, instead of the colors of the user too.
@@ -1801,7 +1841,7 @@ pub fn skeletonRoomRow(c: *ui.Context, key_str: []const u8, sys: System, alpha: 
     ui.div(c).w(148).h(8).rounded(radii.sm).bg(tk.surface_highest.alpha(alpha)).end();
 }
 
-pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usize, highlight: usize) void {
+pub fn room(c: *ui.Context, sys: System, initial: []const u8, title: []const u8, unread: usize, highlight: usize) void {
     const row = ui.div(c).row().wFull().itemsCenter().gap(10);
     defer row.end();
     {
@@ -1809,7 +1849,7 @@ pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usiz
         defer avatar.end();
         ui.text(c, initial, .{ .size = 12, .weight = .bold });
     }
-    ui.text(c, title, .{ .size = 13, .weight = if (unread > 0 or highlight > 0) .semibold else .medium, .truncate = .ellipsis });
+    ui.text(c, title, .{ .size = sys.size(.body), .weight = if (unread > 0 or highlight > 0) .semibold else .medium, .truncate = .ellipsis });
     ui.spacer(c);
     // Keep `@ {d}` text prefix alongside solid mention fill so mentions never rely on color alone.
     if (highlight > 0) {
@@ -1817,10 +1857,10 @@ pub fn room(c: *ui.Context, initial: []const u8, title: []const u8, unread: usiz
         const label = if (count > 99) "@ 99+" else c.print("@ {d}", .{count});
         const bg = if (c.theme.dark) Color.hex(0xe05252) else Color.hex(0xd14343);
         const fg = if (c.theme.dark) Color.hex(0x1b1b1b) else Color.white;
-        badge(c, label, bg, fg, null);
+        badge(c, sys, label, bg, fg, null);
     } else if (unread > 0) {
         const label = if (unread > 99) "99+" else c.print("{d}", .{unread});
-        badge(c, label, c.theme.background, c.theme.text, c.theme.border);
+        badge(c, sys, label, c.theme.background, c.theme.text, c.theme.border);
     }
 }
 
@@ -1854,9 +1894,9 @@ pub fn countBadge(c: *ui.Context, sys: System, unread: u64, highlight: u64) void
     const tk = sys.tokens;
     if (highlight > 0) {
         const count = @max(unread, highlight);
-        badge(c, if (count > 99) "@ 99+" else c.print("@ {d}", .{count}), tk.mention, tk.on_mention, null);
+        badge(c, sys, if (count > 99) "@ 99+" else c.print("@ {d}", .{count}), tk.mention, tk.on_mention, null);
     } else if (unread > 0) {
-        badge(c, if (unread > 99) "99+" else c.print("{d}", .{unread}), sys.theme.accent, sys.theme.accent_text, null);
+        badge(c, sys, if (unread > 99) "99+" else c.print("{d}", .{unread}), sys.theme.accent, sys.theme.accent_text, null);
     }
 }
 
@@ -1871,10 +1911,10 @@ pub const RoomRowSizes = struct {
     pub fn of(c: *ui.Context, sys: System, compact: bool) RoomRowSizes {
         return .{
             .compact = compact,
-            .title = lineHeight(c, sys.scaleFont(13), .medium),
-            .bold_title = lineHeight(c, sys.scaleFont(13), .semibold),
-            .small = lineHeight(c, 11, .regular),
-            .badge = badgeHeight(c),
+            .title = lineHeight(c, sys.size(.body), .medium),
+            .bold_title = lineHeight(c, sys.size(.body), .semibold),
+            .small = lineHeight(c, sys.size(.caption), .regular),
+            .badge = badgeHeight(c, sys),
         };
     }
 
@@ -1897,8 +1937,8 @@ pub fn lineHeight(c: *ui.Context, size: f32, weight: ui.Weight) f32 {
     return ui.measureText(c, "", .{ .size = size, .weight = weight }, null).h;
 }
 
-pub fn badgeHeight(c: *ui.Context) f32 {
-    return lineHeight(c, 11, .semibold) + 4;
+pub fn badgeHeight(c: *ui.Context, sys: System) f32 {
+    return lineHeight(c, sys.size(.caption), .semibold) + 4;
 }
 
 pub fn roomRow(c: *ui.Context, sys: System, room_row: RoomRow) void {
@@ -1923,14 +1963,14 @@ pub fn roomRow(c: *ui.Context, sys: System, room_row: RoomRow) void {
         if (it.encrypted) icon(c, .lock, 11, tk.lock);
         if (it.call != null) RtcRoomBadge.icon(c, .call_room, 13, tk.on_surface_variant);
         ui.text(c, it.title, .{
-            .size = sys.scaleFont(13),
+            .size = sys.size(.body),
             .weight = if (has_count or it.marked or it.selected) .semibold else .medium,
             .color = sys.theme.text,
             .truncate = .ellipsis,
         });
         ui.spacer(c);
         if (it.call) |summary| RtcRoomBadge.pill(c, sys, summary);
-        if (it.timestamp) |ts| if (!it.compact) ui.text(c, ts, .{ .size = 11, .color = tk.on_surface_variant });
+        if (it.timestamp) |ts| if (!it.compact) ui.text(c, ts, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         if (it.muted) icon(c, .bell_off, 12, tk.on_surface_variant);
         if (it.marked and !has_count) unreadDot(c, sys);
         if (!below) countBadge(c, sys, it.unread, it.highlight);
@@ -1938,7 +1978,7 @@ pub fn roomRow(c: *ui.Context, sys: System, room_row: RoomRow) void {
     if (below) {
         const bottom = ui.div(c).row().wFull().itemsCenter().gap(6);
         defer bottom.end();
-        ui.text(c, it.subtitle.?, .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, it.subtitle.?, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.spacer(c);
         countBadge(c, sys, it.unread, it.highlight);
     }

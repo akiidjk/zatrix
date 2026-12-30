@@ -748,8 +748,8 @@ fn toggle(self: *MessageActions, m: Inbox.Message, key: Text) void {
     }
 }
 
-fn small(c: *ui.Context, label: Text) bool {
-    return ui.button(c, label, .{ .variant = .ghost, .size = 11, .focusable = true }).clicked;
+fn small(c: *ui.Context, sys: design.System, label: Text) bool {
+    return ui.button(c, label, .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked;
 }
 
 fn menuShows(self: *const MessageActions, event_id: Text) bool {
@@ -1081,7 +1081,7 @@ fn entryRow(c: *ui.Context, sys: design.System, entry: Entry, danger: bool, more
     const row = ui.div(c).row().wFull().h(entry_h).px(8).gap(10).itemsCenter().rounded(design.radii.sm).bg(tk.surface_low).hover(if (danger) tk.error_container else tk.surface_highest).control();
     defer row.end();
     ui.access.describe(c, row.index, .{ .role = .button, .label = entry.label });
-    ui.text(c, entry.label, .{ .size = 13, .weight = .medium, .color = color });
+    ui.text(c, entry.label, .{ .size = sys.size(.body), .weight = .medium, .color = color });
     ui.spacer(c);
     design.icon(c, if (more) .chevron_right else entry.icon, 16, if (danger) color else tk.on_surface_variant);
     return c.interact(row.index, .{ .focusable = true });
@@ -1094,11 +1094,11 @@ fn deletePage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbo
     defer pop.end();
     _ = pop.panel.p(12).gap(12);
     // Display names can be faked, so another sender is named by ID.
-    ui.text(c, if (mine) sys.t("Delete this message?") else sys.fmt(c, "Delete the message of {s}?", .{design.clip(m.sender)}), .{ .size = 13, .weight = .medium, .wrap = true });
+    ui.text(c, if (mine) sys.t("Delete this message?") else sys.fmt(c, "Delete the message of {s}?", .{design.clip(m.sender)}), .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
     const row = ui.div(c).row().wFull().justifyEnd().gap(8);
     defer row.end();
-    const keep = ui.button(c, sys.t("Keep"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
-    const delete = ui.button(c, sys.t("Delete message"), .{ .variant = .danger, .size = 12, .focusable = true }).clicked;
+    const keep = ui.button(c, sys.t("Keep"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked;
+    const delete = ui.button(c, sys.t("Delete message"), .{ .variant = .danger, .size = sys.size(.label), .focusable = true }).clicked;
     if (delete and self.send(.redact, m.event_id.?, "", null, "") and self.mode == .edit and std.mem.eql(u8, self.mode.edit.edit.event_id, m.event_id.?)) self.cancel();
     return keep or delete or pop.beside;
 }
@@ -1214,12 +1214,12 @@ pub fn banner(self: *MessageActions, c: *ui.Context, sys: design.System) void {
         .edit => sys.t("Editing message"),
         .thread => sys.t("Replying in thread"),
     };
-    ui.text(c, label, .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+    ui.text(c, label, .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
     // The quoted text gets only the space that is left, on one line.
     const quote = ui.div(c).row().w(0).grow().clip();
-    if (self.mode == .reply) ui.text(c, std.mem.sliceTo(self.mode.reply.preview, '\n'), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+    if (self.mode == .reply) ui.text(c, std.mem.sliceTo(self.mode.reply.preview, '\n'), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
     quote.end();
-    if (small(c, sys.t("Cancel"))) {
+    if (small(c, sys, sys.t("Cancel"))) {
         self.cancel();
         c.changed = true;
     }
@@ -1235,7 +1235,7 @@ fn hiddenInThread(env: Env, op: Op) bool {
 /// Failed requests of the room, each with Retry under its original transaction ID.
 pub fn failures(self: *MessageActions, c: *ui.Context, sys: design.System) void {
     const env = self.env orelse return;
-    if (self.notice) |text| ui.text(c, sys.tr(text), .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
+    if (self.notice) |text| ui.text(c, sys.tr(text), .{ .size = sys.size(.caption), .color = sys.tokens.warning, .wrap = true });
     var index: usize = 0;
     while (index < self.ops.items.len) {
         const op = self.ops.items[index];
@@ -1246,11 +1246,11 @@ pub fn failures(self: *MessageActions, c: *ui.Context, sys: design.System) void 
         ui.key(c, c.print("failed:{d}", .{op.id}));
         const row = ui.div(c).row().wFull().itemsCenter().gap(8);
         defer row.end();
-        ui.text(c, sys.fmt(c, "Could not {s}: {s}", .{ sys.tr(op.label()), sys.tr(op.failure.text()) }), .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
-        if (small(c, sys.t("Retry"))) {
+        ui.text(c, sys.fmt(c, "Could not {s}: {s}", .{ sys.tr(op.label()), sys.tr(op.failure.text()) }), .{ .size = sys.size(.caption), .color = sys.tokens.warning, .wrap = true });
+        if (small(c, sys, sys.t("Retry"))) {
             self.retry(index);
             c.changed = true;
-        } else if (small(c, sys.t("Dismiss"))) {
+        } else if (small(c, sys, sys.t("Dismiss"))) {
             self.remove(index);
             c.changed = true;
             continue;
@@ -1266,21 +1266,21 @@ pub fn failedMessage(self: *MessageActions, c: *ui.Context, sys: design.System, 
     const row = ui.div(c).row().wFull().itemsCenter().gap(6).wrapRows(2);
     defer row.end();
     design.icon(c, .warning, 13, sys.tokens.@"error");
-    ui.text(c, sys.t("Failed to send"), .{ .size = 12, .weight = .semibold, .color = sys.tokens.@"error" });
+    ui.text(c, sys.t("Failed to send"), .{ .size = sys.size(.label), .weight = .semibold, .color = sys.tokens.@"error" });
     const id = m.transaction_id orelse return false;
     for (self.ops.items, 0..) |op, index| {
         if (!op.isMessage() or op.state != .failed or !std.mem.eql(u8, &op.transaction_id, id)) continue;
-        ui.text(c, sys.fmt(c, "Could not {s}: {s}", .{ sys.tr(op.label()), sys.tr(op.failure.text()) }), .{ .size = 11, .color = c.theme.muted });
-        if (small(c, sys.t("Retry"))) {
+        ui.text(c, sys.fmt(c, "Could not {s}: {s}", .{ sys.tr(op.label()), sys.tr(op.failure.text()) }), .{ .size = sys.size(.caption), .color = c.theme.muted });
+        if (small(c, sys, sys.t("Retry"))) {
             self.retry(index);
             c.changed = true;
-        } else if (small(c, sys.t("Dismiss"))) {
+        } else if (small(c, sys, sys.t("Dismiss"))) {
             self.remove(index);
             c.changed = true;
         }
         return false;
     }
-    return can_dismiss and small(c, sys.t("Dismiss"));
+    return can_dismiss and small(c, sys, sys.t("Dismiss"));
 }
 
 /// The part of composing that the room composer and the thread composer share, run after the
@@ -1332,7 +1332,7 @@ pub fn threadComposer(self: *MessageActions, c: *ui.Context, sys: design.System,
     const wrap = ui.div(c).column().wFull().p(10).gap(6).bg(tk.surface);
     defer wrap.end();
     if (!env.can_send) {
-        ui.text(c, sys.t("Thread replies need encryption in this room."), .{ .size = 11, .color = tk.on_surface_variant, .wrap = true });
+        ui.text(c, sys.t("Thread replies need encryption in this room."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
         return;
     }
     self.banner(c, sys);
@@ -1344,14 +1344,14 @@ pub fn threadComposer(self: *MessageActions, c: *ui.Context, sys: design.System,
     if (sys.spelling) |spelling| spelling.view(c, sys, text);
     const editing = text == &self.edit_buffer;
     ui.key(c, c.print("thread-composer:{d}:{s}:{s}", .{ env.generation, draft_key, if (editing) self.mode.edit.edit.event_id else "" }));
-    const field = design.composer(c, sys, text, sys.t("Reply in thread…"), sys.scaleFont(12));
+    const field = design.composer(c, sys, text, sys.t("Reply in thread…"), sys.size(.label));
     self.afterField(c, field, text);
     design.hLine(c, tk.outline_variant);
     const foot = ui.div(c).row().wFull().itemsCenter().gap(8);
-    ui.text(c, if (editing) sys.t("Editing reply") else sys.t("In thread"), .{ .size = 11, .color = tk.on_surface_variant });
+    ui.text(c, if (editing) sys.t("Editing reply") else sys.t("In thread"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
     ui.spacer(c);
     self.emojiButton(c, sys);
-    const clicked = ui.button(c, if (editing) sys.t("Save") else sys.t("Reply"), .{ .variant = .primary, .size = 12, .focusable = true }).clicked;
+    const clicked = ui.button(c, if (editing) sys.t("Save") else sys.t("Reply"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true }).clicked;
     foot.end();
     if (field.submitted or clicked) {
         self.submit(c, draft);

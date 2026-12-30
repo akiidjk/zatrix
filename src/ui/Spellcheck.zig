@@ -268,17 +268,17 @@ pub fn view(self: *Spellcheck, c: *ui.Context, sys: design.System, field: *ui.Te
     defer bar.end();
     self.is_hovered = bar.hovered();
     self.button_count = 0;
-    ui.text(c, sys.t("Spelling:"), .{ .size = 11, .color = sys.tokens.on_surface_variant });
+    ui.text(c, sys.t("Spelling:"), .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant });
     var chosen: ?Text = null;
     for (self.guesses[0..@min(self.guesses.len, max_guesses)]) |guessed| {
         // A dictionary has no long words, but it is not ours.
         const shown = design.clipTo(guessed, 40);
-        if (self.button(c, shown, sys.fmt(c, "Replace with {s}", .{shown}), .secondary)) chosen = guessed;
+        if (self.button(c, sys, shown, sys.fmt(c, "Replace with {s}", .{shown}), .secondary)) chosen = guessed;
     }
-    if (self.guesses.len == 0) ui.text(c, sys.t("No suggestions"), .{ .size = 12, .color = sys.tokens.on_surface_variant });
-    const is_added = self.button(c, sys.t("Add to dictionary"), sys.t("Add to dictionary"), .ghost);
-    const is_ignored = self.button(c, sys.t("Ignore"), sys.t("Ignore"), .ghost);
-    if (self.has_failed) ui.text(c, sys.t("Could not add the word to the dictionary."), .{ .size = 11, .color = sys.tokens.warning, .wrap = true });
+    if (self.guesses.len == 0) ui.text(c, sys.t("No suggestions"), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant });
+    const is_added = self.button(c, sys, sys.t("Add to dictionary"), sys.t("Add to dictionary"), .ghost);
+    const is_ignored = self.button(c, sys, sys.t("Ignore"), sys.t("Ignore"), .ghost);
+    if (self.has_failed) ui.text(c, sys.t("Could not add the word to the dictionary."), .{ .size = sys.size(.caption), .color = sys.tokens.warning, .wrap = true });
     if (is_asked) {
         c.focus = self.buttons[0];
         c.changed = true;
@@ -305,10 +305,10 @@ fn takeShortcut(c: *ui.Context, os: shortcuts.Os) bool {
     return c.shortcut(.{ .key = key, .cmd = true }) or key == ';' and c.shortcut(.{ .key = key, .cmd = true, .shift = true });
 }
 
-fn button(self: *Spellcheck, c: *ui.Context, label: Text, name: Text, variant: @FieldType(ui.ButtonOptions, "variant")) bool {
+fn button(self: *Spellcheck, c: *ui.Context, sys: design.System, label: Text, name: Text, variant: @FieldType(ui.ButtonOptions, "variant")) bool {
     const index: u32 = @intCast(c.nodes.items.len);
     ui.key(c, c.print("spelling:{d}", .{self.button_count}));
-    const it = ui.button(c, label, .{ .variant = variant, .size = 12, .focusable = true });
+    const it = ui.button(c, label, .{ .variant = variant, .size = sys.size(.label), .focusable = true });
     ui.access.describe(c, index, .{ .role = .button, .label = name });
     self.buttons[self.button_count] = it.id;
     self.button_count += 1;

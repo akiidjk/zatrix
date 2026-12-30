@@ -394,7 +394,7 @@ pub fn view(self: *Playback, c: *ui.Context, sys: design.System, m: Inbox.Messag
         ui.text(c, c.print("{s} · {s}", .{
             if (info) |i| i.mimetype orelse @tagName(content.msgtype) else @tagName(content.msgtype),
             MediaFiles.formatBytes(&size, if (info) |i| i.size else null),
-        }), .{ .size = 11, .line_height = 14, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+        }), .{ .size = sys.size(.caption), .line_height = 14, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
     }
     if (act == .none) return false;
     c.changed = true;

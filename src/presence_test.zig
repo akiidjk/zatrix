@@ -365,7 +365,7 @@ const Stage = struct {
         const root = ui.div(c).column().sizeFull().p(14).gap(20).bg(c.theme.background);
         defer root.end();
         self.presence.view(c, sys, &self.worker, alice);
-        Presence.line(c, sys, self.worker.presenceOf(bob).?, 12);
+        Presence.line(c, sys, self.worker.presenceOf(bob).?, .label);
     }
 };
 

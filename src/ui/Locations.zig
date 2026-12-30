@@ -114,7 +114,7 @@ pub fn view(self: *Locations, c: *ui.Context, sys: design.System, env: Env) void
         .failure = if (self.failure) |kind| if (kind == .share_over) sys.t("This share is over. Start a new one to go on.") else sys.fmt(c, "Could not {s}: {s}. Try again.", .{ goal, sys.tr(kind.text()) }) else null,
     });
     defer dialog.end();
-    if (open.update == null) _ = design.segmented(c, &.{ sys.t("A place"), sys.t("My position"), sys.t("My live position") }, &self.what);
+    if (open.update == null) _ = design.segmented(c, sys, &.{ sys.t("A place"), sys.t("My position"), sys.t("My live position") }, &self.what);
     const is_wrong = trimmed(&self.point).len > 0 and Client.parsePoint(trimmed(&self.point)) == null;
     var entered = Dialog.field(c, sys, &self.point, sys.t("Coordinates"), "45.4642, 9.19", if (is_wrong) sys.t("Write latitude and longitude in degrees with a decimal point, like 45.4642, 9.19.") else null);
     say(c, sys, sys.t("Zatrix does not read the position of this device. Copy the coordinates from a map."));
@@ -124,20 +124,20 @@ pub fn view(self: *Locations, c: *ui.Context, sys: design.System, env: Env) void
         if (open.update == null) {
             const group = ui.div(c).column().wFull().gap(6);
             defer group.end();
-            ui.text(c, sys.t("Share for"), .{ .size = 12, .weight = .medium, .color = sys.tokens.on_surface_variant });
+            ui.text(c, sys.t("Share for"), .{ .size = sys.size(.label), .weight = .medium, .color = sys.tokens.on_surface_variant });
             ui.key(c, "location-duration");
-            _ = design.segmented(c, &.{ sys.t("15 minutes"), sys.t("1 hour"), sys.t("8 hours") }, &self.duration);
+            _ = design.segmented(c, sys, &.{ sys.t("15 minutes"), sys.t("1 hour"), sys.t("8 hours") }, &self.duration);
         }
         say(c, sys, sys.t("Everyone in the room sees each position that you share. It changes only when you update it. What you shared stays in the history of the room, also after you stop or the time is over."));
         say(c, sys, sys.t("Your homeserver always sees that you share and for how long. Only in an encrypted room it does not see where."));
     }
     dialog.footer(c, sys);
-    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = 13, .focusable = true }).clicked) dialog.closed = true;
+    if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     // The fields can move their text while they are drawn, so it is read only here.
     const point = Client.parsePoint(trimmed(&self.point));
     const valid = point != null and (what == .live or !isTooLong(self));
     const label: Text = if (busy) sys.t("Sending…") else if (open.update != null) sys.t("Update") else if (what == .live) sys.t("Start sharing") else sys.t("Share");
-    const pressed = ui.button(c, label, .{ .variant = .primary, .size = 13, .focusable = true, .disabled = !valid or busy }).clicked;
+    const pressed = ui.button(c, label, .{ .variant = .primary, .size = sys.size(.body), .focusable = true, .disabled = !valid or busy }).clicked;
     if (dialog.closed) {
         self.close();
         c.changed = true;
@@ -156,7 +156,7 @@ fn isTooLong(self: *Locations) bool {
 }
 
 fn say(c: *ui.Context, sys: design.System, text: Text) void {
-    ui.text(c, text, .{ .size = 12, .color = sys.tokens.on_surface_variant, .wrap = true });
+    ui.text(c, text, .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
 }
 
 fn submit(self: *Locations, c: *ui.Context, env: Env, what: What, point: Client.Point, description: Text) !void {
@@ -211,31 +211,31 @@ pub fn card(c: *ui.Context, sys: design.System, m: Inbox.Message, location: Clie
         design.icon(c, .map_pin, 16, if (is_live) sys.theme.text else tk.on_surface_variant);
         if (location.live) |live| {
             design.statusChip(c, sys, title, if (is_live) .info else .neutral);
-            if (is_live) ui.text(c, sys.fmt(c, "Until {s}", .{sys.chat.clock.at(c, @intCast(@max(0, live.until)))}), .{ .size = 11, .color = tk.on_surface_variant });
-        } else ui.text(c, title, .{ .size = 12, .weight = .medium, .color = tk.on_surface_variant });
+            if (is_live) ui.text(c, sys.fmt(c, "Until {s}", .{sys.chat.clock.at(c, @intCast(@max(0, live.until)))}), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+        } else ui.text(c, title, .{ .size = sys.size(.label), .weight = .medium, .color = tk.on_surface_variant });
     }
-    if (location.description) |text| ui.text(c, text, .{ .size = sys.scaleFont(14), .weight = .semibold, .wrap = true });
-    ui.text(c, coordinates orelse sys.t("No position yet"), .{ .size = sys.scaleFont(13), .color = if (coordinates == null) tk.on_surface_variant else null, .wrap = true });
+    if (location.description) |text| ui.text(c, text, .{ .size = sys.size(.message), .weight = .semibold, .wrap = true });
+    ui.text(c, coordinates orelse sys.t("No position yet"), .{ .size = sys.size(.body), .color = if (coordinates == null) tk.on_surface_variant else null, .wrap = true });
     if (location.point) |point| if (point.accuracy) |meters| {
-        ui.text(c, sys.fmt(c, "Accurate to {d} m", .{@as(u64, @trunc(@ceil(meters)))}), .{ .size = 11, .color = tk.on_surface_variant });
+        ui.text(c, sys.fmt(c, "Accurate to {d} m", .{@as(u64, @trunc(@ceil(meters)))}), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
     };
     if (location.live != null) if (location.ts) |ts| {
-        ui.text(c, sys.fmt(c, "Updated {s}", .{sys.chat.clock.at(c, @intCast(@max(0, ts)))}), .{ .size = 11, .color = tk.on_surface_variant });
+        ui.text(c, sys.fmt(c, "Updated {s}", .{sys.chat.clock.at(c, @intCast(@max(0, ts)))}), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
     };
     const is_own = is_live and env != null and std.mem.eql(u8, m.sender, env.?.me) and m.isStored();
     if (coordinates == null and !is_own) return;
     const foot = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(4);
     defer foot.end();
     if (location.point) |point| {
-        if (ui.button(c, sys.t("Copy coordinates"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) c.clipboard.write(c.clipboard.ctx, coordinates.?);
+        if (ui.button(c, sys.t("Copy coordinates"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) c.clipboard.write(c.clipboard.ctx, coordinates.?);
         // The address has nothing but digits from the message.
-        if (ui.button(c, sys.t("Open in map"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+        if (ui.button(c, sys.t("Open in map"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
             if (point.mapUrl(c.alloc())) |url| _ = MessageText.open_url(url) else |_| {}
         }
     }
     if (!is_own) return;
-    if (env.?.can_send and ui.button(c, sys.t("Update position"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) actions.?.ask(.update_share, m);
-    if (ui.button(c, sys.t("Stop sharing"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) actions.?.ask(.stop_share, m);
+    if (env.?.can_send and ui.button(c, sys.t("Update position"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) actions.?.ask(.update_share, m);
+    if (ui.button(c, sys.t("Stop sharing"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) actions.?.ask(.stop_share, m);
 }
 
 /// Nothing else draws a frame while the window is idle.
@@ -259,8 +259,8 @@ pub fn banner(self: *Locations, c: *ui.Context, sys: design.System, room: Inbox.
     defer row.end();
     design.icon(c, .map_pin, 14, sys.theme.text);
     const words = ui.div(c).row().w(0).grow().clip();
-    ui.text(c, sys.fmt(c, "You share your live location until {s}", .{sys.chat.clock.at(c, @intCast(share.until.?))}), .{ .size = 11, .weight = .semibold, .truncate = .ellipsis });
+    ui.text(c, sys.fmt(c, "You share your live location until {s}", .{sys.chat.clock.at(c, @intCast(share.until.?))}), .{ .size = sys.size(.caption), .weight = .semibold, .truncate = .ellipsis });
     words.end();
-    if (ui.button(c, sys.t("Update position"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) self.update(c, room.id, share.event_id);
-    return ui.button(c, sys.t("Stop sharing"), .{ .variant = .ghost, .size = 11, .focusable = true, .disabled = self.stopping != null }).clicked and self.stopping == null;
+    if (ui.button(c, sys.t("Update position"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) self.update(c, room.id, share.event_id);
+    return ui.button(c, sys.t("Stop sharing"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true, .disabled = self.stopping != null }).clicked and self.stopping == null;
 }
