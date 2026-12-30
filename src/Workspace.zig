@@ -2489,7 +2489,7 @@ pub fn background(self: *Workspace, c: *ui.Context, io: std.Io, session: *const 
     self.settleCall(c, io, session.user_id, false);
     self.notifications.receive(&self.worker.notices, &self.settings, null);
     self.countUnread(rooms);
-    if (self.worker.hasPendingCommands() or self.worker.hasPendingActions() or !self.worker.loaded) c.frameIn(0.05) else if (self.worker.isBusy()) c.frameIn(0.25);
+    if (self.worker.hasPendingCommands() or self.worker.hasPendingActions() or !self.worker.loaded) c.frameIn(0.05) else if (self.worker.isBusy()) c.frameIn(0.25) else if (self.worker.reconnectIn(io)) |seconds| c.frameIn(seconds);
 }
 
 fn countUnread(self: *Workspace, rooms: []const Inbox.Room) void {
@@ -4218,7 +4218,7 @@ fn viewSettings(
         .devices_failure = self.own_devices.failure,
         .now_ms = now_ms,
         .connection = .{
-            .offline = self.worker.offline,
+            .offline = self.worker.isConnectionLost(),
             .storage_failed = self.worker.storage_failed,
             .syncing = self.worker.isBusy(),
             .ready = self.worker.ready,
@@ -4499,8 +4499,8 @@ pub fn view(
     if (self.worker.hasPendingCommands() or self.worker.hasPendingActions() or self.pending_select != null) {
         c.frameIn(0.01);
     } else if (self.reader.job != null or self.media_reader.job != null or self.worker.isBusy()) {
-        c.frameIn(if (self.reader.job != null or self.media_reader.job != null or !self.worker.ready) 0.05 else 0.25);
-    }
+        c.frameIn(if (self.reader.job != null or self.media_reader.job != null or !self.worker.ready and !self.worker.isConnectionLost()) 0.05 else 0.25);
+    } else if (session != null) if (self.worker.reconnectIn(io)) |seconds| c.frameIn(seconds);
 
     const visible: ?Text = if (self.main_view == .timeline and !self.hasDialog() and c.input.window_active and (!compact or self.show_room)) blk: {
         const id = self.selected orelse break :blk null;
@@ -4516,7 +4516,7 @@ pub fn view(
     const total_mentions = self.counts.mentions;
 
     // Persistent status alert banners
-    if (self.worker.storage_failed or self.worker.offline) {
+    if (self.worker.storage_failed or self.worker.isConnectionLost()) {
         const msg = if (self.worker.storage_failed) self.t("The local storage cannot be opened") else self.t("Offline. Rooms show what is stored on this device.");
         if (design.statusBanner(c, system, if (self.worker.storage_failed) .warning else .wifi_off, msg, self.t("Retry"), .danger)) {
             self.worker.retry();
@@ -5034,19 +5034,19 @@ fn viewPages(
             .ready, .closed, .disabled => false,
         };
         const is_degraded = self.reader.failed or keys_closed or self.worker.outbox_failure != null;
-        const sync_dot = if (self.worker.storage_failed or self.worker.offline) tk.@"error" else if (is_degraded) tk.warning else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
-        const sync_label = if (session == null) system.t("Preview") else if (self.worker.storage_failed) system.t("Storage unavailable") else if (self.worker.offline) system.t("Offline") else if (self.reader.failed) system.t("Showing cached messages") else if (keys_closed) system.t("Keys not open") else if (self.worker.outbox_failure != null) system.t("Messages waiting") else if (self.worker.ready) system.t("Synced") else system.t("Syncing…");
-        if (self.worker.storage_failed or self.worker.offline or is_degraded) {
+        const sync_dot = if (self.worker.storage_failed or self.worker.isConnectionLost()) tk.@"error" else if (is_degraded) tk.warning else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
+        const sync_label = if (session == null) system.t("Preview") else if (self.worker.storage_failed) system.t("Storage unavailable") else if (self.worker.isConnectionLost()) system.t("Offline") else if (self.reader.failed) system.t("Showing cached messages") else if (keys_closed) system.t("Keys not open") else if (self.worker.outbox_failure != null) system.t("Messages waiting") else if (self.worker.ready) system.t("Synced") else system.t("Syncing…");
+        if (self.worker.storage_failed or self.worker.isConnectionLost() or is_degraded) {
             design.hLine(c, tk.outline_variant);
             const strip = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(6).bg(tk.surface_lowest);
-            design.icon(c, if (self.worker.offline) .wifi_off else .warning, 13, sync_dot);
+            design.icon(c, if (self.worker.isConnectionLost()) .wifi_off else .warning, 13, sync_dot);
             if (design.textLink(c, system.t("Connection details"), 11)) self.openSettings(c, .connection);
             strip.end();
         }
         design.hLine(c, tk.outline_variant);
         {
             // Trouble goes first.
-            const is_synced = session != null and self.worker.ready and !self.worker.storage_failed and !self.worker.offline and !is_degraded;
+            const is_synced = session != null and self.worker.ready and !self.worker.storage_failed and !self.worker.isConnectionLost() and !is_degraded;
             const presence = if (is_synced) self.presence.own(&self.worker, user_id) else null;
             const status_label = if (presence) |entry| Presence.words(c, system, entry) else sync_label;
             const dock = ui.div(c).row().wFull().px(8).py(8).itemsCenter().gap(4).bg(tk.surface_lowest);
@@ -5326,11 +5326,11 @@ fn viewPages(
                 const right = ui.div(c).row().itemsCenter().gap(4);
                 if (!tight_header) {
                     const status_grp = ui.div(c).row().px(8).py(4).itemsCenter().gap(6);
-                    const dot_col = if (self.worker.offline or self.worker.storage_failed) tk.warning else tk.success;
+                    const dot_col = if (self.worker.isConnectionLost() or self.worker.storage_failed) tk.warning else tk.success;
                     ui.div(c).size(6, 6).roundedFull().bg(dot_col).end();
                     const metric = if (session == null)
                         system.count(c, 14, "1 member", "{d} members")
-                    else if (self.worker.offline)
+                    else if (self.worker.isConnectionLost())
                         system.t("Offline")
                     else if (room.joined_member_count > 0)
                         system.count(c, room.joined_member_count, "1 member", "{d} members")
