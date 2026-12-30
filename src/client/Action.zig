@@ -31,6 +31,9 @@ request: Request,
 /// Set once the action is returned by `Worker.takeCompletedActions`.
 outcome: ?Outcome = null,
 
+/// A role is given in a room because it was in a Space.
+pub const FromSpace = struct { default_level: i64 };
+
 pub const Request = union(enum) {
     create_room: CreateRoom,
     join_room: matrix.rooms.JoinRequest,
@@ -76,7 +79,9 @@ pub const Request = union(enum) {
     ban_user: matrix.rooms.ModerationRequest,
     unban_user: matrix.rooms.ModerationRequest,
     /// Gives someone the role of that level, or takes it away. The highest of theirs is their power level.
-    set_role: struct { room_id: Text, user_id: Text, level: i64, on: bool = true },
+    set_role: struct { room_id: Text, user_id: Text, level: i64, on: bool = true, from_space: ?FromSpace = null },
+    /// Lets a room take over the roles of a Space, and gives it those of now. Off, it keeps what it has.
+    follow_space_roles: struct { space_id: Text, room_id: Text, on: bool },
     /// Names a power level of the room, for the clients that show it.
     describe_role: struct { room_id: Text, level: i64, name: Text, color: ?u24 = null },
     forget_role: struct { room_id: Text, level: i64 },

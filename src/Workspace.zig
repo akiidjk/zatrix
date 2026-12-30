@@ -4922,6 +4922,7 @@ fn rtcRoom(room: Inbox.Room) Rtc.RtcSession.Room {
 /// `settleCall`, as only one of the two may read what the engine says.
 fn settleRtc(self: *Workspace, c: *ui.Context, io: std.Io, session: *const matrix.auth.Session, shown: ?Inbox.Room) void {
     const now = wallMs(io);
+    if (self.moderation.cascade.run(&self.worker, self.session_generation, now)) |at| c.frameIn(@max(1, @as(f32, @floatFromInt(at -| now)) / 1000));
     if (self.worker.expireCalls(now)) |at| c.frameIn(@max(1, @as(f32, @floatFromInt(at -| now)) / 1000));
     if (self.rtc == null) self.rtc = .init(gpa, io, null, session.user_id, session.device_id orelse return);
     const host = &self.rtc.?;

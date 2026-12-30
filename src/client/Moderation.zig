@@ -31,6 +31,19 @@ const max_roles = 250;
 /// of someone else.
 pub const member_event = "org.zatrix.room.member_roles";
 
+/// Says that a room takes over the roles of a Space: `{"space_id":"!garden:example.org"}`. Each room decides
+/// that for itself, as whoever can list rooms in a Space must not get rights in them by it.
+pub const follow_event = "org.zatrix.room.space_roles";
+
+/// A joined room or Space below the focused Space.
+pub const SpaceRoom = struct {
+    room_id: Text,
+    /// It takes over the roles of the focused Space.
+    follows: bool,
+    /// The account can change that, and the roles there.
+    may: bool,
+};
+
 /// A power level with a name. The three of the specification are always there.
 pub const Role = struct {
     level: i64,
@@ -228,6 +241,10 @@ pub const State = struct {
     roles: []const Role = &.{},
     /// By user ID.
     powers: []const Power = &.{},
+    /// The Space whose roles the room takes over.
+    follows: ?Text = null,
+    /// Only for a Space.
+    space_rooms: []const SpaceRoom = &.{},
     set_roles: Decision,
     set_history: Decision,
     set_guests: Decision,
@@ -322,6 +339,8 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
     }
 
     state.roles = try rolesOf(keep, try stateContent(a, room, role_event), default_level);
+    if (try followedSpace(a, room)) |space_id| state.follows = try keep.dupe(u8, space_id);
+    if (try isSpace(a, room)) state.space_rooms = try spaceRooms(keep, a, store, focus.room_id, own);
 
     var invited: std.ArrayList(Inbox.RoomMember) = .empty;
     var banned: std.ArrayList(Ban) = .empty;
@@ -351,6 +370,41 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
         state.member.?.user_id = try keep.dupe(u8, found.user_id);
     };
     return state;
+}
+
+fn isSpace(a: std.mem.Allocator, room: *const SyncStore.Room) error{OutOfMemory}!bool {
+    const event = try decode(a, room, "m.room.create", "") orelse return false;
+    return if (ce.Create.parse(event)) |create| create.isSpace() else |_| false;
+}
+
+/// Null too if it was said by someone who cannot change the power levels of the room.
+fn followedSpace(a: std.mem.Allocator, room: *const SyncStore.Room) error{OutOfMemory}!?Text {
+    const event = try decode(a, room, follow_event, "") orelse return null;
+    const space_id = Inbox.string(Inbox.field(event.raw, "content") orelse return null, "space_id") orelse return null;
+    const sender = Inbox.string(event.raw, "sender") orelse return null;
+    const create = ce.Create.parse(try decode(a, room, "m.room.create", "") orelse return null) catch return null;
+    if (create.room_version.hasAdditionalCreators() and create.isCreator(sender)) return space_id;
+    const levels = ce.PowerLevels.parse(try decode(a, room, "m.room.power_levels", "") orelse return null, create.room_version) catch return null;
+    return if (levels.userLevel(sender) >= levels.eventLevel("m.room.power_levels", true)) space_id else null;
+}
+
+fn spaceRooms(keep: std.mem.Allocator, a: std.mem.Allocator, store: *const SyncStore, space_id: Text, own: UserId) error{OutOfMemory}![]const SpaceRoom {
+    var tree = try matrix.spaces.walk(std.heap.c_allocator, store, space_id, .{ .max_depth = Inbox.max_space_depth });
+    defer tree.deinit();
+    var out: std.ArrayList(SpaceRoom) = .empty;
+    walk: for (tree.nodes[1..]) |node| {
+        const room = store.rooms.getPtr(node.room_id) orelse continue;
+        if (room.membership != .join or std.mem.eql(u8, node.room_id, space_id)) continue;
+        // A room can be in several places.
+        for (out.items) |found| if (std.mem.eql(u8, found.room_id, node.room_id)) continue :walk;
+        const check: Check = .{ .a = a, .room = room, .own = own };
+        const may = for ([_]Text{ "m.room.power_levels", role_event, member_event, follow_event }) |kind| {
+            if (try check.can(.{ .send_state = .{ .event_type = kind } }) == .denied) break false;
+        } else true;
+        const followed = try followedSpace(a, room);
+        try out.append(keep, .{ .room_id = try keep.dupe(u8, node.room_id), .may = may, .follows = followed != null and std.mem.eql(u8, followed.?, space_id) });
+    }
+    return out.items;
 }
 
 /// The levels that the room describes, and the usual ones.
@@ -458,7 +512,7 @@ fn selected(keep: std.mem.Allocator, check: Check, user_id: Text, roles: []const
     const may_set = try withLevel(a, &content, user_id, level - 1, found) and try check.can(.{ .set_power_levels = content }) != .denied;
     const own = if (my_creator) max_level else found.userLevel(check.own.bytes);
     const may_note = try check.can(.{ .send_state = .{ .event_type = member_event, .state_key = memberKey(user_id) } }) != .denied;
-    const noted = try notedLevels(a, if (try decode(a, check.room, member_event, memberKey(user_id))) |event| Inbox.field(event.raw, "content") else null);
+    const noted = try notedIn(a, check.room, user_id);
     const now = try heldLevels(a, noted, level, default_level, roles);
 
     var held: std.ArrayList(Held) = .empty;
@@ -619,7 +673,8 @@ pub fn run(
                 else => .done,
             };
         },
-        .set_role => |r| return try setRole(ctx, r.room_id, r.user_id, r.level, r.on),
+        .set_role => |r| return try setRole(ctx, r),
+        .follow_space_roles => |r| return try followSpace(ctx, r.space_id, r.room_id, r.on),
         .describe_role => |r| return try describeRole(ctx, r.room_id, r.level, r.name, r.color),
         .forget_role => |r| return try forgetRole(ctx, r.room_id, r.level),
         .set_room_name => |r| {
@@ -805,12 +860,22 @@ fn setLevels(ctx: Context, room_id: Text, changes: []const LevelChange) !Action.
 }
 
 /// Gives the user a role or takes it away. Alters only what is about them.
-fn setRole(ctx: Context, room_id: Text, user_id: Text, role: i64, on: bool) !Action.Outcome {
+fn setRole(ctx: Context, request: @FieldType(Action.Request, "set_role")) !Action.Outcome {
+    const room_id = request.room_id;
+    const user_id = request.user_id;
+    const role = request.level;
+    const on = request.on;
     if (role > max_level or role < -max_level or user_id.len < 2) return invalid;
     var current = switch (try readLevels(ctx, room_id)) {
         .found => |found| found,
         .failed => |failure| return .{ .failed = failure },
     };
+    if (request.from_space) |origin| {
+        // What is a role in the Space can be less than everyone has here.
+        if (on and role > origin.default_level and role <= current.levels.users_default orelse 0) return .done;
+        // No level is above that of a creator.
+        if (try isRoomCreator(ctx.a, current.room, user_id)) return .done;
+    }
     const noted = try notedLevels(ctx.a, switch (try readKeyed(ctx, room_id, member_event, memberKey(user_id))) {
         .content => |value| value,
         .missing => null,
@@ -831,6 +896,93 @@ fn setRole(ctx: Context, room_id: Text, user_id: Text, role: i64, on: bool) !Act
         if (outcome != .done) return outcome;
     }
     return if (plan.level > level) setLevel(ctx, room_id, &current.content, current, user_id, plan.level) else .done;
+}
+
+fn isRoomCreator(a: std.mem.Allocator, room: *const SyncStore.Room, user_id: Text) error{OutOfMemory}!bool {
+    const create = ce.Create.parse(try decode(a, room, "m.room.create", "") orelse return false) catch return false;
+    return create.room_version.hasAdditionalCreators() and create.isCreator(user_id);
+}
+
+/// Gives the room the roles of the Space and everyone the roles they have there. It adds only: nobody loses
+/// a role or level of the room. All or nothing is given, if the account may not change someone.
+fn followSpace(ctx: Context, space_id: Text, room_id: Text, on: bool) !Action.Outcome {
+    if (!on) return put(ctx, room_id, follow_event, "{}");
+    const a = ctx.a;
+    var here = switch (try readLevels(ctx, room_id)) {
+        .found => |found| found,
+        .failed => |failure| return .{ .failed = failure },
+    };
+    const there = switch (try readLevels(ctx, space_id)) {
+        .found => |found| found,
+        .failed => |failure| return .{ .failed = failure },
+    };
+    if (!try isSpace(a, there.room)) return invalid;
+    const space_tags: ?Value = switch (try read(ctx, space_id, role_event)) {
+        .content => |value| value,
+        .missing => null,
+        .failed => |failure| return .{ .failed = failure },
+    };
+    var tags: Value = switch (try read(ctx, room_id, role_event)) {
+        .content => |value| value,
+        .missing => .{ .object = .empty },
+        .failed => |failure| return .{ .failed = failure },
+    };
+    if (tags != .object) return .{ .failed = .{ .kind = .invalid_response } };
+    const old_tags = try std.json.Stringify.valueAlloc(a, tags, .{});
+    if (space_tags) |found| if (found == .object) for (found.object.keys(), found.object.values()) |key, tag| {
+        if (parseLevel(key) != null and tag == .object) try tags.object.put(a, key, tag);
+    };
+    const new_tags = try std.json.Stringify.valueAlloc(a, tags, .{});
+
+    const default_level = here.levels.users_default orelse 0;
+    const space_default = there.levels.users_default orelse 0;
+    const roles = try rolesOf(a, tags, default_level);
+    const space_roles = try rolesOf(a, space_tags, space_default);
+    const Change = struct { user_id: Text, plan: Plan, is_level: bool, is_noted: bool };
+    var changes: std.ArrayList(Change) = .empty;
+    var users = there.levels.users.iterator();
+    while (users.next()) |user| {
+        if (user.level == space_default or user.key.len < 2 or try isRoomCreator(a, here.room, user.key)) continue;
+        const level = here.levels.userLevel(user.key);
+        const noted = try notedIn(a, here.room, user.key);
+        var plan: Plan = .{ .level = level, .noted = noted };
+        for (try heldLevels(a, try notedIn(a, there.room, user.key), user.level, space_default, space_roles)) |role| {
+            // One that takes rights away is only for those who have none of their own here.
+            if (if (role < space_default) level != default_level or role >= default_level else role <= default_level) continue;
+            plan = try .of(a, .{ .noted = plan.noted, .level = plan.level, .default_level = default_level, .roles = roles }, .{ .level = role, .on = true });
+        }
+        const change: Change = .{ .user_id = user.key, .plan = plan, .is_level = plan.level != level, .is_noted = !std.mem.eql(i64, plan.noted, noted) };
+        if (change.is_level or change.is_noted) try changes.append(a, change);
+    }
+    var is_level = false;
+    for (changes.items) |change| if (change.is_level) {
+        is_level = true;
+        if (!try withLevel(a, &here.content, change.user_id, change.plan.level, here.levels)) return .{ .failed = .{ .kind = .unusable_power_levels } };
+    };
+    const own = UserId.parseHistorical(ctx.session.user_id) catch return invalid;
+    if (is_level and try permissions.check(a, here.room, own, own, .{ .set_power_levels = here.content }) == .denied) return .{ .failed = .{ .kind = .forbidden } };
+
+    // Rights come after what explains them.
+    if (!std.mem.eql(u8, old_tags, new_tags)) {
+        const outcome = try put(ctx, room_id, role_event, new_tags);
+        if (outcome != .done) return outcome;
+    }
+    for (changes.items) |change| if (change.is_noted) {
+        const outcome = try putKeyed(ctx, room_id, member_event, memberKey(change.user_id), try std.json.Stringify.valueAlloc(a, .{ .levels = change.plan.noted }, .{}));
+        if (outcome != .done) return outcome;
+    };
+    if (is_level) {
+        const outcome = try putLevels(ctx, room_id, here.room, here.content);
+        if (outcome != .done) return outcome;
+    }
+    if (try followedSpace(a, here.room)) |now| if (std.mem.eql(u8, now, space_id)) return .done;
+    return put(ctx, room_id, follow_event, try std.json.Stringify.valueAlloc(a, .{ .space_id = space_id }, .{}));
+}
+
+/// The synced notes, as one request for each member would be too many.
+fn notedIn(a: std.mem.Allocator, room: *const SyncStore.Room, user_id: Text) error{OutOfMemory}![]const i64 {
+    const event = try decode(a, room, member_event, memberKey(user_id)) orelse return &.{};
+    return notedLevels(a, Inbox.field(event.raw, "content"));
 }
 
 fn setLevel(ctx: Context, room_id: Text, content: *Value, current: anytype, user_id: Text, level: i64) !Action.Outcome {
