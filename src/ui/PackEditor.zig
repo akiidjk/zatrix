@@ -16,6 +16,25 @@ const gpa = std.heap.c_allocator;
 
 const max_pack_name = 100;
 
+pub const Tab = enum {
+    emojis,
+    stickers,
+
+    fn usage(self: Tab) PackChange.Usage {
+        return if (self == .emojis) .emoji else .sticker;
+    }
+
+    fn has(self: Tab, image: Emotes.Image) bool {
+        return if (self == .emojis) image.emoji else image.sticker;
+    }
+
+    fn count(self: Tab, pack: Emotes.Pack) usize {
+        var n: usize = 0;
+        for (pack.images) |image| n += @intFromBool(self.has(image));
+        return n;
+    }
+};
+
 pub const Env = struct {
     io: std.Io,
     worker: *Inbox.Worker,
@@ -51,8 +70,8 @@ form: Form = .none,
 name: ui.TextBuffer = .{},
 /// Of the picture in the form.
 usage: usize = 0,
-/// What the next pictures are for.
-new_usage: usize = 0,
+/// What the page shows, and what the next pictures are for.
+tab: Tab = .emojis,
 queue: ?Queue = null,
 /// The running request.
 running: ?u64 = null,
@@ -109,7 +128,7 @@ pub fn add(self: *PackEditor, worker: *Inbox.Worker, room_id: ?Text, state_key: 
             arena.deinit();
             return self.say(true, i18n.mark("Could not queue the request."), .{});
         };
-        break :queue .{ .arena = arena, .room_id = kept[0], .state_key = kept[1], .pack_name = kept[2], .paths = kept[3], .usage = usages[self.new_usage] };
+        break :queue .{ .arena = arena, .room_id = kept[0], .state_key = kept[1], .pack_name = kept[2], .paths = kept[3], .usage = self.tab.usage() };
     };
     self.addNext(worker);
 }
@@ -209,13 +228,22 @@ pub fn view(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env) voi
 
     if (!env.canChange()) {
         ui.text(c, if (env.may_change == null) sys.t("Loading room permissions…") else sys.t("Your role does not allow changes here."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
-    } else {
-        const column = ui.div(c).column().wFull().gap(6);
-        defer column.end();
-        ui.text(c, sys.t("Use new pictures as"), .{ .size = sys.size(.label), .weight = .medium });
-        ui.key(c, "pack-new-usage");
-        _ = design.segmented(c, sys, &usageNames(sys), &self.new_usage);
     }
+    {
+        var counts: [2]usize = @splat(0);
+        for (env.packs) |pack| if (stateKey(env.room_id, pack) != null) {
+            for (&counts, std.enums.values(Tab)) |*sum, tab| sum.* += tab.count(pack);
+        };
+        ui.key(c, "pack-tabs");
+        const row = ui.div(c).row().wFull().gap(4);
+        defer row.end();
+        for (std.enums.values(Tab), counts, [_]Text{ sys.t("Emojis"), sys.t("Stickers") }) |tab, count, label| {
+            if (!design.tabButton(c, @tagName(tab), c.print("{s} ({d})", .{ label, count }), self.tab == tab, sys)) continue;
+            self.tab = tab;
+            self.form = .none;
+        }
+    }
+    const add_label = if (self.tab == .emojis) sys.t("Add emojis…") else sys.t("Add stickers…");
 
     const idle = self.running == null and env.worker.ready and !env.worker.offline;
     var count: usize = 0;
@@ -223,7 +251,7 @@ pub fn view(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env) voi
     for (env.packs) |pack| {
         const state_key = stateKey(env.room_id, pack) orelse continue;
         count += 1;
-        if (self.viewPack(c, sys, env, pack, state_key, idle)) is_told = true;
+        if (self.viewPack(c, sys, env, pack, state_key, add_label, idle)) is_told = true;
     }
     const first_hash = packHash(env.room_id, "");
     if (count == 0) {
@@ -231,8 +259,8 @@ pub fn view(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env) voi
         defer card.end();
         const center = ui.div(c).column().wFull().py(12).itemsCenter().gap(12);
         defer center.end();
-        design.emptyState(c, sys, .smile, null, sys.t("No emojis or stickers yet"), if (env.canChange()) sys.t("Add pictures from this device. The name of each file becomes its shortcode, like :party:.") else null);
-        if (env.canChange() and ui.button(c, sys.t("Add pictures…"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true, .disabled = !idle }).clicked)
+        design.emptyState(c, sys, .smile, null, if (self.tab == .emojis) sys.t("No emojis yet") else sys.t("No stickers yet"), if (env.canChange()) sys.t("Add pictures from this device. The name of each file becomes its shortcode, like :party:.") else null);
+        if (env.canChange() and ui.button(c, add_label, .{ .variant = .primary, .size = sys.size(.label), .focusable = true, .disabled = !idle }).clicked)
             self.pick(env.worker, env.room_id, "", null, first_hash);
     } else if (env.room_id != null and env.canChange()) {
         if (self.form == .new) {
@@ -243,7 +271,7 @@ pub fn view(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env) voi
             defer row.end();
             const name = std.mem.trim(u8, self.name.text(), " \t\r\n");
             const can_make = idle and name.len > 0 and name.len <= max_pack_name;
-            const pressed = ui.button(c, sys.t("Add pictures…"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true, .disabled = !can_make }).clicked;
+            const pressed = ui.button(c, add_label, .{ .variant = .primary, .size = sys.size(.label), .focusable = true, .disabled = !can_make }).clicked;
             if ((pressed or enter) and can_make) {
                 const key = matrix.send.newTransactionId(env.io);
                 self.pick(env.worker, env.room_id, &key, name, packHash(env.room_id, &key));
@@ -273,7 +301,7 @@ fn viewNotice(self: *PackEditor, c: *ui.Context, sys: design.System) void {
 }
 
 /// Returns whether the notice shows in it.
-fn viewPack(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env, pack: Emotes.Pack, state_key: Text, idle: bool) bool {
+fn viewPack(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env, pack: Emotes.Pack, state_key: Text, add_label: Text, idle: bool) bool {
     const tk = sys.tokens;
     const hash = packHash(env.room_id, state_key);
     ui.key(c, c.print("pack:{x}", .{hash}));
@@ -287,17 +315,20 @@ fn viewPack(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env, pac
         const row = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(6);
         defer row.end();
         ui.text(c, design.clip(pack.name orelse sys.t("Your pack")), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
-        ui.text(c, sys.count(c, pack.images.len, "1 picture", "{d} pictures"), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
+        const count = self.tab.count(pack);
+        ui.text(c, if (self.tab == .emojis) sys.count(c, count, "1 emoji", "{d} emojis") else sys.count(c, count, "1 sticker", "{d} stickers"), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
         ui.spacer(c);
         if (env.canChange()) {
             if (design.iconButton(c, "pack-title", .edit, false, sys, sys.t("Rename pack"))) self.openForm(c, .{ .title = hash }, if (pack.is_named) pack.name.? else "");
-            if (ui.button(c, sys.t("Add pictures…"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true, .disabled = !idle }).clicked) self.pick(env.worker, env.room_id, state_key, null, hash);
+            if (ui.button(c, add_label, .{ .variant = .primary, .size = sys.size(.label), .focusable = true, .disabled = !idle }).clicked) self.pick(env.worker, env.room_id, state_key, null, hash);
         }
     }
     const is_told = self.notice_at == hash;
     if (is_told and (self.form == .none or std.meta.eql(self.form, .{ .title = hash }))) self.viewNotice(c, sys);
     // ponytail: all rows are drawn. An event holds 64 KB, so a pack has a few hundred at most.
+    if (self.tab.count(pack) == 0) ui.text(c, if (self.tab == .emojis) sys.t("No emojis yet") else sys.t("No stickers yet"), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
     for (pack.images) |image| {
+        if (!self.tab.has(image)) continue;
         design.hLine(c, tk.outline_variant);
         self.viewImage(c, sys, env, image, state_key, hash, idle);
     }
@@ -322,7 +353,7 @@ fn viewImage(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env, im
         box.end();
         const texts = ui.div(c).column().w(0).grow().minW(0).gap(2);
         ui.text(c, c.print(":{s}:", .{image.shortcode}), .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
-        ui.text(c, usageNames(sys)[usageOf(image)], .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+        if (image.emoji and image.sticker) ui.text(c, usageNames(sys)[0], .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         texts.end();
         if (env.canChange()) {
             if (design.iconButton(c, "image-edit", .edit, false, sys, sys.fmt(c, "Change {s}", .{image.shortcode}))) {
@@ -339,14 +370,18 @@ fn viewImage(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env, im
         const name = std.mem.trim(u8, self.name.text(), ": \t\r\n");
         const is_valid = Emotes.isShortcode(name);
         if (!is_valid) ui.text(c, sys.t("A shortcode is short, and has no spaces or colons."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
-        if (self.formButtons(c, sys, idle and is_valid, enter)) self.send(env, state_key, pack, .{
-            .update = .{
-                .shortcode = image.shortcode,
-                .name = name,
-                // What it is for by the rest of the pack stays so.
-                .usage = if (self.usage == usageOf(image)) null else usages[self.usage],
-            },
-        });
+        if (self.formButtons(c, sys, idle and is_valid, enter)) {
+            // Where it is from now on.
+            if (self.usage != 0) self.tab = if (self.usage == 1) .emojis else .stickers;
+            self.send(env, state_key, pack, .{
+                .update = .{
+                    .shortcode = image.shortcode,
+                    .name = name,
+                    // What it is for by the rest of the pack stays so.
+                    .usage = if (self.usage == usageOf(image)) null else usages[self.usage],
+                },
+            });
+        }
         self.viewNotice(c, sys);
     } else if (std.meta.eql(self.form, .{ .removal = hash })) {
         ui.text(c, sys.fmt(c, "Remove :{s}: from the pack? Messages that were sent with it keep it.", .{image.shortcode}), .{ .size = sys.size(.label), .wrap = true });

@@ -110,9 +110,9 @@ test "a first pack is made from the empty picker, and its picture is there to ch
     try app.click("Custom emoji");
     try app.waitText("Neither your account nor this room has a pack with any. Add pictures of your own to use them here.");
     try app.click("Add emoji");
-    try app.waitText("No emojis or stickers yet");
+    try app.waitText("No emojis yet");
     // They are for what the picker showed.
-    try expectEqual(1, editor.new_usage);
+    try expectEqual(.emojis, editor.tab);
 
     const paths = [_]Text{ try files.picture("party cat.png"), try files.put("notes.png", "no picture"), try files.picture("wave.png") };
     editor.add(worker, null, "", null, &paths);
@@ -138,8 +138,10 @@ test "a first pack is made from the empty picker, and its picture is there to ch
     try press(t, "Insert emoji");
     try app.click("Stickers");
     try app.click("Add sticker");
-    try app.waitText(":wave:");
-    try expectEqual(2, editor.new_usage);
+    // Those are emojis.
+    try app.waitText("No stickers yet");
+    try expect(!t.hasText(":wave:"));
+    try expectEqual(.stickers, editor.tab);
 }
 
 test "a picture is renamed, changed and removed, and what other apps wrote stays" {
@@ -154,7 +156,7 @@ test "a picture is renamed, changed and removed, and what other apps wrote stays
     ws.settings.is_open = true;
     ws.settings.tab = .packs;
     try app.waitText("Cats");
-    try app.waitText("2 pictures");
+    try app.waitText("2 emojis");
 
     try press(t, "Change cat");
     // No name of this kind can be typed.
@@ -187,7 +189,12 @@ test "a picture is renamed, changed and removed, and what other apps wrote stays
     try press(t, "Remove dog");
     try app.click("Remove");
     try app.waitGone(":dog:");
-    try app.waitText("1 picture");
+    try app.waitText("1 sticker");
+    // Each page has only what it is about, and says what a new picture becomes.
+    try expect(t.hasText("Add stickers…"));
+    try app.click("Emojis (0)");
+    try expect(!t.hasText(":kitty:") and t.hasText("0 emojis") and t.hasText("Add emojis…"));
+    try app.click("Stickers (1)");
 
     try press(t, "Rename pack");
     retype(&app, "Pets");
@@ -244,13 +251,13 @@ test "a room has packs of its own, which only those with the power change" {
     ws.manage(plain, .packs);
     try app.waitText(":here:");
     try app.waitText("Your role does not allow changes here.");
-    try expect(find(t, "Change here") == null and !t.hasText("Add pictures…"));
+    try expect(find(t, "Change here") == null and !t.hasText("Add emojis…"));
 
     // The stable type stays the stable type, and the state key what it is.
     try app.hub.setState(other, "m.room.image_pack", "set/1", bob, "{\"org.x\":1,\"images\":{\"far\":{\"url\":\"mxc://matrix.test/b\"}}}");
     ws.manage(other, .packs);
     try app.waitText(":far:");
-    ws.pack_editor.new_usage = 2;
+    ws.pack_editor.tab = .stickers;
     ws.pack_editor.add(&ws.worker, other, "set/1", null, &.{try files.picture("far.png")});
     try app.waitText(":far-2:");
     try waitIdle(&app);

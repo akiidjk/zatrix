@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Make your own emojis and stickers: **Settings → Emojis and stickers** adds pictures from files, names them, and says whether each is an emoji, a sticker or both. The settings of a room or a Space have the same page for its packs, for those whose role allows it. **Add emoji** and **Add sticker** in the picker lead there.
+- Make your own emojis and stickers: **Settings → Emojis and stickers** has a page for each of the two, which shows only those and adds pictures from files as such. A picture can also be both. The settings of a room or a Space have the same page for its packs, for those whose role allows it. **Add emoji** and **Add sticker** in the picker lead there.
 - The packs of a Space can be used in its rooms.
 - The emojis that you use most come first in the picker and in the menu of a message, also after a restart and on your other devices.
 - A reaction that was taken away in an encrypted room no longer leaves "Message deleted" with "Unable to decrypt" behind.
@@ -11,14 +11,16 @@
 - A right-click opens the menu at the pointer. The menus of the room list and of sections opened at the composer while that had the keyboard.
 - Your own sections stay in the room list without a room and say so, also after you took the last one out. Their names are shown as you typed them, not translated. **Favourites** and **Low priority** stay too.
 - While you drag a room, the whole visible part of the section that takes it is marked, over the rooms and also while the list scrolls. A section that you drag shows a line where it goes. A list that scrolls no longer jumps when a drag begins.
-- Threads are easy to find: the top of a room has a button for them with a dot for new answers, the actions of a message say **Create thread** or **Open thread**, and **+** beside the message field starts a thread with a new first message. The list shows the last answer, who wrote it and what is new since you first opened the room. Below a message with a thread, a box shows the same.
+- Threads are easy to find: the top of a room has a button for them with a dot for new answers, the actions of a message say **Create thread** or **Open thread**, and **+** beside the message field starts one. A new thread has a name and a first message. The room shows only who started which thread, and other apps show the name as a message. The newest threads of the open room are below it in the room list, so one click goes from one to the next. The list of threads shows the last answer, who wrote it and what is new since you first opened the room. Below a message with a thread, a box shows the same.
+- A reply shows what it answers on a line over it, with the picture and the name of who wrote that. A click goes there.
+- On Linux with GTK 4, a right-click opens the menus. It did nothing there before.
 - The button beside the message field attaches photos and videos. **Document** under **+** sends any file as it is, also a picture, without a preview. Files that you drop or paste are still sent by their type.
 - Mentions show as a colored name, also in replies, threads and pinned messages, and a click opens the card of the person. A Matrix ID that you type in full mentions its owner and is a link in other apps.
 - Roles can be mentioned: type `@` and the name of a role. Its members in the room are notified, at most 50, and only if you may notify the whole room. Other apps show the name of the role as plain text. An edit notifies nobody again.
 - Calls in rooms of three or more, and in call rooms, have sound, cameras and shared screens now, on Linux and through the LiveKit server of the homeserver. They are experimental and not end-to-end encrypted, so Zatrix still does not join them in encrypted rooms.
 - The composer is one row, also in wide windows, and grows with the text. **Send** is quiet until there is something to send.
 - Drag the edge of the room list or of the side panel to change its width, or use the arrow keys on it. A double click gives the usual width back. Both last until you change them again, and the panel is as wide for each of its tabs.
-- More keyboard shortcuts: `Ctrl+Shift+L` hides the room list and `Ctrl+Shift+S` the side panel, `Ctrl+U`, `Ctrl+Shift+T` and `Ctrl+P` show members, threads and pinned messages, `Ctrl+E` the emojis, `Ctrl+O` attaches a photo or video, `Ctrl+Shift+R` marks the room as read, `Ctrl+Shift+M` turns the microphone on or off in a call, `Ctrl+N` starts a chat, `Ctrl+Shift+N` opens the notifications and `Ctrl+/` lists them all. It is `Cmd` on macOS. The tooltips show them too.
+- More keyboard shortcuts: `Ctrl+Shift+L` hides the room list and `Ctrl+Shift+B` the side panel, `Ctrl+U`, `Ctrl+Shift+T` and `Ctrl+P` show members, threads and pinned messages, `Ctrl+E` the emojis, `Ctrl+O` attaches a photo or video, `Ctrl+Shift+R` marks the room as read, `Ctrl+Shift+M` turns the microphone on or off in a call, `Ctrl+N` starts a chat, `Ctrl+Shift+N` opens the notifications and `Ctrl+/` lists them all. It is `Cmd` on macOS. The tooltips show them too.
 - Choose colors in a field with a slider for the hue, or type them like `#2F6` or `#2F6FED`: for each color of a theme, for the accent under **Own color**, and for roles. The settings say when an accent hardly shows on its background.
 - The cursor in text fields shows as a whole at the start and the end of a line, and no longer covers the first letter of the gray text in an empty field.
 - **Jump to latest** lies over the messages, so they no longer move when it comes and goes.

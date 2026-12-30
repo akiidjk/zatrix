@@ -3887,10 +3887,10 @@ test "Z7 media attachment staging, drag-and-drop, upload, cancel/retry, inline P
     // The size goes with the message, so others can keep room for the picture.
     try std.testing.expectEqual(@as(?u64, png_width), state.workspace.staged_attachment.?.width);
     try std.testing.expectEqual(@as(?u64, png_height), state.workspace.staged_attachment.?.height);
-    try std.testing.expect(tester.hasText("Remove"));
+    try std.testing.expect(labelRect(&tester, "Remove", main_area) != null);
 
     // Remove button clears staged attachment.
-    try tester.clickText("Remove");
+    try clickRect(&tester, labelRect(&tester, "Remove", main_area));
     tester.settle(0.1);
     try std.testing.expect(state.workspace.staged_attachment == null);
 

@@ -1038,6 +1038,7 @@ pub const Icon = enum {
     copy,
     link,
     trash,
+    download,
     id,
     chevron_right,
     chevron_up,
@@ -1247,6 +1248,9 @@ pub const Icon = enum {
             ,
             .trash =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><line x1="10" y1="11" x2="10" y2="16"/><line x1="14" y1="11" x2="14" y2="16"/></svg>
+            ,
+            .download =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="4" x2="12" y2="15"/><polyline points="7 10.500 12 15.500 17 10.500"/><path d="M4 16v4h16v-4"/></svg>
             ,
             .id =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><line x1="8" y1="9.500" x2="8" y2="14.500"/><path d="M12 9.500h2a2.500 2.500 0 0 1 0 5h-2z"/></svg>
@@ -1469,18 +1473,6 @@ pub fn kbdTag(c: *ui.Context, sys: System, shortcut: []const u8) void {
     const box = ui.div(c).px(6).py(2).rounded(sys.radius_sm).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1).center();
     defer box.end();
     ui.text(c, shortcut, .{ .size = sys.size(.caption), .weight = .medium, .color = sys.tokens.on_surface_variant });
-}
-
-pub fn kbdButton(c: *ui.Context, key_str: []const u8, shortcut: []const u8, sys: System, help_text: ?[]const u8) bool {
-    ui.key(c, key_str);
-    var box = ui.div(c).h(space.target_min).px(6).rounded(sys.radius_sm).bg(sys.tokens.surface).border(sys.tokens.outline_variant).borderW(1).center().hover(sys.tokens.surface_high).control();
-    if (help_text) |tip| {
-        box = box.tooltip(tip, .{});
-        ui.access.describe(c, box.index, .{ .role = .button, .label = tip });
-    }
-    ui.text(c, shortcut, .{ .size = sys.size(.caption), .weight = .medium, .color = sys.tokens.on_surface_variant });
-    box.end();
-    return c.interact(box.index, .{ .focusable = true }).clicked;
 }
 
 pub fn tabButton(c: *ui.Context, key_str: []const u8, label: []const u8, active: bool, sys: System) bool {

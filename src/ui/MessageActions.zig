@@ -631,15 +631,17 @@ pub fn submit(self: *MessageActions, c: *ui.Context, draft: *ui.TextBuffer) void
         },
         .edit => |edit| std.mem.eql(u8, text, edit.original) or
             self.send(.edit, edit.edit.event_id, "", .{ .edit = edit.edit }, text),
-        .thread => |root| self.send(.thread, root, "", .{ .thread = .{ .root = root, .latest = latest(env.messages, root) } }, text),
-        .none => if (env.panel_root) |root|
-            self.send(.thread, root, "", .{ .thread = .{ .root = root, .latest = latest(env.messages, root) } }, text)
-        else
-            false,
+        .thread => |root| self.answer(root, text),
+        .none => if (env.panel_root) |root| self.answer(root, text) else false,
     };
     if (!queued) return;
     if (mode != .edit) draft.set("");
     if (mode != .none) self.cancel();
+}
+
+/// Sends a text into a thread. False if it could not be queued.
+pub fn answer(self: *MessageActions, root: Text, text: Text) bool {
+    return self.send(.thread, root, "", .{ .thread = .{ .root = root, .latest = latest(self.env.?.messages, root) } }, text);
 }
 
 fn latest(messages: []const Inbox.Message, root: Text) Text {

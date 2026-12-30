@@ -273,7 +273,7 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
             },
         }
     }
-    if (can_save and ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) action.* = .save;
+    if (can_save and design.rowButton(c, "player-save", .download, sys, sys.t("Save as…"))) action.* = .save;
 }
 
 fn muteButton(c: *ui.Context, sys: design.System, clip: Player.Snapshot, action: *Action) void {
@@ -578,7 +578,7 @@ test "a clip that cannot be decoded can only be saved" {
         for ([_]Text{ "Play", "Position", "Volume", "Expand video" }) |label| {
             try std.testing.expectError(error.ElementNotFound, find(&tester, label));
         }
-        try tester.clickText("Save as…");
+        try press(&tester, "Save as…");
         try std.testing.expectEqual(Action.save, stage.last);
     }
 }

@@ -658,3 +658,23 @@ test "a room is marked as a direct chat by hand, and what other clients listed s
     try expectEqualStrings("{\"@eve:matrix.test\":[\"!old:matrix.test\"],\"org.example\":7}", try moderation_test.lastBody(&app.hub, put));
     try expect(listed(&app, "Zebra").?.y > listed(&app, "Rooms").?.y);
 }
+
+test "a new section shows also where a filter or a Space would leave it out" {
+    var app: App = undefined;
+    try start(&app);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    try addSpace(&app, "!a:matrix.test", "{\"name\":\"Attic\"}");
+    try app.clickLabel("Attic");
+    try expect(ws.space_id != null);
+    ws.room_filter = .unread;
+    ws.query.set("nothing has this name");
+    app.frame();
+    try app.clickLabel("List options");
+    try choose(&app, "New section…");
+    app.tester.typeText("Plans");
+    app.frame();
+    app.tester.key(.enter);
+    app.frame();
+    try expect(listed(&app, "Plans") != null and app.tester.hasText("No rooms yet. Drag one here."));
+}
