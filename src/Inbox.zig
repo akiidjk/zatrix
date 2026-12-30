@@ -30,6 +30,7 @@ const Rtc = @import("calls/RtcIntegration.zig");
 const player_view = @import("ui/MediaPlayer.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
+const Wake = @import("calls/MediaEngine.zig").Wake;
 const Session = matrix.auth.Session;
 
 pub const ms_per_day: u64 = 86_400_000;
@@ -971,6 +972,9 @@ pub const Worker = struct {
         outbox_report: OutboxReport = .unchanged,
     };
 
+    /// Called on the thread of a job once it is done, so that the UI thread polls. Set it before the first
+    /// poll. It stays when the worker is deinitialized, and nothing calls it after that.
+    wake: Wake = .{},
     /// Of the session that `poll` gets. The owner of the session lends it before the first poll.
     oauth: ?session_mod.OAuth = null,
     http: ?matrix.HttpClient = null,
@@ -1185,6 +1189,26 @@ pub const Worker = struct {
     pub fn isBusy(self: *const Worker) bool {
         return self.active_job != .none or self.media.isBusy();
     }
+
+    /// Seconds until `poll` has to run again, or null if it has nothing to wait for. A job that runs calls
+    /// `wake`, so nobody polls for it. The tokens and the keys that a time limits are looked at whenever a
+    /// long poll returns.
+    pub fn nextPoll(self: *const Worker) ?f32 {
+        const at_once = 0.01;
+        if (self.storage_failed or self.invalid_reason != null) return null;
+        const has_work = self.commands.items.len > 0 or self.actions.items.len > 0;
+        switch (self.active_job) {
+            // It takes what waits only after this one.
+            .work => {},
+            .sync_poll => if (has_work or self.refresh_needed or self.retry_requested) return at_once,
+            .none => if (has_work or self.pending_sync_update != null or !self.offline or !self.loaded) return at_once,
+        }
+        const can_start = self.active_job != .work and self.loaded and !self.refresh_needed and self.http != null;
+        if (self.media.needsPoll(can_start)) return at_once;
+        return if (self.isBusy()) wake_check_s else null;
+    }
+    /// The system can refuse a wake, as when the queue of a window is full.
+    const wake_check_s = 30;
 
     pub fn isSyncWaiting(self: *const Worker) bool {
         return self.active_job == .sync_poll;
@@ -2334,6 +2358,7 @@ pub const Worker = struct {
             if (ctx.sync_update) |*u| u.deinit(gpa);
             if (ctx.sync_failure) |*f| f.deinit();
             self.done.store(true, .release);
+            self.wake.call();
         }
         var result = self.workStep(io, &ctx);
         // Transfer the processed command list back with zero allocation so no receipt can be lost on OOM.
@@ -2366,7 +2391,10 @@ pub const Worker = struct {
     /// not hold it at the server. It cannot spin: an answer makes the worker ready, a failure takes
     /// it offline after at most one token refresh.
     fn runSyncPoll(self: *Worker, presence: ?Presence.State, ready: bool) SyncPollResult {
-        defer self.done.store(true, .release);
+        defer {
+            self.done.store(true, .release);
+            self.wake.call();
+        }
         var options: matrix.SyncClient.NextOptions = .{ .set_presence = presence };
         if (!ready and self.client.?.store.next_batch != null) {
             options.timeout_ms = 0;
@@ -2575,6 +2603,7 @@ pub const Worker = struct {
             .offline = self.offline,
             .rooms = self.rooms.items,
             .crypto = self.crypto.getStatus(),
+            .wake = self.wake,
         });
         defer finished.actions.deinit(gpa);
         if (finished.needs_refresh) self.refresh_needed = true;
@@ -2776,7 +2805,7 @@ pub const Worker = struct {
         self.dropClient();
         if (self.http) |*http| http.deinit();
         self.rooms.deinit();
-        self.* = .{};
+        self.* = .{ .wake = self.wake };
     }
 };
 
@@ -2801,6 +2830,8 @@ pub const Reader = struct {
     /// Events searched per wanted media message.
     const media_scan_factor = 40;
 
+    /// As that of `Worker`.
+    wake: Wake = .{},
     /// Decrypts encrypted messages. Set it to `&worker.crypto`, and deinitialize the reader before the worker.
     crypto: ?*Crypto = null,
     /// Users whose messages are left out. Set it before each `poll`, which copies it.
@@ -3300,12 +3331,15 @@ pub const Reader = struct {
     }
 
     /// Frees `arena`, which has `options.ignored`.
-    fn run(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize, pinned_min_pos: ?i64, options: ReadOptions, arena: std.heap.ArenaAllocator) ?ReadResult {
+    fn run(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize, pinned_min_pos: ?i64, options: ReadOptions, arena: std.heap.ArenaAllocator, wake: Wake) ?ReadResult {
         defer {
             var owned = arena;
             owned.deinit();
         }
-        defer self.done.store(true, .release);
+        defer {
+            self.done.store(true, .release);
+            wake.call();
+        }
         return read(io, key, id, offline, limit, pinned_min_pos, options) catch null;
     }
 
@@ -3365,7 +3399,7 @@ pub const Reader = struct {
         const ignored = try Action.clone(arena.allocator(), self.ignored);
         const allowed = try Action.clone(arena.allocator(), self.moderators);
         const shares = try Action.clone(arena.allocator(), self.shares);
-        return io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos, ReadOptions{ .crypto = self.crypto, .filter = self.filter, .ignored = ignored, .moderators = allowed, .shares = shares }, arena.* });
+        return io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos, ReadOptions{ .crypto = self.crypto, .filter = self.filter, .ignored = ignored, .moderators = allowed, .shares = shares }, arena.*, self.wake });
     }
 
     pub fn deinit(self: *Reader, io: std.Io) void {
@@ -3374,7 +3408,7 @@ pub const Reader = struct {
             res.messages.deinit();
         };
         self.messages.deinit();
-        self.* = .{ .crypto = self.crypto, .filter = self.filter };
+        self.* = .{ .crypto = self.crypto, .filter = self.filter, .wake = self.wake };
     }
 };
 
