@@ -408,6 +408,46 @@ test "two hidden accounts that end at once are both told of" {
     try expectEqual(null, app.accounts.current().farewell);
 }
 
+test "accounts that lost the connection come back by themselves, hidden or not, each in its own time" {
+    var app: App = undefined;
+    try app.startBoth();
+    defer app.deinit();
+    const Lost = struct {
+        fn all(a: *App, _: void) bool {
+            for (a.accounts.slots.items) |state| if (state.workspace.worker.reconnect_at == null) return false;
+            return true;
+        }
+        /// Nothing but the timer wakes the window up then.
+        fn idle(a: *App, _: void) bool {
+            if (!all(a, {})) return false;
+            const next = a.tester.ctx.frame_in orelse return false;
+            return !a.tester.ctx.animating and next > 5 and next <= 30;
+        }
+        fn none(a: *App, _: void) bool {
+            for (a.accounts.slots.items) |state| if (!state.workspace.worker.ready or state.workspace.worker.isConnectionLost()) return false;
+            return true;
+        }
+    };
+    for ([_]Text{ alice, bob }) |user| app.slot(user).workspace.worker.offline = true;
+    // The syncs that ran are over then.
+    try app.wait("the first plans", {}, Lost.all);
+    // As after a long time without a network.
+    for ([_]Text{ alice, bob }) |user| {
+        const worker = &app.slot(user).workspace.worker;
+        worker.ready = false;
+        worker.reconnects = 9;
+        worker.reconnect_at = null;
+    }
+    try app.wait("an idle window", {}, Lost.idle);
+    const plans = [_]std.Io.Timestamp{ app.slot(alice).workspace.worker.reconnect_at.?, app.slot(bob).workspace.worker.reconnect_at.? };
+    try expect(plans[0].nanoseconds != plans[1].nanoseconds);
+    try expect(app.tester.hasText("Offline. Rooms show what is stored on this device."));
+    for ([_]Text{ alice, bob }) |user| app.slot(user).workspace.worker.reconnect_at = .now(io, .awake);
+    try app.wait("the connections", {}, Lost.none);
+    app.frame();
+    try expect(!app.tester.hasText("Offline. Rooms show what is stored on this device."));
+}
+
 test "the keyring on another try gives no account a second slot" {
     var app: App = undefined;
     try app.startBoth();

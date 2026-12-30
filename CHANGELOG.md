@@ -4,10 +4,12 @@
 
 - Releases have an installer for Windows, which needs no administrator and offers Zatrix for `matrix:` links. The program has an icon and a version now.
 - Rooms and messages stored on this device show at once when Zatrix starts, not only after the server has answered. Until it has, nothing is sent. If the session was ended meanwhile, the rooms go away again and the sign-in or another account shows, as before.
+- Zatrix reconnects by itself after the network was gone, also in a hidden window and for the accounts that are not on the screen. It tries again after a second at first and at most every 30 seconds, and **Retry** still tries at once. Messages that you wrote offline are sent then. A message that failed still waits for **Retry**, or for the next one that you send.
 - Pictures, read receipts, typing and presence no longer wait up to 30 seconds after a start or a reconnect when nothing new happened in your rooms.
 - Releases have a `.deb` for Debian 12, Ubuntu 22.04 and later, and an `.rpm` for Fedora, and a `.flatpak` for the others, beside the archives.
 - On macOS, releases hold `Zatrix.app` instead of a bare binary. It has an icon, desktop notifications and opens `matrix:` links. The program is in `Zatrix.app/Contents/MacOS/zatrix`.
 - On Linux, the desktop file of Zatrix offers it for `matrix:` links in browsers and other programs.
+- The window stays quick with thousands of rooms: typing, scrolling and the quick switcher no longer slow down with the length of the room list, also in a large Space.
 - Zatrix runs once for each data folder. Starting it again brings the window that is open to the front and hands over a link from the command line. If the running one does not answer within 10 seconds, the second start ends with an error and leaves the data alone. `--preview` and `--components` are not affected.
 - Rows of the room list have a bell and three dots while you point at them. The menu of a room has switches for **Favourited** and **Low priority**, and **Move to** for the sections.
 - Make sections of your own with **New section…** in the three dots above the room list, rename or delete them, and drag rooms and sections where you want them. A section without rooms is kept on this device only.
@@ -17,6 +19,7 @@
 - The page of a Space uses the whole width.
 - Direct messages notify you also if your homeserver sent no rule for them, encrypted or not.
 - Rooms with encryption can have a picture, which is not encrypted itself, and a new room can get one at once. Who can join changes only after you confirm it.
+- A new message, a typing notice or an action no longer makes Zatrix read all members of all rooms again, which took over half a second in accounts with hundreds of large rooms.
 - Saving an edit without text asks whether to delete the message.
 - **Report a bug & Feedback** in your card and the settings. No build has an address for it yet, so nothing is sent.
 - Photos no longer stop the window while you scroll: they are decoded in the background, at the size they are shown. One that turns out to be damaged says so in its place.

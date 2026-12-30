@@ -327,9 +327,97 @@ fn Snapshot(comptime T: type) type {
         }
     };
 }
-/// Joined rooms and invites of one sync position, in one arena.
+/// A part of the snapshots that several of them share. It never changes. The worker and the UI thread each
+/// hold it as often as they use it, and whoever lets go last frees it.
+const Piece = struct {
+    holders: std.atomic.Value(usize) = .init(1),
+    arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa),
+    /// What this one points into.
+    base: ?*Piece = null,
+    value: union(enum) {
+        none,
+        members: Members,
+        room: struct { room: Room, is_space: bool },
+        /// Points into the pieces of these Spaces, which every snapshot with it holds too.
+        spaces: []const Space,
+    } = .none,
+
+    const Members = struct { list: []const RoomMember, avatars: std.StringHashMapUnmanaged(Text) };
+
+    fn create() error{OutOfMemory}!*Piece {
+        const self = try gpa.create(Piece);
+        self.* = .{};
+        return self;
+    }
+
+    fn hold(self: *Piece) *Piece {
+        _ = self.holders.fetchAdd(1, .monotonic);
+        return self;
+    }
+
+    fn release(self: *Piece) void {
+        if (self.holders.fetchSub(1, .acq_rel) != 1) return;
+        if (self.base) |base| base.release();
+        self.arena.deinit();
+        gpa.destroy(self);
+    }
+};
+
+/// The pieces that are still true for the store of the client. A missing one is read again.
+const Pieces = struct {
+    /// By the index in the store, which never drops a room.
+    rooms: std.ArrayList(Known) = .empty,
+    spaces: ?*Piece = null,
+
+    const Known = struct { members: ?*Piece = null, room: ?*Piece = null };
+
+    /// Call this for every batch that the store applied, before the next snapshot.
+    pub fn forget(self: *Pieces, store: *const matrix.SyncStore, changes: matrix.SyncStore.Changes) void {
+        for (changes.account_data) |write| {
+            // What `buildRoom` reads of it. The rest is read for each snapshot.
+            if (!std.mem.eql(u8, write.key.event_type, "m.push_rules") and !std.mem.eql(u8, write.key.event_type, "m.direct")) continue;
+            for (self.rooms.items) |*known| self.dropRoom(known);
+        }
+        for (changes.rooms) |change| {
+            const index = store.rooms.getIndex(change.room_id) orelse continue;
+            if (index >= self.rooms.items.len) continue;
+            const known = &self.rooms.items[index];
+            self.dropRoom(known);
+            const same_members = !change.resets_state and for (change.state) |write| {
+                if (std.mem.eql(u8, write.key.event_type, "m.room.member")) break false;
+            } else true;
+            if (!same_members) drop(&known.members);
+        }
+    }
+
+    fn dropRoom(self: *Pieces, known: *Known) void {
+        const piece = known.room orelse return;
+        // The tree of a Space depends on no other room than Spaces.
+        if (piece.value.room.is_space) drop(&self.spaces);
+        drop(&known.room);
+    }
+
+    fn drop(slot: *?*Piece) void {
+        if (slot.*) |piece| piece.release();
+        slot.* = null;
+    }
+
+    pub fn deinit(self: *Pieces) void {
+        drop(&self.spaces);
+        for (self.rooms.items) |*known| {
+            drop(&known.room);
+            drop(&known.members);
+        }
+        self.rooms.deinit(gpa);
+        self.* = .{};
+    }
+};
+
+/// Joined rooms and invites of one sync position.
 const Rooms = struct {
     arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa),
+    /// Hold what `items` and `spaces` point into. The list is in `arena`.
+    pieces: std.ArrayList(*Piece) = .empty,
     items: []const Room = &.{},
     invites: []const Invite = &.{},
     spaces: []const Space = &.{},
@@ -342,6 +430,7 @@ const Rooms = struct {
     moderation_focus_id: u64 = 0,
 
     pub fn deinit(self: *Rooms) void {
+        for (self.pieces.items) |piece| piece.release();
         self.arena.deinit();
         self.* = .{};
     }
@@ -815,6 +904,8 @@ pub const Worker = struct {
             },
             offline: struct {
                 outbox_changed: bool = false,
+                /// How long the server asked to wait.
+                retry_after_ms: u64 = 0,
             },
             storage_failed,
             session_invalid: Text,
@@ -860,8 +951,8 @@ pub const Worker = struct {
     };
 
     const WorkContext = struct {
-        /// `std.Io.Threaded` of Zig 0.17.1 allocates 8 bytes too few for a result that is aligned more
-        /// than the arguments, depending on their size.
+        // `std.Io.Threaded` of Zig 0.17.1 reserves too little for a result that is aligned more strictly
+        // than the arguments of its job, and the result then overwrites what follows.
         root: Text align(@alignOf(WorkResult)),
         session: *Session,
         store: SecretStore,
@@ -875,6 +966,7 @@ pub const Worker = struct {
         reconcile_needed: bool,
         sync_retried_after_refresh: bool = false,
         refresh: bool = false,
+        hold_outbox: bool = false,
         commands: std.ArrayList(PendingCommand) = .empty,
         actions: std.ArrayList(Action) = .empty,
         sync_update: ?matrix.SyncClient.Update = null,
@@ -886,6 +978,8 @@ pub const Worker = struct {
     oauth: ?session_mod.OAuth = null,
     http: ?matrix.HttpClient = null,
     client: ?matrix.SyncClient = null,
+    /// Of the store of `client`. Used by work steps only.
+    pieces: Pieces = .{},
     last_key: ?OwnedCacheKey = null,
     done: std.atomic.Value(bool) = .init(false),
     active_job: ActiveJob = .none,
@@ -910,6 +1004,9 @@ pub const Worker = struct {
     // Single-owner (UI thread only): updated solely in `retry()` and `applyWorkResult()`.
     outbox_dirty: bool = true,
     retry_requested: bool = false,
+    /// The worker reconnected by itself after a message failed. The failed one waits for Retry, or for
+    /// the next message, and those behind it keep their order.
+    outbox_held: bool = false,
     rooms: Rooms = .{},
     /// Syncs applied to `rooms`.
     syncs: u64 = 0,
@@ -934,6 +1031,12 @@ pub const Worker = struct {
     ready: bool = false,
     loaded: bool = false,
     offline: bool = false,
+    /// Attempts to reconnect since the last sync or Retry.
+    reconnects: u8 = 0,
+    /// When the next one starts. Set by the first poll that finds the worker offline.
+    reconnect_at: ?std.Io.Timestamp = null,
+    /// The server asked to wait at least this long.
+    server_delay_ms: u64 = 0,
     storage_failed: bool = false,
     verified: bool = true,
     invalid_reason: ?Text = null,
@@ -999,7 +1102,7 @@ pub const Worker = struct {
     /// again.
     pub fn expireCalls(self: *Worker, now_ms: u64) ?u64 {
         var next: ?u64 = null;
-        // The rooms are in the arena of this worker.
+        // The list is in the arena of this snapshot. What the rooms point to is shared, and stays as it is.
         for (@constCast(self.rooms.items)) |*room| if (room.call) |*call| {
             if ((call.ends_ms orelse continue) <= now_ms) {
                 var roster = Rtc.rosterOf(gpa, call.members, now_ms) catch continue;
@@ -1095,10 +1198,52 @@ pub const Worker = struct {
         self.verified = false;
     }
 
+    /// Also true while an attempt to reconnect runs, when `offline` is not set, so that what tells the
+    /// user does not come and go with each one.
+    pub fn isConnectionLost(self: *const Worker) bool {
+        return self.offline or self.reconnects > 0;
+    }
+
+    /// Seconds until `poll` has to run to reconnect. Null if nothing is planned.
+    pub fn reconnectIn(self: *const Worker, io: std.Io) ?f32 {
+        if (!self.offline or self.storage_failed or self.invalid_reason != null) return null;
+        const at = self.reconnect_at orelse return 1;
+        const left = std.Io.Timestamp.now(io, .awake).durationTo(at).toMilliseconds();
+        return @as(f32, @floatFromInt(@max(left, 50))) / std.time.ms_per_s;
+    }
+
+    /// Plans the next attempt to reconnect, or returns true once it is due. The random part keeps
+    /// accounts and devices from asking all at once.
+    fn startReconnect(self: *Worker, io: std.Io) bool {
+        const now = std.Io.Timestamp.now(io, .awake);
+        const at = self.reconnect_at orelse {
+            var random: u64 = undefined;
+            io.random(std.mem.asBytes(&random));
+            const policy: matrix.RetryPolicy = .{ .initial_delay_ms = 1000, .max_delay_ms = 30_000 };
+            const delay_ms = @min(@max(policy.backoffDelayMs(self.reconnects, random), self.server_delay_ms), std.time.ms_per_day);
+            self.server_delay_ms = 0;
+            self.reconnect_at = now.addDuration(.fromMilliseconds(@intCast(delay_ms)));
+            return false;
+        };
+        if (now.nanoseconds < at.nanoseconds) return false;
+        self.reconnect_at = null;
+        self.reconnects +|= 1;
+        self.offline = false;
+        // One that waits for the keys was never sent.
+        if (self.outbox_failure) |failure| if (failure.kind != .crypto_unavailable) {
+            self.outbox_held = true;
+        };
+        return true;
+    }
+
     pub fn retry(self: *Worker) void {
         self.offline = false;
+        self.reconnects = 0;
+        self.reconnect_at = null;
+        self.server_delay_ms = 0;
         self.storage_failed = false;
         self.outbox_dirty = true;
+        self.outbox_held = false;
         self.sync_retried_after_refresh = false;
         self.outbox_failure = null;
         self.crypto.retry();
@@ -1125,6 +1270,7 @@ pub const Worker = struct {
             .transaction_id = transaction_id,
         } });
         self.next_request_id += 1;
+        if (!self.isConnectionLost()) self.outbox_held = false;
         return request_id;
     }
 
@@ -1302,125 +1448,193 @@ pub const Worker = struct {
         return .done;
     }
 
-    fn snapshotRooms(self: *const Worker, io: std.Io) !Rooms {
-        const now_ms: u64 = @intCast(@max(0, std.Io.Clock.real.now(io).toMilliseconds()));
-        const sync_client = &self.client.?;
-        var result: Rooms = .{};
-        errdefer result.deinit();
-        const a = result.arena.allocator();
-        var list: std.ArrayList(Room) = .empty;
-        var invites: std.ArrayList(Invite) = .empty;
-        var spaces: std.ArrayList(Space) = .empty;
-        var rules_arena: std.heap.ArenaAllocator = .init(gpa);
-        defer rules_arena.deinit();
-        const rules = try PushRules.ruleset(rules_arena.allocator(), &sync_client.store);
-        result.ignored = try Ignored.list(a, &sync_client.store);
-        result.packs = try Emotes.everywhere(a, &sync_client.store);
-        const direct = try Direct.rooms(rules_arena.allocator(), &sync_client.store);
-        var iter = sync_client.store.rooms.iterator();
-        while (iter.next()) |entry| {
-            if (entry.value_ptr.membership == .invite) {
-                const id = try a.dupe(u8, entry.key_ptr.*);
-                const found = try invite(a, entry.value_ptr, id, sync_client.session.user_id);
-                if (!Ignored.has(result.ignored, found.inviter orelse "")) try invites.append(a, found);
-            }
-            if (entry.value_ptr.membership != .join) continue;
-            const id = try a.dupe(u8, entry.key_ptr.*);
-            const encrypted = Crypto.isEncrypted(entry.value_ptr);
-            var avatars: std.StringHashMapUnmanaged(Text) = .empty;
-            const members = try extractMembers(a, entry.value_ptr, &avatars);
-            const member_count = @max(entry.value_ptr.joined_member_count, @as(u64, members.len));
-            const other = direct.get(id);
-            const peer: Peer = if (other) |user| try directPeer(a, entry.value_ptr, user) else .{};
-            const tags = try RoomActions.tags(a, entry.value_ptr);
-            var room: Room = .{
-                .id = id,
-                .title = try givenTitle(a, entry.value_ptr) orelse peer.name orelse try title(a, entry.value_ptr, id),
-                .aliases = try aliasesOf(a, entry.value_ptr),
-                .topic = try topicOf(a, entry.value_ptr),
-                .direct_user = if (other) |user| try a.dupe(u8, user) else null,
-                .direct_left = peer.left,
-                .encrypted = encrypted,
-                .notification_count = entry.value_ptr.notification_count,
-                .highlight_count = entry.value_ptr.highlight_count,
-                .joined_member_count = member_count,
-                .notify_mode = if (rules) |r| PushRules.mode(r, id) else null,
-                .members = members,
-                .avatars = avatars,
-                .pinned_event_ids = try extractPinnedEventIds(a, entry.value_ptr),
-                .moderators = try moderators(a, entry.value_ptr, members),
-                .favourite = tags.favourite,
-                .favourite_order = tags.favourite_order,
-                .low_priority = tags.low_priority,
-                .tags = tags.custom,
-                .avatar_url = try avatarUrl(a, entry.value_ptr),
-                .marked_unread = try RoomActions.isMarkedUnread(entry.value_ptr),
-                .tombstone = try tombstone(a, entry.value_ptr),
-                .predecessor = try predecessorOf(a, entry.value_ptr),
-                .packs = try Emotes.ofRoom(a, entry.value_ptr, id),
-                .shares = try Locations.ofRoom(a, entry.value_ptr),
-            };
-            const is_space = try isSpace(entry.value_ptr);
-            // The first event says what a room is, and any but a Space can have a call.
-            if (!is_space and entry.value_ptr.stateEvent("m.room.create", "") != null) {
-                const state, const summary = try Rtc.readState(a, entry.value_ptr, sync_client.session.user_id, sync_client.session.device_id orelse "", now_ms);
-                room.is_call = try isCallRoom(entry.value_ptr);
-                room.call = state;
-                room.rtc = room.callSummary(summary);
-            }
-            if (is_space) {
-                // ponytail: one walk per space, O(spaces x tree). Cache by sync position if accounts with many spaces lag.
-                var tree = try matrix.spaces.walk(gpa, &sync_client.store, id, .{ .max_depth = max_space_depth });
-                defer tree.deinit();
-                var below: std.array_hash_map.String(void) = .empty;
-                var children: std.ArrayList(SpaceChild) = .empty;
-                for (tree.nodes[1..]) |node| {
-                    if (std.mem.eql(u8, node.room_id, id)) continue;
-                    const child = try a.dupe(u8, node.room_id);
-                    try below.put(a, child, {});
-                    if (node.depth == 1) try children.append(a, .{
-                        .id = child,
-                        .order = if (node.link.?.order) |order| try a.dupe(u8, order) else null,
-                        .suggested = node.link.?.suggested,
-                    });
-                }
-                try spaces.append(a, .{
-                    .id = id,
-                    .title = room.title,
-                    .avatar_url = room.avatar_url,
-                    .room = room,
-                    .reachable = below.keys(),
-                    .children = children.items,
-                    .favourite = room.favourite,
-                    .favourite_order = room.favourite_order,
-                    .can_add = try mayAdd(entry.value_ptr, sync_client.session.user_id),
-                });
-                continue;
-            }
-            try list.append(a, room);
+    /// What rooms take from the account data.
+    const AccountRules = struct {
+        arena: std.heap.ArenaAllocator = .init(gpa),
+        rules: ?matrix.push_rules.Ruleset = null,
+        direct: std.StringHashMapUnmanaged(Text) = .empty,
+
+        fn read(self: *AccountRules, store: *const matrix.SyncStore) !void {
+            self.rules = try PushRules.ruleset(self.arena.allocator(), store);
+            self.direct = try Direct.rooms(self.arena.allocator(), store);
         }
-        std.mem.sort(Room, list.items, {}, struct {
-            fn less(_: void, x: Room, y: Room) bool {
-                return std.ascii.lessThanIgnoreCase(x.title, y.title);
+    };
+
+    fn buildMembers(stored: *const matrix.SyncStore.Room) !*Piece {
+        const piece: *Piece = try .create();
+        errdefer piece.release();
+        var avatars: std.StringHashMapUnmanaged(Text) = .empty;
+        const list = try extractMembers(piece.arena.allocator(), stored, &avatars);
+        piece.value = .{ .members = .{ .list = list, .avatars = avatars } };
+        return piece;
+    }
+
+    /// Reads only `stored`, `account`, the clock and the session. Whatever else it is given to read has to
+    /// be in `Pieces.forget` too.
+    fn buildRoom(room_id: Text, stored: *const matrix.SyncStore.Room, members_piece: *Piece, account: *const AccountRules, session: *const Session, now_ms: u64) !*Piece {
+        const piece: *Piece = try .create();
+        errdefer piece.release();
+        piece.base = members_piece.hold();
+        const members = members_piece.value.members;
+        const a = piece.arena.allocator();
+        const id = try a.dupe(u8, room_id);
+        const other = account.direct.get(id);
+        const peer: Peer = if (other) |user| try directPeer(a, stored, user) else .{};
+        const tags = try RoomActions.tags(a, stored);
+        var room: Room = .{
+            .id = id,
+            .title = try givenTitle(a, stored) orelse peer.name orelse try title(a, stored, id),
+            .aliases = try aliasesOf(a, stored),
+            .topic = try topicOf(a, stored),
+            .direct_user = if (other) |user| try a.dupe(u8, user) else null,
+            .direct_left = peer.left,
+            .encrypted = Crypto.isEncrypted(stored),
+            .notification_count = stored.notification_count,
+            .highlight_count = stored.highlight_count,
+            .joined_member_count = @max(stored.joined_member_count, members.list.len),
+            .notify_mode = if (account.rules) |r| PushRules.mode(r, id) else null,
+            .members = members.list,
+            .avatars = members.avatars,
+            .pinned_event_ids = try extractPinnedEventIds(a, stored),
+            .moderators = try moderators(a, stored, members.list),
+            .favourite = tags.favourite,
+            .favourite_order = tags.favourite_order,
+            .low_priority = tags.low_priority,
+            .tags = tags.custom,
+            .avatar_url = try avatarUrl(a, stored),
+            .marked_unread = try RoomActions.isMarkedUnread(stored),
+            .tombstone = try tombstone(a, stored),
+            .predecessor = try predecessorOf(a, stored),
+            .packs = try Emotes.ofRoom(a, stored, id),
+            .shares = try Locations.ofRoom(a, stored),
+        };
+        const is_space = try isSpace(stored);
+        // The first event says what a room is, and any but a Space can have a call.
+        if (!is_space and stored.stateEvent("m.room.create", "") != null) {
+            const state, const summary = try Rtc.readState(a, stored, session.user_id, session.device_id orelse "", now_ms);
+            room.is_call = try isCallRoom(stored);
+            room.call = state;
+            room.rtc = room.callSummary(summary);
+        }
+        piece.value = .{ .room = .{ .room = room, .is_space = is_space } };
+        return piece;
+    }
+
+    /// Time alone can change who is in a call.
+    fn isTimed(piece: *const Piece, stored: *const matrix.SyncStore.Room) bool {
+        const call = piece.value.room.room.call orelse return false;
+        return call.ends_ms != null or stored.sticky.items.len > 0;
+    }
+
+    /// The piece of each joined Space has to be there.
+    fn buildSpaces(client: *const matrix.SyncClient, known: []const Pieces.Known) !*Piece {
+        const piece: *Piece = try .create();
+        errdefer piece.release();
+        const a = piece.arena.allocator();
+        var spaces: std.ArrayList(Space) = .empty;
+        for (client.store.rooms.values(), known) |*stored, pieces| {
+            const found = (pieces.room orelse continue).value.room;
+            if (!found.is_space) continue;
+            const room = found.room;
+            const id = room.id;
+            // ponytail: one walk per space, O(spaces x tree). Cache by sync position if accounts with many spaces lag.
+            var tree = try matrix.spaces.walk(gpa, &client.store, id, .{ .max_depth = max_space_depth });
+            defer tree.deinit();
+            var below: std.array_hash_map.String(void) = .empty;
+            var children: std.ArrayList(SpaceChild) = .empty;
+            for (tree.nodes[1..]) |node| {
+                if (std.mem.eql(u8, node.room_id, id)) continue;
+                const child = try a.dupe(u8, node.room_id);
+                try below.put(a, child, {});
+                if (node.depth == 1) try children.append(a, .{
+                    .id = child,
+                    .order = if (node.link.?.order) |order| try a.dupe(u8, order) else null,
+                    .suggested = node.link.?.suggested,
+                });
             }
-        }.less);
+            try spaces.append(a, .{
+                .id = id,
+                .title = room.title,
+                .avatar_url = room.avatar_url,
+                .room = room,
+                .reachable = below.keys(),
+                .children = children.items,
+                .favourite = room.favourite,
+                .favourite_order = room.favourite_order,
+                .can_add = try mayAdd(stored, client.session.user_id),
+            });
+        }
         std.mem.sort(Space, spaces.items, {}, Space.isBefore);
         for (spaces.items, 0..) |*space, index| {
             space.top_level = for (spaces.items, 0..) |other, other_index| {
                 if (other_index != index and other.contains(space.id) and (!space.contains(other.id) or other_index < index)) break false;
             } else true;
         }
+        piece.value = .{ .spaces = spaces.items };
+        return piece;
+    }
+
+    fn snapshotRooms(self: *Worker, io: std.Io) !Rooms {
+        return self.snapshotRoomsAt(@intCast(@max(0, std.Io.Clock.real.now(io).toMilliseconds())));
+    }
+
+    /// Reads only the rooms again whose piece is gone.
+    pub fn snapshotRoomsAt(self: *Worker, now_ms: u64) !Rooms {
+        const client = &self.client.?;
+        const store = &client.store;
+        const pieces = &self.pieces;
+        var result: Rooms = .{};
+        errdefer result.deinit();
+        const a = result.arena.allocator();
+        var list: std.ArrayList(Room) = .empty;
+        var invites: std.ArrayList(Invite) = .empty;
+        var account: AccountRules = .{};
+        defer account.arena.deinit();
+        var has_account = false;
+        result.ignored = try Ignored.list(a, store);
+        result.packs = try Emotes.everywhere(a, store);
+        try pieces.rooms.appendNTimes(gpa, .{}, store.rooms.count() - pieces.rooms.items.len);
+        // One more for the Spaces.
+        try result.pieces.ensureTotalCapacityPrecise(a, store.rooms.count() + 1);
+        try list.ensureTotalCapacityPrecise(a, store.rooms.count());
+        for (store.rooms.keys(), store.rooms.values(), pieces.rooms.items) |room_id, *stored, *known| {
+            if (stored.membership == .invite) {
+                const found = try invite(a, stored, try a.dupe(u8, room_id), client.session.user_id);
+                if (!Ignored.has(result.ignored, found.inviter orelse "")) try invites.append(a, found);
+            }
+            if (stored.membership != .join) continue;
+            if (known.room) |piece| if (isTimed(piece, stored)) pieces.dropRoom(known);
+            const piece = known.room orelse piece: {
+                if (!has_account) try account.read(store);
+                has_account = true;
+                if (known.members == null) known.members = try buildMembers(stored);
+                const piece = try buildRoom(room_id, stored, known.members.?, &account, client.session, now_ms);
+                if (piece.value.room.is_space) Pieces.drop(&pieces.spaces);
+                known.room = piece;
+                break :piece piece;
+            };
+            result.pieces.appendAssumeCapacity(piece.hold());
+            if (!piece.value.room.is_space) list.appendAssumeCapacity(piece.value.room.room);
+        }
+        if (pieces.spaces == null) pieces.spaces = try buildSpaces(client, pieces.rooms.items);
+        result.pieces.appendAssumeCapacity(pieces.spaces.?.hold());
+        std.mem.sort(Room, list.items, {}, struct {
+            fn less(_: void, x: Room, y: Room) bool {
+                return std.ascii.lessThanIgnoreCase(x.title, y.title);
+            }
+        }.less);
         result.items = list.items;
         result.invites = invites.items;
-        result.spaces = spaces.items;
+        result.spaces = pieces.spaces.?.value.spaces;
         if (self.moderation_focus) |*focus| {
-            result.moderation = try Moderation.snapshot(a, &sync_client.store, sync_client.session.user_id, focus.request.focus_moderation);
+            result.moderation = try Moderation.snapshot(a, store, client.session.user_id, focus.request.focus_moderation);
             result.moderation_focus_id = focus.id;
         }
         return result;
     }
 
-    fn dropClient(self: *Worker) void {
+    pub fn dropClient(self: *Worker) void {
+        self.pieces.deinit();
         if (self.client) |*client| client.deinit();
         self.client = null;
     }
@@ -1564,7 +1778,11 @@ pub const Worker = struct {
                 self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
                 return null;
             },
-            .offline => return self.goOffline(save_status.*),
+            .offline => |retry_after_ms| {
+                var stopped = self.goOffline(save_status.*);
+                stopped.kind.offline.retry_after_ms = retry_after_ms;
+                return stopped;
+            },
             .invalid => return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status.*),
         }
     }
@@ -1579,7 +1797,10 @@ pub const Worker = struct {
                 self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
             },
         }
-        return if (verified == .offline) self.goOffline(save_status.*) else null;
+        if (verified != .offline) return null;
+        var stopped = self.goOffline(save_status.*);
+        stopped.kind.offline.retry_after_ms = verified.offline.retry_after_ms;
+        return stopped;
     }
 
     /// Without the cache.
@@ -1667,7 +1888,7 @@ pub const Worker = struct {
                         }
                         ctx.outbox_report = .{ .finished = failure };
                         self.dropClient();
-                        return .{ .kind = .{ .offline = .{ .outbox_changed = outbox_changed } }, .save_status = save_status.* };
+                        return .{ .kind = .{ .offline = .{ .outbox_changed = outbox_changed, .retry_after_ms = failure.retry_after_ms.? } }, .save_status = save_status.* };
                     },
                 }
             }
@@ -1890,6 +2111,8 @@ pub const Worker = struct {
     }
 
     fn workStep(self: *Worker, io: std.Io, ctx: *WorkContext) WorkResult {
+        // First, as the store has the batch already, however this step ends.
+        if (ctx.sync_update) |*update| if (self.client) |*client| self.pieces.forget(&client.store, update.changes);
         var save_status: SaveStatus = .unchanged;
         var outbox_dirty_update: FlagUpdate = .unchanged;
         var reconcile_needed_update: FlagUpdate = .unchanged;
@@ -2061,7 +2284,7 @@ pub const Worker = struct {
                 return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status);
             }
             self.dropClient();
-            return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
+            return .{ .kind = .{ .offline = .{ .retry_after_ms = Action.Failure.from(reason, io).retry_after_ms orelse 0 } }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
         }
 
         // Refresh is serialized inside the work phase so it never overlaps `SyncClient.next` or `sendText`.
@@ -2072,7 +2295,7 @@ pub const Worker = struct {
             }
             if (self.flushCrypto(io, ctx, &save_status)) |result| break :blk result;
             if (self.runActions(io, ctx, &db, &save_status)) |result| break :blk result;
-            break :blk self.flushOutbox(io, &db, ctx, &save_status);
+            break :blk if (ctx.hold_outbox) null else self.flushOutbox(io, &db, ctx, &save_status);
         };
         if (stopped) |res| {
             var owned = res;
@@ -2247,12 +2470,16 @@ pub const Worker = struct {
                 if (r.synced) self.syncs += 1;
                 self.loaded = true;
                 self.verified = r.verified;
-                if (r.synced) self.ready = true;
+                if (r.synced) {
+                    self.ready = true;
+                    self.reconnects = 0;
+                }
                 return true;
             },
             .offline => |o| {
                 const was_offline = self.offline;
                 self.offline = true;
+                self.server_delay_ms = o.retry_after_ms;
                 self.ready = false;
                 self.sync_retried_after_refresh = false;
                 return !was_offline or o.outbox_changed or typing_changed;
@@ -2381,10 +2608,11 @@ pub const Worker = struct {
                     const result = job.await(io);
                     self.active_job = .none;
                     if (self.applySyncPollResult(result, false)) changed = true;
-                } else if (self.commands.items.len > 0 or self.actions.items.len > 0 or self.refresh_needed) {
+                } else if (self.commands.items.len > 0 or self.actions.items.len > 0 or self.refresh_needed or self.retry_requested) {
                     // Only the pure `/sync` long-poll future can be cancelled by UI commands.
                     const result = job.cancel(io);
                     self.active_job = .none;
+                    self.retry_requested = false;
                     if (self.applySyncPollResult(result, true)) changed = true;
                 } else {
                     return false;
@@ -2431,7 +2659,7 @@ pub const Worker = struct {
             return changed;
         }
 
-        if (self.offline and self.loaded) return changed;
+        if (self.offline and self.loaded and !self.startReconnect(io)) return changed;
 
         const need_proactive_refresh = s.refresh_token != null and session_mod.shouldRefreshProactively(io, self.token_expires_at);
         // Do not include `reconcile_needed` here: if outbox cleanup fails persistently, `/sync`
@@ -2467,6 +2695,7 @@ pub const Worker = struct {
                 .reconcile_needed = self.reconcile_needed,
                 .sync_retried_after_refresh = self.sync_retried_after_refresh,
                 .refresh = refresh,
+                .hold_outbox = self.outbox_held,
                 .actions = moved_actions,
                 .sync_failure = moved_failure,
             } }) catch {
