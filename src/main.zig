@@ -1181,6 +1181,7 @@ test {
     _ = @import("spellcheck_test.zig");
     _ = @import("timeline_test.zig");
     _ = @import("conversation_test.zig");
+    _ = @import("sidebars_test.zig");
     _ = @import("thumbnails_test.zig");
     _ = @import("media_player_test.zig");
     _ = @import("playback_test.zig");
@@ -4932,7 +4933,7 @@ test "a lock marks what is encrypted, and nothing says that a room is not" {
     try std.testing.expect(textRect(&tester, "Encrypted", main_area) == null);
     try std.testing.expect(labelRect(&tester, "Encrypted", main_area) != null);
     // The panel has one too.
-    try std.testing.expect(labelRect(&tester, "Encrypted", 1000) != null);
+    try std.testing.expect(labelRect(&tester, "Encrypted", 1300 - design.space.thread_panel) != null);
 
     state.workspace.main_view = .space_overview;
     tester.ctx.changed = true;

@@ -18,6 +18,7 @@ const OwnDevices = @import("OwnDevices.zig");
 const Verification = @import("Verification.zig");
 const PushRules = @import("../client/PushRules.zig");
 const Sections = @import("Sections.zig");
+const Sidebars = @import("Sidebars.zig");
 const CallSettings = @import("CallSettings.zig");
 const Spellcheck = @import("Spellcheck.zig");
 const shortcuts = @import("../shortcuts.zig");
@@ -159,6 +160,7 @@ encrypted_link_previews: bool = false,
 sections: Sections.Choices = .{},
 /// The room list is narrower and has a single line for each room.
 compact_sidebar: bool = false,
+sidebars: Sidebars.Choices = .{},
 /// The filters over the room list are shown.
 list_filters: bool = true,
 themes: Palette.Saved = .{},
@@ -194,6 +196,7 @@ pub const Choices = struct {
     encrypted_link_previews: bool = false,
     sections: Sections.Choices = .{},
     compact_sidebar: bool = false,
+    sidebars: Sidebars.Choices = .{},
     list_filters: bool = true,
     themes: Palette.Saved = .{},
     calls: CallSettings.Choices = .{},
@@ -415,6 +418,7 @@ fn viewReset(self: *Settings, c: *ui.Context, sys: design.System, preset: *usize
         preset.* = 0;
         custom.resetAppearance();
         self.compact_sidebar = false;
+        self.sidebars = .{};
         self.part = null;
         self.saved_notice = true;
         question.closed = true;

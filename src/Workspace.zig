@@ -51,6 +51,7 @@ const Profile = @import("ui/Profile.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Home = @import("ui/Home.zig");
 const Settings = @import("ui/Settings.zig");
+const Sidebars = @import("ui/Sidebars.zig");
 const EncryptionSetup = @import("ui/EncryptionSetup.zig");
 const Devices = @import("ui/Devices.zig");
 const OwnDevices = @import("ui/OwnDevices.zig");
@@ -402,6 +403,7 @@ side_panel_open: bool = false,
 /// The same panel as a page over the conversation, in a window too narrow for both.
 side_page: bool = false,
 /// How wide the messages can be, as of the last frame.
+sidebars: Sidebars = .{},
 column_w: f32 = std.math.floatMax(f32),
 side_panel_tab: SideTab = .details,
 /// The last frame drew the members in the side panel.
@@ -3514,29 +3516,22 @@ fn viewSpacesRail(
     if (design.railButton(c, "rail-add-space", .plus, null, self.create.is_open and self.create.kind == .space, 0, true, sys, sys.t("New Space"))) self.create.open(c, .space, null);
 }
 
-fn sidebarWidth(self: *const Workspace, c: *const ui.Context) f32 {
-    return if (self.settings.compact_sidebar) 232 else if (c.size.w < 1100) 256 else design.space.sidebar_default;
+fn sideWidths(self: *const Workspace, c: *const ui.Context) Sidebars.Widths {
+    return .of(self.settings.sidebars, c.size.w, self.settings.compact_sidebar, self.customization.font_scale);
 }
 
 /// The space at each side of the messages and the composer, at least `least`.
 fn readingMargin(self: *const Workspace, c: *const ui.Context, least: f32) f32 {
-    const around = if (c.size.w < design.space.compact_breakpoint) 0 else design.space.rail + self.sidebarWidth(c) + if (self.sidePlace(c) == .beside) self.sidePanelWidth(c) else 0;
+    const widths = self.sideWidths(c);
+    const around = if (c.size.w < design.space.compact_breakpoint) 0 else design.space.rail + widths.list + if (self.sidePlace(c) == .beside) widths.panel else 0;
     return @max(least, @round((c.size.w - around - design.space.reading_max) / 2));
-}
-
-fn sidePanelWidth(self: *const Workspace, c: *const ui.Context) f32 {
-    const is_wide = self.side_panel_tab == .threads or self.side_panel_tab == .files;
-    const width = if (is_wide and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
-    // Larger text needs more of it, first of all the tabs.
-    return @round(width * std.math.clamp(self.customization.font_scale, 1, 1.25));
 }
 
 /// Where the side panel is: beside the conversation, over a part of it, or in its place.
 fn sidePlace(self: *const Workspace, c: *const ui.Context) enum { closed, beside, over, page } {
     if (c.size.w < design.space.compact_breakpoint) return if (self.side_page) .page else .closed;
     if (!self.side_panel_open) return .closed;
-    const left = c.size.w - design.space.rail - self.sidebarWidth(c) - self.sidePanelWidth(c);
-    return if (left >= design.space.conversation_min) .beside else .over;
+    return if (self.sideWidths(c).is_beside) .beside else .over;
 }
 
 fn openSide(self: *Workspace, c: *ui.Context, tab: SideTab) void {
@@ -3652,12 +3647,13 @@ fn viewSidePanel(
 ) void {
     const tk = sys.tokens;
     const place = self.sidePlace(c);
-    if (place == .beside) design.vLine(c, tk.outline_variant);
+    const widths = self.sideWidths(c);
+    if (place != .page) self.sidebars.handle(c, sys, .panel, widths, &self.settings.sidebars);
     // What is behind a page cannot be reached with Tab.
     if (place == .page) c.focusable_ids.clearRetainingCapacity();
     ui.key(c, "ws-side-panel");
     var panel = ui.div(c).column().hFull().bg(tk.surface_low);
-    panel = if (place == .page) panel.wFull() else panel.w(self.sidePanelWidth(c));
+    panel = if (place == .page) panel.wFull() else panel.w(widths.panel);
     if (place != .beside) panel = panel.occlude();
     if (place == .over) panel = panel.border(tk.outline_variant).borderW(1).shadowLg();
     defer panel.end();
@@ -5207,14 +5203,14 @@ fn viewPages(
         design.vLine(c, tk.outline_variant);
     }
 
-    // B. Conversation Sidebar (232px-280px desktop, full width single-pane on compact when no room selected)
+    // B. Conversation Sidebar (as wide as the user likes on the desktop, full width single-pane on compact when no room selected)
     const show_sidebar = if (compact)
         (self.main_view == .timeline and (!self.show_room or active == null))
     else
-        true;
+        !self.settings.sidebars.is_list_hidden;
     if (show_sidebar) {
         ui.key(c, "ws-side");
-        const side_w: f32 = if (compact) c.size.w else self.sidebarWidth(c);
+        const side_w: f32 = if (compact) c.size.w else self.sideWidths(c).list;
         const side = ui.div(c).column().w(side_w).hFull().bg(tk.surface_low);
         defer side.end();
 
@@ -5377,7 +5373,7 @@ fn viewPages(
         }
         if (compact) return;
     }
-    if (!compact) design.vLine(c, tk.outline_variant);
+    if (!compact and show_sidebar) self.sidebars.handle(c, system, .list, self.sideWidths(c), &self.settings.sidebars);
 
     // Screens that take the place of the timeline
     switch (self.main_view) {
