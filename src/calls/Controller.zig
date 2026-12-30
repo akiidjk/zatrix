@@ -284,7 +284,7 @@ fn take(self: *Controller, event: MediaEngine.Event) void {
             .screen => i18n.mark("The screen is not shared."),
         },
         .track_added => |track| {
-            if (self.tracks.items.len < max_tracks) self.tracks.append(gpa, .{ .id = track.track, .session = track.session, .kind = track.kind, .is_local = track.is_local }) catch {};
+            if (self.tracks.items.len < max_tracks) self.tracks.append(gpa, .{ .id = track.track, .session = track.session, .kind = if (track.is_local) track.kind else self.call.kindOf(track.stream, track.kind), .is_local = track.is_local }) catch {};
         },
         .track_removed => |gone| for (self.tracks.items, 0..) |*track, index| if (track.id == gone.track) {
             if (track.lease) |*lease| lease.release();
@@ -318,6 +318,14 @@ pub fn title(self: *const Controller) Text {
         if (std.mem.eql(u8, room.id, self.call.room_id)) return room.title;
     };
     return self.call.peer;
+}
+
+/// The picture of that room, which for a chat of two is the one of the other person.
+pub fn avatarUrl(self: *const Controller) ?Text {
+    const env = self.env orelse return null;
+    return for (env.worker.rooms.items) |room| {
+        if (std.mem.eql(u8, room.id, self.call.room_id)) break room.avatar_url;
+    } else null;
 }
 
 /// The newest picture of a kind, of the call or of the preview.

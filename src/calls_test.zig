@@ -475,6 +475,25 @@ test "a held call goes on as muted as it was" {
     try testing.expect(!b.call.remote_muted);
 }
 
+test "a voice call is never answered with pictures, and gets them later with a new offer" {
+    var line: Line = .{};
+    defer line.deinit();
+    const a = try line.join(alice, "party-a");
+    const b = try line.join(bob, "party-b");
+    try a.place("call-m", false);
+    try line.settle();
+    try b.accept(true);
+    try testing.expect(!b.call.camera_on and !b.fake.session.?.camera and !b.fake.session.?.video);
+    try line.wait(1000);
+    try testing.expectEqual(.active, b.call.state);
+    try testing.expectEqual(0, b.fake.count(.create_offer));
+    try b.call.setCamera(true);
+    try b.obey();
+    try line.wait(1000);
+    try testing.expectEqual(1, b.fake.count(.create_offer));
+    try testing.expect(b.fake.session.?.camera and a.fake.trackOf(.camera, false) != null);
+}
+
 test "without a camera the call goes on, and without a microphone it does not" {
     var line: Line = .{};
     defer line.deinit();
@@ -522,6 +541,31 @@ test "a shared screen that stops is gone at once" {
     try line.wait(1000);
     try testing.expectEqual(null, b.fake.trackOf(.screen, false));
     try testing.expectEqual(.active, a.call.state);
+}
+
+test "what the peer says about its streams decides which video is the screen" {
+    var line: Line = .{};
+    defer line.deinit();
+    const a = try line.join(alice, "party-a");
+    const b = try line.join(bob, "party-b");
+    try a.place("call-m", false);
+    try line.settle();
+    try b.accept(false);
+    try line.wait(1000);
+    const meta = ",\"sdp_stream_metadata\":{\"cam\":{\"purpose\":\"m.usermedia\",\"video_muted\":false}";
+    try deliver(a, bob, "sdp_stream_metadata_changed", "party-b", meta ++ "}");
+    try testing.expect(a.call.remote_screen_off);
+    try testing.expectEqual(.screen, a.call.kindOf("unknown", .screen));
+    try deliver(a, bob, "sdp_stream_metadata_changed", "party-b", meta ++ ",\"desk\":{\"purpose\":\"m.screenshare\"}}");
+    try testing.expect(!a.call.remote_screen_off and !a.call.remote_camera_off);
+    // Whatever order they came in.
+    try testing.expectEqual(.screen, a.call.kindOf("desk", .camera));
+    try testing.expectEqual(.camera, a.call.kindOf("cam", .screen));
+    try testing.expectEqual(.camera, a.call.kindOf("", .camera));
+    try testing.expectEqual(.microphone, a.call.kindOf("cam", .microphone));
+    // The last picture must not stay on the screen.
+    try deliver(a, bob, "sdp_stream_metadata_changed", "party-b", meta ++ "}");
+    try testing.expect(a.call.remote_screen_off);
 }
 
 test "a lost connection is restarted, and given up after a while" {

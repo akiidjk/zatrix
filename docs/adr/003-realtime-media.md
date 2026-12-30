@@ -20,6 +20,9 @@ Accepted on 2026-12-27 for the contract. Since 2026-12-29 direct calls on Linux 
 7. **Devices are listed without opening them**: microphones and speakers by miniaudio, cameras by asking V4L2 what each `/dev/video*` can do. So the list works without GStreamer too, and no light of a camera goes on. A camera is named after `/dev/v4l/by-id`, so it is found again on another port. **Refresh devices** lists again.
 8. **A relay alone is asked for in two places.** `webrtcbin` gets the policy, and `src/calls/Sdp.zig` also takes every other candidate and address out of what leaves the helper.
 
+9. **A shared screen on Linux comes from the desktop portal.** `src/calls/ScreenPortal.zig` asks `org.freedesktop.portal.ScreenCast` over GDBus, loaded with `dlopen`, and `pipewiresrc` of GStreamer reads the pictures. The desktop has the dialog, so Zatrix learns only of what the user picked. The question has a thread of its own, and mute and hangup go on meanwhile. The end of the share closes the session of the portal, and with it the sign of the desktop. If X11 has no such portal, `ximagesrc` takes the whole screen, but never after the user refused, and never under Wayland. Without both, and on macOS and Windows, the user hears that nothing is shared.
+10. **The screen is a video of its own**, beside that of the camera, in the stream `zatrix-screen`. The peer agrees to it once in a call, with a new offer. Which video of the peer is its screen follows from `sdp_stream_metadata`, and the helper only guesses. A share that stops leaves its part of the description, so the metadata also says that it is over.
+
 ## What was turned down
 
 - WebRTC linked into the app: a crash or a takeover would have the access token and the keys of the user.
@@ -32,8 +35,9 @@ Accepted on 2026-12-27 for the contract. Since 2026-12-29 direct calls on Linux 
 - **Call rooms have no media.** `NativeEngine` refuses `connect_sfu`, so Join in any room of three or more ends with "This version of Zatrix cannot connect to group calls yet." The lobby, who is in the call, and the preview work.
 - Not tried yet: a call with Element or over a real TURN server, and one with a real camera and microphone at both ends. The tests connect two helpers on one computer with made up sound and pictures.
 - `webrtcbin` cannot restart ICE, so a call does not survive a change of the network. Two offers at the same time are left to `DirectCall`, as it can hardly take one back.
-- No shared screen: that needs the desktop portal and PipeWire. The user hears that it is not possible.
-- Hold stops the capture and the playback here, and does not tell the peer. The rate of the video is fixed at 1.2 Mbit/s.
+- The shared screen was tried by hand with a stand-in for the portal and a private PipeWire 1.6.12. Not tried yet: the portals of GNOME, KDE and wlroots, `ximagesrc`, and a screen shared with or by Element. macOS and Windows have none, and the sound of the screen is not sent.
+- PipeWire waits up to 30 seconds for a desktop that agrees to share and then sends nothing. The commands of the call wait with it.
+- Hold stops the capture and the playback here, and does not tell the peer. A shared screen is still captured, but not sent, as the desktop would ask again. The rate of the video is fixed at 1.2 Mbit/s, and at 2 Mbit/s for the screen.
 - The oldest GStreamer that works is not known.
 - Shared memory exists for Linux only. macOS and Windows need their own way.
 - The sandbox of the helper, which has to allow sockets and devices.
