@@ -1317,7 +1317,8 @@ fn colorChip(self: *Moderation, c: *ui.Context, sys: design.System, label: Text,
     const edit = &(self.role_edit orelse return);
     const is_chosen = edit.color == color;
     ui.key(c, c.print("role-color:{?x}", .{color}));
-    const chip = ui.div(c).row().px(10).py(6).gap(6).itemsCenter().rounded(sys.radius).bg(if (is_chosen) tk.surface_high else tk.surface_low).border(if (is_chosen) sys.theme.accent else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
+    const chip = ui.div(c).row().px(10).py(6).gap(6).itemsCenter().rounded(sys.radius).bg(if (is_chosen) tk.surface_high else tk.surface_low).border(if (is_chosen) tk.outline else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
+    if (is_chosen) design.icon(c, .check_circle, 13, sys.theme.text);
     roleDot(c, sys, color);
     ui.text(c, label, .{ .size = sys.size(.label), .weight = if (is_chosen) .semibold else .medium });
     chip.end();
