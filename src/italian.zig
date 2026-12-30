@@ -216,6 +216,7 @@ pub const texts = .{
     .@"Nothing matches the search and the filters." = "Niente corrisponde alla ricerca e ai filtri.",
     .@"Clear filters" = "Cancella filtri",
     .@"Loading rooms…" = "Caricamento delle stanze…",
+    .@"No rooms yet. Drag one here." = "Vuota. Trascina qui una stanza.",
     .@"No rooms yet" = "Ancora nessuna stanza",
     .@"Join a room or write to someone, and it shows here." = "Entra in una stanza o scrivi a qualcuno: comparirà qui.",
     .@"Storage unavailable" = "Archivio non disponibile",

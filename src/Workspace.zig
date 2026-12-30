@@ -491,6 +491,8 @@ create: Create = .{},
 room_menu: RoomMenu = .{},
 /// The dialog for a new section of the room list.
 sections: Sections = .{},
+/// During a drag, how far the list was moved to make up for the sections that are only there then.
+drag_shift: ?f32 = null,
 /// The room whose row had the keyboard last, by `Dragged.payloadOf`. Dialogs give it back.
 list_focus: u64 = 0,
 create_menu: CreateMenu = .{},
@@ -2888,6 +2890,62 @@ fn keptRows(self: *const Workspace, c: *ui.Context, shown: []const *const Inbox.
     return kept.items;
 }
 
+/// A section as the list has it now.
+const Part = struct {
+    section: Section,
+    rooms: []const *const Inbox.Room,
+    /// Of the rows that show.
+    heights: []const f32,
+    /// In place of rows.
+    hint: ?Text,
+    /// From the top of what the list holds.
+    y: f32,
+    /// It would take what is dragged.
+    fits: bool,
+    /// It is there for the drag only.
+    is_passing: bool,
+
+    const hint_height = 26;
+
+    fn height(self: Part) f32 {
+        return heading_height + LongList.heightOf(self.heights, list_gap) + @as(f32, if (self.hint != null) hint_height + list_gap else 0);
+    }
+};
+
+/// How far the list can scroll with sections that end at `y`, with the gap after them.
+fn listEnd(c: *ui.Context, list: ui.Div, y: f32) f32 {
+    const rect = c.rects.get(list.id()) orelse return 0;
+    return @max(0, y - list_gap + c.node(list.index).style.padding.bottom - rect.h);
+}
+
+/// Keeps the rows where they are when a drag brings and takes sections, and goes on at the edges.
+fn scrollForDrag(self: *Workspace, c: *ui.Context, list: ui.Div, parts: []const Part, y: f32, active: ?ui.DragActive, is_dragging: bool) void {
+    const before = c.scroll.get(list.id()) orelse 0;
+    var offset = before;
+    if (is_dragging and self.drag_shift == null) {
+        var shift: f32 = 0;
+        for (parts) |part| if (part.is_passing and part.y < offset + shift) {
+            shift += part.height() + list_gap;
+        };
+        self.drag_shift = shift;
+        offset += shift;
+    } else if (!is_dragging) if (self.drag_shift) |shift| {
+        self.drag_shift = null;
+        offset -= shift;
+    };
+    if (active) |drag| if (c.rects.get(list.id())) |rect| if (rect.contains(drag.point)) {
+        const edge = 28;
+        const speed: f32 = if (drag.point.y < rect.y + edge) -360 else if (drag.point.y > rect.y + rect.h - edge) 360 else 0;
+        const end = listEnd(c, list, y);
+        const next = std.math.clamp(offset + speed * @min(c.dt, 0.1), 0, end);
+        if (speed != 0 and next != offset) {
+            offset = next;
+            c.frameIn(0);
+        }
+    };
+    if (offset != before) ui.setScrollOffset(c, list.id(), .y, @max(0, offset));
+}
+
 /// Every part of the room list that is there now, in order, each with its rooms.
 fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.Div, rooms: []const Inbox.Room, shown: []const *const Inbox.Room, space: ?Inbox.Space, is_live: bool) void {
     const tk = sys.tokens;
@@ -2899,7 +2957,6 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     // Where something new starts, those sections are there without a room too.
     const is_whole = can_drag and !self.isFiltered();
     const tags = Sections.customTags(c.alloc(), rooms, &self.settings.sections) catch &.{};
-    const Part = struct { section: Section, rooms: []const *const Inbox.Room, heights: []const f32, fits: bool };
     var parts: std.ArrayList(Part) = .empty;
     const heights = c.alloc().alloc(f32, shown.len) catch return;
     const sizes: design.RoomRowSizes = .of(c, sys, self.settings.compact_sidebar);
@@ -2907,8 +2964,8 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
         const row = self.roomRow(c, sys, room.*, is_live);
         height.* = sizes.height(row) + 2 * self.rowPadding(row);
     }
-    var total = heightAbove(c, list);
-    const top = total orelse 0;
+    const above = heightAbove(c, list);
+    var y = above orelse 0;
     var next: usize = 0;
     for (self.settings.sections.all()) |kind| for (if (kind == .custom) tags else &[_]Text{""}) |tag| {
         const section: Section = .{ .kind = kind, .tag = tag };
@@ -2916,66 +2973,102 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
         while (next < shown.len and Section.of(shown[next].*).eql(section)) next += 1;
         const fits = if (dragged) |what| what.fits(section) else false;
         // A Space has only rooms to add, and the user's own sections are not about one Space.
-        const stays = is_whole and switch (kind) {
-            .rooms => true,
-            .direct => space == null,
-            .custom => space == null and self.settings.sections.isCreated(tag),
+        const stays = switch (kind) {
+            .rooms => is_whole,
+            .direct => is_whole and space == null,
+            // Also while there is no connection.
+            .custom => is_live and !self.isFiltered() and space == null and self.settings.sections.isCreated(tag),
             .favourites, .low_priority => false,
         };
-        if (next == first and !stays and !(fits and dragged.? == .room)) continue;
-        const part: Part = .{ .section = section, .rooms = shown[first..next], .heights = if (self.isFolded(section)) &.{} else heights[first..next], .fits = fits };
-        parts.append(c.alloc(), part) catch return;
-        if (total) |*sum| sum.* += heading_height + LongList.heightOf(part.heights, list_gap) + list_gap;
+        const is_empty = next == first;
+        if (is_empty and !stays and !(fits and dragged.? == .room)) continue;
+        const is_folded = self.isFolded(section);
+        parts.append(c.alloc(), .{
+            .section = section,
+            .rooms = shown[first..next],
+            .heights = if (is_folded) &.{} else heights[first..next],
+            // The whole list says so itself if it has no room.
+            .hint = if (!is_empty or !stays or is_folded) null else switch (kind) {
+                .custom => if (can_drag) sys.t("No rooms yet. Drag one here.") else sys.t("No rooms yet"),
+                .direct => if (shown.len > 0) sys.t("No direct messages yet") else null,
+                .rooms => if (shown.len > 0) sys.t("No rooms yet") else null,
+                .favourites, .low_priority => null,
+            },
+            .y = y,
+            .fits = fits,
+            .is_passing = is_empty and !stays,
+        }) catch return;
+        y += parts.items[parts.items.len - 1].height() + list_gap;
     };
+    self.scrollForDrag(c, list, parts.items, y, if (dragged != null) active else null, dragged != null);
+    const scrolled = c.scroll.get(list.id()) orelse 0;
     // Layout keeps the offset within the list, which can be shorter than in the last frame.
-    const from = @min(c.scroll.get(list.id()) orelse 0, @max(0, (total orelse 0) - c.size.h));
+    const from = if (above == null) 0 else @min(scrolled, @max(0, y - c.size.h));
+    const offset = @min(scrolled, listEnd(c, list, y));
     const keep = self.keptRows(c, shown);
-    var dropped: ?struct { what: Dragged, on: Section } = null;
-    var y = top;
+    var target: ?Part = null;
     var first: usize = 0;
     for (parts.items) |part| {
         const section = part.section;
         ui.key(c, c.print("section-box:{t}:{s}", .{ section.kind, section.tag }));
-        var box = ui.div(c).column().wFull().gap(list_gap).rounded(sys.radius).border(tk.surface_low.alpha(0)).borderW(1);
+        const box = ui.div(c).column().wFull().gap(list_gap);
         defer box.end();
-        if (part.fits and list_rect.contains(c.input.mouse)) if (c.rects.get(box.id())) |rect| {
-            if (ui.dropTarget(c, rect) != null) dropped = .{ .what = dragged.?, .on = section };
-            if (rect.contains(c.input.mouse)) box = box.bg(sys.theme.accent.alpha(0.14)).border(sys.theme.accent);
-        };
+        if (part.fits and list_rect.contains(c.input.mouse)) {
+            const top = list_rect.y + part.y - offset;
+            // Up to the next one, so that no place between them takes nothing.
+            if (c.input.mouse.y >= top and c.input.mouse.y < top + part.height() + list_gap) target = part;
+        }
         self.viewSection(c, sys, section, part.rooms, is_live);
-        const rows_top = y + heading_height + list_gap;
+        if (part.hint) |hint| {
+            const line = ui.div(c).row().wFull().h(Part.hint_height).px(20).itemsCenter();
+            ui.text(c, hint, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+            line.end();
+        }
+        const rows_top = part.y + heading_height + list_gap;
         var rows: LongList = .{
             .heights = part.heights,
             .gap = list_gap,
             // An unknown height above the rows leaves none out.
-            .from = if (total == null) 0 else from - rows_top,
-            .to = if (total == null) std.math.inf(f32) else from + c.size.h - rows_top,
+            .from = if (above == null) 0 else from - rows_top,
+            .to = if (above == null) std.math.inf(f32) else from + c.size.h - rows_top,
             .keep = keep,
             .first = first,
         };
         while (rows.next(c)) |index| self.viewRoomRow(c, sys, part.rooms[index].*, is_live);
         first += part.rooms.len;
-        y += heading_height + LongList.heightOf(part.heights, list_gap) + list_gap;
     }
-    if (dropped) |drop| {
-        switch (drop.what) {
-            .section => |kind| self.settings.sections.place(kind, drop.on.kind),
-            .room => |room| self.moveTo(c, room, drop.on),
+    if (target) |part| {
+        if (ui.dropTarget(c, list_rect) != null) {
+            switch (dragged.?) {
+                .section => |kind| self.settings.sections.place(kind, part.section.kind),
+                .room => |room| self.moveTo(c, room, part.section),
+            }
+            c.changed = true;
         }
-        c.changed = true;
+        // Over the rows, which are opaque, and no further than the list.
+        const x = list_rect.x + 6;
+        const w = list_rect.w - 12;
+        const end = list_rect.y + list_rect.h;
+        ui.key(c, "drop-place");
+        switch (dragged.?) {
+            .room => {
+                const top = @max(list_rect.y, list_rect.y + part.y - offset);
+                const bottom = @min(end, list_rect.y + part.y - offset + part.height());
+                ui.div(c).fixed().offset(x, top).w(w).h(@max(0, bottom - top)).layer(1).rounded(sys.radius).bg(sys.theme.accent.alpha(0.14)).border(sys.theme.accent).borderW(1).end();
+            },
+            // All of the user's own sections move as one.
+            .section => |kind| {
+                const goes_up = self.settings.sections.isBefore(part.section, .{ .kind = kind });
+                var edge = part.y;
+                for (parts.items) |other| if (other.section.kind == part.section.kind) {
+                    edge = if (goes_up) @min(edge, other.y - list_gap) else @max(edge, other.y + other.height());
+                };
+                ui.div(c).fixed().offset(x, std.math.clamp(list_rect.y + edge - offset, list_rect.y, @max(list_rect.y, end - 2))).w(w).h(2).layer(1).bg(sys.theme.accent).end();
+            },
+        }
     }
     const what = dragged orelse return;
     const at = (active orelse return).point;
-    // Near an edge, the list goes on.
-    const edge = 28;
-    if (list_rect.contains(at)) {
-        const step: f32 = if (at.y < list_rect.y + edge) -6 else if (at.y > list_rect.y + list_rect.h - edge) 6 else 0;
-        const offset = c.scroll.get(list.id()) orelse 0;
-        if (step != 0) {
-            ui.setScrollOffset(c, list.id(), .y, @max(0, offset + step));
-            c.frameIn(0);
-        }
-    }
     ui.key(c, "list-drag");
     const ghost = ui.div(c).fixed().offset(at.x + 12, at.y + 8).layer(20).row().h(28).maxW(220).px(10).gap(6).itemsCenter().rounded(sys.radius).bg(tk.surface_highest).border(sys.theme.accent).borderW(1).shadowLg();
     defer ghost.end();
@@ -3030,7 +3123,9 @@ fn viewRoomRow(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox
         .timeline, .search, .media_files => true,
         .home, .notifications, .space_overview, .invite => false,
     };
-    const row = ui.div(c).row().wFull().itemsCenter().rounded(sys.radius).clip().bg(if (is_open) tk.surface_high else if (current) tk.surface else tk.surface_low).hover(tk.surface_high);
+    const row = ui.div(c).row().wFull().itemsCenter().rounded(sys.radius).clip().bg(if (is_open) tk.surface_high else if (current) tk.surface else tk.surface_low);
+    // While something is dragged, only its place lights up.
+    if (ui.dragging(c) == null) _ = row.hover(tk.surface_high);
     if (is_open) design.selectedMark(c, sys);
     defer {
         row.end();
@@ -3076,7 +3171,8 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
     const row = ui.div(c).row().wFull().h(heading_height).itemsCenter().gap(6);
     defer row.end();
     {
-        const heading = ui.div(c).row().grow().minW(0).h(24).px(4).itemsCenter().gap(4).rounded(sys.radius).hover(tk.surface_high).control();
+        const heading = ui.div(c).row().grow().minW(0).h(24).px(4).itemsCenter().gap(4).rounded(sys.radius).control();
+        if (ui.dragging(c) == null) _ = heading.hover(tk.surface_high);
         defer heading.end();
         ui.access.describe(c, heading.index, .{ .role = .button, .label = c.print("{s} {s}, {d}", .{ if (is_folded) sys.t("Show") else sys.t("Fold"), sys.tr(section.label()), rooms.len }) });
         design.icon(c, if (is_folded) .chevron_right else .chevron_down, 12, tk.on_surface_variant);
@@ -3128,9 +3224,16 @@ fn setTag(self: *Workspace, c: *const ui.Context, change: Inbox.Action.SetTag) v
         self.setNotice(self.herePlace(c), .failed, self.t("Could not change the section."));
 }
 
+/// The user's own section that the room is taken out of stays, also when it was made on another device.
+fn keepSection(self: *Workspace, room: Inbox.Room) void {
+    const section: Section = .of(room);
+    if (section.kind == .custom) _ = self.settings.sections.create(section.tag);
+}
+
 /// Puts the room in the section, and out of those that would hide it there.
 fn moveTo(self: *Workspace, c: *const ui.Context, room: Inbox.Room, section: Section) void {
     if (section.eql(.of(room))) return;
+    self.keepSection(room);
     switch (section.kind) {
         // Its own sections wait for when it is none of these anymore.
         .favourites => return self.setPriority(c, room.id, room, .favourite, true),
@@ -3150,6 +3253,7 @@ fn setPriority(self: *Workspace, c: *const ui.Context, id: Text, room: ?Inbox.Ro
     const favourite = Inbox.RoomActions.favourite_tag;
     const low = Inbox.RoomActions.low_priority_tag;
     if (on) if (room) |r| {
+        self.keepSection(r);
         if (priority == .low and r.favourite) self.setTag(c, .{ .room_id = id, .tag = favourite, .on = false });
         if (priority == .favourite and r.low_priority) self.setTag(c, .{ .room_id = id, .tag = low, .on = false });
     };
