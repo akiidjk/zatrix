@@ -12,6 +12,7 @@ const Workspace = @import("Workspace.zig");
 const App = @import("moderation_test.zig").App;
 const contracts = @import("calls/RtcContracts.zig");
 const rtc_rooms_test = @import("rtc_rooms_test.zig");
+const polls_test = @import("polls_test.zig");
 const io = std.testing.io;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -248,6 +249,10 @@ const Screen = enum {
     manage_permissions,
     manage_requests,
     manage_banned,
+    manage_packs,
+    manage_pack_edit,
+    manage_pack_removal,
+    manage_pack_new,
     invite,
     header_menu,
     composer_menu,
@@ -258,7 +263,7 @@ const Screen = enum {
 
     fn needsServer(self: Screen) bool {
         return switch (self) {
-            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_banned, .invite, .composer_menu, .member_card, .message_menu, .spelling, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .rename_section, .delete_section, .poll, .location, .live_location, .export_chat, .report, .threads, .new_message, .sign_out, .add_email, .add_phone, .link_device, .link_code, .call_room, .call_messages => true,
+            .manage_general, .manage_advanced, .manage_members, .manage_permissions, .manage_requests, .manage_banned, .manage_packs, .manage_pack_edit, .manage_pack_removal, .manage_pack_new, .invite, .composer_menu, .member_card, .message_menu, .spelling, .emoji_picker, .custom_emoji, .stickers, .room_menu, .leave, .new_section, .rename_section, .delete_section, .poll, .location, .live_location, .export_chat, .report, .threads, .new_message, .sign_out, .add_email, .add_phone, .link_device, .link_code, .call_room, .call_messages => true,
             else => false,
         };
     }
@@ -363,6 +368,27 @@ const Screen = enum {
                 ws.profile_card.open(c);
             },
             .manage_banned => ws.manage(id, .banned),
+            .manage_packs, .manage_pack_edit, .manage_pack_removal, .manage_pack_new => {
+                ws.manage(id, .packs);
+                // Who may change them is read first.
+                for (0..400) |_| {
+                    c.changed = true;
+                    t.settle(0.1);
+                    if (ws.moderation.state() != null and (t.hasText("New pack…") or t.hasText("Nuovo pacchetto…"))) break;
+                    std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
+                }
+                const names: []const Text = switch (self) {
+                    .manage_pack_edit => &.{ "Change sprout", "Modifica sprout" },
+                    .manage_pack_removal => &.{ "Remove sprout", "Rimuovi sprout" },
+                    .manage_pack_new => &.{ "New pack…", "Nuovo pacchetto…" },
+                    else => &.{},
+                };
+                for (names) |name| if (polls_test.find(t, name)) |element| {
+                    // A low window may have to scroll there.
+                    c.focus = element.id;
+                    t.key(.enter);
+                };
+            },
             .member_card => ws.moderation.open(c, bob),
             .call_room, .call_messages => {
                 ws.pending_select = std.heap.c_allocator.dupe(u8, call_room) catch null;
@@ -439,6 +465,10 @@ test "every control of a room, its settings and the dialogs over it has a name, 
     ws.spelling.opener = dictionary.opener();
     try rtc_rooms_test.addRoom(&app, call_room, false, "{\"room_version\":\"11\",\"type\":\"org.matrix.msc3401.call\"}", "{\"name\":\"Planning\"}");
     try app.waitText("Planning");
+    try app.hub.setState(room, "im.ponies.room_emotes", "", alice, "{\"images\":{\"sprout\":{\"url\":\"mxc://matrix.test/a\"}}}");
+    ws.manage(room, .packs);
+    try app.waitText(":sprout:");
+    Screen.away(ws, t, room);
     var found: usize = 0;
     for (std.enums.values(i18n.Locale)) |locale| {
         ws.settings.language = if (locale == .en) .en else .it;
@@ -449,6 +479,9 @@ test "every control of a room, its settings and the dialogs over it has a name, 
                 screen.show(ws, t);
                 if (screen == .call_room) try expect(ws.rtc.?.session.isIn(call_room));
                 if (screen == .spelling) try expect(ws.spelling.is_shown);
+                if (screen == .manage_pack_edit) try expect(ws.pack_editor.form == .picture);
+                if (screen == .manage_pack_removal) try expect(ws.pack_editor.form == .removal);
+                if (screen == .manage_pack_new) try expect(ws.pack_editor.form == .new);
                 var name: [64]u8 = undefined;
                 found += try audit(t, try std.fmt.bufPrint(&name, "{t} {t} {d}", .{ screen, locale, size[0] }), locale);
                 Screen.away(ws, t, room);

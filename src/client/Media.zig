@@ -300,6 +300,7 @@ fn execute(self: *Media, slot: *Slot, job: Job) anyerror!?Outcome {
         .save_media => |r| try self.save(a, slot, job, r.source, r.path, r.overwrite),
         .send_media => |*r| try self.upload(a, slot, job, r),
         .set_avatar => |r| try setAvatar(a, slot, job, r.path),
+        .change_pack => |r| try addToPack(a, slot, job, r),
         .set_room_avatar => |r| try setRoomAvatar(a, slot, job, r.room_id, r.path),
         else => unreachable,
     };
@@ -479,10 +480,11 @@ fn smaller(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, source: ev
     return if (picture.w * 2 < wanted.width and picture.h * 2 < wanted.height) null else outcome;
 }
 
-const Uploaded = union(enum) { uri: matrix.MxcUri, failed: Outcome };
+const Uploaded = union(enum) { picture: struct { uri: matrix.MxcUri, content_type: Text, bytes: Text, size: ?ui.Size }, failed: Outcome };
 
 /// Uploads a picture for everyone to see, never encrypted and without the name of the file.
-fn uploadPicture(a: std.mem.Allocator, slot: *Slot, job: Job, path: Text) !Uploaded {
+/// With `measure`, only one that can be drawn, whose size is then known.
+fn uploadPicture(a: std.mem.Allocator, slot: *Slot, job: Job, path: Text, measure: bool) !Uploaded {
     const io = job.io;
     if (job.offline) return .{ .failed = refuse(.offline) };
     var bytes: Text = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(ImageCache.max_entry_bytes)) catch |err| return switch (err) {
@@ -493,16 +495,23 @@ fn uploadPicture(a: std.mem.Allocator, slot: *Slot, job: Job, path: Text) !Uploa
     // Other clients read fewer formats.
     if (try Picture.toPng(a, io, bytes)) |converted| bytes = converted.png;
     const content_type = ImageCache.contentType(bytes) orelse return .{ .failed = refuse(.file) };
+    const size: ?ui.Size = if (measure) size: {
+        const memory = std.heap.page_allocator;
+        // Longer sides are not told as they are, but their ratio stays.
+        const picture = ui.decodeImage(memory, bytes, 4096) catch return .{ .failed = refuse(.file) };
+        defer picture.deinit(memory);
+        break :size .{ .w = @floatFromInt(picture.w), .h = @floatFromInt(picture.h) };
+    } else null;
     var reader: std.Io.Reader = .fixed(bytes);
     return switch (try matrix.media.upload(job.http, a, &slot.session, &reader, bytes.len, .{ .content_type = content_type, .progress = slot.callback() })) {
-        .uploaded => |uri| if (matrix.MxcUri.parse(uri)) |parsed| .{ .uri = parsed } else |_| .{ .failed = refuse(.invalid_response) },
+        .uploaded => |uri| if (matrix.MxcUri.parse(uri)) |parsed| .{ .picture = .{ .uri = parsed, .content_type = content_type, .bytes = bytes, .size = size } } else |_| .{ .failed = refuse(.invalid_response) },
         .failed => |reason| .{ .failed = .{ .failed = .from(reason, io) } },
     };
 }
 
 fn setAvatar(a: std.mem.Allocator, slot: *Slot, job: Job, path: Text) !Outcome {
-    const uri = switch (try uploadPicture(a, slot, job, path)) {
-        .uri => |uri| uri,
+    const uri = switch (try uploadPicture(a, slot, job, path, false)) {
+        .picture => |picture| picture.uri,
         .failed => |outcome| return outcome,
     };
     return switch (try matrix.profile.set(job.http, a, &slot.session, .{ .avatar_url = uri }, .{})) {
@@ -511,10 +520,24 @@ fn setAvatar(a: std.mem.Allocator, slot: *Slot, job: Job, path: Text) !Outcome {
     };
 }
 
+fn addToPack(a: std.mem.Allocator, slot: *Slot, job: Job, change: Inbox.PackChange) !Outcome {
+    const picture = switch (try uploadPicture(a, slot, job, change.edit.add.path, true)) {
+        .picture => |picture| picture,
+        .failed => |outcome| return outcome,
+    };
+    return Inbox.PackChange.run(job.io, a, job.http, &slot.session, change, .{
+        .url = picture.uri.bytes,
+        .mimetype = picture.content_type,
+        .size = picture.bytes.len,
+        .w = @intFromFloat(picture.size.?.w),
+        .h = @intFromFloat(picture.size.?.h),
+    });
+}
+
 fn setRoomAvatar(a: std.mem.Allocator, slot: *Slot, job: Job, room_id: Text, path: Text) !Outcome {
     if (job.offline) return refuse(.offline);
-    const uri = switch (try uploadPicture(a, slot, job, path)) {
-        .uri => |uri| uri,
+    const uri = switch (try uploadPicture(a, slot, job, path, false)) {
+        .picture => |picture| picture.uri,
         .failed => |outcome| return outcome,
     };
     const content = try std.json.Stringify.valueAlloc(a, .{ .url = uri.bytes }, .{});

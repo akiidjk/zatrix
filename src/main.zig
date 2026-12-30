@@ -1158,6 +1158,7 @@ test {
     _ = @import("client/RichText.zig");
     _ = @import("client/Emotes.zig");
     _ = @import("rich_messages_test.zig");
+    _ = @import("packs_test.zig");
     _ = @import("receipts_spoilers_report_test.zig");
     _ = @import("encryption_test.zig");
     _ = @import("client/BrowserAuth.zig");

@@ -755,6 +755,13 @@ fn roomRequest(self: *TestHomeserver, method: Text, user: Text, device: Text, pa
         for (self.events.items) |event| {
             if (std.mem.eql(u8, event.transaction_id, transaction_id)) return reply(a, .{ .event_id = event.value.object.get("event_id").? });
         }
+        // Nobody gets the content any more, not even whoever has not seen the event yet.
+        for (self.events.items) |*event| {
+            if (!std.mem.eql(u8, event.value.object.get("event_id").?.string, redacts)) continue;
+            event.value.object = try event.value.object.clone(a);
+            try event.value.object.put(a, "content", .{ .object = .empty });
+            try event.value.object.put(a, "unsigned", try toValue(a, .{ .redacted_because = .{ .type = "m.room.redaction", .sender = user } }));
+        }
         const event_id = try std.fmt.allocPrint(a, "$event{d}", .{self.events.items.len});
         try self.events.append(a, .{ .room = room.id, .transaction_id = transaction_id, .value = try toValue(a, .{
             .type = "m.room.redaction",
@@ -881,7 +888,9 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
             var value = event.value;
             if (std.mem.startsWith(u8, event.transaction_id, device) and event.transaction_id[device.len] == '/') {
                 value.object = try value.object.clone(a);
-                try value.object.put(a, "unsigned", try toValue(a, .{ .transaction_id = event.transaction_id[device.len + 1 ..] }));
+                var unsigned: ObjectMap = if (value.object.get("unsigned")) |known| try known.object.clone(a) else .empty;
+                try unsigned.put(a, "transaction_id", .{ .string = event.transaction_id[device.len + 1 ..] });
+                try value.object.put(a, "unsigned", .{ .object = unsigned });
             }
             try timeline.append(a, value);
         };
@@ -924,7 +933,7 @@ fn sync(self: *TestHomeserver, user: Text, device: Text, path: Text) !TestServer
     var account: std.ArrayList(Value) = .empty;
     if (is_first) if (self.push_rules) |rules| try account.append(a, try toValue(a, .{ .type = "m.push_rules", .content = try parse(a, rules) }));
     // In every sync, as the position does not count account data.
-    for ([_]Text{ "m.direct", "m.ignored_user_list", "im.ponies.user_emotes", "im.ponies.emote_rooms", "m.image_pack.rooms" }) |kind| {
+    for ([_]Text{ "m.direct", "m.ignored_user_list", "io.element.recent_emoji", "im.ponies.user_emotes", "im.ponies.emote_rooms", "m.image_pack.rooms" }) |kind| {
         const key = try std.fmt.allocPrint(a, "user/{f}/account_data/{s}", .{ std.fmt.alt(std.Uri.Component{ .raw = user }, .formatEscaped), kind });
         if (self.account_data.get(key)) |content| try account.append(a, try toValue(a, .{ .type = kind, .content = content }));
     }

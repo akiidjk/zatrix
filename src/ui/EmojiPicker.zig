@@ -6,6 +6,7 @@ const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Emoji = @import("Emoji.zig");
 const Emotes = @import("../client/Emotes.zig");
+const RecentEmoji = @import("../client/RecentEmoji.zig");
 const EmojiPicker = @This();
 const Text = []const u8;
 
@@ -52,9 +53,11 @@ tones_open: bool = false,
 /// What the arrow keys chose among the emojis that show.
 index: usize = 0,
 query_hash: u64 = 0,
-/// The last ones that were used, the newest first.
+/// The ones to offer first. Those of the account, and before them what was used since they were read.
 recent: [max_recent]u16 = undefined,
 recent_len: usize = 0,
+/// Tells whether the list of the account changed.
+account_hash: u64 = 0,
 /// The scroll box, once it was drawn.
 grid: u64 = 0,
 
@@ -75,6 +78,24 @@ fn toTop(self: *EmojiPicker, c: *ui.Context) void {
     if (self.grid != 0) ui.setScrollOffset(c, self.grid, .y, 0);
 }
 
+/// Takes over the list of the account once it is another one, the best ones first.
+pub fn sync(self: *EmojiPicker, list: []const RecentEmoji.Used) void {
+    var hash: std.hash.Wyhash = .init(0);
+    for (list) |used| std.hash.autoHashStrat(&hash, used, .Deep);
+    const next = if (list.len == 0) 0 else hash.final();
+    if (next == self.account_hash) return;
+    self.account_hash = next;
+    self.recent_len = 0;
+    for (list) |used| {
+        if (self.recent_len == self.recent.len) break;
+        // Other clients keep what this one cannot show here, like custom emojis.
+        const id: u16 = @intCast(Emoji.find(used.key) orelse continue);
+        if (std.mem.findScalar(u16, self.recent[0..self.recent_len], id) != null) continue;
+        self.recent[self.recent_len] = id;
+        self.recent_len += 1;
+    }
+}
+
 /// Remembers that this emoji was used.
 pub fn use(self: *EmojiPicker, text: Text) void {
     const id = Emoji.find(text) orelse return;
@@ -89,7 +110,7 @@ pub fn use(self: *EmojiPicker, text: Text) void {
     self.recent_len = len;
 }
 
-/// Indexes into `Emoji.all()`: the last ones that were used, then common ones.
+/// Indexes into `Emoji.all()`: the ones that were used, then common ones.
 pub fn frequent(self: *const EmojiPicker, out: []u16) []u16 {
     var len = @min(out.len, self.recent_len);
     @memcpy(out[0..len], self.recent[0..len]);
@@ -209,7 +230,15 @@ fn takeMove(self: *EmojiPicker, c: *ui.Context) ?Move {
     return side;
 }
 
-pub const Result = union(enum) { none, close, chosen: Text, custom: Emotes.Image, sticker: Emotes.Image };
+pub const Result = union(enum) {
+    none,
+    close,
+    chosen: Text,
+    custom: Emotes.Image,
+    sticker: Emotes.Image,
+    /// Asked for a way to make more of what the tab has.
+    add,
+};
 
 /// Draws it at `anchor`. What is chosen lives as long as the frame.
 pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.Rect, offer: Offer) Result {
@@ -321,7 +350,7 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
             else if (query.len > 0)
                 sys.t("No sticker found")
             else
-                sys.t("Neither your account nor this room has a pack with any. Packs that you add in another Matrix app show here.");
+                sys.t("Neither your account nor this room has a pack with any. Add pictures of your own to use them here.");
             ui.text(c, text, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
             none.end();
         }
@@ -370,6 +399,8 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
                 const chosen = shown.images.items[id];
                 ui.text(c, if (self.tab == .stickers) chosen.body else c.print(":{s}:", .{chosen.shortcode}), .{ .size = sys.size(.label), .weight = .medium, .truncate = .ellipsis });
             }
+            ui.spacer(c);
+            if (ui.button(c, if (self.tab == .stickers) sys.t("Add sticker") else sys.t("Add emoji"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true }).clicked) result = .add;
         } else if (self.tones_open) {
             for (0..6) |tone| {
                 ui.key(c, c.print("tone:{d}", .{tone}));
@@ -397,7 +428,6 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
         if (self.tab == .custom) return .{ .custom = shown.images.items[ids[i]] };
         if (self.tab == .stickers) return .{ .sticker = shown.images.items[ids[i]] };
         const entry = entries[ids[i]];
-        self.use(entry.text);
         return .{ .chosen = c.print("{s}", .{Emoji.withTone(entry, self.tone, &buf)}) };
     }
     return result;

@@ -474,6 +474,59 @@ test "every emoji is a reaction away, by name, with a skin tone, and the last on
     try std.testing.expect(!t.hasText("🏳️‍🌈"));
 }
 
+test "the emojis used most come first in the menu and the picker, from every device and after a restart" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const t = &app.tester;
+    const picker = &app.state.workspace.message_actions.picker;
+    const key = "user/%40alice%3Amatrix.test/account_data/io.element.recent_emoji";
+    const firsts = struct {
+        fn are(p: *const @TypeOf(picker.*), wanted: []const Text) bool {
+            var buffer: [6]u16 = undefined;
+            const all = @import("ui/Emoji.zig").all();
+            for (wanted, p.frequent(&buffer)[0..wanted.len]) |text, id| if (!std.mem.eql(u8, text, all[id].text)) return false;
+            return true;
+        }
+    };
+    // Nothing was used yet.
+    try std.testing.expect(firsts.are(picker, &.{ "👍", "👎", "❤️" }));
+
+    {
+        // What another client of the user wrote, with one that cannot be shown here.
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        const a = app.hub.arena.allocator();
+        try app.hub.account_data.put(a, key, try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"recent_emoji\":[[\"🚀\",1],[\":odd:\",9],[\"🎉\",4]],\"more\":true}", .{}));
+    }
+    for (0..4000) |_| {
+        app.frame();
+        if (picker.account_hash != 0) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.NoList;
+    try std.testing.expect(firsts.are(picker, &.{ "🎉", "🚀", "👍" }));
+
+    try app.actions("from bob");
+    try app.click("🚀");
+    // At once, before the server knows.
+    try std.testing.expect(firsts.are(picker, &.{ "🚀", "🎉" }));
+    try app.waitRequests("PUT /_matrix/client/v3/user/%40alice%3Amatrix.test/account_data/io.element.recent_emoji", 1);
+    const stored = blk: {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        break :blk try std.json.Stringify.valueAlloc(app.hub.arena.allocator(), app.hub.account_data.get(key).?, .{});
+    };
+    try std.testing.expectEqualStrings("{\"recent_emoji\":[[\"🚀\",2],[\":odd:\",9],[\"🎉\",4]],\"more\":true}", stored);
+    // The one that was used more often is first again, as on every other device.
+    for (0..4000) |_| {
+        app.frame();
+        if (firsts.are(picker, &.{ "🎉", "🚀" })) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.NotCounted;
+    try app.actions("from bob");
+    try std.testing.expect(t.findText("🎉").?.x < t.findText("👍").?.x);
+}
+
 test "the composer inserts an emoji at the caret, in the room and in a thread" {
     for ([_]f32{ 1160, 600 }) |width| {
         var app: App = undefined;
@@ -555,6 +608,87 @@ test "what the user does shows before the server knows, and follows every change
     try std.testing.expect(!app.tester.hasText(pill));
     try app.waitRequests("/redact/", 1);
     try app.waitGone(pill);
+}
+
+test "a reaction that was added, removed and added again before the server answered counts once" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const pill = "👍 1";
+    app.hub.hold_target = "/send/m.reaction/";
+    app.hub.hold_request.store(true, .release);
+    defer app.hub.hold_request.store(false, .release);
+    try app.act("from bob", "Add reaction");
+    try app.click("👍");
+    try app.click(pill);
+    try std.testing.expect(!app.tester.hasText(pill));
+    // The pill is gone, so it comes from the menu again.
+    try app.act("from bob", "Add reaction");
+    try app.click("👍");
+    try std.testing.expect(app.tester.hasText(pill));
+    app.hub.hold_request.store(false, .release);
+    try app.settled();
+    try std.testing.expectEqual(1, app.shown(pill));
+    try std.testing.expectEqual(1, app.hub.count("/send/m.reaction/"));
+    try std.testing.expectEqual(0, app.hub.count("/redact/"));
+
+    // Now each change waits for the one before, and the server has to end with one reaction.
+    app.hub.hold_target = "/redact/";
+    app.hub.hold_request.store(true, .release);
+    try app.click(pill);
+    try app.act("from bob", "Add reaction");
+    try app.click("👍");
+    try std.testing.expect(app.tester.hasText(pill));
+    app.hub.hold_request.store(false, .release);
+    try app.waitRequests("/send/m.reaction/", 2);
+    try app.waitRequests("/redact/", 1);
+    try app.synced("from bob");
+    const reactions = struct {
+        fn of(a: *App) []const Inbox.Reaction {
+            return a.state.workspace.reader.messages.items[0].reactions;
+        }
+    }.of;
+    for (0..4000) |_| {
+        app.tester.settle(0.05);
+        const now = reactions(&app);
+        if (now.len == 1 and std.mem.eql(u8, now[0].own_event_id orelse "", "$event3")) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.NoReaction;
+    try std.testing.expect(reactions(&app)[0].count == 1 and reactions(&app)[0].reacted_by_me);
+    try std.testing.expectEqual(1, app.shown(pill));
+    try std.testing.expect(!app.tester.hasText("Message deleted"));
+}
+
+test "deleted reactions leave no line in an encrypted room, and deleted messages do without a word about keys" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const cipher = "{\"algorithm\":\"m.megolm.v1.aes-sha2\",\"ciphertext\":\"x\",\"session_id\":\"s\"";
+    const target = ",\"m.relates_to\":{\"rel_type\":\"m.annotation\",\"event_id\":\"$event1\",\"key\":\"👍\"}}";
+    try app.hub.receive(secret, bob, "m.room.encrypted", cipher ++ "}");
+    // No device here has the key, but what it relates to is readable.
+    try app.hub.receive(secret, bob, "m.room.encrypted", cipher ++ target);
+    try app.open(secret);
+    try app.waitText("Encrypted message");
+    try std.testing.expectEqual(1, app.shown("Encrypted message"));
+    try std.testing.expect(app.tester.hasText("Unable to decrypt"));
+    for ([_]Text{ "$event1", "$event2" }) |id| {
+        try app.hub.receive(secret, bob, "m.room.redaction", try std.fmt.allocPrint(app.hub.arena.allocator(), "{{\"redacts\":\"{s}\"}}", .{id}));
+    }
+    try app.waitText("Message deleted");
+    try std.testing.expect(!app.tester.hasText("Unable to decrypt"));
+
+    // These come without content. Only the first is known to be a message, as somebody answered it.
+    for ([_]Text{ "$gone1", "$gone2" }) |id| {
+        try app.receiveEvent(secret, id, try std.fmt.allocPrint(app.hub.arena.allocator(), "{{\"type\":\"m.room.encrypted\",\"sender\":\"" ++ bob ++ "\",\"event_id\":\"{s}\",\"origin_server_ts\":1,\"content\":{{}},\"unsigned\":{{\"redacted_because\":{{}}}}}}", .{id}));
+    }
+    try app.hub.receive(secret, bob, "m.room.encrypted", cipher ++ ",\"m.relates_to\":{\"m.in_reply_to\":{\"event_id\":\"$gone1\"}}}");
+    try app.waitText("Encrypted message");
+    const messages = app.state.workspace.reader.messages.items;
+    try std.testing.expectEqual(3, messages.len);
+    try std.testing.expectEqualStrings("$event1", messages[0].event_id.?);
+    try std.testing.expectEqualStrings("$gone1", messages[1].event_id.?);
+    for (messages[0..2]) |m| try std.testing.expect(m.redacted and m.decrypt_error == null);
 }
 
 test "an edit shows at once, and the old text returns when it fails" {
