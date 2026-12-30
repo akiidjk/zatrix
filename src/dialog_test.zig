@@ -661,7 +661,8 @@ test "Message on a card over the room settings leads to the chat" {
     try press(t, "Message");
     app.frame();
     try expect(ws.managed_id == null and ws.moderation.member == null and !t.hasText("Room settings"));
-    try expect(ws.new_message.is_open or ws.new_message.starting != null);
+    // With encryption the chat starts at once, and the server can have answered already.
+    try expect(ws.new_message.is_open or ws.new_message.starting != null or app.hub.count("/createRoom") == 1);
 }
 
 test "a room is joined by its address" {
