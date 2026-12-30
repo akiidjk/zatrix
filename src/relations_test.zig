@@ -507,9 +507,13 @@ test "the emojis used most come first in the menu and the picker, from every dev
     try std.testing.expect(firsts.are(picker, &.{ "🎉", "🚀", "👍" }));
 
     try app.actions("from bob");
+    app.hub.hold_target = "/account_data/io.element.recent_emoji";
+    app.hub.hold_request.store(true, .release);
+    defer app.hub.hold_request.store(false, .release);
     try app.click("🚀");
     // At once, before the server knows.
     try std.testing.expect(firsts.are(picker, &.{ "🚀", "🎉" }));
+    app.hub.hold_request.store(false, .release);
     try app.waitRequests("PUT /_matrix/client/v3/user/%40alice%3Amatrix.test/account_data/io.element.recent_emoji", 1);
     const stored = blk: {
         app.hub.mutex.lockUncancelable(io);
