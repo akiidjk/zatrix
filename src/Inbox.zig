@@ -1499,10 +1499,19 @@ pub const Worker = struct {
         };
     }
 
+    /// Removes what `Store.save` and `Store.fillGap` leave. They remove an entry together with its echo,
+    /// so an echo with a transaction ID is only saved beside its entry if an early version crashed right
+    /// after it saved a sync. This runs before the next one is saved, so that echo is in the newest page.
+    /// An echo without the ID can be anywhere, if it came before the answer to the send request did.
     fn reconcileOutboxForRoom(io: std.Io, db: *Store, room_id: Text, entries: []const matrix.Outbox.Entry) !bool {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
+        // Not in `seen_events` yet.
+        var sent_events: std.StringHashMapUnmanaged(void) = .empty;
+        for (entries) |entry| {
+            if (entry.event_id) |id| if (std.mem.eql(u8, entry.room_id, room_id)) try sent_events.put(a, id, {});
+        }
         var seen_events: std.StringHashMapUnmanaged(void) = .empty;
         var seen_txns: std.StringHashMapUnmanaged(void) = .empty;
         var before: ?i64 = null;
@@ -1511,13 +1520,13 @@ pub const Worker = struct {
             var rows = try db.timeline(gpa, room_id, before, 50);
             defer rows.deinit();
             for (rows.items) |row| {
-                before = row.position;
-                try seen_events.put(a, try a.dupe(u8, row.event_id), {});
-                if (try unsignedTransactionId(a, row.event.bytes)) |txn| {
+                if (sent_events.fetchRemove(row.event_id)) |sent| try seen_events.put(a, sent.key, {});
+                if (before == null) if (try unsignedTransactionId(a, row.event.bytes)) |txn| {
                     try seen_txns.put(a, txn, {});
-                }
+                };
             }
-            if (rows.items.len < 50) break;
+            if (sent_events.count() == 0 or rows.items.len < 50) break;
+            before = rows.items[rows.items.len - 1].position;
         }
         var deleted = false;
         for (entries) |entry| {
@@ -3695,6 +3704,170 @@ test "offline send queues durably, retries with same transaction_id, and reconci
     try std.testing.expectEqual(@as(usize, 2), reader.messages.items.len);
     try std.testing.expectEqual(Delivery.synced, reader.messages.items[1].delivery);
     try std.testing.expectEqualStrings("Offline message", reader.messages.items[1].body);
+}
+
+/// Saves the `total` events of a room in batches as a sync brings them. `eventFn` writes event `index`.
+fn seedOutboxRoom(db: *Store, room_id: Text, total: usize, comptime eventFn: fn (*std.Io.Writer, usize) anyerror!void) !void {
+    var store = try db.load(gpa);
+    defer store.deinit();
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    const w = &out.writer;
+    try w.print("{{\"next_batch\":\"s{d}\",\"rooms\":{{\"join\":{{\"{s}\":{{\"timeline\":{{\"events\":[", .{ store.rooms.count() + 1, room_id });
+    for (0..total) |index| {
+        if (index != 0) try w.writeByte(',');
+        try eventFn(w, index);
+    }
+    try w.writeAll("]}}}}}");
+    var parsed = try matrix.sync.parseBatch(gpa, out.written());
+    defer parsed.deinit();
+    var changes = try store.apply(store.next_batch, &parsed.value);
+    defer changes.deinit();
+    try db.save(gpa, changes);
+}
+
+fn plainEvent(w: *std.Io.Writer, index: usize) anyerror!void {
+    try w.print("{{\"type\":\"m.room.message\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$ev_{d}\",\"origin_server_ts\":{d},\"content\":{{\"msgtype\":\"m.text\",\"body\":\"Message\"}}}}", .{ index, 1000 + index });
+}
+
+fn expectOutbox(db: *Store, expected: []const Text) !void {
+    var entries = try db.outbox(gpa);
+    defer entries.deinit();
+    try std.testing.expectEqual(expected.len, entries.items.len);
+    for (expected, entries.items) |transaction_id, entry| try std.testing.expectEqualStrings(transaction_id, entry.transaction_id);
+}
+
+test "outbox recovery of unsent messages does not read the history of the room" {
+    // Recovery asks before each page whether it was canceled.
+    const Pages = struct {
+        var asked: usize = 0;
+        fn checkCancel(_: ?*anyopaque) std.Io.Cancelable!void {
+            asked += 1;
+        }
+    };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var s = try Session.init(gpa, .{ .base_url = "https://matrix.test", .scheme_policy = session_mod.scheme_policy, .user_id = "@alice:matrix.test", .device_id = "DEV1", .access_token = "tok" });
+    defer s.deinit(gpa);
+    var db = try (try CacheKey.fromSession(root, &s)).open(std.testing.io);
+    defer db.close();
+    try seedOutboxRoom(&db, "!r:matrix.test", 1500, plainEvent);
+    _ = try db.enqueueOutbox(.{ .room_id = "!r:matrix.test", .transaction_id = "queued", .body = "b" });
+    _ = try db.enqueueOutbox(.{ .room_id = "!r:matrix.test", .transaction_id = "refused", .body = "b" });
+    try db.markOutboxFailed("refused");
+
+    var vtable = std.testing.io.vtable.*;
+    vtable.checkCancel = Pages.checkCancel;
+    try std.testing.expect(!try Worker.reconcileAllOutbox(.{ .userdata = std.testing.io.userdata, .vtable = &vtable }, &db));
+    try expectOutbox(&db, &.{ "queued", "refused" });
+    try std.testing.expect(Pages.asked < 10); // 1500 events are 30 pages.
+}
+
+test "outbox recovery finds the echoes that were saved before the outbox knew them" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    var s = try Session.init(gpa, .{ .base_url = "https://matrix.test", .scheme_policy = session_mod.scheme_policy, .user_id = "@alice:matrix.test", .device_id = "DEV1", .access_token = "tok" });
+    defer s.deinit(gpa);
+    const key = try CacheKey.fromSession(root, &s);
+    var db = try key.open(io);
+    defer db.close();
+    try expectOutbox(&db, &.{});
+    try std.testing.expect(!try Worker.reconcileAllOutbox(io, &db));
+
+    // The homeserver left the transaction IDs out of the first room.
+    try seedOutboxRoom(&db, "!old:matrix.test", 400, plainEvent);
+    try seedOutboxRoom(&db, "!new:matrix.test", 60, struct {
+        fn write(w: *std.Io.Writer, index: usize) anyerror!void {
+            if (index < 58) return plainEvent(w, index);
+            const event_type = if (index == 58) "m.room.encrypted" else "m.room.message";
+            try w.print("{{\"type\":\"{s}\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$echo_{d}\",\"origin_server_ts\":5000,\"unsigned\":{{\"transaction_id\":\"echo_{d}\"}},\"content\":{{}}}}", .{ event_type, index, index });
+        }
+    }.write);
+    for ([_]struct { Text, Text, ?Text }{
+        .{ "!old:matrix.test", "oldest", "$ev_0" },
+        .{ "!new:matrix.test", "echo_58", null },
+        .{ "!old:matrix.test", "middle", "$ev_200" },
+        .{ "!old:matrix.test", "queued", null },
+        .{ "!new:matrix.test", "echo_59", null },
+        .{ "!new:matrix.test", "other room", "$ev_300" },
+        .{ "!old:matrix.test", "newest", "$ev_399" },
+        .{ "!old:matrix.test", "no echo yet", "$unknown" },
+        .{ "!unknown:matrix.test", "no such room", "$ev_1" },
+    }) |entry| {
+        const room_id, const transaction_id, const event_id = entry;
+        _ = try db.enqueueOutbox(.{ .room_id = room_id, .transaction_id = transaction_id, .body = "b" });
+        if (event_id) |id| try db.markOutboxSent(transaction_id, id);
+    }
+    try std.testing.expect(try Worker.reconcileAllOutbox(io, &db));
+    try expectOutbox(&db, &.{ "queued", "other room", "no echo yet", "no such room" });
+    try std.testing.expect(!try Worker.reconcileAllOutbox(io, &db));
+}
+
+test "a start after a crash sends a message again only if its echo was not saved" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(srv: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            if (extractTxnId(target)) |txn| {
+                const n = srv.send_calls.fetchAdd(1, .monotonic);
+                // The homeserver took the message, but its answer to the first request is lost.
+                if (n == 0) return .{ .status = "502 Bad Gateway", .body = "{}" };
+                // The same ID gives the same event.
+                return .{ .status = "200 OK", .body = if (std.mem.eql(u8, txn, "lost")) "{\"event_id\":\"$lost\"}" else "{\"event_id\":\"$twice\"}" };
+            }
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) return .{
+                .status = "200 OK",
+                // The gap before it does not matter.
+                .body = if (srv.mode.load(.acquire) == 0) "{\"next_batch\":\"e1\"}" else "{\"next_batch\":\"e2\",\"rooms\":{\"join\":{\"!r:matrix.test\":{\"timeline\":{\"limited\":true,\"prev_batch\":\"p\",\"events\":[{\"type\":\"m.room.message\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$lost\",\"origin_server_ts\":9000,\"unsigned\":{\"transaction_id\":\"lost\"},\"content\":{\"msgtype\":\"m.text\",\"body\":\"b\"}}]}}}}}",
+            };
+            return .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"none\"}" };
+        }
+    }.handle);
+    defer server.deinit();
+    var url_buf: [64]u8 = undefined;
+    var s = try Session.init(gpa, .{ .base_url = try server.baseUrl(&url_buf), .scheme_policy = session_mod.scheme_policy, .user_id = "@alice:matrix.test", .device_id = "DEV1", .access_token = "tok" });
+    defer s.deinit(gpa);
+    const key = try CacheKey.fromSession(root, &s);
+    {
+        var db = try key.open(io);
+        defer db.close();
+        // As left by a crash between saving a sync and removing its messages from the outbox.
+        try seedOutboxRoom(&db, "!r:matrix.test", 80, struct {
+            fn write(w: *std.Io.Writer, index: usize) anyerror!void {
+                if (index != 75) return plainEvent(w, index);
+                try w.writeAll("{\"type\":\"m.room.message\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$saved\",\"origin_server_ts\":5000,\"unsigned\":{\"transaction_id\":\"saved\"},\"content\":{}}");
+            }
+        }.write);
+        _ = try db.enqueueOutbox(.{ .room_id = "!r:matrix.test", .transaction_id = "saved", .body = "b" });
+        _ = try db.enqueueOutbox(.{ .room_id = "!r:matrix.test", .transaction_id = "lost", .body = "b" });
+    }
+    for (0..2) |run| {
+        var worker: Worker = .{};
+        defer worker.deinit(io);
+        worker.verified = true;
+        for (0..8) |_| {
+            if (server.send_calls.load(.acquire) == run) try runOneStep(&worker, io, root, &s, .unavailable, false);
+        }
+        var db = try key.open(io);
+        defer db.close();
+        try expectOutbox(&db, &.{"lost"});
+        if (run == 0) continue;
+        server.mode.store(1, .release);
+        try runSyncCycle(&worker, io, root, &s, .unavailable, false);
+        try expectOutbox(&db, &.{});
+    }
+    // Never "saved", and "lost" again with its own ID.
+    try std.testing.expectEqual(@as(usize, 2), server.send_calls.load(.acquire));
 }
 
 test "terminal send failure marks outbox failed without invalidating session and dismiss deletes it" {
