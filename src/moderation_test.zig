@@ -133,7 +133,7 @@ test "a role change reads the current power levels and alters only that entry" {
     try govern(&party.hub, alice, admin_levels);
     try party.synced(alice);
 
-    try party.expect(.{ .set_role = .{ .room_id = room, .user_id = bob, .role = .moderator } }, null);
+    try party.expect(.{ .set_role = .{ .room_id = room, .user_id = bob, .level = 50 } }, null);
     try std.testing.expectEqualStrings(
         "{\"users\":{\"" ++ alice ++ "\":100,\"" ++ carol ++ "\":25,\"" ++ bob ++ "\":50},\"users_default\":0,\"events\":{\"m.room.name\":50},\"org.example.big\":123456789012345678901234567890,\"org.example.note\":{\"keep\":[true,null]}}",
         try lastBody(&party.hub, "PUT " ++ rooms_path ++ "state/m.room.power_levels"),
@@ -142,7 +142,7 @@ test "a role change reads the current power levels and alters only that entry" {
     try std.testing.expectEqual(1, party.hub.count("PUT " ++ rooms_path ++ "state/m.room.power_levels"));
 
     // The default role removes the entry, and nothing else.
-    try party.expect(.{ .set_role = .{ .room_id = room, .user_id = carol, .role = .user } }, null);
+    try party.expect(.{ .set_role = .{ .room_id = room, .user_id = carol, .level = 25, .on = false } }, null);
     const body = try lastBody(&party.hub, "PUT ");
     try std.testing.expect(std.mem.find(u8, body, carol) == null);
     try std.testing.expect(std.mem.find(u8, body, "\"" ++ bob ++ "\":50") != null);
@@ -154,7 +154,7 @@ test "missing or malformed power levels refuse the role change and write nothing
     defer party.deinit();
     try party.hub.setState(room, "m.room.create", "", alice, "{\"room_version\":\"11\"}");
     try party.synced("");
-    const request: Action.Request = .{ .set_role = .{ .room_id = room, .user_id = bob, .role = .admin } };
+    const request: Action.Request = .{ .set_role = .{ .room_id = room, .user_id = bob, .level = 100 } };
 
     try party.expect(request, .unusable_power_levels);
     try party.hub.setState(room, "m.room.power_levels", "", alice, "{\"users\":\"everyone\"}");
@@ -168,7 +168,7 @@ test "a lost answer is retried without a second change, and a role the account l
     defer party.deinit();
     try govern(&party.hub, alice, admin_levels);
     try party.synced(alice);
-    const request: Action.Request = .{ .set_role = .{ .room_id = room, .user_id = bob, .role = .admin } };
+    const request: Action.Request = .{ .set_role = .{ .room_id = room, .user_id = bob, .level = 100 } };
 
     party.hub.fault = .{ .match = "PUT ", .status = "502 Bad Gateway", .after = true };
     try party.expect(request, .server);
@@ -427,10 +427,17 @@ test "denied actions are hidden" {
     try app.start(bob, "{\"users\":{\"" ++ bob ++ "\":100}}");
     defer app.deinit();
     try app.click("Robert");
-    try app.waitText("Admin");
-    for ([_]Text{ "Remove from room", "Ban", "Make Admin", "Make Moderator", "Make User" }) |label| {
+    // Not by the text, which the list of members has too: what is hidden must be known to be denied.
+    for (0..4000) |_| {
+        app.frame();
+        if (app.state.workspace.moderation.state()) |found| if (found.member != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try std.testing.expect(app.tester.hasText("Admin"));
+    for ([_]Text{ "Remove from room", "Ban" }) |label| {
         try std.testing.expect(!app.tester.hasText(label));
     }
+    for ([_]Text{ "Add a role", "Take the role Admin away" }) |label| try std.testing.expect(!app.hasLabel(label));
     app.escape();
     try app.messageActions();
     try std.testing.expect(app.tester.hasText("Reply"));
@@ -453,9 +460,9 @@ test "unknown permissions are shown and left to the server" {
     defer app.deinit();
     try app.click("Robert");
     try app.waitText("Unknown");
-    for ([_]Text{ "Remove from room", "Ban", "Make Admin" }) |label| try std.testing.expect(app.tester.hasText(label));
-    try app.click("Make Moderator");
-    try app.click("Confirm role");
+    for ([_]Text{ "Remove from room", "Ban" }) |label| try std.testing.expect(app.tester.hasText(label));
+    try app.clickLabel("Add a role");
+    try app.clickLabel("Moderator");
     try app.waitText("The room's power levels are missing or unreadable, so nothing was changed.");
     try std.testing.expectEqual(0, app.hub.count("PUT "));
 }
@@ -602,15 +609,22 @@ test "making someone Admin warns that it cannot be undone, and name and join rul
     try app.start(alice, admin_levels);
     defer app.deinit();
     try app.click("Robert");
-    try app.waitText("Make Admin");
-    try app.click("Make Moderator");
-    try std.testing.expect(app.tester.hasText("Change " ++ bob ++ " to Moderator?"));
-    try std.testing.expect(!app.tester.hasText("You cannot undo this."));
+    try app.waitLabel("Add a role");
+    try app.clickLabel("Add a role");
+    try app.clickLabel("Admin");
+    try std.testing.expect(app.tester.hasText("Change " ++ bob ++ " to Admin?") and app.tester.hasText("You cannot undo this."));
     try app.click("Cancel");
-    try app.click("Make Admin");
-    try std.testing.expect(app.tester.hasText("You cannot undo this."));
+    try std.testing.expectEqual(0, app.hub.count("state/m.room.power_levels"));
+    try app.clickLabel("Add a role");
+    try app.clickLabel("Admin");
     try app.click("Confirm role");
-    try app.waitText("Admin");
+    // The list of members says "Admin" beside alice all the time.
+    for (0..4000) |_| {
+        app.frame();
+        const moderation = &app.state.workspace.moderation;
+        if (moderation.op == null) if (moderation.state()) |found| if (found.member) |member| if (member.level == 100) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
     app.escape();
 
     const ws = &app.state.workspace;
