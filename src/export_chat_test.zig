@@ -257,7 +257,10 @@ test "encrypted history is exported decrypted, with edits and deletions, and fil
     try a.send(secret, "stale words"); // $event0
     try a.send(secret, "deleted words"); // $event1
     try a.expectOutcome(.{ .send_relation = .{ .room_id = secret, .kind = .{ .edit = .{ .event_id = "$event0", .msgtype = "m.text" } }, .body = "last words" } }, .sent);
+    // Without its content, nobody could tell later that the deleted event was a message.
+    try b.sync(2);
     try a.expectOutcome(.{ .redact_event = .{ .room_id = secret, .event_id = "$event1" } }, .sent);
+    // One can be under way since before the deletion.
     try b.sync(2);
 
     const cached = b.worker.crypto.cache.count();
