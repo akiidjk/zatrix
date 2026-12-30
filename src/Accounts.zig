@@ -202,6 +202,13 @@ fn replaceOlderLogins(self: *Accounts, c: *ui.Context) void {
             state.workspace.worker.pending_token_save = true;
         }
         old.cancelRequest();
+        if (!state.workspace.worker.verified) if (old.session) |*running| {
+            // The record can be behind the session that runs, whose tokens the server gave last.
+            old.workspace.resetSession(self.io, c);
+            std.mem.swap(@TypeOf(running.*), running, &state.session.?);
+            std.mem.swap(?session_mod.OAuth, &old.oauth, &state.oauth);
+            state.workspace.worker.pending_token_save = true;
+        };
         self.remove(c, old_at);
         // The next one moved here.
         if (old_at < i) i -= 1;

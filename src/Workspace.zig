@@ -5476,7 +5476,7 @@ fn viewPages(
                 const right = ui.div(c).row().itemsCenter().gap(4);
                 if (!tight_header) {
                     const status_grp = ui.div(c).row().px(8).py(4).itemsCenter().gap(6);
-                    const dot_col = if (self.worker.isConnectionLost() or self.worker.storage_failed) tk.warning else tk.success;
+                    const dot_col = if (self.worker.isConnectionLost() or self.worker.storage_failed) tk.warning else if (!self.worker.verified) tk.info else tk.success;
                     ui.div(c).size(6, 6).roundedFull().bg(dot_col).end();
                     const metric = if (session == null)
                         system.count(c, 14, "1 member", "{d} members")
@@ -5484,6 +5484,8 @@ fn viewPages(
                         system.t("Offline")
                     else if (room.joined_member_count > 0)
                         system.count(c, room.joined_member_count, "1 member", "{d} members")
+                    else if (!self.worker.verified)
+                        system.t("Syncing…")
                     else
                         system.t("Online");
                     ui.text(c, metric, .{ .size = 11, .color = tk.on_surface_variant });

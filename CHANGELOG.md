@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Releases have an installer for Windows, which needs no administrator and offers Zatrix for `matrix:` links. The program has an icon and a version now.
+- Rooms and messages stored on this device show at once when Zatrix starts, not only after the server has answered. Until it has, nothing is sent. If the session was ended meanwhile, the rooms go away again and the sign-in or another account shows, as before.
 - New messages show as soon as they arrive instead of up to half a second later, also in the notifications of other accounts and while the window is hidden. A window in which nothing happens is no longer drawn four times a second, which saves power most of all with many rooms.
 - Zatrix reconnects by itself after the network was gone, also in a hidden window and for the accounts that are not on the screen. It tries again after a second at first and at most every 30 seconds, and **Retry** still tries at once. Messages that you wrote offline are sent then. A message that failed still waits for **Retry**, or for the next one that you send.
 - Pictures, read receipts, typing and presence no longer wait up to 30 seconds after a start or a reconnect when nothing new happened in your rooms.
