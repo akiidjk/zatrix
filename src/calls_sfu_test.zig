@@ -139,6 +139,7 @@ fn tokenAlloc(name: Text) ![]u8 {
 }
 
 test "three helpers meet on a real LiveKit server" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
     // Of `livekit-server --dev`, see docs/testing.md.
     const url = testing.environ.getPosix("ZATRIX_TEST_LIVEKIT") orelse return error.SkipZigTest;
     var anna: Member = .{ .name = "anna" };
