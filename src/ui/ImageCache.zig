@@ -577,35 +577,45 @@ pub fn thumbnail(self: *ImageCache, c: *ui.Context, key: Text, side: f32, radius
     return self.draw(c, key, .{ .box = .{ .w = side, .h = side }, .radius = radius, .part = middle(own), .in_view = in_view });
 }
 
+const Known = struct { ext: Text, info: AttachmentInfo };
+const known_files = [_]Known{
+    .{ .ext = "png", .info = .{ .msgtype = .image, .content_type = "image/png" } },
+    .{ .ext = "jpg", .info = .{ .msgtype = .image, .content_type = "image/jpeg" } },
+    .{ .ext = "jpeg", .info = .{ .msgtype = .image, .content_type = "image/jpeg" } },
+    .{ .ext = "gif", .info = .{ .msgtype = .image, .content_type = "image/gif" } },
+    .{ .ext = "webp", .info = .{ .msgtype = .image, .content_type = "image/webp" } },
+    .{ .ext = "svg", .info = .{ .msgtype = .image, .content_type = "image/svg+xml" } },
+    .{ .ext = "bmp", .info = .{ .msgtype = .image, .content_type = "image/bmp" } },
+    .{ .ext = "mp4", .info = .{ .msgtype = .video, .content_type = "video/mp4" } },
+    .{ .ext = "webm", .info = .{ .msgtype = .video, .content_type = "video/webm" } },
+    .{ .ext = "mov", .info = .{ .msgtype = .video, .content_type = "video/quicktime" } },
+    .{ .ext = "mkv", .info = .{ .msgtype = .video, .content_type = "video/x-matroska" } },
+    .{ .ext = "mp3", .info = .{ .msgtype = .audio, .content_type = "audio/mpeg" } },
+    .{ .ext = "ogg", .info = .{ .msgtype = .audio, .content_type = "audio/ogg" } },
+    .{ .ext = "opus", .info = .{ .msgtype = .audio, .content_type = "audio/opus" } },
+    .{ .ext = "flac", .info = .{ .msgtype = .audio, .content_type = "audio/flac" } },
+    .{ .ext = "wav", .info = .{ .msgtype = .audio, .content_type = "audio/wav" } },
+    .{ .ext = "m4a", .info = .{ .msgtype = .audio, .content_type = "audio/mp4" } },
+    .{ .ext = "pdf", .info = .{ .msgtype = .file, .content_type = "application/pdf" } },
+    .{ .ext = "txt", .info = .{ .msgtype = .file, .content_type = "text/plain" } },
+    .{ .ext = "md", .info = .{ .msgtype = .file, .content_type = "text/markdown" } },
+    .{ .ext = "json", .info = .{ .msgtype = .file, .content_type = "application/json" } },
+    .{ .ext = "zip", .info = .{ .msgtype = .file, .content_type = "application/zip" } },
+};
+
+/// The endings of the files that go out as pictures or videos.
+pub const picture_extensions: []const Text = blk: {
+    var found: []const Text = &.{};
+    for (known_files) |item| if (item.info.msgtype == .image or item.info.msgtype == .video) {
+        found = found ++ .{item.ext};
+    };
+    break :blk found;
+};
+
 pub fn inferAttachment(path: Text) AttachmentInfo {
     const ext_raw = std.fs.path.extension(path);
     const ext = if (ext_raw.len > 0 and ext_raw[0] == '.') ext_raw[1..] else ext_raw;
-    const Map = struct { ext: Text, info: AttachmentInfo };
-    const entries = [_]Map{
-        .{ .ext = "png", .info = .{ .msgtype = .image, .content_type = "image/png" } },
-        .{ .ext = "jpg", .info = .{ .msgtype = .image, .content_type = "image/jpeg" } },
-        .{ .ext = "jpeg", .info = .{ .msgtype = .image, .content_type = "image/jpeg" } },
-        .{ .ext = "gif", .info = .{ .msgtype = .image, .content_type = "image/gif" } },
-        .{ .ext = "webp", .info = .{ .msgtype = .image, .content_type = "image/webp" } },
-        .{ .ext = "svg", .info = .{ .msgtype = .image, .content_type = "image/svg+xml" } },
-        .{ .ext = "bmp", .info = .{ .msgtype = .image, .content_type = "image/bmp" } },
-        .{ .ext = "mp4", .info = .{ .msgtype = .video, .content_type = "video/mp4" } },
-        .{ .ext = "webm", .info = .{ .msgtype = .video, .content_type = "video/webm" } },
-        .{ .ext = "mov", .info = .{ .msgtype = .video, .content_type = "video/quicktime" } },
-        .{ .ext = "mkv", .info = .{ .msgtype = .video, .content_type = "video/x-matroska" } },
-        .{ .ext = "mp3", .info = .{ .msgtype = .audio, .content_type = "audio/mpeg" } },
-        .{ .ext = "ogg", .info = .{ .msgtype = .audio, .content_type = "audio/ogg" } },
-        .{ .ext = "opus", .info = .{ .msgtype = .audio, .content_type = "audio/opus" } },
-        .{ .ext = "flac", .info = .{ .msgtype = .audio, .content_type = "audio/flac" } },
-        .{ .ext = "wav", .info = .{ .msgtype = .audio, .content_type = "audio/wav" } },
-        .{ .ext = "m4a", .info = .{ .msgtype = .audio, .content_type = "audio/mp4" } },
-        .{ .ext = "pdf", .info = .{ .msgtype = .file, .content_type = "application/pdf" } },
-        .{ .ext = "txt", .info = .{ .msgtype = .file, .content_type = "text/plain" } },
-        .{ .ext = "md", .info = .{ .msgtype = .file, .content_type = "text/markdown" } },
-        .{ .ext = "json", .info = .{ .msgtype = .file, .content_type = "application/json" } },
-        .{ .ext = "zip", .info = .{ .msgtype = .file, .content_type = "application/zip" } },
-    };
-    for (entries) |item| {
+    for (known_files) |item| {
         if (std.ascii.eqlIgnoreCase(ext, item.ext)) return item.info;
     }
     return .{ .msgtype = .file, .content_type = "application/octet-stream" };

@@ -1626,6 +1626,31 @@ test "the file of an attachment is not read by the view, and a folder is no file
     try std.testing.expect(!workspace.stageAttachment(io, root));
 }
 
+test "a picture that is sent as a document is a file with its bytes, and nothing shows it" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    // A PNG only by its name and its first bytes.
+    const bytes = "\x89PNG\r\n\x1a\nnot really";
+    try app.tmp.dir.writeFile(io, .{ .sub_path = "scan.png", .data = bytes });
+    const path = try app.tmp.dir.realPathFileAlloc(io, "scan.png", gpa);
+    defer gpa.free(path);
+    try std.testing.expect(ws.stageAs(io, path, .document));
+    try std.testing.expect(ws.staged_attachment.?.loading == null and ws.staged_attachment.?.preview() == null);
+    app.draft(plain).focus();
+    app.frame();
+    app.tester.key(.enter);
+    app.frame();
+    const sent = try app.sent(2);
+    try App.expectContains(sent, "\"msgtype\":\"m.file\"");
+    try App.expectContains(sent, "\"mimetype\":\"image/png\"");
+    try std.testing.expect(std.mem.find(u8, sent, "\"w\":") == null and std.mem.find(u8, sent, "thumbnail") == null);
+    // By its type, it is a picture.
+    try std.testing.expect(ws.stageAttachment(io, path));
+    try std.testing.expectEqual(.image, ws.staged_attachment.?.msgtype);
+}
+
 const waiting_picture = "Sending when the picture is ready";
 
 /// Attaches the picture and holds it in the state of one on a slow disk, until the flag is true.

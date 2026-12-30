@@ -844,9 +844,14 @@ fn attachRefusal(self: *const Workspace) ?Text {
     return if (att.voice != null) self.t("Send or remove the voice message first.") else null;
 }
 
-/// Stages a local file for sending with the composer. Headless-testable seam used by
-/// the attach button, drag-and-drop handler, and tests.
+/// Stages a local file for sending with the composer, as what its name says it is. Headless-testable
+/// seam used by the attach button, drag-and-drop handler, and tests.
 pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
+    return self.stageAs(io, path, .by_type);
+}
+
+/// A `document` is a file like any other, also if it is a picture: nothing is shown or read of it.
+pub fn stageAs(self: *Workspace, io: std.Io, path: Text, as: enum { by_type, document }) bool {
     if (self.attachRefusal()) |text| {
         self.setStagedNotice(text);
         return false;
@@ -864,7 +869,8 @@ pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
     errdefer gpa.free(path_copy);
     const name_copy = gpa.dupe(u8, std.fs.path.basename(trimmed)) catch return false;
     errdefer gpa.free(name_copy);
-    const inferred = ImageCache.inferAttachment(trimmed);
+    var inferred = ImageCache.inferAttachment(trimmed);
+    if (as == .document) inferred.msgtype = .file;
     self.clearStagedAttachment();
     self.staged_attachment = .{
         .path = path_copy,
@@ -1068,18 +1074,19 @@ fn openSaveDialogAndSave(self: *Workspace, source: matrix.media_events.Source, f
     _ = self.requestSaveMedia(source, path, filename, true);
 }
 
-fn openAttachDialog(self: *Workspace, io: std.Io) void {
+fn openAttachDialog(self: *Workspace, io: std.Io, is_document: bool) void {
     const picked = nanoui.dialog.open(gpa, .{
-        .title = self.t("Attach file"),
+        .title = if (is_document) self.t("Attach a document") else self.t("Attach a photo or video"),
         .files = true,
         .multiple = false,
+        .filters = if (is_document) &.{} else &.{.{ .name = self.t("Photos and videos"), .extensions = ImageCache.picture_extensions }},
     }) catch {
         self.setStagedNotice(self.t("The dialog to open files is not available on this system."));
         return;
     };
     const paths = picked orelse return;
     defer nanoui.dialog.freePaths(gpa, paths);
-    if (paths.len > 0) _ = self.stageAttachment(io, paths[0]);
+    if (paths.len > 0) _ = self.stageAs(io, paths[0], if (is_document) .document else .by_type);
 }
 
 /// Sends the currently staged attachment for `room`, using `caption` if non-empty.
@@ -4867,7 +4874,7 @@ pub fn view(
     }
     self.viewCreateMenu(c, system, space, session != null);
     self.viewListMenu(c, system, rooms, space, session != null);
-    self.viewMoreMenu(c, system);
+    self.viewMoreMenu(c, io, system);
     self.viewProfileCard(c, system, user_id, session != null);
     if (self.isModal()) self.accounts.close(c) else self.accounts.view(c, system);
     if (session != null) {
@@ -5922,8 +5929,8 @@ fn viewPages(
         self.spelling.view(c, system, field_text);
         ui.key(c, "ws-composer-bar");
         const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-        if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, system.t("Attach file"))) {
-            self.openAttachDialog(io);
+        if (design.iconButton(c, "cmp-attach", .image, self.staged_attachment != null, system, system.t("Attach a photo or video"))) {
+            self.openAttachDialog(io, false);
             field_text.focus();
             c.changed = true;
         }
@@ -6000,17 +6007,19 @@ fn viewProfileCard(self: *Workspace, c: *ui.Context, sys: design.System, user_id
     }
 }
 
-fn viewMoreMenu(self: *Workspace, c: *ui.Context, sys: design.System) void {
+fn viewMoreMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System) void {
     if (self.more_menu.at == null) return;
     // Gone with the room, and with whatever took the window.
     const room_id = self.selected orelse return self.more_menu.close(c);
     if (self.main_view != .timeline or self.isModal()) return self.more_menu.close(c);
     if (self.more_menu.isOpenFor(composer_menu)) {
         switch (self.more_menu.view(c, sys, sys.t("More to send"), &.{
+            .{ .label = sys.t("Document"), .icon = .paperclip },
             .{ .label = sys.t("Create poll"), .icon = .chart },
             .{ .label = sys.t("Share location"), .icon = .map_pin },
         }) orelse return) {
-            0 => self.polls.create(c, room_id),
+            0 => self.openAttachDialog(io, true),
+            1 => self.polls.create(c, room_id),
             else => self.locations.create(c, room_id, ""),
         }
         return;

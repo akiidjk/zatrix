@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The button beside the message field attaches photos and videos. **Document** under **+** sends any file as it is, also a picture, without a preview. Files that you drop or paste are still sent by their type.
 - Mentions show as a colored name, also in replies, threads and pinned messages, and a click opens the card of the person. A Matrix ID that you type in full mentions its owner and is a link in other apps.
 - Roles can be mentioned: type `@` and the name of a role. Its members in the room are notified, at most 50, and only if you may notify the whole room. Other apps show the name of the role as plain text. An edit notifies nobody again.
 - The composer is one row, also in wide windows, and grows with the text. **Send** is quiet until there is something to send.
