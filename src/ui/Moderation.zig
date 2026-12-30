@@ -455,8 +455,8 @@ fn cardPanel(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []con
     const activity = self.activity;
     const failed = !activity.done and self.counting == null;
     fact(c, sys, sys.t("Messages here"), if (failed) sys.t("Unknown") else c.print("{d}{s}", .{ activity.messages, if (activity.done) "" else "…" }));
-    if (activity.first_ms) |ms| fact(c, sys, sys.t("First message"), sys.chat.clock.date(c, sys.chat.clock.day(ms)));
-    if (activity.last_ms) |ms| fact(c, sys, sys.t("Last message"), sys.chat.clock.date(c, sys.chat.clock.day(ms)));
+    if (activity.first_ms) |ms| fact(c, sys, sys.t("First message"), sys.dateText(c, sys.chat.clock.day(ms)));
+    if (activity.last_ms) |ms| fact(c, sys, sys.t("Last message"), sys.dateText(c, sys.chat.clock.day(ms)));
     if (!is_me) fact(c, sys, sys.t("Rooms you share"), c.print("{d}", .{shared}));
     note(c, sys, sys.t("Counted in the history on this device. Scroll up in the room to load more."));
     self.details(c, sys, user_id);

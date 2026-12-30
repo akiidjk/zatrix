@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Messages, replies, threads, files, pins and search results name people by their display name instead of their Matrix ID. Where two members have the same name, or a name looks like an ID, the ID follows it. **Find** in a room finds display names too.
+- A message that mentions you has a bar beside it and a tint.
+- The top of a room shows its topic. The green dot beside the number of members is gone, as it told about the connection and not about them.
+- Dates read "Today", "Yesterday" or "30 December" instead of "2026-12-30", also in Italian.
 - Rooms and Spaces have roles: under **Roles** in their settings, give a power level a name and a color, like *Helper* for 25, and see what each role can do. The card of a member shows their roles, takes one away with **×** and gives more from a list with a search. The highest role of a member decides what they can do, and the member lists show it. Cinny shows the same names and colors, but only the highest role, and other apps show its number.
 - Releases have an installer for Windows, which needs no administrator and offers Zatrix for `matrix:` links. The program has an icon and a version now.
 - Rooms and messages stored on this device show at once when Zatrix starts, not only after the server has answered. Until it has, nothing is sent. If the session was ended meanwhile, the rooms go away again and the sign-in or another account shows, as before.

@@ -388,7 +388,7 @@ test "a click on a sender opens their card, which counts what they wrote in ever
     app.state.workspace.side_panel_open = false;
     app.frame();
     // A click beside the card closes it.
-    try app.click(bob);
+    try app.click("Robert");
     try std.testing.expect(app.tester.hasText("Messages here"));
     // Neither Tab nor a dropped file reaches what is behind.
     for (0..60) |_| {

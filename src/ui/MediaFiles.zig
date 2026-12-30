@@ -98,6 +98,7 @@ pub fn viewPanel(
     older: Older,
     image_cache: ?*ImageCache,
     playback: *Playback,
+    members: []const Inbox.RoomMember,
     is_preview: bool,
 ) Action {
     const tk = sys.tokens;
@@ -160,7 +161,7 @@ pub fn viewPanel(
                 }
                 const meta = ui.div(c).column().grow().gap(2);
                 ui.text(c, label, .{ .size = 12, .weight = .medium, .truncate = .ellipsis });
-                ui.text(c, c.print("{s} · {s} · {s}", .{ m.sender, size_str, sys.chat.clock.time(c, m) }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                ui.text(c, c.print("{s} · {s} · {s}", .{ design.personName(c, members, m.sender), size_str, sys.chat.clock.time(c, m) }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 meta.end();
                 const btns = ui.div(c).row().gap(4);
                 if (cache == null and ui.button(c, if (cache_key != null) sys.t("Load preview") else sys.t("Fetch"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
@@ -271,6 +272,7 @@ pub fn viewFull(
     older: Older,
     image_cache: ?*ImageCache,
     playback: *Playback,
+    members: []const Inbox.RoomMember,
     is_preview: bool,
     status_notice: ?[]const u8,
 ) Action {
@@ -290,7 +292,7 @@ pub fn viewFull(
     const scroll = ui.div(c).column().wFull().grow().scrollY().p(14).gap(14);
     defer scroll.end();
     if (status_notice) |msg| design.statusChip(c, sys, msg, .info);
-    const action = self.viewPanel(c, sys, live_messages, older, image_cache, playback, is_preview);
+    const action = self.viewPanel(c, sys, live_messages, older, image_cache, playback, members, is_preview);
     return if (back) .back else action;
 }
 

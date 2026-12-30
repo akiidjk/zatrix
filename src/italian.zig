@@ -4,6 +4,21 @@
 pub const texts = .{
     // src/design.zig
     .@", Marked as unread" = ", Segnata come non letta",
+    .January = "gennaio",
+    .February = "febbraio",
+    .March = "marzo",
+    .April = "aprile",
+    .May = "maggio",
+    .June = "giugno",
+    .July = "luglio",
+    .August = "agosto",
+    .September = "settembre",
+    .October = "ottobre",
+    .November = "novembre",
+    .December = "dicembre",
+    .Today = "Oggi",
+    .Yesterday = "Ieri",
+    .@"Mentions you" = "Ti menziona",
     // src/Palette.zig
     .Background = "Sfondo",
     .@"Sidebar and panels" = "Barra laterale e pannelli",

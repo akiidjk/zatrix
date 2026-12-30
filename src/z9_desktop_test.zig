@@ -777,7 +777,7 @@ test "from right to left, the window is turned around at every width, and nothin
         t.resize(width, 720);
         p.frame();
         // Of the shell, the header, and a message.
-        const labels = [_]Text{ if (width < design.space.compact_breakpoint) "Media and files" else "More about this room", "Next theme", "@sam:example.org" };
+        const labels = [_]Text{ if (width < design.space.compact_breakpoint) "Media and files" else "More about this room", "Next theme", "Sam" };
         var before: [labels.len]ui.Rect = undefined;
         for (labels, &before) |label, *rect| rect.* = (try find(t, label)).rect;
         const text = t.findText("They follow the notes from yesterday.").?;
