@@ -3746,10 +3746,11 @@ fn viewSidePanel(
                 self.avatars.view(c, av, user_id, initial(user_id), 28, sys.radius, 10);
                 if (presence) |entry| Presence.mark(c, sys, entry.presence, 28);
                 av.end();
-                const col = ui.div(c).column().grow().gap(1);
+                const col = ui.div(c).column().grow().minW(0).gap(1);
                 ui.text(c, user_id, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
                 ui.text(c, sys.t("You (signed in)"), .{ .size = 11, .color = tk.on_surface_variant });
                 col.end();
+                if (self.moderation.badgeOf(c, sys, user_id)) |badge| Moderation.roleChip(c, sys, badge);
                 row.end();
                 if (own_hit.clicked) self.moderation.open(c, user_id);
                 own.end();
@@ -3766,7 +3767,7 @@ fn viewSidePanel(
                 while (others.next(c)) |member| {
                     ui.key(c, c.print("mem:{s}", .{member.user_id}));
                     const mcard = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-                    if (Moderation.person(c, sys, &self.avatars, member.user_id, member.display_name)) self.moderation.open(c, member.user_id);
+                    if (Moderation.person(c, sys, &self.avatars, member.user_id, member.display_name, self.moderation.badgeOf(c, sys, member.user_id))) self.moderation.open(c, member.user_id);
                     if (crypto_ready) {
                         const act_row = ui.div(c).row().wFull().gap(6);
                         if (ui.button(c, sys.t("Verify"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {

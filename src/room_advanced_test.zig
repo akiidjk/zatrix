@@ -316,6 +316,7 @@ test "the new pages of the room settings fit every theme and width" {
         for ([_]Page{
             .{ .advanced, "Who can read the history", &.{ "Anyone", "Members since they were invited", "Allow guests", "Enable encryption", "Upgrade room…" } },
             .{ .permissions, "Edit permissions", &.{ "Edit permissions", "Notify everyone with @room" } },
+            .{ .roles, "New role…", &.{ "New role…", "Edit role", "100 · Admin" } },
             .{ .requests, "Approve", &.{ "Approve", "Reject", "We met at the fair" } },
         }) |page| {
             manage(&app, room, page[0]);
@@ -337,4 +338,222 @@ test "the new pages of the room settings fit every theme and width" {
             try expect(ws.managed_id == null);
         }
     };
+}
+
+const role_path = put_state ++ Inbox.Moderation.role_event;
+const member_path = put_state ++ Inbox.Moderation.member_event ++ "/bob%3Amatrix.test";
+const levels_path = put_state ++ "m.room.power_levels";
+
+test "the highest role is the power level, the others are noted, and half a change gives no rights" {
+    var party: Party = undefined;
+    try party.start();
+    defer party.deinit();
+    try moderation_test.govern(&party.hub, alice, admin);
+    try party.hub.setState(room, Inbox.Moderation.role_event, "", alice, "{\"25\":{\"name\":\"Helper\"},\"10\":{\"name\":\"Guest\"},\"-1\":{\"name\":\"Muted\"}}");
+    try party.synced(alice);
+    const set = struct {
+        fn set(p: *Party, level: i64, on: bool, kind: ?Inbox.Action.Failure.Kind) !void {
+            try p.expect(.{ .set_role = .{ .room_id = room, .user_id = bob, .level = level, .on = on } }, kind);
+        }
+        fn levels(p: *Party, level: Text) !void {
+            var buffer: [200]u8 = undefined;
+            try expectEqualStrings(try std.fmt.bufPrint(&buffer, "{{\"users\":{{\"" ++ alice ++ "\":100{s}}}}}", .{level}), try lastBody(&p.hub, levels_path));
+        }
+    };
+    try set.set(&party, 25, true, null);
+    try set.levels(&party, ",\"" ++ bob ++ "\":25");
+    // One role needs no note.
+    try expectEqual(0, party.hub.count(member_path));
+    try set.set(&party, 10, true, null);
+    try expectEqualStrings("{\"levels\":[10]}", try lastBody(&party.hub, member_path));
+    try expectEqual(1, party.hub.count(levels_path));
+
+    // The note comes first, so without it no rights are given.
+    party.hub.fault = .{ .match = member_path, .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"synthetic\"}" };
+    try set.set(&party, 50, true, .forbidden);
+    try expectEqual(1, party.hub.count(levels_path));
+    try set.set(&party, 50, true, null);
+    try expectEqualStrings("{\"levels\":[25,10]}", try lastBody(&party.hub, member_path));
+    try set.levels(&party, ",\"" ++ bob ++ "\":50");
+
+    // Rights go first, and a retry finishes the rest.
+    party.hub.fault = .{ .match = member_path, .status = "502 Bad Gateway", .body = "{}" };
+    try set.set(&party, 50, false, .server);
+    try set.levels(&party, ",\"" ++ bob ++ "\":25");
+    try set.set(&party, 50, false, null);
+    try expectEqualStrings("{\"levels\":[10]}", try lastBody(&party.hub, member_path));
+
+    // A role below the default one stands alone.
+    try set.set(&party, -1, true, null);
+    try set.levels(&party, ",\"" ++ bob ++ "\":-1");
+    try expectEqualStrings("{\"levels\":[]}", try lastBody(&party.hub, member_path));
+
+    // What is noted above the level gives nothing, and neither does a role that the room does not have.
+    try party.hub.setState(room, "m.room.power_levels", "", alice, "{\"users\":{\"" ++ alice ++ "\":100,\"" ++ bob ++ "\":25}}");
+    try party.hub.setState(room, Inbox.Moderation.member_event, "bob:matrix.test", alice, "{\"levels\":[100,50,20,\"x\"]}");
+    try set.set(&party, 25, false, null);
+    try set.levels(&party, "");
+}
+
+test "a role is written into those of the room, and what is unknown of them stays" {
+    var party: Party = undefined;
+    try party.start();
+    defer party.deinit();
+    try moderation_test.govern(&party.hub, alice, admin);
+    try party.synced(alice);
+    // The first role of a room.
+    try party.expect(.{ .describe_role = .{ .room_id = room, .level = 25, .name = "Helper", .color = 0x00ff0a } }, null);
+    try expectEqualStrings("{\"25\":{\"name\":\"Helper\",\"color\":\"#00ff0a\"}}", try lastBody(&party.hub, role_path));
+
+    const theirs = "{\"9\":{\"name\":\"Nine\"},\"25\":{\"name\":\"Old\",\"color\":\"#ffffff\",\"icon\":{\"key\":\"x\"}},\"org.example\":1}";
+    try party.hub.setState(room, Inbox.Moderation.role_event, "", bob, theirs);
+    try party.expect(.{ .describe_role = .{ .room_id = room, .level = 25, .name = "New" } }, null);
+    try expectEqualStrings("{\"9\":{\"name\":\"Nine\"},\"25\":{\"name\":\"New\",\"icon\":{\"key\":\"x\"}},\"org.example\":1}", try lastBody(&party.hub, role_path));
+    try party.expect(.{ .forget_role = .{ .room_id = room, .level = 25 } }, null);
+    try expectEqualStrings("{\"9\":{\"name\":\"Nine\"},\"org.example\":1}", try lastBody(&party.hub, role_path));
+
+    // Nothing to forget, and nothing that no client could read.
+    try party.expect(.{ .forget_role = .{ .room_id = room, .level = 25 } }, null);
+    try party.expect(.{ .describe_role = .{ .room_id = room, .level = 25, .name = "" } }, .invalid_request);
+    try party.expect(.{ .describe_role = .{ .room_id = room, .level = 25, .name = &@as([101]u8, @splat('n')) } }, .invalid_request);
+    try party.expect(.{ .describe_role = .{ .room_id = room, .level = 1 << 53, .name = "Far" } }, .invalid_request);
+    try expectEqual(3, party.hub.count(role_path));
+
+    // Any level can be given.
+    try party.expect(.{ .set_role = .{ .room_id = room, .user_id = bob, .level = 25 } }, null);
+    try expectEqualStrings("{\"users\":{\"" ++ alice ++ "\":100,\"" ++ bob ++ "\":25}}", try lastBody(&party.hub, put_state ++ "m.room.power_levels"));
+}
+
+test "a role is made, given to a member, renamed and deleted" {
+    var app: App = undefined;
+    try app.start(alice, admin);
+    defer app.deinit();
+    const moderation = &app.state.workspace.moderation;
+    manage(&app, room, .roles);
+    try app.waitText("New role…");
+    for ([_]Text{ "100 · Admin", "50 · Moderator", "0 · User" }) |label| try expect(app.tester.hasText(label));
+    try app.click("New role…");
+    moderation.role_name.set(" Helper ");
+    for ([_]struct { Text, Text }{ .{ "x", "Enter a whole number." }, .{ "101", "Your own level is 100, so you cannot go higher." }, .{ "50", "Another role has this level." } }) |wrong| {
+        moderation.role_level.set(wrong[0]);
+        app.frame();
+        try expect(app.tester.hasText(wrong[1]));
+        try app.click("Save role");
+    }
+    try expectEqual(0, app.hub.count(role_path));
+    moderation.role_level.set("25");
+    app.frame();
+    try app.click("Emerald");
+    try app.click("Save role");
+    try app.waitText("25 · Helper");
+    try app.waitGone("Save role");
+    try expectEqualStrings("{\"25\":{\"name\":\"Helper\",\"color\":\"#2e9e6b\"}}", try lastBody(&app.hub, role_path));
+    app.escape();
+    app.state.workspace.side_panel_open = true;
+    try app.waitText("Robert");
+
+    try app.click("Robert");
+    try app.waitLabel("Add a role");
+    try app.clickLabel("Add a role");
+    app.tester.key(.enter);
+    app.frame();
+    try expect(moderation.role_picker and app.hasLabel("Admin") and !app.tester.hasText("Confirm role"));
+    // The search has the keyboard, and Enter gives the first that fits.
+    app.tester.typeText("HELP");
+    app.frame();
+    try expect(app.hasLabel("Helper") and !app.hasLabel("Moderator"));
+    app.tester.key(.enter);
+    try app.waitLabel("Take the role Helper away");
+    try expect(!app.tester.hasText("Confirm role"));
+    // The list stays open for the next role. The highest one is the power level, and the other is kept.
+    moderation.role_search.set("");
+    app.frame();
+    try expect(!app.hasLabel("Helper"));
+    try app.clickLabel("Moderator");
+    try app.waitLabel("Take the role Moderator away");
+    try app.waitLabel("Take the role Helper away");
+    try expectEqualStrings("{\"levels\":[25]}", try lastBody(&app.hub, member_path));
+    // Escape closes the list before the card.
+    app.escape();
+    try expect(!moderation.role_picker and moderation.member != null);
+    try app.clickLabel("Take the role Moderator away");
+    try app.waitGone("Moderator");
+    try app.waitLabel("Take the role Helper away");
+    app.escape();
+    // Beside the name in the list too.
+    try app.waitText("Helper");
+
+    manage(&app, room, .roles);
+    try app.waitText("25 · Helper");
+    const helper = moderation.state().?.role(25).?;
+    try expectEqual(0x2e9e6b, helper.color.?);
+    moderation.role_edit = .{ .level = 25, .color = helper.color };
+    moderation.role_name.set("Guide");
+    app.frame();
+    try app.click("Save role");
+    try app.waitText("25 · Guide");
+    try app.waitGone("Save role");
+    moderation.role_edit = .{ .level = 25, .color = null };
+    app.frame();
+    // Escape closes the form first.
+    app.escape();
+    try expect(moderation.role_edit == null and app.state.workspace.managed_id != null);
+    moderation.role_edit = .{ .level = 25, .color = null };
+    app.frame();
+    try app.click("Delete role");
+    try app.waitGone("25 · Guide");
+    try app.waitGone("Save role");
+    app.escape();
+    app.state.workspace.side_panel_open = true;
+    // Only the name is gone.
+    try app.waitText("25");
+    try expectEqual(25, moderation.state().?.power(bob).?.level.?);
+}
+
+test "roles of strangers are checked, and without the power for it they only show" {
+    var app: App = undefined;
+    try app.start(bob, guest);
+    defer app.deinit();
+    try app.hub.setState(room, Inbox.Moderation.role_event, "", bob, "{\"100\":{\"name\":\"Captain\",\"color\":\"red\"},\"+7\":{\"name\":\"Plus\"},\"07\":{\"name\":\"Zero\"},\"9007199254740992\":{\"name\":\"Far\"},\"8\":\"text\",\"9\":{\"name\":5,\"color\":\"#12345\"},\"10\":{\"name\":\"Ten\",\"color\":\"#ABCDEF\"}}");
+    manage(&app, room, .roles);
+    try app.waitText("100 · Captain");
+    try expect(app.tester.hasText("9") and !app.tester.hasText("9 · 9"));
+    const roles = app.state.workspace.moderation.state().?.roles;
+    for ([_]i64{ 100, 50, 10, 9, 0 }, roles) |level, role| try expectEqual(level, role.level);
+    try expect(roles[0].color == null and roles[3].name == null and roles[3].color == null);
+    try expectEqual(0xabcdef, roles[2].color.?);
+    for ([_]Text{ "New role…", "Edit role" }) |label| try expect(!app.tester.hasText(label));
+}
+
+test "the arrow keys keep the chosen role of a long list in view" {
+    var app: App = undefined;
+    try app.start(alice, admin);
+    defer app.deinit();
+    var tags: std.ArrayList(u8) = .empty;
+    defer tags.deinit(std.testing.allocator);
+    for (1..41) |level| try tags.print(std.testing.allocator, "{s}\"{d}\":{{\"name\":\"Team {d}\"}}", .{ if (level == 1) "{" else ",", level, level });
+    try tags.append(std.testing.allocator, '}');
+    try app.hub.setState(room, Inbox.Moderation.role_event, "", alice, tags.items);
+    try app.click("Robert");
+    try app.waitLabel("Add a role");
+    for (0..4000) |_| {
+        app.frame();
+        if (app.state.workspace.moderation.state().?.member.?.offers.len == 42) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try app.clickLabel("Add a role");
+    const field = app.tester.ctx.rects.get(app.state.workspace.moderation.role_search.last_id).?;
+    const inView = struct {
+        fn inView(t: *ui.Tester, label: Text, top: f32) bool {
+            const rect = t.findText(label) orelse return false;
+            return rect.y >= top and rect.y + rect.h <= top + 7 * 34 + 8;
+        }
+    }.inView;
+    for (0..20) |_| app.tester.key(.down);
+    app.frame();
+    // After the two usual ones.
+    try expect(inView(&app.tester, "Team 22", field.y + field.h) and !inView(&app.tester, "Moderator", field.y + field.h));
+    for (0..20) |_| app.tester.key(.up);
+    app.frame();
+    try expect(inView(&app.tester, "Moderator", field.y + field.h));
 }
