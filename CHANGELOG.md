@@ -2,7 +2,12 @@
 
 ## Unreleased
 
+- Releases have an installer for Windows, which needs no administrator and offers Zatrix for `matrix:` links. The program has an icon and a version now.
+- New messages show as soon as they arrive instead of up to half a second later, also in the notifications of other accounts and while the window is hidden. A window in which nothing happens is no longer drawn four times a second, which saves power most of all with many rooms.
+- Zatrix reconnects by itself after the network was gone, also in a hidden window and for the accounts that are not on the screen. It tries again after a second at first and at most every 30 seconds, and **Retry** still tries at once. Messages that you wrote offline are sent then. A message that failed still waits for **Retry**, or for the next one that you send.
+- Pictures, read receipts, typing and presence no longer wait up to 30 seconds after a start or a reconnect when nothing new happened in your rooms.
 - Releases have a `.deb` for Debian 12, Ubuntu 22.04 and later, and an `.rpm` for Fedora, and a `.flatpak` for the others, beside the archives.
+- On macOS, releases hold `Zatrix.app` instead of a bare binary. It has an icon, desktop notifications and opens `matrix:` links. The program is in `Zatrix.app/Contents/MacOS/zatrix`.
 - On Linux, the desktop file of Zatrix offers it for `matrix:` links in browsers and other programs.
 - The window stays quick with thousands of rooms: typing, scrolling and the quick switcher no longer slow down with the length of the room list, also in a large Space.
 - The list of members stays quick too, in the side panel and in the settings of a room, also with thousands of them.
@@ -15,8 +20,10 @@
 - The page of a Space uses the whole width.
 - Direct messages notify you also if your homeserver sent no rule for them, encrypted or not.
 - Rooms with encryption can have a picture, which is not encrypted itself, and a new room can get one at once. Who can join changes only after you confirm it.
+- A new message, a typing notice or an action no longer makes Zatrix read all members of all rooms again, which took over half a second in accounts with hundreds of large rooms.
 - Saving an edit without text asks whether to delete the message.
 - **Report a bug & Feedback** in your card and the settings. No build has an address for it yet, so nothing is sent.
+- Photos no longer stop the window while you scroll: they are decoded in the background, at the size they are shown. One that turns out to be damaged says so in its place.
 - `zatrix --version` prints the version and exits.
 - A click on your name below the room list opens your card: set whether you are online, edit your profile, copy your ID, switch the account or sign out.
 - **Invite people** opens a dialog that starts with the people you know, finds others by name or Matrix ID, and stays open for the next one. The page of a Space has it at the top.
@@ -29,7 +36,10 @@
 - **QR sign-in** on the sign-in form, and **Link a new device…** under **Settings → Devices**: either device shows the code, two digits prove that it was yours that scanned it, and you approve the sign-in on the page of your homeserver. The new device then has your encryption identity and key backup without a recovery key. This needs a build with encryption and a homeserver with OAuth 2.0 and the device authorization grant. Zatrix uses no camera: **Copy as text** and **Enter a code…** take the place of a scan.
 - Verify a device or a person with a QR code instead of emojis. Zatrix shows its code for the other side to scan, and takes the other code as text or from a file. A code with wrong keys ends the verification on both sides.
 - Add and remove email addresses and phone numbers under **Settings → Account**. The homeserver sends a link or a code first, and then asks for your password. If it manages accounts on its own page, that page opens instead.
-- Experimental voice and video calls between two people on Linux, in any room with one other person and not only in direct chats. They need the WebRTC of GStreamer, which most systems have as a package. **Settings → Audio & Video** lists your microphones, speakers and cameras, tests them, and has **Refresh devices** for what you plugged in later. Voice messages use the microphone chosen there too. There is no shared screen yet, and macOS and Windows have no calls.
+- Experimental voice and video calls between two people on Linux, in any room with one other person and not only in direct chats. They need the WebRTC of GStreamer, which most systems have as a package. **Settings → Audio & Video** lists your microphones, speakers and cameras, tests them, and has **Refresh devices** for what you plugged in later. Voice messages use the microphone chosen there too. macOS and Windows have no calls.
+- Share a screen or a window in a call on Linux: your desktop asks which one. This needs its portal and PipeWire. X11 without a portal shares the whole screen.
+- An incoming call shows the picture of the caller. A voice call has **Accept** and no longer offers to answer with video, which did not work. A video call has **Accept video** and **Audio only**.
+- Videos in a call are smoother, as fewer pictures are dropped.
 - Experimental groundwork for calls with more people, in rooms that are there for one and in every other room of three or more: see who is in the call, above the messages and in the room list, and open its lobby. Zatrix cannot carry their sound or video yet, so joining ends with a message that says so. These calls are not end-to-end encrypted, and encrypted rooms refuse them.
 - Zatrix speaks Italian. It takes the language of the system, and **Settings → Appearance → Language** chooses English or Italian at once. Names, Matrix IDs, slash commands, emoji names, notifications, the tray and exported files stay as they were.
 - **Follow the system** under **Settings → Appearance** uses Mono while the system is dark and Paper while it is light. Choosing a theme ends it.
@@ -143,3 +153,4 @@
 - Add an offline native preview with a build information panel and headless interaction test.
 - Include experimental end-to-end encryption in release archives, with its library beside the binary. Linux archives require glibc 2.35 or later.
 - Keep **Remember this device** on macOS (Keychain) and Windows (DPAPI). Experimental on macOS and Windows.
+- A message queued offline is sent sooner after a start in rooms with a long history, because Zatrix no longer reads that history first.

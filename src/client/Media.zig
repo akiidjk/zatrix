@@ -18,6 +18,7 @@ const Session = matrix.auth.Session;
 const Failure = Action.Failure;
 const Outcome = Action.Outcome;
 const events = matrix.media_events;
+const Wake = @import("../calls/MediaEngine.zig").Wake;
 
 pub const max_transfers = 3;
 /// Largest file that `fetch_media` returns in memory. `save_media` streams larger ones.
@@ -81,6 +82,23 @@ pub fn isBusy(self: *const Media) bool {
     return self.queue.items.len != 0;
 }
 
+/// Whether a transfer runs. Nothing tells how far it got, only that it ended.
+pub fn isTransferring(self: *const Media) bool {
+    return for (&self.slots) |*slot| {
+        if (slot.* != null) break true;
+    } else false;
+}
+
+/// Whether the next `poll` ends or starts a transfer that waits. `can_start` as with a session in `PollContext`.
+pub fn needsPoll(self: *const Media, can_start: bool) bool {
+    const has_room = can_start and for (&self.slots) |*slot| {
+        if (slot.* == null) break true;
+    } else false;
+    return for (self.queue.items) |*item| {
+        if (item.action.outcome != null or has_room and !self.isFetching(&item.action)) break true;
+    } else false;
+}
+
 pub fn progress(self: *const Media, id: u64) ?matrix.HttpClient.Progress {
     for (&self.slots) |*optional| if (optional.*) |*slot| if (slot.action.id == id) {
         const total = slot.total.load(.monotonic);
@@ -127,6 +145,7 @@ pub const PollContext = struct {
     offline: bool,
     rooms: []const Inbox.Room,
     crypto: Crypto.Status,
+    wake: Wake = .{},
 };
 
 pub const Finished = struct {
@@ -227,6 +246,7 @@ fn start(self: *Media, io: std.Io, ctx: PollContext, http: *matrix.HttpClient, s
         .offline = ctx.offline,
         .room_encrypted = room_encrypted,
         .crypto = ctx.crypto,
+        .wake = ctx.wake,
     } });
 }
 
@@ -238,10 +258,14 @@ const Job = struct {
     /// Last known state of the target room. Null if it is not joined.
     room_encrypted: ?bool,
     crypto: Crypto.Status,
+    wake: Wake,
 };
 
 fn run(self: *Media, slot: *Slot, job: Job) void {
-    defer slot.done.store(true, .release);
+    defer {
+        slot.done.store(true, .release);
+        job.wake.call();
+    }
     slot.action.outcome = self.execute(slot, job) catch |err| .{ .failed = .fromError(err) };
 }
 

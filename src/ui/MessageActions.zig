@@ -244,8 +244,9 @@ pub fn escape(self: *MessageActions, c: *ui.Context) bool {
     return true;
 }
 
-/// Follows the synced messages of `env.room`.
-pub fn update(self: *MessageActions) void {
+/// Follows the synced messages of `env.room`. Returns in how many milliseconds it has to run again even if
+/// nothing changes.
+pub fn update(self: *MessageActions) ?u64 {
     const env = self.env.?;
     const target: ?Text = switch (self.mode) {
         .none => null,
@@ -265,6 +266,7 @@ pub fn update(self: *MessageActions) void {
             if (older.kind == op.kind and std.mem.eql(u8, older.target, op.target) and std.mem.eql(u8, older.room, op.room)) older.sent_at_ms = 0;
         }
     }
+    var next: ?u64 = null;
     var index: usize = 0;
     while (index < self.ops.items.len) {
         const op = self.ops.items[index];
@@ -275,8 +277,14 @@ pub fn update(self: *MessageActions) void {
             (if (op.isMessage()) delivered(env.messages, op) else visible(env.messages, op));
         // A later change can hide the result, for example another edit from elsewhere.
         const stale = op.state == .sent and now -| op.sent_at_ms > stale_ms;
-        if (shown or arrived or stale) self.remove(index) else index += 1;
+        if (shown or arrived or stale) {
+            self.remove(index);
+            continue;
+        }
+        index += 1;
+        if (op.state == .sent) next = @min(next orelse stale_ms, op.sent_at_ms +| stale_ms -| now) + 1;
     }
+    return next;
 }
 
 const stale_ms = 60_000;

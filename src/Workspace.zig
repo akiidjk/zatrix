@@ -1856,10 +1856,11 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
     // Scrolled to the end or away from it just now.
     if (rs.list.following() != rs.following) c.frameIn(0);
 
-    const can_ask = !self.worker.offline and if (self.history_failed) |failed|
-        failed.sync < self.worker.syncs and failed.until.nanoseconds <= std.Io.Timestamp.now(io, .awake).nanoseconds
-    else
-        true;
+    const can_ask = !self.worker.offline and if (self.history_failed) |failed| can_ask: {
+        const wait_ms = std.Io.Timestamp.now(io, .awake).durationTo(failed.until).toMilliseconds();
+        if (failed.sync < self.worker.syncs and wait_ms > 0) c.frameIn(@as(f32, @floatFromInt(wait_ms)) / 1000);
+        break :can_ask failed.sync < self.worker.syncs and wait_ms <= 0;
+    } else true;
     rs.more_history = allow_load_older and !self.reader.failed and rs.empty_loads < max_empty_loads and
         (self.reader.has_older or (has_server_gap and can_ask));
     const idle = self.reader.job == null and !self.reader.dirty and self.backfill_action_id == null and !self.search.isJumping();
@@ -2536,7 +2537,27 @@ pub fn background(self: *Workspace, c: *ui.Context, io: std.Io, session: *const 
     self.settleCall(c, io, session.user_id, false);
     self.notifications.receive(&self.worker.notices, &self.settings, null);
     self.countUnread(rooms);
-    if (self.worker.hasPendingCommands() or self.worker.hasPendingActions() or !self.worker.loaded) c.frameIn(0.05) else if (self.worker.isBusy()) c.frameIn(0.25);
+    if (self.worker.nextPoll()) |seconds| c.frameIn(seconds);
+    if (self.worker.reconnectIn(io)) |seconds| c.frameIn(seconds);
+}
+
+/// Asks for the next frame of an account on the screen, once everything drawn has left its requests. Not in
+/// `afterFrame`, as a hidden window gets no frame that is asked for there.
+fn planPoll(self: *Workspace, c: *ui.Context, io: std.Io) void {
+    if (self.worker.nextPoll()) |seconds| c.frameIn(seconds);
+    if (self.worker.reconnectIn(io)) |seconds| c.frameIn(seconds);
+    if (self.worker.media.isTransferring()) c.frameIn(progress_s);
+    if (self.pending_select != null) c.frameIn(0.01);
+    if (self.selected == null) return;
+    const has_unread = self.reader.dirty and self.reader.job == null or
+        self.showsMedia() and self.media_reader.dirty and self.media_reader.job == null;
+    if (has_unread) c.frameIn(0.01);
+}
+/// How often a progress bar moves.
+const progress_s = 0.25;
+
+fn showsMedia(self: *const Workspace) bool {
+    return self.main_view == .media_files or self.showsSide(.files);
 }
 
 fn countUnread(self: *Workspace, rooms: []const Inbox.Room) void {
@@ -4364,7 +4385,7 @@ fn viewSettings(
         .devices_failure = self.own_devices.failure,
         .now_ms = now_ms,
         .connection = .{
-            .offline = self.worker.offline,
+            .offline = self.worker.isConnectionLost(),
             .storage_failed = self.worker.storage_failed,
             .syncing = self.worker.isBusy(),
             .ready = self.worker.ready,
@@ -4478,6 +4499,7 @@ pub fn view(
     self.spelling.update(c, io, self.settings.spellcheck, self.settings.language);
     self.holdRecoveryKey(c, io);
     self.settleFocus(c);
+    defer if (session != null) self.planPoll(c, io);
     if (session) |signed_in| {
         self.setup.poll(&self.worker, signed_in.user_id);
         self.link_device.poll(io, &self.worker);
@@ -4566,6 +4588,7 @@ pub fn view(
         self.settleRtc(c, io, s, call_room);
         self.settleCall(c, io, user_id, c.input.window_active);
     }
+    self.image_cache.poll();
     self.playback.posters = &self.image_cache;
     if (session != null) self.playback.begin(c, io, &self.worker);
     self.avatars.worker = if (session != null) &self.worker else null;
@@ -4627,13 +4650,15 @@ pub fn view(
             }
             self.reader.setPinnedMinPos(pin);
         }
+        self.reader.wake = self.worker.wake;
         self.reader.crypto = &self.worker.crypto;
         self.reader.ignored = self.worker.rooms.ignored;
         const open_room = findRoom(self.worker.rooms.items, id);
         self.reader.moderators = if (open_room) |room| room.moderators else &.{};
         self.reader.shares = if (open_room) |room| room.shares else &.{};
         self.reader.poll(io, root, s, id, self.worker.offline);
-        if (self.main_view == .media_files or self.showsSide(.files)) {
+        if (self.showsMedia()) {
+            self.media_reader.wake = self.worker.wake;
             self.media_reader.filter = .media;
             self.media_reader.crypto = &self.worker.crypto;
             self.media_reader.ignored = self.worker.rooms.ignored;
@@ -4641,12 +4666,6 @@ pub fn view(
         }
         self.playback.check(self.reader.messages.items, self.media_reader.messages.items, self.media_reader.has_older);
     };
-
-    if (self.worker.hasPendingCommands() or self.worker.hasPendingActions() or self.pending_select != null) {
-        c.frameIn(0.01);
-    } else if (self.reader.job != null or self.media_reader.job != null or self.worker.isBusy()) {
-        c.frameIn(if (self.reader.job != null or self.media_reader.job != null or !self.worker.ready) 0.05 else 0.25);
-    }
 
     const visible: ?Text = if (self.main_view == .timeline and !self.hasDialog() and c.input.window_active and (!compact or self.show_room)) blk: {
         const id = self.selected orelse break :blk null;
@@ -4662,7 +4681,7 @@ pub fn view(
     const total_mentions = self.counts.mentions;
 
     // Persistent status alert banners
-    if (self.worker.storage_failed or self.worker.offline) {
+    if (self.worker.storage_failed or self.worker.isConnectionLost()) {
         const msg = if (self.worker.storage_failed) self.t("The local storage cannot be opened") else self.t("Offline. Rooms show what is stored on this device.");
         if (design.statusBanner(c, system, if (self.worker.storage_failed) .warning else .wifi_off, msg, self.t("Retry"), .danger)) {
             self.worker.retry();
@@ -4788,7 +4807,7 @@ pub fn view(
     if (session != null) {
         const joined: ?Text = if (self.rtc) |*host| if (host.session.isActive()) host.session.room.?.name else null else null;
         const elsewhere: ?Text = if (self.calls.is_elsewhere) if (self.accounts.call) |call| call.user_id else "" else null;
-        CallBanner.view(c, system, &self.calls, joined orelse elsewhere);
+        CallBanner.view(c, system, &self.calls, &self.avatars, joined orelse elsewhere);
     }
     self.settleSetup(c, io);
     return action;
@@ -5180,19 +5199,19 @@ fn viewPages(
             .ready, .closed, .disabled => false,
         };
         const is_degraded = self.reader.failed or keys_closed or self.worker.outbox_failure != null;
-        const sync_dot = if (self.worker.storage_failed or self.worker.offline) tk.@"error" else if (is_degraded) tk.warning else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
-        const sync_label = if (session == null) system.t("Preview") else if (self.worker.storage_failed) system.t("Storage unavailable") else if (self.worker.offline) system.t("Offline") else if (self.reader.failed) system.t("Showing cached messages") else if (keys_closed) system.t("Keys not open") else if (self.worker.outbox_failure != null) system.t("Messages waiting") else if (self.worker.ready) system.t("Synced") else system.t("Syncing…");
-        if (self.worker.storage_failed or self.worker.offline or is_degraded) {
+        const sync_dot = if (self.worker.storage_failed or self.worker.isConnectionLost()) tk.@"error" else if (is_degraded) tk.warning else if (session == null) tk.on_surface_variant else if (self.worker.ready) tk.success else tk.info;
+        const sync_label = if (session == null) system.t("Preview") else if (self.worker.storage_failed) system.t("Storage unavailable") else if (self.worker.isConnectionLost()) system.t("Offline") else if (self.reader.failed) system.t("Showing cached messages") else if (keys_closed) system.t("Keys not open") else if (self.worker.outbox_failure != null) system.t("Messages waiting") else if (self.worker.ready) system.t("Synced") else system.t("Syncing…");
+        if (self.worker.storage_failed or self.worker.isConnectionLost() or is_degraded) {
             design.hLine(c, tk.outline_variant);
             const strip = ui.div(c).row().wFull().px(10).py(6).itemsCenter().gap(6).bg(tk.surface_lowest);
-            design.icon(c, if (self.worker.offline) .wifi_off else .warning, 13, sync_dot);
+            design.icon(c, if (self.worker.isConnectionLost()) .wifi_off else .warning, 13, sync_dot);
             if (design.textLink(c, system.t("Connection details"), 11)) self.openSettings(c, .connection);
             strip.end();
         }
         design.hLine(c, tk.outline_variant);
         {
             // Trouble goes first.
-            const is_synced = session != null and self.worker.ready and !self.worker.storage_failed and !self.worker.offline and !is_degraded;
+            const is_synced = session != null and self.worker.ready and !self.worker.storage_failed and !self.worker.isConnectionLost() and !is_degraded;
             const presence = if (is_synced) self.presence.own(&self.worker, user_id) else null;
             const status_label = if (presence) |entry| Presence.words(c, system, entry) else sync_label;
             const dock = ui.div(c).row().wFull().px(8).py(8).itemsCenter().gap(4).bg(tk.surface_lowest);
@@ -5472,11 +5491,11 @@ fn viewPages(
                 const right = ui.div(c).row().itemsCenter().gap(4);
                 if (!tight_header) {
                     const status_grp = ui.div(c).row().px(8).py(4).itemsCenter().gap(6);
-                    const dot_col = if (self.worker.offline or self.worker.storage_failed) tk.warning else tk.success;
+                    const dot_col = if (self.worker.isConnectionLost() or self.worker.storage_failed) tk.warning else tk.success;
                     ui.div(c).size(6, 6).roundedFull().bg(dot_col).end();
                     const metric = if (session == null)
                         system.count(c, 14, "1 member", "{d} members")
-                    else if (self.worker.offline)
+                    else if (self.worker.isConnectionLost())
                         system.t("Offline")
                     else if (room.joined_member_count > 0)
                         system.count(c, room.joined_member_count, "1 member", "{d} members")
@@ -5546,7 +5565,7 @@ fn viewPages(
             .generation = self.session_generation,
             .seen_edit_ids = &self.seen_edit_ids,
         };
-        self.message_actions.update();
+        if (self.message_actions.update()) |ms| c.frameIn(@as(f32, @floatFromInt(ms)) / 1000);
         messages = self.message_actions.project(c.alloc());
         messages = self.echoes.messages(c.alloc(), room.id, s.user_id, self.worker.offline, messages, self.reader.finished);
         self.shown_messages = messages;
@@ -5806,7 +5825,7 @@ fn viewPages(
             card.end();
         }
         self.message_actions.afterField(c, field, field_text);
-        self.updateLocalTyping(io, room.id, draft.buffer.text());
+        self.updateLocalTyping(c, io, room.id, draft.buffer.text());
         if (field.submitted or clicked) {
             const text = field_text.text();
             const is_empty = std.mem.trim(u8, text, " \t\r\n").len == 0;
@@ -6046,7 +6065,7 @@ fn clearLocalTyping(self: *Workspace, room_id: Text) void {
     }
 }
 
-fn updateLocalTyping(self: *Workspace, io: std.Io, room_id: Text, text: Text) void {
+fn updateLocalTyping(self: *Workspace, c: *ui.Context, io: std.Io, room_id: Text, text: Text) void {
     const h = std.hash.Wyhash.hash(0, text);
     const same_room = if (self.typing_observed_room) |obs| std.mem.eql(u8, obs, room_id) else false;
     if (!same_room) {
@@ -6078,6 +6097,7 @@ fn updateLocalTyping(self: *Workspace, io: std.Io, room_id: Text, text: Text) vo
     } else if (self.typing_sent_active and (now_ms - self.typing_last_edit_ms) > 4_000) {
         self.clearLocalTyping(room_id);
     }
+    if (self.typing_sent_active) c.frameIn(@as(f32, @floatFromInt(self.typing_last_edit_ms + 4_001 - now_ms)) / 1000);
 }
 
 fn renderTransferBar(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System, compact_panel: bool) void {
@@ -6240,8 +6260,7 @@ const sticker_side = 192;
 fn renderSticker(self: *Workspace, c: *ui.Context, sys: design.System, content: matrix.media_events.MediaContent) void {
     var key_buf: [256]u8 = undefined;
     const key = ImageCache.sourceKey(&key_buf, content.source) orelse return;
-    const bytes = self.image_cache.peek(key);
-    const real = if (bytes) |b| ui.imageSize(c, key, b) else null;
+    const real = self.image_cache.sizeOf(c, key);
     const box = if (real) |size|
         ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), sticker_side, sticker_side)
     else if (content.info != null and content.info.?.w != null and content.info.?.h != null)
@@ -6258,12 +6277,9 @@ fn renderSticker(self: *Workspace, c: *ui.Context, sys: design.System, content: 
     if (last == null) c.frameIn(0);
     const in_view = if (last) |r| r.y < c.size.h and r.y + r.h > 0 else false;
     if (in_view) _ = self.image_cache.get(key);
-    if (real != null) {
-        _ = ui.image(c, .{ .key = key, .bytes = bytes.?, .box = box });
-        return;
-    }
+    if (self.image_cache.draw(c, key, .{ .box = box, .in_view = in_view })) return;
     _ = wrap.bg(sys.tokens.surface_low);
-    if (bytes == null) {
+    if (!self.image_cache.contains(key)) {
         if (!in_view) self.forgetFetched(key) else if (sys.chat.auto_pictures and self.hasActiveTransferForKey(key) == null) {
             self.autoFetch(content.source, if (content.info) |info| info.mimetype else null, if (content.info) |info| info.size else null, key, content.body, ImageCache.max_entry_bytes);
         }
@@ -6288,12 +6304,11 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
     var key_buf: [256]u8 = undefined;
     const is_image = ImageCache.isSupportedImageContent(content);
     const cache_key = if (is_image) ImageCache.sourceKey(&key_buf, content.source) else null;
-    const cached_bytes = if (cache_key) |k| self.image_cache.peek(k) else null;
     const active_id = if (cache_key) |k| self.hasActiveTransferForKey(k) else null;
 
     if (is_image) {
         // The picture knows its size better than its sender.
-        const real = if (cached_bytes) |bytes| ui.imageSize(c, cache_key.?, bytes) else null;
+        const real = if (cache_key) |k| self.image_cache.sizeOf(c, k) else null;
         const largest = sys.chat.pictureBox();
         const box = if (real) |size|
             ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), largest.w, largest.h)
@@ -6306,10 +6321,10 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         const in_view = if (last_rect) |r| r.y < c.size.h and r.y + r.h > 0 else false;
         // Messages around the view are drawn too, and do not count as used.
         if (in_view) _ = self.image_cache.get(cache_key.?);
-        if (cached_bytes) |bytes| {
+        if (cache_key != null and self.image_cache.contains(cache_key.?)) {
             if (real != null) {
                 const picture = PictureViewer.button(c, sys, label);
-                _ = ui.image(c, .{ .key = cache_key.?, .bytes = bytes, .box = box, .radius = design.radii.sm });
+                _ = self.image_cache.draw(c, cache_key.?, .{ .box = box, .radius = design.radii.sm, .in_view = in_view });
                 picture.end();
                 if (c.interact(picture.index, .{ .focusable = true }).clicked) self.picture_viewer.open(c, content, self.selected);
             } else {
