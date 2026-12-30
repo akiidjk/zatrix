@@ -71,6 +71,8 @@ pub const Room = struct {
     notify_mode: ?PushRules.Mode = null,
     members: []const RoomMember = &.{},
     pinned_event_ids: []const Text = &.{},
+    /// The newest event, which a read marker names.
+    last_event_id: ?Text = null,
     /// Users who may delete the messages of others, and so end their polls.
     moderators: []const Text = &.{},
     /// The picture of each member that has one, as the member wrote it.
@@ -1526,6 +1528,7 @@ pub const Worker = struct {
             .members = members.list,
             .avatars = members.avatars,
             .pinned_event_ids = try extractPinnedEventIds(a, stored),
+            .last_event_id = if (stored.recent_event_ids.getLastOrNull()) |event_id| try a.dupe(u8, event_id) else null,
             .moderators = try moderators(a, stored, members.list),
             .favourite = tags.favourite,
             .favourite_order = tags.favourite_order,

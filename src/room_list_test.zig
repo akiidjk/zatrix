@@ -163,7 +163,7 @@ pub fn expectSame(all: *Window, some: *Window) !void {
     }
 }
 
-fn makeRooms(a: std.mem.Allocator, count: usize) ![]Inbox.Room {
+pub fn makeRooms(a: std.mem.Allocator, count: usize) ![]Inbox.Room {
     const rooms = try a.alloc(Inbox.Room, count);
     for (rooms, 0..) |*room, i| room.* = .{
         .id = try std.fmt.allocPrint(a, "!room{d}:example.org", .{i}),

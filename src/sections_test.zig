@@ -419,6 +419,45 @@ test "a room is dragged to other sections and back, and a heading to another pla
     try expect(listed(&app, "Rooms").?.y > listed(&app, "Work").?.y);
 }
 
+test "an empty section says so and takes a room, and stays when its last room leaves" {
+    var app: App = undefined;
+    try start(&app);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const hint = "No rooms yet. Drag one here.";
+    try expect(ws.settings.sections.create("u.Work"));
+    app.frame();
+    try expect(listed(&app, hint).?.y > listed(&app, "Work").?.y);
+    // The others say what they are for, and those that only sort rooms are not there.
+    try expect(listed(&app, "No direct messages yet") != null);
+    try expect(listed(&app, "Favourites") == null and listed(&app, "Low priority") == null);
+    // Folded, it is only a heading. Nothing empty is in what a search found.
+    try app.click("Work");
+    try expect(listed(&app, "Work") != null and listed(&app, hint) == null);
+    try app.click("Work");
+    ws.query.set("aard");
+    app.frame();
+    try expect(listed(&app, "Work") == null and listed(&app, "Direct messages") == null and listed(&app, "Aardvark") != null);
+    ws.query.set("");
+    app.frame();
+
+    try grab(&app, "Aardvark");
+    try carry(&app, hint);
+    try expect(isMarked(&app, hint) and isMarked(&app, "Work"));
+    letGo(&app);
+    try expect(listed(&app, hint) == null and listed(&app, "Aardvark").?.y > listed(&app, "Work").?.y);
+    try wait(&app, quiet);
+
+    // This one comes from another device.
+    try setAccountData(&app, "user/%40alice%3Amatrix.test/rooms/%21room%3Amatrix.test/tags/u.Plans", "{}");
+    try app.waitText("Plans");
+    try expect(!ws.settings.sections.isCreated("u.Plans"));
+    try menu(&app, "Zebra");
+    try app.click("Favourited");
+    try wait(&app, quiet);
+    try expect(listed(&app, "Plans") != null and listed(&app, hint) != null);
+}
+
 test "a row has its menu and its notifications at hand under the pointer, also in a compact list" {
     var app: App = undefined;
     try start(&app);

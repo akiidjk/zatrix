@@ -4,6 +4,7 @@ const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const MessageActions = @import("MessageActions.zig");
 const Avatars = @import("Avatars.zig");
+const ContextMenu = @import("ContextMenu.zig");
 const MessageText = @import("MessageText.zig");
 const Locations = @import("Locations.zig");
 const Polls = @import("Polls.zig");
@@ -355,8 +356,8 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
         save = l.playback.view(c, sys, m);
     };
     if (actions) |a| {
-        if (user_hit) {
-            a.showUser(m.sender);
+        if (user_hit) |at| {
+            a.showUser(m.sender, at.menu);
             // The owner has already looked in this frame.
             c.changed = true;
         }
@@ -369,9 +370,10 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
     return save;
 }
 
-/// True when the avatar or name was pressed.
-fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Avatars) bool {
+/// Set when the avatar or name was pressed, or asked for its menu.
+fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Avatars) ?struct { menu: ?ui.Rect } {
     var hit = false;
+    var menu: ?ui.Rect = null;
     const tk = sys.tokens;
     const row = ui.div(c).row().wFull().gap(8);
     if (sys.chat.avatars) {
@@ -380,6 +382,7 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         ui.access.hide(c, av.index);
         if (avatars) |a| a.view(c, av, rep.sender, rep.initials, 26, sys.radius, 10) else ui.text(c, rep.initials, .{ .size = 10, .weight = .bold });
         av.end();
+        menu = ContextMenu.asked(c, av);
     }
     {
         const col = ui.div(c).column().grow();
@@ -389,6 +392,7 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         c.addA11y(sender.index, .button, rep.label orelse rep.sender, "", false, true);
         ui.text(c, rep.label orelse rep.sender, .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
         sender.end();
+        menu = ContextMenu.asked(c, sender) orelse menu;
         if (rep.time.len > 0) ui.text(c, rep.time, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         if (rep.edited) {
             ui.text(c, sys.t("(edited)"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
@@ -402,5 +406,5 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         col.end();
     }
     row.end();
-    return hit;
+    return if (hit or menu != null) .{ .menu = menu } else null;
 }

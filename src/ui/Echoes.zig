@@ -441,6 +441,11 @@ pub fn readStored(self: *Echoes, room: Text, syncs: u64) void {
     };
 }
 
+/// The server refused the read marker of a room.
+pub fn readFailed(self: *Echoes, room: Text) void {
+    drop(Read, &self.read, room);
+}
+
 fn drop(comptime T: type, list: *std.ArrayList(T), room: Text) void {
     for (list.items, 0..) |item, index| if (same(item.room, room)) {
         gpa.free(item.room);

@@ -6,6 +6,7 @@ const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Workspace = @import("../Workspace.zig");
 const Avatars = @import("Avatars.zig");
+const ContextMenu = @import("ContextMenu.zig");
 const Presence = @import("Presence.zig");
 const Sections = @import("Sections.zig");
 const RtcRoomBadge = @import("RtcRoomBadge.zig");
@@ -288,9 +289,8 @@ fn card(c: *ui.Context, sys: design.System, card_w: ?f32, of: struct { id: Text,
 }
 
 fn pick(c: *ui.Context, box: ui.Div, id: Text, is_live: bool, action: *Action) void {
-    const it = c.interact(box.index, .{ .focusable = true });
-    if (it.clicked) action.* = .{ .open = id };
-    if (it.secondary_clicked and is_live) action.* = .{ .menu = id };
+    if (c.interact(box.index, .{ .focusable = true }).clicked) action.* = .{ .open = id };
+    if (is_live and ContextMenu.asked(c, box) != null) action.* = .{ .menu = id };
 }
 
 test "a screen reader is told that a room that waits is encrypted" {
