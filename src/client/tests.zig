@@ -564,7 +564,7 @@ test "a file that is on its way is not fetched a second time" {
     const first = a.worker.submit(request).?;
     const second = a.worker.submit(request).?;
     const third = a.worker.submit(other).?;
-    a.poll();
+    try a.sync(1);
     // It waits, and holds up nothing else.
     try std.testing.expect(a.worker.media.progress(first) != null and a.worker.media.progress(second) == null);
     try std.testing.expect(a.worker.media.progress(third) != null);

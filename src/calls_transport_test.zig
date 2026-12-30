@@ -625,6 +625,9 @@ const Side = struct {
     offers: usize = 0,
     negotiations: usize = 0,
     has_own_camera: bool = false,
+    has_own_screen: bool = false,
+    own_screens: usize = 0,
+    screens: usize = 0,
 
     /// Takes what waits, and passes it on as the homeserver would.
     fn step(self: *Side) !void {
@@ -648,16 +651,28 @@ const Side = struct {
             .track_added => |track| {
                 if (track.is_local and track.kind == .camera) self.has_own_camera = true;
                 if (!track.is_local and track.kind == .microphone) self.has_sound = true;
+                if (track.kind == .screen) {
+                    try testing.expectEqualStrings("zatrix-screen", track.stream);
+                    if (track.is_local) self.has_own_screen = true;
+                } else try testing.expect(!std.mem.eql(u8, "zatrix-screen", track.stream));
             },
             .track_removed => |gone| if (gone.track == self.session << 8) {
                 self.has_own_camera = false;
+            } else if (gone.track == self.session << 8 | 2) {
+                self.has_own_screen = false;
             },
             .frame_ready => |ready| {
                 var lease = engine.acquire(ready.track) orelse continue;
                 defer lease.release();
                 // A picture, and not only black.
                 if (std.mem.max(u8, lease.bgra[0 .. lease.bgra.len / 4 * 4]) != 255) return error.NoPicture;
-                if (ready.track & 0xff == 0) self.own_pictures += 1 else self.pictures += 1;
+                switch (ready.track & 0xff) {
+                    0 => self.own_pictures += 1,
+                    1 => self.pictures += 1,
+                    2 => self.own_screens += 1,
+                    3 => self.screens += 1,
+                    else => return error.UnexpectedTrack,
+                }
             },
             .negotiation_needed => {
                 self.negotiations += 1;
@@ -679,7 +694,7 @@ const Side = struct {
             if (done(context, self)) return;
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
         }
-        std.debug.print("{} {} {d} {d} {d}\n", .{ self.is_connected, self.has_sound, self.own_pictures, self.pictures, self.offers });
+        for ([_]*Side{ self, self.peer }) |side| std.debug.print("{} {} {d} {d} {d} {d} {d}\n", .{ side.is_connected, side.has_sound, side.own_pictures, side.pictures, side.own_screens, side.screens, side.offers });
         return error.Timeout;
     }
 };
@@ -756,6 +771,90 @@ test "two real helpers call each other, and one turns its camera on and off late
     };
 }
 
+test "two real helpers share their screens beside the cameras, stop, and share again" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    var caller: Side = .{ .session = 7 };
+    var callee: Side = .{ .session = 3, .peer = &caller };
+    caller.peer = &callee;
+    try caller.helper.start();
+    defer caller.helper.deinit();
+    try callee.helper.start();
+    defer callee.helper.deinit();
+    const engine = caller.helper.engine();
+    const other = callee.helper.engine();
+    try engine.submit(.{ .open_peer = .{ .session = 7 } });
+    try other.submit(.{ .open_peer = .{ .session = 3 } });
+    try engine.submit(.{ .create_offer = .{ .session = 7 } });
+    try caller.until({}, struct {
+        fn done(_: void, side: *Side) bool {
+            return side.is_connected and side.peer.is_connected and side.has_sound and side.peer.has_sound;
+        }
+    }.done);
+
+    // A voice call has no pictures yet, so the peer has to agree.
+    const share: MediaEngine.Command = .{ .start_share = .{ .session = 7, .source = PeerAdapter.test_device } };
+    try engine.submit(share);
+    try caller.until({}, struct {
+        fn done(_: void, side: *Side) bool {
+            return side.has_own_screen and side.own_screens > 2 and side.peer.screens > 2;
+        }
+    }.done);
+    try testing.expectEqual(1, caller.negotiations);
+    try testing.expectEqual(0, caller.own_pictures + callee.pictures);
+
+    // The camera comes beside it and not in its place.
+    try engine.submit(.{ .set_enabled = .{ .session = 7, .kind = .camera, .enabled = true } });
+    try caller.until(callee.screens, struct {
+        fn done(before: usize, side: *Side) bool {
+            return side.own_pictures > 2 and side.peer.pictures > 2 and side.peer.screens > before + 2;
+        }
+    }.done);
+    try testing.expectEqual(2, caller.negotiations);
+
+    try engine.submit(.{ .stop_share = .{ .session = 7 } });
+    try caller.until({}, struct {
+        fn done(_: void, side: *Side) bool {
+            return !side.has_own_screen;
+        }
+    }.done);
+    // The peer knows it already, so this needs no offer. While the call is held nothing of it is sent.
+    try engine.submit(share);
+    try caller.until(callee.screens, struct {
+        fn done(before: usize, side: *Side) bool {
+            return side.has_own_screen and side.peer.screens > before + 2;
+        }
+    }.done);
+    try testing.expectEqual(2, caller.negotiations);
+    try engine.submit(.{ .set_hold = .{ .session = 7, .held = true } });
+    try engine.submit(.{ .set_hold = .{ .session = 7, .held = false } });
+    try caller.until(callee.screens, struct {
+        fn done(before: usize, side: *Side) bool {
+            return side.has_own_screen and side.peer.screens > before + 2;
+        }
+    }.done);
+
+    // Both at once.
+    try other.submit(.{ .start_share = .{ .session = 3, .source = PeerAdapter.test_device } });
+    try other.submit(.{ .set_enabled = .{ .session = 3, .kind = .camera, .enabled = true } });
+    try caller.until(callee.screens, struct {
+        fn done(before: usize, side: *Side) bool {
+            return side.screens > 2 and side.pictures > 2 and side.peer.own_screens > 2 and side.peer.screens > before + 2;
+        }
+    }.done);
+    try testing.expectEqual(1, callee.negotiations);
+    try testing.expect(caller.is_connected and callee.is_connected);
+
+    // The end of the call is the end of the share.
+    try engine.submit(.{ .close = .{ .session = 7 } });
+    var is_gone = false;
+    while (true) switch (try waitEvent(engine)) {
+        .track_removed => |gone| is_gone = is_gone or gone.track == 7 << 8 | 2,
+        .closed => break,
+        else => {},
+    };
+    try testing.expect(is_gone);
+}
+
 test "the real helper refuses wrong arguments and damaged messages" {
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     const linux = std.os.linux;
@@ -767,7 +866,7 @@ test "the real helper refuses wrong arguments and damaged messages" {
     var buffers: [2][16]u8 = undefined;
     const handle = try std.fmt.bufPrint(&buffers[0], "{d}", .{file.handle});
     const small_handle = try std.fmt.bufPrint(&buffers[1], "{d}", .{small_file.handle});
-    // Sharing the screen is refused, whatever this system has.
+    // Sharing the screen without a call is refused, whatever this system has.
     const share = "\x0c\x00\x00\x00\x01\x01\x0b\x00" ++ "\x05\x00\x00\x00\x00\x00\x00\x00" ++ "\x00\x00\x00\x00";
     const refused = "\x09\x00\x00\x00\x01\x02\x02\x00" ++ "\x05\x00\x00\x00\x00\x00\x00\x00" ++ "\x02";
     for ([_]struct { args: []const Text, input: Text = "", code: u8, output: Text = "" }{

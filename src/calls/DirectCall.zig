@@ -123,6 +123,8 @@ held: bool = false,
 sharing: bool = false,
 remote_muted: bool = false,
 remote_camera_off: bool = false,
+/// The peer said what it sends, and a screen is not part of it. Its last picture may still be there.
+remote_screen_off: bool = false,
 /// When the media first connected, and when the call ended.
 started_ms: ?u64 = null,
 ended_ms: ?u64 = null,
@@ -138,6 +140,9 @@ early: std.ArrayList(Early) = .empty,
 local: std.ArrayList(calls.Candidate) = .empty,
 media_stream: Text = "",
 screen_stream: Text = "",
+/// Of the peer, as it named them last.
+remote_media_stream: Text = "",
+remote_screen_stream: Text = "",
 
 /// `create_offer` runs.
 making_offer: bool = false,
@@ -282,7 +287,8 @@ pub fn accept(self: *DirectCall, now_ms: u64, video: bool) Error!bool {
 
 fn answer(self: *DirectCall, now_ms: u64, video: bool) Error!void {
     self.state = .connecting;
-    self.camera_on = video;
+    // Without pictures in the offer there is nothing to send them in. The camera can come later, with a new offer.
+    self.camera_on = video and self.video;
     self.deadline = now_ms + connect_ms;
     try self.effect(.{ .ring = .none });
     try self.effect(.fetch_turn);
@@ -575,7 +581,7 @@ pub fn receive(self: *DirectCall, now_ms: u64, event: Received) Error!void {
         },
         .answer => |reply| {
             if (self.state != .outgoing_ringing or !std.mem.eql(u8, reply.answer.type, "answer")) return;
-            if (reply.streams) |metadata| self.note(metadata);
+            if (reply.streams) |metadata| try self.note(metadata);
             try self.select(party);
             self.state = .connecting;
             self.deadline = now_ms + connect_ms;
@@ -607,10 +613,10 @@ pub fn receive(self: *DirectCall, now_ms: u64, event: Received) Error!void {
         },
         .negotiate => |negotiate| {
             if (calls.isExpired(negotiate.lifetime_ms, event.age_ms, 0)) return;
-            if (negotiate.streams) |metadata| self.note(metadata);
+            if (negotiate.streams) |metadata| try self.note(metadata);
             try self.negotiated(negotiate.description);
         },
-        .sdp_stream_metadata_changed => |metadata| self.note(metadata),
+        .sdp_stream_metadata_changed => |metadata| try self.note(metadata),
     }
 }
 
@@ -638,7 +644,7 @@ fn invited(self: *DirectCall, now_ms: u64, event: Received) Error!void {
     self.remote_party = if (event.call.party_id) |party| try self.keep(party) else null;
     self.remote_offer = try self.keep(invite.offer.sdp);
     self.video = offersVideo(invite.offer.sdp);
-    if (invite.streams) |metadata| self.note(metadata);
+    if (invite.streams) |metadata| try self.note(metadata);
     if (accepts) |video| return self.answer(now_ms, video);
     self.state = .incoming_ringing;
     const age: u64 = @intCast(@max(event.age_ms, 0));
@@ -651,13 +657,34 @@ pub fn offersVideo(sdp: Text) bool {
     return std.mem.find(u8, sdp, "m=video") != null;
 }
 
-fn note(self: *DirectCall, metadata: calls.StreamMetadata) void {
+/// The first stream for each purpose counts.
+fn note(self: *DirectCall, metadata: calls.StreamMetadata) Error!void {
     var it = metadata.iterator();
-    while (it.next()) |stream| if (stream.purpose == .@"m.usermedia") {
-        self.remote_muted = stream.audio_muted;
-        self.remote_camera_off = stream.video_muted;
-        return;
+    var has_media = false;
+    self.remote_screen_off = true;
+    while (it.next()) |stream| switch (stream.purpose) {
+        .@"m.usermedia" => if (!has_media) {
+            has_media = true;
+            self.remote_muted = stream.audio_muted;
+            self.remote_camera_off = stream.video_muted;
+            try self.rename(&self.remote_media_stream, stream.id);
+        },
+        .@"m.screenshare" => if (self.remote_screen_off) {
+            self.remote_screen_off = false;
+            try self.rename(&self.remote_screen_stream, stream.id);
+        },
     };
+}
+
+fn rename(self: *DirectCall, name: *Text, next: Text) Error!void {
+    if (!std.mem.eql(u8, name.*, next)) name.* = try self.keep(next);
+}
+
+/// What a video of the peer shows. Only its messages say that for sure, and the engine guesses.
+pub fn kindOf(self: *const DirectCall, stream: Text, guess: MediaEngine.TrackKind) MediaEngine.TrackKind {
+    if (stream.len == 0 or guess == .microphone) return guess;
+    if (std.mem.eql(u8, stream, self.remote_screen_stream)) return .screen;
+    return if (std.mem.eql(u8, stream, self.remote_media_stream)) .camera else guess;
 }
 
 fn select(self: *DirectCall, party: Text) Error!void {
