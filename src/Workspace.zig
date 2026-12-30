@@ -2124,6 +2124,12 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
+        // Without it, the emojis are only offered in another order.
+        if (act.request == .use_emoji) {
+            act.deinit();
+            idx += 1;
+            continue;
+        }
         if (self.presence.complete(&act)) {
             any = true;
             act.deinit();

@@ -64,6 +64,8 @@ pub const Request = union(enum) {
     upgrade_room: struct { room_id: Text, version: Text },
     /// Hides what a user writes, on all devices of the account.
     set_ignored_user: Ignored.Change,
+    /// Counts one more use of an emoji, for the ones to offer first on all devices.
+    use_emoji: Text,
     /// Lists a room in a Space, or takes it out. The room itself does not change.
     link_child: struct { space_id: Text, room_id: Text, linked: bool },
     /// Changes the places of rooms in a Space, or which of them it suggests. The rest of each entry stays.

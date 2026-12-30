@@ -474,6 +474,59 @@ test "every emoji is a reaction away, by name, with a skin tone, and the last on
     try std.testing.expect(!t.hasText("🏳️‍🌈"));
 }
 
+test "the emojis used most come first in the menu and the picker, from every device and after a restart" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const t = &app.tester;
+    const picker = &app.state.workspace.message_actions.picker;
+    const key = "user/%40alice%3Amatrix.test/account_data/io.element.recent_emoji";
+    const firsts = struct {
+        fn are(p: *const @TypeOf(picker.*), wanted: []const Text) bool {
+            var buffer: [6]u16 = undefined;
+            const all = @import("ui/Emoji.zig").all();
+            for (wanted, p.frequent(&buffer)[0..wanted.len]) |text, id| if (!std.mem.eql(u8, text, all[id].text)) return false;
+            return true;
+        }
+    };
+    // Nothing was used yet.
+    try std.testing.expect(firsts.are(picker, &.{ "👍", "👎", "❤️" }));
+
+    {
+        // What another client of the user wrote, with one that cannot be shown here.
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        const a = app.hub.arena.allocator();
+        try app.hub.account_data.put(a, key, try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"recent_emoji\":[[\"🚀\",1],[\":odd:\",9],[\"🎉\",4]],\"more\":true}", .{}));
+    }
+    for (0..4000) |_| {
+        app.frame();
+        if (picker.account_hash != 0) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.NoList;
+    try std.testing.expect(firsts.are(picker, &.{ "🎉", "🚀", "👍" }));
+
+    try app.actions("from bob");
+    try app.click("🚀");
+    // At once, before the server knows.
+    try std.testing.expect(firsts.are(picker, &.{ "🚀", "🎉" }));
+    try app.waitRequests("PUT /_matrix/client/v3/user/%40alice%3Amatrix.test/account_data/io.element.recent_emoji", 1);
+    const stored = blk: {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        break :blk try std.json.Stringify.valueAlloc(app.hub.arena.allocator(), app.hub.account_data.get(key).?, .{});
+    };
+    try std.testing.expectEqualStrings("{\"recent_emoji\":[[\"🚀\",2],[\":odd:\",9],[\"🎉\",4]],\"more\":true}", stored);
+    // The one that was used more often is first again, as on every other device.
+    for (0..4000) |_| {
+        app.frame();
+        if (firsts.are(picker, &.{ "🎉", "🚀" })) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.NotCounted;
+    try app.actions("from bob");
+    try std.testing.expect(t.findText("🎉").?.x < t.findText("👍").?.x);
+}
+
 test "the composer inserts an emoji at the caret, in the room and in a thread" {
     for ([_]f32{ 1160, 600 }) |width| {
         var app: App = undefined;

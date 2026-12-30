@@ -22,6 +22,7 @@ pub const Polls = @import("client/Polls.zig");
 pub const Spoilers = @import("client/Spoilers.zig");
 pub const RichText = @import("client/RichText.zig");
 pub const Emotes = @import("client/Emotes.zig");
+pub const RecentEmoji = @import("client/RecentEmoji.zig");
 pub const Receipts = @import("client/Receipts.zig");
 pub const EventSource = @import("client/EventSource.zig");
 pub const CallSignaling = @import("client/CallSignaling.zig");
@@ -426,6 +427,8 @@ const Rooms = struct {
     ignored: []const Text = &.{},
     /// Custom emojis and stickers for every room.
     packs: []const Emotes.Pack = &.{},
+    /// Those that the user used most come first.
+    recent_emoji: []const RecentEmoji.Used = &.{},
     moderation: ?Moderation.State = null,
     /// Action ID of the `focus_moderation` that produced `moderation`.
     moderation_focus_id: u64 = 0,
@@ -1619,6 +1622,7 @@ pub const Worker = struct {
         var has_account = false;
         result.ignored = try Ignored.list(a, store);
         result.packs = try Emotes.everywhere(a, store);
+        result.recent_emoji = try RecentEmoji.list(a, store);
         try pieces.rooms.appendNTimes(gpa, .{}, store.rooms.count() - pieces.rooms.items.len);
         // One more for the Spaces.
         try result.pieces.ensureTotalCapacityPrecise(a, store.rooms.count() + 1);
@@ -1981,6 +1985,7 @@ pub const Worker = struct {
             .focus_moderation => |focus| return self.focusModeration(action.id, focus),
             .count_messages => |request| return Moderation.countMessages(io, db, request),
             .event_source => |r| return EventSource.load(io, a, &self.crypto, db, r.room_id, r.event_id, r.position),
+            .use_emoji => |key| return RecentEmoji.use(io, a, http, ctx.session, key),
             .set_ignored_user => |change| return Ignored.set(io, a, http, ctx.session, change),
             .search_server => |request| return Search.server(io, a, http, ctx.session, &self.client.?.store, request),
             .search_history => |request| return Search.history(io, a, &self.crypto, db, request),

@@ -248,6 +248,7 @@ pub fn escape(self: *MessageActions, c: *ui.Context) bool {
 /// nothing changes.
 pub fn update(self: *MessageActions) ?u64 {
     const env = self.env.?;
+    self.picker.sync(env.worker.rooms.recent_emoji);
     const target: ?Text = switch (self.mode) {
         .none => null,
         .reply => |reply| reply.to.event_id,
@@ -745,7 +746,15 @@ fn toggle(self: *MessageActions, m: Inbox.Message, key: Text) void {
         _ = self.send(.unreact, target, key, null, "");
     } else if (self.env.?.can_send) {
         _ = self.send(.reaction, target, key, .{ .reaction = .{ .event_id = target, .key = key, .shortcode = customName(self.env, key) } }, "");
+        self.noteUse(key);
     }
+}
+
+/// Offers the emoji before others from now on, on all devices.
+fn noteUse(self: *MessageActions, text: Text) void {
+    const key = Emoji.all()[Emoji.find(text) orelse return].text;
+    self.picker.use(key);
+    _ = self.env.?.worker.submit(.{ .use_emoji = key });
 }
 
 fn small(c: *ui.Context, sys: design.System, label: Text) bool {
@@ -900,6 +909,7 @@ pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void 
             .none => {},
             .close => self.closeMenu(),
             .chosen => |text| {
+                self.noteUse(text);
                 self.setInsert(pane, text);
                 self.closeMenu();
             },
@@ -1018,7 +1028,6 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
             ui.text(c, key, .{ .size = 18 });
             box.end();
             if (c.interact(box.index, .{ .focusable = true }).clicked) {
-                self.picker.use(key);
                 self.react(m, key);
                 row.end();
                 return true;
