@@ -820,6 +820,8 @@ pub const Worker = struct {
             session_invalid: Text,
             retry_sync,
         },
+        /// For a step that ends without rooms.
+        verified: bool = false,
         save_status: SaveStatus = .unchanged,
         outbox_dirty_update: FlagUpdate = .unchanged,
         reconcile_needed_update: FlagUpdate = .unchanged,
@@ -858,7 +860,9 @@ pub const Worker = struct {
     };
 
     const WorkContext = struct {
-        root: Text,
+        /// `std.Io.Threaded` of Zig 0.17.1 allocates 8 bytes too few for a result that is aligned more
+        /// than the arguments, depending on their size.
+        root: Text align(@alignOf(WorkResult)),
         session: *Session,
         store: SecretStore,
         remembered: bool,
@@ -866,6 +870,7 @@ pub const Worker = struct {
         local_only: bool,
         cache_only: bool,
         need_verify: bool,
+        verify_only: bool = false,
         retry_token_save: bool,
         reconcile_needed: bool,
         sync_retried_after_refresh: bool = false,
@@ -1564,6 +1569,26 @@ pub const Worker = struct {
         }
     }
 
+    /// Asks the server whose session this is. Returns the result that ends the step unless it is the expected one.
+    fn verifySession(self: *Worker, io: std.Io, ctx: *const WorkContext, save_status: *SaveStatus) ?WorkResult {
+        const verified = session_mod.verify(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered, ctx.oauth) catch return self.goOffline(save_status.*);
+        switch (verified) {
+            .invalid => |reason| return self.invalidate(io, ctx, reason, save_status.*),
+            inline .verified, .offline => |v| if (v.rotated) {
+                save_status.* = if (v.save_failed) .failed else .saved;
+                self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
+            },
+        }
+        return if (verified == .offline) self.goOffline(save_status.*) else null;
+    }
+
+    /// Without the cache.
+    fn verifyOnly(self: *Worker, io: std.Io, ctx: *const WorkContext) WorkResult {
+        if (self.http == null) self.http = matrix.HttpClient.init(gpa, io);
+        var save_status: SaveStatus = .unchanged;
+        return self.verifySession(io, ctx, &save_status) orelse .{ .kind = .storage_failed, .save_status = save_status, .verified = true };
+    }
+
     fn goOffline(self: *Worker, save_status: SaveStatus) WorkResult {
         self.dropClient();
         return .{ .kind = .{ .offline = .{} }, .save_status = save_status };
@@ -2039,32 +2064,9 @@ pub const Worker = struct {
             return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
         }
 
-        if (ctx.need_verify) {
-            const verified = session_mod.verify(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered, ctx.oauth) catch {
-                self.dropClient();
-                return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
-            };
-            switch (verified) {
-                .verified => |v| {
-                    if (v.rotated) {
-                        save_status = if (v.save_failed) .failed else .saved;
-                        self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
-                    }
-                },
-                .offline => |o| {
-                    if (o.rotated) {
-                        save_status = if (o.save_failed) .failed else .saved;
-                        self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
-                    }
-                    self.dropClient();
-                    return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
-                },
-                .invalid => |msg| return self.invalidate(io, ctx, msg, save_status),
-            }
-        }
-
         // Refresh is serialized inside the work phase so it never overlaps `SyncClient.next` or `sendText`.
         const stopped = blk: {
+            if (ctx.need_verify) if (self.verifySession(io, ctx, &save_status)) |result| break :blk result;
             if (ctx.session.refresh_token != null and (ctx.refresh or session_mod.shouldRefreshProactively(io, self.token_expires_at))) {
                 if (self.refreshSession(io, ctx, &save_status)) |result| break :blk result;
             }
@@ -2104,7 +2106,7 @@ pub const Worker = struct {
             if (ctx.sync_failure) |*f| f.deinit();
             self.done.store(true, .release);
         }
-        var result = self.workStep(io, &ctx);
+        var result = if (ctx.verify_only) self.verifyOnly(io, &ctx) else self.workStep(io, &ctx);
         // Transfer the processed command list back with zero allocation so no receipt can be lost on OOM.
         result.completed_commands = ctx.commands;
         ctx.commands = .empty;
@@ -2158,6 +2160,7 @@ pub const Worker = struct {
     fn applyWorkResult(self: *Worker, result_in: WorkResult, remembered: bool, now_ms: i64) bool {
         var result = result_in;
         self.applySaveStatus(result.save_status, remembered);
+        if (result.verified) self.verified = true;
         switch (result.reconcile_needed_update) {
             .set => self.reconcile_needed = true,
             .clear => self.reconcile_needed = false,
@@ -2378,10 +2381,12 @@ pub const Worker = struct {
                 }
             },
         }
-        if (self.invalid_reason != null or self.storage_failed) return changed;
+        // A cache that cannot be opened must not hide that the session ended.
+        const verify_only = self.storage_failed and !self.verified and !self.offline;
+        if (self.invalid_reason != null or (self.storage_failed and !verify_only)) return changed;
 
         const actions_offline = self.offline and self.loaded and self.actions.items.len > 0 and self.pending_sync_update == null;
-        const need_local_work = self.commands.items.len > 0 or self.pending_sync_update != null or !self.loaded or actions_offline;
+        const need_local_work = !verify_only and (self.commands.items.len > 0 or self.pending_sync_update != null or !self.loaded or actions_offline);
         if (need_local_work) {
             const moved_commands = self.commands;
             self.commands = .empty;
@@ -2447,6 +2452,7 @@ pub const Worker = struct {
                 .local_only = false,
                 .cache_only = false,
                 .need_verify = !self.verified,
+                .verify_only = verify_only,
                 .retry_token_save = self.pending_token_save,
                 .reconcile_needed = self.reconcile_needed,
                 .sync_retried_after_refresh = self.sync_retried_after_refresh,
