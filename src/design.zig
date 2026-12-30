@@ -1911,9 +1911,9 @@ pub const RoomRowSizes = struct {
     pub fn of(c: *ui.Context, sys: System, compact: bool) RoomRowSizes {
         return .{
             .compact = compact,
-            .title = lineHeight(c, sys.size(.body), .medium),
-            .bold_title = lineHeight(c, sys.size(.body), .semibold),
-            .small = lineHeight(c, sys.size(.caption), .regular),
+            .title = lineHeight(c, sys, .body, .medium),
+            .bold_title = lineHeight(c, sys, .body, .semibold),
+            .small = lineHeight(c, sys, .caption, .regular),
             .badge = badgeHeight(c, sys),
         };
     }
@@ -1933,12 +1933,12 @@ pub const RoomRowSizes = struct {
 };
 
 /// The height of one line of text, which does not depend on its letters.
-pub fn lineHeight(c: *ui.Context, size: f32, weight: ui.Weight) f32 {
-    return ui.measureText(c, "", .{ .size = size, .weight = weight }, null).h;
+pub fn lineHeight(c: *ui.Context, sys: System, role: TextRole, weight: ui.Weight) f32 {
+    return ui.measureText(c, "", .{ .size = sys.size(role), .weight = weight }, null).h;
 }
 
 pub fn badgeHeight(c: *ui.Context, sys: System) f32 {
-    return lineHeight(c, sys.size(.caption), .semibold) + 4;
+    return lineHeight(c, sys, .caption, .semibold) + 4;
 }
 
 pub fn roomRow(c: *ui.Context, sys: System, room_row: RoomRow) void {

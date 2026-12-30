@@ -623,14 +623,14 @@ pub const Others = struct {
         larger: ?struct { user_id: Text, height: ?f32 } = null,
     };
 
-    pub fn init(c: *ui.Context, members: []const Inbox.RoomMember, me: Text, options: Options) Others {
+    pub fn init(c: *ui.Context, sys: design.System, members: []const Inbox.RoomMember, me: Text, options: Options) Others {
         const place = for (members, 0..) |member, index| {
             if (std.mem.eql(u8, member.user_id, me)) break index;
         } else members.len;
         var self: Others = .{ .members = members, .me = place, .rows = .{ .heights = &.{}, .gap = options.gap, .from = 0, .to = 0 } };
         const heights = c.alloc().alloc(f32, members.len - @intFromBool(place < members.len)) catch return self;
-        const named = options.around + personHeight(c, true);
-        const unnamed = options.around + personHeight(c, false);
+        const named = options.around + personHeight(c, sys, true);
+        const unnamed = options.around + personHeight(c, sys, false);
         var kept: std.ArrayList(usize) = .empty;
         for (heights, 0..) |*height, index| {
             const member = self.at(index);
@@ -660,9 +660,9 @@ pub const Others = struct {
 };
 
 /// The height of `person`. Both change together.
-fn personHeight(c: *ui.Context, has_name: bool) f32 {
-    const label = design.lineHeight(c, 12, .semibold);
-    return @max(28, if (has_name) label + 1 + design.lineHeight(c, 11, .regular) else label);
+fn personHeight(c: *ui.Context, sys: design.System, has_name: bool) f32 {
+    const label = design.lineHeight(c, sys, .label, .semibold);
+    return @max(28, if (has_name) label + 1 + design.lineHeight(c, sys, .caption, .regular) else label);
 }
 
 /// A row that selects a person. True when it was pressed.
@@ -1335,7 +1335,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
                 self_row.end();
             }
             // A line and the padding.
-            var shown: Others = .init(c, room.members, user_id, .{ .box = scroll, .around = 1 + 2 * 12, .focus = self.list_focus });
+            var shown: Others = .init(c, sys, room.members, user_id, .{ .box = scroll, .around = 1 + 2 * 12, .focus = self.list_focus });
             while (shown.next(c)) |member| {
                 ui.key(c, c.print("fline:{s}", .{member.user_id}));
                 design.hLine(c, tk.outline_variant);

@@ -3810,11 +3810,11 @@ fn viewSidePanel(
                 own.end();
 
                 const inspected_rect = c.rects.get(self.inspected_box);
-                var others: Moderation.Others = .init(c, room.members, user_id, .{
+                var others: Moderation.Others = .init(c, sys, room.members, user_id, .{
                     .box = scroll,
                     .gap = panel_gap,
                     // The padding, and the buttons with the gap before them.
-                    .around = 2 * 8 + if (crypto_ready) 6 + design.lineHeight(c, 11, .medium) + 11 else 0,
+                    .around = 2 * 8 + if (crypto_ready) 6 + design.lineHeight(c, sys, .caption, .medium) + sys.size(.caption) else 0,
                     .focus = self.member_focus,
                     .larger = if (self.inspected_devices) |insp| .{ .user_id = insp.user_id, .height = if (inspected_rect) |rect| rect.h else null } else null,
                 });
@@ -3953,7 +3953,7 @@ fn viewQuickSwitcher(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.S
     if (query_hash != self.overlay_hash) self.overlay_room = null;
     self.overlay_hash = query_hash;
     var moved = false;
-    const title_height = @max(14, design.lineHeight(c, 13, .medium));
+    const title_height = @max(14, design.lineHeight(c, sys, .body, .medium));
     const counted_height = @max(title_height, design.badgeHeight(c, sys));
     var matches: std.ArrayList(*const Inbox.Room) = .empty;
     var heights: std.ArrayList(f32) = .empty;
