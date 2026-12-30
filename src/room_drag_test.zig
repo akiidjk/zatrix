@@ -134,6 +134,8 @@ test "sections that are there for a drag only do not move the rows in view" {
     defer stage.deinit();
     const t = &stage.window.tester;
     for (stage.rooms) |*room| room.favourite = false;
+    // Under the pointer a row has more in it, and still needs room for the whole name in any font.
+    stage.window.ws.settings.sidebars.list = 480;
     stage.window.frame();
     try stage.window.scrollTo(3000);
     stage.window.frame();
