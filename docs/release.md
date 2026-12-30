@@ -81,7 +81,7 @@ Spelling needs `libenchant-2.so.2`, also loaded at runtime, and a dictionary for
 
 Videos need the same way, as far as installed, `matroska` for WebM, `opus` for its sound, `libav` for H.264 and HEVC, or `openh264` with `videoparsersbad` for H.264 alone, `vpx` for VP8 and VP9, and `dav1d` or `aom` for AV1. The packages below have all but AV1, which is in `gstreamer1.0-plugins-bad` or `gst-plugins-bad`. On Fedora, H.264 needs `gstreamer1-plugin-openh264`.
 
-Calls need `webrtcbin` of GStreamer and libnice, in the same way. Without them, the devices are listed and each call ends at once with a message. The packages are `gstreamer1.0-plugins-bad` and `gstreamer1.0-nice` on Debian and Ubuntu, `gstreamer1-plugins-bad-free` and `libnice-gstreamer1` on Fedora, `gst-plugins-bad` and `libnice` on Arch, beside those below. Only those of Arch were tried.
+Calls, also those of rooms, need `webrtcbin` of GStreamer and libnice, in the same way. Without them, the devices are listed and each call ends at once with a message. The packages are `gstreamer1.0-plugins-bad` and `gstreamer1.0-nice` on Debian and Ubuntu, `gstreamer1-plugins-bad-free` and `libnice-gstreamer1` on Fedora, `gst-plugins-bad` and `libnice` on Arch, beside those below. Those of Arch and of Ubuntu 24.04 were tried.
 
 Sharing the screen needs `xdg-desktop-portal` with the backend of the desktop and `pipewiresrc`: the package `gstreamer1.0-pipewire` on Debian and Ubuntu, `pipewire-gstreamer` on Fedora, `gst-plugin-pipewire` on Arch. X11 without such a portal needs `ximagesrc` of `gst-plugins-good`. Without them, a call goes on and says that the screen is not shared.
 
@@ -95,7 +95,7 @@ A package can recommend, but need not require:
 
 ## Known gaps
 
-- Only the Linux archives have calls, with `zatrix-rtc-peer` beside the binary, where Zatrix looks for it. macOS and Windows are built with `-Dcalls=off`, the default there. No archive has media for the calls of rooms: `zatrix-rtc-sfu` with the adapter in `native/rtc/livekit` is made by no default build, and nothing starts it yet.
+- Only the Linux archives have calls, with `zatrix-rtc-peer` beside the binary, where Zatrix looks for it. macOS and Windows are built with `-Dcalls=off`, the default there.
 - macOS and Windows binaries are not signed or notarized.
 - `Zatrix.app` started and opened a `matrix:` link on a runner of GitHub (arm64), without the quarantine of a download. Notifications, the microphone and the first start of a download were never tried on macOS.
 

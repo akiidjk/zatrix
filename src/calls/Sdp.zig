@@ -11,9 +11,13 @@ pub const Section = struct {
     mid: Text = "",
     /// Of Opus or VP8, the only codecs that calls here use. Every WebRTC client has both.
     payload: ?u8 = null,
+    /// What `a=msid` calls the stream and the track. Borrowed too.
+    stream: Text = "",
+    track: Text = "",
 };
 
-pub const max_sections = 32;
+/// A room with an SFU has one for each sound and picture that was ever received.
+pub const max_sections = 128;
 
 list: [max_sections]Section = @splat(.{}),
 len: usize = 0,
@@ -31,6 +35,11 @@ pub fn parse(text: Text) Sdp {
         if (self.len == 0) continue;
         const section = &self.list[self.len - 1];
         if (cut(line, "a=mid:")) |mid| section.mid = mid;
+        if (cut(line, "a=msid:")) |name| {
+            var words = std.mem.tokenizeScalar(u8, name, ' ');
+            section.stream = words.next() orelse "";
+            section.track = words.next() orelse "";
+        }
         const map = cut(line, "a=rtpmap:") orelse continue;
         const codec = switch (section.kind) {
             .audio => "opus/48000",
@@ -148,6 +157,10 @@ test "the codecs and names of an offer are found, whatever numbers it uses" {
     try testing.expectEqual(120, offer.payloadOf(.video).?);
     try testing.expectEqual(2, offer.indexOf("v").?);
     try testing.expectEqual(null, offer.indexOf("x"));
+    const named = Sdp.parse("m=audio 9 x 1\r\na=msid:PA_1 TR_2\r\nm=video 9 x 1\r\na=msid:-\r\n");
+    try testing.expectEqualStrings("PA_1", named.list[0].stream);
+    try testing.expectEqualStrings("TR_2", named.list[0].track);
+    try testing.expectEqualStrings("", named.list[1].track);
     const odd = Sdp.parse("a=mid:lost\nm=audio\na=rtpmap:300 opus/48000\na=rtpmap:\nm=video 9 x 1\na=rtpmap:1 VP9/90000");
     try testing.expectEqual(null, odd.payloadOf(.audio));
     try testing.expectEqual(null, odd.payloadOf(.video));

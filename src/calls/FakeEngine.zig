@@ -197,7 +197,7 @@ pub fn receive(self: *FakeEngine, kind: TrackKind, width: u32, height: u32, shad
 fn publish(self: *FakeEngine, id: MediaEngine.TrackId, width: u32, height: u32, shade: u8) void {
     const track = self.find(id) orelse return;
     const mailbox = if (track.mailbox) |*mailbox| mailbox else return;
-    const reservation = mailbox.reserve(width, height, width * 4) orelse return;
+    const reservation = mailbox.reserve(track.id, width, height, width * 4) orelse return;
     @memset(reservation.pixels, shade);
     var alpha: usize = 3;
     while (alpha < reservation.pixels.len) : (alpha += 4) reservation.pixels[alpha] = 0xff;
@@ -285,7 +285,7 @@ fn drain(ctx: *anyopaque, out: []Event) usize {
 fn acquire(ctx: *anyopaque, id: MediaEngine.TrackId) ?MediaEngine.FrameLease {
     const self: *FakeEngine = @ptrCast(@alignCast(ctx));
     const track = self.find(id) orelse return null;
-    return track.mailbox.?.acquire();
+    return track.mailbox.?.acquire(id);
 }
 
 fn submit(ctx: *anyopaque, command: Command) Error!void {

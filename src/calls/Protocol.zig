@@ -1,5 +1,5 @@
 //! The messages between Zatrix and its media helper, over two pipes. Both sides use this file, but the
-//! helper may be of another build, so any change of `MediaEngine.Command` or `Event` needs a new `version`.
+//! helper may be of another build, so any change of `MediaEngine.Command`, `Event` or `FrameMailbox` needs a new `version`.
 //! The adapter of the helper never sees a message, see `RtcHelperHost.zig`.
 //!
 //! A message is a header of 8 bytes and its payload. All numbers are little-endian:
@@ -13,7 +13,7 @@ const std = @import("std");
 const MediaEngine = @import("MediaEngine.zig");
 const Protocol = @This();
 
-pub const version = 1;
+pub const version = 2;
 pub const header_len = 8;
 /// The largest session description that fits in a Matrix event is smaller.
 pub const max_payload = 256 * 1024;

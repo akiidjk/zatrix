@@ -520,7 +520,9 @@ fn handle(self: *RtcSession, event: MediaEngine.Event, now_ms: u64) Allocator.Er
             .connecting => self.feed(.media_reconnecting, now_ms),
             .disconnected, .failed => self.feed(.media_lost, now_ms),
         },
-        .failed, .closed => self.feed(.media_lost, now_ms),
+        // A helper without WebRTC will not find it with the next try. One that worked before may have crashed.
+        .failed => |failed| self.feed(if (failed.reason == .unavailable and self.machine.state == .joining) .{ .failed = .no_media } else .media_lost, now_ms),
+        .closed => self.feed(.media_lost, now_ms),
         .permission_denied => |denied| {
             self.notice = .{ .permission_denied = denied.kind };
             switch (denied.kind) {

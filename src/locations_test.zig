@@ -140,6 +140,16 @@ test "a live share is over after its time, also while the window is idle" {
     try waitFor(t, "Live location ended: No position yet");
 }
 
+/// It follows the state of the room, which is read apart from the messages.
+fn waitBanner(t: *@import("nanoui").ui.Tester, is_there: bool) !void {
+    for (0..4000) |_| {
+        if (t.containsText("You share your live location until") == is_there) return;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        t.settle(0.05);
+    }
+    return error.Timeout;
+}
+
 test "share a live position from the composer, update it and stop" {
     var app: App = undefined;
     try app.start(1160);
@@ -172,7 +182,7 @@ test "share a live position from the composer, update it and stop" {
     // The state of a room is never encrypted.
     try expect(std.mem.find(u8, content, "45.4") == null);
 
-    try expect(t.containsText("You share your live location until"));
+    try waitBanner(t, true);
     try press(t, "Update position");
     ws.locations.point.set("46, 10");
     app.frame();
@@ -185,7 +195,8 @@ test "share a live position from the composer, update it and stop" {
     try waitFor(t, "Live location ended: 46, 10");
     try contains(try lastEvent(&app), "\"live\":false");
     try contains(try lastEvent(&app), "\"timeout\":3600000");
-    try expect(!t.containsText("You share your live location until") and find(t, "Stop sharing") == null);
+    try waitBanner(t, false);
+    try expect(find(t, "Stop sharing") == null);
     try app.waitText("You no longer share your live location");
 }
 

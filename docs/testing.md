@@ -67,10 +67,17 @@ Windows has no `fork`, so `src/sandbox_probe.zig` is a small program for one tes
 
 ## Calls
 
-No test opens a microphone, a camera or a window, and only one opens sockets for media, between two helpers on this computer. `src/calls/FakeEngine.zig` takes the place of WebRTC: its clock only moves by hand, it is as strict about the order of descriptions and candidates, and two of them can be peers.
+No test opens a microphone, a camera or a window, and those that open sockets for media stay on this computer. `src/calls/FakeEngine.zig` takes the place of WebRTC: its clock only moves by hand, it is as strict about the order of descriptions and candidates, and two of them can be peers.
 
 - `zig build test-fast -- calls_test.` runs the rules of a call with two and more devices, and the signaling against the loopback homeserver. Run it with `-Dcrypto=true` too, for encrypted rooms.
 - `zig build test-fast -- calls_transport_test.` runs the frame mailbox, the messages to the helper, the host inside the helper with an adapter of the test, and a helper that crashes, lies or hangs. It also starts the real `zatrix-rtc-peer`, which lists the devices of this computer, and then has two of them call each other and share their screens. Sound and pictures come from the device `zatrix-test`, which only the tests know, so no test asks the desktop for a screen. Without the [packages for calls](release.md#optional-packages-on-linux) that call is skipped. What starts a helper is for Linux only. No test compiles the LiveKit adapter, see `native/rtc/CMakeLists.txt`.
+- `zig build test-fast -- calls_sfu_test.` runs the media of call rooms with real helpers: one that meets a small server of the test, whose media comes from two other helpers, and servers that refuse, lie, go away or say nothing. It needs the same packages. One more test has three helpers in a room of a real LiveKit server and is skipped without one:
+
+  ```sh
+  docker run --rm --network host livekit/livekit-server --dev --bind 127.0.0.1 --node-ip 127.0.0.1
+  ZATRIX_TEST_LIVEKIT=ws://127.0.0.1:7880 zig build test-fast -- "real LiveKit"
+  ```
+
 - `zig build test-fast -- calls_ui_test.` runs the interface headlessly.
 - `zig build test-rtc` runs the call rooms alone: the states of a call, who is in it, the requests to the homeserver and the call server, and the interface. They are part of `zig build ci` too.
 

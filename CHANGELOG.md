@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Calls in rooms of three or more, and in call rooms, have sound, cameras and shared screens now, on Linux and through the LiveKit server of the homeserver. They are experimental and not end-to-end encrypted, so Zatrix still does not join them in encrypted rooms.
 - The composer is one row, also in wide windows, and grows with the text. **Send** is quiet until there is something to send.
 - **Jump to latest** lies over the messages, so they no longer move when it comes and goes.
 - The cards in **Home** line up with the sections, whatever the width of the window.
