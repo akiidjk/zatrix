@@ -1161,6 +1161,7 @@ test {
     _ = @import("client/Direct.zig");
     _ = @import("direct_test.zig");
     _ = @import("rooms_test.zig");
+    _ = @import("room_snapshot_test.zig");
     _ = @import("sections_test.zig");
     _ = @import("room_list_test.zig");
     _ = @import("ignore_test.zig");
