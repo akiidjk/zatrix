@@ -830,7 +830,10 @@ pub const TestServer = struct {
     fn handleConn(self: *TestServer, stream: std.Io.net.Stream) !void {
         const prev = self.in_flight.fetchAdd(1, .acq_rel);
         if (prev != 0) self.overlap_detected.store(true, .release);
-        defer _ = self.in_flight.fetchSub(1, .acq_rel);
+        var is_answered = false;
+        defer if (!is_answered) {
+            _ = self.in_flight.fetchSub(1, .acq_rel);
+        };
         _ = self.requests.fetchAdd(1, .monotonic);
 
         var read_buf: [4096]u8 = undefined;
@@ -873,6 +876,9 @@ pub const TestServer = struct {
             handle(self, .{ .method = method, .target = target, .auth = auth_header, .body = body, .if_match = if_match, .if_none_match = if_none_match })
         else
             self.handler(self, target, auth_header, body);
+        // Before the answer leaves, as the client may ask again before this thread goes on.
+        is_answered = true;
+        _ = self.in_flight.fetchSub(1, .acq_rel);
         try writer.interface.print("HTTP/1.1 {s}\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nConnection: close\r\n{s}{s}{s}\r\n{s}", .{
             reply.status,
             reply.content_type,
