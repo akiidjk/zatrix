@@ -19,6 +19,7 @@ const Verification = @import("Verification.zig");
 const PushRules = @import("../client/PushRules.zig");
 const Sections = @import("Sections.zig");
 const Sidebars = @import("Sidebars.zig");
+const OwnColor = @import("OwnColor.zig");
 const CallSettings = @import("CallSettings.zig");
 const Spellcheck = @import("Spellcheck.zig");
 const shortcuts = @import("../shortcuts.zig");
@@ -169,11 +170,11 @@ calls: CallSettings.Choices = .{},
 theme_form: enum { none, save, import } = .none,
 theme_input: ui.TextBuffer = .{},
 theme_notice: []const u8 = "",
-/// The color that is being changed, and its hex digits.
+/// The color that is being changed.
 part: ?Palette.Part = null,
-hex_input: ui.TextBuffer = .{},
-/// The color that it stands for. Another one came from elsewhere, like the next theme.
-hex_color: u24 = 0,
+/// The accent is being changed below the ready-made ones. Only one picker is open.
+picks_accent: bool = false,
+picker: OwnColor.Picker = .{},
 saved_notice: bool = false,
 /// The question before the appearance is reset.
 asks_reset: bool = false,
@@ -205,7 +206,7 @@ pub const Choices = struct {
 
 pub fn deinit(self: *Settings) void {
     self.theme_input.deinit();
-    self.hex_input.deinit();
+    self.picker.deinit();
     self.devices.deinit();
 }
 
@@ -471,11 +472,15 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         const sec = ui.div(c).column().wFull().gap(8);
         ui.text(c, sys.t("Ready-made accents"), .{ .size = sys.size(.message), .weight = .semibold });
         const row = ui.div(c).row().wFull().gap(8).wrapRows(6);
+        var mine = paletteOf(preset.*, custom.*);
+        const color = &mine.colors[@backingInt(Palette.Part.accent)];
+        var is_own = true;
         for (design.accent_swatches, 0..) |sw, idx| {
             ui.key(c, c.print("accent:{d}", .{idx}));
             const own = Palette.toHex(sw.color orelse design.presets[preset.*].theme.accent);
             const accent = @backingInt(Palette.Part.accent);
             const active = if (custom.palette) |palette| palette.colors[accent] == own else custom.accent_swatch == idx;
+            if (active) is_own = false;
             const chip = ui.div(c).row().px(10).py(6).gap(6).itemsCenter().rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).border(if (active) tk.outline else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
             const dot_color = sw.color orelse design.presets[preset.*].theme.accent;
             if (active) design.icon(c, .check_circle, 12, sys.theme.text);
@@ -495,7 +500,12 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
                 c.changed = true;
             }
         }
+        if (OwnColor.chip(c, sys, if (is_own) color.* else null, self.picks_accent)) {
+            self.picks_accent = !self.picks_accent;
+            self.part = null;
+        }
         row.end();
+        if (self.picks_accent and OwnColor.view(c, sys, &self.picker, color)) self.usePalette(c, custom, mine);
         sec.end();
     }
 
@@ -738,31 +748,20 @@ fn viewColors(self: *Settings, c: *ui.Context, sys: design.System, preset: usize
         ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ sys.tr(part.label()), digits }), .selected = is_open });
         if (c.interact(row.index, .{ .focusable = true }).clicked) {
             self.part = if (is_open) null else part;
-            self.hex_input.set(digits);
+            self.picks_accent = false;
             c.changed = true;
         }
         if (!is_open) continue;
         const edit = ui.div(c).column().wFull().px(10).pt(6).pb(10).gap(4);
         defer edit.end();
-        if (color.* != self.hex_color) self.hex_input.set(digits);
-        defer self.hex_color = color.*;
-        _ = ui.textField(c, &self.hex_input, .{ .label = sys.fmt(c, "{s} as hex", .{sys.tr(part.label())}), .placeholder = "#0B100E", .width = .fill, .size = sys.size(.label) });
-        if (Palette.parseColor(self.hex_input.text())) |value| color.* = value else ui.text(c, sys.t("Six hex digits, like #0B100E."), .{ .size = sys.size(.caption), .color = tk.warning });
-        for ([_]struct { []const u8, u5 }{ .{ sys.t("Red"), 16 }, .{ sys.t("Green"), 8 }, .{ sys.t("Blue"), 0 } }) |channel| {
-            const line = ui.div(c).row().wFull().gap(8).itemsCenter();
-            defer line.end();
-            const name = ui.div(c).w(44);
-            ui.text(c, channel[0], .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
-            name.end();
-            var value: f32 = @floatFromInt(color.* >> channel[1] & 0xff);
-            if (ui.slider(c, &value, .{ .min = 0, .max = 255, .width = .fill, .label = channel[0] })) {
-                color.* = color.* & ~(@as(u24, 0xff) << channel[1]) | @as(u24, @intFromFloat(@round(value))) << channel[1];
-                self.hex_input.set(c.print("#{X:0>6}", .{color.*}));
-            }
-        }
+        _ = OwnColor.view(c, sys, &self.picker, color);
     }
     if (!palette.isReadable()) ui.text(c, sys.t("Some text will be hard to read with these colors."), .{ .size = sys.size(.label), .color = tk.warning, .wrap = true });
-    if (std.meta.eql(palette, before)) return;
+    if (!palette.showsAccent()) ui.text(c, sys.t("The accent is hard to see on these backgrounds."), .{ .size = sys.size(.label), .color = tk.warning, .wrap = true });
+    if (!std.meta.eql(palette, before)) self.usePalette(c, custom, palette);
+}
+
+fn usePalette(self: *Settings, c: *ui.Context, custom: *design.ThemeCustomization, palette: Palette) void {
     custom.palette = palette;
     custom.accent_swatch = 0;
     self.saved_notice = true;

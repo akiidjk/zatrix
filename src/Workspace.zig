@@ -4546,7 +4546,7 @@ fn viewSettings(
     user_id: Text,
     now_ms: i64,
 ) Action {
-    for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.hex_input, &self.settings.devices.new_name, &self.presence.message }) |buffer| self.trackEditId(buffer.last_id);
+    for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.picker.text, &self.moderation.picker.text, &self.settings.devices.new_name, &self.presence.message }) |buffer| self.trackEditId(buffer.last_id);
     for (self.settings.feedback.buffers()) |buffer| self.trackEditId(buffer.last_id);
     self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
     // Says whether there is a dictionary.
