@@ -116,11 +116,12 @@ pub fn main(init: nanoui.Init) !void {
         const has_session_bus = hasLinuxSessionBus(&vars, app.io);
         state.secret_store = SecretStore.platform(has_session_bus, &accounts.data_root);
         Notify.events.listen(.{ .ctx = &accounts, .call = Accounts.wakeForNotification });
+        state.workspace.worker.wake = .{ .ctx = &accounts, .func = Accounts.wake };
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
         if (NativeEngine.findHelper(app.io, gpa)) |path| {
             accounts.native = .{ .io = app.io, .path = path };
             state.workspace.calls.opener = .{ .ctx = &accounts.native, .open = NativeEngine.open };
-            state.workspace.calls.wake = .{ .ctx = &accounts, .func = Accounts.wakeForMedia };
+            state.workspace.calls.wake = .{ .ctx = &accounts, .func = Accounts.wake };
         }
         with_tray = builtin.os.tag != .linux or has_session_bus;
     }
@@ -477,6 +478,7 @@ pub const State = struct {
             var counts = self.workspace.accounts.others;
             counts.add(self.workspace.counts.unread, self.workspace.counts.mentions);
             tray.update(counts, c.input.window_active);
+            tray.needs_beat = c.animating;
         }
     }
 
@@ -1099,6 +1101,7 @@ test {
     _ = Inbox;
     _ = @import("Workspace.zig");
     _ = @import("multi_account_test.zig");
+    _ = @import("wake_test.zig");
     _ = @import("Mp4.zig");
     _ = @import("calls_transport_test.zig");
     _ = @import("calls/Cameras.zig");

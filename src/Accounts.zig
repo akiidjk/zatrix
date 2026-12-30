@@ -39,9 +39,12 @@ is_saved: std.atomic.Value(bool) = .init(false),
 wants_saving: bool = false,
 /// Of calls, in a build and on a system that has them. One account at a time uses it.
 native: NativeEngine = .{ .io = undefined },
-/// `mediaReady` is on its way.
-media_waits: std.atomic.Value(bool) = .init(false),
-window: ?*ui.Context = null,
+/// `woken` is on its way.
+is_waking: std.atomic.Value(bool) = .init(false),
+/// The slots are going. What was on its way to the UI thread finds nothing.
+is_closed: bool = false,
+/// Tests have a UI thread of their own.
+on_main: *const @TypeOf(nanoui.App.onMain) = nanoui.App.onMain,
 /// A timer for `notified` runs.
 is_asking_again: bool = false,
 
@@ -72,6 +75,7 @@ fn add(self: *Accounts) error{OutOfMemory}!*State {
         state.workspace.notifications.adapter = from.workspace.notifications.adapter;
         state.workspace.calls.opener = from.workspace.calls.opener;
         state.workspace.calls.wake = from.workspace.calls.wake;
+        state.workspace.worker.wake = from.workspace.worker.wake;
         const spelling = &from.workspace.spelling;
         state.workspace.spelling = .{ .opener = spelling.opener, .system_tag = spelling.system_tag, .system_tag_len = spelling.system_tag_len };
         share(from, state);
@@ -95,6 +99,7 @@ pub fn current(self: *const Accounts) *State {
 
 /// Ends the jobs of every account before anything that they use goes away.
 pub fn deinit(self: *Accounts) void {
+    self.is_closed = true;
     if (self.saving) |*saving| {
         saving.future.await(self.io);
         freeIdentity(saving.id);
@@ -125,7 +130,6 @@ pub fn uiView(self: *Accounts) ui.View {
 }
 
 pub fn view(self: *Accounts, c: *ui.Context) void {
-    self.window = c;
     const window_active = c.input.window_active;
     defer c.input.window_active = window_active;
     self.current().hideInput(c);
@@ -466,17 +470,21 @@ pub fn notified(ctx: ?*anyopaque) callconv(.c) void {
     }.call);
 }
 
-/// From any thread. Many events make one call.
-pub fn wakeForMedia(ctx: ?*anyopaque) void {
+/// From any thread, once what the UI thread looks for is stored: a job is done, or the engine of a call has
+/// news. Many events make one call.
+pub fn wake(ctx: ?*anyopaque) void {
     const self: *Accounts = @ptrCast(@alignCast(ctx.?));
-    if (self.media_waits.swap(true, .acq_rel)) return;
-    if (!nanoui.App.onMain(ctx, mediaReady)) self.media_waits.store(false, .release);
+    if (self.is_waking.swap(true, .acq_rel)) return;
+    if (!self.on_main(ctx, woken)) self.is_waking.store(false, .release);
 }
 
-/// The engine of a call has news. A hidden window may draw no frame, and the call goes on there too.
-fn mediaReady(ctx: ?*anyopaque) callconv(.c) void {
+/// A hidden window may draw no frame, and a call goes on there too.
+fn woken(ctx: ?*anyopaque) callconv(.c) void {
     const self: *Accounts = @ptrCast(@alignCast(ctx.?));
-    self.media_waits.store(false, .release);
+    // Before anything is read, and as an exchange: it sees what was stored before the wakes that found it set.
+    _ = self.is_waking.swap(false, .acq_rel);
+    if (self.is_closed) return;
     for (self.slots.items) |state| state.workspace.pollCalls(self.io);
-    if (self.window) |c| c.requestFrameFromAnyThread();
+    // `requestFrameFromAnyThread` of a context does nothing on Linux and Windows.
+    if (self.current().tray) |tray| tray.redraw();
 }
