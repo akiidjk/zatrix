@@ -409,6 +409,12 @@ test "out of sight or in an inactive window nothing is decoded and the clock hal
         shown.* = false;
         rig.tick(1);
         const at = rig.position();
+        // While it plays, the worker also waits between two steps, which is no rest yet.
+        try rig.until({}, struct {
+            fn done(r: *Rig, _: void) bool {
+                return !r.fake.sounds.load(.acquire);
+            }
+        }.done);
         try rig.untilResting();
         const steps = rig.fake.steps.load(.acquire);
         for (0..20) |_| rig.tick(100);
