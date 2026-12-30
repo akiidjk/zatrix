@@ -32,7 +32,10 @@ const notify_all =
     \\{"global":{"underride":[{"rule_id":".m.rule.message","default":true,"enabled":true,"actions":["notify"],"conditions":[{"kind":"event_match","key":"type","pattern":"m.room.message"}]}]}}
 ;
 
-const App = struct {
+/// Takes the wakes of finished work, for a test that sleeps until one comes.
+pub var on_main: ?@FieldType(Accounts, "on_main") = null;
+
+pub const App = struct {
     hub: TestHomeserver,
     tmp: std.testing.TmpDir,
     root: [:0]u8,
@@ -42,7 +45,7 @@ const App = struct {
     tester: ui.Tester,
 
     /// `record` is what the keyring has, where `{s}` stands for the address of the server.
-    fn start(self: *App, record: ?Text) !void {
+    pub fn start(self: *App, record: ?Text) !void {
         self.* = .{ .hub = undefined, .tmp = undefined, .root = undefined, .accounts = .{ .io = io }, .tester = undefined };
         try self.hub.start(&.{
             .{ .id = alices, .encrypted = false, .members = &.{ alice, carol } },
@@ -64,6 +67,10 @@ const App = struct {
             try self.keyring.seed(io, payload);
         }
         const state = try self.accounts.addFirst();
+        if (on_main) |call| {
+            self.accounts.on_main = call;
+            state.workspace.worker.wake = .{ .ctx = &self.accounts, .func = Accounts.wake };
+        }
         state.data_root = self.root;
         state.secret_store = self.keyring.store();
         state.workspace.notifications.adapter = self.notes.notify();
@@ -71,7 +78,7 @@ const App = struct {
         try self.settle();
     }
 
-    fn deinit(self: *App) void {
+    pub fn deinit(self: *App) void {
         self.tester.deinit();
         self.accounts.deinit();
         self.hub.deinit();
@@ -87,7 +94,7 @@ const App = struct {
     }
 
     /// Until `isDone` says so.
-    fn wait(self: *App, comptime what: Text, arg: anytype, isDone: *const fn (*App, @TypeOf(arg)) bool) !void {
+    pub fn wait(self: *App, comptime what: Text, arg: anytype, isDone: *const fn (*App, @TypeOf(arg)) bool) !void {
         // Generous: the machine that runs the tests may be busy.
         for (0..4000) |_| {
             self.frame();
@@ -144,7 +151,7 @@ const App = struct {
     }
 
     /// Alice and then bob, who has the window.
-    fn startBoth(self: *App) !void {
+    pub fn startBoth(self: *App) !void {
         try self.start(null);
         errdefer self.deinit();
         try self.signIn(0);
@@ -172,7 +179,7 @@ const App = struct {
         try press(t, "Switch account");
     }
 
-    fn slot(self: *App, user_id: Text) *desktop.State {
+    pub fn slot(self: *App, user_id: Text) *desktop.State {
         return for (self.accounts.slots.items) |state| {
             if (state.session) |s| if (std.mem.eql(u8, s.user_id, user_id)) break state;
         } else unreachable;
