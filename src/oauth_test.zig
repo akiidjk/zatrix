@@ -189,6 +189,12 @@ test "OAuth 2.0 signs in through the browser, survives a restart with an expired
     s.quit();
     s.hub.fault = .{ .match = "account/whoami", .status = "401 Unauthorized", .body = expired };
     try s.launch();
+    for (0..4000) |_| {
+        // With no job on the files of the cache, which are read below.
+        if (s.state.session_verified and s.state.workspace.worker.isSyncWaiting() and s.state.workspace.reader.job == null) break;
+        s.frame();
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
     try expect(s.state.session_verified);
     const refresh_token = try std.fmt.allocPrint(a, "ref-{s}-2", .{device});
     try expectEqualStrings(refresh_token, s.state.session.?.refresh_token.?);

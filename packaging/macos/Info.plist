@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- bundle.sh adds the versions of Zatrix and of the oldest macOS. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>org.zatrix.Zatrix</string>
+	<key>CFBundleName</key>
+	<string>Zatrix</string>
+	<key>CFBundleExecutable</key>
+	<string>zatrix</string>
+	<key>CFBundleIconFile</key>
+	<string>Zatrix</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>org.zatrix.Zatrix</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>matrix</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.social-networking</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<!-- macOS ends an app that opens the microphone without a reason. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Zatrix records voice messages when you start one.</string>
+</dict>
+</plist>

@@ -32,7 +32,10 @@ const notify_all =
     \\{"global":{"underride":[{"rule_id":".m.rule.message","default":true,"enabled":true,"actions":["notify"],"conditions":[{"kind":"event_match","key":"type","pattern":"m.room.message"}]}]}}
 ;
 
-const App = struct {
+/// Takes the wakes of finished work, for a test that sleeps until one comes.
+pub var on_main: ?@FieldType(Accounts, "on_main") = null;
+
+pub const App = struct {
     hub: TestHomeserver,
     tmp: std.testing.TmpDir,
     root: [:0]u8,
@@ -42,7 +45,7 @@ const App = struct {
     tester: ui.Tester,
 
     /// `record` is what the keyring has, where `{s}` stands for the address of the server.
-    fn start(self: *App, record: ?Text) !void {
+    pub fn start(self: *App, record: ?Text) !void {
         self.* = .{ .hub = undefined, .tmp = undefined, .root = undefined, .accounts = .{ .io = io }, .tester = undefined };
         try self.hub.start(&.{
             .{ .id = alices, .encrypted = false, .members = &.{ alice, carol } },
@@ -64,6 +67,10 @@ const App = struct {
             try self.keyring.seed(io, payload);
         }
         const state = try self.accounts.addFirst();
+        if (on_main) |call| {
+            self.accounts.on_main = call;
+            state.workspace.worker.wake = .{ .ctx = &self.accounts, .func = Accounts.wake };
+        }
         state.data_root = self.root;
         state.secret_store = self.keyring.store();
         state.workspace.notifications.adapter = self.notes.notify();
@@ -71,7 +78,7 @@ const App = struct {
         try self.settle();
     }
 
-    fn deinit(self: *App) void {
+    pub fn deinit(self: *App) void {
         self.tester.deinit();
         self.accounts.deinit();
         self.hub.deinit();
@@ -87,7 +94,7 @@ const App = struct {
     }
 
     /// Until `isDone` says so.
-    fn wait(self: *App, comptime what: Text, arg: anytype, isDone: *const fn (*App, @TypeOf(arg)) bool) !void {
+    pub fn wait(self: *App, comptime what: Text, arg: anytype, isDone: *const fn (*App, @TypeOf(arg)) bool) !void {
         // Generous: the machine that runs the tests may be busy.
         for (0..4000) |_| {
             self.frame();
@@ -144,7 +151,7 @@ const App = struct {
     }
 
     /// Alice and then bob, who has the window.
-    fn startBoth(self: *App) !void {
+    pub fn startBoth(self: *App) !void {
         try self.start(null);
         errdefer self.deinit();
         try self.signIn(0);
@@ -172,7 +179,7 @@ const App = struct {
         try press(t, "Switch account");
     }
 
-    fn slot(self: *App, user_id: Text) *desktop.State {
+    pub fn slot(self: *App, user_id: Text) *desktop.State {
         return for (self.accounts.slots.items) |state| {
             if (state.session) |s| if (std.mem.eql(u8, s.user_id, user_id)) break state;
         } else unreachable;
@@ -408,6 +415,46 @@ test "two hidden accounts that end at once are both told of" {
     try expectEqual(null, app.accounts.current().farewell);
 }
 
+test "accounts that lost the connection come back by themselves, hidden or not, each in its own time" {
+    var app: App = undefined;
+    try app.startBoth();
+    defer app.deinit();
+    const Lost = struct {
+        fn all(a: *App, _: void) bool {
+            for (a.accounts.slots.items) |state| if (state.workspace.worker.reconnect_at == null) return false;
+            return true;
+        }
+        /// Nothing but the timer wakes the window up then.
+        fn idle(a: *App, _: void) bool {
+            if (!all(a, {})) return false;
+            const next = a.tester.ctx.frame_in orelse return false;
+            return !a.tester.ctx.animating and next > 5 and next <= 30;
+        }
+        fn none(a: *App, _: void) bool {
+            for (a.accounts.slots.items) |state| if (!state.workspace.worker.ready or state.workspace.worker.isConnectionLost()) return false;
+            return true;
+        }
+    };
+    for ([_]Text{ alice, bob }) |user| app.slot(user).workspace.worker.offline = true;
+    // The syncs that ran are over then.
+    try app.wait("the first plans", {}, Lost.all);
+    // As after a long time without a network.
+    for ([_]Text{ alice, bob }) |user| {
+        const worker = &app.slot(user).workspace.worker;
+        worker.ready = false;
+        worker.reconnects = 9;
+        worker.reconnect_at = null;
+    }
+    try app.wait("an idle window", {}, Lost.idle);
+    const plans = [_]std.Io.Timestamp{ app.slot(alice).workspace.worker.reconnect_at.?, app.slot(bob).workspace.worker.reconnect_at.? };
+    try expect(plans[0].nanoseconds != plans[1].nanoseconds);
+    try expect(app.tester.hasText("Offline. Rooms show what is stored on this device."));
+    for ([_]Text{ alice, bob }) |user| app.slot(user).workspace.worker.reconnect_at = .now(io, .awake);
+    try app.wait("the connections", {}, Lost.none);
+    app.frame();
+    try expect(!app.tester.hasText("Offline. Rooms show what is stored on this device."));
+}
+
 test "the keyring on another try gives no account a second slot" {
     var app: App = undefined;
     try app.startBoth();
@@ -492,9 +539,226 @@ test "a saved account that the server refuses does not take the others with it" 
     );
     defer app.deinit();
     try app.waitUser(alice);
-    try expect(app.tester.hasText(session_mod.invalid_session_message) or app.tester.hasText(session_mod.mismatched_session_message));
+    // Alice is told whose session it was.
+    try expect(app.tester.hasText(bob ++ ": " ++ session_mod.invalid_session_message) or app.tester.hasText(bob ++ ": " ++ session_mod.mismatched_session_message));
     try app.waitText("hello alice");
     try app.waitRecord(&.{alice});
+}
+
+/// The program ends and starts again. Nothing of the server is awaited.
+fn restart(app: *App) !void {
+    app.tester.deinit();
+    app.accounts.deinit();
+    try launch(app);
+}
+
+fn launch(app: *App) !void {
+    app.accounts = .{ .io = io };
+    const state = try app.accounts.addFirst();
+    state.data_root = app.root;
+    state.secret_store = app.keyring.store();
+    state.workspace.notifications.adapter = app.notes.notify();
+    try app.tester.init(std.testing.allocator, app.accounts.uiView(), .{ .width = 1160, .height = 900 });
+}
+
+/// The server takes the requests for `whoami` and does not answer until `hold_request` is false.
+fn holdCheck(app: *App) void {
+    app.hub.hold_target = "account/whoami";
+    app.hub.hold_request.store(true, .release);
+}
+
+fn requests(app: *App) usize {
+    return app.hub.server.requests.load(.acquire);
+}
+
+test "the rooms of the last time show while the server does not answer, and nothing is sent before it knows the session" {
+    var app: App = undefined;
+    try app.startBoth();
+    defer app.deinit();
+    try app.show(alice);
+    try app.waitRecord(&.{ alice, bob });
+    holdCheck(&app);
+    defer app.hub.hold_request.store(false, .release);
+    app.tester.deinit();
+    app.accounts.deinit();
+    const before = requests(&app);
+    // Those that the server holds are not in its log.
+    const answered = app.hub.count("");
+    try launch(&app);
+    try app.waitUser(alice);
+    try app.waitText(alices_second);
+    try app.open(alices);
+    try app.waitText("hello alice");
+    // Those of the other account too, behind it.
+    try app.wait("the rooms of bob", before + 2, struct {
+        fn call(a: *App, wanted: usize) bool {
+            return a.accounts.slots.items.len == 2 and a.slot(bob).workspace.worker.rooms.items.len == 2 and requests(a) == wanted;
+        }
+    }.call);
+    const state = app.slot(alice);
+    const workspace = &state.workspace;
+    try expect(!state.session_verified and !workspace.worker.verified and !workspace.worker.ready);
+    try expect(!app.tester.hasText("Synced") and !app.tester.hasText("Online"));
+    _ = workspace.worker.enqueueText(alices, "sent early").?;
+    for (0..20) |_| {
+        app.frame();
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    try expectEqual(before + 2, requests(&app));
+    try expectEqual(answered, app.hub.count(""));
+
+    app.hub.hold_request.store(false, .release);
+    try app.wait("the message", {}, struct {
+        fn call(a: *App, _: void) bool {
+            return a.hub.count("/send/m.room.message/") == 1 and a.slot(alice).workspace.worker.ready;
+        }
+    }.call);
+    try expect(state.session_verified);
+    try app.waitRecord(&.{ alice, bob });
+}
+
+test "a session that ended while the program was closed goes with the rooms it showed, and another account comes" {
+    for ([_]struct { status: Text, body: Text, message: Text }{
+        .{ .status = "401 Unauthorized", .body = "{\"errcode\":\"M_UNKNOWN_TOKEN\",\"error\":\"synthetic\"}", .message = session_mod.invalid_session_message },
+        .{ .status = "200 OK", .body = "{\"user_id\":\"@alice:matrix.test\",\"device_id\":\"OTHER\"}", .message = session_mod.mismatched_session_message },
+    }) |case| {
+        var app: App = undefined;
+        try app.start(
+            \\{"v":2,"accounts":[{"base_url":"{s}","user_id":"@alice:matrix.test","device_id":"ALICEDEV","access_token":"tok-ALICEDEV"}]}
+        );
+        defer app.deinit();
+        try app.waitText("hello alice");
+        // Bob is known to the server, and comes with the next start.
+        var url: [64]u8 = undefined;
+        const record = try std.mem.replaceOwned(u8, gpa,
+            \\{"v":2,"accounts":[{"base_url":"{s}","user_id":"@alice:matrix.test","device_id":"ALICEDEV","access_token":"tok-ALICEDEV"},
+            \\{"base_url":"{s}","user_id":"@bob:matrix.test","device_id":"BOBDEV","access_token":"tok-BOBDEV"}]}
+        , "{s}", try app.hub.server.baseUrl(&url));
+        defer gpa.free(record);
+        try app.keyring.seed(io, record);
+        holdCheck(&app);
+        defer app.hub.hold_request.store(false, .release);
+        try restart(&app);
+        try app.waitUser(alice);
+        try app.waitText(alices_second);
+        // For alice alone.
+        {
+            app.hub.mutex.lockUncancelable(io);
+            defer app.hub.mutex.unlock(io);
+            _ = app.hub.users.swapRemove("ALICEDEV");
+            if (std.mem.startsWith(u8, case.status, "200")) try app.hub.users.put(app.hub.arena.allocator(), "ALICEDEV", carol);
+        }
+        const syncs = app.hub.count("/sync");
+        app.hub.hold_request.store(false, .release);
+        try app.waitUser(bob);
+        try app.waitText("hello bob");
+        try expect(app.tester.hasText(app.tester.ctx.print("{s}: {s}", .{ alice, case.message })));
+        try expect(!app.tester.hasText(alices_second) and !app.tester.hasText("hello alice"));
+        try expectEqual(1, app.accounts.slots.items.len);
+        try app.waitRecord(&.{bob});
+        try expect(app.hub.count("/sync") > syncs);
+    }
+}
+
+test "a connection that drops during the check leaves the rooms, offline" {
+    var app: App = undefined;
+    try app.start(
+        \\{"v":1,"base_url":"{s}","user_id":"@alice:matrix.test","device_id":"ALICEDEV","access_token":"tok-ALICEDEV"}
+    );
+    defer app.deinit();
+    try app.waitText("hello alice");
+    holdCheck(&app);
+    defer app.hub.hold_request.store(false, .release);
+    try restart(&app);
+    try app.waitText(alices_second);
+    try expect(!app.tester.hasText("Offline. Rooms show what is stored on this device."));
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        // No answer that HTTP knows.
+        app.hub.fault = .{ .match = "account/whoami", .status = "" };
+    }
+    app.hub.hold_request.store(false, .release);
+    try app.waitText("Offline. Rooms show what is stored on this device.");
+    try expect(app.tester.hasText(alices_second));
+    try expect(!app.slot(alice).workspace.worker.verified);
+    try app.waitRecord(&.{alice});
+
+    try app.tester.clickText("Retry");
+    try app.wait("the sync", {}, struct {
+        fn call(a: *App, _: void) bool {
+            return a.slot(alice).workspace.worker.ready;
+        }
+    }.call);
+}
+
+test "a token that expired while the program was closed is renewed once, and a keyring that refuses it is told of" {
+    for ([_]bool{ false, true }) |refuses| {
+        var app: App = undefined;
+        try app.start(
+            \\{"v":1,"base_url":"{s}","user_id":"@alice:matrix.test","device_id":"ALICEDEV","access_token":"tok-ALICEDEV"}
+        );
+        defer app.deinit();
+        try app.waitText("hello alice");
+        var url: [64]u8 = undefined;
+        const base_url = try app.hub.server.baseUrl(&url);
+        const record = try std.mem.replaceOwned(u8, gpa,
+            \\{"v":1,"base_url":"{s}","user_id":"@alice:matrix.test","device_id":"ALICEDEV","access_token":"tok-OLD","refresh_token":"ref-ALICEDEV-0","crypto_passphrase":"synthetic-passphrase","oauth_client_id":"synthetic-client","oauth_token_endpoint":"{s}/oauth/token"}
+        , "{s}", base_url);
+        defer gpa.free(record);
+        try app.keyring.seed(io, record);
+        app.keyring.fail_save = refuses;
+        const saves = app.keyring.save_calls;
+        try restart(&app);
+        try app.waitText(alices_second);
+        try app.wait("the sync", {}, struct {
+            fn call(a: *App, _: void) bool {
+                return a.slot(alice).workspace.worker.ready;
+            }
+        }.call);
+        try expectEqual(1, app.hub.count("POST /oauth/token"));
+        try expectEqualStrings("ref-ALICEDEV-1", app.slot(alice).session.?.refresh_token.?);
+        try expectEqual(refuses, app.tester.hasText(session_mod.save_warning_message));
+        if (refuses) {
+            app.keyring.fail_save = false;
+            continue;
+        }
+        try expectEqual(saves + 1, app.keyring.save_calls);
+        var all = blk: {
+            const payload = (try app.keyring.readCopyAlloc(io, gpa)).?;
+            defer session_mod.freeSecret(gpa, payload);
+            break :blk try session_mod.decodeAll(gpa, payload);
+        };
+        defer all.deinit(gpa);
+        try expectEqualStrings("ref-ALICEDEV-1", all.list.items[0].session.refresh_token.?);
+    }
+}
+
+test "the keyring on another try does not end a session that runs with the tokens it saved long ago" {
+    var app: App = undefined;
+    try app.startBoth();
+    defer app.deinit();
+    try app.waitRecord(&.{ bob, alice });
+    var url: [64]u8 = undefined;
+    const record = try std.mem.replaceOwned(u8, gpa,
+        \\{"v":2,"accounts":[{"base_url":"{s}","user_id":"@bob:matrix.test","device_id":"BOBDEV","access_token":"tok-GONE"},
+        \\{"base_url":"{s}","user_id":"@alice:matrix.test","device_id":"ALICEDEV","access_token":"tok-ALICEDEV"}]}
+    , "{s}", try app.hub.server.baseUrl(&url));
+    defer gpa.free(record);
+    try app.keyring.seed(io, record);
+    try app.addAccount();
+    app.accounts.current().store_state = .read_failed;
+    app.frame();
+    try app.tester.clickText("Retry keyring");
+    try app.settle();
+    try app.waitUser(bob);
+    try app.wait("both accounts", {}, struct {
+        fn call(a: *App, _: void) bool {
+            for (a.accounts.slots.items) |s| if (!s.workspace.worker.ready) return false;
+            return a.accounts.slots.items.len == 2;
+        }
+    }.call);
+    try expectEqualStrings("tok-BOBDEV", app.slot(bob).session.?.access_token);
 }
 
 test "a click on a notification shows its account, and those of an account that signed out lead nowhere" {

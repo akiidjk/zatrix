@@ -37,6 +37,18 @@ fn waitDrawn(app: *App, bytes: Text, wanted: usize) !void {
     return error.PictureTimeout;
 }
 
+/// Until the room knows `user`, whether or not a row in view shows them.
+fn waitMember(app: *App, user: Text) !void {
+    for (0..4000) |_| {
+        app.frame();
+        for (app.state.workspace.worker.rooms.items) |item| if (std.mem.eql(u8, item.id, room)) for (item.members) |member| {
+            if (std.mem.eql(u8, member.user_id, user)) return;
+        };
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    return error.MemberTimeout;
+}
+
 fn waitRequests(app: *App, part: Text, wanted: usize) !void {
     for (0..4000) |_| {
         app.frame();
@@ -120,7 +132,7 @@ test "only pictures in view load, few at a time, and those lost with the connect
         try setPicture(&app, try std.fmt.bufPrint(&user, "@user{d:0>2}:matrix.test", .{index}), if (index == 0) url else try std.fmt.bufPrint(&address, "mxc://matrix.test/gone{d}", .{index}));
     }
     app.hub.fault = .{ .match = "/gone", .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\"}", .count = 1000 };
-    try app.waitText("@user79:matrix.test");
+    try waitMember(&app, "@user79:matrix.test");
     var idle: usize = 0;
     while (idle < 20) {
         app.frame();

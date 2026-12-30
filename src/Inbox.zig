@@ -30,6 +30,7 @@ const Rtc = @import("calls/RtcIntegration.zig");
 const player_view = @import("ui/MediaPlayer.zig");
 const gpa = std.heap.c_allocator;
 const Text = []const u8;
+const Wake = @import("calls/MediaEngine.zig").Wake;
 const Session = matrix.auth.Session;
 
 pub const ms_per_day: u64 = 86_400_000;
@@ -327,9 +328,97 @@ fn Snapshot(comptime T: type) type {
         }
     };
 }
-/// Joined rooms and invites of one sync position, in one arena.
+/// A part of the snapshots that several of them share. It never changes. The worker and the UI thread each
+/// hold it as often as they use it, and whoever lets go last frees it.
+const Piece = struct {
+    holders: std.atomic.Value(usize) = .init(1),
+    arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa),
+    /// What this one points into.
+    base: ?*Piece = null,
+    value: union(enum) {
+        none,
+        members: Members,
+        room: struct { room: Room, is_space: bool },
+        /// Points into the pieces of these Spaces, which every snapshot with it holds too.
+        spaces: []const Space,
+    } = .none,
+
+    const Members = struct { list: []const RoomMember, avatars: std.StringHashMapUnmanaged(Text) };
+
+    fn create() error{OutOfMemory}!*Piece {
+        const self = try gpa.create(Piece);
+        self.* = .{};
+        return self;
+    }
+
+    fn hold(self: *Piece) *Piece {
+        _ = self.holders.fetchAdd(1, .monotonic);
+        return self;
+    }
+
+    fn release(self: *Piece) void {
+        if (self.holders.fetchSub(1, .acq_rel) != 1) return;
+        if (self.base) |base| base.release();
+        self.arena.deinit();
+        gpa.destroy(self);
+    }
+};
+
+/// The pieces that are still true for the store of the client. A missing one is read again.
+const Pieces = struct {
+    /// By the index in the store, which never drops a room.
+    rooms: std.ArrayList(Known) = .empty,
+    spaces: ?*Piece = null,
+
+    const Known = struct { members: ?*Piece = null, room: ?*Piece = null };
+
+    /// Call this for every batch that the store applied, before the next snapshot.
+    pub fn forget(self: *Pieces, store: *const matrix.SyncStore, changes: matrix.SyncStore.Changes) void {
+        for (changes.account_data) |write| {
+            // What `buildRoom` reads of it. The rest is read for each snapshot.
+            if (!std.mem.eql(u8, write.key.event_type, "m.push_rules") and !std.mem.eql(u8, write.key.event_type, "m.direct")) continue;
+            for (self.rooms.items) |*known| self.dropRoom(known);
+        }
+        for (changes.rooms) |change| {
+            const index = store.rooms.getIndex(change.room_id) orelse continue;
+            if (index >= self.rooms.items.len) continue;
+            const known = &self.rooms.items[index];
+            self.dropRoom(known);
+            const same_members = !change.resets_state and for (change.state) |write| {
+                if (std.mem.eql(u8, write.key.event_type, "m.room.member")) break false;
+            } else true;
+            if (!same_members) drop(&known.members);
+        }
+    }
+
+    fn dropRoom(self: *Pieces, known: *Known) void {
+        const piece = known.room orelse return;
+        // The tree of a Space depends on no other room than Spaces.
+        if (piece.value.room.is_space) drop(&self.spaces);
+        drop(&known.room);
+    }
+
+    fn drop(slot: *?*Piece) void {
+        if (slot.*) |piece| piece.release();
+        slot.* = null;
+    }
+
+    pub fn deinit(self: *Pieces) void {
+        drop(&self.spaces);
+        for (self.rooms.items) |*known| {
+            drop(&known.room);
+            drop(&known.members);
+        }
+        self.rooms.deinit(gpa);
+        self.* = .{};
+    }
+};
+
+/// Joined rooms and invites of one sync position.
 const Rooms = struct {
     arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa),
+    /// Hold what `items` and `spaces` point into. The list is in `arena`.
+    pieces: std.ArrayList(*Piece) = .empty,
     items: []const Room = &.{},
     invites: []const Invite = &.{},
     spaces: []const Space = &.{},
@@ -342,6 +431,7 @@ const Rooms = struct {
     moderation_focus_id: u64 = 0,
 
     pub fn deinit(self: *Rooms) void {
+        for (self.pieces.items) |piece| piece.release();
         self.arena.deinit();
         self.* = .{};
     }
@@ -815,11 +905,15 @@ pub const Worker = struct {
             },
             offline: struct {
                 outbox_changed: bool = false,
+                /// How long the server asked to wait.
+                retry_after_ms: u64 = 0,
             },
             storage_failed,
             session_invalid: Text,
             retry_sync,
         },
+        /// For a step that ends without rooms.
+        verified: bool = false,
         save_status: SaveStatus = .unchanged,
         outbox_dirty_update: FlagUpdate = .unchanged,
         reconcile_needed_update: FlagUpdate = .unchanged,
@@ -858,7 +952,9 @@ pub const Worker = struct {
     };
 
     const WorkContext = struct {
-        root: Text,
+        // `std.Io.Threaded` of Zig 0.17.1 reserves too little for a result that is aligned more strictly
+        // than the arguments of its job, and the result then overwrites what follows.
+        root: Text align(@alignOf(WorkResult)),
         session: *Session,
         store: SecretStore,
         remembered: bool,
@@ -866,10 +962,12 @@ pub const Worker = struct {
         local_only: bool,
         cache_only: bool,
         need_verify: bool,
+        verify_only: bool = false,
         retry_token_save: bool,
         reconcile_needed: bool,
         sync_retried_after_refresh: bool = false,
         refresh: bool = false,
+        hold_outbox: bool = false,
         commands: std.ArrayList(PendingCommand) = .empty,
         actions: std.ArrayList(Action) = .empty,
         sync_update: ?matrix.SyncClient.Update = null,
@@ -877,10 +975,15 @@ pub const Worker = struct {
         outbox_report: OutboxReport = .unchanged,
     };
 
+    /// Called on the thread of a job once it is done, so that the UI thread polls. Set it before the first
+    /// poll. It stays when the worker is deinitialized, and nothing calls it after that.
+    wake: Wake = .{},
     /// Of the session that `poll` gets. The owner of the session lends it before the first poll.
     oauth: ?session_mod.OAuth = null,
     http: ?matrix.HttpClient = null,
     client: ?matrix.SyncClient = null,
+    /// Of the store of `client`. Used by work steps only.
+    pieces: Pieces = .{},
     last_key: ?OwnedCacheKey = null,
     done: std.atomic.Value(bool) = .init(false),
     active_job: ActiveJob = .none,
@@ -905,6 +1008,9 @@ pub const Worker = struct {
     // Single-owner (UI thread only): updated solely in `retry()` and `applyWorkResult()`.
     outbox_dirty: bool = true,
     retry_requested: bool = false,
+    /// The worker reconnected by itself after a message failed. The failed one waits for Retry, or for
+    /// the next message, and those behind it keep their order.
+    outbox_held: bool = false,
     rooms: Rooms = .{},
     /// Syncs applied to `rooms`.
     syncs: u64 = 0,
@@ -929,6 +1035,12 @@ pub const Worker = struct {
     ready: bool = false,
     loaded: bool = false,
     offline: bool = false,
+    /// Attempts to reconnect since the last sync or Retry.
+    reconnects: u8 = 0,
+    /// When the next one starts. Set by the first poll that finds the worker offline.
+    reconnect_at: ?std.Io.Timestamp = null,
+    /// The server asked to wait at least this long.
+    server_delay_ms: u64 = 0,
     storage_failed: bool = false,
     verified: bool = true,
     invalid_reason: ?Text = null,
@@ -994,7 +1106,7 @@ pub const Worker = struct {
     /// again.
     pub fn expireCalls(self: *Worker, now_ms: u64) ?u64 {
         var next: ?u64 = null;
-        // The rooms are in the arena of this worker.
+        // The list is in the arena of this snapshot. What the rooms point to is shared, and stays as it is.
         for (@constCast(self.rooms.items)) |*room| if (room.call) |*call| {
             if ((call.ends_ms orelse continue) <= now_ms) {
                 var roster = Rtc.rosterOf(gpa, call.members, now_ms) catch continue;
@@ -1081,6 +1193,28 @@ pub const Worker = struct {
         return self.active_job != .none or self.media.isBusy();
     }
 
+    /// Seconds until `poll` has to run again, or null if it has nothing to wait for. A job that runs calls
+    /// `wake`, so nobody polls for it. The tokens and the keys that a time limits are looked at whenever a
+    /// long poll returns.
+    pub fn nextPoll(self: *const Worker) ?f32 {
+        const at_once = 0.01;
+        if (self.invalid_reason != null) return null;
+        // Only the session is checked without the cache.
+        if (self.storage_failed) return if (self.active_job != .none) wake_check_s else if (!self.verified and !self.offline) at_once else null;
+        const has_work = self.commands.items.len > 0 or self.actions.items.len > 0;
+        switch (self.active_job) {
+            // It takes what waits only after this one.
+            .work => {},
+            .sync_poll => if (has_work or self.refresh_needed or self.retry_requested) return at_once,
+            .none => if (has_work or self.pending_sync_update != null or !self.offline or !self.loaded) return at_once,
+        }
+        const can_start = self.active_job != .work and self.loaded and !self.refresh_needed and self.http != null;
+        if (self.media.needsPoll(can_start)) return at_once;
+        return if (self.isBusy()) wake_check_s else null;
+    }
+    /// The system can refuse a wake, as when the queue of a window is full.
+    const wake_check_s = 30;
+
     pub fn isSyncWaiting(self: *const Worker) bool {
         return self.active_job == .sync_poll;
     }
@@ -1090,10 +1224,52 @@ pub const Worker = struct {
         self.verified = false;
     }
 
+    /// Also true while an attempt to reconnect runs, when `offline` is not set, so that what tells the
+    /// user does not come and go with each one.
+    pub fn isConnectionLost(self: *const Worker) bool {
+        return self.offline or self.reconnects > 0;
+    }
+
+    /// Seconds until `poll` has to run to reconnect. Null if nothing is planned.
+    pub fn reconnectIn(self: *const Worker, io: std.Io) ?f32 {
+        if (!self.offline or self.storage_failed or self.invalid_reason != null) return null;
+        const at = self.reconnect_at orelse return 1;
+        const left = std.Io.Timestamp.now(io, .awake).durationTo(at).toMilliseconds();
+        return @as(f32, @floatFromInt(@max(left, 50))) / std.time.ms_per_s;
+    }
+
+    /// Plans the next attempt to reconnect, or returns true once it is due. The random part keeps
+    /// accounts and devices from asking all at once.
+    fn startReconnect(self: *Worker, io: std.Io) bool {
+        const now = std.Io.Timestamp.now(io, .awake);
+        const at = self.reconnect_at orelse {
+            var random: u64 = undefined;
+            io.random(std.mem.asBytes(&random));
+            const policy: matrix.RetryPolicy = .{ .initial_delay_ms = 1000, .max_delay_ms = 30_000 };
+            const delay_ms = @min(@max(policy.backoffDelayMs(self.reconnects, random), self.server_delay_ms), std.time.ms_per_day);
+            self.server_delay_ms = 0;
+            self.reconnect_at = now.addDuration(.fromMilliseconds(@intCast(delay_ms)));
+            return false;
+        };
+        if (now.nanoseconds < at.nanoseconds) return false;
+        self.reconnect_at = null;
+        self.reconnects +|= 1;
+        self.offline = false;
+        // One that waits for the keys was never sent.
+        if (self.outbox_failure) |failure| if (failure.kind != .crypto_unavailable) {
+            self.outbox_held = true;
+        };
+        return true;
+    }
+
     pub fn retry(self: *Worker) void {
         self.offline = false;
+        self.reconnects = 0;
+        self.reconnect_at = null;
+        self.server_delay_ms = 0;
         self.storage_failed = false;
         self.outbox_dirty = true;
+        self.outbox_held = false;
         self.sync_retried_after_refresh = false;
         self.outbox_failure = null;
         self.crypto.retry();
@@ -1120,6 +1296,7 @@ pub const Worker = struct {
             .transaction_id = transaction_id,
         } });
         self.next_request_id += 1;
+        if (!self.isConnectionLost()) self.outbox_held = false;
         return request_id;
     }
 
@@ -1297,125 +1474,193 @@ pub const Worker = struct {
         return .done;
     }
 
-    fn snapshotRooms(self: *const Worker, io: std.Io) !Rooms {
-        const now_ms: u64 = @intCast(@max(0, std.Io.Clock.real.now(io).toMilliseconds()));
-        const sync_client = &self.client.?;
-        var result: Rooms = .{};
-        errdefer result.deinit();
-        const a = result.arena.allocator();
-        var list: std.ArrayList(Room) = .empty;
-        var invites: std.ArrayList(Invite) = .empty;
-        var spaces: std.ArrayList(Space) = .empty;
-        var rules_arena: std.heap.ArenaAllocator = .init(gpa);
-        defer rules_arena.deinit();
-        const rules = try PushRules.ruleset(rules_arena.allocator(), &sync_client.store);
-        result.ignored = try Ignored.list(a, &sync_client.store);
-        result.packs = try Emotes.everywhere(a, &sync_client.store);
-        const direct = try Direct.rooms(rules_arena.allocator(), &sync_client.store);
-        var iter = sync_client.store.rooms.iterator();
-        while (iter.next()) |entry| {
-            if (entry.value_ptr.membership == .invite) {
-                const id = try a.dupe(u8, entry.key_ptr.*);
-                const found = try invite(a, entry.value_ptr, id, sync_client.session.user_id);
-                if (!Ignored.has(result.ignored, found.inviter orelse "")) try invites.append(a, found);
-            }
-            if (entry.value_ptr.membership != .join) continue;
-            const id = try a.dupe(u8, entry.key_ptr.*);
-            const encrypted = Crypto.isEncrypted(entry.value_ptr);
-            var avatars: std.StringHashMapUnmanaged(Text) = .empty;
-            const members = try extractMembers(a, entry.value_ptr, &avatars);
-            const member_count = @max(entry.value_ptr.joined_member_count, @as(u64, members.len));
-            const other = direct.get(id);
-            const peer: Peer = if (other) |user| try directPeer(a, entry.value_ptr, user) else .{};
-            const tags = try RoomActions.tags(a, entry.value_ptr);
-            var room: Room = .{
-                .id = id,
-                .title = try givenTitle(a, entry.value_ptr) orelse peer.name orelse try title(a, entry.value_ptr, id),
-                .aliases = try aliasesOf(a, entry.value_ptr),
-                .topic = try topicOf(a, entry.value_ptr),
-                .direct_user = if (other) |user| try a.dupe(u8, user) else null,
-                .direct_left = peer.left,
-                .encrypted = encrypted,
-                .notification_count = entry.value_ptr.notification_count,
-                .highlight_count = entry.value_ptr.highlight_count,
-                .joined_member_count = member_count,
-                .notify_mode = if (rules) |r| PushRules.mode(r, id) else null,
-                .members = members,
-                .avatars = avatars,
-                .pinned_event_ids = try extractPinnedEventIds(a, entry.value_ptr),
-                .moderators = try moderators(a, entry.value_ptr, members),
-                .favourite = tags.favourite,
-                .favourite_order = tags.favourite_order,
-                .low_priority = tags.low_priority,
-                .tags = tags.custom,
-                .avatar_url = try avatarUrl(a, entry.value_ptr),
-                .marked_unread = try RoomActions.isMarkedUnread(entry.value_ptr),
-                .tombstone = try tombstone(a, entry.value_ptr),
-                .predecessor = try predecessorOf(a, entry.value_ptr),
-                .packs = try Emotes.ofRoom(a, entry.value_ptr, id),
-                .shares = try Locations.ofRoom(a, entry.value_ptr),
-            };
-            const is_space = try isSpace(entry.value_ptr);
-            // The first event says what a room is, and any but a Space can have a call.
-            if (!is_space and entry.value_ptr.stateEvent("m.room.create", "") != null) {
-                const state, const summary = try Rtc.readState(a, entry.value_ptr, sync_client.session.user_id, sync_client.session.device_id orelse "", now_ms);
-                room.is_call = try isCallRoom(entry.value_ptr);
-                room.call = state;
-                room.rtc = room.callSummary(summary);
-            }
-            if (is_space) {
-                // ponytail: one walk per space, O(spaces x tree). Cache by sync position if accounts with many spaces lag.
-                var tree = try matrix.spaces.walk(gpa, &sync_client.store, id, .{ .max_depth = max_space_depth });
-                defer tree.deinit();
-                var below: std.array_hash_map.String(void) = .empty;
-                var children: std.ArrayList(SpaceChild) = .empty;
-                for (tree.nodes[1..]) |node| {
-                    if (std.mem.eql(u8, node.room_id, id)) continue;
-                    const child = try a.dupe(u8, node.room_id);
-                    try below.put(a, child, {});
-                    if (node.depth == 1) try children.append(a, .{
-                        .id = child,
-                        .order = if (node.link.?.order) |order| try a.dupe(u8, order) else null,
-                        .suggested = node.link.?.suggested,
-                    });
-                }
-                try spaces.append(a, .{
-                    .id = id,
-                    .title = room.title,
-                    .avatar_url = room.avatar_url,
-                    .room = room,
-                    .reachable = below.keys(),
-                    .children = children.items,
-                    .favourite = room.favourite,
-                    .favourite_order = room.favourite_order,
-                    .can_add = try mayAdd(entry.value_ptr, sync_client.session.user_id),
-                });
-                continue;
-            }
-            try list.append(a, room);
+    /// What rooms take from the account data.
+    const AccountRules = struct {
+        arena: std.heap.ArenaAllocator = .init(gpa),
+        rules: ?matrix.push_rules.Ruleset = null,
+        direct: std.StringHashMapUnmanaged(Text) = .empty,
+
+        fn read(self: *AccountRules, store: *const matrix.SyncStore) !void {
+            self.rules = try PushRules.ruleset(self.arena.allocator(), store);
+            self.direct = try Direct.rooms(self.arena.allocator(), store);
         }
-        std.mem.sort(Room, list.items, {}, struct {
-            fn less(_: void, x: Room, y: Room) bool {
-                return std.ascii.lessThanIgnoreCase(x.title, y.title);
+    };
+
+    fn buildMembers(stored: *const matrix.SyncStore.Room) !*Piece {
+        const piece: *Piece = try .create();
+        errdefer piece.release();
+        var avatars: std.StringHashMapUnmanaged(Text) = .empty;
+        const list = try extractMembers(piece.arena.allocator(), stored, &avatars);
+        piece.value = .{ .members = .{ .list = list, .avatars = avatars } };
+        return piece;
+    }
+
+    /// Reads only `stored`, `account`, the clock and the session. Whatever else it is given to read has to
+    /// be in `Pieces.forget` too.
+    fn buildRoom(room_id: Text, stored: *const matrix.SyncStore.Room, members_piece: *Piece, account: *const AccountRules, session: *const Session, now_ms: u64) !*Piece {
+        const piece: *Piece = try .create();
+        errdefer piece.release();
+        piece.base = members_piece.hold();
+        const members = members_piece.value.members;
+        const a = piece.arena.allocator();
+        const id = try a.dupe(u8, room_id);
+        const other = account.direct.get(id);
+        const peer: Peer = if (other) |user| try directPeer(a, stored, user) else .{};
+        const tags = try RoomActions.tags(a, stored);
+        var room: Room = .{
+            .id = id,
+            .title = try givenTitle(a, stored) orelse peer.name orelse try title(a, stored, id),
+            .aliases = try aliasesOf(a, stored),
+            .topic = try topicOf(a, stored),
+            .direct_user = if (other) |user| try a.dupe(u8, user) else null,
+            .direct_left = peer.left,
+            .encrypted = Crypto.isEncrypted(stored),
+            .notification_count = stored.notification_count,
+            .highlight_count = stored.highlight_count,
+            .joined_member_count = @max(stored.joined_member_count, members.list.len),
+            .notify_mode = if (account.rules) |r| PushRules.mode(r, id) else null,
+            .members = members.list,
+            .avatars = members.avatars,
+            .pinned_event_ids = try extractPinnedEventIds(a, stored),
+            .moderators = try moderators(a, stored, members.list),
+            .favourite = tags.favourite,
+            .favourite_order = tags.favourite_order,
+            .low_priority = tags.low_priority,
+            .tags = tags.custom,
+            .avatar_url = try avatarUrl(a, stored),
+            .marked_unread = try RoomActions.isMarkedUnread(stored),
+            .tombstone = try tombstone(a, stored),
+            .predecessor = try predecessorOf(a, stored),
+            .packs = try Emotes.ofRoom(a, stored, id),
+            .shares = try Locations.ofRoom(a, stored),
+        };
+        const is_space = try isSpace(stored);
+        // The first event says what a room is, and any but a Space can have a call.
+        if (!is_space and stored.stateEvent("m.room.create", "") != null) {
+            const state, const summary = try Rtc.readState(a, stored, session.user_id, session.device_id orelse "", now_ms);
+            room.is_call = try isCallRoom(stored);
+            room.call = state;
+            room.rtc = room.callSummary(summary);
+        }
+        piece.value = .{ .room = .{ .room = room, .is_space = is_space } };
+        return piece;
+    }
+
+    /// Time alone can change who is in a call.
+    fn isTimed(piece: *const Piece, stored: *const matrix.SyncStore.Room) bool {
+        const call = piece.value.room.room.call orelse return false;
+        return call.ends_ms != null or stored.sticky.items.len > 0;
+    }
+
+    /// The piece of each joined Space has to be there.
+    fn buildSpaces(client: *const matrix.SyncClient, known: []const Pieces.Known) !*Piece {
+        const piece: *Piece = try .create();
+        errdefer piece.release();
+        const a = piece.arena.allocator();
+        var spaces: std.ArrayList(Space) = .empty;
+        for (client.store.rooms.values(), known) |*stored, pieces| {
+            const found = (pieces.room orelse continue).value.room;
+            if (!found.is_space) continue;
+            const room = found.room;
+            const id = room.id;
+            // ponytail: one walk per space, O(spaces x tree). Cache by sync position if accounts with many spaces lag.
+            var tree = try matrix.spaces.walk(gpa, &client.store, id, .{ .max_depth = max_space_depth });
+            defer tree.deinit();
+            var below: std.array_hash_map.String(void) = .empty;
+            var children: std.ArrayList(SpaceChild) = .empty;
+            for (tree.nodes[1..]) |node| {
+                if (std.mem.eql(u8, node.room_id, id)) continue;
+                const child = try a.dupe(u8, node.room_id);
+                try below.put(a, child, {});
+                if (node.depth == 1) try children.append(a, .{
+                    .id = child,
+                    .order = if (node.link.?.order) |order| try a.dupe(u8, order) else null,
+                    .suggested = node.link.?.suggested,
+                });
             }
-        }.less);
+            try spaces.append(a, .{
+                .id = id,
+                .title = room.title,
+                .avatar_url = room.avatar_url,
+                .room = room,
+                .reachable = below.keys(),
+                .children = children.items,
+                .favourite = room.favourite,
+                .favourite_order = room.favourite_order,
+                .can_add = try mayAdd(stored, client.session.user_id),
+            });
+        }
         std.mem.sort(Space, spaces.items, {}, Space.isBefore);
         for (spaces.items, 0..) |*space, index| {
             space.top_level = for (spaces.items, 0..) |other, other_index| {
                 if (other_index != index and other.contains(space.id) and (!space.contains(other.id) or other_index < index)) break false;
             } else true;
         }
+        piece.value = .{ .spaces = spaces.items };
+        return piece;
+    }
+
+    fn snapshotRooms(self: *Worker, io: std.Io) !Rooms {
+        return self.snapshotRoomsAt(@intCast(@max(0, std.Io.Clock.real.now(io).toMilliseconds())));
+    }
+
+    /// Reads only the rooms again whose piece is gone.
+    pub fn snapshotRoomsAt(self: *Worker, now_ms: u64) !Rooms {
+        const client = &self.client.?;
+        const store = &client.store;
+        const pieces = &self.pieces;
+        var result: Rooms = .{};
+        errdefer result.deinit();
+        const a = result.arena.allocator();
+        var list: std.ArrayList(Room) = .empty;
+        var invites: std.ArrayList(Invite) = .empty;
+        var account: AccountRules = .{};
+        defer account.arena.deinit();
+        var has_account = false;
+        result.ignored = try Ignored.list(a, store);
+        result.packs = try Emotes.everywhere(a, store);
+        try pieces.rooms.appendNTimes(gpa, .{}, store.rooms.count() - pieces.rooms.items.len);
+        // One more for the Spaces.
+        try result.pieces.ensureTotalCapacityPrecise(a, store.rooms.count() + 1);
+        try list.ensureTotalCapacityPrecise(a, store.rooms.count());
+        for (store.rooms.keys(), store.rooms.values(), pieces.rooms.items) |room_id, *stored, *known| {
+            if (stored.membership == .invite) {
+                const found = try invite(a, stored, try a.dupe(u8, room_id), client.session.user_id);
+                if (!Ignored.has(result.ignored, found.inviter orelse "")) try invites.append(a, found);
+            }
+            if (stored.membership != .join) continue;
+            if (known.room) |piece| if (isTimed(piece, stored)) pieces.dropRoom(known);
+            const piece = known.room orelse piece: {
+                if (!has_account) try account.read(store);
+                has_account = true;
+                if (known.members == null) known.members = try buildMembers(stored);
+                const piece = try buildRoom(room_id, stored, known.members.?, &account, client.session, now_ms);
+                if (piece.value.room.is_space) Pieces.drop(&pieces.spaces);
+                known.room = piece;
+                break :piece piece;
+            };
+            result.pieces.appendAssumeCapacity(piece.hold());
+            if (!piece.value.room.is_space) list.appendAssumeCapacity(piece.value.room.room);
+        }
+        if (pieces.spaces == null) pieces.spaces = try buildSpaces(client, pieces.rooms.items);
+        result.pieces.appendAssumeCapacity(pieces.spaces.?.hold());
+        std.mem.sort(Room, list.items, {}, struct {
+            fn less(_: void, x: Room, y: Room) bool {
+                return std.ascii.lessThanIgnoreCase(x.title, y.title);
+            }
+        }.less);
         result.items = list.items;
         result.invites = invites.items;
-        result.spaces = spaces.items;
+        result.spaces = pieces.spaces.?.value.spaces;
         if (self.moderation_focus) |*focus| {
-            result.moderation = try Moderation.snapshot(a, &sync_client.store, sync_client.session.user_id, focus.request.focus_moderation);
+            result.moderation = try Moderation.snapshot(a, store, client.session.user_id, focus.request.focus_moderation);
             result.moderation_focus_id = focus.id;
         }
         return result;
     }
 
-    fn dropClient(self: *Worker) void {
+    pub fn dropClient(self: *Worker) void {
+        self.pieces.deinit();
         if (self.client) |*client| client.deinit();
         self.client = null;
     }
@@ -1499,10 +1744,19 @@ pub const Worker = struct {
         };
     }
 
+    /// Removes what `Store.save` and `Store.fillGap` leave. They remove an entry together with its echo,
+    /// so an echo with a transaction ID is only saved beside its entry if an early version crashed right
+    /// after it saved a sync. This runs before the next one is saved, so that echo is in the newest page.
+    /// An echo without the ID can be anywhere, if it came before the answer to the send request did.
     fn reconcileOutboxForRoom(io: std.Io, db: *Store, room_id: Text, entries: []const matrix.Outbox.Entry) !bool {
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const a = arena.allocator();
+        // Not in `seen_events` yet.
+        var sent_events: std.StringHashMapUnmanaged(void) = .empty;
+        for (entries) |entry| {
+            if (entry.event_id) |id| if (std.mem.eql(u8, entry.room_id, room_id)) try sent_events.put(a, id, {});
+        }
         var seen_events: std.StringHashMapUnmanaged(void) = .empty;
         var seen_txns: std.StringHashMapUnmanaged(void) = .empty;
         var before: ?i64 = null;
@@ -1511,13 +1765,13 @@ pub const Worker = struct {
             var rows = try db.timeline(gpa, room_id, before, 50);
             defer rows.deinit();
             for (rows.items) |row| {
-                before = row.position;
-                try seen_events.put(a, try a.dupe(u8, row.event_id), {});
-                if (try unsignedTransactionId(a, row.event.bytes)) |txn| {
+                if (sent_events.fetchRemove(row.event_id)) |sent| try seen_events.put(a, sent.key, {});
+                if (before == null) if (try unsignedTransactionId(a, row.event.bytes)) |txn| {
                     try seen_txns.put(a, txn, {});
-                }
+                };
             }
-            if (rows.items.len < 50) break;
+            if (sent_events.count() == 0 or rows.items.len < 50) break;
+            before = rows.items[rows.items.len - 1].position;
         }
         var deleted = false;
         for (entries) |entry| {
@@ -1559,9 +1813,36 @@ pub const Worker = struct {
                 self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
                 return null;
             },
-            .offline => return self.goOffline(save_status.*),
+            .offline => |retry_after_ms| {
+                var stopped = self.goOffline(save_status.*);
+                stopped.kind.offline.retry_after_ms = retry_after_ms;
+                return stopped;
+            },
             .invalid => return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status.*),
         }
+    }
+
+    /// Asks the server whose session this is. Returns the result that ends the step unless it is the expected one.
+    fn verifySession(self: *Worker, io: std.Io, ctx: *const WorkContext, save_status: *SaveStatus) ?WorkResult {
+        const verified = session_mod.verify(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered, ctx.oauth) catch return self.goOffline(save_status.*);
+        switch (verified) {
+            .invalid => |reason| return self.invalidate(io, ctx, reason, save_status.*),
+            inline .verified, .offline => |v| if (v.rotated) {
+                save_status.* = if (v.save_failed) .failed else .saved;
+                self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
+            },
+        }
+        if (verified != .offline) return null;
+        var stopped = self.goOffline(save_status.*);
+        stopped.kind.offline.retry_after_ms = verified.offline.retry_after_ms;
+        return stopped;
+    }
+
+    /// Without the cache.
+    fn verifyOnly(self: *Worker, io: std.Io, ctx: *const WorkContext) WorkResult {
+        if (self.http == null) self.http = matrix.HttpClient.init(gpa, io);
+        var save_status: SaveStatus = .unchanged;
+        return self.verifySession(io, ctx, &save_status) orelse .{ .kind = .storage_failed, .save_status = save_status, .verified = true };
     }
 
     fn goOffline(self: *Worker, save_status: SaveStatus) WorkResult {
@@ -1642,7 +1923,7 @@ pub const Worker = struct {
                         }
                         ctx.outbox_report = .{ .finished = failure };
                         self.dropClient();
-                        return .{ .kind = .{ .offline = .{ .outbox_changed = outbox_changed } }, .save_status = save_status.* };
+                        return .{ .kind = .{ .offline = .{ .outbox_changed = outbox_changed, .retry_after_ms = failure.retry_after_ms.? } }, .save_status = save_status.* };
                     },
                 }
             }
@@ -1865,6 +2146,8 @@ pub const Worker = struct {
     }
 
     fn workStep(self: *Worker, io: std.Io, ctx: *WorkContext) WorkResult {
+        // First, as the store has the batch already, however this step ends.
+        if (ctx.sync_update) |*update| if (self.client) |*client| self.pieces.forget(&client.store, update.changes);
         var save_status: SaveStatus = .unchanged;
         var outbox_dirty_update: FlagUpdate = .unchanged;
         var reconcile_needed_update: FlagUpdate = .unchanged;
@@ -2036,41 +2319,18 @@ pub const Worker = struct {
                 return self.invalidate(io, ctx, session_mod.invalid_session_message, save_status);
             }
             self.dropClient();
-            return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
-        }
-
-        if (ctx.need_verify) {
-            const verified = session_mod.verify(&self.http.?, io, gpa, ctx.session, ctx.store, ctx.remembered, ctx.oauth) catch {
-                self.dropClient();
-                return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
-            };
-            switch (verified) {
-                .verified => |v| {
-                    if (v.rotated) {
-                        save_status = if (v.save_failed) .failed else .saved;
-                        self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
-                    }
-                },
-                .offline => |o| {
-                    if (o.rotated) {
-                        save_status = if (o.save_failed) .failed else .saved;
-                        self.token_expires_at = session_mod.nextRefreshDeadline(io, ctx.session.expires_in_ms);
-                    }
-                    self.dropClient();
-                    return .{ .kind = .{ .offline = .{} }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
-                },
-                .invalid => |msg| return self.invalidate(io, ctx, msg, save_status),
-            }
+            return .{ .kind = .{ .offline = .{ .retry_after_ms = Action.Failure.from(reason, io).retry_after_ms orelse 0 } }, .save_status = save_status, .reconcile_needed_update = reconcile_needed_update };
         }
 
         // Refresh is serialized inside the work phase so it never overlaps `SyncClient.next` or `sendText`.
         const stopped = blk: {
+            if (ctx.need_verify) if (self.verifySession(io, ctx, &save_status)) |result| break :blk result;
             if (ctx.session.refresh_token != null and (ctx.refresh or session_mod.shouldRefreshProactively(io, self.token_expires_at))) {
                 if (self.refreshSession(io, ctx, &save_status)) |result| break :blk result;
             }
             if (self.flushCrypto(io, ctx, &save_status)) |result| break :blk result;
             if (self.runActions(io, ctx, &db, &save_status)) |result| break :blk result;
-            break :blk self.flushOutbox(io, &db, ctx, &save_status);
+            break :blk if (ctx.hold_outbox) null else self.flushOutbox(io, &db, ctx, &save_status);
         };
         if (stopped) |res| {
             var owned = res;
@@ -2103,8 +2363,9 @@ pub const Worker = struct {
             if (ctx.sync_update) |*u| u.deinit(gpa);
             if (ctx.sync_failure) |*f| f.deinit();
             self.done.store(true, .release);
+            self.wake.call();
         }
-        var result = self.workStep(io, &ctx);
+        var result = if (ctx.verify_only) self.verifyOnly(io, &ctx) else self.workStep(io, &ctx);
         // Transfer the processed command list back with zero allocation so no receipt can be lost on OOM.
         result.completed_commands = ctx.commands;
         ctx.commands = .empty;
@@ -2130,9 +2391,22 @@ pub const Worker = struct {
 
     /// Runs ONLY `SyncClient.next`. Isolated from SQLite, `sendText`, and `refreshAndSave` so
     /// cancelling an idle long-poll can never interrupt writes or token rotation.
-    fn runSyncPoll(self: *Worker, presence: ?Presence.State) SyncPollResult {
-        defer self.done.store(true, .release);
-        const out = self.client.?.next(.{ .set_presence = presence }) catch |err| {
+    ///
+    /// Until the worker is `ready` the rest of the app waits for this sync, so a quiet account must
+    /// not hold it at the server. It cannot spin: an answer makes the worker ready, a failure takes
+    /// it offline after at most one token refresh.
+    fn runSyncPoll(self: *Worker, presence: ?Presence.State, ready: bool) SyncPollResult {
+        defer {
+            self.done.store(true, .release);
+            self.wake.call();
+        }
+        var options: matrix.SyncClient.NextOptions = .{ .set_presence = presence };
+        if (!ready and self.client.?.store.next_batch != null) {
+            options.timeout_ms = 0;
+            // The default deadline shrinks with `timeout_ms`, but catching up can be a large download.
+            options.timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } };
+        }
+        const out = self.client.?.next(options) catch |err| {
             return if (err == error.Canceled) .canceled else .transport_failed;
         };
         return switch (out) {
@@ -2158,6 +2432,7 @@ pub const Worker = struct {
     fn applyWorkResult(self: *Worker, result_in: WorkResult, remembered: bool, now_ms: i64) bool {
         var result = result_in;
         self.applySaveStatus(result.save_status, remembered);
+        if (result.verified) self.verified = true;
         switch (result.reconcile_needed_update) {
             .set => self.reconcile_needed = true,
             .clear => self.reconcile_needed = false,
@@ -2234,12 +2509,16 @@ pub const Worker = struct {
                 if (r.synced) self.syncs += 1;
                 self.loaded = true;
                 self.verified = r.verified;
-                if (r.synced) self.ready = true;
+                if (r.synced) {
+                    self.ready = true;
+                    self.reconnects = 0;
+                }
                 return true;
             },
             .offline => |o| {
                 const was_offline = self.offline;
                 self.offline = true;
+                self.server_delay_ms = o.retry_after_ms;
                 self.ready = false;
                 self.sync_retried_after_refresh = false;
                 return !was_offline or o.outbox_changed or typing_changed;
@@ -2330,6 +2609,7 @@ pub const Worker = struct {
             .offline = self.offline,
             .rooms = self.rooms.items,
             .crypto = self.crypto.getStatus(),
+            .wake = self.wake,
         });
         defer finished.actions.deinit(gpa);
         if (finished.needs_refresh) self.refresh_needed = true;
@@ -2368,20 +2648,23 @@ pub const Worker = struct {
                     const result = job.await(io);
                     self.active_job = .none;
                     if (self.applySyncPollResult(result, false)) changed = true;
-                } else if (self.commands.items.len > 0 or self.actions.items.len > 0 or self.refresh_needed) {
+                } else if (self.commands.items.len > 0 or self.actions.items.len > 0 or self.refresh_needed or self.retry_requested) {
                     // Only the pure `/sync` long-poll future can be cancelled by UI commands.
                     const result = job.cancel(io);
                     self.active_job = .none;
+                    self.retry_requested = false;
                     if (self.applySyncPollResult(result, true)) changed = true;
                 } else {
                     return false;
                 }
             },
         }
-        if (self.invalid_reason != null or self.storage_failed) return changed;
+        // A cache that cannot be opened must not hide that the session ended.
+        const verify_only = self.storage_failed and !self.verified and !self.offline;
+        if (self.invalid_reason != null or (self.storage_failed and !verify_only)) return changed;
 
         const actions_offline = self.offline and self.loaded and self.actions.items.len > 0 and self.pending_sync_update == null;
-        const need_local_work = self.commands.items.len > 0 or self.pending_sync_update != null or !self.loaded or actions_offline;
+        const need_local_work = !verify_only and (self.commands.items.len > 0 or self.pending_sync_update != null or !self.loaded or actions_offline);
         if (need_local_work) {
             const moved_commands = self.commands;
             self.commands = .empty;
@@ -2416,7 +2699,7 @@ pub const Worker = struct {
             return changed;
         }
 
-        if (self.offline and self.loaded) return changed;
+        if (self.offline and self.loaded and !self.startReconnect(io)) return changed;
 
         const need_proactive_refresh = s.refresh_token != null and session_mod.shouldRefreshProactively(io, self.token_expires_at);
         // Do not include `reconcile_needed` here: if outbox cleanup fails persistently, `/sync`
@@ -2447,10 +2730,12 @@ pub const Worker = struct {
                 .local_only = false,
                 .cache_only = false,
                 .need_verify = !self.verified,
+                .verify_only = verify_only,
                 .retry_token_save = self.pending_token_save,
                 .reconcile_needed = self.reconcile_needed,
                 .sync_retried_after_refresh = self.sync_retried_after_refresh,
                 .refresh = refresh,
+                .hold_outbox = self.outbox_held,
                 .actions = moved_actions,
                 .sync_failure = moved_failure,
             } }) catch {
@@ -2465,7 +2750,7 @@ pub const Worker = struct {
         }
 
         self.done.store(false, .monotonic);
-        const future = io.concurrent(runSyncPoll, .{ self, self.sync_presence }) catch {
+        const future = io.concurrent(runSyncPoll, .{ self, self.sync_presence, self.ready }) catch {
             self.offline = true;
             return changed;
         };
@@ -2529,7 +2814,7 @@ pub const Worker = struct {
         self.dropClient();
         if (self.http) |*http| http.deinit();
         self.rooms.deinit();
-        self.* = .{};
+        self.* = .{ .wake = self.wake };
     }
 };
 
@@ -2554,6 +2839,8 @@ pub const Reader = struct {
     /// Events searched per wanted media message.
     const media_scan_factor = 40;
 
+    /// As that of `Worker`.
+    wake: Wake = .{},
     /// Decrypts encrypted messages. Set it to `&worker.crypto`, and deinitialize the reader before the worker.
     crypto: ?*Crypto = null,
     /// Users whose messages are left out. Set it before each `poll`, which copies it.
@@ -3053,12 +3340,15 @@ pub const Reader = struct {
     }
 
     /// Frees `arena`, which has `options.ignored`.
-    fn run(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize, pinned_min_pos: ?i64, options: ReadOptions, arena: std.heap.ArenaAllocator) ?ReadResult {
+    fn run(self: *Reader, io: std.Io, key: CacheKey, id: Text, offline: bool, limit: usize, pinned_min_pos: ?i64, options: ReadOptions, arena: std.heap.ArenaAllocator, wake: Wake) ?ReadResult {
         defer {
             var owned = arena;
             owned.deinit();
         }
-        defer self.done.store(true, .release);
+        defer {
+            self.done.store(true, .release);
+            wake.call();
+        }
         return read(io, key, id, offline, limit, pinned_min_pos, options) catch null;
     }
 
@@ -3118,7 +3408,7 @@ pub const Reader = struct {
         const ignored = try Action.clone(arena.allocator(), self.ignored);
         const allowed = try Action.clone(arena.allocator(), self.moderators);
         const shares = try Action.clone(arena.allocator(), self.shares);
-        return io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos, ReadOptions{ .crypto = self.crypto, .filter = self.filter, .ignored = ignored, .moderators = allowed, .shares = shares }, arena.* });
+        return io.concurrent(run, .{ self, io, key, id, offline, self.effectiveLimit(), self.pinned_min_pos, ReadOptions{ .crypto = self.crypto, .filter = self.filter, .ignored = ignored, .moderators = allowed, .shares = shares }, arena.*, self.wake });
     }
 
     pub fn deinit(self: *Reader, io: std.Io) void {
@@ -3127,7 +3417,7 @@ pub const Reader = struct {
             res.messages.deinit();
         };
         self.messages.deinit();
-        self.* = .{ .crypto = self.crypto, .filter = self.filter };
+        self.* = .{ .crypto = self.crypto, .filter = self.filter, .wake = self.wake };
     }
 };
 
@@ -3271,6 +3561,83 @@ test "offline restore loads cached rooms and timeline without sending any networ
     try std.testing.expectEqual(@as(usize, 1), reader.messages.items.len);
     try std.testing.expectEqualStrings("Cached hello", reader.messages.items[0].body);
     try std.testing.expectEqual(@as(usize, 0), server.requests.load(.acquire));
+}
+
+test "the first sync after a start or a reconnect does not wait at the server, and later ones do" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    const Seen = struct { immediate: std.atomic.Value(usize) = .init(0), waiting: std.atomic.Value(usize) = .init(0) };
+    var seen: Seen = .{};
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(s: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
+                const counts: *Seen = @ptrCast(@alignCast(s.userdata.?));
+                const is_immediate = std.mem.find(u8, target, "?timeout=0&") != null;
+                _ = (if (is_immediate) &counts.immediate else &counts.waiting).fetchAdd(1, .monotonic);
+                return switch (s.mode.load(.acquire)) {
+                    1 => .{ .status = "500 Internal Server Error", .body = "{}" },
+                    2 => .{ .status = "429 Too Many Requests", .body = "{\"errcode\":\"M_LIMIT_EXCEEDED\",\"error\":\"slow down\",\"retry_after_ms\":1}" },
+                    else => .{ .status = "200 OK", .body = "{\"next_batch\":\"s1\"}" },
+                };
+            }
+            if (std.mem.endsWith(u8, target, "/whoami")) return .{ .status = "200 OK", .body = "{\"user_id\":\"@alice:matrix.test\",\"device_id\":\"DEV1\"}" };
+            return .{ .status = "404 Not Found", .body = "{}" };
+        }
+    }.handle);
+    defer server.deinit();
+    server.userdata = &seen;
+
+    var url_buf: [64]u8 = undefined;
+    var s = try Session.init(gpa, .{
+        .base_url = try server.baseUrl(&url_buf),
+        .scheme_policy = session_mod.scheme_policy,
+        .user_id = "@alice:matrix.test",
+        .device_id = "DEV1",
+        .access_token = "tok",
+    });
+    defer s.deinit(gpa);
+    try seedCachedRoom(io, root, &s);
+
+    var worker: Worker = .{};
+    defer worker.deinit(io);
+    try pollWorkerOnce(&worker, io, root, &s, .unavailable, false);
+    try pollWorkerOnce(&worker, io, root, &s, .unavailable, false);
+    try std.testing.expect(worker.ready);
+    try std.testing.expectEqual(@as(usize, 1), seen.immediate.load(.acquire));
+    try std.testing.expectEqual(@as(usize, 0), seen.waiting.load(.acquire));
+
+    for ([_]u8{ 1, 2 }) |failing| {
+        // An empty answer is enough to be ready, so the next sync waits. Here it fails.
+        server.mode.store(failing, .release);
+        const waited = seen.waiting.load(.acquire);
+        try pollWorkerOnce(&worker, io, root, &s, .unavailable, false);
+        try std.testing.expect(worker.offline and !worker.ready);
+        try std.testing.expect(seen.waiting.load(.acquire) > waited);
+
+        // A server that refuses the immediate sync too is not asked again and again.
+        worker.retry();
+        try pollWorkerOnce(&worker, io, root, &s, .unavailable, false);
+        try std.testing.expect(worker.offline and !worker.ready);
+        const refused = seen.immediate.load(.acquire);
+        for (0..20) |_| {
+            _ = worker.poll(io, root, &s, .unavailable, false);
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        try std.testing.expectEqual(refused, seen.immediate.load(.acquire));
+
+        server.mode.store(0, .release);
+        const long_polls = seen.waiting.load(.acquire);
+        worker.retry();
+        try pollWorkerOnce(&worker, io, root, &s, .unavailable, false);
+        try std.testing.expect(worker.ready);
+        try std.testing.expectEqual(refused + 1, seen.immediate.load(.acquire));
+        try std.testing.expectEqual(long_polls, seen.waiting.load(.acquire));
+    }
 }
 
 test "sync serializes token refresh, saves rotated tokens, and separates transient from invalid errors" {
@@ -3695,6 +4062,170 @@ test "offline send queues durably, retries with same transaction_id, and reconci
     try std.testing.expectEqual(@as(usize, 2), reader.messages.items.len);
     try std.testing.expectEqual(Delivery.synced, reader.messages.items[1].delivery);
     try std.testing.expectEqualStrings("Offline message", reader.messages.items[1].body);
+}
+
+/// Saves the `total` events of a room in batches as a sync brings them. `eventFn` writes event `index`.
+fn seedOutboxRoom(db: *Store, room_id: Text, total: usize, comptime eventFn: fn (*std.Io.Writer, usize) anyerror!void) !void {
+    var store = try db.load(gpa);
+    defer store.deinit();
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    const w = &out.writer;
+    try w.print("{{\"next_batch\":\"s{d}\",\"rooms\":{{\"join\":{{\"{s}\":{{\"timeline\":{{\"events\":[", .{ store.rooms.count() + 1, room_id });
+    for (0..total) |index| {
+        if (index != 0) try w.writeByte(',');
+        try eventFn(w, index);
+    }
+    try w.writeAll("]}}}}}");
+    var parsed = try matrix.sync.parseBatch(gpa, out.written());
+    defer parsed.deinit();
+    var changes = try store.apply(store.next_batch, &parsed.value);
+    defer changes.deinit();
+    try db.save(gpa, changes);
+}
+
+fn plainEvent(w: *std.Io.Writer, index: usize) anyerror!void {
+    try w.print("{{\"type\":\"m.room.message\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$ev_{d}\",\"origin_server_ts\":{d},\"content\":{{\"msgtype\":\"m.text\",\"body\":\"Message\"}}}}", .{ index, 1000 + index });
+}
+
+fn expectOutbox(db: *Store, expected: []const Text) !void {
+    var entries = try db.outbox(gpa);
+    defer entries.deinit();
+    try std.testing.expectEqual(expected.len, entries.items.len);
+    for (expected, entries.items) |transaction_id, entry| try std.testing.expectEqualStrings(transaction_id, entry.transaction_id);
+}
+
+test "outbox recovery of unsent messages does not read the history of the room" {
+    // Recovery asks before each page whether it was canceled.
+    const Pages = struct {
+        var asked: usize = 0;
+        fn checkCancel(_: ?*anyopaque) std.Io.Cancelable!void {
+            asked += 1;
+        }
+    };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", gpa);
+    defer gpa.free(root);
+    var s = try Session.init(gpa, .{ .base_url = "https://matrix.test", .scheme_policy = session_mod.scheme_policy, .user_id = "@alice:matrix.test", .device_id = "DEV1", .access_token = "tok" });
+    defer s.deinit(gpa);
+    var db = try (try CacheKey.fromSession(root, &s)).open(std.testing.io);
+    defer db.close();
+    try seedOutboxRoom(&db, "!r:matrix.test", 1500, plainEvent);
+    _ = try db.enqueueOutbox(.{ .room_id = "!r:matrix.test", .transaction_id = "queued", .body = "b" });
+    _ = try db.enqueueOutbox(.{ .room_id = "!r:matrix.test", .transaction_id = "refused", .body = "b" });
+    try db.markOutboxFailed("refused");
+
+    var vtable = std.testing.io.vtable.*;
+    vtable.checkCancel = Pages.checkCancel;
+    try std.testing.expect(!try Worker.reconcileAllOutbox(.{ .userdata = std.testing.io.userdata, .vtable = &vtable }, &db));
+    try expectOutbox(&db, &.{ "queued", "refused" });
+    try std.testing.expect(Pages.asked < 10); // 1500 events are 30 pages.
+}
+
+test "outbox recovery finds the echoes that were saved before the outbox knew them" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    var s = try Session.init(gpa, .{ .base_url = "https://matrix.test", .scheme_policy = session_mod.scheme_policy, .user_id = "@alice:matrix.test", .device_id = "DEV1", .access_token = "tok" });
+    defer s.deinit(gpa);
+    const key = try CacheKey.fromSession(root, &s);
+    var db = try key.open(io);
+    defer db.close();
+    try expectOutbox(&db, &.{});
+    try std.testing.expect(!try Worker.reconcileAllOutbox(io, &db));
+
+    // The homeserver left the transaction IDs out of the first room.
+    try seedOutboxRoom(&db, "!old:matrix.test", 400, plainEvent);
+    try seedOutboxRoom(&db, "!new:matrix.test", 60, struct {
+        fn write(w: *std.Io.Writer, index: usize) anyerror!void {
+            if (index < 58) return plainEvent(w, index);
+            const event_type = if (index == 58) "m.room.encrypted" else "m.room.message";
+            try w.print("{{\"type\":\"{s}\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$echo_{d}\",\"origin_server_ts\":5000,\"unsigned\":{{\"transaction_id\":\"echo_{d}\"}},\"content\":{{}}}}", .{ event_type, index, index });
+        }
+    }.write);
+    for ([_]struct { Text, Text, ?Text }{
+        .{ "!old:matrix.test", "oldest", "$ev_0" },
+        .{ "!new:matrix.test", "echo_58", null },
+        .{ "!old:matrix.test", "middle", "$ev_200" },
+        .{ "!old:matrix.test", "queued", null },
+        .{ "!new:matrix.test", "echo_59", null },
+        .{ "!new:matrix.test", "other room", "$ev_300" },
+        .{ "!old:matrix.test", "newest", "$ev_399" },
+        .{ "!old:matrix.test", "no echo yet", "$unknown" },
+        .{ "!unknown:matrix.test", "no such room", "$ev_1" },
+    }) |entry| {
+        const room_id, const transaction_id, const event_id = entry;
+        _ = try db.enqueueOutbox(.{ .room_id = room_id, .transaction_id = transaction_id, .body = "b" });
+        if (event_id) |id| try db.markOutboxSent(transaction_id, id);
+    }
+    try std.testing.expect(try Worker.reconcileAllOutbox(io, &db));
+    try expectOutbox(&db, &.{ "queued", "other room", "no echo yet", "no such room" });
+    try std.testing.expect(!try Worker.reconcileAllOutbox(io, &db));
+}
+
+test "a start after a crash sends a message again only if its echo was not saved" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    var server: session_mod.TestServer = undefined;
+    try server.start(io, struct {
+        fn handle(srv: *session_mod.TestServer, target: []const u8, _: []const u8, _: []const u8) session_mod.TestServer.Reply {
+            if (extractTxnId(target)) |txn| {
+                const n = srv.send_calls.fetchAdd(1, .monotonic);
+                // The homeserver took the message, but its answer to the first request is lost.
+                if (n == 0) return .{ .status = "502 Bad Gateway", .body = "{}" };
+                // The same ID gives the same event.
+                return .{ .status = "200 OK", .body = if (std.mem.eql(u8, txn, "lost")) "{\"event_id\":\"$lost\"}" else "{\"event_id\":\"$twice\"}" };
+            }
+            if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) return .{
+                .status = "200 OK",
+                // The gap before it does not matter.
+                .body = if (srv.mode.load(.acquire) == 0) "{\"next_batch\":\"e1\"}" else "{\"next_batch\":\"e2\",\"rooms\":{\"join\":{\"!r:matrix.test\":{\"timeline\":{\"limited\":true,\"prev_batch\":\"p\",\"events\":[{\"type\":\"m.room.message\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$lost\",\"origin_server_ts\":9000,\"unsigned\":{\"transaction_id\":\"lost\"},\"content\":{\"msgtype\":\"m.text\",\"body\":\"b\"}}]}}}}}",
+            };
+            return .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"none\"}" };
+        }
+    }.handle);
+    defer server.deinit();
+    var url_buf: [64]u8 = undefined;
+    var s = try Session.init(gpa, .{ .base_url = try server.baseUrl(&url_buf), .scheme_policy = session_mod.scheme_policy, .user_id = "@alice:matrix.test", .device_id = "DEV1", .access_token = "tok" });
+    defer s.deinit(gpa);
+    const key = try CacheKey.fromSession(root, &s);
+    {
+        var db = try key.open(io);
+        defer db.close();
+        // As left by a crash between saving a sync and removing its messages from the outbox.
+        try seedOutboxRoom(&db, "!r:matrix.test", 80, struct {
+            fn write(w: *std.Io.Writer, index: usize) anyerror!void {
+                if (index != 75) return plainEvent(w, index);
+                try w.writeAll("{\"type\":\"m.room.message\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$saved\",\"origin_server_ts\":5000,\"unsigned\":{\"transaction_id\":\"saved\"},\"content\":{}}");
+            }
+        }.write);
+        _ = try db.enqueueOutbox(.{ .room_id = "!r:matrix.test", .transaction_id = "saved", .body = "b" });
+        _ = try db.enqueueOutbox(.{ .room_id = "!r:matrix.test", .transaction_id = "lost", .body = "b" });
+    }
+    for (0..2) |run| {
+        var worker: Worker = .{};
+        defer worker.deinit(io);
+        worker.verified = true;
+        for (0..8) |_| {
+            if (server.send_calls.load(.acquire) == run) try runOneStep(&worker, io, root, &s, .unavailable, false);
+        }
+        var db = try key.open(io);
+        defer db.close();
+        try expectOutbox(&db, &.{"lost"});
+        if (run == 0) continue;
+        server.mode.store(1, .release);
+        try runSyncCycle(&worker, io, root, &s, .unavailable, false);
+        try expectOutbox(&db, &.{});
+    }
+    // Never "saved", and "lost" again with its own ID.
+    try std.testing.expectEqual(@as(usize, 2), server.send_calls.load(.acquire));
 }
 
 test "terminal send failure marks outbox failed without invalidating session and dismiss deletes it" {

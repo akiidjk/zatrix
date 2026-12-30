@@ -514,7 +514,7 @@ fn posterOf(self: *const Playback, buffer: []u8, content: matrix.media_events.Me
     const cache = self.posters orelse return null;
     const key = posterKey(buffer, content) orelse return null;
     const bytes = cache.peek(key) orelse return null;
-    return if (bytes.len == 0) null else .{ .key = key, .bytes = bytes };
+    return if (bytes.len == 0) null else .{ .key = key, .cache = cache };
 }
 
 /// Takes the keyboard while a video fills the window. False if none does.

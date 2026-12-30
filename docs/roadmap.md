@@ -81,4 +81,4 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | Cross-platform notifications | Done | macOS and Windows notification adapters, and clicking a notification opens the target room (not yet verified on a real macOS or Windows desktop; macOS needs an app bundle). |
 | Widgets & integrations | Planned | Evaluate native support or external handoff for room widgets and integrations without embedding a browser engine. |
 
-Target Linux, macOS and Windows on x86_64 and aarch64. Verify native binaries first. Progress to Linux tarballs, AppImage, Flatpak and AUR, macOS DMG and Homebrew, Windows portable, installer and WinGet. Review signing, notarization and third-party notices before distribution.
+Target Linux, macOS and Windows on x86_64 and aarch64. Verify native binaries first. Progress to Linux tarballs, AppImage, Flatpak and AUR, macOS DMG and Homebrew, Windows portable and installer. Review signing, notarization and third-party notices before distribution.

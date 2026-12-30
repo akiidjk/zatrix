@@ -7,6 +7,7 @@ const Inbox = @import("../Inbox.zig");
 const ImageCache = @import("ImageCache.zig");
 const PictureViewer = @import("PictureViewer.zig");
 const Playback = @import("Playback.zig");
+const player_view = @import("MediaPlayer.zig");
 const MediaFiles = @This();
 
 /// Preview-only view-model types for `--preview` mode.
@@ -142,13 +143,13 @@ pub fn viewPanel(
                 const size_str = formatBytes(&size_buf, if (media.info) |info| info.size else null);
                 var key_buf: [256]u8 = undefined;
                 const cache_key = if (ImageCache.isSupportedImageContent(media)) ImageCache.sourceKey(&key_buf, media.source) else null;
-                const cached_bytes = if (image_cache) |ic| if (cache_key) |k| ic.peek(k) else null else null;
+                const cache: ?*ImageCache = if (image_cache) |ic| if (cache_key != null and ic.contains(cache_key.?)) ic else null else null;
                 const label = media.filename orelse media.body;
                 ui.key(c, c.print("lm:{d}", .{at}));
                 const card = ui.div(c).row().wFull().p(8).gap(10).itemsCenter().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-                if (cached_bytes) |bytes| {
-                    if (ui.imageSize(c, cache_key.?, bytes) != null) {
-                        if (thumbnail(c, sys, cache_key.?, bytes, 34, label)) action = .{ .show = media };
+                if (cache) |ic| {
+                    if (ic.sizeOf(c, cache_key.?) != null) {
+                        if (thumbnail(c, sys, ic, cache_key.?, 34, label)) action = .{ .show = media };
                     } else {
                         const thumb = ui.div(c).size(34, 34).rounded(design.radii.sm).bg(tk.surface_high).center();
                         design.icon(c, .image, 15, tk.on_surface_variant);
@@ -164,7 +165,7 @@ pub fn viewPanel(
                 ui.text(c, c.print("{s} · {s} · {s}", .{ m.sender, size_str, sys.chat.clock.time(c, m) }), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 meta.end();
                 const btns = ui.div(c).row().gap(4);
-                if (cached_bytes == null and ui.button(c, if (cache_key != null) sys.t("Load preview") else sys.t("Fetch"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
+                if (cache == null and ui.button(c, if (cache_key != null) sys.t("Load preview") else sys.t("Fetch"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
                     action = .{ .fetch = .{ .source = media.source, .content_type = if (media.info) |info| info.mimetype else null, .label = label } };
                 }
                 if (ui.button(c, sys.t("Save"), .{ .variant = .ghost, .size = 11, .focusable = true }).clicked) {
@@ -296,9 +297,9 @@ pub fn viewFull(
 }
 
 /// True if it was clicked.
-fn thumbnail(c: *ui.Context, sys: design.System, key: []const u8, bytes: []const u8, side: f32, label: []const u8) bool {
+fn thumbnail(c: *ui.Context, sys: design.System, cache: *ImageCache, key: []const u8, side: f32, label: []const u8) bool {
     const box = PictureViewer.button(c, sys, label);
-    _ = ImageCache.thumbnail(c, key, bytes, side, design.radii.sm);
+    _ = cache.thumbnail(c, key, side, design.radii.sm, player_view.isVisible(c, box.id()));
     box.end();
     return c.interact(box.index, .{ .focusable = true }).clicked;
 }
