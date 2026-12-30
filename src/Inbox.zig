@@ -2994,6 +2994,31 @@ pub const Reader = struct {
         hidden: bool = false,
     };
 
+    /// What an event relates to, which an encrypted one says in plain text.
+    const Related = struct {
+        rel_type: ?Text = null,
+        event_id: ?Text = null,
+
+        fn of(event: std.json.Value) Related {
+            const relation = field(field(event, "content") orelse return .{}, "m.relates_to") orelse return .{};
+            const answered = if (field(relation, "m.in_reply_to")) |to| string(to, "event_id") else null;
+            return .{ .rel_type = string(relation, "rel_type"), .event_id = string(relation, "event_id") orelse answered };
+        }
+
+        /// Whether nothing but a message says this about itself.
+        fn isMessage(self: Related) bool {
+            return std.mem.eql(u8, self.rel_type orelse return true, "m.thread");
+        }
+    };
+
+    /// Whether a deleted event that cannot be decrypted was a message. The server takes the content of what
+    /// is deleted, so one that comes later can also have been a reaction, unless others relate to it.
+    fn wasMessage(row: LoadedRow, answered: *const std.StringHashMapUnmanaged(void)) bool {
+        const content = field(row.value, "content") orelse return false;
+        if (field(content, "ciphertext") == null) return answered.contains(row.event_id);
+        return Related.of(row.value).isMessage();
+    }
+
     pub fn normalizeDecryptedEvent(wa: std.mem.Allocator, outer: std.json.Value, inner: std.json.Value, event_id: Text) !std.json.Value {
         if (outer != .object or inner != .object) return inner;
         var merged = try outer.object.clone(wa);
@@ -3177,7 +3202,9 @@ pub const Reader = struct {
         var pinned: ?std.json.Value = null;
         var replies: Polls.Replies = .{};
         var beacons: Locations.Beacons = .{};
+        var answered: std.StringHashMapUnmanaged(void) = .empty;
         for (loaded.items, 0..) |row, index| {
+            if (Related.of(row.value).event_id) |id_answered| try answered.put(wa, id_answered, {});
             const is_redacted = rel_view.redacted.contains(row.event_id);
             if (!is_redacted) try replies.add(wa, row.value, loaded.items.len - index);
             try beacons.add(wa, row.value, loaded.items.len - index, is_redacted);
@@ -3236,6 +3263,11 @@ pub const Reader = struct {
             const is_redacted = rel_view.redacted.contains(row.event_id);
             // Without its content, nobody knows whether it started a share or ended one.
             if (is_share and (is_redacted or row.encrypted)) continue;
+            if (is_undecrypted) {
+                if (is_redacted and !wasMessage(row, &answered)) continue;
+                // A reaction without its key is still no message.
+                if (std.mem.eql(u8, Related.of(row.value).rel_type orelse "", "m.annotation")) continue;
+            }
             var msg: Message = if (is_redacted) blk: {
                 if (options.filter == .media) continue;
                 var env = try messageEnvelope(a, row.value, "Message deleted") orelse continue;
@@ -3285,11 +3317,12 @@ pub const Reader = struct {
             msg.transaction_id = row.txn_id;
             msg.encrypted = row.encrypted;
             msg.decrypted = row.decrypted;
-            msg.decrypt_error = row.decrypt_error;
-            msg.trust_state = row.trust_state;
-            msg.verified = row.trust_state == .verified;
 
+            // Of what is deleted, nothing is left to read or to trust.
             if (!is_redacted) {
+                msg.decrypt_error = row.decrypt_error;
+                msg.trust_state = row.trust_state;
+                msg.verified = row.trust_state == .verified;
                 if (!is_poll) if (rel_view.events.get(row.event_id)) |entry| {
                     msg.edited = entry.edit != null;
                 };
