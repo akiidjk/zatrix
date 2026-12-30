@@ -4420,6 +4420,7 @@ pub fn view(
         self.settleRtc(c, io, s, call_room);
         self.settleCall(c, io, user_id, c.input.window_active);
     }
+    self.image_cache.poll();
     self.playback.posters = &self.image_cache;
     if (session != null) self.playback.begin(c, io, &self.worker);
     self.avatars.worker = if (session != null) &self.worker else null;
@@ -6094,8 +6095,7 @@ const sticker_side = 192;
 fn renderSticker(self: *Workspace, c: *ui.Context, sys: design.System, content: matrix.media_events.MediaContent) void {
     var key_buf: [256]u8 = undefined;
     const key = ImageCache.sourceKey(&key_buf, content.source) orelse return;
-    const bytes = self.image_cache.peek(key);
-    const real = if (bytes) |b| ui.imageSize(c, key, b) else null;
+    const real = self.image_cache.sizeOf(c, key);
     const box = if (real) |size|
         ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), sticker_side, sticker_side)
     else if (content.info != null and content.info.?.w != null and content.info.?.h != null)
@@ -6112,12 +6112,9 @@ fn renderSticker(self: *Workspace, c: *ui.Context, sys: design.System, content: 
     if (last == null) c.frameIn(0);
     const in_view = if (last) |r| r.y < c.size.h and r.y + r.h > 0 else false;
     if (in_view) _ = self.image_cache.get(key);
-    if (real != null) {
-        _ = ui.image(c, .{ .key = key, .bytes = bytes.?, .box = box });
-        return;
-    }
+    if (self.image_cache.draw(c, key, .{ .box = box, .in_view = in_view })) return;
     _ = wrap.bg(sys.tokens.surface_low);
-    if (bytes == null) {
+    if (!self.image_cache.contains(key)) {
         if (!in_view) self.forgetFetched(key) else if (sys.chat.auto_pictures and self.hasActiveTransferForKey(key) == null) {
             self.autoFetch(content.source, if (content.info) |info| info.mimetype else null, if (content.info) |info| info.size else null, key, content.body, ImageCache.max_entry_bytes);
         }
@@ -6142,12 +6139,11 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
     var key_buf: [256]u8 = undefined;
     const is_image = ImageCache.isSupportedImageContent(content);
     const cache_key = if (is_image) ImageCache.sourceKey(&key_buf, content.source) else null;
-    const cached_bytes = if (cache_key) |k| self.image_cache.peek(k) else null;
     const active_id = if (cache_key) |k| self.hasActiveTransferForKey(k) else null;
 
     if (is_image) {
         // The picture knows its size better than its sender.
-        const real = if (cached_bytes) |bytes| ui.imageSize(c, cache_key.?, bytes) else null;
+        const real = if (cache_key) |k| self.image_cache.sizeOf(c, k) else null;
         const largest = sys.chat.pictureBox();
         const box = if (real) |size|
             ImageCache.fittedBox(@trunc(size.w), @trunc(size.h), largest.w, largest.h)
@@ -6160,10 +6156,10 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
         const in_view = if (last_rect) |r| r.y < c.size.h and r.y + r.h > 0 else false;
         // Messages around the view are drawn too, and do not count as used.
         if (in_view) _ = self.image_cache.get(cache_key.?);
-        if (cached_bytes) |bytes| {
+        if (cache_key != null and self.image_cache.contains(cache_key.?)) {
             if (real != null) {
                 const picture = PictureViewer.button(c, sys, label);
-                _ = ui.image(c, .{ .key = cache_key.?, .bytes = bytes, .box = box, .radius = design.radii.sm });
+                _ = self.image_cache.draw(c, cache_key.?, .{ .box = box, .radius = design.radii.sm, .in_view = in_view });
                 picture.end();
                 if (c.interact(picture.index, .{ .focusable = true }).clicked) self.picture_viewer.open(c, content, self.selected);
             } else {
