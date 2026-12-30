@@ -1792,15 +1792,18 @@ test "an ended session and a closed storage never reconnect" {
     defer for (&parties) |*party| party.deinit();
     for (&parties) |*party| {
         try party.sync(1);
-        party.worker.offline = true;
-        // Lets the job that runs end.
-        for (0..200) |_| {
-            party.poll();
-            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
-        }
     }
     parties[0].worker.invalid_reason = session_mod.invalid_session_message;
     parties[1].worker.storage_failed = true;
+    for (&parties) |*party| {
+        // Lets the job that runs end.
+        for (0..4000) |_| {
+            if (party.worker.active_job == .none) break;
+            party.poll();
+            try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+        }
+        party.worker.offline = true;
+    }
     for (0..1500) |_| {
         for (&parties) |*party| party.poll();
         try std.Io.sleep(io, .fromMilliseconds(1), .awake);
