@@ -133,7 +133,7 @@ test "a role change reads the current power levels and alters only that entry" {
     try govern(&party.hub, alice, admin_levels);
     try party.synced(alice);
 
-    try party.expect(.{ .set_role = .{ .room_id = room, .user_id = bob, .role = .moderator } }, null);
+    try party.expect(.{ .set_role = .{ .room_id = room, .user_id = bob, .level = 50 } }, null);
     try std.testing.expectEqualStrings(
         "{\"users\":{\"" ++ alice ++ "\":100,\"" ++ carol ++ "\":25,\"" ++ bob ++ "\":50},\"users_default\":0,\"events\":{\"m.room.name\":50},\"org.example.big\":123456789012345678901234567890,\"org.example.note\":{\"keep\":[true,null]}}",
         try lastBody(&party.hub, "PUT " ++ rooms_path ++ "state/m.room.power_levels"),
@@ -142,7 +142,7 @@ test "a role change reads the current power levels and alters only that entry" {
     try std.testing.expectEqual(1, party.hub.count("PUT " ++ rooms_path ++ "state/m.room.power_levels"));
 
     // The default role removes the entry, and nothing else.
-    try party.expect(.{ .set_role = .{ .room_id = room, .user_id = carol, .role = .user } }, null);
+    try party.expect(.{ .set_role = .{ .room_id = room, .user_id = carol, .level = 0 } }, null);
     const body = try lastBody(&party.hub, "PUT ");
     try std.testing.expect(std.mem.find(u8, body, carol) == null);
     try std.testing.expect(std.mem.find(u8, body, "\"" ++ bob ++ "\":50") != null);
@@ -154,7 +154,7 @@ test "missing or malformed power levels refuse the role change and write nothing
     defer party.deinit();
     try party.hub.setState(room, "m.room.create", "", alice, "{\"room_version\":\"11\"}");
     try party.synced("");
-    const request: Action.Request = .{ .set_role = .{ .room_id = room, .user_id = bob, .role = .admin } };
+    const request: Action.Request = .{ .set_role = .{ .room_id = room, .user_id = bob, .level = 100 } };
 
     try party.expect(request, .unusable_power_levels);
     try party.hub.setState(room, "m.room.power_levels", "", alice, "{\"users\":\"everyone\"}");
@@ -168,7 +168,7 @@ test "a lost answer is retried without a second change, and a role the account l
     defer party.deinit();
     try govern(&party.hub, alice, admin_levels);
     try party.synced(alice);
-    const request: Action.Request = .{ .set_role = .{ .room_id = room, .user_id = bob, .role = .admin } };
+    const request: Action.Request = .{ .set_role = .{ .room_id = room, .user_id = bob, .level = 100 } };
 
     party.hub.fault = .{ .match = "PUT ", .status = "502 Bad Gateway", .after = true };
     try party.expect(request, .server);

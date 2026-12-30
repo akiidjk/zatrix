@@ -20,17 +20,34 @@ pub const max_name = 255;
 pub const max_topic = 1000;
 pub const max_reason = 500;
 
-pub const Role = enum {
-    user,
-    moderator,
-    admin,
+/// Names the levels of a room, as Cinny does: `{"25":{"name":"Helper","color":"#2e9e6b"}}`. Servers only know the levels.
+pub const role_event = "in.cinny.room.power_level_tags";
+pub const max_role_name = 100;
+/// More are not shown. They stay in the room.
+const max_roles = 30;
 
-    pub fn label(self: Role) Text {
-        return switch (self) {
-            .user => i18n.mark("User"),
-            .moderator => i18n.mark("Moderator"),
-            .admin => i18n.mark("Admin"),
-        };
+/// A power level with a name. The three of the specification are always there.
+pub const Role = struct {
+    level: i64,
+    /// Text of strangers. Null for the usual name of the level.
+    name: ?Text = null,
+    color: ?u24 = null,
+    /// Whether the room describes the level.
+    is_own: bool = false,
+};
+
+/// Someone with a level of their own. The others have the default one.
+pub const Power = struct {
+    user_id: Text,
+    /// Null for a creator of a version 12 room, who outranks every level.
+    level: ?i64,
+
+    fn order(user_id: Text, item: Power) std.math.Order {
+        return std.mem.order(u8, user_id, item.user_id);
+    }
+
+    fn less(_: void, x: Power, y: Power) bool {
+        return std.mem.lessThan(u8, x.user_id, y.user_id);
     }
 };
 
@@ -147,7 +164,7 @@ pub fn countMessages(io: std.Io, db: *Store, request: CountMessages) !Action.Out
 }
 
 /// A role change that can be offered. `irreversible` if the account cannot undo it.
-pub const Offer = struct { irreversible: bool };
+pub const Offer = struct { level: i64, irreversible: bool };
 
 pub const Member = struct {
     user_id: Text,
@@ -158,8 +175,13 @@ pub const Member = struct {
     level: ?i64 = null,
     kick: Decision = .denied,
     ban: Decision = .denied,
-    /// Indexed by `Role`. Null for the current role and for changes the server would refuse.
-    roles: [3]?Offer = @splat(null),
+    /// By level, highest first. Without the current role and changes the server would refuse.
+    offers: []const Offer = &.{},
+
+    pub fn offer(self: Member, level: i64) ?Offer {
+        for (self.offers) |found| if (found.level == level) return found;
+        return null;
+    }
 };
 
 pub const Ban = struct { user_id: Text, display_name: ?Text = null, unban: Decision };
@@ -183,6 +205,11 @@ pub const State = struct {
     guests_can_join: bool = false,
     /// Null when the power levels are missing or malformed.
     levels: ?Levels = null,
+    /// By level, highest first.
+    roles: []const Role = &.{},
+    /// By user ID.
+    powers: []const Power = &.{},
+    set_roles: Decision,
     set_history: Decision,
     set_guests: Decision,
     encrypt: Decision,
@@ -204,6 +231,16 @@ pub const State = struct {
     banned: []const Ban = &.{},
     /// The focused user, while in the room.
     member: ?Member = null,
+
+    pub fn role(self: *const State, level: i64) ?Role {
+        for (self.roles) |found| if (found.level == level) return found;
+        return null;
+    }
+
+    /// Null for users of the default level.
+    pub fn power(self: *const State, user_id: Text) ?Power {
+        return self.powers[std.sort.binarySearch(Power, self.powers, user_id, Power.order) orelse return null];
+    }
 };
 
 /// Null unless the room is joined. The result lives in `keep`, and nothing else does.
@@ -233,7 +270,9 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
         .encrypt = try check.can(.{ .send_state = .{ .event_type = "m.room.encryption" } }),
         .set_levels = try check.can(.{ .send_state = .{ .event_type = "m.room.power_levels" } }),
         .upgrade = try check.can(.{ .send_state = .{ .event_type = "m.room.tombstone" } }),
+        .set_roles = try check.can(.{ .send_state = .{ .event_type = role_event } }),
     };
+    var default_level: i64 = 0;
     if (try stateContent(a, room, "m.room.name")) |content| state.name = try keep.dupe(u8, Inbox.string(content, "name") orelse "");
     if (try stateContent(a, room, "m.room.topic")) |content| state.topic = try keep.dupe(u8, Inbox.string(content, "topic") orelse "");
     if (try stateContent(a, room, "m.room.canonical_alias")) |content| state.address = try keep.dupe(u8, Inbox.string(content, "alias") orelse "");
@@ -249,6 +288,8 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
             var found: Levels = .{ .values = undefined, .own = if (create.room_version.hasAdditionalCreators() and create.isCreator(me)) max_level else levels.userLevel(me) };
             for (&found.values, std.enums.values(Threshold)) |*value, threshold| value.* = threshold.of(levels);
             state.levels = found;
+            default_level = levels.users_default orelse 0;
+            state.powers = try powersOf(keep, create, levels);
         } else |_| {};
     } else |_| {};
     if (try stateContent(a, room, "m.room.history_visibility")) |content| {
@@ -260,6 +301,8 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
     if (try decode(a, room, "m.room.join_rules", "")) |event| {
         if (ce.JoinRules.parse(event)) |rules| state.join_rule = rules.rule else |_| {}
     }
+
+    state.roles = try rolesOf(keep, try stateContent(a, room, role_event), default_level);
 
     var invited: std.ArrayList(Inbox.RoomMember) = .empty;
     var banned: std.ArrayList(Ban) = .empty;
@@ -284,14 +327,75 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
     state.invited = invited.items;
     state.banned = banned.items;
     state.knocks = knocks.items;
-    if (focus.user_id) |user_id| if (try selected(check, user_id)) |found| {
+    if (focus.user_id) |user_id| if (try selected(keep, check, user_id, state.roles)) |found| {
         state.member = found;
         state.member.?.user_id = try keep.dupe(u8, found.user_id);
     };
     return state;
 }
 
-fn selected(check: Check, user_id: Text) !?Member {
+/// The levels that the room describes, and the usual ones.
+fn rolesOf(keep: std.mem.Allocator, content: ?Value, default_level: i64) error{OutOfMemory}![]const Role {
+    var out: std.ArrayList(Role) = .empty;
+    if (content) |tags| if (tags == .object) for (tags.object.keys(), tags.object.values()) |key, tag| {
+        if (out.items.len == max_roles) break;
+        const level = parseLevel(key) orelse continue;
+        if (tag != .object) continue;
+        const name = std.mem.trim(u8, Inbox.string(tag, "name") orelse "", " \t\r\n");
+        try out.append(keep, .{
+            .level = level,
+            .name = if (name.len == 0) null else try keep.dupe(u8, name),
+            .color = parseColor(Inbox.string(tag, "color") orelse ""),
+            .is_own = true,
+        });
+    };
+    for ([_]i64{ 100, 50, default_level }) |level| {
+        for (out.items) |found| {
+            if (found.level == level) break;
+        } else try out.append(keep, .{ .level = level });
+    }
+    std.mem.sort(Role, out.items, {}, struct {
+        fn higher(_: void, x: Role, y: Role) bool {
+            return x.level > y.level;
+        }
+    }.higher);
+    return out.items;
+}
+
+/// A level written like in canonical JSON, so that two keys never mean the same one.
+fn parseLevel(text: Text) ?i64 {
+    const level = std.fmt.parseInt(i64, text, 10) catch return null;
+    if (level > max_level or level < -max_level) return null;
+    var buffer: [24]u8 = undefined;
+    const written = std.fmt.bufPrint(&buffer, "{d}", .{level}) catch unreachable;
+    return if (std.mem.eql(u8, written, text)) level else null;
+}
+
+/// `#rrggbb`, or null.
+fn parseColor(text: Text) ?u24 {
+    if (text.len != 7 or text[0] != '#') return null;
+    for (text[1..]) |byte| if (!std.ascii.isHex(byte)) return null;
+    return std.fmt.parseInt(u24, text[1..], 16) catch null;
+}
+
+fn powersOf(keep: std.mem.Allocator, create: ce.Create, levels: ce.PowerLevels) error{OutOfMemory}![]const Power {
+    var out: std.ArrayList(Power) = .empty;
+    const has_creators = create.room_version.hasAdditionalCreators();
+    var users = levels.users.iterator();
+    while (users.next()) |user| {
+        if (user.level == levels.users_default orelse 0 or has_creators and create.isCreator(user.key)) continue;
+        try out.append(keep, .{ .user_id = try keep.dupe(u8, user.key), .level = user.level });
+    }
+    if (has_creators) {
+        if (create.sender) |sender| try out.append(keep, .{ .user_id = try keep.dupe(u8, sender.bytes), .level = null });
+        var it = create.additionalCreators();
+        while (it.next()) |creator| try out.append(keep, .{ .user_id = try keep.dupe(u8, creator.bytes), .level = null });
+    }
+    std.mem.sort(Power, out.items, {}, Power.less);
+    return out.items;
+}
+
+fn selected(keep: std.mem.Allocator, check: Check, user_id: Text, roles: []const Role) !?Member {
     const a = check.a;
     const raw = check.room.stateEvent("m.room.member", user_id) orelse return null;
     const parsed = try parseMember(a, raw) orelse return null;
@@ -321,25 +425,21 @@ fn selected(check: Check, user_id: Text) !?Member {
     const levels = if (try decode(a, check.room, "m.room.power_levels", "")) |event| ce.PowerLevels.parse(event, version) catch null else null;
     if (levels) |found| out.level = found.userLevel(user_id);
 
-    for (std.enums.values(Role)) |role| {
-        const offer = &out.roles[@backingInt(role)];
+    var offers: std.ArrayList(Offer) = .empty;
+    for (roles) |role| {
+        const new = role.level;
         const found = levels orelse {
             // Unknown: the worker reads the current levels before it changes anything.
-            offer.* = .{ .irreversible = self or role == .admin };
+            try offers.append(keep, .{ .level = new, .irreversible = self or new >= 100 });
             continue;
         };
-        const new: i64 = switch (role) {
-            .user => found.users_default orelse 0,
-            .moderator => 50,
-            .admin => 100,
-        };
-        const is_current = if (role == .user) found.users.get(user_id) == null else found.users.get(user_id) == new;
-        if (is_current) continue;
+        if (new == out.level.?) continue;
         var content = (try stateContent(a, check.room, "m.room.power_levels")).?;
-        if (!try withRole(a, &content, user_id, role)) continue;
+        if (!try withLevel(a, &content, user_id, new, found)) continue;
         if (try check.can(.{ .set_power_levels = content }) == .denied) continue;
-        offer.* = .{ .irreversible = !my_creator and if (self) new < out.level.? else new >= found.userLevel(check.own.bytes) };
+        try offers.append(keep, .{ .level = new, .irreversible = !my_creator and if (self) new < out.level.? else new >= found.userLevel(check.own.bytes) });
     }
+    out.offers = offers.items;
     return out;
 }
 
@@ -376,20 +476,19 @@ fn parseMember(a: std.mem.Allocator, raw: anytype) !?ce.Member {
     return ce.Member.parse(decoded.value) catch null;
 }
 
-/// Sets only the entry of `user_id`. False if `content` cannot hold it.
-fn withRole(a: std.mem.Allocator, content: *Value, user_id: Text, role: Role) error{OutOfMemory}!bool {
+/// Sets only the entry of `user_id`, or removes it for the default level. False if `content` cannot hold it.
+fn withLevel(a: std.mem.Allocator, content: *Value, user_id: Text, level: i64, levels: ce.PowerLevels) error{OutOfMemory}!bool {
+    const is_default = level == levels.users_default orelse 0;
     if (content.* != .object) return false;
     if (content.object.getPtr("users") == null) {
-        if (role == .user) return true;
+        if (is_default) return true;
         try content.object.put(a, "users", .{ .object = .empty });
     }
     const users = content.object.getPtr("users").?;
     if (users.* != .object) return false;
-    switch (role) {
-        .user => _ = users.object.orderedRemove(user_id),
-        .moderator => try users.object.put(a, user_id, .{ .number_string = "50" }),
-        .admin => try users.object.put(a, user_id, .{ .number_string = "100" }),
-    }
+    if (is_default) {
+        _ = users.object.orderedRemove(user_id);
+    } else try users.object.put(a, user_id, .{ .number_string = try std.fmt.allocPrint(a, "{d}", .{level}) });
     return true;
 }
 
@@ -425,7 +524,9 @@ pub fn run(
                 else => .done,
             };
         },
-        .set_role => |r| return try setRole(ctx, r.room_id, r.user_id, r.role),
+        .set_role => |r| return try setRole(ctx, r.room_id, r.user_id, r.level),
+        .describe_role => |r| return try describeRole(ctx, r.room_id, r.level, r.name, r.color),
+        .forget_role => |r| return try forgetRole(ctx, r.room_id, r.level),
         .set_room_name => |r| {
             if (r.name.len > max_name) return invalid;
             return try put(ctx, r.room_id, "m.room.name", try std.json.Stringify.valueAlloc(a, .{ .name = r.name }, .{}));
@@ -601,20 +702,47 @@ fn setLevels(ctx: Context, room_id: Text, changes: []const LevelChange) !Action.
 }
 
 /// Alters only the entry of the user.
-fn setRole(ctx: Context, room_id: Text, user_id: Text, role: Role) !Action.Outcome {
+fn setRole(ctx: Context, room_id: Text, user_id: Text, level: i64) !Action.Outcome {
+    if (level > max_level or level < -max_level) return invalid;
     var current = switch (try readLevels(ctx, room_id)) {
         .found => |found| found,
         .failed => |failure| return .{ .failed = failure },
     };
     // A retry after a lost answer finds the change already made.
-    const level = current.levels.users.get(user_id);
-    if (switch (role) {
-        .user => level == null,
-        .moderator => level == 50,
-        .admin => level == 100,
-    }) return .done;
-    if (!try withRole(ctx.a, &current.content, user_id, role)) return .{ .failed = .{ .kind = .unusable_power_levels } };
+    if (current.levels.userLevel(user_id) == level) return .done;
+    if (!try withLevel(ctx.a, &current.content, user_id, level, current.levels)) return .{ .failed = .{ .kind = .unusable_power_levels } };
     return putLevels(ctx, room_id, current.room, current.content);
+}
+
+/// Reads the roles right before the change, so that others stay, and so does what Zatrix does not know of this one.
+fn describeRole(ctx: Context, room_id: Text, level: i64, name: Text, color: ?u24) !Action.Outcome {
+    if (name.len == 0 or name.len > max_role_name or level > max_level or level < -max_level) return invalid;
+    var content: Value = switch (try read(ctx, room_id, role_event)) {
+        .content => |value| value,
+        .missing => .{ .object = .empty },
+        .failed => |failure| return .{ .failed = failure },
+    };
+    if (content != .object) return .{ .failed = .{ .kind = .invalid_response } };
+    const entry = try content.object.getOrPutValue(ctx.a, try std.fmt.allocPrint(ctx.a, "{d}", .{level}), .{ .object = .empty });
+    if (entry.value_ptr.* != .object) entry.value_ptr.* = .{ .object = .empty };
+    const tag = &entry.value_ptr.object;
+    try tag.put(ctx.a, "name", .{ .string = name });
+    if (color) |rgb| {
+        try tag.put(ctx.a, "color", .{ .string = try std.fmt.allocPrint(ctx.a, "#{x:0>6}", .{rgb}) });
+    } else _ = tag.orderedRemove("color");
+    return put(ctx, room_id, role_event, try std.json.Stringify.valueAlloc(ctx.a, content, .{}));
+}
+
+/// Takes the name of a level. Who has the level keeps it.
+fn forgetRole(ctx: Context, room_id: Text, level: i64) !Action.Outcome {
+    var content: Value = switch (try read(ctx, room_id, role_event)) {
+        .content => |value| value,
+        .missing => return .done,
+        .failed => |failure| return .{ .failed = failure },
+    };
+    if (content != .object) return .{ .failed = .{ .kind = .invalid_response } };
+    if (!content.object.orderedRemove(try std.fmt.allocPrint(ctx.a, "{d}", .{level}))) return .done;
+    return put(ctx, room_id, role_event, try std.json.Stringify.valueAlloc(ctx.a, content, .{}));
 }
 
 /// Reads the list right before the change, so that pins of others since the last sync stay.
