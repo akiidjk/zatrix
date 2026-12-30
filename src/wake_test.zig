@@ -169,7 +169,7 @@ test "a wake that comes after the accounts are gone does nothing" {
 }
 
 test "a session is checked at once also without a cache" {
-    var worker: @import("Inbox.zig").Worker = .{ .storage_failed = true };
+    var worker: @import("Inbox.zig").Worker = .{ .storage_failed = true, .verified = false };
     try expect(worker.nextPoll().? < 0.1);
     worker.verified = true;
     try expectEqual(null, worker.nextPoll());
