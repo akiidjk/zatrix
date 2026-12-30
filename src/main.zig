@@ -1552,9 +1552,10 @@ pub fn expectNoSecretsInDir(io: std.Io, root: []const u8, secrets: []const []con
     var checked: usize = 0;
     while (try iter.next(io)) |entry| {
         if (entry.kind != .file) continue;
-        checked += 1;
-        const data = try dir.readFileAlloc(io, entry.name, gpa, .limited(4 * 1024 * 1024));
+        // SQLite removes its temporary files when it likes.
+        const data = dir.readFileAlloc(io, entry.name, gpa, .limited(4 * 1024 * 1024)) catch |err| if (err == error.FileNotFound) continue else return err;
         defer gpa.free(data);
+        checked += 1;
         for (secrets) |secret| {
             try std.testing.expect(std.mem.find(u8, data, secret) == null);
         }

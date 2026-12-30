@@ -3624,6 +3624,8 @@ test "the first sync after a start or a reconnect does not wait at the server, a
         try pollWorkerOnce(&worker, io, root, &s, .unavailable, false);
         try std.testing.expect(worker.offline and !worker.ready);
         const refused = seen.immediate.load(.acquire);
+        // The planned attempt to reconnect would count too if the machine is slow.
+        worker.reconnect_at = std.Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(3600));
         for (0..20) |_| {
             _ = worker.poll(io, root, &s, .unavailable, false);
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);

@@ -209,8 +209,9 @@ test "a sound plays on out of view and behind other pages, and shows where it is
     for (0..40) |_| try app.hub.receiveMessage(flows.plain, flows.bob, "{\"msgtype\":\"m.text\",\"body\":\"later\\n\\none\\n\\ntwo\"}");
     try app.hub.receiveMessage(flows.plain, flows.bob, "{\"msgtype\":\"m.text\",\"body\":\"the last\"}");
     try app.waitText("the last");
-    // A row with the focus stays built.
+    // A row with the focus stays built, and for one more frame after it lost the focus.
     app.tester.ctx.focus = 0;
+    app.frame();
     app.frame();
     try expect(!app.tester.hasText("tune.ogg"));
     app.state.workspace.main_view = .notifications;
