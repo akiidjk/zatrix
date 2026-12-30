@@ -27,11 +27,32 @@ pub const Spoilers = struct { segments: []const Segment = &.{}, message: Text = 
 pub var open_url: *const fn (Text) bool = &nanoui.shell.openUrl;
 
 /// The text of a message as the chat settings ask, which the reader can select. `gap` is between blocks.
+/// Mentions show in it as names.
 pub fn selectable(c: *ui.Context, sys: design.System, body: Text, style: Style, gap: f32) void {
     const box = ui.div(c).column().wFull().gap(gap);
     defer box.end();
     c.node(box.index).style.selectable = true;
-    if (sys.chat.markdown) view(c, sys, body, style) else ui.text(c, body, .{ .size = style.size, .color = style.color, .wrap = true });
+    const plain: ui.TextStyle = .{ .size = style.size, .color = style.color, .wrap = true };
+    if (sys.chat.markdown) return view(c, sys, body, style);
+    draw(c, sys, onlyMentions(c, body) orelse return ui.text(c, body, plain), plain);
+}
+
+/// Null if the text has none.
+fn onlyMentions(c: *ui.Context, text: Text) ?[]const Block {
+    if (text.len > Markdown.max_shown or std.mem.findScalar(u8, text, '@') == null) return null;
+    const block = Markdown.mentionsIn(c.alloc(), text) catch return null;
+    return if (block.runs.len > max_pieces) null else c.alloc().dupe(Block, &.{block}) catch null;
+}
+
+/// A text without its Markdown, as of a message that is quoted. Its mentions show as names.
+pub fn plainText(c: *ui.Context, sys: design.System, text: Text, style: ui.TextStyle) void {
+    const blocks = named(c, sys, onlyMentions(c, text) orelse return ui.text(c, text, style)) catch return ui.text(c, text, style);
+    const spans = c.alloc().alloc(ui.Span, blocks[0].runs.len) catch return ui.text(c, blocks[0].text, style);
+    for (blocks[0].runs, spans) |run, *span| {
+        span.* = spanOf(sys, run);
+        span.link = null;
+    }
+    ui.richText(c, blocks[0].text, spans, style);
 }
 
 /// The text of a message by `name`, which a line like "* Alice waves" (`m.emote`) starts with.
@@ -121,7 +142,38 @@ fn piecesOf(blocks: []const Block) usize {
     return pieces;
 }
 
-fn draw(c: *ui.Context, sys: design.System, blocks: []const Block, plain: ui.TextStyle) void {
+/// `blocks` with the names of those that they mention. A user who is not in the room keeps the ID.
+fn named(c: *ui.Context, sys: design.System, blocks: []const Block) error{OutOfMemory}![]const Block {
+    const a = c.alloc();
+    const out = try a.dupe(Block, try sys.people.withRoles(a, blocks));
+    for (out) |*block| {
+        for (block.runs) |run| {
+            if (run.object == .mention) break;
+        } else continue;
+        var text: std.ArrayList(u8) = .empty;
+        const runs = try a.dupe(Markdown.Run, block.runs);
+        var at: usize = 0;
+        for (runs) |*run| {
+            try text.appendSlice(a, block.text[at..run.start]);
+            at = run.end;
+            const words = block.text[run.start..run.end];
+            run.start = text.items.len;
+            if (run.object == .mention) {
+                const name = design.personName(c, sys.people.members, run.object.mention);
+                if (name[0] != '@') try text.append(a, '@');
+                try text.appendSlice(a, name);
+            } else try text.appendSlice(a, words);
+            run.end = text.items.len;
+        }
+        try text.appendSlice(a, block.text[at..]);
+        block.text = text.items;
+        block.runs = runs;
+    }
+    return out;
+}
+
+fn draw(c: *ui.Context, sys: design.System, as_written: []const Block, plain: ui.TextStyle) void {
+    const blocks = named(c, sys, as_written) catch as_written;
     for (blocks, 0..) |block, index| {
         ui.key(c, c.print("block:{d}", .{index}));
         switch (block.kind) {
@@ -338,9 +390,25 @@ fn isDrawn(run: Markdown.Run) bool {
 fn styled(c: *ui.Context, sys: design.System, block: Block, style: ui.TextStyle) void {
     if (block.runs.len == 0) return ui.text(c, block.text, style);
     const list = c.alloc().alloc(ui.Span, block.runs.len) catch return ui.text(c, block.text, style);
+    for (block.runs, list) |run, *span| span.* = spanOf(sys, run);
+    const index = ui.richTextInteractive(c, block.text, list, style, .{ .tooltip = .{} }).clicked orelse return;
+    const run = block.runs[index];
+    if (run.object == .mention) return openCard(c, sys, run.object.mention);
+    if (run.object != .emote and !isDrawn(run)) follow(c, sys, run.url.?);
+}
+
+fn openCard(c: *ui.Context, sys: design.System, user_id: Text) void {
+    const opened = sys.people.opened orelse return;
+    const copy = std.heap.c_allocator.dupe(u8, user_id) catch return;
+    if (opened.*) |old| std.heap.c_allocator.free(old);
+    opened.* = copy;
+    c.changed = true;
+}
+
+fn spanOf(sys: design.System, run: Markdown.Run) ui.Span {
     // Dark enough on the light theme.
     const link_color = if (sys.theme.dark) sys.tokens.info else sys.tokens.info.mix(sys.theme.text, 0.2);
-    for (block.runs, list) |run, *span| span.* = .{
+    var span: ui.Span = .{
         .start = @intCast(run.start),
         .end = @intCast(run.end),
         .weight = if (run.look.bold) .bold else null,
@@ -353,7 +421,19 @@ fn styled(c: *ui.Context, sys: design.System, block: Block, style: ui.TextStyle)
         .family = if (run.object == .math and !isDrawn(run)) math_fonts else null,
         .link = run.url,
     };
-    if (ui.richTextInteractive(c, block.text, list, style, .{ .tooltip = .{} }).clicked) |index| if (block.runs[index].object != .emote and !isDrawn(block.runs[index])) follow(c, sys, block.runs[index].url.?);
+    if (!run.isMention()) return span;
+    // One that means the reader stands out from those of others.
+    const color = switch (run.object) {
+        .role => |index| if (sys.people.roles[index].color) |_| sys.roleColor(sys.people.roles[index].color) else link_color,
+        .room => sys.tokens.mention,
+        else => if (std.mem.eql(u8, run.object.mention, sys.people.me)) sys.tokens.mention else link_color,
+    };
+    span.color = color;
+    span.background = color.alpha(0.18);
+    span.weight = span.weight orelse .medium;
+    // The ID tells who has the name.
+    if (run.object == .mention) span.link = run.object.mention;
+    return span;
 }
 
 /// Opens a link that was clicked, in the app if it leads to somewhere in Matrix.

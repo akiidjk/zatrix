@@ -4,6 +4,7 @@ const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const MessageActions = @import("MessageActions.zig");
 const Avatars = @import("Avatars.zig");
+const ContextMenu = @import("ContextMenu.zig");
 const MessageText = @import("MessageText.zig");
 const Locations = @import("Locations.zig");
 const Polls = @import("Polls.zig");
@@ -47,12 +48,139 @@ pub const Live = struct {
 pub const Action = union(enum) {
     none,
     select_thread: []const u8,
+    /// Show the form for a thread with a new first message.
+    begin,
+    /// Send this as the first message of a thread.
+    create: []const u8,
     back_to_list,
     save: MediaContent,
 };
 
 draft: ui.TextBuffer = .{},
 local_replies: std.ArrayList([]u8) = .empty,
+/// The form for a new thread shows in place of the list.
+is_creating: bool = false,
+/// Its first message, on its way to the server.
+first: ?[32]u8 = null,
+create_failed: bool = false,
+/// Up to where the user has seen each thread, by the hash of its root, and each room when it first
+/// opened, by that of its ID.
+/// ponytail: only for this session. A receipt with a `thread_id` would last, and reach other devices.
+seen: std.AutoHashMapUnmanaged(u64, i64) = .empty,
+/// That of the open room.
+room: u64 = 0,
+/// The threads of the open room in this frame.
+now: []const Thread = &.{},
+/// As of the last frame, for what is drawn before the messages.
+has_unread: bool = false,
+
+/// A thread as far as its messages are loaded.
+pub const Thread = struct {
+    root_id: []const u8,
+    root: ?Inbox.Message = null,
+    count: usize = 0,
+    last: ?Inbox.Message = null,
+    unread: usize = 0,
+};
+
+/// The threads of the loaded messages, the one with the newest answer first.
+pub fn collect(self: *const ThreadView, a: std.mem.Allocator, messages: []const Inbox.Message, me: []const u8) error{OutOfMemory}![]Thread {
+    var found: std.StringArrayHashMapUnmanaged(Thread) = .empty;
+    for (messages) |m| {
+        const root_id = m.thread_root_id orelse continue;
+        const thread = (try found.getOrPutValue(a, root_id, .{ .root_id = root_id })).value_ptr;
+        thread.count += 1;
+        thread.last = m;
+        if (std.mem.eql(u8, m.sender, me) or m.redacted) continue;
+        const since = self.seen.get(hashOf(me, root_id)) orelse self.seen.get(self.room) orelse continue;
+        if ((m.position orelse continue) > since) thread.unread += 1;
+    }
+    for (messages) |m| {
+        const id = m.event_id orelse continue;
+        const thread = found.getPtr(id) orelse if (m.thread_reply_count > 0) (try found.getOrPutValue(a, id, .{ .root_id = id })).value_ptr else continue;
+        thread.root = m;
+        thread.count = @max(thread.count, m.thread_reply_count);
+    }
+    std.mem.sortUnstable(Thread, found.values(), {}, isNewer);
+    return found.values();
+}
+
+pub fn update(self: *ThreadView, c: *ui.Context, messages: []const Inbox.Message, me: []const u8) void {
+    self.now = self.collect(c.alloc(), messages, me) catch &.{};
+    const has_unread = for (self.now) |thread| {
+        if (thread.unread > 0) break true;
+    } else false;
+    if (has_unread != self.has_unread) c.changed = true;
+    self.has_unread = has_unread;
+}
+
+/// The thread that `m` started, if it did.
+pub fn of(self: *const ThreadView, m: Inbox.Message) ?Thread {
+    const id = m.event_id orelse return null;
+    for (self.now) |thread| if (std.mem.eql(u8, thread.root_id, id)) return thread;
+    return if (m.thread_reply_count > 0) .{ .root_id = id, .root = m, .count = m.thread_reply_count } else null;
+}
+
+fn isNewer(_: void, a: Thread, b: Thread) bool {
+    return if (at(a) == at(b)) std.mem.lessThan(u8, a.root_id, b.root_id) else at(a) > at(b);
+}
+
+fn at(thread: Thread) i64 {
+    const m = thread.last orelse thread.root orelse return std.math.minInt(i64);
+    // One on its way is the newest.
+    return m.position orelse std.math.maxInt(i64);
+}
+
+/// Each account numbers its messages on its own.
+fn hashOf(me: []const u8, id: []const u8) u64 {
+    return std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, me), id);
+}
+
+/// Notes what the user sees. `open_root` is the thread in front of them, if any. What was there when
+/// the room first opened is not new.
+pub fn see(self: *ThreadView, allocator: std.mem.Allocator, messages: []const Inbox.Message, me: []const u8, room_id: []const u8, open_root: ?[]const u8) void {
+    self.room = hashOf(me, room_id);
+    var newest: ?i64 = null;
+    for (messages) |m| if (m.position) |position| {
+        newest = @max(newest orelse position, position);
+    };
+    const position = newest orelse return;
+    _ = self.seen.getOrPutValue(allocator, self.room, position) catch {};
+    if (open_root) |root| self.seen.put(allocator, hashOf(me, root), position) catch {};
+}
+
+/// Shows the list, or the form for a new thread.
+pub fn restart(self: *ThreadView, is_creating: bool) void {
+    self.is_creating = is_creating;
+    self.first = null;
+    self.create_failed = false;
+}
+
+pub fn roomChanged(self: *ThreadView) void {
+    self.restart(false);
+    self.has_unread = false;
+}
+
+/// The root of the new thread, once the server has its first message. Then the form is done.
+pub fn created(self: *ThreadView, messages: []const Inbox.Message) ?[]const u8 {
+    const sent = self.first orelse return null;
+    const m = for (messages) |m| {
+        if (std.mem.eql(u8, m.transaction_id orelse continue, &sent)) break m;
+    } else {
+        // The outbox refused it.
+        self.first = null;
+        self.create_failed = true;
+        return null;
+    };
+    if (m.delivery == .failed) {
+        self.first = null;
+        self.create_failed = true;
+        return null;
+    }
+    const root = m.event_id orelse return null;
+    self.restart(false);
+    return root;
+}
 
 pub const sample_root: Reply = .{
     .sender = "Morgan",
@@ -70,6 +198,7 @@ pub const sample_replies = [_]Reply{
 pub fn deinit(self: *ThreadView, allocator: std.mem.Allocator) void {
     for (self.local_replies.items) |msg| allocator.free(msg);
     self.local_replies.deinit(allocator);
+    self.seen.deinit(allocator);
     self.draft.deinit();
 }
 
@@ -99,7 +228,7 @@ pub fn view(
     defer wrap.end();
 
     if (!is_preview) {
-        return viewLive(c, sys, room_title, live_messages, active_root_id, live);
+        return self.viewLive(c, sys, room_title, live_messages, active_root_id, live);
     }
 
     {
@@ -168,6 +297,7 @@ pub fn view(
 }
 
 fn viewLive(
+    self: *ThreadView,
     c: *ui.Context,
     sys: design.System,
     room_title: []const u8,
@@ -246,70 +376,127 @@ fn viewLive(
         return action;
     }
 
-    // Thread list view
+    if (live) |l| if (l.draft) |draft| if (self.is_creating) return self.form(c, sys, l, draft);
+
+    const can_begin = if (live) |l| l.actions.env.?.can_send else false;
     {
         const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
         design.icon(c, .forum, 14, tk.on_surface_variant);
+        const title = ui.div(c).row().grow().minW(0);
         ui.text(c, sys.fmt(c, "Threads in {s}", .{room_title}), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        title.end();
+        if (can_begin and design.iconButton(c, "thread-new", .plus, false, sys, sys.t("Create thread"))) action = .begin;
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
 
-    var thread_roots: usize = 0;
-    for (messages) |m| {
-        if (m.thread_reply_count > 0) thread_roots += 1;
-    }
-
-    if (thread_roots == 0) {
-        // Also check for orphan thread replies whose root is older than loaded history.
-        var orphan_root: ?[]const u8 = null;
-        for (messages) |m| {
-            if (m.thread_root_id) |rid| {
-                orphan_root = rid;
-                break;
-            }
-        }
-        if (orphan_root) |rid| {
-            const list = ui.div(c).column().wFull().grow().scrollY().p(12).gap(8);
-            const card = design.sectionCard(c, sys);
-            ui.text(c, sys.t("Thread of an older message"), .{ .size = sys.size(.label), .weight = .semibold });
-            ui.text(c, rid, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
-            if (ui.button(c, sys.t("Open thread"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
-                action = .{ .select_thread = rid };
-            }
-            card.end();
-            list.end();
-            return action;
-        }
+    const threads = self.now;
+    if (threads.len == 0) {
         const empty = ui.div(c).column().wFull().grow().p(20).itemsCenter().justifyCenter().gap(8);
         design.icon(c, .forum, 22, tk.on_surface_variant);
         ui.text(c, sys.t("No threads yet"), .{ .size = sys.size(.message), .weight = .semibold });
-        ui.text(c, sys.t("Threads of the loaded messages show here."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
+        ui.text(c, sys.t("A thread keeps a side topic together, outside of the main conversation. Start one here, or point at a message and choose “Create thread”."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
+        if (can_begin and ui.button(c, sys.t("Create thread"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true }).clicked) action = .begin;
+        ui.text(c, sys.t("Threads of the loaded messages show here."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
         empty.end();
         return action;
     }
 
     ui.key(c, "live-thread-list");
     const list = ui.div(c).column().wFull().grow().scrollY().p(12).gap(8);
-    for (messages, 0..) |m, idx| {
-        if (m.thread_reply_count == 0) continue;
-        const eid = m.event_id orelse continue;
-        ui.key(c, c.print("troot:{d}", .{idx}));
+    defer list.end();
+    const members: []const Inbox.RoomMember = if (live) |l| l.actions.env.?.members else &.{};
+    for (threads) |thread| {
+        ui.key(c, c.print("thread:{s}", .{thread.root_id}));
         const card = design.sectionCard(c, sys);
-        const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
-        ui.text(c, design.personName(c, if (live) |l| l.actions.env.?.members else &.{}, m.sender), .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
-        ui.text(c, sys.chat.clock.time(c, m), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
-        top.end();
-        ui.text(c, m.preview(c.alloc()), .{ .size = sys.size(.label), .color = if (m.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
-        const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
-        design.statusChip(c, sys, sys.count(c, m.thread_reply_count, "1 reply", "{d} replies"), .neutral);
-        if (ui.button(c, sys.t("Open thread"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
-            action = .{ .select_thread = eid };
+        defer card.end();
+        {
+            const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
+            defer top.end();
+            ui.text(c, if (thread.root) |root| design.personName(c, members, root.sender) else sys.t("Thread of an older message"), .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
+            if (thread.unread > 0) design.statusChip(c, sys, sys.fmt(c, "{d} new", .{thread.unread}), .info);
         }
+        if (thread.root) |root| {
+            const box = ui.div(c).column().wFull();
+            MessageText.plainText(c, sys, root.preview(c.alloc()), .{ .size = sys.size(.label), .color = if (root.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true, .max_lines = 3 });
+            box.end();
+        }
+        ui.text(c, sys.count(c, thread.count, "1 reply", "{d} replies"), .{ .size = sys.size(.caption), .weight = .medium, .color = tk.on_surface_variant });
+        lastAnswer(c, sys, members, thread);
+        const foot = ui.div(c).row().wFull().justifyEnd();
+        if (ui.button(c, sys.t("Open thread"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) action = .{ .select_thread = thread.root_id };
         foot.end();
-        card.end();
     }
-    list.end();
+    return action;
+}
+
+/// Who answered last, what and when, on one line.
+fn lastAnswer(c: *ui.Context, sys: design.System, members: []const Inbox.RoomMember, thread: Thread) void {
+    const last = thread.last orelse return;
+    const tk = sys.tokens;
+    const line = ui.div(c).row().wFull().itemsCenter().gap(6);
+    defer line.end();
+    const who = ui.div(c).row().maxW(140);
+    ui.text(c, design.personName(c, members, last.sender), .{ .size = sys.size(.caption), .weight = .semibold, .truncate = .ellipsis });
+    who.end();
+    // Takes what is left, however long it is.
+    const text = ui.div(c).row().w(0).grow().minW(0).clip();
+    MessageText.plainText(c, sys, last.preview(c.alloc()), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+    text.end();
+    if (last.delivery == .synced) ui.text(c, sys.chat.clock.time(c, last), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+}
+
+/// The box under a message that has a thread. True when it was pressed.
+pub fn summary(c: *ui.Context, sys: design.System, members: []const Inbox.RoomMember, thread: Thread) bool {
+    const tk = sys.tokens;
+    ui.key(c, "msg-thread");
+    const outer = ui.div(c).column().wFull().maxW(440).px(10).py(6).gap(2).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
+    const count = sys.count(c, thread.count, "1 reply", "{d} replies");
+    {
+        const top = ui.div(c).row().itemsCenter().gap(6);
+        defer top.end();
+        design.icon(c, .forum, 13, sys.theme.accent);
+        ui.text(c, count, .{ .size = sys.size(.caption), .weight = .semibold });
+        if (thread.unread > 0) design.statusChip(c, sys, sys.fmt(c, "{d} new", .{thread.unread}), .info);
+        ui.text(c, sys.t("Open thread"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+    }
+    lastAnswer(c, sys, members, thread);
+    outer.end();
+    ui.access.describe(c, outer.index, .{ .role = .button, .label = count });
+    return c.interact(outer.index, .{ .focusable = true }).clicked;
+}
+
+/// Asks for the first message of a new thread.
+fn form(self: *ThreadView, c: *ui.Context, sys: design.System, live: Live, draft: *ui.TextBuffer) Action {
+    const tk = sys.tokens;
+    var action: Action = .none;
+    {
+        const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
+        defer hdr.end();
+        if (ui.button(c, sys.t("All threads"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) action = .back_to_list;
+        ui.text(c, sys.t("New thread"), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+    }
+    design.hLine(c, tk.outline_variant);
+    const wrap = ui.div(c).column().wFull().p(12).gap(8);
+    defer wrap.end();
+    ui.text(c, sys.t("Your first message appears in the room, and the answers to it stay in the thread."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
+    if (self.create_failed) ui.text(c, sys.t("Could not create the thread. Try again."), .{ .size = sys.size(.label), .color = tk.@"error", .wrap = true });
+    if (self.first != null) {
+        ui.text(c, sys.t("Creating the thread…"), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
+        return action;
+    }
+    const field_box = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
+    live.actions.mentions.view(c, sys, draft);
+    live.actions.roleNote(c, sys, draft);
+    if (sys.spelling) |spelling| spelling.view(c, sys, draft);
+    ui.key(c, c.print("thread-first:{s}", .{live.draft_key}));
+    const field = design.composer(c, sys, draft, sys.t("First message of the thread"), sys.size(.label));
+    if (draft.last_id != 0) live.actions.env.?.seen_edit_ids.put(std.heap.c_allocator, draft.last_id, {}) catch {};
+    field_box.end();
+    const foot = ui.div(c).row().wFull().justifyEnd();
+    const clicked = ui.button(c, sys.t("Create thread"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true }).clicked;
+    foot.end();
+    if ((field.submitted or clicked) and std.mem.trim(u8, draft.text(), " \t\r\n").len > 0) return .{ .create = draft.text() };
     return action;
 }
 
@@ -325,7 +512,7 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
     if (m.reply_to) |rep| {
         const q = ui.div(c).row().wFull().px(8).py(4).gap(6).rounded(sys.radius_sm).bg(tk.surface_lowest).border(tk.outline_variant).borderW(1);
         ui.text(c, if (rep.sender) |sender| design.personName(c, members, sender) else sys.t("Reply"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        ui.text(c, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+        MessageText.plainText(c, sys, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
         q.end();
     }
     const user_hit = renderReplyRow(c, sys, .{
@@ -355,8 +542,8 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
         save = l.playback.view(c, sys, m);
     };
     if (actions) |a| {
-        if (user_hit) {
-            a.showUser(m.sender);
+        if (user_hit) |hit| {
+            a.showUser(m.sender, hit.menu);
             // The owner has already looked in this frame.
             c.changed = true;
         }
@@ -369,9 +556,10 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
     return save;
 }
 
-/// True when the avatar or name was pressed.
-fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Avatars) bool {
+/// Set when the avatar or name was pressed, or asked for its menu.
+fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Avatars) ?struct { menu: ?ui.Rect } {
     var hit = false;
+    var menu: ?ui.Rect = null;
     const tk = sys.tokens;
     const row = ui.div(c).row().wFull().gap(8);
     if (sys.chat.avatars) {
@@ -380,6 +568,7 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         ui.access.hide(c, av.index);
         if (avatars) |a| a.view(c, av, rep.sender, rep.initials, 26, sys.radius, 10) else ui.text(c, rep.initials, .{ .size = 10, .weight = .bold });
         av.end();
+        menu = ContextMenu.asked(c, av);
     }
     {
         const col = ui.div(c).column().grow();
@@ -389,6 +578,7 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         c.addA11y(sender.index, .button, rep.label orelse rep.sender, "", false, true);
         ui.text(c, rep.label orelse rep.sender, .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
         sender.end();
+        menu = ContextMenu.asked(c, sender) orelse menu;
         if (rep.time.len > 0) ui.text(c, rep.time, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         if (rep.edited) {
             ui.text(c, sys.t("(edited)"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
@@ -402,5 +592,5 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         col.end();
     }
     row.end();
-    return hit;
+    return if (hit or menu != null) .{ .menu = menu } else null;
 }

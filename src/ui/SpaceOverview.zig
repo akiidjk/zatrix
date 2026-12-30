@@ -7,6 +7,7 @@ const ui = @import("nanoui").ui;
 const matrix = @import("matrix");
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
+const ContextMenu = @import("ContextMenu.zig");
 const Create = @import("Create.zig");
 const Avatars = @import("Avatars.zig");
 const Rtc = @import("../calls/RtcIntegration.zig");
@@ -494,7 +495,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             if (space.room.joined_member_count > 0) ui.text(c, sys.count(c, space.room.joined_member_count, "1 member", "{d} members"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
             col.end();
             row.main.end();
-            row.end(data, space.id, true, &action);
+            row.end(c, data, space.id, true, &action);
         }
     }
 
@@ -527,7 +528,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             if (room.joined_member_count > 0 or topic.len > 0) ui.text(c, about, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
             col.end();
             row.main.end();
-            row.end(data, room.id, false, &action);
+            row.end(c, data, room.id, false, &action);
         }
         if (shown == 0) self.viewEmpty(c, sys, if (data.rooms.len == 0) sys.t("No joined rooms yet") else sys.t("No matching rooms"));
     }
@@ -556,10 +557,10 @@ const Row = struct {
     }
 
     /// For a joined one, after `main` and the controls ended.
-    fn end(self: Row, data: Data, id: Text, is_space: bool, action: *Action) void {
+    fn end(self: Row, c: *ui.Context, data: Data, id: Text, is_space: bool, action: *Action) void {
         self.box.end();
         if (self.opened) action.* = if (is_space) .{ .open_space = id } else .{ .open_room = id };
-        if (data.is_live and self.box.secondaryClicked()) action.* = .{ .menu = id };
+        if (data.is_live and ContextMenu.asked(c, self.box) != null) action.* = .{ .menu = id };
     }
 };
 
@@ -664,7 +665,7 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             const end = (if (is_wide) ui.div(c).row().w(action_w) else ui.div(c).row()).itemsCenter().justifyEnd().gap(4);
             if (joined != null) ui.text(c, sys.t("Joined"), .{ .size = sys.size(.label), .color = tk.on_surface_variant }) else self.viewRoomAction(c, sys, room, action);
             end.end();
-            if (joined) |id| row.end(data, id, room.is_space, action) else row.box.end();
+            if (joined) |id| row.end(c, data, id, room.is_space, action) else row.box.end();
             if (may_change and compact and entry.is_child) {
                 const below = ui.div(c).row().wFull().px(14).pb(6).justifyEnd();
                 self.viewControls(c, sys, data.space.?.id, rows, entry, name, action);

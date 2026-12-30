@@ -22,6 +22,8 @@ pub const Polls = @import("client/Polls.zig");
 pub const Spoilers = @import("client/Spoilers.zig");
 pub const RichText = @import("client/RichText.zig");
 pub const Emotes = @import("client/Emotes.zig");
+pub const PackChange = @import("client/PackChange.zig");
+pub const RecentEmoji = @import("client/RecentEmoji.zig");
 pub const Receipts = @import("client/Receipts.zig");
 pub const EventSource = @import("client/EventSource.zig");
 pub const CallSignaling = @import("client/CallSignaling.zig");
@@ -69,6 +71,8 @@ pub const Room = struct {
     notify_mode: ?PushRules.Mode = null,
     members: []const RoomMember = &.{},
     pinned_event_ids: []const Text = &.{},
+    /// The newest event, which a read marker names.
+    last_event_id: ?Text = null,
     /// Users who may delete the messages of others, and so end their polls.
     moderators: []const Text = &.{},
     /// The picture of each member that has one, as the member wrote it.
@@ -282,7 +286,7 @@ pub const Message = struct {
         self.literal = Markdown.isLiteral(html);
         self.segments = try Spoilers.parse(a, html);
         // Shown as they are, spoilers would hide nothing.
-        self.rich = if (self.segments.len > 0) &.{} else try RichText.parse(a, html);
+        self.rich = if (self.segments.len > 0) &.{} else try RichText.parse(a, html, self.body);
     }
 
     /// The text without what it hides, in the memory of `a`.
@@ -426,6 +430,8 @@ const Rooms = struct {
     ignored: []const Text = &.{},
     /// Custom emojis and stickers for every room.
     packs: []const Emotes.Pack = &.{},
+    /// Those that the user used most come first.
+    recent_emoji: []const RecentEmoji.Used = &.{},
     moderation: ?Moderation.State = null,
     /// Action ID of the `focus_moderation` that produced `moderation`.
     moderation_focus_id: u64 = 0,
@@ -836,6 +842,8 @@ pub const Worker = struct {
         msgtype: matrix.send.MessageType = .text,
         /// Sent instead of the HTML of the Markdown in the text.
         html: ?Text = null,
+        /// Users to notify besides those whose IDs are in the text, as the members of a role.
+        mentions: []const Text = &.{},
     };
 
     pub const PendingCommand = union(enum) {
@@ -845,6 +853,8 @@ pub const Worker = struct {
             body: []u8,
             msgtype: matrix.send.MessageType = .text,
             html: ?[]u8 = null,
+            /// `TextStyle.mentions`, with spaces between them.
+            mentions: []u8 = &.{},
             /// Null to make one off the UI thread.
             transaction_id: ?[32]u8 = null,
             status: EnqueueStatus = .pending,
@@ -857,6 +867,7 @@ pub const Worker = struct {
                     gpa.free(e.room_id);
                     gpa.free(e.body);
                     if (e.html) |html| gpa.free(html);
+                    gpa.free(e.mentions);
                 },
                 .dismiss => |txn| gpa.free(txn),
             }
@@ -1286,6 +1297,8 @@ pub const Worker = struct {
         errdefer gpa.free(body_copy);
         const html_copy = if (style.html) |html| try gpa.dupe(u8, html) else null;
         errdefer if (html_copy) |html| gpa.free(html);
+        const mentions = try std.mem.join(gpa, " ", style.mentions);
+        errdefer gpa.free(mentions);
         const request_id = self.next_request_id;
         try self.commands.append(gpa, .{ .enqueue = .{
             .request_id = request_id,
@@ -1293,6 +1306,7 @@ pub const Worker = struct {
             .body = body_copy,
             .msgtype = style.msgtype,
             .html = html_copy,
+            .mentions = mentions,
             .transaction_id = transaction_id,
         } });
         self.next_request_id += 1;
@@ -1522,6 +1536,7 @@ pub const Worker = struct {
             .members = members.list,
             .avatars = members.avatars,
             .pinned_event_ids = try extractPinnedEventIds(a, stored),
+            .last_event_id = if (stored.recent_event_ids.getLastOrNull()) |event_id| try a.dupe(u8, event_id) else null,
             .moderators = try moderators(a, stored, members.list),
             .favourite = tags.favourite,
             .favourite_order = tags.favourite_order,
@@ -1619,6 +1634,7 @@ pub const Worker = struct {
         var has_account = false;
         result.ignored = try Ignored.list(a, store);
         result.packs = try Emotes.everywhere(a, store);
+        result.recent_emoji = try RecentEmoji.list(a, store);
         try pieces.rooms.appendNTimes(gpa, .{}, store.rooms.count() - pieces.rooms.items.len);
         // One more for the Spaces.
         try result.pieces.ensureTotalCapacityPrecise(a, store.rooms.count() + 1);
@@ -1684,7 +1700,8 @@ pub const Worker = struct {
 
     /// Shows other clients the Markdown as HTML, and notifies the users in the text.
     fn composeText(a: std.mem.Allocator, room_id: Text, transaction_id: Text, body: Text, style: TextStyle) !matrix.send.TextMessage {
-        const document = try Markdown.parse(a, body);
+        var document = try Markdown.parse(a, body);
+        document.user_ids = try Action.Relations.without(a, &.{ document.user_ids, style.mentions }, &.{});
         var html = style.html orelse try Markdown.html(a, document, body);
         // Other clients put the name before it, on the same line.
         if (style.html == null and style.msgtype == .emote and document.blocks.len == 1 and document.blocks[0].kind == .text) {
@@ -1700,6 +1717,13 @@ pub const Worker = struct {
         };
     }
 
+    fn composeQueued(a: std.mem.Allocator, transaction_id: Text, queued: *const @FieldType(PendingCommand, "enqueue")) !matrix.send.TextMessage {
+        var mentions: std.ArrayList(Text) = .empty;
+        var ids = std.mem.tokenizeScalar(u8, queued.mentions, ' ');
+        while (ids.next()) |id| try mentions.append(a, id);
+        return composeText(a, queued.room_id, transaction_id, queued.body, .{ .msgtype = queued.msgtype, .html = queued.html, .mentions = mentions.items });
+    }
+
     fn applyCommands(io: std.Io, db: *Store, commands: []PendingCommand) ApplyOutcome {
         var changed = false;
         var storage_failed = false;
@@ -1710,7 +1734,7 @@ pub const Worker = struct {
                     const txn_id = e.transaction_id orelse matrix.send.newTransactionId(io);
                     var arena: std.heap.ArenaAllocator = .init(gpa);
                     defer arena.deinit();
-                    const composed = composeText(arena.allocator(), e.room_id, &txn_id, e.body, .{ .msgtype = e.msgtype, .html = e.html }) catch {
+                    const composed = composeQueued(arena.allocator(), &txn_id, e) catch {
                         e.status = .failed;
                         continue;
                     };
@@ -1981,6 +2005,8 @@ pub const Worker = struct {
             .focus_moderation => |focus| return self.focusModeration(action.id, focus),
             .count_messages => |request| return Moderation.countMessages(io, db, request),
             .event_source => |r| return EventSource.load(io, a, &self.crypto, db, r.room_id, r.event_id, r.position),
+            .change_pack => |change| return PackChange.run(io, a, http, ctx.session, change, null),
+            .use_emoji => |key| return RecentEmoji.use(io, a, http, ctx.session, key),
             .set_ignored_user => |change| return Ignored.set(io, a, http, ctx.session, change),
             .search_server => |request| return Search.server(io, a, http, ctx.session, &self.client.?.store, request),
             .search_history => |request| return Search.history(io, a, &self.crypto, db, request),
@@ -1999,6 +2025,7 @@ pub const Worker = struct {
         const content = media.uploaded.?;
         if (media.waveform) |*heights| return self.sendMessageEvent(io, a, ctx, media, "m.room.message", try voiceContent(a, content, heights));
         if (media.sticker != null) return self.sendMessageEvent(io, a, ctx, media, "m.sticker", try stickerContent(a, content));
+        if (media.caption) |caption| if (try captionContent(a, content, caption, media.mentions, ctx.session.user_id)) |json| return self.sendMessageEvent(io, a, ctx, media, "m.room.message", json);
         if (content.source == .encrypted) switch (try self.crypto.sendMedia(io, &self.http.?, ctx.session, media.room_id, &media.transaction_id, content)) {
             .sent => |event_id| {
                 defer gpa.free(event_id);
@@ -2038,6 +2065,21 @@ pub const Worker = struct {
         return std.mem.concat(a, u8, &.{ "{", std.mem.cutPrefix(u8, plain, "{\"msgtype\":\"m.image\",") orelse return error.InvalidMediaEvent });
     }
 
+    /// The content of a file whose caption mentions someone, or null.
+    fn captionContent(a: std.mem.Allocator, content: matrix.media_events.MediaContent, caption: Text, mentions: []const Text, me: Text) !?Text {
+        const document = try Markdown.parse(a, caption);
+        const user_ids = try Action.Relations.without(a, &.{ document.user_ids, mentions }, &.{me});
+        if (user_ids.len == 0 and !document.room) return null;
+        const plain = try matrix.media_events.toJsonAlloc(a, content);
+        const html = try Markdown.html(a, document, caption);
+        const added = try std.json.Stringify.valueAlloc(a, .{
+            .format = if (html == null) null else @as(?Text, "org.matrix.custom.html"),
+            .formatted_body = html,
+            .@"m.mentions" = matrix.send.Mentions{ .user_ids = user_ids, .room = document.room },
+        }, .{ .emit_null_optional_fields = false });
+        return try std.mem.concat(a, u8, &.{ plain[0 .. plain.len - 1], ",", added[1..] });
+    }
+
     /// Marks the sound as a voice message (MSC3245), with its waveform (MSC1767 and MSC3246).
     fn voiceContent(a: std.mem.Allocator, content: matrix.media_events.MediaContent, heights: []const u16) !Text {
         const plain = try matrix.media_events.toJsonAlloc(a, content);
@@ -2051,7 +2093,7 @@ pub const Worker = struct {
         if (request.transaction_id == null) request.transaction_id = matrix.send.newTransactionId(io);
         const transaction_id: Text = &request.transaction_id.?;
         const event_type = request.kind.eventType();
-        const content = try Action.Relations.content(a, request.kind, request.body, request.html, ctx.session.user_id);
+        const content = try Action.Relations.content(a, request.kind, request.body, request.html, request.mentions, ctx.session.user_id);
         const client = &self.client.?;
         const room = client.store.rooms.getPtr(request.room_id);
         if (!Crypto.enabled or room == null or !Crypto.isEncrypted(room.?)) {
@@ -2994,6 +3036,31 @@ pub const Reader = struct {
         hidden: bool = false,
     };
 
+    /// What an event relates to, which an encrypted one says in plain text.
+    const Related = struct {
+        rel_type: ?Text = null,
+        event_id: ?Text = null,
+
+        fn of(event: std.json.Value) Related {
+            const relation = field(field(event, "content") orelse return .{}, "m.relates_to") orelse return .{};
+            const answered = if (field(relation, "m.in_reply_to")) |to| string(to, "event_id") else null;
+            return .{ .rel_type = string(relation, "rel_type"), .event_id = string(relation, "event_id") orelse answered };
+        }
+
+        /// Whether nothing but a message says this about itself.
+        fn isMessage(self: Related) bool {
+            return std.mem.eql(u8, self.rel_type orelse return true, "m.thread");
+        }
+    };
+
+    /// Whether a deleted event that cannot be decrypted was a message. The server takes the content of what
+    /// is deleted, so one that comes later can also have been a reaction, unless others relate to it.
+    fn wasMessage(row: LoadedRow, answered: *const std.StringHashMapUnmanaged(void)) bool {
+        const content = field(row.value, "content") orelse return false;
+        if (field(content, "ciphertext") == null) return answered.contains(row.event_id);
+        return Related.of(row.value).isMessage();
+    }
+
     pub fn normalizeDecryptedEvent(wa: std.mem.Allocator, outer: std.json.Value, inner: std.json.Value, event_id: Text) !std.json.Value {
         if (outer != .object or inner != .object) return inner;
         var merged = try outer.object.clone(wa);
@@ -3177,7 +3244,9 @@ pub const Reader = struct {
         var pinned: ?std.json.Value = null;
         var replies: Polls.Replies = .{};
         var beacons: Locations.Beacons = .{};
+        var answered: std.StringHashMapUnmanaged(void) = .empty;
         for (loaded.items, 0..) |row, index| {
+            if (Related.of(row.value).event_id) |id_answered| try answered.put(wa, id_answered, {});
             const is_redacted = rel_view.redacted.contains(row.event_id);
             if (!is_redacted) try replies.add(wa, row.value, loaded.items.len - index);
             try beacons.add(wa, row.value, loaded.items.len - index, is_redacted);
@@ -3236,6 +3305,11 @@ pub const Reader = struct {
             const is_redacted = rel_view.redacted.contains(row.event_id);
             // Without its content, nobody knows whether it started a share or ended one.
             if (is_share and (is_redacted or row.encrypted)) continue;
+            if (is_undecrypted) {
+                if (is_redacted and !wasMessage(row, &answered)) continue;
+                // A reaction without its key is still no message.
+                if (std.mem.eql(u8, Related.of(row.value).rel_type orelse "", "m.annotation")) continue;
+            }
             var msg: Message = if (is_redacted) blk: {
                 if (options.filter == .media) continue;
                 var env = try messageEnvelope(a, row.value, "Message deleted") orelse continue;
@@ -3285,11 +3359,12 @@ pub const Reader = struct {
             msg.transaction_id = row.txn_id;
             msg.encrypted = row.encrypted;
             msg.decrypted = row.decrypted;
-            msg.decrypt_error = row.decrypt_error;
-            msg.trust_state = row.trust_state;
-            msg.verified = row.trust_state == .verified;
 
+            // Of what is deleted, nothing is left to read or to trust.
             if (!is_redacted) {
+                msg.decrypt_error = row.decrypt_error;
+                msg.trust_state = row.trust_state;
+                msg.verified = row.trust_state == .verified;
                 if (!is_poll) if (rel_view.events.get(row.event_id)) |entry| {
                     msg.edited = entry.edit != null;
                 };

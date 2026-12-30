@@ -8,7 +8,9 @@ const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Mentions = @import("Mentions.zig");
 const Inbox = @import("../Inbox.zig");
+const ContextMenu = @import("ContextMenu.zig");
 const Echoes = @import("Echoes.zig");
+const ImageCache = @import("ImageCache.zig");
 const session_mod = @import("../session.zig");
 const Relations = Inbox.Action.Relations;
 const Emoji = @import("Emoji.zig");
@@ -33,9 +35,10 @@ pub const Env = struct {
     can_pin: bool = false,
     pinned: []const Text = &.{},
     members: []const Inbox.RoomMember = &.{},
+    people: Mentions.People = .{},
     avatars: ?*@import("Avatars.zig") = null,
     /// Custom emojis, those that win first.
-    packs: [2][]const Inbox.Emotes.Pack = .{ &.{}, &.{} },
+    packs: [3][]const Inbox.Emotes.Pack = @splat(&.{}),
     messages: []const Inbox.Message,
     /// `messages` as the user sees them, after `project`.
     shown: []const Inbox.Message = &.{},
@@ -122,9 +125,9 @@ const Op = struct {
 
 const MenuPage = enum { actions, react, delete };
 
-const Pane = enum { room, thread };
+pub const Pane = enum { room, thread };
 
-pub const Wish = enum { source, report, edit_poll, end_poll, update_share, stop_share };
+pub const Wish = enum { source, report, edit_poll, end_poll, update_share, stop_share, open_picture, save_media };
 
 pub const Sticker = struct {
     arena: std.heap.ArenaAllocator,
@@ -155,12 +158,16 @@ mentions: Mentions = .{},
 /// Message whose menu is open.
 menu: ?[]u8 = null,
 menu_in_panel: bool = false,
+/// The address in that message that the menu is about.
+menu_link: ?[]u8 = null,
 menu_page: MenuPage = .actions,
 /// What the menu or the picker opened from.
 menu_at: ui.Rect = .{},
 /// What had the focus before, for Escape to give it back.
 menu_focus: u64 = 0,
 picker: EmojiPicker = .{},
+/// The picker was asked for the page that makes packs.
+wants_packs: ?EmojiPicker.Tab = null,
 /// The composer that the picker writes in, if it is open for one.
 picker_for: ?Pane = null,
 /// The emoji on its way there.
@@ -178,6 +185,8 @@ wants: ?struct { kind: Wish, event_id: []u8 } = null,
 revealed: MessageText.Revealed = .empty,
 /// Set for the owner to show the card of this user.
 open_user: ?[]u8 = null,
+/// Their menu instead, at this place.
+open_user_at: ?ui.Rect = null,
 focus_composer: bool = false,
 notice: ?Text = null,
 
@@ -248,6 +257,7 @@ pub fn escape(self: *MessageActions, c: *ui.Context) bool {
 /// nothing changes.
 pub fn update(self: *MessageActions) ?u64 {
     const env = self.env.?;
+    self.picker.sync(env.worker.rooms.recent_emoji);
     const target: ?Text = switch (self.mode) {
         .none => null,
         .reply => |reply| reply.to.event_id,
@@ -339,7 +349,7 @@ pub fn project(self: *const MessageActions, a: std.mem.Allocator) []const Inbox.
                 m.body = a.dupe(u8, op.body) catch return raw;
                 m.edited = true;
                 m.literal = false;
-                m.rich = if (htmlOf(env, a, m.body, .{ .thread = .{ .root = "", .latest = "" } })) |html| Inbox.RichText.parse(a, html) catch return raw else &.{};
+                m.rich = if (htmlOf(env, a, m.body, .{ .thread = .{ .root = "", .latest = "" } })) |html| Inbox.RichText.parse(a, html, m.body) catch return raw else &.{};
             },
             .vote => if (m.poll) |poll| if (!poll.ended) {
                 const chosen = std.json.parseFromSliceLeaky([]const Text, a, op.body, .{ .allocate = .alloc_always }) catch return raw;
@@ -375,7 +385,7 @@ fn addMessage(self: *const MessageActions, a: std.mem.Allocator, list: *std.Arra
     try list.append(a, .{
         .sender = env.me,
         .body = try a.dupe(u8, op.body),
-        .rich = if (html) |text| try Inbox.RichText.parse(a, text) else &.{},
+        .rich = if (html) |text| try Inbox.RichText.parse(a, text, op.body) else &.{},
         .time = Echoes.clock(a, op.at_ms),
         .timestamp_ms = op.at_ms,
         .delivery = switch (op.state) {
@@ -494,6 +504,8 @@ fn forwardable(m: Inbox.Message) bool {
 fn closeMenu(self: *MessageActions) void {
     if (self.menu) |id| gpa.free(id);
     self.menu = null;
+    if (self.menu_link) |link| gpa.free(link);
+    self.menu_link = null;
     self.menu_page = .actions;
     self.picker_for = null;
 }
@@ -691,8 +703,11 @@ fn queue(self: *MessageActions, kind: Op.Kind, target: Text, key: Text, relation
     try self.ops.ensureUnusedCapacity(gpa, 1);
     var arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa);
     defer arena.deinit();
+    // An edit calls only roles that the text did not have.
+    const before: Text = if (kind == .edit and self.mode == .edit) self.mode.edit.original else "";
+    const called = if (kind == .reply or kind == .thread or kind == .edit) try Mentions.called(arena.allocator(), env.people, body, before) else Mentions.Called{};
     const request: Inbox.Action.Request = if (relation) |value|
-        .{ .send_relation = .{ .room_id = env.room, .kind = value, .body = body, .html = htmlOf(env, arena.allocator(), body, relation), .transaction_id = op.transaction_id } }
+        .{ .send_relation = .{ .room_id = env.room, .kind = value, .body = body, .html = htmlOf(env, arena.allocator(), body, relation), .mentions = called.user_ids, .transaction_id = op.transaction_id } }
     else
         .{ .redact_event = .{
             .room_id = env.room,
@@ -745,7 +760,15 @@ fn toggle(self: *MessageActions, m: Inbox.Message, key: Text) void {
         _ = self.send(.unreact, target, key, null, "");
     } else if (self.env.?.can_send) {
         _ = self.send(.reaction, target, key, .{ .reaction = .{ .event_id = target, .key = key, .shortcode = customName(self.env, key) } }, "");
+        self.noteUse(key);
     }
+}
+
+/// Offers the emoji before others from now on, on all devices.
+fn noteUse(self: *MessageActions, text: Text) void {
+    const key = Emoji.all()[Emoji.find(text) orelse return].text;
+    self.picker.use(key);
+    _ = self.env.?.worker.submit(.{ .use_emoji = key });
 }
 
 fn small(c: *ui.Context, sys: design.System, label: Text) bool {
@@ -761,6 +784,7 @@ fn menuShows(self: *const MessageActions, event_id: Text) bool {
 /// The pointer has the buttons of `hover`.
 pub fn trigger(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbox.Message) void {
     if (self.env == null or !actionable(m)) return;
+    const row = c.stack.getLast();
     ui.key(c, c.print("more:{s}", .{m.event_id.?}));
     const line = ui.div(c).absolute().offset(0, 0).wFull().row().justifyEnd();
     defer line.end();
@@ -772,7 +796,30 @@ pub fn trigger(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
         _ = box.px(6).bg(c.theme.surface);
         ui.text(c, "···", .{ .size = 10, .color = c.theme.muted });
     } else _ = box.size(1, 1);
-    if (interaction.clicked) self.openMenu(c, m, .actions, interaction.rect);
+    if (interaction.clicked) self.openActions(c, m, interaction.rect, row);
+}
+
+/// `row` is the box of the message.
+fn openActions(self: *MessageActions, c: *ui.Context, m: Inbox.Message, at: ?ui.Rect, row: u32) void {
+    const link = linkIn(c, row);
+    self.openMenu(c, m, .actions, at);
+    self.menu_link = gpa.dupe(u8, link orelse return) catch null;
+}
+
+/// The address at the pointer or with the keyboard, or else the first one.
+fn linkIn(c: *ui.Context, row: u32) ?Text {
+    const here = if (c.focus_indicated) c.focus else c.hot;
+    var first: ?Text = null;
+    for (c.nodes.items[row..]) |node| if (node.content == .text) for (node.content.text.links) |link| {
+        const url = for (node.content.text.spans) |span| {
+            if (span.start == link.start) break span.link orelse continue;
+        } else continue;
+        // Spoilers and custom emojis are links too.
+        if (std.mem.find(u8, url, ":") == null or std.mem.findAny(u8, url, " \n") != null or std.mem.startsWith(u8, url, "mxc:")) continue;
+        if (c.node(link.node).id == here) return url;
+        if (first == null) first = url;
+    };
+    return first;
 }
 
 fn openMenu(self: *MessageActions, c: *ui.Context, m: Inbox.Message, page: MenuPage, at: ?ui.Rect) void {
@@ -817,9 +864,9 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
     const tk = sys.tokens;
     // The menu shows which message it is for.
     const chosen = m.event_id != null and self.menuShows(m.event_id.?);
-    if (it.hovered or chosen) _ = row.bg(tk.surface_low);
+    if (it.hovered or chosen) _ = row.bg(if (mentionsUser(env, m)) tk.mention.alpha(0.18) else tk.surface_low);
+    if (ContextMenu.asked(c, row)) |at| self.openActions(c, m, at, row.index);
     if (!it.hovered) return;
-    if (it.secondary_clicked) self.openMenu(c, m, .actions, null);
     if (!sys.chat.hover_actions) return;
 
     // The pointer on the actions keeps its message hovered, also once that is scrolled away.
@@ -839,7 +886,7 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
         if (tool(c, sys, .reply, sys.t("Reply to message")) != null) {
             self.startReply(m);
         }
-        if (canStartThread(env, m) and tool(c, sys, .forum, sys.t("Open thread")) != null) {
+        if (canStartThread(env, m) and tool(c, sys, threadIcon(m), threadLabel(sys, m)) != null) {
             self.startThread(m.thread_root_id orelse m.event_id.?);
         }
     }
@@ -849,7 +896,7 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
     if (forwardable(m) and tool(c, sys, .forward, sys.t("Forward message")) != null) {
         self.startForward(m);
     }
-    if (tool(c, sys, .more, sys.t("More actions"))) |at| self.openMenu(c, m, .actions, at);
+    if (tool(c, sys, .more, sys.t("More actions"))) |at| self.openActions(c, m, at, row.index);
 }
 
 fn tool(c: *ui.Context, sys: design.System, kind: design.Icon, label: Text) ?ui.Rect {
@@ -879,7 +926,19 @@ fn canStartThread(env: Env, m: Inbox.Message) bool {
     return env.panel_root == null and (m.thread_root_id != null or !m.has_rel_type);
 }
 
-const Choice = enum { react, edit, reply, forward, thread, copy_text, pin, copy_link, report, delete, view_source, copy_id };
+fn hasThread(m: Inbox.Message) bool {
+    return m.thread_root_id != null or m.thread_reply_count > 0;
+}
+
+fn threadLabel(sys: design.System, m: Inbox.Message) Text {
+    return if (hasThread(m)) sys.t("Open thread") else sys.t("Create thread");
+}
+
+fn threadIcon(m: Inbox.Message) design.Icon {
+    return if (hasThread(m)) .forum else .message_plus;
+}
+
+const Choice = enum { react, open_link, copy_address, open_picture, save_media, edit, reply, forward, thread, copy_text, pin, copy_link, report, delete, view_source, copy_id };
 const Entry = struct { choice: Choice, label: Text, icon: design.Icon };
 
 const menu_w = 236;
@@ -899,7 +958,9 @@ pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void 
         switch (self.picker.view(c, sys, self.menu_at, offer)) {
             .none => {},
             .close => self.closeMenu(),
+            .add => self.askPacks(),
             .chosen => |text| {
+                self.noteUse(text);
                 self.setInsert(pane, text);
                 self.closeMenu();
             },
@@ -930,6 +991,7 @@ pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void 
             switch (self.picker.view(c, sys, self.menu_at, .{ .packs = &env.packs })) {
                 .none => break :react false,
                 .close, .sticker => {},
+                .add => self.wants_packs = self.picker.tab,
                 .chosen => |key| self.react(m, key),
                 .custom => |image| self.react(m, image.url),
             }
@@ -943,7 +1005,12 @@ pub fn floating(self: *MessageActions, c: *ui.Context, sys: design.System) void 
     }
 }
 
-fn setInsert(self: *MessageActions, pane: Pane, text: Text) void {
+fn askPacks(self: *MessageActions) void {
+    self.wants_packs = self.picker.tab;
+    self.closeMenu();
+}
+
+pub fn setInsert(self: *MessageActions, pane: Pane, text: Text) void {
     if (self.insert) |old| gpa.free(old.text);
     self.insert = null;
     self.insert = .{ .pane = pane, .text = gpa.dupe(u8, text) catch return };
@@ -970,18 +1037,26 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
     const tk = sys.tokens;
     const eid = m.event_id.?;
     // Each group has a line over it.
-    var groups: [4][5]Entry = undefined;
-    var lens: [4]usize = @splat(0);
+    var groups: [5][5]Entry = undefined;
+    var lens: [5]usize = @splat(0);
     const Groups = struct {
-        fn add(g: *[4][5]Entry, l: *[4]usize, group: usize, choice: Choice, label: Text, icon: design.Icon) void {
+        fn add(g: *[5][5]Entry, l: *[5]usize, group: usize, choice: Choice, label: Text, icon: design.Icon) void {
             g[group][l[group]] = .{ .choice = choice, .label = label, .icon = icon };
             l[group] += 1;
         }
     };
+    if (self.menu_link != null) {
+        Groups.add(&groups, &lens, 4, .open_link, sys.t("Open link"), .go_to);
+        Groups.add(&groups, &lens, 4, .copy_address, sys.t("Copy link address"), .link);
+    }
+    if (m.media) |media| if (!m.redacted) {
+        if (ImageCache.isSupportedImageContent(media)) Groups.add(&groups, &lens, 4, .open_picture, sys.t("Open picture"), .expand);
+        Groups.add(&groups, &lens, 4, .save_media, sys.t("Save as…"), .arrow_down);
+    };
     if (editable(env, m)) Groups.add(&groups, &lens, 0, .edit, sys.t("Edit"), .edit);
     if (env.can_send) Groups.add(&groups, &lens, 0, .reply, sys.t("Reply"), .reply);
     if (forwardable(m)) Groups.add(&groups, &lens, 0, .forward, sys.t("Forward"), .forward);
-    if (env.can_send and canStartThread(env, m)) Groups.add(&groups, &lens, 0, .thread, sys.t("Reply in thread"), .forum);
+    if (env.can_send and canStartThread(env, m)) Groups.add(&groups, &lens, 0, .thread, threadLabel(sys, m), threadIcon(m));
     if (isText(m) and (!m.encrypted or m.decrypted)) Groups.add(&groups, &lens, 1, .copy_text, sys.t("Copy text"), .copy);
     // The state event of the room names the message by its ID, also in an encrypted room.
     if (env.can_pin) Groups.add(&groups, &lens, 1, .pin, if (isPinned(env, eid)) sys.t("Unpin") else sys.t("Pin"), .pin);
@@ -1004,7 +1079,7 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
     // A list keeps what is in it for screen readers, which a popover does not.
     ui.access.describe(c, pop.panel.index, .{ .role = .list, .label = sys.t("Message actions") });
 
-    var ids: [16]u64 = undefined;
+    var ids: [24]u64 = undefined;
     var count: usize = 0;
     var chosen: ?Choice = null;
     if (env.can_send) {
@@ -1018,7 +1093,6 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
             ui.text(c, key, .{ .size = 18 });
             box.end();
             if (c.interact(box.index, .{ .focusable = true }).clicked) {
-                self.picker.use(key);
                 self.react(m, key);
                 row.end();
                 return true;
@@ -1030,7 +1104,8 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
         count += 1;
         if (it.clicked) chosen = .react;
     }
-    for (0..groups.len) |g| {
+    // What is about the thing in the message comes first.
+    for ([_]usize{ 4, 0, 1, 2, 3 }) |g| {
         if (lens[g] == 0) continue;
         if (count > 0) {
             const line = ui.div(c).wFull().px(4).py(4);
@@ -1064,6 +1139,10 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
         .reply => self.startReply(m),
         .forward => self.startForward(m),
         .thread => self.startThread(m.thread_root_id orelse eid),
+        .open_link => MessageText.follow(c, sys, self.menu_link.?),
+        .copy_address => c.clipboard.write(c.clipboard.ctx, self.menu_link.?),
+        .open_picture => self.ask(.open_picture, m),
+        .save_media => self.ask(.save_media, m),
         .copy_text => c.clipboard.write(c.clipboard.ctx, m.preview(c.alloc())),
         .report => self.ask(.report, m),
         .view_source => self.ask(.source, m),
@@ -1160,7 +1239,9 @@ fn isUnreserved(ch: u8) bool {
     return std.ascii.isAlphanumeric(ch) or std.mem.findScalar(u8, "-._~", ch) != null;
 }
 
-pub fn showUser(self: *MessageActions, user_id: Text) void {
+/// Shows the card of a user, or their menu at `menu`.
+pub fn showUser(self: *MessageActions, user_id: Text, menu: ?ui.Rect) void {
+    self.open_user_at = menu;
     if (self.open_user) |old| gpa.free(old);
     self.open_user = gpa.dupe(u8, user_id) catch null;
 }
@@ -1217,7 +1298,7 @@ pub fn banner(self: *MessageActions, c: *ui.Context, sys: design.System) void {
     ui.text(c, label, .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
     // The quoted text gets only the space that is left, on one line.
     const quote = ui.div(c).row().w(0).grow().clip();
-    if (self.mode == .reply) ui.text(c, std.mem.sliceTo(self.mode.reply.preview, '\n'), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+    if (self.mode == .reply) MessageText.plainText(c, sys, std.mem.sliceTo(self.mode.reply.preview, '\n'), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
     quote.end();
     if (small(c, sys, sys.t("Cancel"))) {
         self.cancel();
@@ -1299,6 +1380,11 @@ pub fn afterField(self: *MessageActions, c: *ui.Context, field: ui.TextFieldResu
     }
 }
 
+/// Says whom the text of a composer mentions.
+pub fn roleNote(self: *const MessageActions, c: *ui.Context, sys: design.System, text: *const ui.TextBuffer) void {
+    Mentions.note(c, sys, text.text(), if (text == &self.edit_buffer) self.mode.edit.original else "");
+}
+
 /// Writes the chosen emoji at the caret, and focuses the field of a mode that was just entered.
 /// Call before drawing the field.
 pub fn takeFocus(self: *MessageActions, c: *ui.Context, text: *ui.TextBuffer) void {
@@ -1340,7 +1426,8 @@ pub fn threadComposer(self: *MessageActions, c: *ui.Context, sys: design.System,
     defer box.end();
     const text = self.buffer(draft);
     self.takeFocus(c, text);
-    self.mentions.view(c, sys, env.members, env.me, text);
+    self.mentions.view(c, sys, text);
+    self.roleNote(c, sys, text);
     if (sys.spelling) |spelling| spelling.view(c, sys, text);
     const editing = text == &self.edit_buffer;
     ui.key(c, c.print("thread-composer:{d}:{s}:{s}", .{ env.generation, draft_key, if (editing) self.mode.edit.edit.event_id else "" }));

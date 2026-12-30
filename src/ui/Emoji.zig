@@ -28,6 +28,7 @@ pub const categories = [_]Category{
     .{ .name = i18n.mark("Flags"), .icon = "🏁" },
 };
 
+const modifiers = [_]Text{ "🏻", "🏼", "🏽", "🏾", "🏿" };
 /// The longest emoji with a skin tone.
 pub const max_len = 48;
 
@@ -64,8 +65,13 @@ pub fn all() []const Entry {
     return table[0..n];
 }
 
+/// The emoji that `text` is, in any skin tone.
 pub fn find(text: Text) ?usize {
-    for (all(), 0..) |entry, i| if (std.mem.eql(u8, entry.text, text)) return i;
+    const tone: u3 = for (modifiers, 1..) |modifier, n| {
+        if (std.mem.find(u8, text, modifier) != null) break @intCast(n);
+    } else 0;
+    var buf: [max_len]u8 = undefined;
+    for (all(), 0..) |entry, i| if (std.mem.eql(u8, withTone(entry, tone, &buf), text)) return i;
     return null;
 }
 
@@ -105,7 +111,6 @@ pub fn withTone(entry: Entry, tone: u3, buf: *[max_len]u8) Text {
     const selector = "\u{fe0f}";
     const rest = entry.text[first..];
     const after = if (std.mem.startsWith(u8, rest, selector)) rest[selector.len..] else rest;
-    const modifiers = [_]Text{ "🏻", "🏼", "🏽", "🏾", "🏿" };
     return std.fmt.bufPrint(buf, "{s}{s}{s}", .{ entry.text[0..first], modifiers[tone - 1], after }) catch entry.text;
 }
 
@@ -123,6 +128,8 @@ test "the data has every category in order, and names, keywords and skin tones a
     for (categories) |category| try std.testing.expect(find(category.icon) != null);
     // The keycap is no comment.
     try std.testing.expect(find("#️⃣") != null);
+    for ([_]Text{ "👍🏽", "☝🏿", "👩🏻‍🚀" }, [_]Text{ "👍", "☝️", "👩‍🚀" }) |toned, plain| try std.testing.expectEqual(find(plain).?, find(toned).?);
+    try std.testing.expectEqual(null, find("🎉🏽"));
 
     const party = entries[find("🎉").?];
     try std.testing.expectEqual(0, rank(party, "party"));

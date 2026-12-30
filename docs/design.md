@@ -20,6 +20,8 @@ Use a page of its own for what the user reads or works in: the timeline, search,
 
 Escape closes the innermost thing first: a menu, a form inside a dialog, the dialog, a card or panel of the room, then the page. Tab stays inside a dialog, and closing it returns the focus.
 
+A right-click opens the menu of the innermost thing at the pointer that has one, and Shift+F10 that of what has the keyboard (`ContextMenu.asked`, after the box ended). Every entry can be reached without them too. Offer only what the user may do, and let what destroys something ask as it does elsewhere.
+
 Each **+** has one purpose. The one on the rail creates a Space. The one beside **Rooms** opens a menu about rooms: a new one, joining by address and the public rooms, or in a Space what its power levels allow there. Where the rail or the room list is not in view, as on Home and below 780 px, one menu also has direct messages and Spaces. Offer only what works. A joined room or Space opens with a click anywhere on its row, so it has no button for that, and what else can be done with it is in its right-click menu. Rows of the room list also have a bell and three dots while they are pointed at, focused or open, for the same menu; **Join** and **Request to join** are for the others.
 
 A room with a picture shows it instead of its letter or its `#`, never instead of the lock. Mark encrypted rooms with a yellow lock (`design.lock`, token `lock`) and no word, and leave out the mark where there is no encryption (individual media items inside a room do not repeat the lock). The lock carries the label "Encrypted" for screen readers. In a row that is one button, use `design.describeEncrypted` on the row instead. Keep text that explains or warns.
@@ -32,7 +34,7 @@ Group adjacent messages by author. Preserve the reading anchor when history or m
 
 ## Input and accessibility
 
-Use Ctrl+K for quick switching, Ctrl+Shift+P for commands, Ctrl+F to find in the open conversation or search elsewhere, and Ctrl+, for preferences. Adapt to Command on macOS. Escape dismisses the active layer and restores focus. Arrow Up edits the previous message only in an empty composer outside IME composition. Keep send shortcuts configurable.
+Use Ctrl+K for quick switching, Ctrl+Shift+P for commands, Ctrl+F to find in the open conversation or search elsewhere, and Ctrl+, for preferences. A new one goes into `shortcuts.Action`, which gives it a place in the list of the settings and in tooltips (`design.tipKeys`). Adapt to Command on macOS. Escape dismisses the active layer and restores focus. Arrow Up edits the previous message only in an empty composer outside IME composition. Keep send shortcuts configurable.
 
 What can be clicked is at least `space.target_min` (24 px) high, except links within a text. Ask before a button changes many settings at once, and say which.
 

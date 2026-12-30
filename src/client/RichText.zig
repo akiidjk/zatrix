@@ -1,8 +1,10 @@
-//! The HTML of a message with formulas (`data-mx-maths`) or custom emojis (`data-mx-emoticon`), as the
+//! The HTML of a message with formulas (`data-mx-maths`), custom emojis (`data-mx-emoticon`) or links that
+//! mention users whom the body only names, as the
 //! blocks that Markdown makes too. Tags that it does not know show as their text. All other messages show
 //! their body, so this is not asked for them.
 const std = @import("std");
 const Markdown = @import("Markdown.zig");
+const DeepLink = @import("DeepLink.zig");
 const Math = @import("Math.zig");
 const Spoilers = @import("Spoilers.zig");
 const Block = Markdown.Block;
@@ -14,10 +16,12 @@ const Text = []const u8;
 const max_len = 64 * 1024;
 
 /// Empty if the HTML has nothing that the body lacks. Pass an arena.
-pub fn parse(a: std.mem.Allocator, html: Text) error{OutOfMemory}![]const Block {
+pub fn parse(a: std.mem.Allocator, html: Text, body: Text) error{OutOfMemory}![]const Block {
     if (html.len > max_len) return &.{};
-    if (std.ascii.findIgnoreCase(html, "data-mx-maths") == null and std.ascii.findIgnoreCase(html, "data-mx-emoticon") == null) return &.{};
-    var p: Parser = .{ .a = a };
+    for ([_]Text{ "data-mx-maths", "data-mx-emoticon", "matrix.to/#/@", "matrix.to/#/%40", "matrix:u/" }) |sign| {
+        if (std.ascii.findIgnoreCase(html, sign) != null) break;
+    } else return &.{};
+    var p: Parser = .{ .a = a, .body = body };
     var i: usize = 0;
     while (i < html.len) {
         if (html[i] == '<') {
@@ -48,6 +52,7 @@ pub fn parse(a: std.mem.Allocator, html: Text) error{OutOfMemory}![]const Block 
 
 const Parser = struct {
     a: std.mem.Allocator,
+    body: Text,
     blocks: std.ArrayList(Block) = .empty,
     out: std.ArrayList(u8) = .empty,
     runs: std.ArrayList(Run) = .empty,
@@ -60,6 +65,8 @@ const Parser = struct {
     quotes: usize = 0,
     heading: usize = 0,
     pre: bool = false,
+    /// Of the code in `pre`.
+    language: Text = "",
     replying: bool = false,
     /// The next number of an ordered list, or none in one with bullets.
     lists: std.ArrayList(?usize) = .empty,
@@ -69,7 +76,12 @@ const Parser = struct {
     fn element(p: *Parser, tag: Spoilers.Tag, rest: Text) !usize {
         const kinds: []const struct { Text, usize } = &.{ .{ "strong", 0 }, .{ "b", 0 }, .{ "em", 1 }, .{ "i", 1 }, .{ "del", 2 }, .{ "s", 2 }, .{ "strike", 2 }, .{ "code", 3 } };
         for (kinds) |kind| if (tag.is(kind[0])) {
-            if (p.pre) return 0;
+            if (p.pre) {
+                if (tag.is("code") and !tag.closing) if (std.mem.cutPrefix(u8, tag.attribute("class") orelse "", "language-")) |name| {
+                    p.language = try Spoilers.decoded(p.a, name);
+                };
+                return 0;
+            }
             try p.style();
             const deep = &p.deep[kind[1]];
             deep.* = if (tag.closing) deep.* -| 1 else deep.* + 1;
@@ -95,6 +107,13 @@ const Parser = struct {
             if (!tag.closing) {
                 try p.style();
                 const target = try Spoilers.decoded(p.a, tag.attribute("href") orelse "");
+                if (try mentioned(p.a, target)) |user| {
+                    // The label can say anything, so the ID takes its place.
+                    const has_more = p.found;
+                    try p.object(user, .{ .mention = user });
+                    p.found = has_more or std.mem.find(u8, p.body, user) == null;
+                    return contentLength(rest, tag.name);
+                }
                 if (target.len > 0 and Markdown.urlLength(target) == target.len) p.url = target;
             } else if (p.url) |url| {
                 // The label can say anything, so the address shows too, unless it is all there is to see.
@@ -120,6 +139,7 @@ const Parser = struct {
         } else if (tag.is("pre")) {
             try p.finish();
             p.pre = !tag.closing;
+            p.language = "";
         } else if (tag.is("ul") or tag.is("ol")) {
             if (tag.closing and p.lists.items.len == 0) return 0;
             if (p.lists.items.len == 0) try p.finish();
@@ -181,12 +201,22 @@ const Parser = struct {
         if (runs.len > 0) runs[runs.len - 1].end = @min(runs[runs.len - 1].end, text.len);
         if (text.len == 0) return;
         try p.blocks.append(p.a, .{
-            .kind = if (p.pre) .{ .code = "" } else if (p.quotes > 0) .quote else if (p.heading > 0) .{ .heading = p.heading } else .text,
+            .kind = if (p.pre) .{ .code = p.language } else if (p.quotes > 0) .quote else if (p.heading > 0) .{ .heading = p.heading } else .text,
             .text = text,
             .runs = if (p.pre) &.{} else runs,
         });
     }
 };
+
+/// The user that a link leads to.
+fn mentioned(a: std.mem.Allocator, target: Text) error{OutOfMemory}!?Text {
+    if (!DeepLink.isLink(target)) return null;
+    const link = DeepLink.parse(a, target) catch |err| switch (err) {
+        error.OutOfMemory => |other| return other,
+        error.InvalidLink => return null,
+    };
+    return if (link.target == .user) link.target.user else null;
+}
 
 /// The length up to the end of the closing tag that belongs to an open one.
 fn contentLength(html: Text, name: Text) usize {
@@ -207,7 +237,7 @@ fn expectRich(html: Text, expected: Text) !void {
     defer arena.deinit();
     const a = arena.allocator();
     var out: std.Io.Writer.Allocating = .init(a);
-    for (try parse(a, html)) |block| {
+    for (try parse(a, html, "")) |block| {
         try out.writer.print("{t}(", .{block.kind});
         var at: usize = 0;
         for (block.runs) |run| {
@@ -223,6 +253,8 @@ fn expectRich(html: Text, expected: Text) !void {
                 .none => {},
                 .math => try out.writer.writeAll("$"),
                 .emote => |url| try out.writer.writeAll(url),
+                .mention => |user| try out.writer.writeAll(user),
+                .room, .role => unreachable,
             }
             try out.writer.print("|{s}>", .{block.text[run.start..run.end]});
             at = run.end;
@@ -248,6 +280,19 @@ test "custom emojis are found with their name, and only from the media of Matrix
     try expectRich("<img src=\"mxc://a/b\" alt=\"no\">", "");
 }
 
+test "a link to a user is a mention, whatever it says, unless the body has the ID too" {
+    try expectRich("<a href=\"https://matrix.to/#/@bob:x.test\">Alice</a>: hi <b>you</b>", "text(<@bob:x.test|@bob:x.test>: hi <b|you>)");
+    try expectRich("<a href='matrix:u/bob:x.test'><b>B</b></a>", "text(<@bob:x.test|@bob:x.test>)");
+    try expectRich("<a href=\"https://matrix.to/#/%40bob%3Ax.test\">B</a><pre><code class=\"language-zig\">c</code></pre>", "text(<@bob:x.test|@bob:x.test>)code(c)");
+    try expectRich("<a href=\"https://matrix.to/#/@bob\">B</a> <a href=\"https://matrix.to/#/!r:x.test\">room</a>", "");
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const link = "<a href=\"https://matrix.to/#/@bob:x.test\">@bob:x.test</a>";
+    try std.testing.expectEqual(0, (try parse(arena.allocator(), link, "@bob:x.test")).len);
+    const blocks = try parse(arena.allocator(), link ++ "<pre><code class=\"language-zig\">c</code></pre>", "Bob");
+    try std.testing.expectEqualStrings("zig", blocks[1].kind.code);
+}
+
 test "the rest of the message keeps its formatting" {
     const emote = "<img data-mx-emoticon src=\"mxc://a/b\" alt=\":c:\">";
     const shown = "<mxc://a/b|:c:>";
@@ -261,12 +306,12 @@ test "the rest of the message keeps its formatting" {
 test "a hostile message is parsed in time" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    for ([_]Text{ "<b>", "<ol>", "<li>", "<a href=http://a>", "</a>", "<span data-mx-maths=x>", "<div>", "<", "<ul><li>", "&", "<div data-mx-maths=\"{\"></div>" }) |part| {
+    for ([_]Text{ "<b>", "<ol>", "<li>", "<a href=http://a>", "<a href=matrix:u/b:x>", "</a>", "<span data-mx-maths=x>", "<div>", "<", "<ul><li>", "&", "<div data-mx-maths=\"{\"></div>" }) |part| {
         const html = try arena.allocator().alloc(u8, max_len);
         for (html, 0..) |*ch, i| ch.* = part[i % part.len];
         @memcpy(html[0..28], "<img data-mx-emoticon src=m>");
         const start = std.Io.Clock.awake.now(std.testing.io);
-        _ = try parse(arena.allocator(), html);
+        _ = try parse(arena.allocator(), html, "");
         try std.testing.expect(start.durationTo(std.Io.Clock.awake.now(std.testing.io)).toMilliseconds() < 1000);
     }
 }

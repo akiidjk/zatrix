@@ -412,11 +412,57 @@ test "a room is dragged to other sections and back, and a heading to another pla
     try wait(&app, quiet);
     try expect(!synced(&app, other).favourite and synced(&app, other).tags.len == 0);
 
+    // The name that the user gave is not translated, even when the app has such a text.
+    app.state.workspace.settings.language = .it;
+    app.frame();
+    try expect(listed(&app, "Stanze") != null and listed(&app, "Work") != null and listed(&app, "Lavoro") == null);
+    app.state.workspace.settings.language = .en;
+    app.frame();
+
     try expect(listed(&app, "Rooms").?.y < listed(&app, "Work").?.y);
     try grab(&app, "Work");
     try carry(&app, "Rooms");
     letGo(&app);
     try expect(listed(&app, "Rooms").?.y > listed(&app, "Work").?.y);
+}
+
+test "an empty section says so and takes a room, and stays when its last room leaves" {
+    var app: App = undefined;
+    try start(&app);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const hint = "No rooms yet. Drag one here.";
+    try expect(ws.settings.sections.create("u.Work"));
+    app.frame();
+    try expect(listed(&app, hint).?.y > listed(&app, "Work").?.y);
+    // The others say what they are for, and those that only sort rooms are not there.
+    try expect(listed(&app, "No direct messages yet") != null);
+    try expect(listed(&app, "Favourites") == null and listed(&app, "Low priority") == null);
+    // Folded, it is only a heading. Nothing empty is in what a search found.
+    try app.click("Work");
+    try expect(listed(&app, "Work") != null and listed(&app, hint) == null);
+    try app.click("Work");
+    ws.query.set("aard");
+    app.frame();
+    try expect(listed(&app, "Work") == null and listed(&app, "Direct messages") == null and listed(&app, "Aardvark") != null);
+    ws.query.set("");
+    app.frame();
+
+    try grab(&app, "Aardvark");
+    try carry(&app, hint);
+    try expect(isMarked(&app, hint) and isMarked(&app, "Work"));
+    letGo(&app);
+    try expect(listed(&app, hint) == null and listed(&app, "Aardvark").?.y > listed(&app, "Work").?.y);
+    try wait(&app, quiet);
+
+    // This one comes from another device.
+    try setAccountData(&app, "user/%40alice%3Amatrix.test/rooms/%21room%3Amatrix.test/tags/u.Plans", "{}");
+    try app.waitText("Plans");
+    try expect(!ws.settings.sections.isCreated("u.Plans"));
+    try menu(&app, "Zebra");
+    try app.click("Favourited");
+    try wait(&app, quiet);
+    try expect(listed(&app, "Plans") != null and listed(&app, hint) != null);
 }
 
 test "a row has its menu and its notifications at hand under the pointer, also in a compact list" {
@@ -430,8 +476,9 @@ test "a row has its menu and its notifications at hand under the pointer, also i
     const more = if (std.mem.eql(u8, ws.selected.?, other)) "More about Zebra" else "More about Aardvark";
     var heights: [2]f32 = undefined;
     for ([_]bool{ false, true }, &heights) |compact, *height| {
-        if (compact) try app.clickLabel("Compact list");
-        try expectEqual(compact, ws.settings.compact_sidebar);
+        ws.settings.compact_sidebar = compact;
+        // The button that was clicked last would stay in view.
+        t.ctx.focus = 0;
         t.moveTo(700, 5);
         app.frame();
         height.* = listed(&app, "Zebra").?.y - listed(&app, "Aardvark").?.y;

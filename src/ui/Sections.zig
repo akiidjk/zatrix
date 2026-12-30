@@ -56,6 +56,11 @@ pub const Section = struct {
         return if (self.kind == .custom) design.clip(Rooms.tagName(self.tag)) else self.kind.label();
     }
 
+    /// What to show. The name that a user gave is not a text of the app.
+    pub fn title(self: Section, sys: design.System) Text {
+        return if (self.kind == .custom) self.label() else sys.tr(self.label());
+    }
+
     /// Never 0. The names of the tags are account data, so the settings do not keep them.
     fn hash(self: Section) u32 {
         var hasher: std.hash.Wyhash = .init(0);

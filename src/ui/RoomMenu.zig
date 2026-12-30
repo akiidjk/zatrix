@@ -146,7 +146,7 @@ pub fn view(self: *RoomMenu, c: *ui.Context, sys: design.System, data: Data) ?Ch
     const note: ?Text = switch (self.page) {
         .leave => if (space != null) sys.t("You stay in its rooms.") else sys.t("You may need an invite to come back."),
         // It can have several tags and still is in one place.
-        .section => sys.fmt(c, "Now in {s}", .{sys.tr(Sections.Section.of(room.?).label())}),
+        .section => sys.fmt(c, "Now in {s}", .{Sections.Section.of(room.?).title(sys)}),
         else => null,
     };
     const it = design.menu(c, sys, "room-menu", self.at, design.clip(title), note, drawn);

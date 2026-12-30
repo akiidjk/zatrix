@@ -474,6 +474,63 @@ test "every emoji is a reaction away, by name, with a skin tone, and the last on
     try std.testing.expect(!t.hasText("🏳️‍🌈"));
 }
 
+test "the emojis used most come first in the menu and the picker, from every device and after a restart" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const t = &app.tester;
+    const picker = &app.state.workspace.message_actions.picker;
+    const key = "user/%40alice%3Amatrix.test/account_data/io.element.recent_emoji";
+    const firsts = struct {
+        fn are(p: *const @TypeOf(picker.*), wanted: []const Text) bool {
+            var buffer: [6]u16 = undefined;
+            const all = @import("ui/Emoji.zig").all();
+            for (wanted, p.frequent(&buffer)[0..wanted.len]) |text, id| if (!std.mem.eql(u8, text, all[id].text)) return false;
+            return true;
+        }
+    };
+    // Nothing was used yet.
+    try std.testing.expect(firsts.are(picker, &.{ "👍", "👎", "❤️" }));
+
+    {
+        // What another client of the user wrote, with one that cannot be shown here.
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        const a = app.hub.arena.allocator();
+        try app.hub.account_data.put(a, key, try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"recent_emoji\":[[\"🚀\",1],[\":odd:\",9],[\"🎉\",4]],\"more\":true}", .{}));
+    }
+    for (0..4000) |_| {
+        app.frame();
+        if (picker.account_hash != 0) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.NoList;
+    try std.testing.expect(firsts.are(picker, &.{ "🎉", "🚀", "👍" }));
+
+    try app.actions("from bob");
+    app.hub.hold_target = "/account_data/io.element.recent_emoji";
+    app.hub.hold_request.store(true, .release);
+    defer app.hub.hold_request.store(false, .release);
+    try app.click("🚀");
+    // At once, before the server knows.
+    try std.testing.expect(firsts.are(picker, &.{ "🚀", "🎉" }));
+    app.hub.hold_request.store(false, .release);
+    try app.waitRequests("PUT /_matrix/client/v3/user/%40alice%3Amatrix.test/account_data/io.element.recent_emoji", 1);
+    const stored = blk: {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        break :blk try std.json.Stringify.valueAlloc(app.hub.arena.allocator(), app.hub.account_data.get(key).?, .{});
+    };
+    try std.testing.expectEqualStrings("{\"recent_emoji\":[[\"🚀\",2],[\":odd:\",9],[\"🎉\",4]],\"more\":true}", stored);
+    // The one that was used more often is first again, as on every other device.
+    for (0..4000) |_| {
+        app.frame();
+        if (firsts.are(picker, &.{ "🎉", "🚀" })) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.NotCounted;
+    try app.actions("from bob");
+    try std.testing.expect(t.findText("🎉").?.x < t.findText("👍").?.x);
+}
+
 test "the composer inserts an emoji at the caret, in the room and in a thread" {
     for ([_]f32{ 1160, 600 }) |width| {
         var app: App = undefined;
@@ -496,7 +553,7 @@ test "the composer inserts an emoji at the caret, in the room and in a thread" {
         app.frame();
         try std.testing.expectEqualStrings("a🎉😄cb", app.draft(plain).text());
         if (width < 780) continue;
-        try app.act("from bob", "Reply in thread");
+        try app.act("from bob", "Create thread");
         // The composer of the panel comes after the one of the room.
         var button: ?ui.Rect = null;
         for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, "Insert emoji")) {
@@ -555,6 +612,87 @@ test "what the user does shows before the server knows, and follows every change
     try std.testing.expect(!app.tester.hasText(pill));
     try app.waitRequests("/redact/", 1);
     try app.waitGone(pill);
+}
+
+test "a reaction that was added, removed and added again before the server answered counts once" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const pill = "👍 1";
+    app.hub.hold_target = "/send/m.reaction/";
+    app.hub.hold_request.store(true, .release);
+    defer app.hub.hold_request.store(false, .release);
+    try app.act("from bob", "Add reaction");
+    try app.click("👍");
+    try app.click(pill);
+    try std.testing.expect(!app.tester.hasText(pill));
+    // The pill is gone, so it comes from the menu again.
+    try app.act("from bob", "Add reaction");
+    try app.click("👍");
+    try std.testing.expect(app.tester.hasText(pill));
+    app.hub.hold_request.store(false, .release);
+    try app.settled();
+    try std.testing.expectEqual(1, app.shown(pill));
+    try std.testing.expectEqual(1, app.hub.count("/send/m.reaction/"));
+    try std.testing.expectEqual(0, app.hub.count("/redact/"));
+
+    // Now each change waits for the one before, and the server has to end with one reaction.
+    app.hub.hold_target = "/redact/";
+    app.hub.hold_request.store(true, .release);
+    try app.click(pill);
+    try app.act("from bob", "Add reaction");
+    try app.click("👍");
+    try std.testing.expect(app.tester.hasText(pill));
+    app.hub.hold_request.store(false, .release);
+    try app.waitRequests("/send/m.reaction/", 2);
+    try app.waitRequests("/redact/", 1);
+    try app.synced("from bob");
+    const reactions = struct {
+        fn of(a: *App) []const Inbox.Reaction {
+            return a.state.workspace.reader.messages.items[0].reactions;
+        }
+    }.of;
+    for (0..4000) |_| {
+        app.tester.settle(0.05);
+        const now = reactions(&app);
+        if (now.len == 1 and std.mem.eql(u8, now[0].own_event_id orelse "", "$event3")) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.NoReaction;
+    try std.testing.expect(reactions(&app)[0].count == 1 and reactions(&app)[0].reacted_by_me);
+    try std.testing.expectEqual(1, app.shown(pill));
+    try std.testing.expect(!app.tester.hasText("Message deleted"));
+}
+
+test "deleted reactions leave no line in an encrypted room, and deleted messages do without a word about keys" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const cipher = "{\"algorithm\":\"m.megolm.v1.aes-sha2\",\"ciphertext\":\"x\",\"session_id\":\"s\"";
+    const target = ",\"m.relates_to\":{\"rel_type\":\"m.annotation\",\"event_id\":\"$event1\",\"key\":\"👍\"}}";
+    try app.hub.receive(secret, bob, "m.room.encrypted", cipher ++ "}");
+    // No device here has the key, but what it relates to is readable.
+    try app.hub.receive(secret, bob, "m.room.encrypted", cipher ++ target);
+    try app.open(secret);
+    try app.waitText("Encrypted message");
+    try std.testing.expectEqual(1, app.shown("Encrypted message"));
+    try std.testing.expect(app.tester.hasText("Unable to decrypt"));
+    for ([_]Text{ "$event1", "$event2" }) |id| {
+        try app.hub.receive(secret, bob, "m.room.redaction", try std.fmt.allocPrint(app.hub.arena.allocator(), "{{\"redacts\":\"{s}\"}}", .{id}));
+    }
+    try app.waitText("Message deleted");
+    try std.testing.expect(!app.tester.hasText("Unable to decrypt"));
+
+    // These come without content. Only the first is known to be a message, as somebody answered it.
+    for ([_]Text{ "$gone1", "$gone2" }) |id| {
+        try app.receiveEvent(secret, id, try std.fmt.allocPrint(app.hub.arena.allocator(), "{{\"type\":\"m.room.encrypted\",\"sender\":\"" ++ bob ++ "\",\"event_id\":\"{s}\",\"origin_server_ts\":1,\"content\":{{}},\"unsigned\":{{\"redacted_because\":{{}}}}}}", .{id}));
+    }
+    try app.hub.receive(secret, bob, "m.room.encrypted", cipher ++ ",\"m.relates_to\":{\"m.in_reply_to\":{\"event_id\":\"$gone1\"}}}");
+    try app.waitText("Encrypted message");
+    const messages = app.state.workspace.reader.messages.items;
+    try std.testing.expectEqual(3, messages.len);
+    try std.testing.expectEqualStrings("$event1", messages[0].event_id.?);
+    try std.testing.expectEqualStrings("$gone1", messages[1].event_id.?);
+    for (messages[0..2]) |m| try std.testing.expect(m.redacted and m.decrypt_error == null);
 }
 
 test "an edit shows at once, and the old text returns when it fails" {
@@ -661,7 +799,7 @@ test "a failed thread message offers Retry, also where its thread is not shown" 
         try app.start(width);
         defer app.deinit();
         app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway" };
-        try app.act("from bob", "Reply in thread");
+        try app.act("from bob", "Create thread");
         if (width > 1000) try app.waitText("No replies loaded.");
         app.enter("lost");
         try app.waitText("Could not send to thread: server error");
@@ -755,7 +893,7 @@ test "a thread starts from a message, and the panel composer writes into it" {
     try app.start(1160);
     defer app.deinit();
     app.draft(plain).set("room draft");
-    try app.act("from bob", "Reply in thread");
+    try app.act("from bob", "Create thread");
     try app.waitText("No replies loaded.");
     app.enter("first");
     const first = try app.sent(2);
@@ -781,7 +919,7 @@ test "with the thread panel open, Escape closes only the suggestions of the room
     var app: App = undefined;
     try app.start(1160);
     defer app.deinit();
-    try app.act("from bob", "Reply in thread");
+    try app.act("from bob", "Create thread");
     try app.waitText("No replies loaded.");
     const workspace = &app.state.workspace;
     app.draft(plain).focus();
@@ -798,7 +936,7 @@ test "a narrow window writes in threads from the room composer" {
     var app: App = undefined;
     try app.start(600);
     defer app.deinit();
-    try app.act("from bob", "Reply in thread");
+    try app.act("from bob", "Create thread");
     try std.testing.expect(app.tester.hasText("Replying in thread"));
     app.enter("narrow");
     try App.expectContains(try app.sent(2), "\"rel_type\":\"m.thread\",\"event_id\":\"$event0\"");
@@ -825,7 +963,7 @@ test "the pointer over a message shows its actions without moving anything" {
         const rect = app.tester.findText("from bob").?;
         app.tester.secondaryClick(rect.x + 2, rect.y + 2);
         app.frame();
-        try std.testing.expect(app.tester.hasText("Reply in thread"));
+        try std.testing.expect(app.tester.hasText("Create thread"));
     }
 }
 
@@ -953,17 +1091,20 @@ test "a message is forwarded from the thread panel, by the bar and by the menu" 
     var app: App = undefined;
     try app.start(1160);
     defer app.deinit();
-    try app.act("from bob", "Reply in thread");
+    try app.act("from bob", "Create thread");
     app.enter("in thread");
     _ = try app.sent(2);
+    // The room shows the last answer of a thread, so this one is only in the panel.
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"later\",\"m.relates_to\":{\"rel_type\":\"m.thread\",\"event_id\":\"$event0\"}}");
+    try app.waitText("2 replies");
     try app.synced("in thread");
     try app.useTool("in thread", "Forward message");
     app.enter("other");
-    try App.expectContains(try app.sent(3), "\"body\":\"in thread\"");
+    try App.expectContains(try app.sent(4), "\"body\":\"in thread\"");
     try app.act("in thread", "Forward");
     app.enter("other");
-    try App.expectContains(try app.sent(4), "\"body\":\"in thread\"");
-    try std.testing.expectEqualStrings(other, app.hub.events.items[3].room);
+    try App.expectContains(try app.sent(5), "\"body\":\"in thread\"");
+    try std.testing.expectEqualStrings(other, app.hub.events.items[4].room);
 }
 
 test "the actions of a message whose top is scrolled out stay in view, and close its menu" {
@@ -1161,7 +1302,7 @@ test "actions are reachable by keyboard focus" {
     try std.testing.expect(app.tester.hasText("···"));
     app.tester.key(.enter);
     app.frame();
-    try std.testing.expect(app.tester.hasText("Reply in thread"));
+    try std.testing.expect(app.tester.hasText("Create thread"));
 }
 
 test "an encrypted room without encryption offers no reply, but can delete" {
@@ -1268,7 +1409,7 @@ test "message text is selected by a drag or a double-click and copied, in the ro
 
     for ([_]bool{ false, true }) |in_panel| {
         if (in_panel) {
-            try app.act(body, "Reply in thread");
+            try app.act(body, "Create thread");
             try app.waitText("No replies loaded.");
         }
         const size: f32 = if (in_panel) 12 else 14;
@@ -1343,7 +1484,7 @@ test "controls over and beside a message neither select nor lose their clicks" {
     try std.testing.expectEqualStrings("see", t.ctx.selection.text.items);
     t.secondaryClick(at.x + 6, at.y);
     app.frame();
-    try std.testing.expect(t.hasText("Reply in thread"));
+    try std.testing.expect(t.hasText("Create thread"));
     try std.testing.expectEqualStrings("see", t.ctx.selection.text.items);
     try app.click("Add reaction");
     try app.click("👍");
@@ -1624,6 +1765,31 @@ test "the file of an attachment is not read by the view, and a folder is no file
     // It is taken over in a later frame.
     try std.testing.expect(workspace.staged_attachment.?.loading != null and workspace.staged_attachment.?.picture == null);
     try std.testing.expect(!workspace.stageAttachment(io, root));
+}
+
+test "a picture that is sent as a document is a file with its bytes, and nothing shows it" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    // A PNG only by its name and its first bytes.
+    const bytes = "\x89PNG\r\n\x1a\nnot really";
+    try app.tmp.dir.writeFile(io, .{ .sub_path = "scan.png", .data = bytes });
+    const path = try app.tmp.dir.realPathFileAlloc(io, "scan.png", gpa);
+    defer gpa.free(path);
+    try std.testing.expect(ws.stageAs(io, path, .document));
+    try std.testing.expect(ws.staged_attachment.?.loading == null and ws.staged_attachment.?.preview() == null);
+    app.draft(plain).focus();
+    app.frame();
+    app.tester.key(.enter);
+    app.frame();
+    const sent = try app.sent(2);
+    try App.expectContains(sent, "\"msgtype\":\"m.file\"");
+    try App.expectContains(sent, "\"mimetype\":\"image/png\"");
+    try std.testing.expect(std.mem.find(u8, sent, "\"w\":") == null and std.mem.find(u8, sent, "thumbnail") == null);
+    // By its type, it is a picture.
+    try std.testing.expect(ws.stageAttachment(io, path));
+    try std.testing.expectEqual(.image, ws.staged_attachment.?.msgtype);
 }
 
 const waiting_picture = "Sending when the picture is ready";

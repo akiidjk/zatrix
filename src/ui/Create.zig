@@ -30,6 +30,8 @@ is_open: bool = false,
 kind: Kind = .room,
 /// Where a new room or the added ones go. Null is no Space.
 space: ?[]u8 = null,
+/// The tag of the user's own section that a new room goes into.
+section: ?[]u8 = null,
 name: ui.TextBuffer = .{},
 topic: ui.TextBuffer = .{},
 address: ui.TextBuffer = .{},
@@ -65,6 +67,7 @@ pub const Env = struct {
 pub fn deinit(self: *Create) void {
     for (self.buffers()) |buffer| buffer.deinit();
     if (self.space) |id| gpa.free(id);
+    if (self.section) |tag| gpa.free(tag);
     if (self.made) |id| gpa.free(id);
     if (self.picture) |path| gpa.free(path);
     self.uploads.deinit(gpa);
@@ -82,6 +85,8 @@ pub fn open(self: *Create, c: *ui.Context, kind: Kind, space: ?Text) void {
         const copy = if (space) |id| gpa.dupe(u8, id) catch return else null;
         if (self.space) |id| gpa.free(id);
         self.space = copy;
+        if (self.section) |tag| gpa.free(tag);
+        self.section = null;
         for (self.buffers()) |buffer| buffer.set("");
         self.kind = kind;
         self.access = if ((kind == .room or kind == .call) and space != null) .spaces else .invite;
@@ -94,6 +99,13 @@ pub fn open(self: *Create, c: *ui.Context, kind: Kind, space: ?Text) void {
     }
     self.is_open = true;
     if (self.kind == .join) self.address.focus() else self.name.focus();
+}
+
+/// Opens the form for a room in one of the user's own sections.
+pub fn openIn(self: *Create, c: *ui.Context, tag: Text) void {
+    const is_free = self.running == null;
+    self.open(c, .room, null);
+    if (is_free) self.section = gpa.dupe(u8, tag) catch null;
 }
 
 /// Opens the form for the room of a link. The user still has to confirm it.
@@ -164,6 +176,10 @@ pub fn complete(self: *Create, worker: *Inbox.Worker, action: *const Inbox.Actio
     if (self.kind == .room or self.kind == .call) if (self.space) |space| {
         self.linking = worker.submit(.{ .link_child = .{ .space_id = space, .room_id = id, .linked = true } });
         if (self.linking == null) result = .{ .unlinked = .{ .room = id, .kind = .internal } };
+    };
+    // A refused one leaves the room among the others, where it can be moved.
+    if (self.kind == .room) if (self.section) |tag| {
+        _ = worker.submit(.{ .set_tag = .{ .room_id = id, .tag = tag, .on = true } });
     };
     return result;
 }

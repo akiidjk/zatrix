@@ -22,6 +22,7 @@ pub const Choices = struct {
         next.look.font_scale = if (std.math.isFinite(scale)) std.math.clamp(scale, 0.85, 1.25) else 1;
         next.app.notification_mode = @min(next.app.notification_mode, 2);
         next.app.sections = next.app.sections.valid();
+        next.app.sidebars = next.app.sidebars.valid();
         return next;
     }
 };
@@ -140,6 +141,7 @@ test "choices last until the next start, and nothing understood or unreadable in
     now.app.show_typing = false;
     now.app.compact_sidebar = true;
     now.app.list_filters = false;
+    now.app.sidebars = .{ .list = 333, .panel = 444, .is_list_hidden = true };
     try std.testing.expect(now.app.sections.create("u.Work"));
     now.app.sections.order = .{ .rooms, .custom, .favourites, .direct };
     now.app.sections.toggle(.{ .kind = .custom, .tag = "u.work" });
@@ -152,9 +154,10 @@ test "choices last until the next start, and nothing understood or unreadable in
     try std.testing.expectEqualDeep(now, second.load(io, root));
 
     // Of an older or newer version, or edited by hand.
-    try tmp.dir.writeFile(io, .{ .sub_path = "zatrix/settings.json", .data = "{\"theme\":99,\"new\":1,\"look\":{\"font_scale\":40,\"accent_swatch\":77},\"app\":{\"notification_mode\":9}}" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "zatrix/settings.json", .data = "{\"theme\":99,\"new\":1,\"look\":{\"font_scale\":40,\"accent_swatch\":77},\"app\":{\"notification_mode\":9,\"sidebars\":{\"list\":1,\"panel\":60000}}}" });
     const fixed = second.load(io, root);
     try std.testing.expect(fixed.theme == 0 and fixed.look.accent_swatch == 0 and fixed.look.font_scale == 1.25 and fixed.app.notification_mode == 2);
+    try std.testing.expect(fixed.app.sidebars.list == 200 and fixed.app.sidebars.panel == 640);
     for ([_]Text{ "{\"theme\":-1}", "{\"look\":{\"density\":\"odd\",\"chat\":[]},\"app\":null}", "", "{", "[]" }) |damaged| {
         try tmp.dir.writeFile(io, .{ .sub_path = "zatrix/settings.json", .data = damaged });
         try std.testing.expectEqualDeep(Choices{}, second.load(io, root));

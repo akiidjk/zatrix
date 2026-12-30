@@ -35,6 +35,7 @@ const CallOverlay = @import("ui/CallOverlay.zig");
 const CallCard = @import("ui/CallCard.zig");
 const Rtc = @import("calls/RtcIntegration.zig");
 const Avatars = @import("ui/Avatars.zig");
+const ContextMenu = @import("ui/ContextMenu.zig");
 const Dropdown = @import("ui/Dropdown.zig");
 const Invite = @import("ui/Invite.zig");
 const PeopleSearch = @import("ui/PeopleSearch.zig");
@@ -48,9 +49,12 @@ const LongList = @import("ui/LongList.zig");
 const Sections = @import("ui/Sections.zig");
 const Section = Sections.Section;
 const Profile = @import("ui/Profile.zig");
+const PackEditor = @import("ui/PackEditor.zig");
 const OnboardingEmpty = @import("ui/OnboardingEmpty.zig");
 const Home = @import("ui/Home.zig");
 const Settings = @import("ui/Settings.zig");
+const Sidebars = @import("ui/Sidebars.zig");
+const shortcuts = @import("shortcuts.zig");
 const EncryptionSetup = @import("ui/EncryptionSetup.zig");
 const Devices = @import("ui/Devices.zig");
 const OwnDevices = @import("ui/OwnDevices.zig");
@@ -63,6 +67,7 @@ const Verification = @import("ui/Verification.zig");
 const LinkDevice = @import("ui/LinkDevice.zig");
 const Notifications = @import("ui/Notifications.zig");
 const NotificationsPage = @import("ui/NotificationsPage.zig");
+const Mentions = @import("ui/Mentions.zig");
 const MessageActions = @import("ui/MessageActions.zig");
 const Tray = @import("ui/Tray.zig");
 const MessageText = @import("ui/MessageText.zig");
@@ -401,6 +406,9 @@ last_space_room: std.StringHashMapUnmanaged([]u8) = .empty,
 side_panel_open: bool = false,
 /// The same panel as a page over the conversation, in a window too narrow for both.
 side_page: bool = false,
+sidebars: Sidebars = .{},
+/// A combination of keys pressed one of the buttons at the composer, which are drawn later in the frame.
+pressed: ?shortcuts.Action = null,
 /// How wide the messages can be, as of the last frame.
 column_w: f32 = std.math.floatMax(f32),
 side_panel_tab: SideTab = .details,
@@ -491,6 +499,8 @@ create: Create = .{},
 room_menu: RoomMenu = .{},
 /// The dialog for a new section of the room list.
 sections: Sections = .{},
+/// During a drag, how far the list was moved to make up for the sections that are only there then.
+drag_shift: ?f32 = null,
 /// The room whose row had the keyboard last, by `Dragged.payloadOf`. Dialogs give it back.
 list_focus: u64 = 0,
 create_menu: CreateMenu = .{},
@@ -516,6 +526,7 @@ manage_tab: ?Moderation.FullTab = null,
 /// What `moderation` is about, by the hash of its ID.
 managed: u64 = 0,
 profile: Profile = .{},
+pack_editor: PackEditor = .{},
 transfers: std.ArrayList(Transfer) = .empty,
 /// Pictures that were loaded without being asked for, by the hash of their cache key.
 /// True once loaded: if the cache forgets such a picture, it may load again after it left the view.
@@ -577,6 +588,9 @@ fn roomStateEntryAlloc(self: *Workspace, room_id: Text) !*RoomState {
     try self.room_states.put(gpa, key, .{});
     return self.room_states.getPtr(key).?;
 }
+
+/// In place of the root for the draft of a thread that has none yet. An event ID starts with `$`.
+const new_thread = "new";
 
 /// Thread drafts live with the room drafts, so sign-out purges them alike.
 fn threadDraft(self: *Workspace, room_id: Text, root: Text) !struct { draft: *Draft, key: Text } {
@@ -843,9 +857,14 @@ fn attachRefusal(self: *const Workspace) ?Text {
     return if (att.voice != null) self.t("Send or remove the voice message first.") else null;
 }
 
-/// Stages a local file for sending with the composer. Headless-testable seam used by
-/// the attach button, drag-and-drop handler, and tests.
+/// Stages a local file for sending with the composer, as what its name says it is. Headless-testable
+/// seam used by the attach button, drag-and-drop handler, and tests.
 pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
+    return self.stageAs(io, path, .by_type);
+}
+
+/// A `document` is a file like any other, also if it is a picture: nothing is shown or read of it.
+pub fn stageAs(self: *Workspace, io: std.Io, path: Text, as: enum { by_type, document }) bool {
     if (self.attachRefusal()) |text| {
         self.setStagedNotice(text);
         return false;
@@ -863,7 +882,8 @@ pub fn stageAttachment(self: *Workspace, io: std.Io, path: Text) bool {
     errdefer gpa.free(path_copy);
     const name_copy = gpa.dupe(u8, std.fs.path.basename(trimmed)) catch return false;
     errdefer gpa.free(name_copy);
-    const inferred = ImageCache.inferAttachment(trimmed);
+    var inferred = ImageCache.inferAttachment(trimmed);
+    if (as == .document) inferred.msgtype = .file;
     self.clearStagedAttachment();
     self.staged_attachment = .{
         .path = path_copy,
@@ -1067,18 +1087,19 @@ fn openSaveDialogAndSave(self: *Workspace, source: matrix.media_events.Source, f
     _ = self.requestSaveMedia(source, path, filename, true);
 }
 
-fn openAttachDialog(self: *Workspace, io: std.Io) void {
+fn openAttachDialog(self: *Workspace, io: std.Io, is_document: bool) void {
     const picked = nanoui.dialog.open(gpa, .{
-        .title = self.t("Attach file"),
+        .title = if (is_document) self.t("Attach a document") else self.t("Attach a photo or video"),
         .files = true,
         .multiple = false,
+        .filters = if (is_document) &.{} else &.{.{ .name = self.t("Photos and videos"), .extensions = ImageCache.picture_extensions }},
     }) catch {
         self.setStagedNotice(self.t("The dialog to open files is not available on this system."));
         return;
     };
     const paths = picked orelse return;
     defer nanoui.dialog.freePaths(gpa, paths);
-    if (paths.len > 0) _ = self.stageAttachment(io, paths[0]);
+    if (paths.len > 0) _ = self.stageAs(io, paths[0], if (is_document) .document else .by_type);
 }
 
 /// Sends the currently staged attachment for `room`, using `caption` if non-empty.
@@ -1124,6 +1145,10 @@ fn upload(self: *Workspace, room: Inbox.Room, att: ImageCache.StagedAttachment, 
         const trimmed = std.mem.trim(u8, cap, " \t\r\n");
         break :blk if (trimmed.len > 0) trimmed else null;
     } else null;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    // Left out if there is no memory for it, as the file matters more.
+    const called: Mentions.Called = if (clean_caption) |text| Mentions.called(arena.allocator(), self.peopleIn(arena.allocator(), room, ""), text, "") catch .{} else .{};
     const id = self.worker.submit(.{ .send_media = .{
         .room_id = room.id,
         .path = att.path,
@@ -1131,6 +1156,7 @@ fn upload(self: *Workspace, room: Inbox.Room, att: ImageCache.StagedAttachment, 
         .msgtype = att.msgtype,
         .content_type = att.content_type,
         .caption = clean_caption,
+        .mentions = called.user_ids,
         .width = att.width,
         .height = att.height,
         .duration_ms = if (att.voice) |voice| voice.duration_ms else att.duration_ms,
@@ -1140,6 +1166,13 @@ fn upload(self: *Workspace, room: Inbox.Room, att: ImageCache.StagedAttachment, 
     self.trackTransfer(id, .upload, att.filename, null, .ofRoom(room.id));
     self.unmark(room.id);
     return id;
+}
+
+/// Whom a text to this room can mention. Only the open room has roles.
+fn peopleIn(self: *Workspace, a: std.mem.Allocator, room: Inbox.Room, me: Text) Mentions.People {
+    const found = self.moderation.state();
+    const is_open = if (found) |state| std.mem.eql(u8, state.room_id, room.id) else false;
+    return .of(a, room.members, me, if (is_open) found else null, &self.message_actions.open_user);
 }
 
 fn sendSticker(self: *Workspace, room: Inbox.Room, image: Inbox.Emotes.Image) void {
@@ -1185,14 +1218,9 @@ fn sendTyped(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, dra
         return;
     };
     switch (parsed) {
-        .message => |typed| {
-            var message = typed;
-            // What a command wrote stays as it is.
-            if (message.style.html == null) message.style.html = Markdown.author(c.alloc(), message.body, Inbox.Emotes.emojis(c.alloc(), &.{ self.worker.rooms.packs, room.packs }) catch &.{}, message.style.msgtype == .emote) catch null;
-            self.send_error = !self.echoes.send(io, &self.worker, room.id, message);
+        .message => |message| {
+            self.send_error = !self.sendMessage(c, io, room, message);
             if (self.send_error) return;
-            self.follow_sent = true;
-            self.unmark(room.id);
         },
         .request => |request| {
             const id = self.submitFrom(.ofRoom(room.id), request) orelse return self.setStagedNotice(self.t("Could not start the command."));
@@ -1216,6 +1244,34 @@ fn sendTyped(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, dra
     draft.buffer.set("");
     self.clearLocalTyping(room.id);
     self.setStagedNotice(null);
+}
+
+fn sendMessage(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, typed: Echoes.Outgoing) bool {
+    var message = typed;
+    // What a command wrote stays as it is.
+    if (self.message_actions.env) |env| message.style.mentions = (Mentions.called(c.alloc(), env.people, message.body, "") catch Mentions.Called{}).user_ids;
+    if (message.style.html == null) message.style.html = Markdown.author(c.alloc(), message.body, Inbox.Emotes.emojis(c.alloc(), &self.packsIn(c.alloc(), room)) catch &.{}, message.style.msgtype == .emote) catch null;
+    if (!self.echoes.send(io, &self.worker, room.id, message)) return false;
+    self.follow_sent = true;
+    self.unmark(room.id);
+    return true;
+}
+
+/// Shows the form that asks for the first message of a new thread.
+fn beginThread(self: *Workspace, c: *ui.Context, room_id: Text) void {
+    self.setActiveThreadRoot(null);
+    self.threads.restart(true);
+    self.openSide(c, .threads);
+    if (self.threadDraft(room_id, new_thread)) |entry| entry.draft.buffer.focus() else |_| {}
+}
+
+/// Sends the first message as any other. `ThreadView.created` says when the thread can begin.
+fn createThread(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, text: Text) void {
+    const parsed = SlashCommands.parse(c.alloc(), room.id, text) catch return;
+    self.threads.create_failed = parsed != .message or !self.sendMessage(c, io, room, parsed.message);
+    if (self.threads.create_failed) return;
+    self.threads.first = self.echoes.sent.getLast().transaction_id;
+    if (self.threadDraft(room.id, new_thread)) |entry| entry.draft.buffer.set("") else |_| {}
 }
 
 /// Takes over the picture of the attachment once it is read, also behind another page.
@@ -1290,6 +1346,13 @@ pub fn submitFrom(self: *Workspace, place: Notice.Place, request: Inbox.Action.R
     const id = self.worker.submit(request) orelse return null;
     self.action_places.put(gpa, id, place) catch {};
     return id;
+}
+
+/// The custom emojis and stickers that can be used in a room, also those of the Spaces it is in.
+fn packsIn(self: *const Workspace, a: std.mem.Allocator, room: Inbox.Room) [3][]const Inbox.Emotes.Pack {
+    var of_spaces: std.ArrayList(Inbox.Emotes.Pack) = .empty;
+    for (self.worker.rooms.spaces) |space| if (space.contains(room.id)) of_spaces.appendSlice(a, space.room.packs) catch {};
+    return .{ self.worker.rooms.packs, room.packs, of_spaces.items };
 }
 
 fn submitSilentAction(self: *Workspace, id: ?u64) void {
@@ -1390,6 +1453,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.report.deinit();
     self.source.close();
     self.profile.deinit();
+    if (c) |ctx| purgeEditId(ctx, self.pack_editor.name.last_id);
+    self.pack_editor.deinit();
     // What NanoUI drew can come from encrypted rooms. It is wiped once its sources are gone, as
     // NanoUI decodes again what is still shown, and in a new frame, which wipes the GPU's copy.
     if (c) |ctx| {
@@ -1576,7 +1641,9 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     self.attachment_notice = false;
     self.setStagedNotice(null);
     self.setActiveThreadRoot(null);
+    self.threads.roomChanged();
     self.message_actions.roomChanged();
+    self.pressed = null;
     self.moderation.roomChanged();
 }
 
@@ -1833,6 +1900,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
                 self.avatars.view(c, avatar, m.sender, initial(name), 34, sys.radius, 12);
                 avatar.end();
                 if (hit.clicked) self.moderation.open(c, m.sender);
+                if (ContextMenu.asked(c, avatar)) |at| self.moderation.person_menu.open(c, m.sender, at);
             }
             const block = ui.div(c).column().grow();
             const meta = ui.div(c).row().wFull().itemsCenter().gap(8);
@@ -1843,6 +1911,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             ui.text(c, name, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
             sender.end();
             if (sender_hit.clicked) self.moderation.open(c, m.sender);
+            if (ContextMenu.asked(c, sender)) |at| self.moderation.person_menu.open(c, m.sender, at);
             const status_label = switch (m.delivery) {
                 .synced => sys.chat.clock.time(c, m),
                 .pending => self.t("Sending…"),
@@ -1946,7 +2015,7 @@ fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, 
         } else null;
         if (target) |known| if (!known.redacted) {
             const quote = ui.div(c).maxW(320);
-            ui.text(c, design.clip(known.preview(c.alloc())), .{ .size = sys.size(.body), .color = tk.on_surface_variant, .truncate = .ellipsis });
+            MessageText.plainText(c, sys, design.clip(known.preview(c.alloc())), .{ .size = sys.size(.body), .color = tk.on_surface_variant, .truncate = .ellipsis });
             quote.end();
         };
         if (design.textLink(c, sys, sys.t("Show message"), .label)) {
@@ -2124,6 +2193,12 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
+        // Without it, the emojis are only offered in another order.
+        if (act.request == .use_emoji) {
+            act.deinit();
+            idx += 1;
+            continue;
+        }
         if (self.presence.complete(&act)) {
             any = true;
             act.deinit();
@@ -2167,7 +2242,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             idx += 1;
             continue;
         }
-        if (self.invite.complete(&act) or self.new_message.complete(&act) or self.moderation.complete(&self.worker, &act) or self.profile.complete(&self.worker, &act)) {
+        if (self.invite.complete(&act) or self.new_message.complete(&act) or self.moderation.complete(&self.worker, &act) or self.profile.complete(&self.worker, &act) or self.pack_editor.complete(&self.worker, &act)) {
             any = true;
             idx += 1;
             continue;
@@ -2264,6 +2339,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 continue;
             },
         }
+        if (outcome == .failed and act.request == .set_read_markers) self.echoes.readFailed(act.request.set_read_markers.room_id);
         if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_tag) self.echoes.tagStored(act.id) else if (act.request == .set_marked_unread) self.echoes.markStored(act.id, self.worker.syncs) else if (act.request == .update_space_children) self.echoes.childrenStored(act.id, self.worker.syncs) else if (act.request == .set_read_markers) {
             self.echoes.readStored(act.request.set_read_markers.room_id, self.worker.syncs);
         }
@@ -2557,6 +2633,7 @@ pub fn leaveView(self: *Workspace, c: *ui.Context) void {
     self.room_menu.close(c);
     self.create_menu.close(c);
     self.list_menu.close(c);
+    self.moderation.person_menu.close(c);
     self.accounts.close(c);
     self.quick_switcher_open = false;
     self.command_palette_open = false;
@@ -2625,7 +2702,7 @@ fn isModal(self: *const Workspace) bool {
 /// Whether anything does that takes the keyboard and the pointer from the conversation.
 fn isCovered(self: *const Workspace) bool {
     return self.isModal() or self.room_menu.id != null or self.create_menu.at != null or self.list_menu.at != null or self.more_menu.at != null or self.profile_card.at != null or self.accounts.at != null or
-        self.calls.is_full or self.picture_viewer.shown != null or self.playback.expanded or self.moderation.member != null;
+        self.calls.is_full or self.picture_viewer.shown != null or self.playback.expanded or self.moderation.member != null or self.moderation.person_menu.user != null;
 }
 
 /// As the shortcut does, which the menu bar of macOS takes for itself.
@@ -2723,8 +2800,13 @@ fn composerField(self: *Workspace) u64 {
 fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
     // Escape gives it up.
     if (ui.dragging(c) != null) return;
+    // A room where nobody can write has no button for it.
+    if (c.input.shortcut != null) self.pressed = null;
+    // In a call from everywhere, as nobody should have to look for it.
+    if (self.isInCall() and shortcuts.Action.mute.isPressed(c)) return self.perform(c, .mute);
     if (!self.hasDialog() and self.call_view.keys(c, &self.calls)) return;
     if (self.picture_viewer.keys(c) or self.playback.keys(c)) return;
+    if (self.moderation.person_menu.user != null and c.shortcut(.{ .key = ui.Shortcut.escape })) return self.moderation.person_menu.close(c);
     // The dialog takes Escape itself, and what was typed there is not lost to another shortcut.
     if (self.new_message.is_open or self.invite.room != null or self.create.is_open or self.sign_out.scope != null or self.verification.is_open or self.link_device.is_open or self.remove_devices.isOpen() or self.account_security.isOpen() or self.export_chat.isOpen() or self.managed_id != null or self.moderation.access != null or self.sections.isOpen() or
         self.polls.open != null or self.locations.open != null or self.report.user_id != null or self.source.is_open) return;
@@ -2762,9 +2844,14 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             self.main_view = .timeline;
             self.show_room = false;
         }
+        self.settings.sidebars.is_list_hidden = false;
         self.query.focus();
     } else if (c.shortcut(.{ .key = 'f', .cmd = true })) {
         self.openFind(c);
+    } else if (shortcuts.Action.help.isPressed(c)) {
+        self.perform(c, .help);
+    } else if (!self.isModal() and self.actPressed(c)) {
+        return;
     } else if (!self.settings.is_open and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         if (self.quick_switcher_open) {
             self.quick_switcher_open = false;
@@ -2795,6 +2882,73 @@ fn handleShortcuts(self: *Workspace, c: *ui.Context) void {
             c.focus = 0;
         }
     }
+}
+
+fn actPressed(self: *Workspace, c: *ui.Context) bool {
+    for (std.enums.values(shortcuts.Action)) |action| if (action != .mute and action.isPressed(c)) {
+        self.perform(c, action);
+        return true;
+    };
+    return false;
+}
+
+fn isInCall(self: *const Workspace) bool {
+    return self.calls.call.isLive() or self.rtc != null and self.rtc.?.session.isActive();
+}
+
+/// What a combination of keys does. Those for the open room need one.
+fn perform(self: *Workspace, c: *ui.Context, action: shortcuts.Action) void {
+    c.changed = true;
+    const is_narrow = c.size.w < design.space.compact_breakpoint;
+    switch (action) {
+        .room_list => if (is_narrow) {
+            // It is a page of its own there.
+            self.show_room = self.main_view == .timeline and !self.show_room and self.selected != null;
+            self.main_view = .timeline;
+        } else {
+            self.settings.sidebars.is_list_hidden = !self.settings.sidebars.is_list_hidden;
+        },
+        .notifications => self.main_view = if (self.main_view == .notifications) .timeline else .notifications,
+        .new_message => if (self.worker.ready) self.new_message.open(c, ""),
+        .help => self.openSettings(c, .shortcuts),
+        .mute => if (self.calls.call.isLive()) {
+            self.calls.setMuted(!self.calls.call.muted);
+        } else if (self.rtc) |*host| host.session.setMicrophone(!host.session.microphone),
+        .side_panel, .members, .threads, .pinned, .emoji, .upload, .mark_read => {
+            const room = self.selected orelse return;
+            const was_shown = self.main_view == .timeline and (!is_narrow or self.show_room);
+            self.main_view = .timeline;
+            self.show_room = true;
+            switch (action) {
+                .side_panel => if (was_shown and self.sidePlace(c) != .closed) self.closeSide() else self.openSide(c, self.side_panel_tab),
+                .members, .threads, .pinned => {
+                    const tab: SideTab = switch (action) {
+                        .members => .members,
+                        .threads => .threads,
+                        else => .pinned,
+                    };
+                    if (was_shown) self.toggleSide(c, tab) else self.openSide(c, tab);
+                },
+                .mark_read => {
+                    // Its end is in view then, which is what counts as read.
+                    if (self.room_states.getPtr(room)) |state| state.list.scrollToEnd(c);
+                    self.unmark(room);
+                },
+                else => self.pressed = action,
+            }
+        },
+    }
+}
+
+/// Clicks the next button, which has the key `key`, if `action` asked for it.
+fn pressKey(self: *Workspace, c: *ui.Context, key: Text, action: shortcuts.Action) void {
+    if (self.pressed != action) return;
+    ui.key(c, key);
+    const button = c.peekId(null);
+    // What it opens goes beside it, so it must have a place first.
+    if (c.rects.get(button) == null) return c.frameIn(0);
+    self.pressed = null;
+    c.a11yPress(button);
 }
 
 /// Alt+Up and Alt+Down go through the rooms of the list, with Shift only through those with something new.
@@ -2888,6 +3042,62 @@ fn keptRows(self: *const Workspace, c: *ui.Context, shown: []const *const Inbox.
     return kept.items;
 }
 
+/// A section as the list has it now.
+const Part = struct {
+    section: Section,
+    rooms: []const *const Inbox.Room,
+    /// Of the rows that show.
+    heights: []const f32,
+    /// In place of rows.
+    hint: ?Text,
+    /// From the top of what the list holds.
+    y: f32,
+    /// It would take what is dragged.
+    fits: bool,
+    /// It is there for the drag only.
+    is_passing: bool,
+
+    const hint_height = 26;
+
+    fn height(self: Part) f32 {
+        return heading_height + LongList.heightOf(self.heights, list_gap) + @as(f32, if (self.hint != null) hint_height + list_gap else 0);
+    }
+};
+
+/// How far the list can scroll with sections that end at `y`, with the gap after them.
+fn listEnd(c: *ui.Context, list: ui.Div, y: f32) f32 {
+    const rect = c.rects.get(list.id()) orelse return 0;
+    return @max(0, y - list_gap + c.node(list.index).style.padding.bottom - rect.h);
+}
+
+/// Keeps the rows where they are when a drag brings and takes sections, and goes on at the edges.
+fn scrollForDrag(self: *Workspace, c: *ui.Context, list: ui.Div, parts: []const Part, y: f32, active: ?ui.DragActive, is_dragging: bool) void {
+    const before = c.scroll.get(list.id()) orelse 0;
+    var offset = before;
+    if (is_dragging and self.drag_shift == null) {
+        var shift: f32 = 0;
+        for (parts) |part| if (part.is_passing and part.y < offset + shift) {
+            shift += part.height() + list_gap;
+        };
+        self.drag_shift = shift;
+        offset += shift;
+    } else if (!is_dragging) if (self.drag_shift) |shift| {
+        self.drag_shift = null;
+        offset -= shift;
+    };
+    if (active) |drag| if (c.rects.get(list.id())) |rect| if (rect.contains(drag.point)) {
+        const edge = 28;
+        const speed: f32 = if (drag.point.y < rect.y + edge) -360 else if (drag.point.y > rect.y + rect.h - edge) 360 else 0;
+        const end = listEnd(c, list, y);
+        const next = std.math.clamp(offset + speed * @min(c.dt, 0.1), 0, end);
+        if (speed != 0 and next != offset) {
+            offset = next;
+            c.frameIn(0);
+        }
+    };
+    if (offset != before) ui.setScrollOffset(c, list.id(), .y, @max(0, offset));
+}
+
 /// Every part of the room list that is there now, in order, each with its rooms.
 fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.Div, rooms: []const Inbox.Room, shown: []const *const Inbox.Room, space: ?Inbox.Space, is_live: bool) void {
     const tk = sys.tokens;
@@ -2899,7 +3109,6 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     // Where something new starts, those sections are there without a room too.
     const is_whole = can_drag and !self.isFiltered();
     const tags = Sections.customTags(c.alloc(), rooms, &self.settings.sections) catch &.{};
-    const Part = struct { section: Section, rooms: []const *const Inbox.Room, heights: []const f32, fits: bool };
     var parts: std.ArrayList(Part) = .empty;
     const heights = c.alloc().alloc(f32, shown.len) catch return;
     const sizes: design.RoomRowSizes = .of(c, sys, self.settings.compact_sidebar);
@@ -2907,8 +3116,8 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
         const row = self.roomRow(c, sys, room.*, is_live);
         height.* = sizes.height(row) + 2 * self.rowPadding(row);
     }
-    var total = heightAbove(c, list);
-    const top = total orelse 0;
+    const above = heightAbove(c, list);
+    var y = above orelse 0;
     var next: usize = 0;
     for (self.settings.sections.all()) |kind| for (if (kind == .custom) tags else &[_]Text{""}) |tag| {
         const section: Section = .{ .kind = kind, .tag = tag };
@@ -2916,66 +3125,102 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
         while (next < shown.len and Section.of(shown[next].*).eql(section)) next += 1;
         const fits = if (dragged) |what| what.fits(section) else false;
         // A Space has only rooms to add, and the user's own sections are not about one Space.
-        const stays = is_whole and switch (kind) {
-            .rooms => true,
-            .direct => space == null,
-            .custom => space == null and self.settings.sections.isCreated(tag),
+        const stays = switch (kind) {
+            .rooms => is_whole,
+            .direct => is_whole and space == null,
+            // Also while there is no connection.
+            .custom => is_live and !self.isFiltered() and space == null and self.settings.sections.isCreated(tag),
             .favourites, .low_priority => false,
         };
-        if (next == first and !stays and !(fits and dragged.? == .room)) continue;
-        const part: Part = .{ .section = section, .rooms = shown[first..next], .heights = if (self.isFolded(section)) &.{} else heights[first..next], .fits = fits };
-        parts.append(c.alloc(), part) catch return;
-        if (total) |*sum| sum.* += heading_height + LongList.heightOf(part.heights, list_gap) + list_gap;
+        const is_empty = next == first;
+        if (is_empty and !stays and !(fits and dragged.? == .room)) continue;
+        const is_folded = self.isFolded(section);
+        parts.append(c.alloc(), .{
+            .section = section,
+            .rooms = shown[first..next],
+            .heights = if (is_folded) &.{} else heights[first..next],
+            // The whole list says so itself if it has no room.
+            .hint = if (!is_empty or !stays or is_folded) null else switch (kind) {
+                .custom => if (can_drag) sys.t("No rooms yet. Drag one here.") else sys.t("No rooms yet"),
+                .direct => if (shown.len > 0) sys.t("No direct messages yet") else null,
+                .rooms => if (shown.len > 0) sys.t("No rooms yet") else null,
+                .favourites, .low_priority => null,
+            },
+            .y = y,
+            .fits = fits,
+            .is_passing = is_empty and !stays,
+        }) catch return;
+        y += parts.items[parts.items.len - 1].height() + list_gap;
     };
+    self.scrollForDrag(c, list, parts.items, y, if (dragged != null) active else null, dragged != null);
+    const scrolled = c.scroll.get(list.id()) orelse 0;
     // Layout keeps the offset within the list, which can be shorter than in the last frame.
-    const from = @min(c.scroll.get(list.id()) orelse 0, @max(0, (total orelse 0) - c.size.h));
+    const from = if (above == null) 0 else @min(scrolled, @max(0, y - c.size.h));
+    const offset = @min(scrolled, listEnd(c, list, y));
     const keep = self.keptRows(c, shown);
-    var dropped: ?struct { what: Dragged, on: Section } = null;
-    var y = top;
+    var target: ?Part = null;
     var first: usize = 0;
     for (parts.items) |part| {
         const section = part.section;
         ui.key(c, c.print("section-box:{t}:{s}", .{ section.kind, section.tag }));
-        var box = ui.div(c).column().wFull().gap(list_gap).rounded(sys.radius).border(tk.surface_low.alpha(0)).borderW(1);
+        const box = ui.div(c).column().wFull().gap(list_gap);
         defer box.end();
-        if (part.fits and list_rect.contains(c.input.mouse)) if (c.rects.get(box.id())) |rect| {
-            if (ui.dropTarget(c, rect) != null) dropped = .{ .what = dragged.?, .on = section };
-            if (rect.contains(c.input.mouse)) box = box.bg(sys.theme.accent.alpha(0.14)).border(sys.theme.accent);
-        };
+        if (part.fits and list_rect.contains(c.input.mouse)) {
+            const top = list_rect.y + part.y - offset;
+            // Up to the next one, so that no place between them takes nothing.
+            if (c.input.mouse.y >= top and c.input.mouse.y < top + part.height() + list_gap) target = part;
+        }
         self.viewSection(c, sys, section, part.rooms, is_live);
-        const rows_top = y + heading_height + list_gap;
+        if (part.hint) |hint| {
+            const line = ui.div(c).row().wFull().h(Part.hint_height).px(20).itemsCenter();
+            ui.text(c, hint, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+            line.end();
+        }
+        const rows_top = part.y + heading_height + list_gap;
         var rows: LongList = .{
             .heights = part.heights,
             .gap = list_gap,
             // An unknown height above the rows leaves none out.
-            .from = if (total == null) 0 else from - rows_top,
-            .to = if (total == null) std.math.inf(f32) else from + c.size.h - rows_top,
+            .from = if (above == null) 0 else from - rows_top,
+            .to = if (above == null) std.math.inf(f32) else from + c.size.h - rows_top,
             .keep = keep,
             .first = first,
         };
         while (rows.next(c)) |index| self.viewRoomRow(c, sys, part.rooms[index].*, is_live);
         first += part.rooms.len;
-        y += heading_height + LongList.heightOf(part.heights, list_gap) + list_gap;
     }
-    if (dropped) |drop| {
-        switch (drop.what) {
-            .section => |kind| self.settings.sections.place(kind, drop.on.kind),
-            .room => |room| self.moveTo(c, room, drop.on),
+    if (target) |part| {
+        if (ui.dropTarget(c, list_rect) != null) {
+            switch (dragged.?) {
+                .section => |kind| self.settings.sections.place(kind, part.section.kind),
+                .room => |room| self.moveTo(c, room, part.section),
+            }
+            c.changed = true;
         }
-        c.changed = true;
+        // Over the rows, which are opaque, and no further than the list.
+        const x = list_rect.x + 6;
+        const w = list_rect.w - 12;
+        const end = list_rect.y + list_rect.h;
+        ui.key(c, "drop-place");
+        switch (dragged.?) {
+            .room => {
+                const top = @max(list_rect.y, list_rect.y + part.y - offset);
+                const bottom = @min(end, list_rect.y + part.y - offset + part.height());
+                ui.div(c).fixed().offset(x, top).w(w).h(@max(0, bottom - top)).layer(1).rounded(sys.radius).bg(sys.theme.accent.alpha(0.14)).border(sys.theme.accent).borderW(1).end();
+            },
+            // All of the user's own sections move as one.
+            .section => |kind| {
+                const goes_up = self.settings.sections.isBefore(part.section, .{ .kind = kind });
+                var edge = part.y;
+                for (parts.items) |other| if (other.section.kind == part.section.kind) {
+                    edge = if (goes_up) @min(edge, other.y - list_gap) else @max(edge, other.y + other.height());
+                };
+                ui.div(c).fixed().offset(x, std.math.clamp(list_rect.y + edge - offset, list_rect.y, @max(list_rect.y, end - 2))).w(w).h(2).layer(1).bg(sys.theme.accent).end();
+            },
+        }
     }
     const what = dragged orelse return;
     const at = (active orelse return).point;
-    // Near an edge, the list goes on.
-    const edge = 28;
-    if (list_rect.contains(at)) {
-        const step: f32 = if (at.y < list_rect.y + edge) -6 else if (at.y > list_rect.y + list_rect.h - edge) 6 else 0;
-        const offset = c.scroll.get(list.id()) orelse 0;
-        if (step != 0) {
-            ui.setScrollOffset(c, list.id(), .y, @max(0, offset + step));
-            c.frameIn(0);
-        }
-    }
     ui.key(c, "list-drag");
     const ghost = ui.div(c).fixed().offset(at.x + 12, at.y + 8).layer(20).row().h(28).maxW(220).px(10).gap(6).itemsCenter().rounded(sys.radius).bg(tk.surface_highest).border(sys.theme.accent).borderW(1).shadowLg();
     defer ghost.end();
@@ -3030,11 +3275,14 @@ fn viewRoomRow(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox
         .timeline, .search, .media_files => true,
         .home, .notifications, .space_overview, .invite => false,
     };
-    const row = ui.div(c).row().wFull().itemsCenter().rounded(sys.radius).clip().bg(if (is_open) tk.surface_high else if (current) tk.surface else tk.surface_low).hover(tk.surface_high);
+    const row = ui.div(c).row().wFull().itemsCenter().rounded(sys.radius).clip().bg(if (is_open) tk.surface_high else if (current) tk.surface else tk.surface_low);
+    // While something is dragged, only its place lights up.
+    if (ui.dragging(c) == null) _ = row.hover(tk.surface_high);
     if (is_open) design.selectedMark(c, sys);
     defer {
         row.end();
         if (LongList.hasFocus(c, row.index)) self.list_focus = Dragged.payloadOf(room.id);
+        if (is_live) if (ContextMenu.asked(c, row)) |at| self.openRoomMenu(c, room.id, at);
     }
     const is_hovered = c.interact(row.index, .{}).hovered;
     const has_menu = self.room_menu.id != null and std.mem.eql(u8, self.room_menu.id.?, room.id);
@@ -3060,12 +3308,11 @@ fn viewRoomRow(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox
             c.changed = true;
         }
     }
-    if (is_live and row.secondaryClicked()) self.openRoomMenu(c, room.id);
     if (!has_actions) return;
     const actions = ui.div(c).row().pr(6).gap(2).itemsCenter();
     defer actions.end();
     if (room.notify_mode) |mode| if (design.rowButton(c, "bell", if (mode == .mute) .bell_off else .bell, sys, sys.fmt(c, "Notifications of {s}", .{design.clip(room.title)}))) self.room_menu.openNotify(c, room.id);
-    if (design.rowButton(c, "more", .more, sys, sys.fmt(c, "More about {s}", .{design.clip(room.title)}))) self.openRoomMenu(c, room.id);
+    if (design.rowButton(c, "more", .more, sys, sys.fmt(c, "More about {s}", .{design.clip(room.title)}))) self.openRoomMenu(c, room.id, null);
 }
 
 /// The heading of a part of the room list, which folds it, with how to start something new in it.
@@ -3074,13 +3321,17 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
     const is_folded = self.isFolded(section);
     ui.key(c, c.print("section:{t}:{s}", .{ section.kind, section.tag }));
     const row = ui.div(c).row().wFull().h(heading_height).itemsCenter().gap(6);
-    defer row.end();
+    defer {
+        row.end();
+        if (is_live) if (ContextMenu.asked(c, row)) |at| self.list_menu.openAt(c, sectionOwner(c, section), at);
+    }
     {
-        const heading = ui.div(c).row().grow().minW(0).h(24).px(4).itemsCenter().gap(4).rounded(sys.radius).hover(tk.surface_high).control();
+        const heading = ui.div(c).row().grow().minW(0).h(24).px(4).itemsCenter().gap(4).rounded(sys.radius).control();
+        if (ui.dragging(c) == null) _ = heading.hover(tk.surface_high);
         defer heading.end();
-        ui.access.describe(c, heading.index, .{ .role = .button, .label = c.print("{s} {s}, {d}", .{ if (is_folded) sys.t("Show") else sys.t("Fold"), sys.tr(section.label()), rooms.len }) });
+        ui.access.describe(c, heading.index, .{ .role = .button, .label = c.print("{s} {s}, {d}", .{ if (is_folded) sys.t("Show") else sys.t("Fold"), section.title(sys), rooms.len }) });
         design.icon(c, if (is_folded) .chevron_right else .chevron_down, 12, tk.on_surface_variant);
-        ui.text(c, sys.tr(section.label()), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, section.title(sys), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.text(c, c.print("{d}", .{rooms.len}), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         if (is_folded) {
             var unread: u64 = 0;
@@ -3103,7 +3354,6 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
     }
     // The preview has no server.
     if (!is_live) return;
-    if (section.kind == .custom and row.secondaryClicked()) self.list_menu.open(c, section.tag);
     switch (section.kind) {
         .favourites, .low_priority => {},
         .custom => if (design.iconButton(c, "sb-section", .more, self.list_menu.isOpenFor(section.tag), sys, sys.fmt(c, "More about {s}", .{section.label()}))) self.list_menu.open(c, section.tag),
@@ -3112,9 +3362,11 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
     }
 }
 
-fn openRoomMenu(self: *Workspace, c: *ui.Context, id: Text) void {
+/// `at` is null for the button that was just used.
+fn openRoomMenu(self: *Workspace, c: *ui.Context, id: Text, at: ?ui.Rect) void {
     if (!self.worker.ready) return;
     self.room_menu.open(c, id);
+    if (at) |rect| self.room_menu.at = rect;
 }
 
 fn openExport(self: *Workspace, c: *ui.Context, io: std.Io, id: Text) void {
@@ -3128,9 +3380,16 @@ fn setTag(self: *Workspace, c: *const ui.Context, change: Inbox.Action.SetTag) v
         self.setNotice(self.herePlace(c), .failed, self.t("Could not change the section."));
 }
 
+/// The user's own section that the room is taken out of stays, also when it was made on another device.
+fn keepSection(self: *Workspace, room: Inbox.Room) void {
+    const section: Section = .of(room);
+    if (section.kind == .custom) _ = self.settings.sections.create(section.tag);
+}
+
 /// Puts the room in the section, and out of those that would hide it there.
 fn moveTo(self: *Workspace, c: *const ui.Context, room: Inbox.Room, section: Section) void {
     if (section.eql(.of(room))) return;
+    self.keepSection(room);
     switch (section.kind) {
         // Its own sections wait for when it is none of these anymore.
         .favourites => return self.setPriority(c, room.id, room, .favourite, true),
@@ -3150,6 +3409,7 @@ fn setPriority(self: *Workspace, c: *const ui.Context, id: Text, room: ?Inbox.Ro
     const favourite = Inbox.RoomActions.favourite_tag;
     const low = Inbox.RoomActions.low_priority_tag;
     if (on) if (room) |r| {
+        self.keepSection(r);
         if (priority == .low and r.favourite) self.setTag(c, .{ .room_id = id, .tag = favourite, .on = false });
         if (priority == .favourite and r.low_priority) self.setTag(c, .{ .room_id = id, .tag = low, .on = false });
     };
@@ -3218,18 +3478,16 @@ fn hasTag(room: Inbox.Room, tag: Text) bool {
 fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, space: ?Inbox.Space, is_live: bool) void {
     if (self.list_menu.at == null) return;
     if (self.isModal()) return self.list_menu.close(c);
-    for (Sections.customTags(c.alloc(), rooms, &self.settings.sections) catch &.{}) |tag| if (self.list_menu.isOpenFor(tag)) {
-        switch (self.list_menu.view(c, sys, (Section{ .kind = .custom, .tag = tag }).label(), &.{
-            .{ .label = sys.t("Rename section"), .icon = .edit },
-            .{ .label = sys.t("Delete section"), .icon = .trash, .apart = true, .danger = true },
-        }) orelse return) {
-            0 => self.sections.openRename(c, tag),
-            else => self.sections.openDelete(c, tag),
-        }
-        return;
-    };
-    if (!self.list_menu.isOpenFor(whole_list)) return self.list_menu.close(c);
-    const Choice = enum { overview, invite, settings, leave, home, explore, section, filters, compact };
+    if (self.list_menu.isOpenFor(empty_list)) return self.viewEmptyMenu(c, sys, rooms, space, is_live);
+    if (!self.list_menu.isOpenFor(whole_list)) {
+        const tags = Sections.customTags(c.alloc(), rooms, &self.settings.sections) catch &.{};
+        for (self.settings.sections.all()) |kind| for (if (kind == .custom) tags else &[_]Text{""}) |tag| {
+            const section: Section = .{ .kind = kind, .tag = tag };
+            if (self.list_menu.isOpenFor(sectionOwner(c, section))) return self.viewSectionMenu(c, sys, section, rooms, tags.len > 0, space);
+        };
+        return self.list_menu.close(c);
+    }
+    const Choice = enum { overview, invite, settings, leave, home, explore, section, read, filters };
     const in_space = space != null;
     const offers = [_]struct { bool, Choice, design.MenuEntry }{
         .{ in_space, .overview, .{ .label = sys.t("Space overview"), .icon = .spaces } },
@@ -3239,8 +3497,8 @@ fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
         .{ !in_space, .home, .{ .label = sys.t("Go to Home"), .icon = .home } },
         .{ !in_space, .explore, .{ .label = sys.t("Explore public rooms"), .icon = .compass } },
         .{ is_live, .section, .{ .label = sys.t("New section…"), .icon = .folder, .apart = true } },
+        .{ is_live and !in_space, .read, .{ .label = sys.t("Mark all as read"), .icon = .check_circle } },
         .{ true, .filters, .{ .label = sys.t("Filters"), .icon = .filter, .on = self.settings.list_filters, .apart = true } },
-        .{ true, .compact, .{ .label = sys.t("Compact list"), .icon = .rows, .on = self.settings.compact_sidebar } },
     };
     var entries: [offers.len]design.MenuEntry = undefined;
     var choices: [offers.len]Choice = undefined;
@@ -3259,14 +3517,173 @@ fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
         .home => self.main_view = .home,
         .explore => self.main_view = .space_overview,
         .section => self.sections.open(c, null),
+        .read => self.markAllRead(c, rooms),
         .filters => self.toggleFilters(),
-        .compact => self.settings.compact_sidebar = !self.settings.compact_sidebar,
     }
     c.changed = true;
 }
 
 /// The owner of the menu of the whole list, which is no name of a tag.
 const whole_list = "\x00";
+/// The same for the part of the list that has nothing in it.
+const empty_list = "\x01";
+
+fn sectionOwner(c: *ui.Context, section: Section) Text {
+    return if (section.kind == .custom) section.tag else c.print("\x00{t}", .{section.kind});
+}
+
+/// What can be made here, for a right-click beside the rooms.
+fn viewEmptyMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, space: ?Inbox.Space, is_live: bool) void {
+    const Choice = enum { message, room, add_room, section, space, join, explore, read, filters };
+    const can_add = if (space) |s| s.can_add else false;
+    const offers = [_]struct { bool, Choice, design.MenuEntry }{
+        .{ is_live, .message, .{ .label = sys.t("New message"), .icon = .message_plus } },
+        .{ true, .room, .{ .label = if (can_add) sys.t("New room in this Space") else sys.t("New room"), .icon = .plus } },
+        .{ can_add, .add_room, .{ .label = sys.t("Add an existing room"), .icon = .link } },
+        .{ is_live, .section, .{ .label = sys.t("New section…"), .icon = .folder } },
+        .{ true, .space, .{ .label = sys.t("New Space"), .icon = .spaces } },
+        .{ true, .join, .{ .label = sys.t("Join a room by address"), .icon = .link, .apart = true } },
+        .{ space == null, .explore, .{ .label = sys.t("Explore public rooms"), .icon = .compass } },
+        .{ is_live and space == null, .read, .{ .label = sys.t("Mark all as read"), .icon = .check_circle, .apart = true } },
+        .{ true, .filters, .{ .label = sys.t("Filters"), .icon = .filter, .on = self.settings.list_filters, .apart = space != null or !is_live } },
+    };
+    var entries: [offers.len]design.MenuEntry = undefined;
+    var choices: [offers.len]Choice = undefined;
+    var n: usize = 0;
+    for (offers) |offer| if (offer[0]) {
+        choices[n] = offer[1];
+        entries[n] = offer[2];
+        n += 1;
+    };
+    const chosen = self.list_menu.view(c, sys, if (space) |s| design.clip(s.title) else sys.t("Room list"), entries[0..n]) orelse return;
+    switch (choices[chosen]) {
+        .message => self.new_message.open(c, ""),
+        .room => self.create.open(c, .room, if (can_add) space.?.id else null),
+        .add_room => self.create.open(c, .add_rooms, space.?.id),
+        .section => self.sections.open(c, null),
+        .space => self.create.open(c, .space, null),
+        .join => self.create.open(c, .join, null),
+        .explore => self.main_view = .space_overview,
+        .read => self.markAllRead(c, rooms),
+        .filters => self.toggleFilters(),
+    }
+    c.changed = true;
+}
+
+/// Fold, move, fill, rename and delete a section, as far as that goes for its kind.
+fn viewSectionMenu(self: *Workspace, c: *ui.Context, sys: design.System, section: Section, rooms: []const Inbox.Room, has_own: bool, space: ?Inbox.Space) void {
+    const Choice = enum { fold, up, down, message, room, join, rename, delete };
+    const is_own = section.kind == .custom;
+    const can_change = self.worker.ready;
+    // Only past what the list shows, or nothing would seem to happen.
+    var above: ?Sections.Kind = null;
+    var below: ?Sections.Kind = null;
+    const order = &self.settings.sections.order;
+    if (std.mem.findScalar(Sections.Kind, order, section.kind)) |here| for (order, 0..) |kind, index| {
+        const is_shown = switch (kind) {
+            .custom => has_own,
+            .favourites => for (rooms) |room| {
+                if (room.favourite) break true;
+            } else false,
+            else => true,
+        };
+        if (!is_shown) continue;
+        if (index < here) above = kind;
+        if (index > here and below == null) below = kind;
+    };
+    const offers = [_]struct { bool, Choice, design.MenuEntry }{
+        // A filter shows what is folded.
+        .{ !self.isFiltered(), .fold, .{ .label = if (self.isFolded(section)) sys.t("Show section") else sys.t("Fold section"), .icon = if (self.isFolded(section)) .chevron_down else .chevron_right } },
+        .{ above != null, .up, .{ .label = sys.t("Move up"), .icon = .chevron_up } },
+        .{ below != null, .down, .{ .label = sys.t("Move down"), .icon = .chevron_down } },
+        .{ can_change and section.kind == .direct, .message, .{ .label = sys.t("New message"), .icon = .message_plus, .apart = true } },
+        .{ can_change and is_own, .room, .{ .label = sys.t("New room in this section"), .icon = .plus, .apart = true } },
+        .{ can_change and section.kind == .rooms, .room, .{ .label = sys.t("New room"), .icon = .plus, .apart = true } },
+        .{ can_change and section.kind == .rooms, .join, .{ .label = sys.t("Join a room by address"), .icon = .link } },
+        .{ is_own, .rename, .{ .label = sys.t("Rename section"), .icon = .edit } },
+        .{ is_own, .delete, .{ .label = sys.t("Delete section"), .icon = .trash, .apart = true, .danger = true } },
+    };
+    var entries: [offers.len]design.MenuEntry = undefined;
+    var choices: [offers.len]Choice = undefined;
+    var n: usize = 0;
+    for (offers) |offer| if (offer[0]) {
+        choices[n] = offer[1];
+        entries[n] = offer[2];
+        n += 1;
+    };
+    if (n == 0) return self.list_menu.close(c);
+    const chosen = self.list_menu.view(c, sys, section.title(sys), entries[0..n]) orelse return;
+    switch (choices[chosen]) {
+        .fold => self.settings.sections.toggle(section),
+        .up => self.settings.sections.place(section.kind, above.?),
+        .down => self.settings.sections.place(section.kind, below.?),
+        .message => self.new_message.open(c, ""),
+        .room => if (is_own) self.create.openIn(c, section.tag) else self.create.open(c, .room, if (space) |s| if (s.can_add) s.id else null else null),
+        .join => self.create.open(c, .join, null),
+        .rename => self.sections.openRename(c, section.tag),
+        .delete => self.sections.openDelete(c, section.tag),
+    }
+    c.changed = true;
+}
+
+/// Tells the server that the newest event of every unread room was read.
+fn markAllRead(self: *Workspace, c: *const ui.Context, rooms: []const Inbox.Room) void {
+    const place = self.herePlace(c);
+    self.marked_here = false;
+    for (rooms) |room| {
+        if (room.marked_unread) self.setMarked(room.id, false, place);
+        const last = room.last_event_id orelse continue;
+        if (!self.echoes.markRead(room)) continue;
+        const is_public = self.settings.send_read_receipts;
+        if (self.submitFrom(place, .{ .set_read_markers = .{
+            .room_id = room.id,
+            .fully_read = last,
+            .read = if (is_public) last else null,
+            .read_private = if (is_public) null else last,
+        } }) == null) {
+            self.echoes.readFailed(room.id);
+            return self.setNotice(place, .failed, self.t("Could not mark all rooms as read."));
+        }
+    }
+}
+
+/// What can be done with a person, on their name or picture.
+fn viewPersonMenu(self: *Workspace, c: *ui.Context, sys: design.System, me: Text) void {
+    const menu = &self.moderation.person_menu;
+    const user_id = menu.user orelse return;
+    const env = self.moderation.env orelse return menu.close(c);
+    const members = if (self.findPlace(env.room)) |place| place.room.members else &.{};
+    const is_me = std.mem.eql(u8, user_id, me);
+    // Only of this person, as the worker answers later.
+    const member = if (self.moderation.state()) |found| if (found.member) |m| if (std.mem.eql(u8, m.user_id, user_id)) m else null else null else null;
+    const is_composing = self.main_view == .timeline and !self.hasDialog() and if (self.message_actions.env) |actions| actions.can_send else false;
+    const choice = menu.view(c, sys, .{
+        .name = design.personName(c, members, user_id),
+        .is_me = is_me,
+        .can_mention = is_composing and !is_me,
+        .can_kick = if (member) |m| m.kick != .denied else false,
+        .can_ban = if (member) |m| m.ban != .denied else false,
+    }) orelse return;
+    // Closing frees it.
+    const id = c.print("{s}", .{user_id});
+    const pane: MessageActions.Pane = if (menu.in_thread) .thread else .room;
+    menu.close(c);
+    switch (choice) {
+        .profile => self.moderation.open(c, id),
+        .message => {
+            self.moderation.select(id);
+            self.moderation.wants_message = true;
+        },
+        .mention => self.message_actions.setInsert(pane, c.print("{s} ", .{id})),
+        .copy_id => c.clipboard.write(c.clipboard.ctx, id),
+        // The card asks first.
+        .kick, .ban => {
+            self.moderation.open(c, id);
+            self.moderation.confirm = if (choice == .kick) .kick else .ban;
+        },
+    }
+    c.changed = true;
+}
 
 fn toggleFilters(self: *Workspace) void {
     self.settings.list_filters = !self.settings.list_filters;
@@ -3450,7 +3867,10 @@ fn viewSpacesRail(
     const tk = sys.tokens;
     ui.key(c, "ws-rail");
     const rail = ui.div(c).column().w(design.space.rail).hFull().bg(tk.surface_lowest).py(12).itemsCenter().gap(8);
-    defer rail.end();
+    defer {
+        rail.end();
+        if (ContextMenu.asked(c, rail)) |at| self.create_menu.openAt(c, .all, at);
+    }
 
     if (design.railButton(c, "rail-home", .home, null, self.main_view == .home or (self.main_view == .timeline and self.space_id == null and self.room_filter != .direct), 0, false, sys, sys.t("Home"))) {
         if (self.space_id != null or self.room_filter != .all) {
@@ -3466,7 +3886,7 @@ fn viewSpacesRail(
 
     {
         // Scrolls, so many Spaces cannot push the buttons below off the window.
-        const list = ui.div(c).column().maxH(@max(36, c.size.h - 220)).scrollY().itemsCenter().gap(8);
+        const list = ui.div(c).column().maxH(@max(36, c.size.h - 264)).scrollY().itemsCenter().gap(8);
         defer list.end();
         for (spaces, 0..) |space, index| {
             if (!space.top_level and !space.favourite) continue;
@@ -3488,7 +3908,7 @@ fn viewSpacesRail(
                 mark.end();
             }
             box.end();
-            if (box.secondaryClicked()) self.openRoomMenu(c, space.id);
+            if (ContextMenu.asked(c, box)) |at| self.openRoomMenu(c, space.id, at);
             if (clicked) if (current) self.toggleOverview(space) else self.openSpace(rooms, space);
         }
         for (self.worker.rooms.invites) |invite| if (invite.is_space) {
@@ -3510,35 +3930,35 @@ fn viewSpacesRail(
         self.room_filter = if (on) .all else .direct;
         self.main_view = .timeline;
     }
+    const bell_at = c.nodes.items.len;
     if (design.railButton(c, "rail-notifications", .bell, null, self.main_view == .notifications, total_mentions, false, sys, sys.t("Notifications"))) {
         self.main_view = if (self.main_view == .notifications) .timeline else .notifications;
     }
+    design.tipKeys(c, sys, bell_at, sys.t("Notifications"), .notifications);
     if (design.railButton(c, "rail-add-space", .plus, null, self.create.is_open and self.create.kind == .space, 0, true, sys, sys.t("New Space"))) self.create.open(c, .space, null);
+    const is_hidden = self.settings.sidebars.is_list_hidden;
+    const label = if (is_hidden) sys.t("Show the room list") else sys.t("Hide the room list");
+    const at = c.nodes.items.len;
+    if (design.railButton(c, "rail-list", if (sys.rtl) .panel_right else .panel_left, null, false, 0, false, sys, label)) self.perform(c, .room_list);
+    design.tipKeys(c, sys, at, label, .room_list);
 }
 
-fn sidebarWidth(self: *const Workspace, c: *const ui.Context) f32 {
-    return if (self.settings.compact_sidebar) 232 else if (c.size.w < 1100) 256 else design.space.sidebar_default;
+fn sideWidths(self: *const Workspace, c: *const ui.Context) Sidebars.Widths {
+    return .of(self.settings.sidebars, c.size.w, self.settings.compact_sidebar, self.customization.font_scale);
 }
 
 /// The space at each side of the messages and the composer, at least `least`.
 fn readingMargin(self: *const Workspace, c: *const ui.Context, least: f32) f32 {
-    const around = if (c.size.w < design.space.compact_breakpoint) 0 else design.space.rail + self.sidebarWidth(c) + if (self.sidePlace(c) == .beside) self.sidePanelWidth(c) else 0;
+    const widths = self.sideWidths(c);
+    const around = if (c.size.w < design.space.compact_breakpoint) 0 else design.space.rail + widths.list + if (self.sidePlace(c) == .beside) widths.panel else 0;
     return @max(least, @round((c.size.w - around - design.space.reading_max) / 2));
-}
-
-fn sidePanelWidth(self: *const Workspace, c: *const ui.Context) f32 {
-    const is_wide = self.side_panel_tab == .threads or self.side_panel_tab == .files;
-    const width = if (is_wide and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
-    // Larger text needs more of it, first of all the tabs.
-    return @round(width * std.math.clamp(self.customization.font_scale, 1, 1.25));
 }
 
 /// Where the side panel is: beside the conversation, over a part of it, or in its place.
 fn sidePlace(self: *const Workspace, c: *const ui.Context) enum { closed, beside, over, page } {
     if (c.size.w < design.space.compact_breakpoint) return if (self.side_page) .page else .closed;
     if (!self.side_panel_open) return .closed;
-    const left = c.size.w - design.space.rail - self.sidebarWidth(c) - self.sidePanelWidth(c);
-    return if (left >= design.space.conversation_min) .beside else .over;
+    return if (self.sideWidths(c).is_beside) .beside else .over;
 }
 
 fn openSide(self: *Workspace, c: *ui.Context, tab: SideTab) void {
@@ -3597,10 +4017,7 @@ fn handleMedia(self: *Workspace, c: *ui.Context, sys: design.System, action: Med
         .back => self.main_view = .timeline,
         .fetch => |content| self.requestPreview(c, sys, content),
         .save => |sv| self.openSaveDialogAndSave(sv.source, sv.filename),
-        .show => |content| {
-            var key_buf: [512]u8 = undefined;
-            if (self.image_cache.preview(&key_buf, content, sys.chat.pictureBox(), c.scale)) |preview| self.openPicture(c, content, preview.key);
-        },
+        .show => |content| self.showPicture(c, sys, content),
         .load_older => _ = self.media_reader.loadOlder(),
     }
     c.changed = true;
@@ -3654,12 +4071,13 @@ fn viewSidePanel(
 ) void {
     const tk = sys.tokens;
     const place = self.sidePlace(c);
-    if (place == .beside) design.vLine(c, tk.outline_variant);
+    const widths = self.sideWidths(c);
+    if (place != .page) self.sidebars.handle(c, sys, .panel, widths, &self.settings.sidebars);
     // What is behind a page cannot be reached with Tab.
     if (place == .page) c.focusable_ids.clearRetainingCapacity();
     ui.key(c, "ws-side-panel");
     var panel = ui.div(c).column().hFull().bg(tk.surface_low);
-    panel = if (place == .page) panel.wFull() else panel.w(self.sidePanelWidth(c));
+    panel = if (place == .page) panel.wFull() else panel.w(widths.panel);
     if (place != .beside) panel = panel.occlude();
     if (place == .over) panel = panel.border(tk.outline_variant).borderW(1).shadowLg();
     defer panel.end();
@@ -3681,7 +4099,7 @@ fn viewSidePanel(
         const crypto_ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
         const read_only = is_preview or room.tombstone != null or (room.encrypted and !crypto_ready);
         const live: ?ThreadView.Live = if (is_preview or self.message_actions.env == null) null else blk: {
-            const root = self.active_thread_root orelse break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted };
+            const root = self.active_thread_root orelse if (self.threads.is_creating) new_thread else break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted };
             const entry = self.threadDraft(room.id, root) catch break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted };
             break :blk .{ .actions = &self.message_actions, .playback = &self.playback, .previews = &self.link_previews, .encrypted = room.encrypted, .draft = &entry.draft.buffer, .draft_key = entry.key };
         };
@@ -3700,10 +4118,17 @@ fn viewSidePanel(
         switch (t_act) {
             .select_thread => |rid| {
                 self.setActiveThreadRoot(rid);
+                if (self.threadDraft(room.id, rid)) |entry| entry.draft.buffer.focus() else |_| {}
                 c.changed = true;
             },
             .back_to_list => {
                 self.setActiveThreadRoot(null);
+                self.threads.restart(false);
+                c.changed = true;
+            },
+            .begin => self.beginThread(c, room.id),
+            .create => |text| {
+                self.createThread(c, io, room, text);
                 c.changed = true;
             },
             .save => |content| self.openSaveDialogAndSave(content.source, content.filename orelse content.body),
@@ -3818,6 +4243,7 @@ fn viewSidePanel(
                 if (self.moderation.badgeOf(c, sys, user_id)) |badge| Moderation.roleChip(c, sys, badge);
                 row.end();
                 if (own_hit.clicked) self.moderation.open(c, user_id);
+                if (ContextMenu.asked(c, row)) |at| self.moderation.person_menu.open(c, user_id, at);
                 own.end();
 
                 const inspected_rect = c.rects.get(self.inspected_box);
@@ -3871,6 +4297,7 @@ fn viewSidePanel(
                         }
                     }
                     mcard.end();
+                    if (ContextMenu.asked(c, mcard)) |at| self.moderation.person_menu.open(c, member.user_id, at);
                     if (LongList.hasFocus(c, mcard.index)) self.member_focus = Moderation.hashOf(member.user_id);
                 }
                 if (self.managed_id == null) self.moderation.others(c, sys);
@@ -3926,7 +4353,7 @@ fn viewSidePanel(
                     };
                     hdr.end();
                     if (found) |msg|
-                        ui.text(c, msg.preview(c.alloc()), .{ .size = sys.size(.label), .color = sys.theme.text, .wrap = true })
+                        MessageText.plainText(c, sys, msg.preview(c.alloc()), .{ .size = sys.size(.label), .color = sys.theme.text, .wrap = true })
                     else
                         ui.text(c, sys.t("This message is older than the loaded ones."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
                     card.end();
@@ -4073,16 +4500,16 @@ fn viewCommandPalette(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.
         .{ .label = sys.t("Open rooms and Spaces"), .hint = sys.t("Spaces"), .id = 2 },
         .{ .label = sys.t("Media and files"), .hint = sys.t("Media"), .id = 3 },
         .{ .label = sys.t("Open connection status"), .hint = sys.t("Status"), .id = 4 },
-        .{ .label = sys.t("Toggle side panel"), .hint = sys.t("Panel"), .id = 5 },
-        .{ .label = sys.t("Open threads"), .hint = sys.t("Threads"), .id = 6 },
+        .{ .label = sys.t("Toggle side panel"), .hint = shortcuts.Action.side_panel.keys(sys.os), .id = 5, .is_key = true },
+        .{ .label = sys.t("Open threads"), .hint = shortcuts.Action.threads.keys(sys.os), .id = 6, .is_key = true },
         .{ .label = sys.t("Clear room filters"), .hint = sys.t("Filter"), .id = 7 },
         .{ .label = sys.t("Search messages"), .hint = sys.t("All rooms"), .id = 8 },
         .{ .label = sys.t("Find in this room"), .hint = sys.keys("F"), .id = 11, .is_key = true },
         .{ .label = sys.t("Export chat…"), .hint = sys.t("File"), .id = 12 },
         .{ .label = sys.t("Create poll…"), .hint = sys.t("Room"), .id = 13 },
         .{ .label = sys.t("Share location…"), .hint = sys.t("Room"), .id = 14 },
-        .{ .label = sys.t("New message"), .hint = sys.t("Direct"), .id = 9 },
-        .{ .label = sys.t("Notifications"), .hint = sys.t("Unread"), .id = 10 },
+        .{ .label = sys.t("New message"), .hint = shortcuts.Action.new_message.keys(sys.os), .id = 9, .is_key = true },
+        .{ .label = sys.t("Notifications"), .hint = shortcuts.Action.notifications.keys(sys.os), .id = 10, .is_key = true },
         .{ .label = sys.t("Switch account"), .hint = sys.t("Accounts"), .id = 15 },
     };
 
@@ -4180,8 +4607,15 @@ fn canPoll(self: *Workspace) bool {
     return self.worker.loaded and room.tombstone == null and (!room.encrypted or self.canEncrypt());
 }
 
+/// The viewer starts with what the message shows, so that is loaded first.
+fn showPicture(self: *Workspace, c: *ui.Context, sys: design.System, content: matrix.media_events.MediaContent) void {
+    var key_buf: [512]u8 = undefined;
+    const preview = self.image_cache.preview(&key_buf, content, sys.chat.pictureBox(), c.scale) orelse return;
+    if (self.image_cache.sizeOf(c, preview.key) != null) self.openPicture(c, content, preview.key) else self.requestPreview(c, sys, content);
+}
+
 /// Opens the dialog that a message was asked for.
-fn openWanted(self: *Workspace, c: *ui.Context) void {
+fn openWanted(self: *Workspace, c: *ui.Context, sys: design.System) void {
     const wanted = self.message_actions.wants orelse return;
     self.message_actions.wants = null;
     defer gpa.free(wanted.event_id);
@@ -4196,6 +4630,8 @@ fn openWanted(self: *Workspace, c: *ui.Context) void {
         .end_poll => if (m.poll != null) self.polls.end(c, env.room, wanted.event_id),
         .update_share => self.locations.update(c, env.room, wanted.event_id),
         .stop_share => self.stopShare(env.room),
+        .open_picture => if (m.media) |content| self.showPicture(c, sys, content),
+        .save_media => if (m.media) |content| self.openSaveDialogAndSave(content.source, content.filename orelse content.body),
     }
     c.changed = true;
 }
@@ -4458,6 +4894,7 @@ fn viewSignOut(self: *Workspace, c: *ui.Context, sys: design.System, session: *c
 fn viewSettings(
     self: *Workspace,
     c: *ui.Context,
+    io: std.Io,
     system: design.System,
     session: ?*const @import("matrix").auth.Session,
     preset: *usize,
@@ -4465,7 +4902,7 @@ fn viewSettings(
     user_id: Text,
     now_ms: i64,
 ) Action {
-    for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.hex_input, &self.settings.devices.new_name, &self.presence.message }) |buffer| self.trackEditId(buffer.last_id);
+    for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.picker.text, &self.moderation.picker.text, &self.settings.devices.new_name, &self.presence.message }) |buffer| self.trackEditId(buffer.last_id);
     for (self.settings.feedback.buffers()) |buffer| self.trackEditId(buffer.last_id);
     self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
     // Says whether there is a dictionary.
@@ -4477,6 +4914,8 @@ fn viewSettings(
         .verification = if (session != null) &self.verification else null,
         .worker = &self.worker,
         .profile = if (session != null) &self.profile else null,
+        .packs = if (session != null) &self.pack_editor else null,
+        .io = io,
         .avatars = &self.avatars,
         .calls = if (session != null) &self.calls else null,
         .presence = if (session != null) &self.presence else null,
@@ -4720,6 +5159,7 @@ pub fn view(
         const open_chat = if (findRoom(rooms, self.selected orelse "")) |room| Presence.partner(room) else null;
         self.presence.poll(&self.worker, user_id, &.{ open_chat, self.moderation.member });
     }
+    self.trackEditId(self.pack_editor.name.last_id);
     self.moderation.env = null;
     const managed = if (session != null) self.findManaged() else null;
     // It was left meanwhile.
@@ -4735,16 +5175,21 @@ pub fn view(
         var parents: std.ArrayList(Text) = .empty;
         for (spaces) |s| if (s.lists(id)) parents.append(c.alloc(), s.id) catch {};
         self.moderation.env = .{
+            .io = io,
             .worker = &self.worker,
             .room = id,
             .generation = self.session_generation,
             .seen_edit_ids = &self.seen_edit_ids,
             .avatars = &self.avatars,
+            .packs = &self.pack_editor,
             .parents = parents.items,
             .is_space = if (managed orelse inviting) |m| m.is_space else false,
         };
         self.moderation.focus(&self.worker, id);
     };
+    system.people = if (session == null) .{ .members = &sample_people, .me = user_id } else if (active) |room| self.peopleIn(c.alloc(), room, user_id) else .{};
+    self.system = system;
+    self.threads.now = &.{};
     if (session) |s| if (self.selected) |id| {
         if (self.room_states.getPtr(id)) |rs| {
             var pin = rs.pinnedMinPos();
@@ -4842,6 +5287,11 @@ pub fn view(
     const over: u32 = @intCast(c.nodes.items.len);
     if (self.calls.isShown() and self.calls.is_full) self.call_view.view(c, system, &self.calls, &self.settings.calls) else self.call_view.devices_at = null;
     if (self.main_view == .timeline and !self.isModal()) self.message_actions.floating(c, system);
+    if (self.message_actions.wants_packs) |wanted| {
+        self.message_actions.wants_packs = null;
+        self.pack_editor.new_usage = if (wanted == .stickers) 2 else 1;
+        self.openSettings(c, .packs);
+    }
     // The timeline, the thread panel and the menu all can ask for it.
     if (self.message_actions.forward != null and !self.quick_switcher_open) self.openQuickSwitcher(c);
     if (session) |s| {
@@ -4851,13 +5301,13 @@ pub fn view(
     }
     self.viewCreateMenu(c, system, space, session != null);
     self.viewListMenu(c, system, rooms, space, session != null);
-    self.viewMoreMenu(c, system);
+    self.viewMoreMenu(c, io, system);
     self.viewProfileCard(c, system, user_id, session != null);
     if (self.isModal()) self.accounts.close(c) else self.accounts.view(c, system);
     if (session != null) {
         self.messagePerson(c);
         self.reportPerson(c);
-        self.openWanted(c);
+        self.openWanted(c, system);
     }
     if (self.quick_switcher_open) self.viewQuickSwitcher(c, io, system, rooms);
     if (self.command_palette_open) self.viewCommandPalette(c, io, system, preset);
@@ -4902,7 +5352,7 @@ pub fn view(
         const loaded: ?usize = if (std.mem.eql(u8, id, self.selected orelse "")) self.reader.limit else null;
         self.export_chat.view(c, system, .{ .io = io, .root = root, .session = session.?, .worker = &self.worker, .rooms = rooms, .loaded = loaded });
     } else if (self.settings.is_open) {
-        action = self.viewSettings(c, system, session, preset, rooms, user_id, std.Io.Clock.real.now(io).toMilliseconds());
+        action = self.viewSettings(c, io, system, session, preset, rooms, user_id, std.Io.Clock.real.now(io).toMilliseconds());
     } else if (managed != null and self.managed_id != null) {
         const m = managed.?;
         // Its members, not those of the room behind.
@@ -4912,6 +5362,7 @@ pub fn view(
         _ = self.moderation.accessDialog(c, system);
     }
     self.viewPicture(c, system);
+    if (session != null) self.viewPersonMenu(c, system, user_id);
     // What is under it is not for screen readers either.
     if (c.nodes.items.len > over) {
         var under = c.node(c.node(body.index).parent).first_child;
@@ -5209,20 +5660,23 @@ fn viewPages(
         design.vLine(c, tk.outline_variant);
     }
 
-    // B. Conversation Sidebar (232px-280px desktop, full width single-pane on compact when no room selected)
+    // B. Conversation Sidebar (as wide as the user likes on the desktop, full width single-pane on compact when no room selected)
     const show_sidebar = if (compact)
         (self.main_view == .timeline and (!self.show_room or active == null))
     else
-        true;
+        !self.settings.sidebars.is_list_hidden;
     if (show_sidebar) {
         ui.key(c, "ws-side");
-        const side_w: f32 = if (compact) c.size.w else self.sidebarWidth(c);
+        const side_w: f32 = if (compact) c.size.w else self.sideWidths(c).list;
         const side = ui.div(c).column().w(side_w).hFull().bg(tk.surface_low);
         defer side.end();
 
         {
             const heading = ui.div(c).row().wFull().h(48).pl(12).pr(8).itemsCenter().gap(4).bg(tk.surface_low);
-            defer heading.end();
+            defer {
+                heading.end();
+                if (ContextMenu.asked(c, heading)) |at| self.list_menu.openAt(c, empty_list, at);
+            }
             if (space) |selected_space| {
                 const is_on = self.main_view == .space_overview;
                 const name = ui.div(c).row().grow().minW(0).h(32).gap(8).itemsCenter().rounded(system.radius).hover(tk.surface_high).control().tooltip(system.t("Space overview"), .{});
@@ -5255,7 +5709,6 @@ fn viewPages(
                 self.trackEditId(self.query.last_id);
                 search.end();
                 if (design.iconButton(c, "sb-filters", .filter, self.settings.list_filters, system, if (self.settings.list_filters) system.t("Hide filters") else system.t("Show filters"))) self.toggleFilters();
-                if (design.iconButton(c, "sb-compact", .rows, self.settings.compact_sidebar, system, system.t("Compact list"))) self.settings.compact_sidebar = !self.settings.compact_sidebar;
             }
             if (self.settings.list_filters) {
                 const pills = ui.div(c).row().wFull().gap(4).wrapRows(4);
@@ -5312,6 +5765,7 @@ fn viewPages(
             }
         }
         list.end();
+        if (ContextMenu.asked(c, list)) |at| self.list_menu.openAt(c, empty_list, at);
 
         const keys_closed = switch (self.worker.crypto.getStatus()) {
             .locked, .failed => true,
@@ -5380,7 +5834,7 @@ fn viewPages(
         }
         if (compact) return;
     }
-    if (!compact) design.vLine(c, tk.outline_variant);
+    if (!compact and show_sidebar) self.sidebars.handle(c, system, .list, self.sideWidths(c), &self.settings.sidebars);
 
     // Screens that take the place of the timeline
     switch (self.main_view) {
@@ -5411,7 +5865,7 @@ fn viewPages(
                     if (findSpace(spaces, id)) |s| self.openSpace(rooms, s) else self.goToRoom(id);
                     c.changed = true;
                 },
-                .menu => |id| self.openRoomMenu(c, id),
+                .menu => |id| self.openRoomMenu(c, id, null),
                 .none => {},
             }
             return;
@@ -5465,7 +5919,7 @@ fn viewPages(
                     self.manage(s.id, .general);
                     c.changed = true;
                 },
-                .menu => |id| self.openRoomMenu(c, id),
+                .menu => |id| self.openRoomMenu(c, id, null),
                 .create => |kind| self.create.open(c, kind, if (space) |s| s.id else null),
                 .create_menu => self.create_menu.open(c, .all),
                 .back_to_timeline => self.leaveSpace(c),
@@ -5644,10 +6098,13 @@ fn viewPages(
                 }
                 if (session != null) self.viewKnockBadge(c, system, room.id);
                 _ = self.viewCallButtons(c, system, room, session != null);
+                self.threadsButton(c, system);
                 if (design.iconButton(c, header_menu, .more, self.more_menu.isOpenFor(header_menu), system, system.t("More about this room"))) self.more_menu.open(c, header_menu);
+                const panel_at = c.nodes.items.len;
                 if (design.iconButton(c, "hdr-panel", .panel_right, self.side_panel_open, system, system.t("Side panel"))) {
                     self.side_panel_open = !self.side_panel_open;
                 }
+                design.tipKeys(c, system, panel_at, system.t("Side panel"), .side_panel);
                 right.end();
             }
         } else {
@@ -5661,6 +6118,7 @@ fn viewPages(
             if (design.iconButton(c, "hdr-search-m", .search, self.quick_switcher_open, system, system.t("Quick switcher"))) {
                 if (self.quick_switcher_open) self.quick_switcher_open = false else self.openQuickSwitcher(c);
             }
+            self.threadsButton(c, system);
             // There is no room for all, and the menu has it too.
             if (!has_calls and design.iconButton(c, "hdr-media-m", .folder, false, system, system.t("Media and files"))) self.openMedia(c);
             if (design.iconButton(c, "hdr-details-m", .panel_right, false, system, system.t("Side panel"))) self.openSide(c, .details);
@@ -5692,8 +6150,9 @@ fn viewPages(
             .me = s.user_id,
             .can_send = room.tombstone == null and (!room.encrypted or ready),
             .members = room.members,
+            .people = system.people,
             .avatars = &self.avatars,
-            .packs = .{ self.worker.rooms.packs, room.packs },
+            .packs = self.packsIn(c.alloc(), room),
             .messages = messages,
             .compact = compact,
             .can_redact_others = if (self.moderation.state()) |found| found.redact_others != .denied else false,
@@ -5709,7 +6168,18 @@ fn viewPages(
         // Also a deletion that is still on its way.
         self.playback.check(messages, self.media_reader.messages.items, self.media_reader.has_older);
         self.message_actions.env.?.shown = messages;
-        if (self.showsSide(c, .threads)) self.message_actions.env.?.open_root = self.active_thread_root;
+        if (self.threads.created(messages)) |root| {
+            // The user may have moved on.
+            if (self.showsSide(c, .threads) and self.active_thread_root == null) {
+                self.setActiveThreadRoot(root);
+                if (self.threadDraft(room.id, root)) |entry| entry.draft.buffer.focus() else |_| {}
+            }
+            c.changed = true;
+        }
+        const open_root = if (self.showsSide(c, .threads)) self.active_thread_root else null;
+        if (open_root != null) self.message_actions.env.?.open_root = open_root;
+        self.threads.see(gpa, messages, s.user_id, room.id, if (c.input.window_active and !self.hasDialog()) open_root else null);
+        self.threads.update(c, messages, s.user_id);
         // A mode of the thread panel ends with the panel.
         if (self.message_actions.panel_root) |thread| {
             if (!std.mem.eql(u8, self.message_actions.env.?.open_root orelse "", thread)) self.message_actions.cancel();
@@ -5734,7 +6204,10 @@ fn viewPages(
     if (self.message_actions.open_user) |user| {
         self.message_actions.open_user = null;
         defer gpa.free(user);
-        self.moderation.open(c, user);
+        if (self.message_actions.open_user_at) |at| {
+            self.moderation.person_menu.open(c, user, at);
+            self.moderation.person_menu.in_thread = true;
+        } else self.moderation.open(c, user);
     }
     if (self.message_actions.open_thread) |thread| {
         self.message_actions.open_thread = null;
@@ -5896,7 +6369,8 @@ fn viewPages(
         {
             c.focus = field_text.last_id;
         }
-        self.message_actions.mentions.view(c, system, room.members, session.?.user_id, field_text);
+        self.message_actions.mentions.view(c, system, field_text);
+        self.message_actions.roleNote(c, system, field_text);
         if (!moded and !captioned) {
             self.slash.viewHelp(c, system);
             self.slash.view(c, system, field_text);
@@ -5904,17 +6378,23 @@ fn viewPages(
         self.spelling.view(c, system, field_text);
         ui.key(c, "ws-composer-bar");
         const bar = ui.div(c).row().wFull().p(6).itemsCenter().gap(6).rounded(system.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-        if (design.iconButton(c, "cmp-attach", .paperclip, self.staged_attachment != null, system, system.t("Attach file"))) {
-            self.openAttachDialog(io);
+        const attach_at = c.nodes.items.len;
+        self.pressKey(c, "cmp-attach", .upload);
+        if (design.iconButton(c, "cmp-attach", .image, self.staged_attachment != null, system, system.t("Attach a photo or video"))) {
+            self.openAttachDialog(io, false);
             field_text.focus();
             c.changed = true;
         }
+        design.tipKeys(c, system, attach_at, system.t("Attach a photo or video"), .upload);
         if (self.voices.button(c, system, room.id)) {
             self.toggleVoice(room.id);
             // Enter sends what is recorded.
             field_text.focus();
         }
+        const emoji_at = c.nodes.items.len;
+        self.pressKey(c, system.t("Insert emoji"), .emoji);
         self.message_actions.emojiButton(c, system);
+        design.tipKeys(c, system, emoji_at, system.t("Insert emoji"), .emoji);
         // In a narrow window a text needs the space.
         if (!moded and !captioned and (!compact or field_text.text().len == 0)) self.composerMore(c, system);
         ui.key(c, c.print("composer:{d}:{s}:{s}", .{ self.session_generation, room.id, if (editing) self.message_actions.mode.edit.edit.event_id else "" }));
@@ -5955,6 +6435,20 @@ fn viewPages(
     return;
 }
 
+/// Opens the list of threads, and tells of new answers.
+fn threadsButton(self: *Workspace, c: *ui.Context, sys: design.System) void {
+    const has_news = self.threads.has_unread;
+    ui.key(c, "hdr-threads-box");
+    const box = ui.div(c).row();
+    defer box.end();
+    if (design.iconButton(c, "hdr-threads", .forum, self.showsSide(c, .threads), sys, if (has_news) sys.t("Threads with new replies") else sys.t("Threads"))) {
+        self.setActiveThreadRoot(null);
+        self.threads.restart(false);
+        self.toggleSide(c, .threads);
+    }
+    if (has_news) ui.div(c).absolute().offset(if (sys.rtl) 3 else 19, 3).size(8, 8).roundedFull().bg(sys.theme.accent).end();
+}
+
 const header_menu = "hdr-more";
 const composer_menu = "cmp-more";
 
@@ -5982,17 +6476,21 @@ fn viewProfileCard(self: *Workspace, c: *ui.Context, sys: design.System, user_id
     }
 }
 
-fn viewMoreMenu(self: *Workspace, c: *ui.Context, sys: design.System) void {
+fn viewMoreMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System) void {
     if (self.more_menu.at == null) return;
     // Gone with the room, and with whatever took the window.
     const room_id = self.selected orelse return self.more_menu.close(c);
     if (self.main_view != .timeline or self.isModal()) return self.more_menu.close(c);
     if (self.more_menu.isOpenFor(composer_menu)) {
         switch (self.more_menu.view(c, sys, sys.t("More to send"), &.{
+            .{ .label = sys.t("Document"), .icon = .paperclip },
+            .{ .label = sys.t("Create thread"), .icon = .forum },
             .{ .label = sys.t("Create poll"), .icon = .chart },
             .{ .label = sys.t("Share location"), .icon = .map_pin },
         }) orelse return) {
-            0 => self.polls.create(c, room_id),
+            0 => self.openAttachDialog(io, true),
+            1 => self.beginThread(c, room_id),
+            2 => self.polls.create(c, room_id),
             else => self.locations.create(c, room_id, ""),
         }
         return;
@@ -6295,7 +6793,7 @@ fn renderMessageContent(
     if (m.reply_to) |rep| {
         const q = ui.div(c).row().wFull().maxW(520).px(8).py(4).gap(6).itemsCenter().rounded(sys.radius_sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
         ui.text(c, if (rep.sender) |sender| design.personName(c, members, sender) else sys.t("Reply"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        ui.text(c, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+        MessageText.plainText(c, sys, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
         q.end();
     }
     if (m.redacted) {
@@ -6327,12 +6825,10 @@ fn renderMessageContent(
         if (self.playback.view(c, sys, m)) self.openSaveDialogAndSave(m.media.?.source, m.media.?.filename orelse m.media.?.body);
     } else if (m.media) |media_content| if (m.sticker) self.renderSticker(c, sys, media_content) else self.renderMediaAttachment(c, sys, io, room_id, media_content);
     self.message_actions.pills(c, sys, m);
-    if (m.thread_reply_count > 0) {
-        if (m.event_id) |eid| {
-            if (threadButton(c, sys, sys.count(c, m.thread_reply_count, "1 reply", "{d} replies"))) {
-                self.setActiveThreadRoot(eid);
-                self.openSide(c, .threads);
-            }
+    if (self.threads.of(m)) |thread| {
+        if (ThreadView.summary(c, sys, members, thread)) {
+            self.setActiveThreadRoot(thread.root_id);
+            self.openSide(c, .threads);
         }
     } else if (m.thread_root_id) |root_id| {
         if (threadButton(c, sys, sys.t("View thread"))) {

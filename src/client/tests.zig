@@ -1466,7 +1466,7 @@ test "a text message carries its formatting and mentions, and none that it lacks
     defer a.deinit();
     try a.sync(1);
     try a.send(plain_room, "**hi** @bob:matrix.test");
-    try expectEvent(&hub, 0, "m.room.message", "{\"msgtype\":\"m.text\",\"body\":\"**hi** @bob:matrix.test\",\"format\":\"org.matrix.custom.html\",\"formatted_body\":\"<p><strong>hi</strong> @bob:matrix.test</p>\",\"m.mentions\":{\"user_ids\":[\"@bob:matrix.test\"]}}");
+    try expectEvent(&hub, 0, "m.room.message", "{\"msgtype\":\"m.text\",\"body\":\"**hi** @bob:matrix.test\",\"format\":\"org.matrix.custom.html\",\"formatted_body\":\"<p><strong>hi</strong> <a href=\\\"https://matrix.to/#/@bob:matrix.test\\\">@bob:matrix.test</a></p>\",\"m.mentions\":{\"user_ids\":[\"@bob:matrix.test\"]}}");
     try a.send(plain_room, "hi bob");
     try expectEvent(&hub, 1, "m.room.message", "{\"msgtype\":\"m.text\",\"body\":\"hi bob\",\"m.mentions\":{}}");
 }

@@ -19,6 +19,7 @@ const Ignored = @import("Ignored.zig");
 const Devices = @import("Devices.zig");
 pub const Account = @import("Account.zig");
 const Presence = @import("Presence.zig");
+const PackChange = @import("PackChange.zig");
 const CallSignaling = @import("CallSignaling.zig");
 const RtcSession = @import("../calls/RtcSession.zig");
 const Action = @This();
@@ -64,6 +65,10 @@ pub const Request = union(enum) {
     upgrade_room: struct { room_id: Text, version: Text },
     /// Hides what a user writes, on all devices of the account.
     set_ignored_user: Ignored.Change,
+    /// Counts one more use of an emoji, for the ones to offer first on all devices.
+    use_emoji: Text,
+    /// Adds, changes or removes one image of a pack of emojis and stickers, or names the pack.
+    change_pack: PackChange,
     /// Lists a room in a Space, or takes it out. The room itself does not change.
     link_child: struct { space_id: Text, room_id: Text, linked: bool },
     /// Changes the places of rooms in a Space, or which of them it suggests. The rest of each entry stays.
@@ -202,6 +207,7 @@ pub const Request = union(enum) {
         return switch (self) {
             .fetch_media, .fetch_thumbnail, .link_preview, .save_media, .set_avatar, .set_room_avatar => true,
             .send_media => |media| media.uploaded == null,
+            .change_pack => |change| change.edit == .add,
             else => false,
         };
     }
@@ -300,6 +306,8 @@ pub const SendMedia = struct {
     /// Known without the file only for a sticker.
     size: ?u64 = null,
     caption: ?Text = null,
+    /// Users to notify besides those whose IDs are in the caption.
+    mentions: []const Text = &.{},
     width: ?u64 = null,
     height: ?u64 = null,
     duration_ms: ?u64 = null,
@@ -324,6 +332,8 @@ pub const SendRelation = struct {
     body: Text = "",
     /// What the body looks like, if the sender knows more than its Markdown says.
     html: ?Text = null,
+    /// Users to notify besides those whose IDs are in the body, as the members of a role.
+    mentions: []const Text = &.{},
     /// Set by the worker. A retried action keeps it, so the server drops a duplicate.
     transaction_id: ?[32]u8 = null,
 };
@@ -449,6 +459,10 @@ pub const Failure = struct {
         file,
         file_exists,
         address_taken,
+        /// The pack has another image with the name.
+        name_taken,
+        /// The list of images is as long as the server allows.
+        pack_full,
         /// The server refused a new password.
         weak_password,
         /// Another account has the email address or phone number.
@@ -476,6 +490,8 @@ pub const Failure = struct {
                 .too_large => i18n.mark("too large"),
                 .storage => i18n.mark("storage error"),
                 .address_taken => i18n.mark("another room has this address"),
+                .name_taken => i18n.mark("another picture has this name"),
+                .pack_full => i18n.mark("the pack is full"),
                 .weak_password => i18n.mark("the password is too weak"),
                 .contact_in_use => i18n.mark("an account has it already"),
                 .contact_denied => i18n.mark("the server does not accept it"),

@@ -8,10 +8,14 @@ const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Avatars = @import("Avatars.zig");
+const PackEditor = @import("PackEditor.zig");
 const LongList = @import("LongList.zig");
 const Presence = @import("Presence.zig");
 const Dialog = @import("Dialog.zig");
+const OwnColor = @import("OwnColor.zig");
 const NewMessage = @import("NewMessage.zig");
+const PersonMenu = @import("PersonMenu.zig");
+const ContextMenu = @import("ContextMenu.zig");
 const Moderation = @This();
 const Client = Inbox.Moderation;
 const Text = []const u8;
@@ -22,12 +26,14 @@ pub const picture_note = i18n.mark("It is never encrypted. A photo is sent as it
 
 /// What the current frame shows. Set before anything is drawn.
 pub const Env = struct {
+    io: std.Io,
     worker: *Inbox.Worker,
     room: Text,
     /// Scopes text fields, so no undo history crosses sessions or rooms.
     generation: u64,
     seen_edit_ids: *std.AutoHashMapUnmanaged(u64, void),
     avatars: *Avatars,
+    packs: *PackEditor,
     /// The Spaces that list the room.
     parents: []const Text = &.{},
     is_space: bool = false,
@@ -40,6 +46,7 @@ const RoleEdit = struct {
     /// Null for a new role.
     level: ?i64,
     color: ?u24,
+    picks_color: bool = false,
 };
 
 const Op = struct {
@@ -54,7 +61,7 @@ const Op = struct {
 };
 
 const Confirm = enum { none, ignore, kick, ban, role, encrypt, upgrade };
-pub const FullTab = enum { general, advanced, members, roles, permissions, requests, banned };
+pub const FullTab = enum { general, advanced, members, roles, permissions, requests, banned, packs };
 const thresholds = std.enums.values(Client.Threshold);
 /// What has a text field of its own that is always there.
 const texts = [_]Control{ .name, .topic, .address };
@@ -62,6 +69,8 @@ const texts = [_]Control{ .name, .topic, .address };
 env: ?Env = null,
 /// The user whose card is open.
 member: ?[]u8 = null,
+/// The menu of a person, wherever they are listed.
+person_menu: PersonMenu = .{},
 /// The card of `member` was asked for a direct chat.
 wants_message: bool = false,
 /// The card of `member` was asked for a report.
@@ -88,6 +97,7 @@ role_at: usize = 0,
 role_edit: ?RoleEdit = null,
 role_name: ui.TextBuffer = .{},
 role_level: ui.TextBuffer = .{},
+picker: OwnColor.Picker = .{},
 /// By `texts`: a hash of what the server has, as the field last took it over.
 kept: [texts.len]?u64 = @splat(null),
 /// By `texts`: a hash of what was sent, until a sync brings it.
@@ -147,6 +157,7 @@ pub fn deinit(self: *Moderation) void {
     self.role_name.deinit();
     self.role_search.deinit();
     self.role_level.deinit();
+    self.picker.deinit();
     for (&self.level_fields) |*buffer| buffer.deinit();
     if (self.replacement) |id| gpa.free(id);
 }
@@ -154,6 +165,7 @@ pub fn deinit(self: *Moderation) void {
 /// Forgets everything about the room that was shown, so that a late answer is ignored.
 pub fn roomChanged(self: *Moderation) void {
     self.env = null;
+    self.person_menu.deinit();
     self.select(null);
     self.bans_open = false;
     self.full_tab = .general;
@@ -237,14 +249,16 @@ fn isEdited(self: *Moderation) bool {
 
 /// Tells the worker what to check, when that changed.
 pub fn focus(self: *Moderation, worker: *Inbox.Worker, room: Text) void {
+    // The menu says what the user may do too.
+    const user = self.member orelse self.person_menu.user;
     var hash: std.hash.Wyhash = .init(1);
     hash.update(room);
-    hash.update(&.{ 0, @intFromBool(self.bans_open), @intFromBool(self.member != null) });
-    hash.update(self.member orelse "");
+    hash.update(&.{ 0, @intFromBool(self.bans_open), @intFromBool(user != null) });
+    hash.update(user orelse "");
     const next = hash.final();
     if (next == self.focused) return;
     const is_new_room = self.focused == 0;
-    if (worker.submit(.{ .focus_moderation = .{ .room_id = room, .user_id = self.member, .bans = self.bans_open } })) |id| {
+    if (worker.submit(.{ .focus_moderation = .{ .room_id = room, .user_id = user, .bans = self.bans_open } })) |id| {
         self.focused = next;
         if (is_new_room) self.room_focus_id = id;
     }
@@ -1284,17 +1298,21 @@ fn roleForm(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Cl
     {
         const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
         defer row.end();
+        var is_own = true;
         for (design.accent_swatches) |swatch| {
             const rgb: ?u24 = if (swatch.color) |color| @import("../Palette.zig").toHex(color) else null;
+            if (rgb == edit.color) is_own = false;
             // The first one stands for none here.
             self.colorChip(c, sys, if (rgb == null) sys.t("No color") else sys.tr(swatch.name), rgb);
         }
-        if (role) |old| if (old.color) |rgb| {
-            for (design.accent_swatches) |swatch| {
-                if (swatch.color) |color| if (@import("../Palette.zig").toHex(color) == rgb) break;
-            } else self.colorChip(c, sys, c.print("#{x:0>6}", .{rgb}), rgb);
-        };
+        if (OwnColor.chip(c, sys, if (is_own) edit.color else null, edit.picks_color)) {
+            edit.picks_color = !edit.picks_color;
+            if (edit.color == null) edit.color = 0x2f6fed;
+        }
     }
+    if (edit.picks_color) if (edit.color) |*rgb| {
+        _ = OwnColor.view(c, sys, &self.picker, rgb);
+    };
     const row = ui.div(c).row().gap(8).wrapRows(6);
     defer row.end();
     if (self.button(c, sys, sys.t("Save role"), .primary, level != null and name.len > 0 and name.len <= Client.max_role_name)) {
@@ -1514,9 +1532,9 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     const compact = c.size.w < design.space.compact_breakpoint;
 
     // What is open over or in the pages goes first.
-    const is_layered = self.confirm != .none or self.access != null or self.history != null or self.levels != null or self.role_edit != null or self.member != null or self.isEdited();
+    const is_layered = self.confirm != .none or self.access != null or self.history != null or self.levels != null or self.role_edit != null or self.member != null or self.isEdited() or (self.full_tab == .packs and env.packs.form != .none);
     if (is_layered and c.shortcut(.{ .key = ui.Shortcut.escape })) {
-        _ = self.escape();
+        if (!self.escape()) _ = env.packs.escape();
         c.changed = true;
     }
     var dialog = Dialog.begin(c, sys, .{
@@ -1544,6 +1562,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
         if (design.tabButton(c, "mod-m-mem", sys.t("Members and roles"), self.full_tab == .members, sys)) self.full_tab = .members;
         if (design.tabButton(c, "mod-m-roles", sys.t("Roles"), self.full_tab == .roles, sys)) self.full_tab = .roles;
         if (design.tabButton(c, "mod-m-perm", sys.t("Permissions"), self.full_tab == .permissions, sys)) self.full_tab = .permissions;
+        if (design.tabButton(c, "mod-m-packs", sys.t("Emojis and stickers"), self.full_tab == .packs, sys)) self.full_tab = .packs;
         if (has_requests and design.tabButton(c, "mod-m-req", requests_label, self.full_tab == .requests, sys)) self.full_tab = .requests;
         if (design.tabButton(c, "mod-m-ban", sys.t("Banned users"), self.full_tab == .banned, sys)) {
             self.full_tab = .banned;
@@ -1564,6 +1583,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
             .{ .tab = .members, .label = sys.t("Members and roles"), .icon = .users },
             .{ .tab = .roles, .label = sys.t("Roles"), .icon = .star },
             .{ .tab = .permissions, .label = sys.t("Permissions"), .icon = .settings },
+            .{ .tab = .packs, .label = sys.t("Emojis and stickers"), .icon = .smile },
             .{ .tab = .requests, .label = requests_label, .icon = .inbox },
             .{ .tab = .banned, .label = sys.t("Banned users"), .icon = .eye_off },
         };
@@ -1597,6 +1617,14 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     const inner = ui.div(c).column().wFull().maxW(780).gap(20);
 
     switch (self.full_tab) {
+        .packs => env.packs.view(c, sys, .{
+            .io = env.io,
+            .worker = env.worker,
+            .room_id = room.id,
+            .is_space = env.is_space,
+            .packs = room.packs,
+            .may_change = if (found) |st| st.set_packs != .denied else null,
+        }),
         .general => {
             ui.text(c, sys.t("Name and topic"), .{ .size = sys.size(.title), .weight = .semibold });
             if (found) |st| {
@@ -1629,6 +1657,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
                 const self_row = ui.div(c).column().wFull().p(12).gap(6);
                 if (person(c, sys, avatars, user_id, sys.t("You (signed in)"), self.badgeOf(c, sys, user_id))) self.open(c, user_id);
                 self_row.end();
+                if (ContextMenu.asked(c, self_row)) |at| self.person_menu.open(c, user_id, at);
             }
             // A line and the padding.
             var shown: Others = .init(c, sys, room.members, user_id, .{ .box = scroll, .around = 1 + 2 * 12, .focus = self.list_focus });
@@ -1639,6 +1668,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
                 const mrow = ui.div(c).column().wFull().p(12).gap(6);
                 if (person(c, sys, avatars, member.user_id, member.display_name, self.badgeOf(c, sys, member.user_id))) self.open(c, member.user_id);
                 mrow.end();
+                if (ContextMenu.asked(c, mrow)) |at| self.person_menu.open(c, member.user_id, at);
                 if (LongList.hasFocus(c, mrow.index)) self.list_focus = hashOf(member.user_id);
             }
             table.end();
