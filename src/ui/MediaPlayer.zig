@@ -58,7 +58,7 @@ pub const Video = struct {
     /// The button whose volume is open.
     volume_at: ?u64 = null,
 
-    pub const Poster = struct { key: Text, bytes: Text };
+    pub const Poster = struct { key: Text, cache: *ImageCache };
 };
 
 const loudest = 1024;
@@ -122,8 +122,8 @@ pub fn video(c: *ui.Context, sys: design.System, clip: Player.Snapshot, info: Vi
     const has_picture = clip.frame != null or info.poster != null;
     const stage = ui.div(c).size(box.w, box.h).rounded(sys.radius).bg(if (has_picture) .{ .r = 0, .g = 0, .b = 0 } else sys.tokens.surface_high).center().clip();
     ui.access.describe(c, stage.index, .{ .role = .group, .label = sys.fmt(c, "Video {s}", .{info.label}) });
-    if (clip.frame) |frame| texture(c, frame, box) else if (info.poster) |poster| if (ui.imageSize(c, poster.key, poster.bytes)) |picture| {
-        _ = ui.image(c, .{ .key = poster.key, .bytes = poster.bytes, .box = within(picture.w, picture.h, box), .radius = 0 });
+    if (clip.frame) |frame| texture(c, frame, box) else if (info.poster) |poster| if (poster.cache.sizeOf(c, poster.key)) |picture| {
+        _ = poster.cache.draw(c, poster.key, .{ .box = within(picture.w, picture.h, box), .radius = 0, .in_view = result.visible });
     };
     stage.end();
     controls(c, sys, clip, info.duration_ms, null, .video, info.volume_at, true, &result.action);
@@ -188,7 +188,7 @@ pub fn isInView(c: *ui.Context, id: u64) bool {
     return seen.w > 0 and seen.h > 0;
 }
 
-fn isVisible(c: *ui.Context, id: u64) bool {
+pub fn isVisible(c: *ui.Context, id: u64) bool {
     var seen = (c.rects.get(id) orelse return true).intersect(.{ .w = c.size.w, .h = c.size.h });
     for (c.stack.items) |index| {
         const box = c.nodes.items[index];

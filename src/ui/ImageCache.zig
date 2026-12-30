@@ -1,6 +1,9 @@
 //! Bounded in-memory cache for fetched decodable images (PNG, JPEG, GIF) plus
-//! small attachment helpers. All cached image bytes use `session.zeroing_gpa`
+//! small attachment helpers. All cached image bytes use `session.zeroing_gpa`, and pixels are wiped too,
 //! so decrypted bytes are wiped on eviction and sign-out.
+//!
+//! NanoUI would decode a picture while it paints, which takes up to a second for a photo. So `draw`
+//! hands it pixels, which a thread makes at the size they are shown.
 const std = @import("std");
 const matrix = @import("matrix");
 const Cover = @import("../Cover.zig");
@@ -15,6 +18,10 @@ const Text = []const u8;
 pub const max_bytes: usize = 32 * 1024 * 1024;
 pub const max_entries: usize = 64;
 pub const max_entry_bytes: usize = 8 * 1024 * 1024;
+/// For the pixels beside the `max_bytes` of files. What is on the screen stays even if it needs more.
+pub const max_pixel_bytes: usize = 16 * 1024 * 1024;
+/// NanoUI plays no larger GIF.
+const max_moving_pixels = 1024 * 1024;
 
 pub const Entry = struct {
     bytes: []u8,
@@ -24,6 +31,10 @@ pub const Entry = struct {
     height: u32 = 0,
     /// Of a formula, see `MathCache`.
     baseline: f32 = 0,
+    /// The file in `bytes` as `draw` shows it.
+    pixels: ?ui.DecodedImage = null,
+    /// The longest side that `pixels` were asked for.
+    pixel_side: u32 = 0,
     last_used: u64,
 };
 
@@ -171,27 +182,167 @@ const Loading = struct {
     }
 };
 
+/// Decodes one picture on its own thread, which nobody has to wait for.
+const Decoding = struct {
+    key: []u8,
+    /// A copy, as the cache may drop its own meanwhile.
+    bytes: []u8,
+    side: u32,
+    result: ?ui.DecodedImage = null,
+    done: std.atomic.Value(bool) = .init(false),
+    /// The thread and the cache. The last to leave frees it.
+    users: std.atomic.Value(u8) = .init(2),
+
+    const z = session_mod.zeroing_gpa;
+    /// NanoUI wipes what it frees of a picture. The allocator of C would keep up to 100 MB of scratch
+    /// memory for each of these threads after it ended.
+    const pixel_gpa = std.heap.page_allocator;
+
+    fn start(key: Text, bytes: Text, side: u32) !*Decoding {
+        const self = try z.create(Decoding);
+        errdefer z.destroy(self);
+        const key_copy = try z.dupe(u8, key);
+        errdefer z.free(key_copy);
+        const bytes_copy = try z.dupe(u8, bytes);
+        errdefer z.free(bytes_copy);
+        self.* = .{ .key = key_copy, .bytes = bytes_copy, .side = side };
+        const thread = try std.Thread.spawn(.{}, run, .{self});
+        thread.detach();
+        return self;
+    }
+
+    fn run(self: *Decoding) void {
+        self.result = ui.decodeImage(pixel_gpa, self.bytes, self.side) catch null;
+        self.done.store(true, .release);
+        self.leave();
+    }
+
+    fn leave(self: *Decoding) void {
+        if (self.users.fetchSub(1, .acq_rel) != 1) return;
+        if (self.result) |picture| picture.deinit(pixel_gpa);
+        z.free(self.bytes);
+        z.free(self.key);
+        z.destroy(self);
+    }
+};
+
 entries: std.StringArrayHashMapUnmanaged(Entry) = .empty,
 total_bytes: usize = 0,
+pixel_bytes: usize = 0,
 clock: u64 = 0,
+/// `clock` at the last `poll`. What was used since is on the screen.
+frame_clock: u64 = 0,
 cap_bytes: usize = max_bytes,
+cap_pixel_bytes: usize = max_pixel_bytes,
 cap_entries: usize = max_entries,
+/// Only one, so no work waits for pictures that are scrolled away.
+decoding: ?*Decoding = null,
 
 pub fn deinit(self: *ImageCache) void {
     self.clear();
     self.entries.deinit(session_mod.zeroing_gpa);
-    self.* = .{ .cap_bytes = self.cap_bytes, .cap_entries = self.cap_entries };
+    self.* = .{ .cap_bytes = self.cap_bytes, .cap_pixel_bytes = self.cap_pixel_bytes, .cap_entries = self.cap_entries };
 }
 
 pub fn clear(self: *ImageCache) void {
     const z = session_mod.zeroing_gpa;
-    for (self.entries.keys(), self.entries.values()) |k, v| {
+    // Its thread wipes what it has once it is done.
+    if (self.decoding) |job| job.leave();
+    self.decoding = null;
+    for (self.entries.keys(), self.entries.values()) |k, *v| {
         z.free(k);
         z.free(v.bytes);
         if (v.content_type) |ct| z.free(ct);
+        self.dropPixels(v);
     }
     self.entries.clearRetainingCapacity();
     self.total_bytes = 0;
+}
+
+fn dropPixels(self: *ImageCache, entry: *Entry) void {
+    const picture = entry.pixels orelse return;
+    self.pixel_bytes -= picture.bgra.len;
+    picture.deinit(Decoding.pixel_gpa);
+    entry.pixels = null;
+    entry.pixel_side = 0;
+}
+
+/// Takes over a picture that is decoded. Call it once a frame, before anything is drawn.
+pub fn poll(self: *ImageCache) void {
+    const on_screen = self.frame_clock;
+    self.frame_clock = self.clock;
+    const job = self.decoding orelse return;
+    if (!job.done.load(.acquire)) return;
+    self.decoding = null;
+    defer job.leave();
+    const entry = self.entries.getPtr(job.key) orelse return;
+    const picture = job.result orelse {
+        entry.pixel_side = job.side;
+        if (entry.pixels != null) return;
+        // Nobody can show it, as if it had come so.
+        self.total_bytes -= entry.bytes.len;
+        session_mod.zeroing_gpa.free(entry.bytes);
+        entry.bytes = &.{};
+        return;
+    };
+    job.result = null;
+    self.dropPixels(entry);
+    entry.pixels = picture;
+    entry.pixel_side = job.side;
+    self.pixel_bytes += picture.bgra.len;
+    while (self.pixel_bytes > self.cap_pixel_bytes) {
+        var oldest: ?*Entry = null;
+        for (self.entries.values()) |*other| {
+            if (other == entry or other.pixels == null or other.last_used > on_screen) continue;
+            if (oldest == null or other.last_used < oldest.?.last_used) oldest = other;
+        }
+        self.dropPixels(oldest orelse break);
+    }
+}
+
+/// The size of a picture in pixels. Null if it is not there or cannot be shown.
+pub fn sizeOf(self: *const ImageCache, c: *ui.Context, key: Text) ?ui.Size {
+    const bytes = self.peek(key) orelse return null;
+    // NanoUI remembers the size of one that turned out to be damaged.
+    return if (bytes.len > 0) ui.imageSize(c, key, bytes) else null;
+}
+
+pub const Look = struct {
+    box: ui.Size,
+    radius: f32 = 8,
+    part: [4]f32 = .{ 0, 0, 1, 1 },
+    /// Whether it is on the screen. Only then it is decoded.
+    in_view: bool,
+};
+
+/// Draws the picture, or keeps its place while it is decoded. False if there is none to draw.
+pub fn draw(self: *ImageCache, c: *ui.Context, key: Text, look: Look) bool {
+    const own = self.sizeOf(c, key) orelse return false;
+    if (look.in_view) _ = self.get(key);
+    const entry = self.entries.getPtr(key).?;
+    // NanoUI needs the file of a GIF to play it. It is small enough to be decoded at once.
+    if (isGif(entry.bytes) and own.w * own.h <= max_moving_pixels)
+        return ui.image(c, .{ .key = key, .bytes = entry.bytes, .box = look.box, .radius = look.radius, .part = look.part });
+
+    const side = neededSide(c, own, look);
+    if (entry.pixel_side < side and look.in_view) {
+        if (self.decoding == null) self.decoding = Decoding.start(key, entry.bytes, side) catch null;
+        c.frameIn(0.02);
+    }
+    const p = entry.pixels orelse {
+        ui.div(c).size(look.box.w, look.box.h).rounded(look.radius).bg(c.theme.surface).end();
+        return true;
+    };
+    // One of another size is another picture for NanoUI.
+    return ui.image(c, .{ .key = c.print("{s}#{d}x{d}", .{ key, p.w, p.h }), .source = .{ .pixels = p.pixels() }, .box = look.box, .radius = look.radius, .part = look.part });
+}
+
+/// The longest side in pixels that NanoUI would keep for this box, but not more than the picture has.
+fn neededSide(c: *ui.Context, own: ui.Size, look: Look) u32 {
+    const w = look.box.w / @max(look.part[2] - look.part[0], 0.01);
+    const h = look.box.h / @max(look.part[3] - look.part[1], 0.01);
+    const wanted = @min(@ceil(@max(w, h) * c.scale), @max(own.w, own.h));
+    return @min(@as(u32, @trunc(@max(1, wanted))), c.text.images.pictureLimit());
 }
 
 pub fn get(self: *ImageCache, key: Text) ?Text {
@@ -232,6 +383,7 @@ fn insert(self: *ImageCache, key: Text, bytes: Text, content_type: ?Text, width:
             z.free(copy);
             return false;
         }) else null;
+        self.dropPixels(existing);
         z.free(existing.bytes);
         if (existing.content_type) |old_ct| z.free(old_ct);
         existing.bytes = copy;
@@ -289,8 +441,9 @@ fn evict(self: *ImageCache, keep_key: Text) void {
         }
         const idx = oldest_idx orelse break;
         const k = self.entries.keys()[idx];
-        const v = self.entries.values()[idx];
+        const v = &self.entries.values()[idx];
         self.total_bytes -= v.bytes.len;
+        self.dropPixels(v);
         z.free(k);
         z.free(v.bytes);
         if (v.content_type) |ct| z.free(ct);
@@ -367,9 +520,9 @@ pub fn middle(size: ui.Size) [4]f32 {
 }
 
 /// A square that the picture covers. False if it cannot be read.
-pub fn thumbnail(c: *ui.Context, key: Text, bytes: Text, side: f32, radius: f32) bool {
-    const size = ui.imageSize(c, key, bytes) orelse return false;
-    return ui.image(c, .{ .key = key, .bytes = bytes, .box = .{ .w = side, .h = side }, .radius = radius, .part = middle(size) });
+pub fn thumbnail(self: *ImageCache, c: *ui.Context, key: Text, side: f32, radius: f32, in_view: bool) bool {
+    const own = self.sizeOf(c, key) orelse return false;
+    return self.draw(c, key, .{ .box = .{ .w = side, .h = side }, .radius = radius, .part = middle(own), .in_view = in_view });
 }
 
 pub fn inferAttachment(path: Text) AttachmentInfo {
