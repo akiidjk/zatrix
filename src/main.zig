@@ -116,11 +116,12 @@ pub fn main(init: nanoui.Init) !void {
         const has_session_bus = hasLinuxSessionBus(&vars, app.io);
         state.secret_store = SecretStore.platform(has_session_bus, &accounts.data_root);
         Notify.events.listen(.{ .ctx = &accounts, .call = Accounts.wakeForNotification });
+        state.workspace.worker.wake = .{ .ctx = &accounts, .func = Accounts.wake };
         state.workspace.notifications.adapter = Notify.platform(has_session_bus);
         if (NativeEngine.findHelper(app.io, gpa)) |path| {
             accounts.native = .{ .io = app.io, .path = path };
             state.workspace.calls.opener = .{ .ctx = &accounts.native, .open = NativeEngine.open };
-            state.workspace.calls.wake = .{ .ctx = &accounts, .func = Accounts.wakeForMedia };
+            state.workspace.calls.wake = .{ .ctx = &accounts, .func = Accounts.wake };
         }
         with_tray = builtin.os.tag != .linux or has_session_bus;
     }
@@ -188,8 +189,8 @@ const Result = union(enum) {
     restored_empty,
     restored_store_error: []const u8,
     restored_invalid: []const u8,
-    restored_online: struct { session: auth.Session, oauth: ?session_mod.OAuth, warning: ?[]const u8 = null },
-    restored_offline: struct { session: auth.Session, oauth: ?session_mod.OAuth, warning: ?[]const u8 = null },
+    /// Not verified yet.
+    restored: session_mod.Account,
     signed_in: struct {
         session: auth.Session,
         oauth: ?session_mod.OAuth,
@@ -237,7 +238,7 @@ const Request = union(enum) {
         var client = matrix.HttpClient.init(gpa, io);
         defer client.deinit();
         switch (req) {
-            .restore => |r| return restoreSession(&client, io, gpa, r.store, r.others),
+            .restore => |r| return restoreSession(io, gpa, r.store, r.others),
             .authenticate => |fields| {
                 defer fields.deinit();
                 const result: BrowserAuth.Outcome = if (fields.registering) blk: {
@@ -316,8 +317,8 @@ const Request = union(enum) {
         } };
     }
 
-    /// Verifies the active account. The workers of the others do that for them.
-    fn restoreSession(client: *matrix.HttpClient, io: std.Io, allocator: std.mem.Allocator, store: SecretStore, others: *session_mod.Accounts) Result {
+    /// Asks no server, so that the rooms show at once. The worker of each account verifies it.
+    fn restoreSession(io: std.Io, allocator: std.mem.Allocator, store: SecretStore, others: *session_mod.Accounts) Result {
         const restored = session_mod.restore(store, io, allocator) catch
             return .{ .restored_store_error = i18n.mark("Not enough memory to restore saved session. Sessions stay in memory.") };
         others.* = switch (restored) {
@@ -327,30 +328,7 @@ const Request = union(enum) {
             .failed => return .{ .restored_store_error = i18n.mark("Could not read saved session from the system keyring. Sessions stay in memory.") },
             .damaged => return .{ .restored_invalid = session_mod.corrupt_session_message },
         };
-        const active = others.list.orderedRemove(0);
-        var session = active.session;
-        const oauth = active.oauth;
-        const verified = session_mod.verify(client, io, allocator, &session, store, true, oauth) catch {
-            return .{ .restored_offline = .{ .session = session, .oauth = oauth } };
-        };
-        return switch (verified) {
-            .verified => |v| .{ .restored_online = .{
-                .session = session,
-                .oauth = oauth,
-                .warning = if (v.save_failed) session_mod.save_warning_message else null,
-            } },
-            .offline => |o| .{ .restored_offline = .{
-                .session = session,
-                .oauth = oauth,
-                .warning = if (o.save_failed) session_mod.save_warning_message else null,
-            } },
-            .invalid => |msg| {
-                session_mod.forget(store, io, allocator, &session) catch {};
-                session.deinit(allocator);
-                if (oauth) |o| o.deinit(allocator);
-                return .{ .restored_invalid = msg };
-            },
-        };
+        return .{ .restored = others.list.orderedRemove(0) };
     }
 
     fn signIn(client: *matrix.HttpClient, io: std.Io, server: []const u8, user: []const u8, password: []const u8) !BrowserAuth.Outcome {
@@ -500,6 +478,7 @@ pub const State = struct {
             var counts = self.workspace.accounts.others;
             counts.add(self.workspace.counts.unread, self.workspace.counts.mentions);
             tray.update(counts, c.input.window_active);
+            tray.needs_beat = c.animating;
         }
     }
 
@@ -682,26 +661,12 @@ pub const State = struct {
                 self.store_state = .available;
                 self.message = msg;
             },
-            .restored_online => |r| {
+            .restored => |account| {
                 self.store_state = .available;
-                self.setSession(r.session, r.oauth);
+                self.resumeAccount(account);
                 self.is_new_login = true;
-                self.session_verified = true;
                 self.workspace_offline = false;
-                self.remembered = true;
                 self.logout_offline_failed = false;
-                self.message = r.warning;
-            },
-            .restored_offline => |r| {
-                self.store_state = .available;
-                self.setSession(r.session, r.oauth);
-                self.is_new_login = true;
-                self.session_verified = false;
-                self.workspace_offline = true;
-                self.remembered = true;
-                self.logout_offline_failed = false;
-                self.message = r.warning;
-                self.restoreWorkspaceSessionState();
             },
             .signed_in => |r| {
                 self.setSession(r.session, r.oauth);
@@ -1136,6 +1101,7 @@ test {
     _ = Inbox;
     _ = @import("Workspace.zig");
     _ = @import("multi_account_test.zig");
+    _ = @import("wake_test.zig");
     _ = @import("Mp4.zig");
     _ = @import("calls_transport_test.zig");
     _ = @import("calls/Cameras.zig");
@@ -1161,7 +1127,10 @@ test {
     _ = @import("client/Direct.zig");
     _ = @import("direct_test.zig");
     _ = @import("rooms_test.zig");
+    _ = @import("room_snapshot_test.zig");
     _ = @import("sections_test.zig");
+    _ = @import("room_list_test.zig");
+    _ = @import("member_list_test.zig");
     _ = @import("ignore_test.zig");
     _ = @import("ui/Sections.zig");
     _ = @import("space_avatars_test.zig");
@@ -1671,7 +1640,7 @@ test "remembered sign-in restores cached rooms offline without sending, verifies
         try settleRequest(&state, &tester);
         try waitText(&state, &tester, "Offline visible");
         try std.testing.expect(tester.hasText("Saved room"));
-        try std.testing.expect(tester.hasText("Offline. Rooms show what is stored on this device."));
+        try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
         try std.testing.expect(fake.hasSaved(io));
         try std.testing.expectEqual(sync_before_offline, server.sync_calls.load(.acquire));
 
@@ -1865,6 +1834,8 @@ test "invalid saved session clears credentials and returns to sign-in" {
         try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 960, .height = 680 });
         defer tester.deinit();
         try settleRequest(&state, &tester);
+        // The worker asks the server, also without a cache as here.
+        try waitText(&state, &tester, session_mod.invalid_session_message);
         try std.testing.expect(state.session == null);
         try std.testing.expect(!fake.hasSaved(io));
         try std.testing.expect(tester.hasText(session_mod.invalid_session_message));
@@ -1881,6 +1852,7 @@ test "invalid saved session clears credentials and returns to sign-in" {
         try tester.init(std.testing.allocator, .init(&state, State.view), .{ .width = 960, .height = 680 });
         defer tester.deinit();
         try settleRequest(&state, &tester);
+        try waitText(&state, &tester, session_mod.mismatched_session_message);
         try std.testing.expect(state.session == null);
         try std.testing.expect(!fake.hasSaved(io));
         try std.testing.expect(tester.hasText(session_mod.mismatched_session_message));
@@ -2063,8 +2035,6 @@ test "remembered local logout retains session when keyring clear fails and succe
 test "restoreSession clears only on InvalidPayload and never on OutOfMemory" {
     const a = std.testing.allocator;
     const io = std.testing.io;
-    var client = matrix.HttpClient.init(a, io);
-    defer client.deinit();
 
     var fake: SecretStore.Fake = .{ .allocator = a };
     defer fake.deinit();
@@ -2093,17 +2063,12 @@ test "restoreSession clears only on InvalidPayload and never on OutOfMemory" {
     for (0..decode_alloc_count) |fail_idx| {
         var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_idx });
         var others: session_mod.Accounts = .{};
-        const result = Request.restoreSession(&client, io, failing.allocator(), fake.store(), &others);
+        const result = Request.restoreSession(io, failing.allocator(), fake.store(), &others);
         switch (result) {
             .restored_store_error => {},
-            .restored_online => |r| {
-                var s = r.session;
-                s.deinit(failing.allocator());
-                return error.ExpectedStoreError;
-            },
-            .restored_offline => |r| {
-                var s = r.session;
-                s.deinit(failing.allocator());
+            .restored => |account| {
+                var owned = account;
+                owned.deinit(failing.allocator());
                 return error.ExpectedStoreError;
             },
             else => return error.ExpectedStoreError,
@@ -2115,7 +2080,7 @@ test "restoreSession clears only on InvalidPayload and never on OutOfMemory" {
     // Corrupt payload must still be cleared and reported as invalid.
     try fake.seed(io, "{}");
     var others: session_mod.Accounts = .{};
-    const invalid = Request.restoreSession(&client, io, a, fake.store(), &others);
+    const invalid = Request.restoreSession(io, a, fake.store(), &others);
     try std.testing.expect(invalid == .restored_invalid);
     try std.testing.expectEqual(@as(usize, 1), fake.clear_calls);
     try std.testing.expect(!fake.hasSaved(io));
@@ -3025,6 +2990,12 @@ test "single wheel scroll in idle offline room immediately shows Jump to latest"
     try waitText(&state, &tester, "Timeline room");
     try tester.clickText("Timeline room");
     try waitText(&state, &tester, "Msg 38");
+    // The room shows before the connection fails.
+    for (0..4000) |_| {
+        if (state.workspace.worker.offline) break;
+        tester.settle(0.05);
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
     tester.settle(0.3);
 
     // Confirm room is completely idle offline at the bottom without Jump to latest.

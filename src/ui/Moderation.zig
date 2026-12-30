@@ -8,6 +8,7 @@ const ui = nanoui.ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Avatars = @import("Avatars.zig");
+const LongList = @import("LongList.zig");
 const Presence = @import("Presence.zig");
 const Dialog = @import("Dialog.zig");
 const NewMessage = @import("NewMessage.zig");
@@ -65,6 +66,8 @@ activity: Client.Activity = .{},
 counting: ?u64 = null,
 bans_open: bool = false,
 full_tab: FullTab = .general,
+/// The member whose row in the dialog had the keyboard last, by `hashOf`.
+list_focus: u64 = 0,
 confirm: Confirm = .none,
 /// By `texts`: a hash of what the server has, as the field last took it over.
 kept: [texts.len]?u64 = @splat(null),
@@ -299,7 +302,7 @@ fn submit(self: *Moderation, control: Control, target: Text, label: Text, reques
     self.op = .{ .id = id, .control = control, .target = hashOf(target), .label = label };
 }
 
-fn hashOf(text: Text) u64 {
+pub fn hashOf(text: Text) u64 {
     return std.hash.Wyhash.hash(0, text);
 }
 
@@ -598,6 +601,68 @@ pub fn others(self: *Moderation, c: *ui.Context, sys: design.System) void {
         }
         self.status(c, sys, .bans, banned.user_id);
     }
+}
+
+/// The members of a room but for the user, as a list that builds only the rows near its view.
+pub const Others = struct {
+    members: []const Inbox.RoomMember,
+    /// The place of the user, who has a row above the others.
+    me: usize,
+    rows: LongList,
+
+    pub const Options = struct {
+        /// The box that scrolls.
+        box: ui.Div,
+        gap: f32 = 0,
+        /// The height of a row without its person.
+        around: f32,
+        /// The member whose row had the keyboard last, by `hashOf`.
+        focus: u64,
+        /// The one row that shows more, and how high it was in the last frame. It is built wherever it is,
+        /// as nothing else knows its height.
+        larger: ?struct { user_id: Text, height: ?f32 } = null,
+    };
+
+    pub fn init(c: *ui.Context, members: []const Inbox.RoomMember, me: Text, options: Options) Others {
+        const place = for (members, 0..) |member, index| {
+            if (std.mem.eql(u8, member.user_id, me)) break index;
+        } else members.len;
+        var self: Others = .{ .members = members, .me = place, .rows = .{ .heights = &.{}, .gap = options.gap, .from = 0, .to = 0 } };
+        const heights = c.alloc().alloc(f32, members.len - @intFromBool(place < members.len)) catch return self;
+        const named = options.around + personHeight(c, true);
+        const unnamed = options.around + personHeight(c, false);
+        var kept: std.ArrayList(usize) = .empty;
+        for (heights, 0..) |*height, index| {
+            const member = self.at(index);
+            height.* = if (member.display_name != null) named else unnamed;
+            if (options.larger) |larger| if (std.mem.eql(u8, larger.user_id, member.user_id)) {
+                if (larger.height) |known| height.* = known;
+                kept.append(c.alloc(), index) catch {};
+            };
+            if (options.focus != 0 and hashOf(member.user_id) == options.focus) kept.append(c.alloc(), index) catch {};
+        }
+        self.rows.heights = heights;
+        self.rows.keep = kept.items;
+        // Layout keeps the offset within the list, which can be shorter than in the last frame. The few
+        // things above the rows are lower than what `LongList` builds beyond the view.
+        self.rows.from = @min(c.scroll.get(options.box.id()) orelse 0, @max(0, LongList.heightOf(heights, options.gap) - c.size.h));
+        self.rows.to = self.rows.from + c.size.h;
+        return self;
+    }
+
+    pub fn next(self: *Others, c: *ui.Context) ?*const Inbox.RoomMember {
+        return self.at(self.rows.next(c) orelse return null);
+    }
+
+    fn at(self: *const Others, index: usize) *const Inbox.RoomMember {
+        return &self.members[index + @intFromBool(index >= self.me)];
+    }
+};
+
+/// The height of `person`. Both change together.
+fn personHeight(c: *ui.Context, has_name: bool) f32 {
+    const label = design.lineHeight(c, 12, .semibold);
+    return @max(28, if (has_name) label + 1 + design.lineHeight(c, 11, .regular) else label);
 }
 
 /// A row that selects a person. True when it was pressed.
@@ -1269,13 +1334,16 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
                 if (person(c, sys, avatars, user_id, sys.t("You (signed in)"))) self.open(c, user_id);
                 self_row.end();
             }
-            for (room.members) |member| {
-                if (std.mem.eql(u8, member.user_id, user_id)) continue;
+            // A line and the padding.
+            var shown: Others = .init(c, room.members, user_id, .{ .box = scroll, .around = 1 + 2 * 12, .focus = self.list_focus });
+            while (shown.next(c)) |member| {
+                ui.key(c, c.print("fline:{s}", .{member.user_id}));
                 design.hLine(c, tk.outline_variant);
                 ui.key(c, c.print("fmem:{s}", .{member.user_id}));
                 const mrow = ui.div(c).column().wFull().p(12).gap(6);
                 if (person(c, sys, avatars, member.user_id, member.display_name)) self.open(c, member.user_id);
                 mrow.end();
+                if (LongList.hasFocus(c, mrow.index)) self.list_focus = hashOf(member.user_id);
             }
             table.end();
         },

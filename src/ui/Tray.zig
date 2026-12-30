@@ -57,6 +57,8 @@ pub fn Tray(comptime App: type, comptime Icon: type) type {
         icon: ?*Icon = null,
         counts: Counts = .{},
         ticking: bool = false,
+        /// The last frame wants the next beat of the display.
+        needs_beat: bool = true,
         active: bool = true,
         /// When the window stopped being the active one.
         left: ?i64 = null,
@@ -120,17 +122,22 @@ pub fn Tray(comptime App: type, comptime Icon: type) type {
         /// Shows the window for something new from outside, and draws it.
         pub fn raise(self: *Self) void {
             self.show();
+            self.redraw();
+        }
+
+        pub fn redraw(self: *Self) void {
             if (self.window()) |w| w.redraw();
         }
 
         fn hide(self: *Self) void {
             const w = self.window() orelse return;
             w.hide();
+            self.needs_beat = true;
             self.tick();
         }
 
         /// A hidden window that waits for the next beat of the display gets none, but its frames
-        /// are what takes new messages from the worker.
+        /// are what takes new messages from the worker. All else that asks for a frame gets it there too.
         fn tick(self: *Self) void {
             if (self.ticking) return;
             self.ticking = true;
@@ -140,7 +147,7 @@ pub fn Tray(comptime App: type, comptime Icon: type) type {
                     tray.ticking = false;
                     const w = tray.window() orelse return;
                     if (w.isVisible()) return;
-                    w.redraw();
+                    if (tray.needs_beat) w.redraw();
                     tray.tick();
                 }
             }.call);

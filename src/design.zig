@@ -1783,6 +1783,47 @@ pub fn countBadge(c: *ui.Context, sys: System, unread: u64, highlight: u64) void
     }
 }
 
+/// The heights of `roomRow`, for a list that does not build all of its rows. Both change together.
+pub const RoomRowSizes = struct {
+    compact: bool,
+    title: f32,
+    bold_title: f32,
+    small: f32,
+    badge: f32,
+
+    pub fn of(c: *ui.Context, sys: System, compact: bool) RoomRowSizes {
+        return .{
+            .compact = compact,
+            .title = lineHeight(c, sys.scaleFont(13), .medium),
+            .bold_title = lineHeight(c, sys.scaleFont(13), .semibold),
+            .small = lineHeight(c, 11, .regular),
+            .badge = badgeHeight(c),
+        };
+    }
+
+    pub fn height(self: RoomRowSizes, it: RoomRow) f32 {
+        const has_count = it.unread > 0 or it.highlight > 0;
+        const below = !self.compact and it.subtitle != null;
+        var top = if (has_count or it.marked or it.selected) self.bold_title else self.title;
+        if (it.call) |summary| if ((summary.participant_count orelse 0) > 0) {
+            top = @max(top, self.badge);
+        };
+        if (!self.compact and it.timestamp != null) top = @max(top, self.small);
+        const count: f32 = if (has_count) self.badge else 0;
+        const meta = if (below) top + 2 + @max(self.small, count) else @max(top, count);
+        return @max(@as(f32, if (self.compact) 24 else 32), meta);
+    }
+};
+
+/// The height of one line of text, which does not depend on its letters.
+pub fn lineHeight(c: *ui.Context, size: f32, weight: ui.Weight) f32 {
+    return ui.measureText(c, "", .{ .size = size, .weight = weight }, null).h;
+}
+
+pub fn badgeHeight(c: *ui.Context) f32 {
+    return lineHeight(c, 11, .semibold) + 4;
+}
+
 pub fn roomRow(c: *ui.Context, sys: System, room_row: RoomRow) void {
     const tk = sys.tokens;
     const it = room_row;
