@@ -11,10 +11,13 @@ const Playback = @import("Playback.zig");
 const LinkPreviews = @import("LinkPreviews.zig");
 const Markdown = @import("../client/Markdown.zig");
 const MediaContent = @import("matrix").media_events.MediaContent;
+const Workspace = @import("../Workspace.zig");
 const ThreadView = @This();
 
 pub const Reply = struct {
     sender: []const u8,
+    /// What to call the sender, if not that.
+    label: ?[]const u8 = null,
     initials: []const u8,
     time: []const u8,
     body: []const u8,
@@ -294,7 +297,7 @@ fn viewLive(
         ui.key(c, c.print("troot:{d}", .{idx}));
         const card = design.sectionCard(c, sys);
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
-        ui.text(c, m.sender, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, design.personName(c, if (live) |l| l.actions.env.?.members else &.{}, m.sender), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
         ui.text(c, sys.chat.clock.time(c, m), .{ .size = 11, .color = tk.on_surface_variant });
         top.end();
         ui.text(c, m.preview(c.alloc()), .{ .size = 12, .color = if (m.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
@@ -315,16 +318,20 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
     const actions: ?*MessageActions = if (live) |l| l.actions else null;
     var save = false;
     const tk = sys.tokens;
-    const col = ui.div(c).column().wFull().gap(4);
+    const members: []const Inbox.RoomMember = if (actions) |a| if (a.env) |env| env.members else &.{} else &.{};
+    const label = design.personName(c, members, m.sender);
+    var col = ui.div(c).column().wFull().gap(4);
+    if (actions) |a| if (a.env) |env| if (MessageActions.mentionsUser(env, m)) design.mentionMark(c, sys, &col);
     if (m.reply_to) |rep| {
         const q = ui.div(c).row().wFull().px(8).py(4).gap(6).rounded(design.radii.sm).bg(tk.surface_lowest).border(tk.outline_variant).borderW(1);
-        ui.text(c, rep.sender orelse sys.t("Reply"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, if (rep.sender) |sender| design.personName(c, members, sender) else sys.t("Reply"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.text(c, rep.body orelse sys.t("Earlier message"), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
         q.end();
     }
     const user_hit = renderReplyRow(c, sys, .{
         .sender = m.sender,
-        .initials = senderInitial(m.sender),
+        .label = label,
+        .initials = Workspace.initial(label),
         .time = switch (m.delivery) {
             .synced => sys.chat.clock.time(c, m),
             .pending => sys.t("Sending…"),
@@ -335,10 +342,7 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
         .body = m.body,
         .edited = m.edited,
         .redacted = m.redacted,
-        .name = name: {
-            if (actions) |a| if (a.env) |env| if (Inbox.nameOf(env.members, m.sender)) |name| break :name name;
-            break :name design.localpart(m.sender);
-        },
+        .name = Inbox.nameOf(members, m.sender) orelse design.localpart(m.sender),
         .msgtype = m.msgtype,
         .literal = m.literal,
         .rich = m.rich,
@@ -364,13 +368,6 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
     return save;
 }
 
-fn senderInitial(sender: []const u8) []const u8 {
-    for (sender, 0..) |ch, i| {
-        if (std.ascii.isAlphanumeric(ch)) return sender[i .. i + 1];
-    }
-    return if (sender.len > 0) sender[0..1] else "?";
-}
-
 /// True when the avatar or name was pressed.
 fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Avatars) bool {
     var hit = false;
@@ -388,8 +385,8 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         const meta = ui.div(c).row().wFull().itemsCenter().gap(6);
         const sender = ui.div(c).row().control();
         if (c.interact(sender.index, .{ .focusable = true }).clicked) hit = true;
-        c.addA11y(sender.index, .button, rep.sender, "", false, true);
-        ui.text(c, rep.sender, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+        c.addA11y(sender.index, .button, rep.label orelse rep.sender, "", false, true);
+        ui.text(c, rep.label orelse rep.sender, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
         sender.end();
         ui.text(c, rep.time, .{ .size = 11, .color = tk.on_surface_variant });
         if (rep.edited) {

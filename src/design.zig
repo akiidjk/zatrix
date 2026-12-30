@@ -1,6 +1,7 @@
 const std = @import("std");
 const i18n = @import("i18n.zig");
 const Clock = @import("Clock.zig");
+const Inbox = @import("Inbox.zig");
 pub const Palette = @import("Palette.zig");
 const Avatars = @import("ui/Avatars.zig");
 const MathCache = @import("ui/MathCache.zig");
@@ -11,6 +12,12 @@ const Spellcheck = @import("ui/Spellcheck.zig");
 const DeepLink = @import("client/DeepLink.zig");
 const ui = @import("nanoui").ui;
 const Color = ui.Color;
+
+const months = [_][]const u8{
+    i18n.mark("January"),   i18n.mark("February"), i18n.mark("March"),    i18n.mark("April"),
+    i18n.mark("May"),       i18n.mark("June"),     i18n.mark("July"),     i18n.mark("August"),
+    i18n.mark("September"), i18n.mark("October"),  i18n.mark("November"), i18n.mark("December"),
+};
 
 /// Multiples of 4 px.
 pub const space = struct {
@@ -432,6 +439,8 @@ pub const System = struct {
     /// Marks wrong words in the composers. Without it, they have no marks.
     spelling: ?*Spellcheck = null,
     locale: i18n.Locale = .en,
+    /// Milliseconds of UTC, to tell what is today. 0 where that is not known.
+    now_ms: u64 = 0,
     /// Whose keys the hints name.
     os: shortcuts.Os = shortcuts.native,
 
@@ -452,6 +461,32 @@ pub const System = struct {
     /// A number with its noun, as "1 reply" or "2 replies".
     pub fn count(self: System, c: *ui.Context, n: u64, comptime one: []const u8, comptime many: []const u8) []const u8 {
         return if (n == 1) self.t(one) else self.fmt(c, many, .{n});
+    }
+
+    /// A day of `Clock.day`, without the year if that is this one.
+    pub fn dateText(self: System, c: *ui.Context, day: u64) []const u8 {
+        var buf: [14]u8 = undefined;
+        // "2026-12-30", as other parts of a program want it.
+        const iso = Inbox.formatUtcDate(day, &buf);
+        const month = std.fmt.parseInt(usize, iso[5..7], 10) catch 1;
+        const number = std.mem.trimStart(u8, iso[8..10], "0");
+        const zone = if (self.chat.clock.zone == .utc) " UTC" else "";
+        var now_buf: [14]u8 = undefined;
+        const is_this_year = self.now_ms > 0 and std.mem.eql(u8, Inbox.formatUtcDate(self.chat.clock.day(self.now_ms), &now_buf)[0..4], iso[0..4]);
+        return if (is_this_year)
+            c.print("{s} {s}{s}", .{ number, self.tr(months[month - 1]), zone })
+        else
+            c.print("{s} {s} {s}{s}", .{ number, self.tr(months[month - 1]), iso[0..4], zone });
+    }
+
+    /// Like `dateText`, for a day that stands alone.
+    pub fn dayText(self: System, c: *ui.Context, day: u64) []const u8 {
+        if (self.now_ms > 0) {
+            const today = self.chat.clock.day(self.now_ms);
+            if (day == today) return self.t("Today");
+            if (day + 1 == today) return self.t("Yesterday");
+        }
+        return self.dateText(c, day);
     }
 
     /// Whose keys these are depends on the system.
@@ -1550,6 +1585,33 @@ pub fn localpart(user_id: []const u8) []const u8 {
     const start: usize = @intFromBool(user_id.len > 0 and user_id[0] == '@');
     const end = std.mem.findScalar(u8, user_id, ':') orelse user_id.len;
     return if (end > start) user_id[start..end] else user_id;
+}
+
+/// What to call a user of a room: the display name, or else the ID. A name that somebody else there has
+/// too, or that looks like an ID, has the ID behind it, so nobody passes for another.
+// ponytail: folds ASCII case only and reads all members for each name. Only the rows in view ask.
+pub fn personName(c: *ui.Context, members: []const Inbox.RoomMember, user_id: []const u8) []const u8 {
+    const id = clip(user_id);
+    const name = clip(Inbox.nameOf(members, user_id) orelse return id);
+    if (name.len == 0) return id;
+    const is_unique = name[0] != '@' and for (members) |member| {
+        const theirs = std.mem.trim(u8, member.display_name orelse continue, " \t\r\n");
+        if (std.ascii.eqlIgnoreCase(clip(theirs), name) and !std.mem.eql(u8, member.user_id, user_id)) break false;
+    } else true;
+    return if (is_unique) name else c.print("{s} ({s})", .{ name, id });
+}
+
+/// Marks a message that mentions the user, by a bar beside it and not by its tint alone. `item` holds
+/// the message, and has nothing in it yet.
+pub fn mentionMark(c: *ui.Context, sys: System, item: *ui.Div) void {
+    item.* = item.bg(sys.tokens.mention.alpha(0.10));
+    ui.key(c, "mention-mark");
+    // An offset is not turned around from right to left, but a row is.
+    const line = ui.div(c).absolute().offset(if (sys.rtl) 8 else -8, 0).wFull().hFull().row();
+    const bar = ui.div(c).w(3).hFull().rounded(1.5).bg(sys.tokens.mention);
+    ui.access.describe(c, bar.index, .{ .role = .static_text, .label = sys.t("Mentions you") });
+    bar.end();
+    line.end();
 }
 
 /// The longest Matrix identifier.

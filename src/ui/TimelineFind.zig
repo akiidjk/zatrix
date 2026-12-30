@@ -60,14 +60,14 @@ pub fn roomChanged(self: *TimelineFind) void {
 /// view, or else to the last one before it.
 // ponytail: reads every loaded message in each frame while the bar is open. Keep the result until
 // the messages change if that ever shows in a profile.
-pub fn update(self: *TimelineFind, a: std.mem.Allocator, rows: *const TimelineRows, messages: []const Inbox.Message, top: ?usize) Found {
+pub fn update(self: *TimelineFind, a: std.mem.Allocator, rows: *const TimelineRows, messages: []const Inbox.Message, members: []const Inbox.RoomMember, top: ?usize) Found {
     const query = std.mem.trim(u8, self.query.text(), " \t");
     const hash = std.hash.Wyhash.hash(0, query);
     const is_new = hash != self.asked;
     self.asked = hash;
     var list: std.ArrayList(usize) = .empty;
     if (query.len > 0) for (rows.rows.items, 0..) |row, index| {
-        if (matches(messages[row.message orelse continue], query)) list.append(a, index) catch return .{};
+        if (matches(messages[row.message orelse continue], members, query)) list.append(a, index) catch return .{};
     };
     if (list.items.len == 0) {
         self.active = null;
@@ -87,12 +87,13 @@ pub fn update(self: *TimelineFind, a: std.mem.Allocator, rows: *const TimelineRo
 /// What the app says in place of a message is no part of it. The server of a sender counts only if
 /// the query is about a whole Matrix ID, or its name would find everyone there.
 // ponytail: folds ASCII case only, as `client/Search.zig` does.
-fn matches(m: Inbox.Message, query: Text) bool {
+fn matches(m: Inbox.Message, members: []const Inbox.RoomMember, query: Text) bool {
     if (m.pin != null or m.call != null) return false;
     const is_readable = !m.redacted and (!m.encrypted or m.decrypted);
     // A match would give away what a spoiler hides.
     if (is_readable and m.segments.len == 0 and std.ascii.findIgnoreCase(m.body, query) != null) return true;
     for (m.segments) |segment| if (is_readable and std.ascii.findIgnoreCase(segment.spoiler orelse segment.text, query) != null) return true;
+    if (Inbox.nameOf(members, m.sender)) |name| if (std.ascii.findIgnoreCase(name, query) != null) return true;
     const sender = if (std.mem.findAny(u8, query, "@:") != null) m.sender else design.localpart(m.sender);
     return std.ascii.findIgnoreCase(sender, query) != null;
 }

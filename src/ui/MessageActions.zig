@@ -867,6 +867,14 @@ fn toolIn(c: *ui.Context, sys: design.System, kind: design.Icon, label: Text, in
     return if (it.clicked) it.rect else null;
 }
 
+/// Whether somebody else means the user, or everyone here.
+pub fn mentionsUser(env: Env, m: Inbox.Message) bool {
+    if (m.redacted or std.mem.eql(u8, m.sender, env.me)) return false;
+    return m.mentions_room or for (m.mentions) |user| {
+        if (std.mem.eql(u8, user, env.me)) break true;
+    } else false;
+}
+
 fn canStartThread(env: Env, m: Inbox.Message) bool {
     return env.panel_root == null and (m.thread_root_id != null or !m.has_rel_type);
 }
@@ -1202,7 +1210,7 @@ pub fn banner(self: *MessageActions, c: *ui.Context, sys: design.System) void {
     defer row.end();
     const label = switch (self.mode) {
         .none => unreachable,
-        .reply => |reply| sys.fmt(c, "Replying to {s}", .{reply.to.sender}),
+        .reply => |reply| sys.fmt(c, "Replying to {s}", .{design.personName(c, self.env.?.members, reply.to.sender)}),
         .edit => sys.t("Editing message"),
         .thread => sys.t("Replying in thread"),
     };

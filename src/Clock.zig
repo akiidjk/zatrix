@@ -17,12 +17,6 @@ pub fn day(self: Clock, ms: u64) u64 {
     return Inbox.utcDay(self.shifted(ms));
 }
 
-pub fn date(self: Clock, c: *ui.Context, days: u64) Text {
-    var buf: [14]u8 = undefined;
-    const text = Inbox.formatUtcDate(days, &buf);
-    return c.print("{s}", .{if (self.zone == .utc) text else text[0..10]});
-}
-
 /// The time of day. A message without a timestamp keeps its own text.
 pub fn time(self: Clock, c: *ui.Context, m: Inbox.Message) Text {
     return if (m.timestamp_ms) |ms| self.at(c, ms) else c.print("{s}{s}", .{ m.time, if (self.zone == .utc) " UTC" else "" });

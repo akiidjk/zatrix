@@ -1179,6 +1179,7 @@ test {
     _ = @import("slash_commands_test.zig");
     _ = @import("spellcheck_test.zig");
     _ = @import("timeline_test.zig");
+    _ = @import("conversation_test.zig");
     _ = @import("thumbnails_test.zig");
     _ = @import("media_player_test.zig");
     _ = @import("playback_test.zig");
@@ -2542,8 +2543,8 @@ test "timeline groups adjacent messages within 5 minutes and shows UTC date divi
     tester.settle(0.05);
     try std.testing.expect(!tester.hasText("3"));
     // Both UTC dates appear as dividers.
-    try std.testing.expect(tester.hasText("2023-11-14 UTC"));
-    try std.testing.expect(tester.hasText("2023-11-15 UTC"));
+    try std.testing.expect(tester.hasText("14 November 2023 UTC"));
+    try std.testing.expect(tester.hasText("15 November 2023 UTC"));
     // 4 messages from @bob:matrix.test: $g1+$g2 grouped (1), $g3 >5m gap (2), $g4 next UTC day (3).
     try std.testing.expectEqual(@as(usize, 3), countTextNodes(&tester, "@bob:matrix.test"));
 }
@@ -5002,7 +5003,7 @@ test "encrypted media in the side panel does not repeat a per-item lock" {
 
         fn view(self: *@This(), c: *ui.Context) void {
             self.cache.poll();
-            _ = self.files.viewPanel(c, design.presets[0], &self.messages, .none, &self.cache, &self.playback, false);
+            _ = self.files.viewPanel(c, design.presets[0], &self.messages, .none, &self.cache, &self.playback, &.{}, false);
         }
     };
     var url = "mxc://matrix.test/sealed".*;

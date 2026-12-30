@@ -455,7 +455,7 @@ fn viewHead(self: *Devices, c: *ui.Context, sys: design.System, env: Env, device
     const toggle: Text = if (was_open) sys.t("Hide details") else sys.t("Details");
     const clock = sys.chat.clock;
     const activity: ?Text = if (device.last_seen_ts) |ts|
-        if (isInactive(device, env.now_ms)) sys.t("Inactive for 90+ days") else sys.fmt(c, "Last active {s}", .{clock.date(c, clock.day(past(ts, env.now_ms)))})
+        if (isInactive(device, env.now_ms)) sys.t("Inactive for 90+ days") else sys.fmt(c, "Last active {s}", .{sys.dateText(c, clock.day(past(ts, env.now_ms)))})
     else
         null;
     ui.key(c, "dev-line");
@@ -508,7 +508,7 @@ fn viewDetails(c: *ui.Context, sys: design.System, env: Env, device: Device, exp
     if (device.last_seen_ts) |ts| {
         const clock = sys.chat.clock;
         const ms = past(ts, env.now_ms);
-        fact(c, sys, sys.t("Last activity"), c.print("{s} {s}", .{ clock.date(c, clock.day(ms)), clock.at(c, ms) }));
+        fact(c, sys, sys.t("Last activity"), c.print("{s} {s}", .{ sys.dateText(c, clock.day(ms)), clock.at(c, ms) }));
     }
     if (device.last_seen_ip) |ip| if (ip.len > 0) fact(c, sys, sys.t("IP address"), design.clip(ip));
     say(c, sys, explanation);

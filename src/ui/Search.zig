@@ -351,10 +351,11 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
     for (self.hits.items) |hit| {
         if (!self.shows(env, hit)) continue;
         ui.key(c, c.print("hit:{s}:{s}", .{ hit.room_id, hit.event_id }));
+        const name = design.personName(c, membersOf(env, hit.room_id), hit.sender);
         const card = ui.div(c).row().wFull().p(12).gap(12).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
         {
             const av = ui.div(c).size(30, 30).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
-            ui.text(c, senderInitial(hit.sender), .{ .size = 11, .weight = .bold });
+            ui.text(c, senderInitial(name), .{ .size = 11, .weight = .bold });
             av.end();
         }
         {
@@ -363,9 +364,9 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
             const room_name = for (env.rooms) |room| {
                 if (std.mem.eql(u8, room.id, hit.room_id)) break room.title;
             } else hit.room_id;
-            ui.text(c, design.clip(hit.sender), .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+            ui.text(c, name, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
             design.badge(c, design.clip(room_name), tk.surface, tk.on_surface_variant, tk.outline_variant);
-            ui.text(c, sys.chat.clock.date(c, sys.chat.clock.day(hit.timestamp_ms)), .{ .size = 11, .color = tk.on_surface_variant });
+            ui.text(c, sys.dayText(c, sys.chat.clock.day(hit.timestamp_ms)), .{ .size = 11, .color = tk.on_surface_variant });
             meta.end();
             ui.text(c, hit.snippet, .{ .size = sys.scaleFont(13), .wrap = true });
             col.end();
@@ -397,6 +398,12 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
         foot.end();
     }
     return out;
+}
+
+fn membersOf(env: Env, room_id: Text) []const Inbox.RoomMember {
+    return for (env.rooms) |room| {
+        if (std.mem.eql(u8, room.id, room_id)) break room.members;
+    } else &.{};
 }
 
 fn viewSenderFilters(self: *View, c: *ui.Context, sys: design.System, env: Env, vertical: bool) void {

@@ -1663,9 +1663,9 @@ fn loadHistory(self: *Workspace, c: *ui.Context, room_id: Text) void {
 }
 
 /// The bar over the timeline, if it is open, and the rows that match.
-fn viewFind(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System, rows: *const TimelineRows, messages: []const Inbox.Message, top: ?usize) TimelineFind.Found {
+fn viewFind(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System, rows: *const TimelineRows, messages: []const Inbox.Message, members: []const Inbox.RoomMember, top: ?usize) TimelineFind.Found {
     if (!self.find.is_open) return .{};
-    const found = self.find.update(c.alloc(), rows, messages, top);
+    const found = self.find.update(c.alloc(), rows, messages, members, top);
     const chosen = self.find.view(c, sys, rows, found);
     self.trackEditId(self.find.query.last_id);
     switch (chosen) {
@@ -1692,7 +1692,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
     const nothing_read = messages.len == 0 or (self.reader.finished == 0 and self.reader.messages.items.len == 0);
     if (allow_load_older and nothing_read and (is_reading or self.reader.failed)) {
         // The bar keeps the keyboard meanwhile.
-        _ = self.viewFind(c, io, sys, &.{}, &.{}, null);
+        _ = self.viewFind(c, io, sys, &.{}, &.{}, &.{}, null);
         const loading = ui.div(c).column().wFull().grow().p(22);
         if (!self.reader.failed) {
             ui.text(c, self.t("Loading messages…"), .{ .color = c.theme.muted });
@@ -1743,7 +1743,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
         rs.list.scrollToKey(c, rs.rows.keys.items[index], 60);
         jump.done = true;
     };
-    const found = self.viewFind(c, io, sys, &rs.rows, messages, rs.list.top());
+    const found = self.viewFind(c, io, sys, &rs.rows, messages, room.members, rs.list.top());
     if (self.find.jump) |key| rs.list.scrollToKey(c, key, 60);
     self.find.jump = null;
 
@@ -1762,7 +1762,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
     const grp_gap = self.customization.density.groupGap();
     const body_size = sys.scaleFont(14);
     const env = self.message_actions.env;
-    const members = if (env) |e| e.members else &.{};
+    const members = if (env) |e| e.members else &sample_people;
     const readers: std.AutoHashMapUnmanaged(usize, []const Text) = if (env == null) .empty else SeenBy.place(c.alloc(), rs.rows.rows.items, messages, self.worker.receipts.of(room.id), self.worker.rooms.ignored) catch .empty;
     while (rows.next()) |row_index| {
         const planned = rs.rows.rows.items[row_index];
@@ -1788,7 +1788,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
                 continue;
             }
         ];
-        if (planned.day) |day| renderSectionDivider(c, sys.chat.clock.date(c, day), false, mention_color);
+        if (planned.day) |day| renderSectionDivider(c, sys.dayText(c, day), false, mention_color);
         if (planned.unread) renderSectionDivider(c, self.t("New messages"), true, mention_color);
 
         const first = row_index == @intFromBool(bar);
@@ -1802,25 +1802,27 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             .active => item = item.bg(sys.tokens.warning.alpha(0.22)).border(sys.tokens.warning).borderW(2).rounded(design.radii.sm),
         }
         if (m.pin) |pin| {
-            self.viewPin(c, sys, room.id, messages, m, pin);
+            self.viewPin(c, sys, room.id, members, messages, m, pin);
             if (readers.get(row_index)) |users| SeenBy.view(c, sys, &self.avatars, members, users);
             item.end();
             continue;
         }
         if (m.call) |card| {
-            if (CallCard.view(c, sys, card, m.sender, sys.chat.clock.time(c, m), self.callee(room) != null and !self.calls.call.isLive())) self.calls.place(room.id, self.callee(room).?, card.video);
+            if (CallCard.view(c, sys, card, design.personName(c, members, m.sender), sys.chat.clock.time(c, m), self.callee(room) != null and !self.calls.call.isLive())) self.calls.place(room.id, self.callee(room).?, card.video);
             if (readers.get(row_index)) |users| SeenBy.view(c, sys, &self.avatars, members, users);
             item.end();
             continue;
         }
-        const row = ui.div(c).row().wFull().gap(12);
+        var row = ui.div(c).row().wFull().gap(12);
+        if (env) |e| if (MessageActions.mentionsUser(e, m)) design.mentionMark(c, sys, &row);
         if (!planned.grouped) {
+            const name = design.personName(c, members, m.sender);
             if (sys.chat.avatars) {
                 const avatar = ui.div(c).size(34, 34).rounded(sys.radius).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center().control();
                 const hit = c.interact(avatar.index, .{});
                 // The name beside it does the same.
                 ui.access.hide(c, avatar.index);
-                self.avatars.view(c, avatar, m.sender, initial(m.sender), 34, sys.radius, 12);
+                self.avatars.view(c, avatar, m.sender, initial(name), 34, sys.radius, 12);
                 avatar.end();
                 if (hit.clicked) self.moderation.open(c, m.sender);
             }
@@ -1829,8 +1831,8 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             ui.key(c, "sender");
             const sender = ui.div(c).row().control();
             const sender_hit = c.interact(sender.index, .{ .focusable = true });
-            c.addA11y(sender.index, .button, m.sender, "", false, true);
-            ui.text(c, m.sender, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+            c.addA11y(sender.index, .button, name, "", false, true);
+            ui.text(c, name, .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
             sender.end();
             if (sender_hit.clicked) self.moderation.open(c, m.sender);
             const status_label = switch (m.delivery) {
@@ -1918,7 +1920,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
 }
 
 /// The line in the timeline that says who pinned which message.
-fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, messages: []const Inbox.Message, m: Inbox.Message, pin: Inbox.Message.Pin) void {
+fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, members: []const Inbox.RoomMember, messages: []const Inbox.Message, m: Inbox.Message, pin: Inbox.Message.Pin) void {
     const tk = sys.tokens;
     ui.key(c, "pin-row");
     const row = ui.div(c).row().wFull().gap(12);
@@ -1928,7 +1930,7 @@ fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, 
     mark.end();
     const block = ui.div(c).row().w(0).grow().gap(8).itemsCenter().wrapRows(4);
     defer block.end();
-    ui.text(c, design.clip(m.sender), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
+    ui.text(c, design.personName(c, members, m.sender), .{ .size = sys.scaleFont(13), .weight = .semibold, .truncate = .ellipsis });
     ui.text(c, if (pin.event_id == null) sys.t("changed the pinned messages.") else sys.t("pinned a message."), .{ .size = sys.scaleFont(13), .color = tk.on_surface_variant });
     ui.text(c, sys.chat.clock.time(c, m), .{ .size = 11, .color = tk.on_surface_variant });
     if (pin.event_id) |event_id| {
@@ -3814,7 +3816,7 @@ fn viewSidePanel(
             }
         },
         .files => {
-            self.handleMedia(c, sys, self.media.viewPanel(c, sys, self.media_reader.messages.items, self.olderMedia(), &self.image_cache, &self.playback, is_preview));
+            self.handleMedia(c, sys, self.media.viewPanel(c, sys, self.media_reader.messages.items, self.olderMedia(), &self.image_cache, &self.playback, room.members, is_preview));
             self.renderTransferBar(c, io, sys, true);
         },
         .pinned => {
@@ -3843,7 +3845,7 @@ fn viewSidePanel(
                     }
                     const hdr = ui.div(c).row().wFull().itemsCenter().gap(2);
                     const who = ui.div(c).column().grow().minW(0).gap(1);
-                    ui.text(c, if (found) |msg| msg.sender else eid, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
+                    ui.text(c, if (found) |msg| design.personName(c, room.members, msg.sender) else eid, .{ .size = 12, .weight = .semibold, .truncate = .ellipsis });
                     if (found) |msg| ui.text(c, msg.time, .{ .size = 11, .color = tk.on_surface_variant });
                     who.end();
                     if (design.iconButton(c, "pin-show", .go_to, false, sys, sys.t("Show message"))) {
@@ -4531,6 +4533,7 @@ pub fn view(
     self.math.update(c, .{ look.theme.text, look.tokens.on_surface_variant });
     system.spelling = &self.spelling;
     // Borrows the frame's room and messages, so it never outlives the frame.
+    system.now_ms = wallMs(io);
     self.system = system;
     self.message_actions.env = null;
     self.shown_messages = &.{};
@@ -5428,6 +5431,7 @@ fn viewPages(
                 self.olderMedia(),
                 &self.image_cache,
                 &self.playback,
+                if (active) |r| r.members else &.{},
                 session == null,
                 self.noticeAt(self.roomPlace()),
             ));
@@ -5508,7 +5512,7 @@ fn viewPages(
         const presence = if (session == null) null else if (Presence.partner(room)) |other| self.worker.presenceOf(other) else null;
         const crypto_status = self.worker.crypto.getStatus();
         const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
-        const room_status = if (session == null) (sampleTopic(room.id) orelse system.t("Preview")) else if (room.encrypted and !can_send_encrypted) system.t("Read only") else "";
+        const room_status = if (session == null) (sampleTopic(room.id) orelse system.t("Preview")) else if (room.encrypted and !can_send_encrypted) system.t("Read only") else design.clipTo(std.mem.trim(u8, room.topic, " \t\r\n"), 300);
         if (!compact) {
             const left = ui.div(c).row().grow().minW(0).itemsCenter().gap(10).clip();
             {
@@ -5520,7 +5524,8 @@ fn viewPages(
             }
             if (!tight_header and room_status.len > 0) {
                 ui.div(c).w(1).h(16).bg(tk.surface_highest).end();
-                const topic_wrap = ui.div(c).row().grow().minW(0).itemsCenter().clip();
+                // The name of the room comes first where both do not fit.
+                const topic_wrap = ui.div(c).row().w(0).grow().minW(0).itemsCenter().clip();
                 ui.text(c, room_status, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
                 topic_wrap.end();
             }
@@ -5530,8 +5535,11 @@ fn viewPages(
                 const right = ui.div(c).row().itemsCenter().gap(4);
                 if (!tight_header) {
                     const status_grp = ui.div(c).row().px(8).py(4).itemsCenter().gap(6);
-                    const dot_col = if (self.worker.isConnectionLost() or self.worker.storage_failed) tk.warning else if (!self.worker.verified) tk.info else tk.success;
-                    ui.div(c).size(6, 6).roundedFull().bg(dot_col).end();
+                    // Beside a number of people, a dot for all well would read as who is online.
+                    if (session != null and (self.worker.isConnectionLost() or self.worker.storage_failed))
+                        ui.div(c).size(6, 6).roundedFull().bg(tk.warning).end()
+                    else if (session != null and !self.worker.verified)
+                        ui.div(c).size(6, 6).roundedFull().bg(tk.info).end();
                     const metric = if (session == null)
                         system.count(c, 14, "1 member", "{d} members")
                     else if (self.worker.isConnectionLost())
@@ -6234,9 +6242,10 @@ fn renderMessageContent(
         ui.text(c, sys.t("Pinned"), .{ .size = 11, .weight = .medium, .color = tk.on_surface_variant });
         mark.end();
     }
+    const members = if (self.message_actions.env) |env| env.members else &sample_people;
     if (m.reply_to) |rep| {
         const q = ui.div(c).row().wFull().maxW(520).px(8).py(4).gap(6).itemsCenter().rounded(design.radii.sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
-        ui.text(c, rep.sender orelse sys.t("Reply"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, if (rep.sender) |sender| design.personName(c, members, sender) else sys.t("Reply"), .{ .size = 11, .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.text(c, rep.body orelse sys.t("Earlier message"), .{ .size = 11, .color = tk.on_surface_variant, .truncate = .ellipsis });
         q.end();
     }
@@ -6250,7 +6259,6 @@ fn renderMessageContent(
         if (grouped and m.edited) ui.text(c, self.t("(edited)"), .{ .size = 11, .color = tk.on_surface_variant });
     } else {
         // Muted until the server has it.
-        const members = if (self.message_actions.env) |env| env.members else &.{};
         // The picture says it all.
         if (!m.sticker or m.media == null) MessageText.message(c, sys, .{
             .body = m.body,
@@ -6469,6 +6477,11 @@ const sample_rooms = [_]Inbox.Room{
 };
 const sample_spaces = [_]Inbox.Space{
     .{ .id = "core", .title = "Zatrix Core", .reachable = &.{ "design", "dev", "m", "general", "docs" } },
+};
+const sample_people = [_]Inbox.RoomMember{
+    .{ .user_id = "@morgan:example.org", .display_name = "Morgan" },
+    .{ .user_id = "@alex:example.org", .display_name = "Alex" },
+    .{ .user_id = "@sam:example.org", .display_name = "Sam" },
 };
 const sample_messages = [_]Inbox.Message{
     .{ .event_id = "$s1", .sender = "@morgan:example.org", .time = "23:52", .timestamp_ms = 1_700_005_920_000, .body = "I put the first set of sketches in the design room." },
