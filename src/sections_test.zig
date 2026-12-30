@@ -412,6 +412,13 @@ test "a room is dragged to other sections and back, and a heading to another pla
     try wait(&app, quiet);
     try expect(!synced(&app, other).favourite and synced(&app, other).tags.len == 0);
 
+    // The name that the user gave is not translated, even when the app has such a text.
+    app.state.workspace.settings.language = .it;
+    app.frame();
+    try expect(listed(&app, "Stanze") != null and listed(&app, "Work") != null and listed(&app, "Lavoro") == null);
+    app.state.workspace.settings.language = .en;
+    app.frame();
+
     try expect(listed(&app, "Rooms").?.y < listed(&app, "Work").?.y);
     try grab(&app, "Work");
     try carry(&app, "Rooms");
