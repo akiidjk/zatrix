@@ -99,7 +99,7 @@ test "a role notifies its members from the room, a reply and a thread, and an ed
     try app.act("from bob", "Reply");
     app.enter("@helper look");
     try App.expectContains(try app.sent(before + 3), bob);
-    try app.act("from bob", "Reply in thread");
+    try app.act("from bob", "Create thread");
     try app.waitText("No replies loaded.");
     app.enter("@Helper here");
     try App.expectContains(try app.sent(before + 4), mentions);

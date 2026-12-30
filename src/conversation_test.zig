@@ -106,7 +106,7 @@ test "a narrow window shows a thread and the details as a page, which leaves not
     ws.show_room = true;
     app.frame();
     try app.click("1 reply");
-    try expect(t.hasText("in the thread"));
+    try expect(t.hasText("in the thread") and t.hasText("All threads"));
     // Its composer is there, and the one of the room is not.
     for (0..40) |_| {
         t.key(.tab);
@@ -123,7 +123,7 @@ test "a narrow window shows a thread and the details as a page, which leaves not
     }
     try std.testing.expectEqual(read, app.hub.count("/read_markers"));
     app.escape();
-    try expect(!ws.side_page and !t.hasText("in the thread") and t.hasText("behind the page"));
+    try expect(!ws.side_page and !t.hasText("All threads") and t.hasText("behind the page"));
 
     try app.clickLabel("Side panel");
     try expect(t.hasText("Room shortcuts"));

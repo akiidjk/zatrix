@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Threads are easy to find: the top of a room has a button for them with a dot for new answers, the actions of a message say **Create thread** or **Open thread**, and **+** beside the message field starts a thread with a new first message. The list shows the last answer, who wrote it and what is new since you first opened the room. Below a message with a thread, a box shows the same.
 - The button beside the message field attaches photos and videos. **Document** under **+** sends any file as it is, also a picture, without a preview. Files that you drop or paste are still sent by their type.
 - Mentions show as a colored name, also in replies, threads and pinned messages, and a click opens the card of the person. A Matrix ID that you type in full mentions its owner and is a link in other apps.
 - Roles can be mentioned: type `@` and the name of a role. Its members in the room are notified, at most 50, and only if you may notify the whole room. Other apps show the name of the role as plain text. An edit notifies nobody again.

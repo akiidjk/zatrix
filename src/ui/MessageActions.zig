@@ -843,7 +843,7 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
         if (tool(c, sys, .reply, sys.t("Reply to message")) != null) {
             self.startReply(m);
         }
-        if (canStartThread(env, m) and tool(c, sys, .forum, sys.t("Open thread")) != null) {
+        if (canStartThread(env, m) and tool(c, sys, threadIcon(m), threadLabel(sys, m)) != null) {
             self.startThread(m.thread_root_id orelse m.event_id.?);
         }
     }
@@ -881,6 +881,18 @@ pub fn mentionsUser(env: Env, m: Inbox.Message) bool {
 
 fn canStartThread(env: Env, m: Inbox.Message) bool {
     return env.panel_root == null and (m.thread_root_id != null or !m.has_rel_type);
+}
+
+fn hasThread(m: Inbox.Message) bool {
+    return m.thread_root_id != null or m.thread_reply_count > 0;
+}
+
+fn threadLabel(sys: design.System, m: Inbox.Message) Text {
+    return if (hasThread(m)) sys.t("Open thread") else sys.t("Create thread");
+}
+
+fn threadIcon(m: Inbox.Message) design.Icon {
+    return if (hasThread(m)) .forum else .message_plus;
 }
 
 const Choice = enum { react, edit, reply, forward, thread, copy_text, pin, copy_link, report, delete, view_source, copy_id };
@@ -985,7 +997,7 @@ fn actionsPage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inb
     if (editable(env, m)) Groups.add(&groups, &lens, 0, .edit, sys.t("Edit"), .edit);
     if (env.can_send) Groups.add(&groups, &lens, 0, .reply, sys.t("Reply"), .reply);
     if (forwardable(m)) Groups.add(&groups, &lens, 0, .forward, sys.t("Forward"), .forward);
-    if (env.can_send and canStartThread(env, m)) Groups.add(&groups, &lens, 0, .thread, sys.t("Reply in thread"), .forum);
+    if (env.can_send and canStartThread(env, m)) Groups.add(&groups, &lens, 0, .thread, threadLabel(sys, m), threadIcon(m));
     if (isText(m) and (!m.encrypted or m.decrypted)) Groups.add(&groups, &lens, 1, .copy_text, sys.t("Copy text"), .copy);
     // The state event of the room names the message by its ID, also in an encrypted room.
     if (env.can_pin) Groups.add(&groups, &lens, 1, .pin, if (isPinned(env, eid)) sys.t("Unpin") else sys.t("Pin"), .pin);
