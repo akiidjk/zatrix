@@ -315,7 +315,7 @@ test "the microphone is off as soon as nothing shows that it is on" {
     // A picture over the window hides the composer, which is still drawn.
     try press(t, "Record a voice message");
     try waitSound(t, ws);
-    ws.picture_viewer.shown = .{ .key = "none", .label = "", .source = undefined, .room = 0 };
+    ws.picture_viewer.shown = .{ .key = "none", .preview_key = "none", .info = .{}, .label = "", .source = undefined, .room = 0 };
     t.ctx.changed = true;
     t.settle(0.05);
     ws.picture_viewer.shown = null;
