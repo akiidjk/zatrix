@@ -10,6 +10,10 @@
 - A bar marks the open room in the room list. It fades while the notifications or another page are open.
 - A message that could not be sent says so under its text, with a sign.
 - **Reset defaults** in the settings is **Reset appearance…** now. It is on the page of the appearance only, asks first, and leaves the notifications, privacy, chat and accessibility settings alone.
+- Messages keep a width that is easy to read in wide windows, and the composer is as wide as they are.
+- A file or picture shows its name once, with "PDF" instead of "application/pdf".
+- The filters over the room list fit on one line.
+- **Rooms and Spaces** shows the members and the topic of your rooms instead of their IDs.
 - **Corner radius** in the settings changes dialogs, menus, pictures and small things too. Buttons and text fields keep theirs.
 - What is chosen looks different from what has the keyboard: it is filled or has a check, and only the keyboard has the bright edge.
 - Choices, tabs and filters look the same everywhere.

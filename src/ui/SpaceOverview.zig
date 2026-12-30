@@ -409,7 +409,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
                 const about: ?Room = for (self.listing.rooms.items) |r| {
                     if (std.mem.eql(u8, r.id, space.id)) break r;
                 } else null;
-                ui.text(c, design.clip(if (about) |a| a.alias orelse space.id else space.id), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+                if (about) |a| if (a.alias) |alias| ui.text(c, design.clip(alias), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
                 if (about) |a| if (a.topic) |topic| ui.text(c, design.clipTo(topic, 300), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true, .max_lines = 2 });
                 info.end();
             }
@@ -491,6 +491,7 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             data.avatars.space(c, sys, space.avatar_url, space.title, 28);
             const col = ui.div(c).column().grow().minW(0);
             ui.text(c, design.clip(space.title), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
+            if (space.room.joined_member_count > 0) ui.text(c, sys.count(c, space.room.joined_member_count, "1 member", "{d} members"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
             col.end();
             row.main.end();
             row.end(data, space.id, true, &action);
@@ -520,7 +521,10 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             ui.text(c, design.clip(room.title), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
             if (room.rtc) |summary| RtcRoomBadge.view(c, sys, summary);
             name.end();
-            ui.text(c, room.id, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+            const members = sys.count(c, room.joined_member_count, "1 member", "{d} members");
+            const topic = design.clip(std.mem.trim(u8, room.topic, " \t\r\n"));
+            const about = if (topic.len == 0) members else if (room.joined_member_count == 0) topic else c.print("{s} · {s}", .{ members, topic });
+            if (room.joined_member_count > 0 or topic.len > 0) ui.text(c, about, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
             col.end();
             row.main.end();
             row.end(data, room.id, false, &action);

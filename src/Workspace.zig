@@ -1754,16 +1754,17 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
 
     ui.key(c, c.print("timeline:{d}:{s}", .{ self.session_generation, room.id }));
     const list_padding: f32 = if (c.size.w < design.space.compact_breakpoint) 14 else 20;
+    const side = self.readingMargin(c, list_padding);
     var rows = ui.virtualList(c, &rs.list, .{
         .keys = rs.rows.keys.items,
         .estimate = 60,
-        .padding = .all(list_padding),
+        .padding = .{ .left = side, .right = side, .top = list_padding, .bottom = list_padding },
         .follow_end = true,
         .lead = @intFromBool(bar),
     });
     rs.scroll_id = rows.id;
     const last_box = c.rects.get(rows.id);
-    if (last_box) |box| self.column_w = @max(140, box.w - 2 * list_padding - @as(f32, if (sys.chat.avatars) 34 + 12 else 0));
+    if (last_box) |box| self.column_w = @max(140, box.w - 2 * side - @as(f32, if (sys.chat.avatars) 34 + 12 else 0));
 
     const msg_gap = self.customization.density.messageGap();
     const grp_gap = self.customization.density.groupGap();
@@ -3516,6 +3517,12 @@ fn sidebarWidth(self: *const Workspace, c: *const ui.Context) f32 {
     return if (self.settings.compact_sidebar) 232 else if (c.size.w < 1100) 256 else design.space.sidebar_default;
 }
 
+/// The space at each side of the messages and the composer, at least `least`.
+fn readingMargin(self: *const Workspace, c: *const ui.Context, least: f32) f32 {
+    const around = if (c.size.w < design.space.compact_breakpoint) 0 else design.space.rail + self.sidebarWidth(c) + if (self.sidePlace(c) == .beside) self.sidePanelWidth(c) else 0;
+    return @max(least, @round((c.size.w - around - design.space.reading_max) / 2));
+}
+
 fn sidePanelWidth(self: *const Workspace, c: *const ui.Context) f32 {
     const is_wide = self.side_panel_tab == .threads or self.side_panel_tab == .files;
     const width = if (is_wide and c.size.w >= 1120) design.space.thread_panel else design.space.side_panel;
@@ -3776,7 +3783,7 @@ fn viewSidePanel(
                     .{ "ER", "Morgan", "@elena:zatrix.dev" },
                     .{ "MV", "Sam", "@mvance:matrix.org" },
                     .{ "ST", "Kim", "@sora:zatrix.dev" },
-                    .{ initial(user_id), user_id, sys.t("You") },
+                    .{ initial(user_id), sys.t("You (signed in)"), user_id },
                 };
                 for (sample_members) |m| {
                     ui.key(c, m[1]);
@@ -3802,8 +3809,8 @@ fn viewSidePanel(
                 if (presence) |entry| Presence.mark(c, sys, entry.presence, 28);
                 av.end();
                 const col = ui.div(c).column().grow().gap(1);
-                ui.text(c, user_id, .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
-                ui.text(c, sys.t("You (signed in)"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+                ui.text(c, sys.t("You (signed in)"), .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
+                ui.text(c, user_id, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
                 col.end();
                 row.end();
                 if (own_hit.clicked) self.moderation.open(c, user_id);
@@ -5251,6 +5258,12 @@ fn viewPages(
                 defer pills.end();
                 for ([_]RoomFilter{ .unread, .direct, .rooms, .mentions }, [_]Text{ system.t("Unreads"), system.t("People"), system.t("Rooms"), system.t("Mentions") }) |filter, label| {
                     ui.key(c, c.print("filter:{t}", .{filter}));
+                    // They share the width, so that they fit on one line.
+                    const pill: u32 = @intCast(c.nodes.items.len);
+                    defer {
+                        c.node(pill).style.grow = 1;
+                        c.node(pill).style.padding = .xy(5, 0);
+                    }
                     if (design.listPill(c, system, label, self.room_filter == filter)) self.room_filter = if (self.room_filter == filter) .all else filter;
                 }
             }
@@ -5744,7 +5757,7 @@ fn viewPages(
 
     // Composer
     ui.key(c, "ws-composer");
-    const composer = ui.div(c).column().wFull().px(if (compact) 12 else 18).py(10).gap(6).bg(tk.surface_low);
+    const composer = ui.div(c).column().wFull().px(self.readingMargin(c, if (compact) 12 else 18)).py(10).gap(6).bg(tk.surface_low);
     self.composer_id = c.node(composer.index).id;
     defer composer.end();
     const crypto_status = self.worker.crypto.getStatus();
@@ -6328,8 +6341,9 @@ fn renderMessageContent(
         if (grouped and m.edited) ui.text(c, self.t("(edited)"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
     } else {
         // Muted until the server has it.
-        // The picture says it all.
-        if (!m.sticker or m.media == null) MessageText.message(c, sys, .{
+        // The picture says it all, and the card of a file has its name. A caption is something else.
+        const says_all = if (m.media) |media| m.sticker or !self.playback.canPlay(m) and std.mem.eql(u8, m.body, media.filename orelse media.body) else false;
+        if (!says_all) MessageText.message(c, sys, .{
             .body = m.body,
             .name = Inbox.nameOf(members, m.sender) orelse design.localpart(m.sender),
             .msgtype = m.msgtype,
@@ -6414,7 +6428,6 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
     var size_buf: [32]u8 = undefined;
     const size_str = MediaFiles.formatBytes(&size_buf, if (content.info) |info| info.size else null);
     const label = content.filename orelse content.body;
-    const mime = if (content.info) |info| info.mimetype orelse @tagName(content.msgtype) else @tagName(content.msgtype);
     var key_buf: [512]u8 = undefined;
     const is_image = ImageCache.isSupportedImageContent(content);
     const preview = if (is_image) self.image_cache.preview(&key_buf, content, sys.chat.pictureBox(), c.scale) else null;
@@ -6477,7 +6490,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
             placeholder.end();
         }
         const foot = ui.div(c).row().wFull().itemsCenter().gap(8);
-        ui.text(c, c.print("{s} · {s} · {s}", .{ label, mime, size_str }), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, c.print("{s} · {s}", .{ label, size_str }), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.spacer(c);
         if (ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
             self.openSaveDialogAndSave(content.source, label);
@@ -6495,7 +6508,7 @@ fn renderMediaAttachment(self: *Workspace, c: *ui.Context, sys: design.System, i
     ico.end();
     const meta = ui.div(c).column().grow().gap(2);
     ui.text(c, label, .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
-    ui.text(c, c.print("{s} · {s}", .{ mime, size_str }), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+    ui.text(c, c.print("{s} · {s}", .{ MediaFiles.typeLabel(c, sys, content), size_str }), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
     meta.end();
     if (ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
         self.openSaveDialogAndSave(content.source, label);

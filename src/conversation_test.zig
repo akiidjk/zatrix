@@ -148,7 +148,7 @@ test "a side panel never squeezes the conversation, and a picture fits its colum
     const ws = &app.state.workspace;
     const t = &app.tester;
     try app.hub.receiveAt(now(), room, bob, "m.room.message", "{\"msgtype\":\"m.image\",\"body\":\"wide.png\",\"url\":\"mxc://matrix.test/none\",\"info\":{\"w\":1600,\"h\":900,\"mimetype\":\"image/png\",\"size\":10}}");
-    try app.waitText("wide.png");
+    try app.waitText("wide.png · 10 B");
     for ([_]f32{ 780, 800, 960, 1040, 1100, 1240 }) |width| for ([_]bool{ false, true }) |is_open| {
         t.resize(width, 720);
         ws.side_panel_open = is_open;
@@ -186,6 +186,48 @@ test "a message that was refused says so under its text, and goes away with Dism
         if (!app.tester.hasText("refused")) break;
         try std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake);
     } else return error.StillThere;
+}
+
+test "a file is named once, and a caption stays" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const t = &app.tester;
+    app.state.workspace.side_panel_open = false;
+    try app.hub.receiveAt(now(), room, bob, "m.room.message", "{\"msgtype\":\"m.file\",\"body\":\"plan.pdf\",\"url\":\"mxc://matrix.test/plan\",\"info\":{\"mimetype\":\"application/pdf\",\"size\":2048}}");
+    try app.hub.receiveAt(now(), room, bob, "m.room.message", "{\"msgtype\":\"m.file\",\"body\":\"please read\",\"filename\":\"notes.bin\",\"url\":\"mxc://matrix.test/notes\",\"info\":{\"mimetype\":\"application/octet-stream\",\"size\":2048}}");
+    try app.waitText("please read");
+    try std.testing.expectEqual(1, count(&app, "plan.pdf"));
+    try std.testing.expectEqual(1, count(&app, "notes.bin"));
+    try expect(t.hasText("PDF · 2 KB") and t.hasText("File · 2 KB"));
+}
+
+test "lines stay short in a wide window, and the composer is as wide as the messages" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    try app.hub.receiveAt(now(), room, bob, "m.room.message", "{\"msgtype\":\"m.text\",\"body\":\"many words " ++ @as([600]u8, @splat('x')) ++ "\"}");
+    try app.hub.receiveAt(now(), room, bob, "m.room.message", "{\"msgtype\":\"m.text\",\"body\":\"after it\"}");
+    try app.waitText("after it");
+    for ([_]f32{ 1040, 1440, 2560 }) |width| for ([_]bool{ false, true }) |is_open| {
+        ws.side_panel_open = is_open;
+        t.resize(width, 720);
+        t.settle(0);
+        const chat = t.ctx.rects.get(ws.chat_id).?;
+        const words = for (t.ctx.nodes.items) |node| {
+            if (node.content == .text and std.mem.startsWith(u8, node.content.text.str, "many words")) break node.rect;
+        } else return error.Missing;
+        const send = for (t.ctx.a11y_items.items) |item| {
+            if (std.mem.eql(u8, item.label, "Send")) break t.ctx.rects.get(item.id).?;
+        } else return error.Missing;
+        try expect(words.w <= design.space.reading_max);
+        // As far from the one side as from the other.
+        const right = chat.x + chat.w - words.x - words.w;
+        try std.testing.expectApproxEqAbs(@max(20, (chat.w - design.space.reading_max) / 2), right, 1.5);
+        try expect(send.x + send.w <= words.x + words.w + 2 and send.x + send.w > words.x + words.w - 12);
+    };
 }
 
 fn count(app: *App, text: Text) usize {

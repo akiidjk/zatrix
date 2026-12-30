@@ -3576,7 +3576,7 @@ test "live session wires media, directory, E2EE status, and never leaks preview 
     state.password.set("synthetic");
     try tester.clickText("Sign in");
     try settleRequest(&state, &tester);
-    try waitText(&state, &tester, "diagram.png");
+    try waitText(&state, &tester, "diagram.png · 4 KB");
 
     // Side panel Members & Threads must not show preview fixtures in a real session.
     state.workspace.side_panel_open = true;

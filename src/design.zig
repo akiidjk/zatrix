@@ -33,6 +33,8 @@ pub const space = struct {
     pub const thread_panel: f32 = 360;
     /// Beside a side panel, the conversation has at least this, or the panel lies over it.
     pub const conversation_min: f32 = 400;
+    /// The conversation is not wider than this, so that a line of text stays easy to follow.
+    pub const reading_max: f32 = 820;
     pub const compact_breakpoint: f32 = 780;
     /// What can be clicked is at least this high, but for links within a text.
     pub const target_min: f32 = 24;

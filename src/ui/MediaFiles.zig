@@ -75,6 +75,16 @@ pub fn formatBytes(buf: *[32]u8, bytes: ?u64) []const u8 {
     return std.fmt.bufPrint(buf, "{d} B", .{n}) catch "B";
 }
 
+/// What a file is as its sender says it, like "PDF". Never read from the name, which has it anyway.
+pub fn typeLabel(c: *ui.Context, sys: design.System, content: matrix.media_events.MediaContent) []const u8 {
+    const mime = (if (content.info) |info| info.mimetype else null) orelse return sys.t("File");
+    const kind = mime[if (std.mem.findScalar(u8, mime, '/')) |at| at + 1 else 0..];
+    if (kind.len == 0 or kind.len > 4) return sys.t("File");
+    const upper = c.alloc().alloc(u8, kind.len) catch return sys.t("File");
+    for (kind, upper) |char, *to| to.* = if (std.ascii.isAlphanumeric(char)) std.ascii.toUpper(char) else return sys.t("File");
+    return upper;
+}
+
 fn isVisual(msgtype: matrix.media_events.MediaMsgType) bool {
     return msgtype == .image or msgtype == .video;
 }
