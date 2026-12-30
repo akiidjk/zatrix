@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Mentions show as a colored name, also in replies, threads and pinned messages, and a click opens the card of the person. A Matrix ID that you type in full mentions its owner and is a link in other apps.
+- Roles can be mentioned: type `@` and the name of a role. Its members in the room are notified, at most 50, and only if you may notify the whole room. Other apps show the name of the role as plain text. An edit notifies nobody again.
 - The composer is one row, also in wide windows, and grows with the text. **Send** is quiet until there is something to send.
 - **Jump to latest** lies over the messages, so they no longer move when it comes and goes.
 - The cards in **Home** line up with the sections, whatever the width of the window.

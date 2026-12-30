@@ -282,7 +282,7 @@ pub const Message = struct {
         self.literal = Markdown.isLiteral(html);
         self.segments = try Spoilers.parse(a, html);
         // Shown as they are, spoilers would hide nothing.
-        self.rich = if (self.segments.len > 0) &.{} else try RichText.parse(a, html);
+        self.rich = if (self.segments.len > 0) &.{} else try RichText.parse(a, html, self.body);
     }
 
     /// The text without what it hides, in the memory of `a`.
@@ -836,6 +836,8 @@ pub const Worker = struct {
         msgtype: matrix.send.MessageType = .text,
         /// Sent instead of the HTML of the Markdown in the text.
         html: ?Text = null,
+        /// Users to notify besides those whose IDs are in the text, as the members of a role.
+        mentions: []const Text = &.{},
     };
 
     pub const PendingCommand = union(enum) {
@@ -845,6 +847,8 @@ pub const Worker = struct {
             body: []u8,
             msgtype: matrix.send.MessageType = .text,
             html: ?[]u8 = null,
+            /// `TextStyle.mentions`, with spaces between them.
+            mentions: []u8 = &.{},
             /// Null to make one off the UI thread.
             transaction_id: ?[32]u8 = null,
             status: EnqueueStatus = .pending,
@@ -857,6 +861,7 @@ pub const Worker = struct {
                     gpa.free(e.room_id);
                     gpa.free(e.body);
                     if (e.html) |html| gpa.free(html);
+                    gpa.free(e.mentions);
                 },
                 .dismiss => |txn| gpa.free(txn),
             }
@@ -1286,6 +1291,8 @@ pub const Worker = struct {
         errdefer gpa.free(body_copy);
         const html_copy = if (style.html) |html| try gpa.dupe(u8, html) else null;
         errdefer if (html_copy) |html| gpa.free(html);
+        const mentions = try std.mem.join(gpa, " ", style.mentions);
+        errdefer gpa.free(mentions);
         const request_id = self.next_request_id;
         try self.commands.append(gpa, .{ .enqueue = .{
             .request_id = request_id,
@@ -1293,6 +1300,7 @@ pub const Worker = struct {
             .body = body_copy,
             .msgtype = style.msgtype,
             .html = html_copy,
+            .mentions = mentions,
             .transaction_id = transaction_id,
         } });
         self.next_request_id += 1;
@@ -1684,7 +1692,8 @@ pub const Worker = struct {
 
     /// Shows other clients the Markdown as HTML, and notifies the users in the text.
     fn composeText(a: std.mem.Allocator, room_id: Text, transaction_id: Text, body: Text, style: TextStyle) !matrix.send.TextMessage {
-        const document = try Markdown.parse(a, body);
+        var document = try Markdown.parse(a, body);
+        document.user_ids = try Action.Relations.without(a, &.{ document.user_ids, style.mentions }, &.{});
         var html = style.html orelse try Markdown.html(a, document, body);
         // Other clients put the name before it, on the same line.
         if (style.html == null and style.msgtype == .emote and document.blocks.len == 1 and document.blocks[0].kind == .text) {
@@ -1700,6 +1709,13 @@ pub const Worker = struct {
         };
     }
 
+    fn composeQueued(a: std.mem.Allocator, transaction_id: Text, queued: *const @FieldType(PendingCommand, "enqueue")) !matrix.send.TextMessage {
+        var mentions: std.ArrayList(Text) = .empty;
+        var ids = std.mem.tokenizeScalar(u8, queued.mentions, ' ');
+        while (ids.next()) |id| try mentions.append(a, id);
+        return composeText(a, queued.room_id, transaction_id, queued.body, .{ .msgtype = queued.msgtype, .html = queued.html, .mentions = mentions.items });
+    }
+
     fn applyCommands(io: std.Io, db: *Store, commands: []PendingCommand) ApplyOutcome {
         var changed = false;
         var storage_failed = false;
@@ -1710,7 +1726,7 @@ pub const Worker = struct {
                     const txn_id = e.transaction_id orelse matrix.send.newTransactionId(io);
                     var arena: std.heap.ArenaAllocator = .init(gpa);
                     defer arena.deinit();
-                    const composed = composeText(arena.allocator(), e.room_id, &txn_id, e.body, .{ .msgtype = e.msgtype, .html = e.html }) catch {
+                    const composed = composeQueued(arena.allocator(), &txn_id, e) catch {
                         e.status = .failed;
                         continue;
                     };
@@ -1999,6 +2015,7 @@ pub const Worker = struct {
         const content = media.uploaded.?;
         if (media.waveform) |*heights| return self.sendMessageEvent(io, a, ctx, media, "m.room.message", try voiceContent(a, content, heights));
         if (media.sticker != null) return self.sendMessageEvent(io, a, ctx, media, "m.sticker", try stickerContent(a, content));
+        if (media.caption) |caption| if (try captionContent(a, content, caption, media.mentions, ctx.session.user_id)) |json| return self.sendMessageEvent(io, a, ctx, media, "m.room.message", json);
         if (content.source == .encrypted) switch (try self.crypto.sendMedia(io, &self.http.?, ctx.session, media.room_id, &media.transaction_id, content)) {
             .sent => |event_id| {
                 defer gpa.free(event_id);
@@ -2038,6 +2055,21 @@ pub const Worker = struct {
         return std.mem.concat(a, u8, &.{ "{", std.mem.cutPrefix(u8, plain, "{\"msgtype\":\"m.image\",") orelse return error.InvalidMediaEvent });
     }
 
+    /// The content of a file whose caption mentions someone, or null.
+    fn captionContent(a: std.mem.Allocator, content: matrix.media_events.MediaContent, caption: Text, mentions: []const Text, me: Text) !?Text {
+        const document = try Markdown.parse(a, caption);
+        const user_ids = try Action.Relations.without(a, &.{ document.user_ids, mentions }, &.{me});
+        if (user_ids.len == 0 and !document.room) return null;
+        const plain = try matrix.media_events.toJsonAlloc(a, content);
+        const html = try Markdown.html(a, document, caption);
+        const added = try std.json.Stringify.valueAlloc(a, .{
+            .format = if (html == null) null else @as(?Text, "org.matrix.custom.html"),
+            .formatted_body = html,
+            .@"m.mentions" = matrix.send.Mentions{ .user_ids = user_ids, .room = document.room },
+        }, .{ .emit_null_optional_fields = false });
+        return try std.mem.concat(a, u8, &.{ plain[0 .. plain.len - 1], ",", added[1..] });
+    }
+
     /// Marks the sound as a voice message (MSC3245), with its waveform (MSC1767 and MSC3246).
     fn voiceContent(a: std.mem.Allocator, content: matrix.media_events.MediaContent, heights: []const u16) !Text {
         const plain = try matrix.media_events.toJsonAlloc(a, content);
@@ -2051,7 +2083,7 @@ pub const Worker = struct {
         if (request.transaction_id == null) request.transaction_id = matrix.send.newTransactionId(io);
         const transaction_id: Text = &request.transaction_id.?;
         const event_type = request.kind.eventType();
-        const content = try Action.Relations.content(a, request.kind, request.body, request.html, ctx.session.user_id);
+        const content = try Action.Relations.content(a, request.kind, request.body, request.html, request.mentions, ctx.session.user_id);
         const client = &self.client.?;
         const room = client.store.rooms.getPtr(request.room_id);
         if (!Crypto.enabled or room == null or !Crypto.isEncrypted(room.?)) {

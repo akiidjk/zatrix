@@ -300,7 +300,7 @@ fn viewLive(
         ui.text(c, design.personName(c, if (live) |l| l.actions.env.?.members else &.{}, m.sender), .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
         ui.text(c, sys.chat.clock.time(c, m), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         top.end();
-        ui.text(c, m.preview(c.alloc()), .{ .size = sys.size(.label), .color = if (m.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
+        MessageText.plainText(c, sys, m.preview(c.alloc()), .{ .size = sys.size(.label), .color = if (m.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true });
         const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
         design.statusChip(c, sys, sys.count(c, m.thread_reply_count, "1 reply", "{d} replies"), .neutral);
         if (ui.button(c, sys.t("Open thread"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
@@ -325,7 +325,7 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
     if (m.reply_to) |rep| {
         const q = ui.div(c).row().wFull().px(8).py(4).gap(6).rounded(sys.radius_sm).bg(tk.surface_lowest).border(tk.outline_variant).borderW(1);
         ui.text(c, if (rep.sender) |sender| design.personName(c, members, sender) else sys.t("Reply"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        ui.text(c, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+        MessageText.plainText(c, sys, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
         q.end();
     }
     const user_hit = renderReplyRow(c, sys, .{

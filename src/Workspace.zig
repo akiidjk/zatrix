@@ -63,6 +63,7 @@ const Verification = @import("ui/Verification.zig");
 const LinkDevice = @import("ui/LinkDevice.zig");
 const Notifications = @import("ui/Notifications.zig");
 const NotificationsPage = @import("ui/NotificationsPage.zig");
+const Mentions = @import("ui/Mentions.zig");
 const MessageActions = @import("ui/MessageActions.zig");
 const Tray = @import("ui/Tray.zig");
 const MessageText = @import("ui/MessageText.zig");
@@ -1124,6 +1125,10 @@ fn upload(self: *Workspace, room: Inbox.Room, att: ImageCache.StagedAttachment, 
         const trimmed = std.mem.trim(u8, cap, " \t\r\n");
         break :blk if (trimmed.len > 0) trimmed else null;
     } else null;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    // Left out if there is no memory for it, as the file matters more.
+    const called: Mentions.Called = if (clean_caption) |text| Mentions.called(arena.allocator(), self.peopleIn(arena.allocator(), room, ""), text, "") catch .{} else .{};
     const id = self.worker.submit(.{ .send_media = .{
         .room_id = room.id,
         .path = att.path,
@@ -1131,6 +1136,7 @@ fn upload(self: *Workspace, room: Inbox.Room, att: ImageCache.StagedAttachment, 
         .msgtype = att.msgtype,
         .content_type = att.content_type,
         .caption = clean_caption,
+        .mentions = called.user_ids,
         .width = att.width,
         .height = att.height,
         .duration_ms = if (att.voice) |voice| voice.duration_ms else att.duration_ms,
@@ -1140,6 +1146,13 @@ fn upload(self: *Workspace, room: Inbox.Room, att: ImageCache.StagedAttachment, 
     self.trackTransfer(id, .upload, att.filename, null, .ofRoom(room.id));
     self.unmark(room.id);
     return id;
+}
+
+/// Whom a text to this room can mention. Only the open room has roles.
+fn peopleIn(self: *Workspace, a: std.mem.Allocator, room: Inbox.Room, me: Text) Mentions.People {
+    const found = self.moderation.state();
+    const is_open = if (found) |state| std.mem.eql(u8, state.room_id, room.id) else false;
+    return .of(a, room.members, me, if (is_open) found else null, &self.message_actions.open_user);
 }
 
 fn sendSticker(self: *Workspace, room: Inbox.Room, image: Inbox.Emotes.Image) void {
@@ -1188,6 +1201,7 @@ fn sendTyped(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room, dra
         .message => |typed| {
             var message = typed;
             // What a command wrote stays as it is.
+            if (self.message_actions.env) |env| message.style.mentions = (Mentions.called(c.alloc(), env.people, message.body, "") catch Mentions.Called{}).user_ids;
             if (message.style.html == null) message.style.html = Markdown.author(c.alloc(), message.body, Inbox.Emotes.emojis(c.alloc(), &.{ self.worker.rooms.packs, room.packs }) catch &.{}, message.style.msgtype == .emote) catch null;
             self.send_error = !self.echoes.send(io, &self.worker, room.id, message);
             if (self.send_error) return;
@@ -1946,7 +1960,7 @@ fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, 
         } else null;
         if (target) |known| if (!known.redacted) {
             const quote = ui.div(c).maxW(320);
-            ui.text(c, design.clip(known.preview(c.alloc())), .{ .size = sys.size(.body), .color = tk.on_surface_variant, .truncate = .ellipsis });
+            MessageText.plainText(c, sys, design.clip(known.preview(c.alloc())), .{ .size = sys.size(.body), .color = tk.on_surface_variant, .truncate = .ellipsis });
             quote.end();
         };
         if (design.textLink(c, sys, sys.t("Show message"), .label)) {
@@ -3926,7 +3940,7 @@ fn viewSidePanel(
                     };
                     hdr.end();
                     if (found) |msg|
-                        ui.text(c, msg.preview(c.alloc()), .{ .size = sys.size(.label), .color = sys.theme.text, .wrap = true })
+                        MessageText.plainText(c, sys, msg.preview(c.alloc()), .{ .size = sys.size(.label), .color = sys.theme.text, .wrap = true })
                     else
                         ui.text(c, sys.t("This message is older than the loaded ones."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
                     card.end();
@@ -4745,6 +4759,8 @@ pub fn view(
         };
         self.moderation.focus(&self.worker, id);
     };
+    system.people = if (session == null) .{ .members = &sample_people, .me = user_id } else if (active) |room| self.peopleIn(c.alloc(), room, user_id) else .{};
+    self.system = system;
     if (session) |s| if (self.selected) |id| {
         if (self.room_states.getPtr(id)) |rs| {
             var pin = rs.pinnedMinPos();
@@ -5692,6 +5708,7 @@ fn viewPages(
             .me = s.user_id,
             .can_send = room.tombstone == null and (!room.encrypted or ready),
             .members = room.members,
+            .people = system.people,
             .avatars = &self.avatars,
             .packs = .{ self.worker.rooms.packs, room.packs },
             .messages = messages,
@@ -5896,7 +5913,8 @@ fn viewPages(
         {
             c.focus = field_text.last_id;
         }
-        self.message_actions.mentions.view(c, system, room.members, session.?.user_id, field_text);
+        self.message_actions.mentions.view(c, system, field_text);
+        self.message_actions.roleNote(c, system, field_text);
         if (!moded and !captioned) {
             self.slash.viewHelp(c, system);
             self.slash.view(c, system, field_text);
@@ -6295,7 +6313,7 @@ fn renderMessageContent(
     if (m.reply_to) |rep| {
         const q = ui.div(c).row().wFull().maxW(520).px(8).py(4).gap(6).itemsCenter().rounded(sys.radius_sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
         ui.text(c, if (rep.sender) |sender| design.personName(c, members, sender) else sys.t("Reply"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        ui.text(c, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+        MessageText.plainText(c, sys, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
         q.end();
     }
     if (m.redacted) {

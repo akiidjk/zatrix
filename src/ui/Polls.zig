@@ -230,7 +230,7 @@ fn submitForm(self: *Polls, c: *ui.Context, env: Env) !void {
 }
 
 fn send(self: *Polls, c: *ui.Context, env: Env, kind: Kind) !void {
-    const hash = std.hash.Wyhash.hash(0, try Inbox.Action.Relations.content(c.alloc(), kind, "", null, ""));
+    const hash = std.hash.Wyhash.hash(0, try Inbox.Action.Relations.content(c.alloc(), kind, "", null, &.{}, ""));
     if (self.sent_hash != hash) self.transaction_id = matrix.send.newTransactionId(env.io);
     self.sent_hash = hash;
     self.sending = env.worker.submit(.{ .send_relation = .{ .room_id = self.open.?.room, .kind = kind, .transaction_id = self.transaction_id } });

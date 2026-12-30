@@ -33,6 +33,7 @@ pub const Env = struct {
     can_pin: bool = false,
     pinned: []const Text = &.{},
     members: []const Inbox.RoomMember = &.{},
+    people: Mentions.People = .{},
     avatars: ?*@import("Avatars.zig") = null,
     /// Custom emojis, those that win first.
     packs: [2][]const Inbox.Emotes.Pack = .{ &.{}, &.{} },
@@ -339,7 +340,7 @@ pub fn project(self: *const MessageActions, a: std.mem.Allocator) []const Inbox.
                 m.body = a.dupe(u8, op.body) catch return raw;
                 m.edited = true;
                 m.literal = false;
-                m.rich = if (htmlOf(env, a, m.body, .{ .thread = .{ .root = "", .latest = "" } })) |html| Inbox.RichText.parse(a, html) catch return raw else &.{};
+                m.rich = if (htmlOf(env, a, m.body, .{ .thread = .{ .root = "", .latest = "" } })) |html| Inbox.RichText.parse(a, html, m.body) catch return raw else &.{};
             },
             .vote => if (m.poll) |poll| if (!poll.ended) {
                 const chosen = std.json.parseFromSliceLeaky([]const Text, a, op.body, .{ .allocate = .alloc_always }) catch return raw;
@@ -375,7 +376,7 @@ fn addMessage(self: *const MessageActions, a: std.mem.Allocator, list: *std.Arra
     try list.append(a, .{
         .sender = env.me,
         .body = try a.dupe(u8, op.body),
-        .rich = if (html) |text| try Inbox.RichText.parse(a, text) else &.{},
+        .rich = if (html) |text| try Inbox.RichText.parse(a, text, op.body) else &.{},
         .time = Echoes.clock(a, op.at_ms),
         .timestamp_ms = op.at_ms,
         .delivery = switch (op.state) {
@@ -691,8 +692,11 @@ fn queue(self: *MessageActions, kind: Op.Kind, target: Text, key: Text, relation
     try self.ops.ensureUnusedCapacity(gpa, 1);
     var arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa);
     defer arena.deinit();
+    // An edit calls only roles that the text did not have.
+    const before: Text = if (kind == .edit and self.mode == .edit) self.mode.edit.original else "";
+    const called = if (kind == .reply or kind == .thread or kind == .edit) try Mentions.called(arena.allocator(), env.people, body, before) else Mentions.Called{};
     const request: Inbox.Action.Request = if (relation) |value|
-        .{ .send_relation = .{ .room_id = env.room, .kind = value, .body = body, .html = htmlOf(env, arena.allocator(), body, relation), .transaction_id = op.transaction_id } }
+        .{ .send_relation = .{ .room_id = env.room, .kind = value, .body = body, .html = htmlOf(env, arena.allocator(), body, relation), .mentions = called.user_ids, .transaction_id = op.transaction_id } }
     else
         .{ .redact_event = .{
             .room_id = env.room,
@@ -817,7 +821,7 @@ pub fn hover(self: *MessageActions, c: *ui.Context, sys: design.System, row: ui.
     const tk = sys.tokens;
     // The menu shows which message it is for.
     const chosen = m.event_id != null and self.menuShows(m.event_id.?);
-    if (it.hovered or chosen) _ = row.bg(tk.surface_low);
+    if (it.hovered or chosen) _ = row.bg(if (mentionsUser(env, m)) tk.mention.alpha(0.18) else tk.surface_low);
     if (!it.hovered) return;
     if (it.secondary_clicked) self.openMenu(c, m, .actions, null);
     if (!sys.chat.hover_actions) return;
@@ -1217,7 +1221,7 @@ pub fn banner(self: *MessageActions, c: *ui.Context, sys: design.System) void {
     ui.text(c, label, .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
     // The quoted text gets only the space that is left, on one line.
     const quote = ui.div(c).row().w(0).grow().clip();
-    if (self.mode == .reply) ui.text(c, std.mem.sliceTo(self.mode.reply.preview, '\n'), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+    if (self.mode == .reply) MessageText.plainText(c, sys, std.mem.sliceTo(self.mode.reply.preview, '\n'), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
     quote.end();
     if (small(c, sys, sys.t("Cancel"))) {
         self.cancel();
@@ -1299,6 +1303,11 @@ pub fn afterField(self: *MessageActions, c: *ui.Context, field: ui.TextFieldResu
     }
 }
 
+/// Says whom the text of a composer mentions.
+pub fn roleNote(self: *const MessageActions, c: *ui.Context, sys: design.System, text: *const ui.TextBuffer) void {
+    Mentions.note(c, sys, text.text(), if (text == &self.edit_buffer) self.mode.edit.original else "");
+}
+
 /// Writes the chosen emoji at the caret, and focuses the field of a mode that was just entered.
 /// Call before drawing the field.
 pub fn takeFocus(self: *MessageActions, c: *ui.Context, text: *ui.TextBuffer) void {
@@ -1340,7 +1349,8 @@ pub fn threadComposer(self: *MessageActions, c: *ui.Context, sys: design.System,
     defer box.end();
     const text = self.buffer(draft);
     self.takeFocus(c, text);
-    self.mentions.view(c, sys, env.members, env.me, text);
+    self.mentions.view(c, sys, text);
+    self.roleNote(c, sys, text);
     if (sys.spelling) |spelling| spelling.view(c, sys, text);
     const editing = text == &self.edit_buffer;
     ui.key(c, c.print("thread-composer:{d}:{s}:{s}", .{ env.generation, draft_key, if (editing) self.mode.edit.edit.event_id else "" }));
