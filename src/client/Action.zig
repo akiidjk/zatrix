@@ -158,6 +158,8 @@ pub const Request = union(enum) {
         source: matrix.media_events.Source,
         content_type: ?Text = null,
         max_bytes: u64 = @import("Media.zig").max_fetch_bytes,
+        /// Set if a smaller version will do. The whole picture comes if there is none that can be used.
+        smaller: ?Smaller = null,
         /// A sound to play, which is no picture to convert or keep.
         for_player: bool = false,
     },
@@ -263,6 +265,14 @@ pub const Directory = struct {
     links: []const Link = &.{},
     /// Null when no rooms follow. A page can be empty while it is set.
     next_batch: ?Text = null,
+};
+
+pub const Smaller = struct {
+    /// The box to fill, in pixels.
+    width: u32,
+    height: u32,
+    /// From the event of an encrypted picture, which the server cannot scale.
+    file: ?matrix.encrypted_media.EncryptedFile = null,
 };
 
 pub const Thumbnail = struct {

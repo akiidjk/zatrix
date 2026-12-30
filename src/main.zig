@@ -1179,6 +1179,7 @@ test {
     _ = @import("slash_commands_test.zig");
     _ = @import("spellcheck_test.zig");
     _ = @import("timeline_test.zig");
+    _ = @import("thumbnails_test.zig");
     _ = @import("media_player_test.zig");
     _ = @import("playback_test.zig");
     _ = @import("voice_test.zig");

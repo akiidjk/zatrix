@@ -272,6 +272,7 @@ pub const texts = .{
     .@"View thread" = "Vedi thread",
     .@"Cannot show this picture. Save it to open it elsewhere." = "Impossibile mostrare questa immagine. Salvala per aprirla altrove.",
     .@"Loading preview…" = "Caricamento dell'anteprima…",
+    .@"Could not load the whole picture." = "Impossibile caricare l'immagine intera.",
     .@"Load preview" = "Carica anteprima",
     .@"Save as…" = "Salva con nome…",
     .@"{d} members" = "{d} membri",

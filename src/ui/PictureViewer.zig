@@ -27,6 +27,10 @@ drag: ?struct { from: ui.Point, center: ui.Point, moved: bool = false } = null,
 const middle: ui.Point = .{ .x = 0.5, .y = 0.5 };
 const Shown = struct {
     key: Text,
+    /// Of what the list showed, until the whole picture is here.
+    preview_key: Text,
+    /// What the sender says of the size.
+    info: matrix.media_events.MediaInfo,
     label: Text,
     source: matrix.media_events.Source,
     /// The room it was opened in. In another one it closes.
@@ -37,13 +41,15 @@ pub fn deinit(self: *PictureViewer) void {
     self.arena.deinit();
 }
 
-pub fn open(self: *PictureViewer, c: *ui.Context, content: matrix.media_events.MediaContent, room: ?Text) void {
+pub fn open(self: *PictureViewer, c: *ui.Context, content: matrix.media_events.MediaContent, preview_key: Text, room: ?Text) void {
     self.close(c);
     const a = self.arena.allocator();
     var buffer: [256]u8 = undefined;
     const key = ImageCache.sourceKey(&buffer, content.source) orelse return;
     self.shown = .{
         .key = a.dupe(u8, key) catch return,
+        .preview_key = a.dupe(u8, preview_key) catch return,
+        .info = if (content.info) |info| .{ .w = info.w, .h = info.h } else .{},
         .label = a.dupe(u8, content.filename orelse content.body) catch return,
         .source = Inbox.Action.clone(a, content.source) catch return,
         .room = roomKey(room),
@@ -135,15 +141,19 @@ fn zoomAt(self: *PictureViewer, picture: ui.Size, area: ui.Rect, p: ui.Point, zo
     self.center.y += held.y - after.y;
 }
 
-/// Draws the viewer if it is open. True if the user wants to save the picture.
-pub fn view(self: *PictureViewer, c: *ui.Context, sys: design.System, cache: *ImageCache, room: ?Text) bool {
-    const shown = self.shown orelse return false;
-    const bytes = cache.get(shown.key) orelse "";
-    const picture = if (bytes.len > 0) ui.imageSize(c, shown.key, bytes) else null;
+pub const Choice = enum { none, save, load };
+
+/// Draws the viewer if it is open. `is_loading` is about the whole picture.
+pub fn view(self: *PictureViewer, c: *ui.Context, sys: design.System, cache: *ImageCache, room: ?Text, is_loading: bool) Choice {
+    const shown = self.shown orelse return .none;
+    const whole = cache.sizeOf(c, shown.key);
+    const key = if (whole != null) shown.key else shown.preview_key;
+    const picture = whole orelse if (cache.sizeOf(c, key)) |small| ImageCache.wholeSize(small, shown.info) else null;
     if (picture == null or shown.room != roomKey(room)) {
         self.close(c);
-        return false;
+        return .none;
     }
+    const bytes = cache.get(key).?;
     const tk = sys.tokens;
     // What is behind cannot be reached with Tab.
     c.focusable_ids.clearRetainingCapacity();
@@ -154,10 +164,16 @@ pub fn view(self: *PictureViewer, c: *ui.Context, sys: design.System, cache: *Im
     const bar = ui.div(c).row().wFull().h(bar_height).px(12).itemsCenter().gap(8);
     ui.text(c, shown.label, .{ .size = 13, .weight = .semibold, .truncate = .ellipsis });
     ui.spacer(c);
+    var choice: Choice = .none;
+    if (whole == null) {
+        const words = if (cache.contains(shown.key)) sys.t("Cannot show this picture. Save it to open it elsewhere.") else if (is_loading) sys.t("Downloading…") else sys.t("Could not load the whole picture.");
+        ui.text(c, words, .{ .size = 12, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        if (!is_loading and !cache.contains(shown.key) and ui.button(c, sys.t("Try again"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) choice = .load;
+    }
     if (ui.button(c, sys.t("Zoom out"), .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = self.zoom <= 1 }).clicked) self.zoomTo(self.zoom / step);
     ui.text(c, c.print("{d:.0}%", .{self.zoom * 100}), .{ .size = 12, .color = tk.on_surface_variant });
     if (ui.button(c, sys.t("Zoom in"), .{ .variant = .ghost, .size = 12, .focusable = true, .disabled = self.zoom >= max_zoom }).clicked) self.zoomTo(self.zoom * step);
-    const save = ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked;
+    if (ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) choice = .save;
     const leave = design.iconButton(c, "picture-close", .close, false, sys, sys.t("Close (Escape)"));
     bar.end();
 
@@ -173,7 +189,7 @@ pub fn view(self: *PictureViewer, c: *ui.Context, sys: design.System, cache: *Im
     ui.imageLimits(c, .{ .picture_side = for ([_]u32{ 1024, 1440, 2048 }) |side| {
         if (wanted <= @as(f32, @floatFromInt(side))) break side;
     } else 3072, .atlas_side = 4096 });
-    _ = ui.image(c, .{ .key = shown.key, .bytes = bytes, .box = .{ .w = at.seen.w, .h = at.seen.h }, .radius = 0, .part = .{ at.left, at.top, at.right(), at.bottom() } });
+    _ = ui.image(c, .{ .key = key, .bytes = bytes, .box = .{ .w = at.seen.w, .h = at.seen.h }, .radius = 0, .part = .{ at.left, at.top, at.right(), at.bottom() } });
     stage.end();
     var beside = false;
     if (self.drag) |drag| if (!c.input.down) {
@@ -186,7 +202,7 @@ pub fn view(self: *PictureViewer, c: *ui.Context, sys: design.System, cache: *Im
         }
     };
     if (leave or beside) self.close(c);
-    return save;
+    return choice;
 }
 
 fn pointer(self: *PictureViewer, c: *ui.Context, picture: ui.Size, area: ui.Rect, over: bool) void {

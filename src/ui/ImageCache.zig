@@ -13,6 +13,7 @@ const ui = @import("nanoui").ui;
 const session_mod = @import("../session.zig");
 const Picture = @import("../Picture.zig");
 const ImageCache = @This();
+const Action = @import("../client/Action.zig");
 const Text = []const u8;
 
 pub const max_bytes: usize = 32 * 1024 * 1024;
@@ -465,6 +466,51 @@ pub fn sourceKey(buf: []u8, source: matrix.media_events.Source) ?Text {
     };
 }
 
+/// A server's version of a photo below this is hardly smaller.
+const small_file_bytes = 128 * 1024;
+
+/// How a list shows a picture: from `key`, for which `smaller` has to be fetched if it is set.
+pub const Preview = struct { key: Text, smaller: ?Action.Smaller = null };
+
+/// `box` is the most that the picture gets, in points. Null for a source without a key.
+pub fn preview(self: *const ImageCache, buf: *[512]u8, content: matrix.media_events.MediaContent, box: ui.Size, scale: f32) ?Preview {
+    const whole = sourceKey(buf[0..256], content.source) orelse return null;
+    const wanted = smallerThan(content, box, scale) orelse return .{ .key = whole };
+    // Another event can name the same file with another thumbnail, so an encrypted one has its own key.
+    const key = if (wanted.file) |file|
+        std.fmt.bufPrint(buf[256..], "small:{s}:{x}", .{ file.url, &file.sha256 }) catch return .{ .key = whole }
+    else
+        std.fmt.bufPrint(buf[256..], "small:{d}x{d}:{s}", .{ wanted.width, wanted.height, whole }) catch return .{ .key = whole };
+    // Also one that cannot be shown, which the list then says.
+    if (!self.contains(key) and self.contains(whole)) return .{ .key = whole };
+    return .{ .key = key, .smaller = wanted };
+}
+
+/// Null if only the whole picture will do.
+fn smallerThan(content: matrix.media_events.MediaContent, box: ui.Size, scale: f32) ?Action.Smaller {
+    const info = content.info orelse matrix.media_events.MediaInfo{};
+    const mimetype = info.mimetype orelse inferAttachment(content.filename orelse content.body).content_type;
+    // One that moves would stand still.
+    if (std.ascii.startsWithIgnoreCase(std.mem.trimStart(u8, mimetype, " \t"), "image/gif")) return null;
+    var wanted: Action.Smaller = .{ .width = @trunc(@ceil(box.w * scale)), .height = @trunc(@ceil(box.h * scale)) };
+    if (info.size) |size| if (size <= small_file_bytes) return null;
+    if (info.w != null and info.h != null and info.w.? <= wanted.width and info.h.? <= wanted.height) return null;
+    if (content.source == .encrypted) wanted.file = switch (info.thumbnail_source orelse return null) {
+        .encrypted => |file| file,
+        // Anybody could have put it there, unlike what the key of the message protects.
+        .plain => return null,
+    };
+    return wanted;
+}
+
+/// The size of the whole picture, as far as a smaller version of it and its sender tell.
+pub fn wholeSize(small: ui.Size, info: ?matrix.media_events.MediaInfo) ui.Size {
+    const told = info orelse return small;
+    const longest: f32 = @floatFromInt(@max(told.w orelse 0, told.h orelse 0));
+    const grown = @max(1, longest / @max(1, small.w, small.h));
+    return .{ .w = small.w * grown, .h = small.h * grown };
+}
+
 pub fn looksLikeSupportedImage(bytes: Text, content_type: ?Text) bool {
     _ = content_type;
     return contentType(bytes) != null;
@@ -473,6 +519,12 @@ pub fn looksLikeSupportedImage(bytes: Text, content_type: ?Text) bool {
 /// The type of a picture that can be drawn, by its first bytes.
 pub fn contentType(bytes: Text) ?Text {
     return if (isPng(bytes)) "image/png" else if (isJpeg(bytes)) "image/jpeg" else if (isGif(bytes)) "image/gif" else null;
+}
+
+/// Whether the file has its end. Decoders of some systems take one that was cut off, and leave the rest empty.
+pub fn hasEnd(bytes: Text) bool {
+    const end = if (isPng(bytes)) "IEND\xae\x42\x60\x82" else if (isJpeg(bytes)) "\xff\xd9" else if (isGif(bytes)) ";" else return false;
+    return std.mem.endsWith(u8, bytes, end);
 }
 
 pub fn isSupportedImageContent(content: matrix.media_events.MediaContent) bool {
