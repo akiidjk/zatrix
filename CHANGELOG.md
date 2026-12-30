@@ -2,7 +2,9 @@
 
 ## Unreleased
 
+- Releases have an installer for Windows, which needs no administrator and offers Zatrix for `matrix:` links. The program has an icon and a version now.
 - Releases have a `.deb` for Debian 12, Ubuntu 22.04 and later, and an `.rpm` for Fedora, and a `.flatpak` for the others, beside the archives.
+- On macOS, releases hold `Zatrix.app` instead of a bare binary. It has an icon, desktop notifications and opens `matrix:` links. The program is in `Zatrix.app/Contents/MacOS/zatrix`.
 - On Linux, the desktop file of Zatrix offers it for `matrix:` links in browsers and other programs.
 - Zatrix runs once for each data folder. Starting it again brings the window that is open to the front and hands over a link from the command line. If the running one does not answer within 10 seconds, the second start ends with an error and leaves the data alone. `--preview` and `--components` are not affected.
 - Rows of the room list have a bell and three dots while you point at them. The menu of a room has switches for **Favourited** and **Low priority**, and **Move to** for the sections.

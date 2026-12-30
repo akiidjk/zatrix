@@ -13,7 +13,7 @@ The encryption library and the one for formulas (`native/ratex`) are Rust `cdyli
 | macOS Apple Silicon | `macos-latest` | `zatrix_<version>_darwin_arm64.tar.gz` |
 | macOS Intel | `macos-15-intel` | `zatrix_<version>_darwin_amd64.tar.gz` |
 
-Each archive holds the binary, the two libraries beside it, `LICENSE`, `README.md` and `CHANGELOG.md`. `licenses` (`share/licenses` in the build) has the notices of NanoUI, the SDK, the Zig standard library, libwebp, libopus, miniaudio and the Unicode emoji data, which are part of the binary, and of the KaTeX fonts (SIL Open Font License), which are part of the library for formulas.
+Each archive holds the binary, the two libraries beside it (on macOS both are in `Zatrix.app`), `LICENSE`, `README.md` and `CHANGELOG.md`. `licenses` (`share/licenses` in the build) has the notices of NanoUI, the SDK, the Zig standard library, libwebp, libopus, miniaudio and the Unicode emoji data, which are part of the binary, and of the KaTeX fonts (SIL Open Font License), which are part of the library for formulas.
 
 `licenses/rust` has the notices of the crates in each of the two libraries and of the standard library of Rust. The build collects them from `Cargo.lock` with `native/licenses/rust.zig`, for the target that it builds, so they need no update by hand. Some crates publish no license text. For those the text is in `native/licenses/texts`, taken from their repositories, and `zig build ci` with `-Dcrypto=true` or `-Dmath=true` fails for a crate without any. The notices of the standard library come with the toolchain of rustup.
 
@@ -57,6 +57,22 @@ The app reaches the network, the screen, the sound, and all devices, as Flatpak 
 
 A user installs each new version by hand, as there is no repository. **The manifest is not for Flathub**, which asks for a build from source and a manifest written by hand, so do not submit this one there.
 
+### The app for macOS
+
+`packaging/macos/bundle.sh` makes `Zatrix.app` from an installed build, on macOS only. Its `Info.plist` offers Zatrix for `matrix:` links and gives the reason for the microphone, without which macOS ends an app that records. After a change of the logo, draw `Zatrix.icns` again with `packaging/macos/icon.sh`.
+
+The app has an ad-hoc signature, which names nobody. macOS therefore blocks the first start, until the user allows it in the settings. The signature also differs in each version, so the Keychain may ask again after an update.
+
+`packaging/homebrew/zatrix.rb` is a cask, which is **not published yet**. It needs a tap of its own, such as a repository `homebrew-tap`, as the official one takes only apps that pass Gatekeeper. After a release, set `version` and both checksums from `checksums.txt`, and copy the file to `Casks` of the tap. The release workflow installs and removes the cask with the archive it just made.
+
+### The installer for Windows
+
+`packaging/windows/zatrix.iss` describes the installer, made with Inno Setup, which the runners of GitHub have. The release workflow makes it from the unpacked archive, installs it, runs Zatrix and removes it. It installs for the current user, without an administrator, and offers Zatrix for `matrix:` links without taking them from another program. Removing it leaves `%LOCALAPPDATA%\zatrix`, with the messages and keys.
+
+The icon, the version and the manifest in `zatrix.exe` come from `zatrix.rc` and `zatrix.manifest` beside it. After a change of the logo, draw `zatrix.ico` again with `packaging/windows/icon.sh`.
+
+The installer is not signed, so SmartScreen warns before it starts.
+
 ### Optional packages on Linux
 
 `.m4a` files play with GStreamer 1.x, which is loaded at runtime from the plugin folder beside `libgstreamer-1.0.so.0`. Without it, or without one of the plugins `isomp4`, `audioconvert`, `audioresample` and a decoder for AAC (`libav`, `fdkaac` or `faad`), these files offer only **Save as...**.
@@ -81,7 +97,7 @@ A package can recommend, but need not require:
 
 - Only the Linux archives have calls, with `zatrix-rtc-peer` beside the binary, where Zatrix looks for it. macOS and Windows are built with `-Dcalls=off`, the default there. No archive has media for the calls of rooms: `zatrix-rtc-sfu` with the adapter in `native/rtc/livekit` is made by no default build, and nothing starts it yet.
 - macOS and Windows binaries are not signed or notarized.
-- The macOS archives hold a bare binary and no app bundle, so they have no desktop notifications.
+- `Zatrix.app` started and opened a `matrix:` link on a runner of GitHub (arm64), without the quarantine of a download. Notifications, the microphone and the first start of a download were never tried on macOS.
 
 ## Prerequisites
 
