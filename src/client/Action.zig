@@ -75,7 +75,11 @@ pub const Request = union(enum) {
     kick_user: matrix.rooms.ModerationRequest,
     ban_user: matrix.rooms.ModerationRequest,
     unban_user: matrix.rooms.ModerationRequest,
-    set_role: struct { room_id: Text, user_id: Text, role: Moderation.Role },
+    /// Gives someone the role of that level, or takes it away. The highest of theirs is their power level.
+    set_role: struct { room_id: Text, user_id: Text, level: i64, on: bool = true },
+    /// Names a power level of the room, for the clients that show it.
+    describe_role: struct { room_id: Text, level: i64, name: Text, color: ?u24 = null },
+    forget_role: struct { room_id: Text, level: i64 },
     set_room_name: struct { room_id: Text, name: Text },
     set_room_topic: struct { room_id: Text, topic: Text },
     /// Uploads a local picture and makes it the one of the room. It is never encrypted, whatever the room is.
