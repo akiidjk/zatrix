@@ -1633,7 +1633,7 @@ test "remembered sign-in restores cached rooms offline without sending, verifies
         try settleRequest(&state, &tester);
         try waitText(&state, &tester, "Offline visible");
         try std.testing.expect(tester.hasText("Saved room"));
-        try std.testing.expect(tester.hasText("Offline. Rooms show what is stored on this device."));
+        try waitText(&state, &tester, "Offline. Rooms show what is stored on this device.");
         try std.testing.expect(fake.hasSaved(io));
         try std.testing.expectEqual(sync_before_offline, server.sync_calls.load(.acquire));
 
@@ -2983,6 +2983,12 @@ test "single wheel scroll in idle offline room immediately shows Jump to latest"
     try waitText(&state, &tester, "Timeline room");
     try tester.clickText("Timeline room");
     try waitText(&state, &tester, "Msg 38");
+    // The room shows before the connection fails.
+    for (0..4000) |_| {
+        if (state.workspace.worker.offline) break;
+        tester.settle(0.05);
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
     tester.settle(0.3);
 
     // Confirm room is completely idle offline at the bottom without Jump to latest.
