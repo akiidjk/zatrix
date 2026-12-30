@@ -3,12 +3,12 @@
     .version = "0.1.0-dev",
     .dependencies = .{
         .nanoui = .{
-            .url = "git+https://github.com/akiidjk/nanoui?ref=zatrix#f56dab89d5277dd7c51b38424fd5c3b9d81a4d62",
-            .hash = "nanoui-0.16.3-we0KMerFkQAksWCRRfHag2m4HdjLwiJ00yV4nt-fG8vi",
+            .url = "git+https://github.com/akiidjk/nanoui?ref=zatrix#02789ab6d9bab2ed29114cfa26851cd891d0f6c8",
+            .hash = "nanoui-0.16.3-we0KMXlHkgArPDRWrte5bdRyvbjbEDEplAIaNycloXIE",
         },
         .matrix_sdk = .{
-            .url = "https://github.com/akiidjk/matrix-sdk-zig/archive/refs/tags/v1.5.0.tar.gz",
-            .hash = "matrix_sdk-1.5.0-Q1Eoc_U_QQCdxHqjOzOIpep-X_Zr4vdbMZ2HdcfmaaTq",
+            .url = "https://github.com/akiidjk/matrix-sdk-zig/archive/5e55780e016910bfebd1c810fff330b5f7b4280b.tar.gz",
+            .hash = "matrix_sdk-1.5.0-Q1Eoc09ZQQAmKIX33G8Tabx8bf8Rk8hbUGQijvX6uuJh",
         },
         // v1.6.0, BSD-3-Clause. Only the decoder is compiled.
         .libwebp = .{
