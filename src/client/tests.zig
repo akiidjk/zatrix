@@ -204,6 +204,7 @@ pub fn startAll(hub: *TestHomeserver, parties: []const struct { *Party, Text, Te
 
 const EmptySync = struct {
     fn reply(target: Text) ?TestServer.Reply {
+        if (std.mem.eql(u8, target, "/_matrix/client/versions")) return .{ .status = "200 OK", .body = "{\"versions\":[\"v1.19\"]}" };
         if (std.mem.find(u8, target, "/sync") != null) return .{ .status = "200 OK", .body = "{\"next_batch\":\"s1\"}" };
         if (std.mem.find(u8, target, "/keys/") != null) return .{ .status = "200 OK", .body = "{\"one_time_key_counts\":{}}" };
         if (std.mem.endsWith(u8, target, "/refresh")) return .{ .status = "200 OK", .body = "{\"access_token\":\"tok-NEW\",\"refresh_token\":\"ref-2\"}" };
