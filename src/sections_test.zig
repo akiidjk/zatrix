@@ -594,6 +594,10 @@ test "a refused section goes away again with its room, and an old one becomes on
             return listed(x, "Old") == null;
         }
     }.ready);
+    // Not before the list was looked at.
+    app.hub.hold_target = "im.vector.web.settings";
+    app.hub.hold_request.store(true, .release);
+    defer app.hub.hold_request.store(false, .release);
     try app.clickLabel("List options");
     try choose(&app, "New section…");
     app.tester.typeText("Plans");
@@ -601,6 +605,7 @@ test "a refused section goes away again with its room, and an old one becomes on
     app.tester.key(.enter);
     app.frame();
     try expect(listed(&app, "Plans") != null);
+    app.hub.hold_request.store(false, .release);
     try wait(&app, quiet);
     try expect(listed(&app, "Plans") == null and ws.action_notice != null);
 }
@@ -790,9 +795,12 @@ test "the rooms stay in place when the connection is ready, so that a click hits
     defer app.deinit();
     const ws = &app.state.workspace;
     const after = listed(&app, "Aardvark").?;
-    ws.worker.ready = false;
-    app.frame();
-    try expect(!ws.worker.ready);
+    // A sync that ends during the frame makes it ready again.
+    for (0..100) |_| {
+        ws.worker.ready = false;
+        app.frame();
+        if (!ws.worker.ready) break;
+    } else return error.AlwaysReady;
     try expectEqual(after, listed(&app, "Aardvark").?);
     ws.worker.ready = true;
 }
