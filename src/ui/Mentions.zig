@@ -19,20 +19,28 @@ const row_h = 32;
 /// More members are not notified through roles. An event has little room for IDs, and `@room` is for all.
 pub const max_called = 50;
 
-pub const Role = struct { name: Text, color: ?u24 = null, user_ids: []const Text = &.{} };
+pub const Role = struct { name: Text, color: ?u24 = null, icon: ?Moderation.RoleIcon = null, user_ids: []const Text = &.{} };
+
+/// Role styling for a message author in the timeline or a thread.
+pub const AuthorStyle = struct {
+    color: ?u24 = null,
+    icon: ?Moderation.RoleIcon = null,
+};
 
 /// Whom a text of the open room can mention.
 pub const People = struct {
     members: []const Inbox.RoomMember = &.{},
     me: Text = "",
     roles: []const Role = &.{},
+    /// Moderation state of the open room, for sender role colors and icons.
+    moderation: ?*const Moderation.State = null,
     /// Whether the power levels let the user notify the whole room, which goes for roles too.
     may_notify: bool = false,
     /// Takes the Matrix ID of a mention that was clicked, allocated with `std.heap.c_allocator`.
     opened: ?*?[]u8 = null,
 
     pub fn of(a: std.mem.Allocator, members: []const Inbox.RoomMember, me: Text, state: ?*const Moderation.State, opened: *?[]u8) People {
-        var result: People = .{ .members = members, .me = me, .opened = opened };
+        var result: People = .{ .members = members, .me = me, .moderation = state, .opened = opened };
         const found = state orelse return result;
         if (found.levels) |levels| result.may_notify = levels.own >= levels.values[@backingInt(Moderation.Threshold.notify_room)];
         var roles: std.ArrayList(Role) = .empty;
@@ -43,10 +51,23 @@ pub const People = struct {
                 50 => "Moderator",
                 else => continue,
             };
-            if (role.user_ids.len > 0 and Markdown.canNameRole(name)) roles.append(a, .{ .name = name, .color = role.color, .user_ids = role.user_ids }) catch return result;
+            if (role.user_ids.len > 0 and Markdown.canNameRole(name)) roles.append(a, .{ .name = name, .color = role.color, .icon = role.icon, .user_ids = role.user_ids }) catch return result;
         }
         result.roles = roles.items;
         return result;
+    }
+
+    /// Role color and icon for a user in the open room, if their role defines either.
+    pub fn styleOf(self: People, user_id: Text) AuthorStyle {
+        const found = self.moderation orelse return .{};
+        const level: i64 = if (found.power(user_id)) |power|
+            power.level orelse return .{ .icon = .crown }
+        else if (found.levels) |levels|
+            levels.values[@backingInt(Moderation.Threshold.users_default)]
+        else
+            return .{};
+        const role = found.role(level) orelse return .{};
+        return .{ .color = role.color, .icon = role.icon };
     }
 
     pub fn withRoles(self: People, a: std.mem.Allocator, blocks: []const Markdown.Block) error{OutOfMemory}![]const Markdown.Block {
@@ -208,6 +229,9 @@ pub fn view(self: *Mentions, c: *ui.Context, sys: design.System, field: *ui.Text
                 .member => |member| .{ member.display_name, design.clip(member.user_id) },
                 .everyone => .{ text_of, sys.t("Everyone in this room") },
                 .role => |role| .{ text_of, sys.count(c, role.user_ids.len, "Role of 1 member", "Role of {d} members") },
+            };
+            if (offer == .role) if (offer.role.icon) |kind| {
+                design.icon(c, @import("Moderation.zig").roleIconKind(kind), 13, if (offer.role.color != null) sys.roleColor(offer.role.color) else sys.tokens.on_surface_variant);
             };
             if (name) |words| ui.text(c, design.clipTo(words, Moderation.max_role_name + 1), .{ .size = sys.size(.body), .weight = .medium, .color = if (offer == .role) sys.roleColor(offer.role.color) else null, .truncate = .ellipsis });
             ui.text(c, hint, .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });

@@ -75,6 +75,84 @@ pub fn run(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: 
     };
 }
 
+/// Enables or disables a room/Space image pack across all rooms for this user via MSC2545
+/// account_data (`m.image_pack.rooms` / `im.ponies.emote_rooms`), keeping unrelated entries intact.
+pub fn setGlobal(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: *const matrix.auth.Session, room_id: Text, state_key: Text, enabled: bool) !Action.Outcome {
+    if (!enabled) {
+        for (Emotes.reference_types) |event_type| {
+            var content = switch (try AccountData.read(io, a, http, session, event_type)) {
+                .object => |object| object,
+                .failed => |failure| return .{ .failed = failure },
+            };
+            if (!try applyGlobal(a, &content, room_id, state_key, false)) continue;
+            const outcome = try AccountData.write(io, a, http, session, event_type, content);
+            if (outcome == .failed) return outcome;
+        }
+        return .done;
+    }
+    const stable = Emotes.reference_types[0];
+    const legacy = Emotes.reference_types[Emotes.reference_types.len - 1];
+    var stable_content = switch (try AccountData.read(io, a, http, session, stable)) {
+        .object => |object| object,
+        .failed => |failure| return .{ .failed = failure },
+    };
+    var legacy_content = switch (try AccountData.read(io, a, http, session, legacy)) {
+        .object => |object| object,
+        .failed => |failure| return .{ .failed = failure },
+    };
+    return switch (chooseGlobalTarget(stable_content, legacy_content, room_id, state_key)) {
+        .already_enabled => .done,
+        .stable => {
+            _ = try applyGlobal(a, &stable_content, room_id, state_key, true);
+            return full(try AccountData.write(io, a, http, session, stable, stable_content));
+        },
+        .legacy => {
+            _ = try applyGlobal(a, &legacy_content, room_id, state_key, true);
+            return full(try AccountData.write(io, a, http, session, legacy, legacy_content));
+        },
+    };
+}
+
+const GlobalTarget = enum { already_enabled, stable, legacy };
+
+fn hasRoomsObject(content: ObjectMap) bool {
+    const rooms = content.get("rooms") orelse return false;
+    return rooms == .object;
+}
+
+fn hasRoomPack(content: ObjectMap, room_id: Text, state_key: Text) bool {
+    const rooms = content.get("rooms") orelse return false;
+    if (rooms != .object) return false;
+    const keys = rooms.object.get(room_id) orelse return false;
+    return keys == .object and keys.object.contains(state_key);
+}
+
+/// Matrix v1.19 standardized `m.image_pack.rooms`: default to it on fresh, stable-only, and mixed
+/// accounts, while staying on `im.ponies.emote_rooms` for legacy-only accounts.
+fn chooseGlobalTarget(stable: ObjectMap, legacy: ObjectMap, room_id: Text, state_key: Text) GlobalTarget {
+    if (hasRoomPack(stable, room_id, state_key) or hasRoomPack(legacy, room_id, state_key)) return .already_enabled;
+    if (!hasRoomsObject(stable) and hasRoomsObject(legacy)) return .legacy;
+    return .stable;
+}
+
+/// Mutates a `m.image_pack.rooms` / `im.ponies.emote_rooms` object in place. Returns true when changed.
+fn applyGlobal(a: std.mem.Allocator, content: *ObjectMap, room_id: Text, state_key: Text, enabled: bool) error{OutOfMemory}!bool {
+    if (enabled) {
+        const rooms = try child(a, content, "rooms");
+        const keys = try child(a, rooms, room_id);
+        if (keys.contains(state_key)) return false;
+        try keys.put(a, state_key, .{ .object = .empty });
+        return true;
+    }
+    const rooms_val = content.getPtr("rooms") orelse return false;
+    if (rooms_val.* != .object) return false;
+    const keys_val = rooms_val.object.getPtr(room_id) orelse return false;
+    if (keys_val.* != .object) return false;
+    if (!keys_val.object.orderedRemove(state_key)) return false;
+    if (keys_val.object.count() == 0) _ = rooms_val.object.orderedRemove(room_id);
+    return true;
+}
+
 /// The list itself is too large, and not a picture.
 fn full(outcome: Action.Outcome) Action.Outcome {
     var next = outcome;
@@ -198,4 +276,48 @@ test "a file gives a shortcode that can be typed" {
         try std.testing.expectEqualStrings(case[1], name);
         try std.testing.expect(Emotes.isShortcode(name));
     }
+}
+
+test "applyGlobal adds and removes room pack references without losing other data" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var content = (try AccountData.parse(a,
+        \\{"org.other":1,"rooms":{"!keep:test":{"a":{}}}}
+    )).object;
+    try std.testing.expect(try applyGlobal(a, &content, "!room:test", "", true));
+    try std.testing.expect(!try applyGlobal(a, &content, "!room:test", "", true));
+    try std.testing.expect(try applyGlobal(a, &content, "!room:test", "cats", true));
+    try std.testing.expectEqualStrings(
+        \\{"org.other":1,"rooms":{"!keep:test":{"a":{}},"!room:test":{"":{},"cats":{}}}}
+    , try std.json.Stringify.valueAlloc(a, Value{ .object = content }, .{}));
+    try std.testing.expect(try applyGlobal(a, &content, "!room:test", "", false));
+    try std.testing.expect(!try applyGlobal(a, &content, "!room:test", "", false));
+    try std.testing.expectEqualStrings(
+        \\{"org.other":1,"rooms":{"!keep:test":{"a":{}},"!room:test":{"cats":{}}}}
+    , try std.json.Stringify.valueAlloc(a, Value{ .object = content }, .{}));
+    try std.testing.expect(try applyGlobal(a, &content, "!room:test", "cats", false));
+    try std.testing.expectEqualStrings(
+        \\{"org.other":1,"rooms":{"!keep:test":{"a":{}}}}
+    , try std.json.Stringify.valueAlloc(a, Value{ .object = content }, .{}));
+}
+
+test "chooseGlobalTarget uses stable m.image_pack.rooms on fresh, stable and mixed accounts, legacy on legacy-only" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const empty = ObjectMap.empty;
+    const with_other = (try AccountData.parse(a, "{\"rooms\":{\"!other:test\":{\"a\":{}}}}")).object;
+    const with_target = (try AccountData.parse(a, "{\"rooms\":{\"!room:test\":{\"k\":{}}}}")).object;
+    // Fresh account -> Matrix v1.19 stable event type.
+    try std.testing.expectEqual(.stable, chooseGlobalTarget(empty, empty, "!room:test", "k"));
+    // Stable-only account -> stable.
+    try std.testing.expectEqual(.stable, chooseGlobalTarget(with_other, empty, "!room:test", "k"));
+    // Legacy-only account -> preserve legacy compatibility.
+    try std.testing.expectEqual(.legacy, chooseGlobalTarget(empty, with_other, "!room:test", "k"));
+    // Mixed account -> stable.
+    try std.testing.expectEqual(.stable, chooseGlobalTarget(with_other, with_other, "!room:test", "k"));
+    // Already enabled in either event -> no-op.
+    try std.testing.expectEqual(.already_enabled, chooseGlobalTarget(with_target, empty, "!room:test", "k"));
+    try std.testing.expectEqual(.already_enabled, chooseGlobalTarget(empty, with_target, "!room:test", "k"));
 }

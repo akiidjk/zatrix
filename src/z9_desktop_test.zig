@@ -12,7 +12,6 @@ const Workspace = @import("Workspace.zig");
 const App = @import("moderation_test.zig").App;
 const contracts = @import("calls/RtcContracts.zig");
 const rtc_rooms_test = @import("rtc_rooms_test.zig");
-const polls_test = @import("polls_test.zig");
 const io = std.testing.io;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -402,11 +401,17 @@ const Screen = enum {
                     .manage_pack_new => &.{ "New pack…", "Nuovo pacchetto…" },
                     else => &.{},
                 };
-                for (names) |name| if (polls_test.find(t, name)) |element| {
-                    // A low window may have to scroll there.
-                    c.focus = element.id;
-                    t.key(.enter);
+                const target_id: ?u64 = found: {
+                    for (names) |name| for (c.a11y_items.items) |item| {
+                        if (item.enabled and std.mem.eql(u8, item.label, name)) break :found item.id;
+                    };
+                    break :found null;
                 };
+                if (target_id) |button_id| {
+                    // A low window may have to scroll there, so the visible accessibility tree can clip it.
+                    c.focus = button_id;
+                    t.key(.enter);
+                }
             },
             .member_card => ws.moderation.open(c, bob),
             .call_room, .call_messages => {
