@@ -31,14 +31,76 @@ const max_roles = 250;
 /// of someone else.
 pub const member_event = "org.zatrix.room.member_roles";
 
+/// Built-in icons that a role can show beside its name, stored in Cinny's `icon.key` field under `zatrix:`.
+pub const RoleIcon = enum {
+    crown,
+    shield,
+    star,
+    bolt,
+    check,
+    heart,
+    flame,
+    code,
+    pin,
+    flag,
+
+    const prefix = "zatrix:";
+
+    pub fn key(self: RoleIcon) Text {
+        return switch (self) {
+            .crown => prefix ++ "crown",
+            .shield => prefix ++ "shield",
+            .star => prefix ++ "star",
+            .bolt => prefix ++ "bolt",
+            .check => prefix ++ "check",
+            .heart => prefix ++ "heart",
+            .flame => prefix ++ "flame",
+            .code => prefix ++ "code",
+            .pin => prefix ++ "pin",
+            .flag => prefix ++ "flag",
+        };
+    }
+
+    pub fn fromKey(text: Text) ?RoleIcon {
+        const rest = std.mem.cutPrefix(u8, text, prefix) orelse return null;
+        return std.meta.stringToEnum(RoleIcon, rest);
+    }
+
+    /// Only icons this version recognizes are treated as Zatrix-owned when clearing, so unknown
+    /// third-party and future Zatrix icon keys stay intact on unrelated role edits.
+    pub fn isOwnKey(text: Text) bool {
+        return fromKey(text) != null;
+    }
+
+    pub fn label(self: RoleIcon) Text {
+        return switch (self) {
+            .crown => i18n.mark("Crown"),
+            .shield => i18n.mark("Shield"),
+            .star => i18n.mark("Star"),
+            .bolt => i18n.mark("Bolt"),
+            .check => i18n.mark("Check"),
+            .heart => i18n.mark("Heart"),
+            .flame => i18n.mark("Flame"),
+            .code => i18n.mark("Code"),
+            .pin => i18n.mark("Pin"),
+            .flag => i18n.mark("Flag"),
+        };
+    }
+};
+
 /// A power level with a name. The three of the specification are always there.
 pub const Role = struct {
     level: i64,
     /// Text of strangers. Null for the usual name of the level.
     name: ?Text = null,
     color: ?u24 = null,
-    /// Whether the room describes the level.
+    icon: ?RoleIcon = null,
+    /// Whether the room itself describes the level.
     is_own: bool = false,
+    /// Title of the parent Space when inherited from one, or null.
+    from_space: ?Text = null,
+    /// Whether a parent Space also defines this level (even if overridden locally).
+    has_space_default: bool = false,
     /// Who is in the room and has it, also beside a higher one. None for the default level, which everyone has.
     user_ids: []const Text = &.{},
 };
@@ -383,7 +445,7 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
         if (ce.JoinRules.parse(event)) |rules| state.join_rule = rules.rule else |_| {}
     }
 
-    const roles = try rolesOf(keep, try stateContent(a, room, role_event), default_level);
+    const roles = try rolesOf(keep, a, store, focus.room_id, try stateContent(a, room, role_event), default_level, true);
     state.roles = roles;
     try fillRoles(keep, a, room, state, roles, default_level);
 
@@ -417,8 +479,67 @@ pub fn snapshot(keep: std.mem.Allocator, store: *const SyncStore, me: Text, focu
     return state;
 }
 
-/// The levels that the room describes, and the usual ones.
-fn rolesOf(keep: std.mem.Allocator, content: ?Value, default_level: i64) error{OutOfMemory}![]Role {
+const ParentSpace = struct { id: Text, title: Text, canonical: bool = false };
+
+/// Joined Spaces that contain `room_id` via validated `m.space.child` links, direct parents first
+/// (canonical `m.space.parent` first, then sorted by room ID within each BFS layer), up to depth 8.
+fn parentSpaces(a: std.mem.Allocator, store: *const SyncStore, room_id: Text) error{OutOfMemory}![]const ParentSpace {
+    var out: std.ArrayList(ParentSpace) = .empty;
+    var queue: std.ArrayList(Text) = .empty;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    try seen.put(a, room_id, {});
+    try queue.append(a, room_id);
+    const origin_room = store.rooms.getPtr(room_id);
+    var head: usize = 0;
+    var depth: usize = 0;
+    while (head < queue.items.len and depth < 8) : (depth += 1) {
+        const level_end = queue.items.len;
+        var layer: std.ArrayList(ParentSpace) = .empty;
+        while (head < level_end) : (head += 1) {
+            const child_id = queue.items[head];
+            for (store.rooms.keys(), store.rooms.values()) |candidate_id, *candidate| {
+                if (candidate.membership != .join or seen.contains(candidate_id)) continue;
+                const child_ev = try decode(a, candidate, "m.space.child", child_id) orelse continue;
+                const parsed_child = ce.SpaceChild.parse(child_ev) catch continue;
+                if (parsed_child == null) continue;
+                const create_ev = try decode(a, candidate, "m.room.create", "") orelse continue;
+                const create = ce.Create.parse(create_ev) catch continue;
+                if (!create.isSpace()) continue;
+                try seen.put(a, candidate_id, {});
+                var is_canonical = false;
+                if (depth == 0) if (origin_room) |room| {
+                    if (try decode(a, room, "m.space.parent", candidate_id)) |parent_ev| {
+                        if (ce.SpaceParent.parse(parent_ev) catch null) |parsed_parent| {
+                            is_canonical = parsed_parent.canonical;
+                        }
+                    }
+                };
+                const title = Inbox.title(a, candidate, candidate_id) catch candidate_id;
+                try layer.append(a, .{ .id = candidate_id, .title = title, .canonical = is_canonical });
+            }
+        }
+        std.mem.sort(ParentSpace, layer.items, {}, struct {
+            fn before(_: void, x: ParentSpace, y: ParentSpace) bool {
+                if (x.canonical != y.canonical) return x.canonical;
+                return std.mem.lessThan(u8, x.id, y.id);
+            }
+        }.before);
+        for (layer.items) |space| {
+            try queue.append(a, space.id);
+            try out.append(a, space);
+        }
+    }
+    return out.items;
+}
+
+fn parseRoleIcon(tag: Value) ?RoleIcon {
+    const icon_val = Inbox.field(tag, "icon") orelse return null;
+    const key_str = Inbox.string(icon_val, "key") orelse return null;
+    return RoleIcon.fromKey(key_str);
+}
+
+/// The levels that the room describes, optionally inherited Space roles, and the usual ones.
+fn rolesOf(keep: std.mem.Allocator, a: std.mem.Allocator, store: *const SyncStore, room_id: Text, content: ?Value, default_level: i64, include_space: bool) error{OutOfMemory}![]Role {
     var out: std.ArrayList(Role) = .empty;
     if (content) |tags| if (tags == .object) for (tags.object.keys(), tags.object.values()) |key, tag| {
         if (out.items.len == max_roles) break;
@@ -429,8 +550,37 @@ fn rolesOf(keep: std.mem.Allocator, content: ?Value, default_level: i64) error{O
             .level = level,
             .name = if (name.len == 0) null else try keep.dupe(u8, name),
             .color = parseColor(Inbox.string(tag, "color") orelse ""),
+            .icon = parseRoleIcon(tag),
             .is_own = true,
         });
+    };
+    // Inherit roles from parent Spaces when the room has not overridden that level.
+    if (include_space) for (try parentSpaces(a, store, room_id)) |space| {
+        const space_room = store.rooms.getPtr(space.id) orelse continue;
+        const space_tags = try stateContent(a, space_room, role_event) orelse continue;
+        if (space_tags != .object) continue;
+        for (space_tags.object.keys(), space_tags.object.values()) |key, tag| {
+            const level = parseLevel(key) orelse continue;
+            if (tag != .object) continue;
+            const existing: ?*Role = for (out.items) |*found| {
+                if (found.level == level) break found;
+            } else null;
+            if (existing) |found| {
+                found.has_space_default = true;
+                continue;
+            }
+            if (out.items.len == max_roles) break;
+            const name = std.mem.trim(u8, Inbox.string(tag, "name") orelse "", " \t\r\n");
+            try out.append(keep, .{
+                .level = level,
+                .name = if (name.len == 0) null else try keep.dupe(u8, name),
+                .color = parseColor(Inbox.string(tag, "color") orelse ""),
+                .icon = parseRoleIcon(tag),
+                .is_own = false,
+                .from_space = try keep.dupe(u8, space.title),
+                .has_space_default = true,
+            });
+        }
     };
     for ([_]i64{ 100, 50, default_level }) |level| {
         for (out.items) |found| {
@@ -572,6 +722,9 @@ fn selected(keep: std.mem.Allocator, check: Check, user_id: Text, roles: []const
     for (now) |one| try held.append(keep, .{ .level = one, .take = try View.offer(a, input, .{ .level = one, .on = false }, .{ .set = may_set, .note = may_note, .own = own, .self = self, .creator = my_creator }) });
     for (roles) |role| {
         if (role.level == default_level or std.mem.findScalar(i64, now, role.level) != null) continue;
+        // Inherited Space roles are presentation-only until authored on the room, so they cannot
+        // be stacked as secondary noted levels below an existing higher power level.
+        if (role.from_space != null and role.level < level and role.level > default_level) continue;
         if (try View.offer(a, input, .{ .level = role.level, .on = true }, .{ .set = may_set, .note = may_note, .own = own, .self = self, .creator = my_creator })) |offer| try offers.append(keep, offer);
     }
     out.held = held.items;
@@ -600,11 +753,13 @@ fn notedLevels(a: std.mem.Allocator, content: ?Value) error{OutOfMemory}![]const
 }
 
 /// The roles of a member, highest first. The power level decides: what is noted above it does not count, nor
-/// does a role that the room no longer has, so that taking a role away never leaves a level that nobody sees.
+/// does a role that the room itself no longer defines, so that taking a role away never leaves a level that
+/// nobody approved in this room (including levels introduced unilaterally by an external Space).
 fn heldLevels(a: std.mem.Allocator, noted: []const i64, level: i64, default_level: i64, roles: []const Role) error{OutOfMemory}![]const i64 {
     var out: std.ArrayList(i64) = .empty;
     if (level != default_level) try out.append(a, level);
     for (roles) |role| {
+        if (role.from_space != null) continue;
         if (role.level < level and role.level > default_level and std.mem.findScalar(i64, noted, role.level) != null) try out.append(a, role.level);
     }
     return out.items;
@@ -714,7 +869,7 @@ pub fn run(
             };
         },
         .set_role => |r| return try setRole(ctx, r.room_id, r.user_id, r.level, r.on),
-        .describe_role => |r| return try describeRole(ctx, r.room_id, r.level, r.name, r.color),
+        .describe_role => |r| return try describeRole(ctx, r.room_id, r.level, r.name, r.color, r.icon),
         .forget_role => |r| return try forgetRole(ctx, r.room_id, r.level),
         .set_room_name => |r| {
             if (r.name.len > max_name) return invalid;
@@ -925,7 +1080,9 @@ fn setRole(ctx: Context, room_id: Text, user_id: Text, role: i64, on: bool) !Act
     });
     const level = current.levels.userLevel(user_id);
     const default_level = current.levels.users_default orelse 0;
-    const roles = try rolesOf(ctx.a, try stateContent(ctx.a, current.room, role_event), default_level);
+    // Only room-authored roles participate in permission-changing plans; inherited Space tags
+    // must never revive deleted secondary roles during demotion.
+    const roles = try rolesOf(ctx.a, ctx.a, ctx.rooms, room_id, try stateContent(ctx.a, current.room, role_event), default_level, false);
     // A retry after a lost answer finds the change already made.
     const plan: Plan = try .of(ctx.a, .{ .noted = noted, .level = level, .default_level = default_level, .roles = roles }, .{ .level = role, .on = on });
     // Rights are given last and taken first, so that half a change never leaves more of them than asked.
@@ -946,7 +1103,7 @@ fn setLevel(ctx: Context, room_id: Text, content: *Value, current: anytype, user
 }
 
 /// Reads the roles right before the change, so that others stay, and so does what Zatrix does not know of this one.
-fn describeRole(ctx: Context, room_id: Text, level: i64, name: Text, color: ?u24) !Action.Outcome {
+fn describeRole(ctx: Context, room_id: Text, level: i64, name: Text, color: ?u24, icon: ?RoleIcon) !Action.Outcome {
     if (name.len == 0 or name.len > max_role_name or level > max_level or level < -max_level) return invalid;
     var content: Value = switch (try read(ctx, room_id, role_event)) {
         .content => |value| value,
@@ -961,6 +1118,16 @@ fn describeRole(ctx: Context, room_id: Text, level: i64, name: Text, color: ?u24
     if (color) |rgb| {
         try tag.put(ctx.a, "color", .{ .string = try std.fmt.allocPrint(ctx.a, "#{x:0>6}", .{rgb}) });
     } else _ = tag.orderedRemove("color");
+    if (icon) |chosen| {
+        var obj: std.json.ObjectMap = .empty;
+        try obj.put(ctx.a, "key", .{ .string = chosen.key() });
+        try tag.put(ctx.a, "icon", .{ .object = obj });
+    } else if (tag.get("icon")) |old_icon| {
+        // Keep icons from other clients (e.g. Cinny) unless it was a Zatrix built-in icon.
+        if (Inbox.string(old_icon, "key")) |old_key| {
+            if (RoleIcon.isOwnKey(old_key)) _ = tag.orderedRemove("icon");
+        }
+    }
     return put(ctx, room_id, role_event, try std.json.Stringify.valueAlloc(ctx.a, content, .{}));
 }
 

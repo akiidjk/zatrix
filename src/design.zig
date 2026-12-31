@@ -1074,6 +1074,10 @@ pub const Icon = enum {
     rows,
     /// A person's place in the room, up or down.
     user_minus,
+    crown,
+    bolt,
+    heart,
+    flame,
 
     fn svgBytes(self: Icon) []const u8 {
         return switch (self) {
@@ -1100,6 +1104,18 @@ pub const Icon = enum {
             ,
             .user_minus =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+            ,
+            .crown =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18h18l-2-11-4.5 4.5L12 5l-2.5 6.5L5 7z"/><line x1="4" y1="21" x2="20" y2="21"/></svg>
+            ,
+            .bolt =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            ,
+            .heart =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5s-7-4.5-9-9a5.2 5.2 0 0 1 9-4.2A5.2 5.2 0 0 1 21 11.5c-2 4.5-9 9-9 9z"/></svg>
+            ,
+            .flame =>
+            \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c.5 3.5-2 5.5-2 8.5a4 4 0 0 0 8 0c0-3.5-2.5-6-6-8.5z"/><path d="M8.5 10.5C6.5 12 6 14 6 15.5a6 6 0 0 0 12 0"/></svg>
             ,
             .star_filled =>
             \\<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2" fill="currentColor"/></svg>

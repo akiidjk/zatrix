@@ -1949,10 +1949,13 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             const block = ui.div(c).column().grow();
             const meta = ui.div(c).row().wFull().itemsCenter().gap(8);
             ui.key(c, "sender");
-            const sender = ui.div(c).row().h(design.space.target_min).itemsCenter().control();
+            const author_style = sys.people.styleOf(m.sender);
+            const name_color = sys.roleColor(author_style.color);
+            const sender = ui.div(c).row().h(design.space.target_min).itemsCenter().gap(5).control();
             const sender_hit = c.interact(sender.index, .{ .focusable = true });
             c.addA11y(sender.index, .button, name, "", false, true);
-            ui.text(c, name, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
+            if (author_style.icon) |kind| design.icon(c, Moderation.roleIconKind(kind), 13, if (author_style.color != null) name_color else c.theme.muted);
+            ui.text(c, name, .{ .size = sys.size(.body), .weight = .semibold, .color = name_color, .truncate = .ellipsis });
             sender.end();
             if (sender_hit.clicked) self.moderation.open(c, m.sender);
             if (ContextMenu.asked(c, sender)) |at| self.moderation.person_menu.open(c, m.sender, at);
@@ -2044,7 +2047,10 @@ fn viewThreadStart(self: *Workspace, c: *ui.Context, sys: design.System, members
     {
         const line = ui.div(c).row().wFull().gap(6).itemsCenter().wrapRows(4);
         defer line.end();
-        ui.text(c, design.personName(c, members, m.sender), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
+        const author_style = sys.people.styleOf(m.sender);
+        const name_color = sys.roleColor(author_style.color);
+        if (author_style.icon) |kind| design.icon(c, Moderation.roleIconKind(kind), 13, if (author_style.color != null) name_color else tk.on_surface_variant);
+        ui.text(c, design.personName(c, members, m.sender), .{ .size = sys.size(.body), .weight = .semibold, .color = name_color, .truncate = .ellipsis });
         ui.text(c, sys.t("started a thread:"), .{ .size = sys.size(.body), .color = tk.on_surface_variant });
         ui.text(c, design.clipTo(m.body, 200), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
         const status = switch (m.delivery) {

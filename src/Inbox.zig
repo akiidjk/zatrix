@@ -1603,6 +1603,7 @@ pub const Worker = struct {
         const other = account.direct.get(id);
         const peer: Peer = if (other) |user| try directPeer(a, stored, user) else .{};
         const tags = try RoomActions.tags(a, stored);
+        const is_space = try isSpace(stored);
         var room: Room = .{
             .id = id,
             .title = try givenTitle(a, stored) orelse peer.name orelse try title(a, stored, id),
@@ -1628,10 +1629,9 @@ pub const Worker = struct {
             .marked_unread = try RoomActions.isMarkedUnread(stored),
             .tombstone = try tombstone(a, stored),
             .predecessor = try predecessorOf(a, stored),
-            .packs = try Emotes.ofRoom(a, stored, id),
+            .packs = try Emotes.ofRoom(a, stored, id, is_space),
             .shares = try Locations.ofRoom(a, stored),
         };
-        const is_space = try isSpace(stored);
         // The first event says what a room is, and any but a Space can have a call.
         if (!is_space and stored.stateEvent("m.room.create", "") != null) {
             const state, const summary = try Rtc.readState(a, stored, session.user_id, session.device_id orelse "", now_ms);
@@ -2092,6 +2092,7 @@ pub const Worker = struct {
             .count_messages => |request| return Moderation.countMessages(io, db, request),
             .event_source => |r| return EventSource.load(io, a, &self.crypto, db, r.room_id, r.event_id, r.position),
             .change_pack => |change| return PackChange.run(io, a, http, ctx.session, change, null),
+            .set_pack_global => |g| return PackChange.setGlobal(io, a, http, ctx.session, g.room_id, g.state_key, g.enabled),
             .use_emoji => |key| return RecentEmoji.use(io, a, http, ctx.session, key),
             .set_ignored_user => |change| return Ignored.set(io, a, http, ctx.session, change),
             .search_server => |request| return Search.server(io, a, http, ctx.session, &self.client.?.store, request),

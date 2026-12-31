@@ -69,6 +69,8 @@ pub const Request = union(enum) {
     use_emoji: Text,
     /// Adds, changes or removes one image of a pack of emojis and stickers, or names the pack.
     change_pack: PackChange,
+    /// Turns a room or Space's pack of emojis and stickers on or off in all rooms (`m.image_pack.rooms`).
+    set_pack_global: struct { room_id: Text, state_key: Text, enabled: bool },
     /// Lists a room in a Space, or takes it out. The room itself does not change.
     link_child: struct { space_id: Text, room_id: Text, linked: bool },
     /// Changes the places of rooms in a Space, or which of them it suggests. The rest of each entry stays.
@@ -83,7 +85,7 @@ pub const Request = union(enum) {
     /// Gives someone the role of that level, or takes it away. The highest of theirs is their power level.
     set_role: struct { room_id: Text, user_id: Text, level: i64, on: bool = true },
     /// Names a power level of the room, for the clients that show it.
-    describe_role: struct { room_id: Text, level: i64, name: Text, color: ?u24 = null },
+    describe_role: struct { room_id: Text, level: i64, name: Text, color: ?u24 = null, icon: ?Moderation.RoleIcon = null },
     forget_role: struct { room_id: Text, level: i64 },
     set_room_name: struct { room_id: Text, name: Text },
     set_room_topic: struct { room_id: Text, topic: Text },

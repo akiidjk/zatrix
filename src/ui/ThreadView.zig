@@ -573,8 +573,11 @@ fn lastAnswer(c: *ui.Context, sys: design.System, members: []const Inbox.RoomMem
     const tk = sys.tokens;
     const line = ui.div(c).row().wFull().itemsCenter().gap(6);
     defer line.end();
-    const who = ui.div(c).row().maxW(140);
-    ui.text(c, design.personName(c, members, last.sender), .{ .size = sys.size(.caption), .weight = .semibold, .truncate = .ellipsis });
+    const who = ui.div(c).row().maxW(140).itemsCenter().gap(4);
+    const author_style = sys.people.styleOf(last.sender);
+    const name_color = sys.roleColor(author_style.color);
+    if (author_style.icon) |kind| design.icon(c, @import("Moderation.zig").roleIconKind(kind), 11, if (author_style.color != null) name_color else tk.on_surface_variant);
+    ui.text(c, design.personName(c, members, last.sender), .{ .size = sys.size(.caption), .weight = .semibold, .color = name_color, .truncate = .ellipsis });
     who.end();
     // Takes what is left, however long it is.
     const text = ui.div(c).row().w(0).grow().minW(0).clip();
@@ -711,10 +714,13 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
     {
         const col = ui.div(c).column().grow();
         const meta = ui.div(c).row().wFull().itemsCenter().gap(6);
-        const sender = ui.div(c).row().h(design.space.target_min).itemsCenter().control();
+        const author_style = sys.people.styleOf(rep.sender);
+        const name_color = sys.roleColor(author_style.color);
+        const sender = ui.div(c).row().h(design.space.target_min).itemsCenter().gap(4).control();
         if (c.interact(sender.index, .{ .focusable = true }).clicked) hit = true;
         c.addA11y(sender.index, .button, rep.label orelse rep.sender, "", false, true);
-        ui.text(c, rep.label orelse rep.sender, .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
+        if (author_style.icon) |kind| design.icon(c, @import("Moderation.zig").roleIconKind(kind), 12, if (author_style.color != null) name_color else tk.on_surface_variant);
+        ui.text(c, rep.label orelse rep.sender, .{ .size = sys.size(.label), .weight = .semibold, .color = name_color, .truncate = .ellipsis });
         sender.end();
         menu = ContextMenu.asked(c, sender) orelse menu;
         if (rep.time.len > 0) ui.text(c, rep.time, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });

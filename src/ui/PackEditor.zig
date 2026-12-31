@@ -41,8 +41,10 @@ pub const Env = struct {
     /// Null for the pack of the account.
     room_id: ?Text = null,
     is_space: bool = false,
-    /// Others in it, like those that the account has from rooms, do not show.
+    /// Packs belonging to this view (account packs for Settings, or this room/Space's packs).
     packs: []const Emotes.Pack = &.{},
+    /// Account-wide packs (including room packs enabled everywhere), used to reflect global toggles.
+    global_packs: []const Emotes.Pack = &.{},
     /// Null while that is not known yet.
     may_change: ?bool = true,
 
@@ -161,18 +163,26 @@ fn submit(self: *PackEditor, worker: *Inbox.Worker, change: PackChange) void {
     self.say(true, i18n.mark("Could not queue the request."), .{});
 }
 
+fn setGlobal(self: *PackEditor, worker: *Inbox.Worker, room_id: Text, state_key: Text, enabled: bool, at: u64) void {
+    if (self.running != null) return;
+    self.quiet(at);
+    self.running = worker.submit(.{ .set_pack_global = .{ .room_id = room_id, .state_key = state_key, .enabled = enabled } });
+    if (self.running == null) self.say(true, i18n.mark("Could not queue the request."), .{});
+}
+
 /// Takes the answer to a request of this. False for any other action, which the caller keeps.
 pub fn complete(self: *PackEditor, worker: *Inbox.Worker, action: *Inbox.Action) bool {
     if (self.running != action.id) return false;
     defer action.deinit();
     self.running = null;
     const failure: ?Inbox.Action.Failure.Kind = if (action.outcome.? == .failed) action.outcome.?.failed.kind else null;
+    const is_global_toggle = action.request == .set_pack_global;
     const queue = if (self.queue) |*queue| queue else {
-        if (failure) |kind| self.say(true, i18n.mark("That did not work: {s}"), .{self.locale.tr(kind.text())}) else {
+        if (failure) |kind| self.say(true, i18n.mark("That did not work: {s}"), .{self.locale.tr(kind.text())}) else if (!is_global_toggle) {
             self.form = .none;
             if (self.next_tab) |tab| self.tab = tab;
         }
-        self.next_tab = null;
+        if (!is_global_toggle) self.next_tab = null;
         return true;
     };
     const file = design.clipTo(std.fs.path.basename(queue.paths[queue.next]), 60);
@@ -226,13 +236,24 @@ pub fn view(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env) voi
         if (self.running == null) self.quiet(0);
     }
     if (env.may_change == false) self.form = .none;
-    ui.text(c, if (env.room_id == null) sys.t("Your emojis and stickers") else sys.t("Emojis and stickers"), .{ .size = sys.size(.title), .weight = .semibold });
+    {
+        const header = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(6);
+        defer header.end();
+        ui.text(c, if (env.room_id == null) sys.t("Your emojis and stickers") else sys.t("Emojis and stickers"), .{ .size = sys.size(.title), .weight = .semibold });
+        if (env.room_id == null) {
+            design.badge(c, sys, sys.t("Profile · All rooms"), tk.primary_container, tk.on_primary_container, tk.outline_variant);
+        } else if (env.is_space) {
+            design.badge(c, sys, sys.t("This Space · All its rooms"), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
+        } else {
+            design.badge(c, sys, sys.t("This room"), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
+        }
+    }
     ui.text(c, if (env.room_id == null)
-        sys.t("You can use these in every room. Whoever reads your message sees them.")
+        sys.t("Saved on your profile. You can use these in every room and Space, and anyone reading your message sees them.")
     else if (env.is_space)
-        sys.t("Everyone in this Space can use these in its rooms. Other apps may show them only in the Space itself.")
+        sys.t("Shared by everyone in this Space and its rooms. Turn on “Use in all rooms” on any pack to carry it to other chats too.")
     else
-        sys.t("Everyone in this room can use these here."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
+        sys.t("Shared by everyone in this room. Turn on “Use in all rooms” on any pack to use it in other chats too."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
 
     if (!env.canChange()) {
         ui.text(c, if (env.may_change == null) sys.t("Loading room permissions…") else sys.t("Your role does not allow changes here."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
@@ -289,9 +310,92 @@ pub fn view(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env) voi
             if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) self.form = .none;
         } else if (ui.button(c, sys.t("New pack…"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true, .disabled = !idle }).clicked) self.openForm(c, .new, "");
     }
-    // A pack that is new shows only with the first picture.
+    if (env.room_id == null and self.viewGlobalPacks(c, sys, env, idle)) is_told = true;
+    // A pack that is new shows only with the first picture; render any unplaced notice once.
     if (!is_told) self.viewNotice(c, sys);
     if (env.canChange()) ui.text(c, sys.t("Up to 8 MB for each picture. Pictures are never encrypted, and anyone with their address can load them. A photo is sent as it is, also with the place if the camera saved it."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
+}
+
+fn viewGlobalPacks(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env, idle: bool) bool {
+    const tk = sys.tokens;
+    var global_count: usize = 0;
+    for (env.packs) |pack| if (pack.scope == .global_room and pack.room_id != null) {
+        global_count += 1;
+    };
+    const section = ui.div(c).column().wFull().gap(8).pt(8);
+    defer section.end();
+    {
+        const head = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(4);
+        defer head.end();
+        ui.text(c, sys.t("From rooms and Spaces"), .{ .size = sys.size(.title), .weight = .semibold });
+        if (global_count > 0) design.badge(c, sys, c.print("{d}", .{global_count}), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
+    }
+    ui.text(c, sys.t("Room and Space packs you enabled for all rooms. Turning one off here keeps it inside its original room."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
+    const card = design.sectionCard(c, sys);
+    defer card.end();
+    if (global_count == 0) {
+        ui.text(c, sys.t("No room or Space packs enabled yet. Open a room or Space’s Settings → Emojis and stickers and turn on “Use in all rooms” on any pack you want everywhere."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
+        return false;
+    }
+    var drawn: usize = 0;
+    var is_told = false;
+    for (env.packs) |pack| {
+        if (pack.scope != .global_room) continue;
+        const rid = pack.room_id orelse continue;
+        if (drawn > 0) design.hLine(c, tk.outline_variant);
+        drawn += 1;
+        const hash = packHash(rid, pack.state_key);
+        const title = design.clip(pack.name orelse pack.room_name orelse sys.t("Room pack"));
+        const emoji_count = Tab.emojis.count(pack);
+        const sticker_count = Tab.stickers.count(pack);
+        const counts = if (emoji_count > 0 and sticker_count > 0)
+            c.print("{s} · {s}", .{
+                sys.count(c, emoji_count, "1 emoji", "{d} emojis"),
+                sys.count(c, sticker_count, "1 sticker", "{d} stickers"),
+            })
+        else if (emoji_count > 0)
+            sys.count(c, emoji_count, "1 emoji", "{d} emojis")
+        else
+            sys.count(c, sticker_count, "1 sticker", "{d} stickers");
+        ui.key(c, c.print("global-pack:{x}", .{hash}));
+        const row = ui.div(c).row().wFull().itemsCenter().gap(12).py(2).control();
+        const words = ui.div(c).column().grow().minW(0).gap(2);
+        {
+            const title_row = ui.div(c).row().wFull().itemsCenter().gap(6).wrapRows(4);
+            defer title_row.end();
+            ui.text(c, title, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
+            if (pack.is_named) if (pack.room_name) |source| {
+                design.badge(c, sys, sys.fmt(c, "From {s}", .{design.clip(source)}), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
+            };
+        }
+        ui.text(c, counts, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+        words.end();
+        const it = c.interact(row.index, .{ .focusable = true });
+        const switch_target = if (pack.is_named and pack.room_name != null)
+            c.print("{s} ({s})", .{ title, design.clip(pack.room_name.?) })
+        else
+            title;
+        c.addA11y(row.index, .switch_toggle, sys.fmt(c, "Use {s} in all rooms", .{switch_target}), "", true, idle);
+        switchPill(c, it.id, true, idle);
+        row.end();
+        if (idle and it.clicked) {
+            c.changed = true;
+            self.setGlobal(env.worker, rid, pack.state_key, false, hash);
+        }
+        if (self.notice_at == hash) {
+            is_told = true;
+            self.viewNotice(c, sys);
+        }
+    }
+    return is_told;
+}
+
+fn switchPill(c: *ui.Context, id: u64, on: bool, enabled: bool) void {
+    const t = c.animate(id, 0, if (on) 1 else 0, 16);
+    var track = ui.div(c).row().size(40, 24).rounded(12).pl(2 + t * 16).pt(2).bg(c.theme.track.mix(c.theme.success, t));
+    if (!enabled) track = track.opacity(0.45);
+    ui.div(c).size(20, 20).rounded(10).bg(c.theme.knob).end();
+    track.end();
 }
 
 fn openForm(self: *PackEditor, c: *ui.Context, form: Form, text: Text) void {
@@ -333,6 +437,28 @@ fn viewPack(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env, pac
         }
     }
     const is_told = self.notice_at == hash;
+    if (env.room_id) |rid| {
+        const is_global = Emotes.isGlobal(env.global_packs, rid, state_key);
+        const pack_title = design.clip(pack.name orelse sys.t("Room pack"));
+        design.hLine(c, tk.outline_variant);
+        ui.key(c, "pack-global");
+        const global_row = ui.div(c).row().wFull().itemsCenter().gap(12).py(2).control();
+        const words = ui.div(c).column().grow().minW(0).gap(2);
+        ui.text(c, sys.t("Use in all rooms"), .{ .size = sys.size(.label), .weight = .semibold });
+        ui.text(c, if (is_global)
+            sys.t("Enabled on your profile — available in every chat.")
+        else
+            sys.t("Carry this pack to every room and Space on your account."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
+        words.end();
+        const it = c.interact(global_row.index, .{ .focusable = true });
+        c.addA11y(global_row.index, .switch_toggle, sys.fmt(c, "Use {s} in all rooms", .{pack_title}), "", is_global, idle);
+        switchPill(c, it.id, is_global, idle);
+        global_row.end();
+        if (idle and it.clicked) {
+            c.changed = true;
+            self.setGlobal(env.worker, rid, state_key, !is_global, hash);
+        }
+    }
     if (is_told and (self.form == .none or std.meta.eql(self.form, .{ .title = hash }))) self.viewNotice(c, sys);
     // ponytail: all rows are drawn. An event holds 64 KB, so a pack has a few hundred at most.
     if (self.tab.count(pack) == 0) ui.text(c, if (self.tab == .emojis) sys.t("No emojis yet") else sys.t("No stickers yet"), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
