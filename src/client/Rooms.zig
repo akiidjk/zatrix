@@ -5,6 +5,7 @@ const Store = @import("matrix_sqlite").Store;
 const Action = @import("Action.zig");
 const isCallRoom = @import("../calls/RtcIntegration.zig").isCallRoom;
 const SpaceChildren = @import("SpaceChildren.zig");
+const ElementSections = @import("ElementSections.zig");
 const Text = []const u8;
 
 pub const page_size: u32 = 50;
@@ -47,6 +48,7 @@ pub fn run(
         .report_event => |r| return try convert(io, try matrix.report.reportEvent(http, a, session, .{ .room_id = r.room_id, .event_id = r.event_id, .reason = r.reason }, .{})),
         .report_user => |r| return try convert(io, try matrix.report.reportUser(http, a, session, .{ .user_id = r.user_id, .reason = r.reason }, .{})),
         .set_tag => |r| return try setTag(io, a, http, session, r),
+        .change_section => |change| return try ElementSections.run(io, a, http, session, change),
         .set_marked_unread => |r| return try convert(io, try matrix.account_data.setRoom(http, a, session, r.room_id, marked_unread_type, if (r.unread) "{\"unread\":true}" else "{\"unread\":false}", .{})),
         .upgrade_room => |r| return try upgrade(io, a, http, session, r.room_id, r.version),
         .update_space_children => |r| return try SpaceChildren.update(io, a, http, session, r),
@@ -88,6 +90,7 @@ pub const Tags = struct {
 pub fn isCustomTag(tag: Text) bool {
     if (tag.len == 0 or tag.len > max_tag) return false;
     if (std.mem.startsWith(u8, tag, "u.")) return tag.len > 2;
+    if (ElementSections.isTag(tag)) return true;
     return std.mem.findScalar(u8, tag, '.') == null;
 }
 

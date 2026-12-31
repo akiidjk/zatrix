@@ -53,6 +53,7 @@ pub const Data = struct {
     rooms: []const Inbox.Room,
     spaces: []const Inbox.Space,
     sections: *const Sections.Choices,
+    own_sections: []const Inbox.ElementSections.Section = &.{},
 };
 
 pub fn deinit(self: *RoomMenu) void {
@@ -146,7 +147,7 @@ pub fn view(self: *RoomMenu, c: *ui.Context, sys: design.System, data: Data) ?Ch
     const note: ?Text = switch (self.page) {
         .leave => if (space != null) sys.t("You stay in its rooms.") else sys.t("You may need an invite to come back."),
         // It can have several tags and still is in one place.
-        .section => sys.fmt(c, "Now in {s}", .{Sections.Section.of(room.?).title(sys)}),
+        .section => sys.fmt(c, "Now in {s}", .{Sections.Section.of(room.?).title(sys, data.own_sections)}),
         else => null,
     };
     const it = design.menu(c, sys, "room-menu", self.at, design.clip(title), note, drawn);
@@ -220,7 +221,7 @@ fn fill(self: *const RoomMenu, sys: design.System, a: std.mem.Allocator, out: *s
         .section => {
             const now: Sections.Section = .of(room.?);
             const natural: Sections.Section = .natural(room.?);
-            const customs = try Sections.customTags(a, data.rooms, data.sections);
+            const customs = try Sections.customTags(a, data.rooms, data.sections, data.own_sections);
             const targets = try a.alloc(Sections.Section, customs.len + 3);
             targets[0] = .{ .kind = .favourites };
             targets[1] = natural;
@@ -228,7 +229,7 @@ fn fill(self: *const RoomMenu, sys: design.System, a: std.mem.Allocator, out: *s
             targets[targets.len - 1] = .{ .kind = .low_priority };
             for (targets) |target| {
                 const is_current = now.eql(target);
-                try out.append(a, .{ .label = target.label(), .icon = if (is_current) .check_circle else switch (target.kind) {
+                try out.append(a, .{ .label = target.label(data.own_sections), .icon = if (is_current) .check_circle else switch (target.kind) {
                     .favourites => .star,
                     .direct => .users,
                     .rooms => .forum,

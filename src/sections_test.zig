@@ -19,6 +19,8 @@ const room = "!room:matrix.test";
 const other = "!other:matrix.test";
 const user_path = "/_matrix/client/v3/user/%40alice%3Amatrix.test/";
 const tags_path = user_path ++ "rooms/%21other%3Amatrix.test/tags/";
+const element_tag = "element.io.section.";
+const element_path = "user/%40alice%3Amatrix.test/account_data/im.vector.web.settings";
 const direct_path = "user/%40alice%3Amatrix.test/account_data/m.direct";
 
 fn wait(app: *App, comptime ready: fn (*App) bool) !void {
@@ -205,7 +207,7 @@ fn choose(app: *App, label: Text) !void {
 }
 
 fn quiet(app: *App) bool {
-    return app.state.workspace.echoes.tags.items.len == 0;
+    return app.state.workspace.echoes.tags.items.len + app.state.workspace.echoes.sections.items.len == 0;
 }
 
 test "a room goes into a new section, others can join it, and it stays until it is deleted" {
@@ -238,8 +240,11 @@ test "a room goes into a new section, others can join it, and it stays until it 
             return synced(x, other).tags.len == 1;
         }
     }.ready);
-    try expectEqual(1, app.hub.count("PUT " ++ tags_path ++ "u.Work%2FOps%201"));
-    try expectEqualStrings("u.Work/Ops 1", synced(&app, other).tags[0]);
+    try wait(&app, quiet);
+    const section = try elementSection(&app);
+    try expectEqualStrings("Work/Ops 1", section.name);
+    try expect(std.mem.startsWith(u8, section.tag, element_tag));
+    try expectEqualStrings(section.tag, synced(&app, other).tags[0]);
 
     try menu(&app, "Zebra");
     try app.click("Move to");
@@ -270,7 +275,7 @@ test "a room goes into a new section, others can join it, and it stays until it 
     try expect(listed(&app, "Work/Ops 1") == null);
 }
 
-test "a section is made from the menu of the list, outlives the program, and is renamed and deleted with its rooms" {
+test "a section is made from the menu of the list, is kept in the account, and is renamed and deleted with its rooms" {
     var app: App = undefined;
     try start(&app);
     defer app.deinit();
@@ -285,22 +290,10 @@ test "a section is made from the menu of the list, outlives the program, and is 
     try expect(listed(&app, "Plans") != null);
     try expectEqual(0, app.hub.count("/tags/"));
 
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
-    defer std.testing.allocator.free(root);
-    var first: Preferences = .{};
-    _ = first.load(io, root);
-    const choices: Preferences.Choices = .{ .app = ws.settings.choices() };
-    _ = first.step(io, root, choices);
-    try expectEqual(.saved, first.step(io, root, choices));
-    ws.settings.sections = .{};
-    app.frame();
-    try expect(listed(&app, "Plans") == null);
-    var second: Preferences = .{};
-    ws.settings.choose(second.load(io, root).app);
-    app.frame();
+    // It is in the account, not on this device.
+    try wait(&app, quiet);
     try expect(listed(&app, "Plans") != null);
+    try expectEqual((@TypeOf(ws.settings.sections){}).created, ws.settings.sections.created);
 
     try menu(&app, "Aardvark");
     try app.click("Move to");
@@ -316,7 +309,9 @@ test "a section is made from the menu of the list, outlives the program, and is 
     try expect(listed(&app, "Aardvark").?.y > listed(&app, "Ideas").?.y);
     try wait(&app, quiet);
     try expectEqual(1, synced(&app, other).tags.len);
-    try expectEqualStrings("u.Ideas", synced(&app, other).tags[0]);
+    const section = try elementSection(&app);
+    try expectEqualStrings("Ideas", section.name);
+    try expectEqualStrings(section.tag, synced(&app, other).tags[0]);
 
     try app.clickLabel("More about Ideas");
     try choose(&app, "Delete section");
@@ -498,6 +493,116 @@ test "a row has its menu and its notifications at hand under the pointer, also i
         app.escape();
     }
     try expect(@abs(heights[1]) < @abs(heights[0]) - 8);
+}
+
+/// The only section in the account data that Element reads.
+fn elementSection(app: *App) !struct { tag: Text, name: Text } {
+    app.hub.mutex.lockUncancelable(io);
+    defer app.hub.mutex.unlock(io);
+    const data = (app.hub.account_data.get(element_path) orelse return error.NoSections).object.get("RoomList.CustomSectionData").?.object;
+    try expectEqual(1, data.count());
+    return .{ .tag = data.keys()[0], .name = data.values()[0].object.get("name").?.string };
+}
+
+test "the sections of Element have its names and order, and changes of either client reach the other" {
+    var app: App = undefined;
+    try start(&app);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const tag_path = "user/%40alice%3Amatrix.test/rooms/%21other%3Amatrix.test/tags/" ++ element_tag ++ "one";
+    // The room has the tag before anything says what it is.
+    try setAccountData(&app, tag_path, "{\"order\":0}");
+    try setAccountData(&app, "user/%40alice%3Amatrix.test/rooms/%21other%3Amatrix.test/tags/u.later", "{}");
+    try app.waitText("later");
+    try expect(!app.tester.hasText(element_tag ++ "one"));
+    try setAccountData(&app, "user/%40alice%3Amatrix.test/rooms/%21other%3Amatrix.test/tags/u.later", "null");
+    try setAccountData(&app, element_path,
+        \\{"theme":"dark","RoomList.OrderedCustomSections":["m.direct","element.io.section.two","element.io.section.one","chats"],"RoomList.CustomSectionData":{
+        \\"element.io.section.one":{"tag":"element.io.section.one","name":"Alpha","spaceId":"home-space"},
+        \\"element.io.section.two":{"tag":"element.io.section.two","name":"Zulu"},
+        \\"element.io.section.bad":{"tag":"element.io.section.bad","name":7}}}
+    );
+    try app.waitText("Alpha");
+    try expect(listed(&app, "Zulu").?.y < listed(&app, "Alpha").?.y);
+    try expect(listed(&app, "Aardvark").?.y > listed(&app, "Alpha").?.y);
+
+    // Moved here, for Element.
+    try menu(&app, "Aardvark");
+    try app.click("Move to");
+    try choose(&app, "Zulu");
+    try expect(listed(&app, "Aardvark").?.y < listed(&app, "Alpha").?.y);
+    try wait(&app, quiet);
+    try expectEqual(1, app.hub.count("PUT " ++ tags_path ++ element_tag ++ "two"));
+    try expectEqual(1, app.hub.count("DELETE " ++ tags_path ++ element_tag ++ "one"));
+
+    // Moved and renamed there.
+    try setAccountData(&app, "user/%40alice%3Amatrix.test/rooms/%21other%3Amatrix.test/tags/" ++ element_tag ++ "two", "null");
+    try setAccountData(&app, tag_path, "{}");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            const row = listed(x, "Aardvark") orelse return false;
+            return row.y > (listed(x, "Alpha") orelse return false).y;
+        }
+    }.ready);
+
+    // Renamed and deleted here. What else Element keeps there stays.
+    try app.clickLabel("More about Alpha");
+    try choose(&app, "Rename section");
+    try expectEqualStrings("Alpha", ws.sections.name.text());
+    ws.sections.name.set("Beta");
+    app.frame();
+    try choose(&app, "Rename");
+    try expect(listed(&app, "Beta") != null and listed(&app, "Alpha") == null);
+    try wait(&app, quiet);
+    try expect(listed(&app, "Aardvark").?.y > listed(&app, "Beta").?.y);
+    for ([_]Text{ "Beta", "Zulu" }) |name| {
+        try app.clickLabel(try std.fmt.allocPrint(app.hub.arena.allocator(), "More about {s}", .{name}));
+        try choose(&app, "Delete section");
+        try choose(&app, "Delete section");
+        try expect(listed(&app, name) == null);
+        try wait(&app, quiet);
+    }
+    try expect(listed(&app, "Aardvark") != null);
+    app.hub.mutex.lockUncancelable(io);
+    defer app.hub.mutex.unlock(io);
+    const kept = try std.json.Stringify.valueAlloc(app.hub.arena.allocator(), app.hub.account_data.get(element_path).?, .{});
+    try expectEqualStrings(
+        \\{"theme":"dark","RoomList.OrderedCustomSections":["m.direct","chats"],"RoomList.CustomSectionData":{"element.io.section.bad":{"tag":"element.io.section.bad","name":7}}}
+    , kept);
+}
+
+test "a refused section goes away again with its room, and an old one becomes one for Element when it is renamed" {
+    var app: App = undefined;
+    try start(&app);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    try setAccountData(&app, "user/%40alice%3Amatrix.test/rooms/%21other%3Amatrix.test/tags/u.Old", "{}");
+    try app.waitText("Old");
+    try app.clickLabel("More about Old");
+    try choose(&app, "Rename section");
+    try choose(&app, "Rename");
+    try wait(&app, quiet);
+    const section = try elementSection(&app);
+    try expectEqualStrings("Old", section.name);
+    try expectEqual(1, synced(&app, other).tags.len);
+    try expectEqualStrings(section.tag, synced(&app, other).tags[0]);
+
+    // Not an object, so it is left alone.
+    try setAccountData(&app, element_path, "[]");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            return listed(x, "Old") == null;
+        }
+    }.ready);
+    try app.clickLabel("List options");
+    try choose(&app, "New section…");
+    app.tester.typeText("Plans");
+    app.frame();
+    app.tester.key(.enter);
+    app.frame();
+    try expect(listed(&app, "Plans") != null);
+    try wait(&app, quiet);
+    try expect(listed(&app, "Plans") == null and ws.action_notice != null);
 }
 
 test "tags of other clients: only those of the user are sections, in a fixed order" {
