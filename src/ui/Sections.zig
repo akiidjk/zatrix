@@ -7,6 +7,7 @@ const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const Dialog = @import("Dialog.zig");
 const Rooms = Inbox.RoomActions;
+const Element = Inbox.ElementSections;
 const Sections = @This();
 const Text = []const u8;
 const gpa = std.heap.c_allocator;
@@ -39,6 +40,7 @@ pub const Section = struct {
     pub fn of(room: Inbox.Room) Section {
         if (room.favourite) return .{ .kind = .favourites };
         if (room.low_priority) return .{ .kind = .low_priority };
+        for (room.tags) |tag| if (Element.isTag(tag)) return .{ .kind = .custom, .tag = tag };
         if (room.tags.len > 0) return .{ .kind = .custom, .tag = room.tags[0] };
         return natural(room);
     }
@@ -52,13 +54,14 @@ pub const Section = struct {
         return self.kind == other.kind and std.mem.eql(u8, self.tag, other.tag);
     }
 
-    pub fn label(self: Section) Text {
-        return if (self.kind == .custom) design.clip(Rooms.tagName(self.tag)) else self.kind.label();
+    /// `own` has the names of the sections that Element has too.
+    pub fn label(self: Section, own: []const Element.Section) Text {
+        return if (self.kind == .custom) design.clip(nameOf(own, self.tag)) else self.kind.label();
     }
 
     /// What to show. The name that a user gave is not a text of the app.
-    pub fn title(self: Section, sys: design.System) Text {
-        return if (self.kind == .custom) self.label() else sys.tr(self.label());
+    pub fn title(self: Section, sys: design.System, own: []const Element.Section) Text {
+        return if (self.kind == .custom) self.label(own) else sys.tr(self.label(own));
     }
 
     /// Never 0. The names of the tags are account data, so the settings do not keep them.
@@ -71,6 +74,17 @@ pub const Section = struct {
     }
 };
 
+pub fn nameOf(own: []const Element.Section, tag: Text) Text {
+    return if (Element.indexOf(own, tag)) |index| own[index].name else Rooms.tagName(tag);
+}
+
+/// The order of two of the user's own sections: those of Element as they are there, then the others by name.
+pub fn compareTags(own: []const Element.Section, x: Text, y: Text) std.math.Order {
+    const by_place = std.math.order(Element.indexOf(own, x) orelse own.len, Element.indexOf(own, y) orelse own.len);
+    if (by_place != .eq) return by_place;
+    return if (Rooms.lessThan({}, x, y)) .lt else if (Rooms.lessThan({}, y, x)) .gt else .eq;
+}
+
 pub fn isDirect(room: Inbox.Room) bool {
     // Without a name and listed by no client, it can only be named after its other user.
     return room.direct_user != null or (room.title.len > 0 and room.title[0] == '@');
@@ -79,7 +93,8 @@ pub fn isDirect(room: Inbox.Room) bool {
 const movable = 4;
 const max_created = 16;
 
-/// The name of a section that the user made here. The settings keep it, as no room may have its tag yet.
+/// The name of a section that is only a tag, as before Zatrix shared them with Element. The settings
+/// keep it, as no room may have its tag anymore.
 pub const Name = struct {
     pub const max = 64;
 
@@ -116,7 +131,7 @@ pub const Choices = struct {
     /// Hashes of the folded sections, the newest last. 0 is a free place.
     // ponytail: the oldest of more than 32 opens again.
     folded: [32]u32 = @splat(0),
-    /// The sections that the user made here, which stay without a room. An empty name is a free place.
+    /// The sections that are only a tag, which stay without a room. An empty name is a free place.
     // ponytail: shared by all accounts of this device, like every other setting.
     created: [max_created]Name = @splat(.{}),
 
@@ -193,15 +208,21 @@ pub const Choices = struct {
     }
 };
 
-/// Every tag that the user made, sorted: those that some room has, and the sections made here.
-pub fn customTags(a: std.mem.Allocator, rooms: []const Inbox.Room, choices: *const Choices) error{OutOfMemory}![]const Text {
+/// The tag of every section that the user made, sorted: `own`, those that some room has, and the ones
+/// that the settings keep.
+pub fn customTags(a: std.mem.Allocator, rooms: []const Inbox.Room, choices: *const Choices, own: []const Element.Section) error{OutOfMemory}![]const Text {
     var found: std.ArrayList(Text) = .empty;
+    for (own) |section| try found.append(a, section.tag);
     for (&choices.created) |*name| if (name.len > 0) try found.append(a, try std.mem.concat(a, u8, &.{ "u.", name.text() }));
     for (rooms) |room| next: for (room.tags) |tag| {
         for (found.items) |known| if (std.mem.eql(u8, known, tag)) continue :next;
         try found.append(a, tag);
     };
-    std.mem.sort(Text, found.items, {}, Rooms.lessThan);
+    std.mem.sort(Text, found.items, own, struct {
+        fn isBefore(sections: []const Element.Section, x: Text, y: Text) bool {
+            return compareTags(sections, x, y) == .lt;
+        }
+    }.isBefore);
     return found.items;
 }
 
@@ -235,8 +256,9 @@ const Question = union(enum) {
 };
 
 pub const Answer = union(enum) {
-    create: struct { room: ?Text, tag: Text },
-    rename: struct { from: Text, to: Text },
+    create: struct { room: ?Text, name: Text },
+    /// The tag of the section and its new name.
+    rename: struct { from: Text, name: Text },
     delete: Text,
 };
 
@@ -267,8 +289,8 @@ pub fn open(self: *Sections, c: *ui.Context, room: ?Text) void {
     self.ask(c, .{ .create = if (room) |id| gpa.dupe(u8, id) catch return else null }, "");
 }
 
-pub fn openRename(self: *Sections, c: *ui.Context, tag: Text) void {
-    self.ask(c, .{ .rename = gpa.dupe(u8, tag) catch return }, Rooms.tagName(tag));
+pub fn openRename(self: *Sections, c: *ui.Context, tag: Text, own: []const Element.Section) void {
+    self.ask(c, .{ .rename = gpa.dupe(u8, tag) catch return }, nameOf(own, tag));
 }
 
 pub fn openDelete(self: *Sections, c: *ui.Context, tag: Text) void {
@@ -289,7 +311,7 @@ pub fn close(self: *Sections, c: *ui.Context) void {
 }
 
 /// What the user decided, in the memory of the dialog and the frame. The caller closes it then.
-pub fn view(self: *Sections, c: *ui.Context, sys: design.System) ?Answer {
+pub fn view(self: *Sections, c: *ui.Context, sys: design.System, own: []const Element.Section) ?Answer {
     const question = self.question orelse return null;
     var dialog = Dialog.begin(c, sys, .{ .key = "new-section", .title = switch (question) {
         .create => sys.t("New section"),
@@ -298,7 +320,7 @@ pub fn view(self: *Sections, c: *ui.Context, sys: design.System) ?Answer {
     } });
     defer dialog.end();
     if (question == .delete) {
-        ui.text(c, sys.fmt(c, "{s} goes away on all of your devices. Its rooms stay, and go back to the other sections.", .{design.clip(Rooms.tagName(question.delete))}), .{ .size = sys.size(.body), .wrap = true });
+        ui.text(c, sys.fmt(c, "{s} goes away on all of your devices. Its rooms stay, and go back to the other sections.", .{design.clip(nameOf(own, question.delete))}), .{ .size = sys.size(.body), .wrap = true });
         dialog.footer(c, sys);
         if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
         const pressed = ui.button(c, sys.t("Delete section"), .{ .variant = .danger, .size = sys.size(.body), .focusable = true }).clicked;
@@ -308,7 +330,7 @@ pub fn view(self: *Sections, c: *ui.Context, sys: design.System) ?Answer {
     const trimmed = std.mem.trim(u8, self.name.text(), " \t\r\n");
     const tag = if (trimmed.len <= Name.max) Rooms.customTag(c.alloc(), trimmed) catch null else null;
     const entered = Dialog.field(c, sys, &self.name, sys.t("Name"), sys.t("Work"), if (tag == null and trimmed.len > 0) sys.t("This name is too long or has characters that do not fit.") else null);
-    if (question == .create) ui.text(c, sys.t("Your other devices get it with its first room. Drag rooms onto it to fill it."), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
+    if (question == .create) ui.text(c, sys.t("Element shows it too. Drag rooms onto it to fill it."), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
     dialog.footer(c, sys);
     if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     const pressed = ui.button(c, if (question == .create) sys.t("Create section") else sys.t("Rename"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true, .disabled = tag == null }).clicked;
@@ -318,8 +340,8 @@ pub fn view(self: *Sections, c: *ui.Context, sys: design.System) ?Answer {
     }
     if (tag == null or !(entered or pressed)) return null;
     return switch (question) {
-        .create => |room| .{ .create = .{ .room = room, .tag = tag.? } },
-        .rename => |from| .{ .rename = .{ .from = from, .to = tag.? } },
+        .create => |room| .{ .create = .{ .room = room, .name = trimmed } },
+        .rename => |from| .{ .rename = .{ .from = from, .name = trimmed } },
         .delete => unreachable,
     };
 }
@@ -358,11 +380,11 @@ test "sections made here stay without a room, move, and have usable names whatev
     const a = arena.allocator();
     var choices: Choices = .{};
     try std.testing.expect(choices.create("u.Work") and choices.create("u.Work") and choices.create("u.Art"));
-    const tags = try customTags(a, &.{.{ .id = "!a:x", .title = "", .tags = &.{ "u.Work", "u.Beta" } }}, &choices);
+    const tags = try customTags(a, &.{.{ .id = "!a:x", .title = "", .tags = &.{ "u.Work", "u.Beta" } }}, &choices, &.{});
     try std.testing.expectEqual(3, tags.len);
     for ([_]Text{ "u.Art", "u.Beta", "u.Work" }, tags) |wanted, tag| try std.testing.expectEqualStrings(wanted, tag);
     choices.forget("u.Work");
-    try std.testing.expectEqual(1, (try customTags(a, &.{}, &choices)).len);
+    try std.testing.expectEqual(1, (try customTags(a, &.{}, &choices, &.{})).len);
     try std.testing.expect(!choices.create(&("u.".* ++ @as([Name.max + 1]u8, @splat('x')))));
     for (0..max_created) |index| _ = choices.create(try std.fmt.allocPrint(a, "u.{d}", .{index}));
     try std.testing.expect(!choices.create("u.one too many"));
