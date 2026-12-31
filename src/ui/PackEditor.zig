@@ -176,12 +176,13 @@ pub fn complete(self: *PackEditor, worker: *Inbox.Worker, action: *Inbox.Action)
     defer action.deinit();
     self.running = null;
     const failure: ?Inbox.Action.Failure.Kind = if (action.outcome.? == .failed) action.outcome.?.failed.kind else null;
+    const is_global_toggle = action.request == .set_pack_global;
     const queue = if (self.queue) |*queue| queue else {
-        if (failure) |kind| self.say(true, i18n.mark("That did not work: {s}"), .{self.locale.tr(kind.text())}) else {
+        if (failure) |kind| self.say(true, i18n.mark("That did not work: {s}"), .{self.locale.tr(kind.text())}) else if (!is_global_toggle) {
             self.form = .none;
             if (self.next_tab) |tab| self.tab = tab;
         }
-        self.next_tab = null;
+        if (!is_global_toggle) self.next_tab = null;
         return true;
     };
     const file = design.clipTo(std.fs.path.basename(queue.paths[queue.next]), 60);
@@ -309,13 +310,13 @@ pub fn view(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env) voi
             if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) self.form = .none;
         } else if (ui.button(c, sys.t("New pack…"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true, .disabled = !idle }).clicked) self.openForm(c, .new, "");
     }
-    // A pack that is new shows only with the first picture.
+    if (env.room_id == null and self.viewGlobalPacks(c, sys, env, idle)) is_told = true;
+    // A pack that is new shows only with the first picture; render any unplaced notice once.
     if (!is_told) self.viewNotice(c, sys);
-    if (env.room_id == null) self.viewGlobalPacks(c, sys, env, idle);
     if (env.canChange()) ui.text(c, sys.t("Up to 8 MB for each picture. Pictures are never encrypted, and anyone with their address can load them. A photo is sent as it is, also with the place if the camera saved it."), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
 }
 
-fn viewGlobalPacks(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env, idle: bool) void {
+fn viewGlobalPacks(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env, idle: bool) bool {
     const tk = sys.tokens;
     var global_count: usize = 0;
     for (env.packs) |pack| if (pack.scope == .global_room and pack.room_id != null) {
@@ -334,9 +335,10 @@ fn viewGlobalPacks(self: *PackEditor, c: *ui.Context, sys: design.System, env: E
     defer card.end();
     if (global_count == 0) {
         ui.text(c, sys.t("No room or Space packs enabled yet. Open a room or Space’s Settings → Emojis and stickers and turn on “Use in all rooms” on any pack you want everywhere."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
-        return;
+        return false;
     }
     var drawn: usize = 0;
+    var is_told = false;
     for (env.packs) |pack| {
         if (pack.scope != .global_room) continue;
         const rid = pack.room_id orelse continue;
@@ -369,15 +371,23 @@ fn viewGlobalPacks(self: *PackEditor, c: *ui.Context, sys: design.System, env: E
         ui.text(c, counts, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         words.end();
         const it = c.interact(row.index, .{ .focusable = true });
-        c.addA11y(row.index, .switch_toggle, sys.fmt(c, "Use {s} in all rooms", .{title}), "", true, idle);
+        const switch_target = if (pack.is_named and pack.room_name != null)
+            c.print("{s} ({s})", .{ title, design.clip(pack.room_name.?) })
+        else
+            title;
+        c.addA11y(row.index, .switch_toggle, sys.fmt(c, "Use {s} in all rooms", .{switch_target}), "", true, idle);
         switchPill(c, it.id, true, idle);
         row.end();
         if (idle and it.clicked) {
             c.changed = true;
             self.setGlobal(env.worker, rid, pack.state_key, false, hash);
         }
-        if (self.notice_at == hash) self.viewNotice(c, sys);
+        if (self.notice_at == hash) {
+            is_told = true;
+            self.viewNotice(c, sys);
+        }
     }
+    return is_told;
 }
 
 fn switchPill(c: *ui.Context, id: u64, on: bool, enabled: bool) void {

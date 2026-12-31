@@ -141,11 +141,13 @@ fn add(a: std.mem.Allocator, packs: *std.ArrayList(Pack), room: *const matrix.Sy
     } else return;
     const doc = try contentOf(raw) orelse return;
     defer doc.deinit();
-    const room_title = Inbox.title(a, room, room_id) catch try a.dupe(u8, room_id);
+    const owned_room_id = try a.dupe(u8, room_id);
+    // Pass the arena-owned room ID so Inbox.title cannot return a slice into the temporary JSON doc.
+    const room_title = Inbox.title(a, room, owned_room_id) catch owned_room_id;
     if (try parse(a, contentIn(doc), id, room_title)) |parsed| {
         var pack = parsed;
         pack.scope = scope;
-        pack.room_id = try a.dupe(u8, room_id);
+        pack.room_id = owned_room_id;
         pack.state_key = try a.dupe(u8, state_key);
         pack.room_name = room_title;
         try packs.append(a, pack);
@@ -272,4 +274,27 @@ test "emojis with one name stay apart, and one picture in two packs is one emoji
     const html = (try Markdown.author(a, try std.fmt.allocPrint(a, ":cat: :{s}:", .{typed}), all, true)).?;
     try std.testing.expectEqualStrings("<img data-mx-emoticon src=\"mxc://x.test/1\" alt=\":cat:\" title=\":cat:\" height=\"32\"> " ++
         "<img data-mx-emoticon src=\"mxc://x.test/2\" alt=\":cat:\" title=\":cat:\" height=\"32\">", html);
+}
+
+test "everywhere keeps an owned room_name for unnamed global room packs" {
+    var store: matrix.SyncStore = .init(std.testing.allocator);
+    defer store.deinit();
+    const batch = try matrix.sync.parseBatch(std.testing.allocator,
+        \\{"next_batch":"s1",
+        \\"account_data":{"events":[{"type":"m.image_pack.rooms","content":{"rooms":{"!unnamed:x.test":{"":{}}}}}]},
+        \\"rooms":{"join":{"!unnamed:x.test":{"state":{"events":[
+        \\{"type":"m.room.image_pack","state_key":"","sender":"@a:x.test","content":{"images":{"hi":{"url":"mxc://x.test/hi"}}}}
+        \\]}}}}}
+    );
+    defer batch.deinit();
+    var changes = try store.apply(null, &batch.value);
+    changes.deinit();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const packs = try everywhere(arena.allocator(), &store);
+    try std.testing.expectEqual(1, packs.len);
+    try std.testing.expectEqual(.global_room, packs[0].scope);
+    try std.testing.expectEqualStrings("!unnamed:x.test", packs[0].room_id.?);
+    try std.testing.expectEqualStrings("!unnamed:x.test", packs[0].room_name.?);
+    try std.testing.expectEqualStrings("!unnamed:x.test", packs[0].name.?);
 }

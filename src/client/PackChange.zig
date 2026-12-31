@@ -90,25 +90,49 @@ pub fn setGlobal(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, ses
         }
         return .done;
     }
-    // Prefer the stable event type if the account already uses it; otherwise write the widely-read legacy name.
     const stable = Emotes.reference_types[0];
     const legacy = Emotes.reference_types[Emotes.reference_types.len - 1];
-    var target_type = legacy;
-    var content = switch (try AccountData.read(io, a, http, session, stable)) {
+    var stable_content = switch (try AccountData.read(io, a, http, session, stable)) {
         .object => |object| object,
         .failed => |failure| return .{ .failed = failure },
     };
-    if (content.get("rooms")) |rooms| {
-        if (rooms == .object) target_type = stable;
-    }
-    if (std.mem.eql(u8, target_type, legacy)) {
-        content = switch (try AccountData.read(io, a, http, session, legacy)) {
-            .object => |object| object,
-            .failed => |failure| return .{ .failed = failure },
-        };
-    }
-    if (!try applyGlobal(a, &content, room_id, state_key, true)) return .done;
-    return full(try AccountData.write(io, a, http, session, target_type, content));
+    var legacy_content = switch (try AccountData.read(io, a, http, session, legacy)) {
+        .object => |object| object,
+        .failed => |failure| return .{ .failed = failure },
+    };
+    return switch (chooseGlobalTarget(stable_content, legacy_content, room_id, state_key)) {
+        .already_enabled => .done,
+        .stable => {
+            _ = try applyGlobal(a, &stable_content, room_id, state_key, true);
+            return full(try AccountData.write(io, a, http, session, stable, stable_content));
+        },
+        .legacy => {
+            _ = try applyGlobal(a, &legacy_content, room_id, state_key, true);
+            return full(try AccountData.write(io, a, http, session, legacy, legacy_content));
+        },
+    };
+}
+
+const GlobalTarget = enum { already_enabled, stable, legacy };
+
+fn hasRoomsObject(content: ObjectMap) bool {
+    const rooms = content.get("rooms") orelse return false;
+    return rooms == .object;
+}
+
+fn hasRoomPack(content: ObjectMap, room_id: Text, state_key: Text) bool {
+    const rooms = content.get("rooms") orelse return false;
+    if (rooms != .object) return false;
+    const keys = rooms.object.get(room_id) orelse return false;
+    return keys == .object and keys.object.contains(state_key);
+}
+
+/// Matrix v1.19 standardized `m.image_pack.rooms`: default to it on fresh, stable-only, and mixed
+/// accounts, while staying on `im.ponies.emote_rooms` for legacy-only accounts.
+fn chooseGlobalTarget(stable: ObjectMap, legacy: ObjectMap, room_id: Text, state_key: Text) GlobalTarget {
+    if (hasRoomPack(stable, room_id, state_key) or hasRoomPack(legacy, room_id, state_key)) return .already_enabled;
+    if (!hasRoomsObject(stable) and hasRoomsObject(legacy)) return .legacy;
+    return .stable;
 }
 
 /// Mutates a `m.image_pack.rooms` / `im.ponies.emote_rooms` object in place. Returns true when changed.
@@ -276,4 +300,24 @@ test "applyGlobal adds and removes room pack references without losing other dat
     try std.testing.expectEqualStrings(
         \\{"org.other":1,"rooms":{"!keep:test":{"a":{}}}}
     , try std.json.Stringify.valueAlloc(a, Value{ .object = content }, .{}));
+}
+
+test "chooseGlobalTarget uses stable m.image_pack.rooms on fresh, stable and mixed accounts, legacy on legacy-only" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const empty = ObjectMap.empty;
+    const with_other = (try AccountData.parse(a, "{\"rooms\":{\"!other:test\":{\"a\":{}}}}")).object;
+    const with_target = (try AccountData.parse(a, "{\"rooms\":{\"!room:test\":{\"k\":{}}}}")).object;
+    // Fresh account -> Matrix v1.19 stable event type.
+    try std.testing.expectEqual(.stable, chooseGlobalTarget(empty, empty, "!room:test", "k"));
+    // Stable-only account -> stable.
+    try std.testing.expectEqual(.stable, chooseGlobalTarget(with_other, empty, "!room:test", "k"));
+    // Legacy-only account -> preserve legacy compatibility.
+    try std.testing.expectEqual(.legacy, chooseGlobalTarget(empty, with_other, "!room:test", "k"));
+    // Mixed account -> stable.
+    try std.testing.expectEqual(.stable, chooseGlobalTarget(with_other, with_other, "!room:test", "k"));
+    // Already enabled in either event -> no-op.
+    try std.testing.expectEqual(.already_enabled, chooseGlobalTarget(with_target, empty, "!room:test", "k"));
+    try std.testing.expectEqual(.already_enabled, chooseGlobalTarget(empty, with_target, "!room:test", "k"));
 }

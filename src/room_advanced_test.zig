@@ -645,3 +645,98 @@ test "role icons are saved, cleared cleanly, and Space roles inherit into child 
     try expect(app.tester.hasText("From Garden"));
     try expectEqual(.shield, moderation.state().?.role(30).?.icon.?);
 }
+
+test "Space role inheritance is deterministic, ignores malformed links, preserves future icons, and cannot revive deleted secondary roles" {
+    var party: Party = undefined;
+    try party.start();
+    defer party.deinit();
+    try moderation_test.govern(&party.hub, alice, admin);
+    // Preserves unknown future Zatrix icon keys when editing unrelated role fields.
+    try party.hub.setState(room, Inbox.Moderation.role_event, "", bob, "{\"25\":{\"name\":\"Future\",\"icon\":{\"key\":\"zatrix:future\"}}}");
+    try party.expect(.{ .describe_role = .{ .room_id = room, .level = 25, .name = "Still Future" } }, null);
+    try expectEqualStrings("{\"25\":{\"name\":\"Still Future\",\"icon\":{\"key\":\"zatrix:future\"}}}", try lastBody(&party.hub, role_path));
+
+    // Delete room role 25 while Bob still has level 50 and stale secondary [25] in member_event.
+    try party.expect(.{ .forget_role = .{ .room_id = room, .level = 25 } }, null);
+    try party.hub.setState(room, "m.room.power_levels", "", alice, "{\"users\":{\"" ++ alice ++ "\":100,\"" ++ bob ++ "\":50}}");
+    try party.hub.setState(room, Inbox.Moderation.member_event, "bob:matrix.test", alice, "{\"levels\":[25]}");
+
+    // Add three joined Spaces: malformed link, !z-space inserted first, and !a-space inserted second.
+    const bad_space = "!bad:matrix.test";
+    const z_space = "!z-space:matrix.test";
+    const a_space = "!a-space:matrix.test";
+    {
+        party.hub.mutex.lockUncancelable(io);
+        defer party.hub.mutex.unlock(io);
+        const a = party.hub.arena.allocator();
+        for ([_]Text{ bad_space, z_space, a_space }) |sid| {
+            try party.hub.rooms.append(a, .{ .id = sid, .encrypted = false, .members = &.{alice} });
+        }
+    }
+    for ([_]struct { Text, Text }{
+        .{ bad_space, "Bad" },
+        .{ z_space, "Zeta" },
+        .{ a_space, "Alpha" },
+    }) |entry| {
+        try party.hub.setState(entry[0], "m.room.create", "", alice, "{\"room_version\":\"11\",\"type\":\"m.space\"}");
+        try party.hub.setState(entry[0], "m.room.name", "", alice, try std.fmt.allocPrint(party.hub.arena.allocator(), "{{\"name\":\"{s}\"}}", .{entry[1]}));
+        try party.hub.setState(entry[0], "m.room.member", alice, alice, "{\"membership\":\"join\"}");
+    }
+    // Malformed m.space.child (non-string and invalid server name) must be ignored.
+    try party.hub.setState(bad_space, "m.space.child", room, alice, "{\"via\":[123,\"bad host\"]}");
+    try party.hub.setState(bad_space, Inbox.Moderation.role_event, "", alice, "{\"40\":{\"name\":\"Bogus\"}}");
+    // Valid links from both Zeta (inserted first) and Alpha (inserted second).
+    try party.hub.setState(z_space, "m.space.child", room, alice, "{\"via\":[\"matrix.test\"]}");
+    try party.hub.setState(z_space, Inbox.Moderation.role_event, "", alice, "{\"25\":{\"name\":\"ZetaRole\",\"color\":\"#ff0000\"}}");
+    try party.hub.setState(a_space, "m.space.child", room, alice, "{\"via\":[\"matrix.test\"]}");
+    try party.hub.setState(a_space, Inbox.Moderation.role_event, "", alice, "{\"25\":{\"name\":\"AlphaRole\",\"color\":\"#00ff00\"}}");
+    // Wait until all three Spaces have arrived in the synced store.
+    for (0..60_000) |_| {
+        _ = party.worker.poll(io, party.root, &party.session, party.keyring.store(), false);
+        if (party.worker.client) |*client| {
+            client.store_mutex.lockUncancelable(io);
+            const ready = client.store.rooms.contains(bad_space) and client.store.rooms.contains(z_space) and client.store.rooms.contains(a_space);
+            client.store_mutex.unlock(io);
+            if (ready) break;
+        }
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    } else return error.Timeout;
+
+    // Deterministic order: !a-space beats !z-space regardless of insertion order, and malformed !bad is ignored.
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    {
+        const client = &party.worker.client.?;
+        client.store_mutex.lockUncancelable(io);
+        defer client.store_mutex.unlock(io);
+        const snap = (try Inbox.Moderation.snapshot(arena.allocator(), &client.store, alice, .{ .room_id = room })).?;
+        try expect(snap.role(40) == null);
+        try expectEqualStrings("AlphaRole", snap.role(25).?.name.?);
+        try expectEqualStrings("Alpha", snap.role(25).?.from_space.?);
+    }
+
+    // Demoting Bob from 50 must drop him to 0, NEVER reviving deleted room role 25 from a Space.
+    try party.expect(.{ .set_role = .{ .room_id = room, .user_id = bob, .level = 50, .on = false } }, null);
+    try expectEqualStrings("{\"users\":{\"" ++ alice ++ "\":100}}", try lastBody(&party.hub, put_state ++ "m.room.power_levels"));
+
+    // Marking !z-space as canonical m.space.parent promotes it ahead of !a-space.
+    try party.hub.setState(room, "m.space.parent", z_space, alice, "{\"via\":[\"matrix.test\"],\"canonical\":true}");
+    for (0..60_000) |_| {
+        _ = party.worker.poll(io, party.root, &party.session, party.keyring.store(), false);
+        if (party.worker.client) |*client| {
+            client.store_mutex.lockUncancelable(io);
+            const has_parent = if (client.store.rooms.getPtr(room)) |r| r.stateEvent("m.space.parent", z_space) != null else false;
+            client.store_mutex.unlock(io);
+            if (has_parent) break;
+        }
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    } else return error.Timeout;
+    {
+        const client = &party.worker.client.?;
+        client.store_mutex.lockUncancelable(io);
+        defer client.store_mutex.unlock(io);
+        const canonical_snap = (try Inbox.Moderation.snapshot(arena.allocator(), &client.store, alice, .{ .room_id = room })).?;
+        try expectEqualStrings("ZetaRole", canonical_snap.role(25).?.name.?);
+        try expectEqualStrings("Zeta", canonical_snap.role(25).?.from_space.?);
+    }
+}

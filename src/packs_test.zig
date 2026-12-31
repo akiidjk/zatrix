@@ -325,7 +325,8 @@ test "any member can toggle a room pack for all rooms and manage it from Setting
     defer app.deinit();
     const t = &app.tester;
     const ws = &app.state.workspace;
-    // A room pack where Alice cannot edit room state, plus a pre-existing unrelated room entry.
+    // A room pack where Alice cannot edit room state, plus a pre-existing unrelated legacy entry.
+    try app.hub.setState(plain, "m.room.name", "", bob, "{\"name\":\"Lobby\"}");
     try app.hub.setState(plain, "im.ponies.room_emotes", "club", bob, "{\"pack\":{\"display_name\":\"Club\"},\"images\":{\"wave\":{\"url\":\"mxc://matrix.test/w\"}}}");
     {
         app.hub.mutex.lockUncancelable(io);
@@ -348,8 +349,10 @@ test "any member can toggle a room pack for all rooms and manage it from Setting
     try app.waitText("Enabled on your profile — available in every chat.");
     try waitIdle(&app);
 
-    // Close room settings and verify Club shows up in another room's emoji picker with its scope badge.
-    ws.managed_id = null;
+    // Close room settings cleanly via Escape and verify Club shows up in another room's picker.
+    _ = t.shortcut(.{ .key = ui.Shortcut.escape });
+    app.frame();
+    try expect(ws.managed_id == null);
     try app.open(other);
     try press(t, "Insert emoji");
     try app.click("Custom emoji");
@@ -358,17 +361,34 @@ test "any member can toggle a room pack for all rooms and manage it from Setting
     try press(t, "wave");
     try std.testing.expectEqualStrings(":wave: ", ws.draftFor(other).?.text());
 
-    // Open Settings -> Emojis and stickers: Club appears under "From rooms and Spaces" and can be turned off.
+    // Open Settings -> Emojis and stickers: Club appears under "From rooms and Spaces" with source room.
     ws.settings.is_open = true;
     ws.settings.tab = .packs;
     try app.waitText("Profile · All rooms");
     try app.waitText("From rooms and Spaces");
     try app.waitText("Club");
-    try press(t, "Use Club in all rooms");
+    try expect(t.hasText("From Lobby"));
+
+    // A failure when turning off a global pack displays only once.
+    app.hub.fault = .{ .match = "PUT /_matrix/client/v3/user/%40alice%3Amatrix.test/account_data/im.ponies.emote_rooms", .status = "500 Internal Server Error", .body = "{}" };
+    try press(t, "Use Club (Lobby) in all rooms");
+    try app.waitText("That did not work: server error");
+    try waitIdle(&app);
+    var matches: usize = 0;
+    for (t.ctx.nodes.items) |node| switch (node.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, "That did not work: server error")) {
+            matches += 1;
+        },
+        else => {},
+    };
+    try expectEqual(1, matches);
+
+    // Turning it off succeeds and leaves unrelated account_data entries intact.
+    app.hub.fault = null;
+    try press(t, "Use Club (Lobby) in all rooms");
     try app.waitGone("Club");
     try waitIdle(&app);
 
-    // Unrelated account_data entries stay intact.
     app.hub.mutex.lockUncancelable(io);
     defer app.hub.mutex.unlock(io);
     const saved = try std.json.Stringify.valueAlloc(
@@ -377,4 +397,35 @@ test "any member can toggle a room pack for all rooms and manage it from Setting
         .{},
     );
     try std.testing.expectEqualStrings("{\"org.keep\":1,\"rooms\":{\"!keep:matrix.test\":{\"x\":{}}}}", saved);
+}
+
+test "global pack toggle uses stable m.image_pack.rooms on fresh accounts and keeps open edit drafts" {
+    var app: App = undefined;
+    try app.start(1280);
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    try app.hub.setState(other, "m.room.image_pack", "set", bob, "{\"pack\":{\"display_name\":\"Party\"},\"images\":{\"yay\":{\"url\":\"mxc://matrix.test/y\"}}}");
+    ws.manage(other, .packs);
+    try app.waitText("Party");
+
+    // Start renaming the pack, then toggle global availability while the draft is still open.
+    try press(t, "Rename pack");
+    retype(&app, "Party Draft");
+    try press(t, "Use Party in all rooms");
+    try app.waitText("Enabled on your profile — available in every chat.");
+    try waitIdle(&app);
+    // The open rename form and draft text must survive the global toggle.
+    try expect(ws.pack_editor.form == .title);
+    try std.testing.expectEqualStrings("Party Draft", ws.pack_editor.name.text());
+    // Fresh account writes the Matrix v1.19 stable event type.
+    try expectEqual(1, app.hub.count("PUT /_matrix/client/v3/user/%40alice%3Amatrix.test/account_data/m.image_pack.rooms"));
+
+    // A failing global toggle also preserves the open edit draft.
+    app.hub.fault = .{ .match = "PUT /_matrix/client/v3/user/%40alice%3Amatrix.test/account_data/m.image_pack.rooms", .status = "500 Internal Server Error", .body = "{}" };
+    try press(t, "Use Party in all rooms");
+    try app.waitText("That did not work: server error");
+    try waitIdle(&app);
+    try expect(ws.pack_editor.form == .title);
+    try std.testing.expectEqualStrings("Party Draft", ws.pack_editor.name.text());
 }
