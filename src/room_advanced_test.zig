@@ -690,12 +690,22 @@ test "Space role inheritance is deterministic, ignores malformed links, preserve
     try party.hub.setState(z_space, Inbox.Moderation.role_event, "", alice, "{\"25\":{\"name\":\"ZetaRole\",\"color\":\"#ff0000\"}}");
     try party.hub.setState(a_space, "m.space.child", room, alice, "{\"via\":[\"matrix.test\"]}");
     try party.hub.setState(a_space, Inbox.Moderation.role_event, "", alice, "{\"25\":{\"name\":\"AlphaRole\",\"color\":\"#00ff00\"}}");
-    // Wait until all three Spaces have arrived in the synced store.
+    // Wait until all three Spaces (including their links and role events) and the room member event have synced.
     for (0..60_000) |_| {
         _ = party.worker.poll(io, party.root, &party.session, party.keyring.store(), false);
         if (party.worker.client) |*client| {
             client.store_mutex.lockUncancelable(io);
-            const ready = client.store.rooms.contains(bad_space) and client.store.rooms.contains(z_space) and client.store.rooms.contains(a_space);
+            const ready = blk: {
+                const child = client.store.rooms.getPtr(room) orelse break :blk false;
+                if (child.stateEvent(Inbox.Moderation.member_event, "bob:matrix.test") == null) break :blk false;
+                for ([_]Text{ bad_space, z_space, a_space }) |sid| {
+                    const parent_space = client.store.rooms.getPtr(sid) orelse break :blk false;
+                    if (parent_space.stateEvent("m.room.name", "") == null) break :blk false;
+                    if (parent_space.stateEvent("m.space.child", room) == null) break :blk false;
+                    if (parent_space.stateEvent(Inbox.Moderation.role_event, "") == null) break :blk false;
+                }
+                break :blk true;
+            };
             client.store_mutex.unlock(io);
             if (ready) break;
         }
