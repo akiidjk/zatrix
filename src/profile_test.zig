@@ -117,6 +117,30 @@ test "pictures of users load only where pictures may load by themselves" {
     try waitDrawn(&app, bytes, 2);
 }
 
+test "a notification has the picture of who wrote" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    var fake: @import("notify.zig").Fake = .{};
+    defer fake.deinit();
+    app.state.workspace.notifications.adapter = fake.notify();
+    app.state.workspace.settings.notification_mode = 2;
+    const bytes = try png(200);
+    defer gpa.free(bytes);
+    try setPicture(&app, bob, try app.hub.addMedia(bytes));
+    try waitDrawn(&app, bytes, 2);
+    app.tester.ctx.input.window_active = false;
+    try app.hub.receiveMessage(room, bob, "{\"msgtype\":\"m.text\",\"body\":\"afterwards\"}");
+    for (0..4000) |_| {
+        app.tester.ctx.input.window_active = false;
+        app.frame();
+        if (fake.shown.items.len == 1 and !app.state.workspace.notifications.isBusy()) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try std.testing.expectEqualStrings("afterwards", fake.shown.items[0].body);
+    try std.testing.expect(fake.shown.items[0].picture != null);
+}
+
 test "only pictures in view load, few at a time, and those lost with the connection load later" {
     var app: App = undefined;
     try app.start(alice, "{}");

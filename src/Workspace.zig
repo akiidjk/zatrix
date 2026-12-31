@@ -2766,10 +2766,18 @@ pub fn background(self: *Workspace, c: *ui.Context, io: std.Io, session: *const 
     if (findRoom(rooms, self.selected orelse "")) |room| self.settleAttachment(c, room);
     self.settleRtc(c, io, session, null);
     self.settleCall(c, io, session.user_id, false);
+    self.avatars.worker = &self.worker;
+    self.avatars.load = self.customization.chat.auto_pictures;
     self.notifications.receive(&self.worker.notices, &self.settings, null);
+    self.pumpNotifications(c, io);
     self.countUnread(rooms);
     if (self.worker.nextPoll()) |seconds| c.frameIn(seconds);
     if (self.worker.reconnectIn(io)) |seconds| c.frameIn(seconds);
+}
+
+pub fn pumpNotifications(self: *Workspace, c: *ui.Context, io: std.Io) void {
+    self.notifications.pump(io, &self.avatars);
+    if (self.notifications.isBusy()) c.frameIn(0.05);
 }
 
 /// Asks for the next frame of an account on the screen, once everything drawn has left its requests. Not in
@@ -5451,6 +5459,7 @@ pub fn view(
         break :blk if (rs.following) id else null;
     } else null;
     self.notifications.receive(&self.worker.notices, &self.settings, visible);
+    self.pumpNotifications(c, io);
     if (visible) |id| for (self.worker.rooms.items) |room| if (std.mem.eql(u8, room.id, id)) {
         if (self.echoes.markRead(room)) c.frameIn(0);
     };

@@ -8,6 +8,7 @@ const Notify = @import("../notify.zig");
 const Notices = @import("../client/Notices.zig");
 const PushRules = @import("../client/PushRules.zig");
 const Settings = @import("Settings.zig");
+const Avatars = @import("Avatars.zig");
 const Notifications = @This();
 /// Wipes freed memory, because the text may be decrypted.
 const gpa = session_mod.zeroing_gpa;
@@ -17,18 +18,30 @@ const Mode = enum(usize) { generic = 0, names = 1, full = 2 };
 /// Rooms of one batch that are notified one by one. More become one summary.
 const max_rooms = 3;
 const max_queued = 16;
+/// How long a notification waits for the picture of its sender.
+const picture_wait_ms = 1000;
 
 const Job = struct {
     /// Empty for the summary.
     room_id: []u8,
     /// Null closes the notification of the room.
-    text: ?struct { summary: []u8, body: []u8, sound: bool } = null,
+    text: ?struct {
+        summary: []u8,
+        body: []u8,
+        sound: bool,
+        /// Address of the picture, or empty.
+        avatar: []u8,
+        picture: ?Notify.Picture = null,
+    } = null,
+    waiting_since: ?std.Io.Timestamp = null,
 
     fn deinit(self: *Job) void {
         gpa.free(self.room_id);
         if (self.text) |text| {
             gpa.free(text.summary);
             gpa.free(text.body);
+            gpa.free(text.avatar);
+            if (text.picture) |picture| gpa.free(picture.rgba);
         }
         self.* = undefined;
     }
@@ -114,13 +127,13 @@ pub fn receive(self: *Notifications, notices: *Notices.List, settings: *const Se
     if (!settings.desktop_notifications or self.adapter.isAlwaysUnavailable()) return;
     // Dropping a notification under memory pressure loses nothing.
     if (rooms > max_rooms) {
-        self.push("", gpa.dupe(u8, "Zatrix"), std.fmt.allocPrint(gpa, "{d} new messages in {d} rooms", .{ count, rooms }), sound and settings.notification_sounds) catch {};
+        self.push("", gpa.dupe(u8, "Zatrix"), std.fmt.allocPrint(gpa, "{d} new messages in {d} rooms", .{ count, rooms }), "", sound and settings.notification_sounds) catch {};
         return;
     }
     const mode: Mode = @fromBackingInt(@intCast(@min(settings.notification_mode, 2)));
     for (notices.items) |notice| {
         if (notice.kind == .read or isRoom(notice, visible)) continue;
-        self.push(notice.room_id, summaryText(notice, mode), bodyText(notice, mode), notice.sound and settings.notification_sounds) catch {};
+        self.push(notice.room_id, summaryText(notice, mode), bodyText(notice, mode), if (mode == .generic) "" else notice.avatar, notice.sound and settings.notification_sounds) catch {};
     }
 }
 
@@ -130,7 +143,11 @@ fn isRoom(notice: Notices.Notice, room_id: ?Text) bool {
 
 /// Generic mode reads nothing of a notice but the count.
 fn summaryText(notice: Notices.Notice, mode: Mode) error{OutOfMemory}![]u8 {
-    return gpa.dupe(u8, if (mode == .generic) "Zatrix" else notice.room);
+    if (mode == .generic) return gpa.dupe(u8, "Zatrix");
+    if (notice.kind == .invite) return gpa.dupe(u8, notice.room);
+    // A direct chat has the name of the other person.
+    if (std.mem.eql(u8, notice.sender, notice.room)) return gpa.dupe(u8, notice.sender);
+    return std.fmt.allocPrint(gpa, "{s} ({s})", .{ notice.sender, notice.room });
 }
 
 fn bodyText(notice: Notices.Notice, mode: Mode) error{OutOfMemory}![]u8 {
@@ -140,15 +157,15 @@ fn bodyText(notice: Notices.Notice, mode: Mode) error{OutOfMemory}![]u8 {
     }
     if (mode == .generic) return gpa.dupe(u8, if (notice.count == 1) "New message" else "New messages");
     if (mode == .full and notice.body.len > 0) {
-        if (notice.count == 1) return std.fmt.allocPrint(gpa, "{s}: {s}", .{ notice.sender, notice.body });
-        return std.fmt.allocPrint(gpa, "{s}: {s} (+{d} more)", .{ notice.sender, notice.body, notice.count - 1 });
+        if (notice.count == 1) return gpa.dupe(u8, notice.body);
+        return std.fmt.allocPrint(gpa, "{s} (+{d} more)", .{ notice.body, notice.count - 1 });
     }
-    if (notice.count == 1) return std.fmt.allocPrint(gpa, "New message from {s}", .{notice.sender});
-    return std.fmt.allocPrint(gpa, "{d} new messages, latest from {s}", .{ notice.count, notice.sender });
+    if (notice.count == 1) return gpa.dupe(u8, "New message");
+    return std.fmt.allocPrint(gpa, "{d} new messages", .{notice.count});
 }
 
 /// Takes ownership of the texts.
-fn push(self: *Notifications, room_id: Text, summary: error{OutOfMemory}![]u8, body: error{OutOfMemory}![]u8, sound: bool) !void {
+fn push(self: *Notifications, room_id: Text, summary: error{OutOfMemory}![]u8, body: error{OutOfMemory}![]u8, avatar: Text, sound: bool) !void {
     errdefer {
         if (summary) |text| gpa.free(text) else |_| {}
         if (body) |text| gpa.free(text) else |_| {}
@@ -163,7 +180,9 @@ fn push(self: *Notifications, room_id: Text, summary: error{OutOfMemory}![]u8, b
         oldest.deinit();
     }
     try self.queue.ensureUnusedCapacity(gpa, 1);
-    self.queue.appendAssumeCapacity(.{ .room_id = try gpa.dupe(u8, room_id), .text = .{ .summary = title, .body = line, .sound = sound } });
+    const url = try gpa.dupe(u8, avatar);
+    errdefer gpa.free(url);
+    self.queue.appendAssumeCapacity(.{ .room_id = try gpa.dupe(u8, room_id), .text = .{ .summary = title, .body = line, .sound = sound, .avatar = url } });
 }
 
 fn unqueue(self: *Notifications, room_id: Text) void {
@@ -186,7 +205,7 @@ pub fn ring(self: *Notifications, settings: *const Settings, call: Call) void {
     const is_generic = settings.notification_mode == 0;
     const kind: Text = if (call.is_video) "video call" else "voice call";
     const body = if (is_generic) gpa.dupe(u8, "Incoming call") else std.fmt.allocPrint(gpa, "Incoming {s} from {s}", .{ kind, call.caller });
-    self.push(call.room_id, gpa.dupe(u8, if (is_generic) "Zatrix" else call.room), body, call.sound) catch return;
+    self.push(call.room_id, gpa.dupe(u8, if (is_generic) "Zatrix" else call.room), body, "", call.sound) catch return;
     self.ringing = gpa.dupe(u8, call.room_id) catch null;
 }
 
@@ -278,10 +297,12 @@ pub fn isBusy(self: *const Notifications) bool {
     return self.running != null or self.queue.items.len > 0;
 }
 
-/// Records the finished call and starts the next one. Call it each frame.
-pub fn pump(self: *Notifications, io: std.Io) void {
+/// Records the finished call and starts the next one. Call it each frame, also after `receive`: a window
+/// that nobody looks at may draw no other frame for a while.
+pub fn pump(self: *Notifications, io: std.Io, avatars: ?*Avatars) void {
     if (!self.settle(io)) return;
     while (self.queue.items.len > 0) {
+        if (avatars) |pictures| if (!addPicture(&self.queue.items[0], io, pictures)) return;
         var job = self.queue.orderedRemove(0);
         const id: ?u32 = if (self.ids.get(job.room_id)) |shown| shown.id else null;
         if (job.text == null and id == null) {
@@ -299,6 +320,35 @@ pub fn pump(self: *Notifications, io: std.Io) void {
     }
 }
 
+/// False while the picture is on its way.
+fn addPicture(job: *Job, io: std.Io, avatars: *Avatars) bool {
+    const text = if (job.text) |*text| text else return true;
+    if (text.avatar.len == 0 or text.picture != null) return true;
+    switch (avatars.fetch(text.avatar)) {
+        .none => {},
+        .loading => {
+            const now = std.Io.Timestamp.now(io, .awake);
+            const since = job.waiting_since orelse now;
+            job.waiting_since = since;
+            return since.durationTo(now).toMilliseconds() >= picture_wait_ms;
+        },
+        .ready => |entry| {
+            const rgba = gpa.dupe(u8, entry.bytes) catch return true;
+            var i: usize = 0;
+            while (i + 4 <= rgba.len) : (i += 4) {
+                std.mem.swap(u8, &rgba[i], &rgba[i + 2]);
+                // The cache has the colors multiplied by the alpha, and the system expects them plain.
+                const alpha: u32 = rgba[i + 3];
+                if (alpha != 0 and alpha != 255) for (rgba[i..][0..3]) |*color| {
+                    color.* = @intCast(@min(255, @as(u32, color.*) * 255 / alpha));
+                };
+            }
+            text.picture = .{ .rgba = rgba, .width = entry.width, .height = entry.height };
+        },
+    }
+    return true;
+}
+
 fn run(self: *Notifications, io: std.Io, job: Job, id: u32) Result {
     defer self.done.store(true, .release);
     const text = job.text orelse {
@@ -306,7 +356,7 @@ fn run(self: *Notifications, io: std.Io, job: Job, id: u32) Result {
         self.adapter.close(io, id) catch {};
         return .closed;
     };
-    const shown = self.adapter.show(io, .{ .summary = text.summary, .body = text.body, .replaces = id, .sound = text.sound }) catch return .failed;
+    const shown = self.adapter.show(io, .{ .summary = text.summary, .body = text.body, .replaces = id, .sound = text.sound, .picture = text.picture }) catch return .failed;
     return .{ .shown = shown };
 }
 

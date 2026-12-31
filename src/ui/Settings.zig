@@ -960,10 +960,9 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
             ui.text(c, "Z", .{ .size = sys.size(.label), .weight = .bold, .color = sys.theme.accent_text });
             badge.end();
             const text_col = ui.div(c).column().grow().gap(2);
-            const prev_title: []const u8 = if (self.notification_mode == 0) "Zatrix" else "#general";
+            const prev_title: []const u8 = if (self.notification_mode == 0) "Zatrix" else "Morgan (Design)";
             const prev_body: []const u8 = switch (self.notification_mode) {
-                1 => sys.t("New message from Morgan"),
-                2 => "Morgan: The new plan is in the design room.",
+                2 => "The new plan is ready.",
                 else => sys.t("New message"),
             };
             ui.text(c, prev_title, .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });

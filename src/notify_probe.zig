@@ -32,7 +32,7 @@ pub fn main(init: std.process.Init) !void {
     const expected = [_]Notify.Event{ .{ .activated = 99 }, .{ .activated = id }, .{ .closed = id } };
     for (expected) |event| try std.testing.expectEqual(event, try next(notify, io));
     // The server stops reading markup and offering actions after the first notification.
-    try std.testing.expectEqual(id, try notify.show(io, .{ .summary = "Room", .body = "1 < 2", .replaces = id }));
+    try std.testing.expectEqual(id, try notify.show(io, .{ .summary = "Room", .body = "1 < 2", .replaces = id, .picture = .{ .rgba = &.{ 1, 2, 3, 4, 5, 6, 7, 8 }, .width = 2, .height = 1 } }));
     try notify.close(io, id);
 
     const started = std.Io.Timestamp.now(io, .awake);

@@ -6,6 +6,7 @@ const State = @import("main.zig").State;
 const Notify = @import("notify.zig");
 const Preferences = @import("Preferences.zig");
 const Notifications = @import("ui/Notifications.zig");
+const Avatars = @import("ui/Avatars.zig");
 const PushRules = @import("client/PushRules.zig");
 const session_mod = @import("session.zig");
 const Inbox = @import("Inbox.zig");
@@ -439,7 +440,7 @@ const Desk = struct {
 
     fn deliver(self: *Desk) !void {
         for (0..2000) |_| {
-            self.notifications.pump(io);
+            self.notifications.pump(io, null);
             if (!self.notifications.isBusy()) return;
             try std.Io.sleep(io, .fromMilliseconds(1), .awake);
         }
@@ -468,12 +469,12 @@ test "names and full content add what the user chose, and the sound toggle silen
     var desk: Desk = .{ .settings = .{ .notification_mode = 1, .notification_sounds = false } };
     defer desk.deinit();
     try desk.receive(&.{try testNotice("!a:x", 1, true)}, null);
-    try std.testing.expectEqualStrings("Secret project", desk.fake.shown.items[0].summary);
-    try std.testing.expectEqualStrings("New message from Morgan", desk.fake.shown.items[0].body);
+    try std.testing.expectEqualStrings("Morgan (Secret project)", desk.fake.shown.items[0].summary);
+    try std.testing.expectEqualStrings("New message", desk.fake.shown.items[0].body);
     try std.testing.expect(!desk.fake.shown.items[0].sound);
     desk.settings.notification_mode = 2;
     try desk.receive(&.{try testNotice("!a:x", 3, false)}, null);
-    try std.testing.expectEqualStrings("Morgan: the launch is on Friday (+2 more)", desk.fake.shown.items[1].body);
+    try std.testing.expectEqualStrings("the launch is on Friday (+2 more)", desk.fake.shown.items[1].body);
     // The second one takes the place of the first.
     try std.testing.expectEqual(desk.fake.shown.items[0].id, desk.fake.shown.items[1].replaces);
 }
@@ -553,7 +554,7 @@ test "a click that comes before the call for its notification has returned still
     var list: Notices.List = .empty;
     try list.append(session_mod.zeroing_gpa, try testNotice("!a:x", 1, false));
     desk.notifications.receive(&list, &desk.settings, null);
-    desk.notifications.pump(io);
+    desk.notifications.pump(io, null);
     for (0..10_000) |_| {
         if (desk.notifications.done.load(.acquire)) break;
         try std.Io.sleep(io, .fromMilliseconds(1), .awake);
@@ -897,7 +898,7 @@ test "a click leads into no room that was left, and after signing out nowhere" {
     workspace.resetSession(io, &app.tester.ctx);
     app.fake.activate(2);
     for (0..4000) |_| {
-        workspace.notifications.pump(io);
+        workspace.notifications.pump(io, null);
         if (!workspace.notifications.isBusy()) break;
         try std.Io.sleep(io, .fromMilliseconds(1), .awake);
     } else return error.Timeout;
@@ -1113,11 +1114,11 @@ test "notification settings show live privacy preview and per-room mode override
 
     try tester.clickText("Show sender name");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("New message from Morgan"));
+    try std.testing.expect(tester.hasText("Morgan (Design)"));
 
     try tester.clickText("Show message preview");
     tester.settle(0.2);
-    try std.testing.expect(tester.hasText("Morgan: The new plan is in the design room."));
+    try std.testing.expect(tester.hasText("The new plan is ready."));
     // Without the sender there is no text either.
     try tester.clickText("Show sender name");
     tester.settle(0.2);
@@ -1155,4 +1156,61 @@ test "who can join loads late and does not move the notification modes" {
     // It is there once the worker checked the permissions.
     try app.waitText("Unknown");
     for (labels, before) |label, y| try std.testing.expectEqual(y, app.tester.findText(label).?.y);
+}
+
+test "a notice goes to the system in the frame that takes it" {
+    var app: App = undefined;
+    try app.start(&.{initialBatch()});
+    defer app.deinit();
+    try app.waitText("plain");
+    for (0..30) |_| try app.step();
+    // A window that nobody looks at may draw no other frame until the next sync.
+    app.tester.ctx.input.window_active = false;
+    const workspace = &app.state.workspace;
+    try workspace.worker.notices.append(session_mod.zeroing_gpa, try testNotice("!plain:matrix.test", 1, false));
+    app.tester.frame();
+    try std.testing.expect(workspace.notifications.running != null);
+}
+
+test "a notification waits for the picture of its sender, and a generic one asks for none" {
+    var desk: Desk = .{ .settings = .{ .notification_mode = 2 } };
+    defer desk.deinit();
+    var avatars: Avatars = .{};
+    defer avatars.deinit();
+    desk.notifications.adapter = desk.fake.notify();
+    const url = "mxc://matrix.test/morgan";
+    var notice = try testNotice("!a:x", 1, false);
+    notice.avatar = try session_mod.zeroing_gpa.dupe(u8, url);
+    var list: Notices.List = .empty;
+    try list.append(session_mod.zeroing_gpa, notice);
+    desk.notifications.receive(&list, &desk.settings, null);
+    try avatars.loading.put(gpa, 1, {});
+    desk.notifications.pump(io, &avatars);
+    try std.testing.expect(desk.notifications.running == null and desk.notifications.isBusy());
+    // Blue and opaque, then half of a red.
+    try std.testing.expect(avatars.cache.putPixels("avatar:" ++ url, &.{ 255, 0, 0, 255, 0, 0, 64, 128 }, 2, 1));
+    desk.notifications.pump(io, &avatars);
+    try desk.deliver();
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255, 255, 127, 0, 0, 128 }, desk.fake.shown.items[0].picture.?);
+
+    desk.settings.notification_mode = 0;
+    notice = try testNotice("!a:x", 1, false);
+    notice.avatar = try session_mod.zeroing_gpa.dupe(u8, url);
+    list = .empty;
+    try list.append(session_mod.zeroing_gpa, notice);
+    desk.notifications.receive(&list, &desk.settings, null);
+    desk.notifications.pump(io, &avatars);
+    try desk.deliver();
+    try std.testing.expectEqual(null, desk.fake.shown.items[1].picture);
+}
+
+test "a direct chat is not named twice" {
+    var desk: Desk = .{ .settings = .{ .notification_mode = 2 } };
+    defer desk.deinit();
+    var notice = try testNotice("!a:x", 1, false);
+    session_mod.zeroing_gpa.free(notice.room);
+    notice.room = try session_mod.zeroing_gpa.dupe(u8, "Morgan");
+    try desk.receive(&.{notice}, null);
+    try std.testing.expectEqualStrings("Morgan", desk.fake.shown.items[0].summary);
+    try std.testing.expectEqualStrings("the launch is on Friday", desk.fake.shown.items[0].body);
 }
