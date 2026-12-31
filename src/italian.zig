@@ -1815,6 +1815,7 @@ pub const texts = .{
     // src/ui/RtcMiniBar.zig
     .@"Return to the call in {s}, {s}" = "Torna alla chiamata in {s}, {s}",
     .@"Voice connected" = "Voce connessa",
+    .@"Call controls" = "Controlli chiamata",
     // src/calls/RtcIntegration.zig
     .@"Leave the call in {s} first." = "Esci prima dalla chiamata in {s}.",
     .@"End the call with {s} first." = "Termina prima la chiamata con {s}.",

@@ -227,6 +227,8 @@ pub const Host = struct {
     lobby: RtcLobby = .{},
     grid: RtcGrid = .{},
     pictures: RtcGrid.Pictures = .{},
+    /// Overflow menu anchor for the compact sidebar call dock.
+    dock_menu: ?ui.Rect = null,
 
     /// `engine` is null if this build has none. `user_id` and `device_id` are borrowed.
     pub fn init(allocator: std.mem.Allocator, io: std.Io, engine: ?contracts.MediaEngine, user_id: Text, device_id: Text) Host {
@@ -285,10 +287,13 @@ pub const Host = struct {
     }
 
     /// The call controls docked in the sidebar right above the user bar. Returns the room to go to.
-    pub fn viewDock(self: *Host, c: *ui.Context, sys: design.System, now_ms: u64) ?Text {
-        if (!self.session.isActive()) return null;
+    pub fn viewDock(self: *Host, c: *ui.Context, sys: design.System, width: f32, now_ms: u64) ?Text {
+        if (!self.session.isActive()) {
+            self.dock_menu = null;
+            return null;
+        }
         const id = self.session.room.?.id;
-        switch (RtcMiniBar.dock(c, sys, &self.session) orelse return null) {
+        switch (RtcMiniBar.dock(c, sys, &self.session, &self.dock_menu, width) orelse return null) {
             .return_to_call => return id,
             .leave => self.session.leave(now_ms),
         }

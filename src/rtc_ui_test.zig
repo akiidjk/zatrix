@@ -440,16 +440,17 @@ test "rtc_ui: the sidebar dock shows call status and controls above the user bar
         host: Integration.Host = undefined,
         tester: ui.Tester = undefined,
         now: u64 = 1_000_000,
+        width: f32 = 280,
         returned: ?Text = null,
 
         fn draw(self: *@This(), c: *ui.Context) void {
             const sys = design.presets[0];
             sys.apply(c);
             self.host.update(self.now);
-            const side = ui.div(c).column().w(260).hFull().bg(sys.tokens.surface_low);
+            const side = ui.div(c).column().w(self.width).hFull().bg(sys.tokens.surface_low);
             defer side.end();
             ui.spacer(c);
-            if (self.host.viewDock(c, sys, self.now)) |id| self.returned = id;
+            if (self.host.viewDock(c, sys, self.width, self.now)) |id| self.returned = id;
             design.hLine(c, sys.tokens.outline_variant);
             const user = ui.div(c).row().wFull().h(48).px(8).itemsCenter();
             ui.text(c, "Account", .{});
@@ -460,7 +461,7 @@ test "rtc_ui: the sidebar dock shows call status and controls above the user bar
     sidebar.host = .init(gpa, io, sidebar.fake.engine(), "@me:x", "DEV");
     defer sidebar.host.deinit();
     defer sidebar.fake.deinit();
-    try sidebar.tester.init(gpa, .init(&sidebar, Sidebar.draw), .{ .width = 260, .height = 600, .shared = try .process() });
+    try sidebar.tester.init(gpa, .init(&sidebar, Sidebar.draw), .{ .width = 280, .height = 600, .shared = try .process() });
     defer sidebar.tester.deinit();
 
     const session = &sidebar.host.session;
@@ -480,24 +481,40 @@ test "rtc_ui: the sidebar dock shows call status and controls above the user bar
     sidebar.tester.settle(0.2);
 
     const user_rect = sidebar.tester.findText("Account").?;
-    var elems: std.ArrayList(ui.access.Element) = .empty;
-    try ui.access.tree(&sidebar.tester.ctx, sidebar.tester.ctx.alloc(), &elems);
     const findEl = struct {
-        fn of(items: []const ui.access.Element, label: Text) ?ui.access.Element {
-            for (items) |el| if (std.mem.eql(u8, el.label, label)) return el;
+        fn of(t: *ui.Tester, label: Text) ?ui.access.Element {
+            var elems: std.ArrayList(ui.access.Element) = .empty;
+            ui.access.tree(&t.ctx, t.ctx.alloc(), &elems) catch return null;
+            for (elems.items) |el| if (std.mem.eql(u8, el.label, label)) return el;
             return null;
         }
     }.of;
-    const mute = findEl(elems.items, "Mute the microphone") orelse return error.MissingButton;
-    const leave = findEl(elems.items, "Leave the call") orelse return error.MissingButton;
-    // Above the user dock, in the bottom half of the sidebar.
+    const mute = findEl(&sidebar.tester, "Mute the microphone") orelse return error.MissingButton;
+    const camera = findEl(&sidebar.tester, "Turn the camera on") orelse return error.MissingButton;
+    const leave = findEl(&sidebar.tester, "Leave the call") orelse return error.MissingButton;
+    // Everything sits on a single row above the user dock.
     try expect(mute.rect.y > 300 and mute.rect.y + mute.rect.h <= user_rect.y + 4);
-    try expect(leave.rect.y > 300 and leave.rect.y + leave.rect.h <= user_rect.y + 4);
+    try expect(@abs(mute.rect.y - leave.rect.y) < 1 and @abs(mute.rect.y - camera.rect.y) < 1);
 
-    sidebar.tester.click(mute.rect.x + mute.rect.w / 2, mute.rect.y + mute.rect.h / 2);
+    // Narrow sidebar folds camera and screen share into the compact overflow menu.
+    sidebar.width = 210;
+    sidebar.tester.resize(210, 600);
+    sidebar.tester.settle(0.2);
+    try expect(findEl(&sidebar.tester, "Turn the camera on") == null);
+    const more = findEl(&sidebar.tester, "Call controls") orelse return error.MissingButton;
+    sidebar.tester.click(more.rect.x + more.rect.w / 2, more.rect.y + more.rect.h / 2);
+    sidebar.tester.settle(0.2);
+    const cam_item = findEl(&sidebar.tester, "Turn the camera on") orelse return error.MissingButton;
+    sidebar.tester.click(cam_item.rect.x + cam_item.rect.w / 2, cam_item.rect.y + cam_item.rect.h / 2);
+    sidebar.tester.settle(0.2);
+    try expect(session.camera);
+
+    const mute_now = findEl(&sidebar.tester, "Mute the microphone") orelse return error.MissingButton;
+    sidebar.tester.click(mute_now.rect.x + mute_now.rect.w / 2, mute_now.rect.y + mute_now.rect.h / 2);
     sidebar.tester.settle(0.2);
     try expect(!session.microphone);
-    sidebar.tester.click(leave.rect.x + leave.rect.w / 2, leave.rect.y + leave.rect.h / 2);
+    const leave_now = findEl(&sidebar.tester, "Leave the call") orelse return error.MissingButton;
+    sidebar.tester.click(leave_now.rect.x + leave_now.rect.w / 2, leave_now.rect.y + leave_now.rect.h / 2);
     sidebar.tester.settle(0.2);
     try expect(session.machine.state != .connected);
 }

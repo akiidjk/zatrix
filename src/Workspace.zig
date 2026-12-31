@@ -3190,8 +3190,9 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     const sizes: design.RoomRowSizes = .of(c, sys, self.settings.compact_sidebar);
     for (heights, shown) |*height, room| {
         const row = self.roomRow(c, sys, room.*, is_live);
-        const threads: f32 = @floatFromInt(self.threadsUnder(room.id).len);
-        height.* = sizes.height(row) + 2 * self.rowPadding(row) + threads * (thread_row_height + list_gap);
+        const thread_count = self.threadsUnder(room.id).len;
+        const threads_h: f32 = if (thread_count > 0) list_gap + @as(f32, @floatFromInt(thread_count)) * thread_row_height else 0;
+        height.* = sizes.height(row) + 2 * self.rowPadding(row) + threads_h;
     }
     const above = heightAbove(c, list);
     var y = above orelse 0;
@@ -3265,7 +3266,13 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
             const room = part.rooms[index];
             self.viewRoomRow(c, sys, room.*, is_live);
             const threads = self.threadsUnder(room.id);
-            for (threads, 0..) |thread, ti| self.viewThreadRow(c, sys, room.id, thread, ti + 1 == threads.len);
+            if (threads.len > 0) {
+                // Zero gap inside the thread group keeps the vertical tree stem continuous.
+                ui.key(c, c.print("threads-of:{s}", .{room.id}));
+                const group = ui.div(c).column().wFull();
+                defer group.end();
+                for (threads, 0..) |thread, ti| self.viewThreadRow(c, sys, room.id, thread, ti + 1 == threads.len);
+            }
         }
         first += part.rooms.len;
     }
@@ -3335,7 +3342,7 @@ fn viewThreadRow(self: *Workspace, c: *ui.Context, sys: design.System, room_id: 
         upper.end();
         if (!is_last) ui.div(c).w(1).grow().bg(tk.outline).end();
     }
-    const row = ui.div(c).row().w(0).grow().minW(0).hFull().px(8).gap(6).itemsCenter().rounded(sys.radius).control();
+    const row = ui.div(c).row().w(0).grow().minW(0).h(thread_row_height - 2).px(8).gap(6).itemsCenter().rounded(sys.radius).control();
     if (is_open) _ = row.bg(tk.surface_high);
     if (ui.dragging(c) == null) _ = row.hover(tk.surface_high);
     {
@@ -5932,7 +5939,7 @@ fn viewPages(
             strip.end();
         }
         if (self.rtc) |*host| {
-            if (host.viewDock(c, system, wallMs(io))) |id| {
+            if (host.viewDock(c, system, side_w, wallMs(io))) |id| {
                 self.goToRoom(id);
                 self.showCall(true);
                 c.changed = true;
