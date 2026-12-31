@@ -79,6 +79,16 @@ pub fn picture(self: *Avatars, c: *ui.Context, box: ui.Div, url: ?Text, side: f3
     return false;
 }
 
+/// The picture of a user for a notification, where nothing draws it. Loads it if it may.
+pub fn fetch(self: *Avatars, url: Text) union(enum) { none, loading, ready: ImageCache.Entry } {
+    const uri = matrix.MxcUri.parse(url) catch return .none;
+    var buffer: [512]u8 = undefined;
+    const key = std.fmt.bufPrint(&buffer, "avatar:{s}", .{uri.bytes}) catch return .none;
+    if (self.cache.entries.get(key)) |entry| return if (entry.bytes.len > 0) .{ .ready = entry } else .none;
+    if (self.load) self.request(uri, key);
+    return if (self.loading.count() > 0) .loading else .none;
+}
+
 /// A custom emoji or a sticker, whole, as large as fits into `w` and `h`. False while there is no
 /// picture to draw. `seen` is whether it is in view, and only then it loads.
 pub fn emote(self: *Avatars, c: *ui.Context, url: Text, w: f32, h: f32, seen: bool) bool {

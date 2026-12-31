@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Desktop notifications show at once. In a window that nobody looked at, they could wait for up to half a minute. If they may name the sender, the title is **name (room)** with the message below it, and on Linux the picture of the sender beside it.
 - Make your own emojis and stickers: **Settings → Emojis and stickers** has a page for each of the two, which shows only those and adds pictures from files as such. A picture can also be both. The settings of a room or a Space have the same page for its packs, for those whose role allows it. **Add emoji** and **Add sticker** in the picker lead there.
 - The packs of a Space can be used in its rooms.
 - The emojis that you use most come first in the picker and in the menu of a message, also after a restart and on your other devices.

@@ -17,6 +17,8 @@ pub const Notice = struct {
     /// Names are untrusted: bounded and without control characters.
     room: []u8 = &.{},
     sender: []u8 = &.{},
+    /// Address of the picture of the sender in the room, or empty.
+    avatar: []u8 = &.{},
     /// Plain text of the latest matching message, or empty. May be decrypted text.
     body: []u8 = &.{},
     count: u32 = 0,
@@ -26,6 +28,7 @@ pub const Notice = struct {
         gpa.free(self.room_id);
         gpa.free(self.room);
         gpa.free(self.sender);
+        gpa.free(self.avatar);
         gpa.free(self.body);
         self.* = undefined;
     }
@@ -147,7 +150,8 @@ pub fn collect(io: std.Io, update: *const matrix.SyncClient.Update, store: *cons
         defer name_arena.deinit();
         found.room = try plain(try Inbox.title(name_arena.allocator(), room, change.room_id), max_name_bytes);
         const sender = Inbox.string(latest, "sender") orelse "";
-        found.sender = try plain(try displayName(a, room, sender) orelse sender, max_name_bytes);
+        found.sender = try plain(try memberText(a, room, sender, "displayname") orelse sender, max_name_bytes);
+        found.avatar = try gpa.dupe(u8, try memberText(a, room, sender, "avatar_url") orelse "");
         if (Inbox.field(latest, "content")) |content| {
             found.body = try plain(try Inbox.contentPreview(a, content) orelse "", max_body_bytes);
         }
@@ -168,7 +172,7 @@ fn invite(a: std.mem.Allocator, change: matrix.SyncStore.RoomChange, room: *cons
     const match = matrix.push_rules.evaluate(ruleset, matrix.Event.fromValue(value) catch return null, context.context) orelse return null;
     if (!match.actions.notify()) return null;
 
-    const name = try displayName(a, room, sender) orelse sender;
+    const name = try memberText(a, room, sender, "displayname") orelse sender;
     const title = try Inbox.title(a, room, change.room_id);
     var notice: Notice = .{ .kind = .invite, .count = 1, .sound = match.actions.sound() != null };
     errdefer notice.deinit();
@@ -176,6 +180,7 @@ fn invite(a: std.mem.Allocator, change: matrix.SyncStore.RoomChange, room: *cons
     // A private chat has no name of its own.
     notice.room = try plain(if (std.mem.eql(u8, title, change.room_id)) name else title, max_name_bytes);
     notice.sender = try plain(name, max_name_bytes);
+    notice.avatar = try gpa.dupe(u8, try memberText(a, room, sender, "avatar_url") orelse "");
     return notice;
 }
 
@@ -204,10 +209,10 @@ fn parse(a: std.mem.Allocator, bytes: Text) !?Value {
     return doc.value;
 }
 
-fn displayName(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, user: Text) !?Text {
+fn memberText(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, user: Text, key: Text) !?Text {
     const raw = room.stateEvent("m.room.member", user) orelse return null;
     const event = try parse(a, raw.bytes) orelse return null;
-    return Inbox.string(Inbox.field(event, "content") orelse return null, "displayname");
+    return Inbox.string(Inbox.field(event, "content") orelse return null, key);
 }
 
 /// One bounded line: whitespace and control characters become single spaces, direction overrides

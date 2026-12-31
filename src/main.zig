@@ -895,8 +895,7 @@ pub const State = struct {
         self.settleLeaving(c);
 
         // Here, so that signing out still closes what is shown.
-        self.workspace.notifications.pump(self.io);
-        if (self.workspace.notifications.isBusy()) c.frameIn(0.05);
+        self.workspace.pumpNotifications(c, self.io);
     }
 
     pub fn draw(self: *State, c: *ui.Context) void {

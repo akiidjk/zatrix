@@ -1410,7 +1410,6 @@ pub const texts = .{
     .@"Show sender name" = "Mostra il nome del mittente",
     .@"Show message preview" = "Mostra l'anteprima del messaggio",
     .@"The system may store notification text, including text of encrypted messages." = "Il sistema può conservare il testo delle notifiche, incluso quello dei messaggi cifrati.",
-    .@"New message from Morgan" = "Nuovo messaggio da Morgan",
     .@"Choose for each room what notifies you." = "Scegli per ogni stanza che cosa ti avvisa.",
     .@"High contrast borders" = "Bordi ad alto contrasto",
     .@"Reduce motion" = "Riduci animazioni",

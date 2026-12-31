@@ -20,6 +20,15 @@ pub const Note = struct {
     replaces: u32 = 0,
     /// Asks the server for its message sound. False asks for silence.
     sound: bool = false,
+    /// Shown beside the text where the system takes pixels, which is only Linux.
+    picture: ?Picture = null,
+};
+
+pub const Picture = struct {
+    /// Four bytes per pixel without padding.
+    rgba: []const u8,
+    width: u32,
+    height: u32,
 };
 
 pub const Error = error{ Unavailable, Failed, OutOfMemory };
@@ -197,6 +206,7 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
         g_variant_new_variant: *const fn (value: ?*Variant) callconv(.c) ?*Variant,
         g_variant_new_dict_entry: *const fn (key: ?*Variant, value: ?*Variant) callconv(.c) ?*Variant,
         g_variant_new_array: *const fn (child: ?*anyopaque, children: [*]const ?*Variant, count: usize) callconv(.c) ?*Variant,
+        g_variant_new_from_data: *const fn (kind: *anyopaque, data: [*]const u8, size: usize, trusted: c_int, notify: ?*anyopaque, user_data: ?*anyopaque) callconv(.c) ?*Variant,
         g_variant_new_tuple: *const fn (children: [*]const ?*Variant, count: usize) callconv(.c) ?*Variant,
         g_variant_get_child_value: *const fn (value: *Variant, index: usize) callconv(.c) *Variant,
         g_variant_n_children: *const fn (value: *Variant) callconv(.c) usize,
@@ -315,6 +325,21 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
         return api.g_variant_new_dict_entry(api.g_variant_new_string(key), api.g_variant_new_variant(value));
     }
 
+    /// The structure `(iiibiiay)` of the specification.
+    fn imageHint(bytes_type: *anyopaque, picture: Picture) ?*Variant {
+        const fields = [_]?*Variant{
+            api.g_variant_new_int32(@intCast(picture.width)),
+            api.g_variant_new_int32(@intCast(picture.height)),
+            api.g_variant_new_int32(@intCast(picture.width * 4)),
+            api.g_variant_new_boolean(1),
+            api.g_variant_new_int32(8),
+            api.g_variant_new_int32(4),
+            // The call that reads it returns before the caller frees the pixels.
+            api.g_variant_new_from_data(bytes_type, picture.rgba.ptr, picture.rgba.len, 1, null, null),
+        };
+        return hint("image-data", api.g_variant_new_tuple(&fields, fields.len));
+    }
+
     fn freeText(text: [:0]u8) void {
         std.crypto.secureZero(u8, text);
         gpa.free(text);
@@ -337,10 +362,13 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
         defer api.g_variant_type_free(entry_type);
         // Made only if they are used, as the array is what frees them.
         const actions: [2]?*Variant = if (can.actions) .{ api.g_variant_new_string(default_action), api.g_variant_new_string("Open") } else @splat(null);
+        const bytes_type = api.g_variant_type_new("ay") orelse return error.Failed;
+        defer api.g_variant_type_free(bytes_type);
         const hints = [_]?*Variant{
             hint("category", api.g_variant_new_string("im.received")),
             hint("desktop-entry", api.g_variant_new_string(@import("app_id.zig").id)),
             if (note.sound) hint("sound-name", api.g_variant_new_string("message-new-instant")) else hint("suppress-sound", api.g_variant_new_boolean(1)),
+            if (note.picture) |picture| imageHint(bytes_type, picture) else null,
         };
         const arguments = [_]?*Variant{
             api.g_variant_new_string("Zatrix"),
@@ -349,7 +377,7 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
             api.g_variant_new_string(summary),
             api.g_variant_new_string(body),
             api.g_variant_new_array(string_type, &actions, if (can.actions) actions.len else 0),
-            api.g_variant_new_array(entry_type, &hints, hints.len),
+            api.g_variant_new_array(entry_type, &hints, if (note.picture == null) hints.len - 1 else hints.len),
             // The default of the server.
             api.g_variant_new_int32(-1),
         };
@@ -383,7 +411,7 @@ const Freedesktop = if (builtin.os.tag == .linux) struct {
 
 /// Records what would be shown, for tests. Never reaches the desktop.
 pub const Fake = struct {
-    pub const Shown = struct { summary: []u8, body: []u8, replaces: u32, sound: bool, id: u32 };
+    pub const Shown = struct { summary: []u8, body: []u8, replaces: u32, sound: bool, id: u32, picture: ?[]u8 = null };
 
     mutex: std.Io.Mutex = .init,
     shown: std.ArrayList(Shown) = .empty,
@@ -410,6 +438,7 @@ pub const Fake = struct {
         for (self.shown.items) |item| {
             gpa.free(item.summary);
             gpa.free(item.body);
+            if (item.picture) |rgba| gpa.free(rgba);
         }
         self.shown.deinit(gpa);
         self.closed.deinit(gpa);
@@ -431,6 +460,7 @@ pub const Fake = struct {
             .replaces = note.replaces,
             .sound = note.sound,
             .id = id,
+            .picture = if (note.picture) |picture| try gpa.dupe(u8, picture.rgba) else null,
         });
         return id;
     }
