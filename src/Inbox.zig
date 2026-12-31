@@ -256,6 +256,8 @@ pub const Message = struct {
     msgtype: ?Text = null,
     /// Its author wanted no formatting, so Markdown in the body stays as written.
     literal: bool = false,
+    /// It is the name of a thread that `sender` began with it.
+    starts_thread: bool = false,
     /// `m.mentions` of the displayed content, which an edit has to keep.
     mentions: []const Text = &.{},
     mentions_room: bool = false,
@@ -281,8 +283,34 @@ pub const Message = struct {
         return self.delivery == .synced and self.event_id != null and self.pin == null and self.call == null;
     }
 
+    /// How the HTML of a thread's name starts. Matrix has no names for threads, and other apps show it as
+    /// a bold text.
+    const thread_mark = "<strong data-zatrix-thread>";
+
+    /// The HTML for a text that names a new thread.
+    pub fn threadHtml(a: std.mem.Allocator, name: Text) error{OutOfMemory}!Text {
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, thread_mark);
+        for (name) |byte| switch (byte) {
+            '<' => try out.appendSlice(a, "&lt;"),
+            '>' => try out.appendSlice(a, "&gt;"),
+            '&' => try out.appendSlice(a, "&amp;"),
+            '"' => try out.appendSlice(a, "&quot;"),
+            else => try out.append(a, byte),
+        };
+        try out.appendSlice(a, "</strong>");
+        return out.items;
+    }
+
     /// Takes over what the HTML adds to the body.
     pub fn setHtml(self: *Message, a: std.mem.Allocator, html: Text) error{OutOfMemory}!void {
+        // Only with nothing else in it, or it would hide that.
+        const is_text = self.media == null and std.mem.eql(u8, self.msgtype orelse "m.text", "m.text");
+        if (is_text and std.mem.startsWith(u8, html, thread_mark) and std.mem.eql(u8, html, try threadHtml(a, self.body))) {
+            self.starts_thread = true;
+            self.literal = true;
+            return;
+        }
         self.literal = Markdown.isLiteral(html);
         self.segments = try Spoilers.parse(a, html);
         // Shown as they are, spoilers would hide nothing.
@@ -3380,6 +3408,8 @@ pub const Reader = struct {
                 }
                 msg.thread_reply_count = rel_view.threadCount(row.event_id);
             }
+            // What answers another message is no root.
+            if (msg.has_rel_type or msg.reply_to != null) msg.starts_thread = false;
             try list.append(a, msg);
         }
         if (list.items.len > 0) list.items[list.items.len - 1].covers = covers.items;

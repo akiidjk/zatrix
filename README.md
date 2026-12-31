@@ -66,7 +66,7 @@ Zatrix ships with three built-in presets — **Mono** (dark monochrome, default)
 | `Ctrl+Shift+P` | Command palette |
 | `Ctrl+F` | Find in the open conversation, or search messages elsewhere |
 | `Ctrl+Shift+F` | Focus the room filter |
-| `Ctrl+Shift+L` / `Ctrl+Shift+S` | Show or hide the room list / the side panel |
+| `Ctrl+Shift+L` / `Ctrl+Shift+B` | Show or hide the room list / the side panel |
 | `Ctrl+U` / `Ctrl+Shift+T` / `Ctrl+P` | Members / threads / pinned messages |
 | `Ctrl+E` / `Ctrl+O` | Insert an emoji / attach a photo or video |
 | `Ctrl+Shift+R` | Mark the room as read |

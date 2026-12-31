@@ -26,7 +26,8 @@ pub fn label(os: Os, comptime keys: Text) Text {
 }
 
 /// What a combination with the main modifier does from everywhere, beside the ones that `Workspace`
-/// knows for itself. Ctrl+Shift with D, I or U belongs to GTK or the input method on Linux.
+/// knows for itself. Ctrl+Shift with D, I or U belongs to GTK or the input method on Linux, and with A, D
+/// or S desktops like Hyprland use it for media.
 pub const Action = enum {
     room_list,
     side_panel,
@@ -61,7 +62,7 @@ pub const Action = enum {
     fn combination(self: Action) Text {
         return switch (self) {
             .room_list => "Shift+L",
-            .side_panel => "Shift+S",
+            .side_panel => "Shift+B",
             .members => "U",
             .threads => "Shift+T",
             .pinned => "P",

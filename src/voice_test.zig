@@ -235,7 +235,7 @@ test "a recording stays with its room, and Cancel or signing out drops it" {
         t.settle(0.05);
         t.settle(0.05);
         try expect(ws.staged_attachment.?.voice != null and ws.voices.kept.items.len == 0);
-        try t.clickText("Remove");
+        try press(t, "Remove");
         t.settle(0.05);
         try expect(ws.staged_attachment == null);
     }
@@ -309,7 +309,7 @@ test "the microphone is off as soon as nothing shows that it is on" {
     app.frame();
     // What was said is still there.
     try expect(ws.staged_attachment.?.voice != null);
-    try t.clickText("Remove");
+    try press(t, "Remove");
     t.settle(0.05);
 
     // A picture over the window hides the composer, which is still drawn.
@@ -321,7 +321,7 @@ test "the microphone is off as soon as nothing shows that it is on" {
     ws.picture_viewer.shown = null;
     try waitEnd(t, ws);
     try expect(ws.staged_attachment.?.voice != null);
-    try t.clickText("Remove");
+    try press(t, "Remove");
     t.settle(0.05);
 
     // Without any room left.
@@ -426,7 +426,7 @@ test "neither a file nor another recording replaces a voice message" {
     try expect(ws.voices.recorder == null and ws.staged_attachment.?.voice != null);
     try expect(t.hasText("Send or remove the voice message first."));
     // Nor does a recording replace a file.
-    try t.clickText("Remove");
+    try press(t, "Remove");
     t.settle(0.05);
     try expect(ws.stageAttachment(io, path));
     app.frame();

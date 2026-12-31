@@ -121,7 +121,8 @@ test "the list stops at its end and keeps the glow there" {
     // Low priority is the last one, and there only for the drag.
     const heading = try stage.place("Low priority");
     const mark = stage.glow() orelse return error.NoGlow;
-    try expect(mark.contains(.{ .x = heading.x, .y = heading.y + 2 }) and mark.h < 40);
+    // The heading and the line that says that it is empty.
+    try expect(mark.contains(.{ .x = heading.x, .y = heading.y + 2 }) and mark.h < 70);
     for (0..10) |_| {
         t.frame();
         try std.testing.expectEqual(mark, stage.glow() orelse return error.NoGlow);
@@ -134,6 +135,8 @@ test "sections that are there for a drag only do not move the rows in view" {
     defer stage.deinit();
     const t = &stage.window.tester;
     for (stage.rooms) |*room| room.favourite = false;
+    // Only in the whole list they are always there.
+    stage.window.ws.room_filter = .rooms;
     // Under the pointer a row has more in it, and still needs room for the whole name in any font.
     stage.window.ws.settings.sidebars.list = 480;
     stage.window.frame();

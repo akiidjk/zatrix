@@ -167,7 +167,7 @@ pub fn stored(self: *Echoes, request_id: u64, shown_room: ?Text, next_read: u64)
     }
 }
 
-pub const Refused = struct { room: []u8, body: []u8 };
+pub const Refused = struct { room: []u8, body: []u8, transaction_id: [32]u8 };
 
 /// Takes back the text of a failed request, or the newest if `request_id` is null. The caller frees it.
 pub fn refused(self: *Echoes, request_id: ?u64) ?Refused {
@@ -178,10 +178,10 @@ pub fn refused(self: *Echoes, request_id: ?u64) ?Refused {
         if (request_id) |id| if (s.request_id != id) continue;
         if (s.in_read != null) continue;
         _ = self.sent.orderedRemove(index);
-        const typed = s.typed orelse return .{ .room = s.room, .body = s.body };
-        wipe(s.body);
         if (s.html) |html| wipe(html);
-        return .{ .room = s.room, .body = typed };
+        const typed = s.typed orelse return .{ .room = s.room, .body = s.body, .transaction_id = s.transaction_id };
+        wipe(s.body);
+        return .{ .room = s.room, .body = typed, .transaction_id = s.transaction_id };
     }
     return null;
 }

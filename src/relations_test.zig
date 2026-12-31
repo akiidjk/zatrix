@@ -140,9 +140,29 @@ pub const App = struct {
         self.frame();
     }
 
+    /// Where the message says this. The list of rooms says it too, for a thread that it started.
+    fn place(self: *App, body: Text) ?ui.Rect {
+        next: for (self.tester.ctx.nodes.items) |node| {
+            if (node.content != .text or !std.mem.eql(u8, node.content.text.str, body)) continue;
+            for (self.tester.ctx.a11y_items.items) |item| {
+                if (!std.mem.startsWith(u8, item.label, "Thread ") or !std.mem.eql(u8, item.label["Thread ".len..], body)) continue;
+                const row = self.tester.ctx.rects.get(item.id) orelse continue;
+                if (row.contains(.{ .x = node.rect.x + node.rect.w / 2, .y = node.rect.y + node.rect.h / 2 })) continue :next;
+            }
+            return node.rect;
+        }
+        return null;
+    }
+
+    pub fn hover(self: *App, body: Text) !void {
+        const at = self.place(body) orelse return error.MissingMessage;
+        self.tester.moveTo(at.x + at.w / 2, at.y + at.h / 2);
+        self.frame();
+    }
+
     /// The actions button of the message whose text is `body`. Only the keyboard makes it visible.
     pub fn trigger(self: *App, body: Text) !ui.Rect {
-        const at = self.tester.findText(body) orelse return error.MissingMessage;
+        const at = self.place(body) orelse return error.MissingMessage;
         var best: ?ui.Rect = null;
         for (self.tester.ctx.a11y_items.items) |item| {
             if (!std.mem.eql(u8, item.label, "Message actions")) continue;
@@ -178,6 +198,12 @@ pub const App = struct {
         return null;
     }
 
+    pub fn press(self: *App, label: Text) !void {
+        const at = self.tool(label) orelse return error.MissingButton;
+        self.tester.click(at.x + at.w / 2, at.y + at.h / 2);
+        self.frame();
+    }
+
     /// The look of the button with this name.
     pub fn styleOf(self: *App, label: Text) !@TypeOf(self.tester.ctx.nodes.items[0].style) {
         for (self.tester.ctx.a11y_items.items) |item| {
@@ -188,8 +214,7 @@ pub const App = struct {
     }
 
     pub fn useTool(self: *App, body: Text, label: Text) !void {
-        try self.tester.hoverText(body);
-        self.frame();
+        try self.hover(body);
         const rect = self.tool(label) orelse return error.MissingTool;
         self.tester.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
         self.frame();
@@ -800,7 +825,7 @@ test "a failed thread message offers Retry, also where its thread is not shown" 
         defer app.deinit();
         app.hub.fault = .{ .match = "/send/m.room.message/", .status = "502 Bad Gateway" };
         try app.act("from bob", "Create thread");
-        if (width > 1000) try app.waitText("No replies loaded.");
+        if (width > 1000) try app.waitText("No replies yet");
         app.enter("lost");
         try app.waitText("Could not send to thread: server error");
         try std.testing.expectEqual(1, app.shown("Could not send to thread: server error"));
@@ -894,7 +919,7 @@ test "a thread starts from a message, and the panel composer writes into it" {
     defer app.deinit();
     app.draft(plain).set("room draft");
     try app.act("from bob", "Create thread");
-    try app.waitText("No replies loaded.");
+    try app.waitText("No replies yet");
     app.enter("first");
     const first = try app.sent(2);
     try App.expectContains(first, "\"rel_type\":\"m.thread\",\"event_id\":\"$event0\",\"is_falling_back\":true,\"m.in_reply_to\":{\"event_id\":\"$event0\"}");
@@ -920,7 +945,7 @@ test "with the thread panel open, Escape closes only the suggestions of the room
     try app.start(1160);
     defer app.deinit();
     try app.act("from bob", "Create thread");
-    try app.waitText("No replies loaded.");
+    try app.waitText("No replies yet");
     const workspace = &app.state.workspace;
     app.draft(plain).focus();
     app.frame();
@@ -1388,12 +1413,14 @@ test "a room whose history shows nothing does not load all of it at once" {
 
 /// Where the character at `at` of a message begins. In the thread panel, if asked for.
 fn charAt(app: *App, body: Text, size: f32, at: usize, in_panel: bool) !ui.Point {
+    var found: ?ui.Point = null;
     for (app.tester.ctx.nodes.items) |node| {
         if (node.content != .text or !std.mem.eql(u8, node.content.text.str, body)) continue;
         if ((node.rect.x > 780) != in_panel) continue;
-        return .{ .x = node.rect.x + app.tester.ctx.text.caretX(body, .{ .size = size }, at), .y = node.rect.y + 6 };
+        // Below the header of the panel, which says the same.
+        found = .{ .x = node.rect.x + app.tester.ctx.text.caretX(body, .{ .size = size }, at), .y = node.rect.y + 6 };
     }
-    return error.MissingMessage;
+    return found orelse error.MissingMessage;
 }
 
 test "message text is selected by a drag or a double-click and copied, in the room and in a thread" {
@@ -1410,7 +1437,7 @@ test "message text is selected by a drag or a double-click and copied, in the ro
     for ([_]bool{ false, true }) |in_panel| {
         if (in_panel) {
             try app.act(body, "Create thread");
-            try app.waitText("No replies loaded.");
+            try app.waitText("No replies yet");
         }
         const size: f32 = if (in_panel) 12 else 14;
         const from = try charAt(&app, body, size, word, in_panel);
@@ -1835,7 +1862,7 @@ test "a picture that still loads is sent once it has, with its size, and only on
         const done = try stageSlow(&app, path);
         write(&app, "a caption");
         try app.click("Send");
-        try std.testing.expect(app.tester.hasText(waiting_picture) and !app.tester.hasText("Remove"));
+        try std.testing.expect(app.tester.hasText(waiting_picture) and app.tool("Remove") == null);
         try app.click("Send");
         try std.testing.expect(workspace.staged_attachment != null);
         try std.testing.expectEqualStrings("", app.draft(plain).text());
@@ -1936,13 +1963,13 @@ test "a picture that waits to be sent can be canceled or fail, and its text come
     const done = try stageSlow(&app, path);
     write(&app, "a caption");
     try app.click("Send");
-    try app.click("Cancel sending");
+    try app.press("Cancel sending");
     try std.testing.expectEqualStrings("a caption", app.draft(plain).text());
-    try std.testing.expect(app.tester.hasText("Remove") and !app.tester.hasText(waiting_picture));
+    try std.testing.expect(app.tool("Remove") != null and !app.tester.hasText(waiting_picture));
 
     try app.click("Send");
     write(&app, "newer");
-    try app.click("Cancel sending");
+    try app.press("Cancel sending");
     try std.testing.expectEqualStrings("newer", app.draft(plain).text());
     try std.testing.expect(app.tester.containsText("a caption"));
     // The newer text was not written for the picture.
@@ -1956,7 +1983,7 @@ test "a picture that waits to be sent can be canceled or fail, and its text come
     // An answer must not take it over either.
     try app.click("Send");
     try app.useTool("from bob", "Reply to message");
-    try app.click("Cancel sending");
+    try app.press("Cancel sending");
     try std.testing.expectEqualStrings("", app.draft(plain).text());
     app.tester.key(.escape);
     _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
@@ -1994,7 +2021,7 @@ test "an attachment goes with its Remove button, its room and the session" {
         app.frame();
         try std.testing.expect(workspace.staged_attachment != null);
         switch (way) {
-            0 => try app.click("Remove"),
+            0 => try app.press("Remove"),
             1 => {
                 // The room that is open already keeps it.
                 try app.open(plain);
@@ -2010,4 +2037,19 @@ test "an attachment goes with its Remove button, its room and the session" {
         app.frame();
         try std.testing.expect(!app.tester.hasText("image.png"));
     }
+}
+
+test "a reply says over its header what it answers, and a click goes there" {
+    var app: App = undefined;
+    try app.start(1160);
+    defer app.deinit();
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"in between\"}");
+    try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"the reply\",\"m.relates_to\":{\"m.in_reply_to\":{\"event_id\":\"$event0\"}}}");
+    try app.waitText("the reply");
+    const line = app.tool("Answer to " ++ bob ++ ": from bob") orelse return error.MissingLine;
+    const reply = app.place("the reply").?;
+    try std.testing.expect(line.y + line.h <= reply.y - 20 and line.x == reply.x);
+    app.tester.click(line.x + 30, line.y + line.h / 2);
+    app.frame();
+    try std.testing.expect(app.state.workspace.search.isTarget("$event0"));
 }

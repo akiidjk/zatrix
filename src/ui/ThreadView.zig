@@ -13,6 +13,8 @@ const LinkPreviews = @import("LinkPreviews.zig");
 const Markdown = @import("../client/Markdown.zig");
 const MediaContent = @import("matrix").media_events.MediaContent;
 const Workspace = @import("../Workspace.zig");
+const ReplyLine = @import("ReplyLine.zig");
+const session_mod = @import("../session.zig");
 const ThreadView = @This();
 
 pub const Reply = struct {
@@ -31,6 +33,8 @@ pub const Reply = struct {
     rich: []const Markdown.Block = &.{},
     spoilers: MessageText.Spoilers = .{},
     card: ?struct { message: Inbox.Message, actions: ?*MessageActions } = null,
+    /// Of a real message, for what is wrong with it.
+    message: ?Inbox.Message = null,
 };
 
 /// What a signed-in thread panel can do.
@@ -43,15 +47,21 @@ pub const Live = struct {
     /// Composer text of the open thread.
     draft: ?*ui.TextBuffer = null,
     draft_key: []const u8 = "",
+    /// Whether the room has messages before the loaded ones that can be asked for.
+    can_load: bool = false,
 };
 
 pub const Action = union(enum) {
     none,
     select_thread: []const u8,
-    /// Show the form for a thread with a new first message.
+    /// Show the form for a new thread.
     begin,
-    /// Send this as the first message of a thread.
-    create: []const u8,
+    /// Start a thread with the name and the first message of the form.
+    create,
+    /// Load earlier messages of the room, where the rest of the thread is.
+    load_earlier,
+    /// Go to this message.
+    jump: []const u8,
     back_to_list,
     save: MediaContent,
 };
@@ -60,8 +70,10 @@ draft: ui.TextBuffer = .{},
 local_replies: std.ArrayList([]u8) = .empty,
 /// The form for a new thread shows in place of the list.
 is_creating: bool = false,
-/// Its first message, on its way to the server.
-first: ?[32]u8 = null,
+/// What the user calls it.
+name: ui.TextBuffer = .{},
+/// The message with its name, on its way to the server. The first answer waits in the draft for it.
+first: ?First = null,
 create_failed: bool = false,
 /// Up to where the user has seen each thread, by the hash of its root, and each room when it first
 /// opened, by that of its ID.
@@ -73,6 +85,55 @@ room: u64 = 0,
 now: []const Thread = &.{},
 /// As of the last frame, for what is drawn before the messages.
 has_unread: bool = false,
+recent: Recent = .{},
+/// The answer in the open thread to go to, by the hash of its ID, and the one that was gone to.
+wanted: ?u64 = null,
+marked: ?u64 = null,
+
+/// The user can leave the room and come back while it is on its way.
+/// ponytail: one at a time. With another one the first message of the earlier one stays a draft.
+const First = struct { room: u64, transaction_id: [32]u8, name: u64, after: i64 };
+
+/// The newest threads of the open room for the list of rooms.
+pub const Recent = struct {
+    pub const max = 5;
+    pub const Item = struct { root_id: []const u8, title: []const u8, unread: usize };
+
+    arena: std.heap.ArenaAllocator = .init(session_mod.zeroing_gpa),
+    room_id: []const u8 = "",
+    items: []const Item = &.{},
+
+    pub fn of(self: *const Recent, room_id: []const u8) []const Item {
+        return if (std.mem.eql(u8, self.room_id, room_id)) self.items else &.{};
+    }
+
+    fn clear(self: *Recent) void {
+        self.room_id = "";
+        self.items = &.{};
+        _ = self.arena.reset(.free_all);
+    }
+
+    fn isSame(self: *const Recent, room_id: []const u8, items: []const Item) bool {
+        if (!std.mem.eql(u8, self.room_id, room_id) or self.items.len != items.len) return false;
+        for (self.items, items) |a, b| {
+            if (a.unread != b.unread or !std.mem.eql(u8, a.root_id, b.root_id) or !std.mem.eql(u8, a.title, b.title)) return false;
+        }
+        return true;
+    }
+
+    /// True if that is something new.
+    fn set(self: *Recent, room_id: []const u8, items: []const Item) error{OutOfMemory}!bool {
+        if (self.isSame(room_id, items)) return false;
+        self.clear();
+        errdefer self.clear();
+        const a = self.arena.allocator();
+        const kept = try a.alloc(Item, items.len);
+        for (kept, items) |*to, item| to.* = .{ .root_id = try a.dupe(u8, item.root_id), .title = try a.dupe(u8, item.title), .unread = item.unread };
+        self.room_id = try a.dupe(u8, room_id);
+        self.items = kept;
+        return true;
+    }
+};
 
 /// A thread as far as its messages are loaded.
 pub const Thread = struct {
@@ -97,7 +158,7 @@ pub fn collect(self: *const ThreadView, a: std.mem.Allocator, messages: []const 
     }
     for (messages) |m| {
         const id = m.event_id orelse continue;
-        const thread = found.getPtr(id) orelse if (m.thread_reply_count > 0) (try found.getOrPutValue(a, id, .{ .root_id = id })).value_ptr else continue;
+        const thread = found.getPtr(id) orelse if (m.thread_reply_count > 0 or m.starts_thread and !m.redacted) (try found.getOrPutValue(a, id, .{ .root_id = id })).value_ptr else continue;
         thread.root = m;
         thread.count = @max(thread.count, m.thread_reply_count);
     }
@@ -105,13 +166,36 @@ pub fn collect(self: *const ThreadView, a: std.mem.Allocator, messages: []const 
     return found.values();
 }
 
-pub fn update(self: *ThreadView, c: *ui.Context, messages: []const Inbox.Message, me: []const u8) void {
+pub fn update(self: *ThreadView, c: *ui.Context, sys: design.System, messages: []const Inbox.Message, me: []const u8, room_id: []const u8) void {
     self.now = self.collect(c.alloc(), messages, me) catch &.{};
     const has_unread = for (self.now) |thread| {
         if (thread.unread > 0) break true;
     } else false;
     if (has_unread != self.has_unread) c.changed = true;
     self.has_unread = has_unread;
+    var items: [Recent.max]Recent.Item = undefined;
+    const count = @min(items.len, self.now.len);
+    for (items[0..count], self.now[0..count]) |*item, thread| item.* = .{ .root_id = thread.root_id, .title = title(c, sys, thread), .unread = thread.unread };
+    if (self.recent.set(room_id, items[0..count]) catch false) c.changed = true;
+}
+
+/// The start of its first message, which is its name if it was given one.
+fn title(c: *ui.Context, sys: design.System, thread: Thread) []const u8 {
+    const root = thread.root orelse return sys.t("Thread of an older message");
+    const text = design.clipTo(std.mem.trim(u8, root.preview(c.alloc()), " \t\r\n"), max_name);
+    return if (text.len > 0) text else sys.t("Thread");
+}
+
+/// In bytes.
+const max_name = 100;
+
+/// What the form says, or else how the first message starts.
+pub fn nameFor(self: *const ThreadView, text: []const u8) []const u8 {
+    for ([_][]const u8{ self.name.text(), text }) |from| {
+        const name = design.clipTo(std.mem.trim(u8, from, " \t\r\n"), max_name);
+        if (name.len > 0) return name;
+    }
+    return "";
 }
 
 /// The thread that `m` started, if it did.
@@ -150,36 +234,69 @@ pub fn see(self: *ThreadView, allocator: std.mem.Allocator, messages: []const In
 }
 
 /// Shows the list, or the form for a new thread.
+/// One that is on its way goes on.
 pub fn restart(self: *ThreadView, is_creating: bool) void {
     self.is_creating = is_creating;
-    self.first = null;
     self.create_failed = false;
 }
 
 pub fn roomChanged(self: *ThreadView) void {
     self.restart(false);
+    self.name.set("");
+    self.recent.clear();
+    self.room = 0;
+    self.wanted = null;
+    self.marked = null;
     self.has_unread = false;
 }
 
-/// The root of the new thread, once the server has its first message. Then the form is done.
-pub fn created(self: *ThreadView, messages: []const Inbox.Message) ?[]const u8 {
-    const sent = self.first orelse return null;
+pub const Started = union(enum) {
+    waiting,
+    /// The message with this transaction ID did not go out.
+    failed: [32]u8,
+    root: []const u8,
+};
+
+/// What became of a new thread. It can begin once the server has its name.
+pub fn started(self: *ThreadView, messages: []const Inbox.Message, me: []const u8, room_id: []const u8) Started {
+    const sent = self.first orelse return .waiting;
+    if (sent.room != hashOf(me, room_id)) return .waiting;
+    self.room = sent.room;
     const m = for (messages) |m| {
-        if (std.mem.eql(u8, m.transaction_id orelse continue, &sent)) break m;
-    } else {
-        // The outbox refused it.
-        self.first = null;
-        self.create_failed = true;
-        return null;
-    };
+        if (std.mem.eql(u8, m.transaction_id orelse continue, &sent.transaction_id)) break m;
+    } else for (messages) |m| {
+        // Not every server tells which transaction it was. An older one can have the same name.
+        if (!m.starts_thread or m.transaction_id != null or (m.position orelse continue) <= sent.after) continue;
+        if (std.mem.eql(u8, m.sender, me) and hashOf("", m.body) == sent.name) break m;
+    } else return .waiting;
     if (m.delivery == .failed) {
-        self.first = null;
-        self.create_failed = true;
-        return null;
+        _ = self.refused(sent.transaction_id, m.body);
+        return .{ .failed = sent.transaction_id };
     }
-    const root = m.event_id orelse return null;
-    self.restart(false);
-    return root;
+    const root = m.event_id orelse return .waiting;
+    self.first = null;
+    return .{ .root = root };
+}
+
+/// Notes the message with the name of a new thread, which was just sent after `messages`.
+pub fn expect(self: *ThreadView, messages: []const Inbox.Message, me: []const u8, room_id: []const u8, transaction_id: [32]u8, name: []const u8) void {
+    var after: i64 = std.math.minInt(i64);
+    for (messages) |m| after = @max(after, m.position orelse continue);
+    self.first = .{ .room = hashOf(me, room_id), .transaction_id = transaction_id, .name = hashOf("", name), .after = after };
+}
+
+/// Puts a name that did not go out back into the form. False if it is some other message.
+pub fn refused(self: *ThreadView, transaction_id: [32]u8, name: []const u8) bool {
+    const sent = self.first orelse return false;
+    if (!std.mem.eql(u8, &sent.transaction_id, &transaction_id)) return false;
+    self.first = null;
+    // Another room has its own form.
+    if (sent.room == self.room) {
+        self.name.set(name);
+        self.is_creating = true;
+        self.create_failed = true;
+    }
+    return true;
 }
 
 pub const sample_root: Reply = .{
@@ -200,6 +317,8 @@ pub fn deinit(self: *ThreadView, allocator: std.mem.Allocator) void {
     self.local_replies.deinit(allocator);
     self.seen.deinit(allocator);
     self.draft.deinit();
+    self.name.deinit();
+    self.recent.arena.deinit();
 }
 
 pub fn reset(self: *ThreadView, allocator: std.mem.Allocator) void {
@@ -314,61 +433,67 @@ fn viewLive(
         defer if (actions) |a| {
             a.env.?.panel_root = null;
         };
+        const thread: Thread = for (self.now) |known| {
+            if (std.mem.eql(u8, known.root_id, root_id)) break known;
+        } else .{ .root_id = root_id, .root = for (messages) |m| {
+            if (std.mem.eql(u8, m.event_id orelse continue, root_id)) break m;
+        } else null };
         {
             const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
+            defer hdr.end();
             if (ui.button(c, sys.t("All threads"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
                 action = .back_to_list;
             }
-            ui.text(c, sys.fmt(c, "Thread in {s}", .{room_title}), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-            hdr.end();
+            design.icon(c, .forum, 14, tk.on_surface_variant);
+            const name = ui.div(c).row().w(0).grow().minW(0);
+            defer name.end();
+            ui.text(c, title(c, sys, thread), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
         }
         design.hLine(c, tk.outline_variant);
 
-        // Root message card
         {
-            const root_box = ui.div(c).column().wFull().p(12).gap(6).bg(tk.surface);
-            var root_msg: ?Inbox.Message = null;
-            for (messages) |m| {
-                if (m.event_id) |eid| {
-                    if (std.mem.eql(u8, eid, root_id)) {
-                        root_msg = m;
-                        break;
-                    }
-                }
-            }
-            if (root_msg) |rm| {
-                ui.key(c, "thread-root");
-                if (renderLiveMessage(c, sys, rm, live, null)) action = .{ .save = rm.media.? };
-            } else {
-                ui.text(c, root_id, .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-                ui.text(c, sys.t("The first message of this thread is not loaded."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
-            }
-            root_box.end();
-        }
-        design.hLine(c, tk.outline_variant);
-
-        // Replies stream
-        {
-            var reply_count: usize = 0;
-            for (messages) |m| {
-                if (m.thread_root_id) |rid| {
-                    if (std.mem.eql(u8, rid, root_id)) reply_count += 1;
-                }
-            }
             ui.key(c, c.print("live-thread:{s}", .{root_id}));
             const stream = ui.div(c).column().wFull().grow().scrollY().p(12).gap(12);
-            ui.text(c, sys.count(c, reply_count, "1 reply", "{d} replies"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant });
-            if (reply_count == 0) {
-                ui.text(c, sys.t("No replies loaded."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
-            } else {
-                for (messages, 0..) |m, idx| {
-                    const rid = m.thread_root_id orelse continue;
-                    if (!std.mem.eql(u8, rid, root_id)) continue;
-                    ui.key(c, c.print("tmsg:{d}", .{idx}));
-                    if (renderLiveMessage(c, sys, m, live, if (c.rects.get(c.node(stream.index).id)) |r| r.y else null)) action = .{ .save = m.media.? };
-                }
+            defer stream.end();
+            // The newest answer is in view, as in a room.
+            c.node(stream.index).style.follow_end = true;
+            const top: ?f32 = if (c.rects.get(stream.id())) |r| r.y else null;
+            var loaded: usize = 0;
+            for (messages) |m| loaded += @intFromBool(std.mem.eql(u8, m.thread_root_id orelse continue, root_id));
+            if (thread.root) |root| {
+                ui.key(c, "thread-root");
+                const box = c.nodes.items.len;
+                action = renderLiveMessage(c, sys, root, live, top) orelse action;
+                self.goTo(c, sys, stream, @intCast(box), root);
+            } else ui.text(c, sys.t("The first message of this thread is not loaded."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
+            const line = ui.div(c).row().wFull().itemsCenter().gap(8);
+            ui.text(c, if (thread.count == 0) sys.t("No replies yet") else sys.count(c, thread.count, "1 reply", "{d} replies"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant });
+            const rule = ui.div(c).column().grow();
+            design.hLine(c, tk.outline_variant);
+            rule.end();
+            line.end();
+            const is_part = thread.root == null or loaded < thread.count;
+            if (is_part and live != null and live.?.can_load and design.link(c, sys, sys.t("Load earlier messages"))) action = .load_earlier;
+            for (messages, 0..) |m, idx| {
+                if (!std.mem.eql(u8, m.thread_root_id orelse continue, root_id)) continue;
+                if (m.transaction_id orelse m.event_id) |id| ui.key(c, c.print("tmsg:{s}", .{id})) else ui.key(c, c.print("tmsg:{d}", .{idx}));
+                const box = c.nodes.items.len;
+                action = renderLiveMessage(c, sys, m, live, top) orelse action;
+                self.goTo(c, sys, stream, @intCast(box), m);
             }
-            stream.end();
+            if (action == .jump) {
+                // One that is not loaded yet is gone to once it is.
+                self.wanted = hashOf("", action.jump);
+                self.marked = self.wanted;
+                c.changed = true;
+            }
+            if (action == .jump) for (messages) |m| {
+                const id = m.event_id orelse continue;
+                if (!std.mem.eql(u8, id, action.jump)) continue;
+                if (!std.mem.eql(u8, id, root_id) and !std.mem.eql(u8, m.thread_root_id orelse "", root_id)) break;
+                action = .none;
+                break;
+            };
         }
 
         design.hLine(c, tk.outline_variant);
@@ -382,16 +507,15 @@ fn viewLive(
     {
         const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
         design.icon(c, .forum, 14, tk.on_surface_variant);
-        const title = ui.div(c).row().grow().minW(0);
+        const name = ui.div(c).row().grow().minW(0);
         ui.text(c, sys.fmt(c, "Threads in {s}", .{room_title}), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        title.end();
+        name.end();
         if (can_begin and design.iconButton(c, "thread-new", .plus, false, sys, sys.t("Create thread"))) action = .begin;
         hdr.end();
     }
     design.hLine(c, tk.outline_variant);
 
-    const threads = self.now;
-    if (threads.len == 0) {
+    if (self.now.len == 0) {
         const empty = ui.div(c).column().wFull().grow().p(20).itemsCenter().justifyCenter().gap(8);
         design.icon(c, .forum, 22, tk.on_surface_variant);
         ui.text(c, sys.t("No threads yet"), .{ .size = sys.size(.message), .weight = .semibold });
@@ -403,31 +527,44 @@ fn viewLive(
     }
 
     ui.key(c, "live-thread-list");
-    const list = ui.div(c).column().wFull().grow().scrollY().p(12).gap(8);
+    const list = ui.div(c).column().wFull().grow().scrollY().p(8).gap(2);
     defer list.end();
     const members: []const Inbox.RoomMember = if (live) |l| l.actions.env.?.members else &.{};
-    for (threads) |thread| {
+    for (self.now) |thread| {
         ui.key(c, c.print("thread:{s}", .{thread.root_id}));
-        const card = design.sectionCard(c, sys);
-        defer card.end();
+        const row = ui.div(c).column().wFull().px(10).py(8).gap(3).rounded(sys.radius).hover(tk.surface_high).control();
+        const name = title(c, sys, thread);
         {
-            const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
+            const top = ui.div(c).row().wFull().itemsCenter().gap(6);
             defer top.end();
-            ui.text(c, if (thread.root) |root| design.personName(c, members, root.sender) else sys.t("Thread of an older message"), .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
+            design.icon(c, .forum, 13, tk.on_surface_variant);
+            const box = ui.div(c).row().w(0).grow().minW(0);
+            ui.text(c, name, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
+            box.end();
             if (thread.unread > 0) design.statusChip(c, sys, sys.fmt(c, "{d} new", .{thread.unread}), .info);
         }
-        if (thread.root) |root| {
-            const box = ui.div(c).column().wFull();
-            MessageText.plainText(c, sys, root.preview(c.alloc()), .{ .size = sys.size(.label), .color = if (root.redacted) tk.on_surface_variant else sys.theme.text, .wrap = true, .max_lines = 3 });
-            box.end();
-        }
-        ui.text(c, sys.count(c, thread.count, "1 reply", "{d} replies"), .{ .size = sys.size(.caption), .weight = .medium, .color = tk.on_surface_variant });
+        const count = if (thread.count == 0) sys.t("No replies yet") else sys.count(c, thread.count, "1 reply", "{d} replies");
+        ui.text(c, count, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         lastAnswer(c, sys, members, thread);
-        const foot = ui.div(c).row().wFull().justifyEnd();
-        if (ui.button(c, sys.t("Open thread"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) action = .{ .select_thread = thread.root_id };
-        foot.end();
+        row.end();
+        ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ name, count }) });
+        if (c.interact(row.index, .{ .focusable = true }).clicked) action = .{ .select_thread = thread.root_id };
     }
     return action;
+}
+
+/// Marks the message that a reply led to, and scrolls to it once. `box` is its node.
+fn goTo(self: *ThreadView, c: *ui.Context, sys: design.System, stream: ui.Div, box: u32, m: Inbox.Message) void {
+    const id = hashOf("", m.event_id orelse return);
+    if (self.marked != id) return;
+    _ = (ui.Div{ .c = c, .index = box }).bg(sys.theme.surface_hover);
+    if (self.wanted != id) return;
+    // A box that is new has a place from the next frame on.
+    c.changed = true;
+    const view_rect = c.rects.get(stream.id()) orelse return;
+    const rect = c.rects.get(c.node(box).id) orelse return;
+    self.wanted = null;
+    ui.setScrollOffset(c, stream.id(), .y, @max(0, ui.scrollOffset(c, stream.id(), .y) + rect.y - view_rect.y - 40));
 }
 
 /// Who answered last, what and when, on one line.
@@ -451,7 +588,7 @@ pub fn summary(c: *ui.Context, sys: design.System, members: []const Inbox.RoomMe
     const tk = sys.tokens;
     ui.key(c, "msg-thread");
     const outer = ui.div(c).column().wFull().maxW(440).px(10).py(6).gap(2).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
-    const count = sys.count(c, thread.count, "1 reply", "{d} replies");
+    const count = if (thread.count == 0) sys.t("No replies yet") else sys.count(c, thread.count, "1 reply", "{d} replies");
     {
         const top = ui.div(c).row().itemsCenter().gap(6);
         defer top.end();
@@ -466,7 +603,7 @@ pub fn summary(c: *ui.Context, sys: design.System, members: []const Inbox.RoomMe
     return c.interact(outer.index, .{ .focusable = true }).clicked;
 }
 
-/// Asks for the first message of a new thread.
+/// Asks for the name of a new thread and its first message.
 fn form(self: *ThreadView, c: *ui.Context, sys: design.System, live: Live, draft: *ui.TextBuffer) Action {
     const tk = sys.tokens;
     var action: Action = .none;
@@ -479,42 +616,42 @@ fn form(self: *ThreadView, c: *ui.Context, sys: design.System, live: Live, draft
     design.hLine(c, tk.outline_variant);
     const wrap = ui.div(c).column().wFull().p(12).gap(8);
     defer wrap.end();
-    ui.text(c, sys.t("Your first message appears in the room, and the answers to it stay in the thread."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
+    ui.text(c, sys.t("The room shows the name of the thread. The messages stay in the thread."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
     if (self.create_failed) ui.text(c, sys.t("Could not create the thread. Try again."), .{ .size = sys.size(.label), .color = tk.@"error", .wrap = true });
-    if (self.first != null) {
+    if (self.first) |first| if (first.room == self.room) {
         ui.text(c, sys.t("Creating the thread…"), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
         return action;
-    }
+    };
+    if (sys.field(c, &self.name, sys.t("Thread name"), sys.t("New thread"), false)) draft.focus();
+    ui.text(c, sys.t("First message"), .{ .size = sys.size(.label), .weight = .medium });
     const field_box = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
     live.actions.mentions.view(c, sys, draft);
     live.actions.roleNote(c, sys, draft);
     if (sys.spelling) |spelling| spelling.view(c, sys, draft);
     ui.key(c, c.print("thread-first:{s}", .{live.draft_key}));
-    const field = design.composer(c, sys, draft, sys.t("First message of the thread"), sys.size(.label));
-    if (draft.last_id != 0) live.actions.env.?.seen_edit_ids.put(std.heap.c_allocator, draft.last_id, {}) catch {};
+    const field = design.composer(c, sys, draft, sys.t("Write a message"), sys.size(.label));
+    for ([_]u64{ draft.last_id, self.name.last_id }) |id| if (id != 0) live.actions.env.?.seen_edit_ids.put(std.heap.c_allocator, id, {}) catch {};
     field_box.end();
     const foot = ui.div(c).row().wFull().justifyEnd();
-    const clicked = ui.button(c, sys.t("Create thread"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true }).clicked;
+    const is_empty = std.mem.trim(u8, draft.text(), " \t\r\n").len == 0;
+    const clicked = ui.button(c, sys.t("Create thread"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true, .disabled = is_empty }).clicked;
     foot.end();
-    if ((field.submitted or clicked) and std.mem.trim(u8, draft.text(), " \t\r\n").len > 0) return .{ .create = draft.text() };
+    if ((field.submitted or clicked) and !is_empty) return .create;
     return action;
 }
 
-/// True if the user wants to save its file.
-fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live: ?Live, top: ?f32) bool {
+/// What the user asks for with it, if the owner of the panel has to do that.
+fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live: ?Live, top: ?f32) ?Action {
     const actions: ?*MessageActions = if (live) |l| l.actions else null;
-    var save = false;
-    const tk = sys.tokens;
+    var action: ?Action = null;
     const members: []const Inbox.RoomMember = if (actions) |a| if (a.env) |env| env.members else &.{} else &.{};
     const label = design.personName(c, members, m.sender);
     var col = ui.div(c).column().wFull().gap(4);
     if (actions) |a| if (a.env) |env| if (MessageActions.mentionsUser(env, m)) design.mentionMark(c, sys, &col);
-    if (m.reply_to) |rep| {
-        const q = ui.div(c).row().wFull().px(8).py(4).gap(6).rounded(sys.radius_sm).bg(tk.surface_lowest).border(tk.outline_variant).borderW(1);
-        ui.text(c, if (rep.sender) |sender| design.personName(c, members, sender) else sys.t("Reply"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
-        MessageText.plainText(c, sys, rep.body orelse sys.t("Earlier message"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
-        q.end();
-    }
+    const avatars: ?*Avatars = if (actions) |a| if (a.env) |env| env.avatars else null else null;
+    if (m.reply_to) |reply| if (ReplyLine.view(c, sys, members, avatars, reply, 26, 8)) {
+        action = .{ .jump = reply.event_id };
+    };
     const user_hit = renderReplyRow(c, sys, .{
         .sender = m.sender,
         .label = label,
@@ -535,11 +672,12 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
         .literal = m.literal,
         .rich = m.rich,
         .spoilers = .{ .segments = m.segments, .message = m.event_id orelse m.transaction_id orelse "", .revealed = if (actions) |a| &a.revealed else null },
+        .message = m,
         .card = if (m.poll != null or m.location != null) .{ .message = m, .actions = actions } else null,
-    }, if (actions) |a| (if (a.env) |env| env.avatars else null) else null);
+    }, avatars);
     if (live) |l| l.previews.view(c, sys, m, l.encrypted);
     if (live) |l| if (l.playback.canPlay(m)) {
-        save = l.playback.view(c, sys, m);
+        if (l.playback.view(c, sys, m)) action = .{ .save = m.media.? };
     };
     if (actions) |a| {
         if (user_hit) |hit| {
@@ -553,7 +691,7 @@ fn renderLiveMessage(c: *ui.Context, sys: design.System, m: Inbox.Message, live:
         a.hover(c, sys, col, m, top);
     }
     col.end();
-    return save;
+    return action;
 }
 
 /// Set when the avatar or name was pressed, or asked for its menu.
@@ -583,6 +721,7 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         if (rep.edited) {
             ui.text(c, sys.t("(edited)"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         }
+        if (rep.message) |m| design.trustChip(c, sys, m);
         meta.end();
         if (rep.redacted)
             ui.text(c, rep.body, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true })

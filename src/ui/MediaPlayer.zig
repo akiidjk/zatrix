@@ -273,7 +273,7 @@ fn controls(c: *ui.Context, sys: design.System, clip: Player.Snapshot, claimed_m
             },
         }
     }
-    if (can_save and ui.button(c, sys.t("Save as…"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) action.* = .save;
+    if (can_save and button(c, sys, "player-save", .download, sys.t("Save as…"))) action.* = .save;
 }
 
 fn muteButton(c: *ui.Context, sys: design.System, clip: Player.Snapshot, action: *Action) void {
@@ -350,6 +350,7 @@ const Glyph = enum {
     muted,
     expand,
     close,
+    download,
 
     fn svg(self: Glyph) Text {
         return switch (self) {
@@ -360,6 +361,7 @@ const Glyph = enum {
                 .volume => "<polygon points=\"4 9 8 9 13 5 13 19 8 15 4 15\"/><path d=\"M17 9a4 4 0 0 1 0 6\"/>",
                 .muted => "<polygon points=\"4 9 8 9 13 5 13 19 8 15 4 15\"/><line x1=\"17\" y1=\"9\" x2=\"22\" y2=\"15\"/><line x1=\"22\" y1=\"9\" x2=\"17\" y2=\"15\"/>",
                 .close => "<line x1=\"6\" y1=\"6\" x2=\"18\" y2=\"18\"/><line x1=\"18\" y1=\"6\" x2=\"6\" y2=\"18\"/>",
+                .download => "<line x1=\"12\" y1=\"4\" x2=\"12\" y2=\"15\"/><polyline points=\"7 10.500 12 15.500 17 10.500\"/><path d=\"M4 16v4h16v-4\"/>",
                 .expand => "<polyline points=\"14 4 20 4 20 10\"/><polyline points=\"10 20 4 20 4 14\"/><line x1=\"20\" y1=\"4\" x2=\"14\" y2=\"10\"/><line x1=\"4\" y1=\"20\" x2=\"10\" y2=\"14\"/>",
             } ++ "</svg>",
         };
@@ -578,7 +580,7 @@ test "a clip that cannot be decoded can only be saved" {
         for ([_]Text{ "Play", "Position", "Volume", "Expand video" }) |label| {
             try std.testing.expectError(error.ElementNotFound, find(&tester, label));
         }
-        try tester.clickText("Save as…");
+        try press(&tester, "Save as…");
         try std.testing.expectEqual(Action.save, stage.last);
     }
 }

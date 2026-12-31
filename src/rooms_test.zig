@@ -108,7 +108,7 @@ test "private chats, rooms and favourites have a section each" {
     const t = &app.tester;
     // One of them is called like a section.
     app.state.workspace.settings.list_filters = false;
-    try expect(!t.hasText("Favourites"));
+    try expect(t.findText("Aardvark").?.y > t.findText("Rooms").?.y);
     // The section of the rooms is below that of the chats, whatever the names.
     try app.hub.account_data.put(a, "user/%40alice%3Amatrix.test/account_data/m.direct", try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"" ++ bob ++ "\":[\"" ++ room ++ "\"]}", .{}));
     try app.hub.receiveMessage(other, alice, "{\"msgtype\":\"m.text\",\"body\":\"news\"}");
@@ -150,7 +150,7 @@ test "private chats, rooms and favourites have a section each" {
 
     try menu(&app, "Aardvark");
     try app.click("Favourited");
-    try expect(!t.hasText("Favourites"));
+    try expect(t.findText("Aardvark").?.y > t.findText("Rooms").?.y);
     try wait(&app, isNoFavourite);
     try expectEqual(1, app.hub.count("DELETE " ++ tag_path));
 
@@ -163,7 +163,7 @@ test "private chats, rooms and favourites have a section each" {
             return x.state.workspace.echoes.tags.items.len == 0;
         }
     }.ready);
-    try expect(!t.hasText("Favourites"));
+    try expect(t.findText("Aardvark").?.y > t.findText("Rooms").?.y);
 }
 
 test "the menu of a room lists it in a Space, takes it out, and asks before leaving" {

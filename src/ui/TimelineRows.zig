@@ -93,6 +93,8 @@ fn stampOf(input: Input) u64 {
             m.timestamp_ms orelse std.math.maxInt(u64),
             @bitCast(m.position orelse -1),
             @backingInt(m.delivery),
+            @intFromBool(m.reply_to != null),
+            @intFromBool(m.starts_thread),
         }));
     }
     return stamp;
@@ -145,6 +147,8 @@ fn make(self: *TimelineRows, input: Input) !void {
 
 /// Whether a message goes under the header of the one before it.
 fn follows(before: Inbox.Message, m: Inbox.Message) bool {
+    // What it answers is over the header, and a line about a thread has none.
+    if (m.reply_to != null or before.starts_thread or m.starts_thread) return false;
     if (before.pin != null or m.pin != null or before.call != null or m.call != null) return false;
     // A row that shows how its delivery went has its own header.
     for ([_]Inbox.Delivery{ before.delivery, m.delivery }) |d| if (d == .failed or d == .queued_offline) return false;

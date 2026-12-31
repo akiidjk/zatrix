@@ -631,15 +631,17 @@ pub fn submit(self: *MessageActions, c: *ui.Context, draft: *ui.TextBuffer) void
         },
         .edit => |edit| std.mem.eql(u8, text, edit.original) or
             self.send(.edit, edit.edit.event_id, "", .{ .edit = edit.edit }, text),
-        .thread => |root| self.send(.thread, root, "", .{ .thread = .{ .root = root, .latest = latest(env.messages, root) } }, text),
-        .none => if (env.panel_root) |root|
-            self.send(.thread, root, "", .{ .thread = .{ .root = root, .latest = latest(env.messages, root) } }, text)
-        else
-            false,
+        .thread => |root| self.answer(root, text),
+        .none => if (env.panel_root) |root| self.answer(root, text) else false,
     };
     if (!queued) return;
     if (mode != .edit) draft.set("");
     if (mode != .none) self.cancel();
+}
+
+/// Sends a text into a thread. False if it could not be queued.
+pub fn answer(self: *MessageActions, root: Text, text: Text) bool {
+    return self.send(.thread, root, "", .{ .thread = .{ .root = root, .latest = latest(self.env.?.messages, root) } }, text);
 }
 
 fn latest(messages: []const Inbox.Message, root: Text) Text {
@@ -722,7 +724,11 @@ fn queue(self: *MessageActions, kind: Op.Kind, target: Text, key: Text, relation
 fn htmlOf(env: Env, a: std.mem.Allocator, body: Text, relation: ?Relations.Kind) ?Text {
     const flat = switch (relation orelse return null) {
         .reply, .thread => false,
-        .edit => |edit| std.mem.eql(u8, edit.msgtype, "m.emote"),
+        .edit => |edit| flat: {
+            // The name of a thread stays one.
+            if (find(env.messages, edit.event_id)) |m| if (m.starts_thread) return Inbox.Message.threadHtml(a, body) catch null;
+            break :flat std.mem.eql(u8, edit.msgtype, "m.emote");
+        },
         else => return null,
     };
     return Markdown.author(a, body, Inbox.Emotes.emojis(a, &env.packs) catch &.{}, flat) catch null;
@@ -927,7 +933,7 @@ fn canStartThread(env: Env, m: Inbox.Message) bool {
 }
 
 fn hasThread(m: Inbox.Message) bool {
-    return m.thread_root_id != null or m.thread_reply_count > 0;
+    return m.thread_root_id != null or m.thread_reply_count > 0 or m.starts_thread and !m.redacted;
 }
 
 fn threadLabel(sys: design.System, m: Inbox.Message) Text {

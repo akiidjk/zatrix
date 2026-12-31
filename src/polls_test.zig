@@ -324,7 +324,8 @@ test "the thread panel shows the poll that a thread is about" {
     ws.side_panel_open = true;
     ws.side_panel_tab = .threads;
     app.frame();
-    try expectEqual(2, app.shown("Drink?"));
+    // In the room, in the panel, and as the title of the thread there and in the list of rooms.
+    try expectEqual(4, app.shown("Drink?"));
 }
 
 test "the command palette opens the dialog" {

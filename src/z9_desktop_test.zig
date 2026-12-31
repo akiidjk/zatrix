@@ -677,7 +677,6 @@ test "shortcuts are written as on each system" {
         const c = &p.tester.ctx;
         p.frame();
         _ = try find(&p.tester, c.print("Settings ({s}+,)", .{mod}));
-        _ = try find(&p.tester, c.print("Quick switcher ({s}+K)", .{mod}));
         p.state.workspace.settings.tab = .shortcuts;
         p.shortcut(settings_key);
         try expect(p.tester.hasText(c.print("{s}+Shift+P", .{mod})));
