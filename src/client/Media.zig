@@ -290,9 +290,10 @@ fn execute(self: *Media, slot: *Slot, job: Job) anyerror!?Outcome {
             if (outcome != .media) break :blk outcome;
             // A server may answer with the whole picture.
             if (outcome.media.bytes.len > max_still_bytes) break :blk refuse(.no_thumbnail);
+            const bytes = if (try Picture.toPng(scratch.allocator(), job.io, outcome.media.bytes)) |done| done.png else outcome.media.bytes;
             var bounded: Bounded = .{ .left = max_still_memory };
             const memory = bounded.allocator();
-            const picture = ui.decodeImage(memory, outcome.media.bytes, side) catch break :blk refuse(.no_thumbnail);
+            const picture = ui.decodeImage(memory, bytes, side) catch break :blk refuse(.no_thumbnail);
             defer memory.free(picture.bgra);
             break :blk .{ .still = .{ .bgra = try a.dupe(u8, picture.bgra), .width = picture.w, .height = picture.h } };
         },
