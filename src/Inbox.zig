@@ -908,20 +908,28 @@ pub const Worker = struct {
         updated: struct {
             update: matrix.SyncClient.Update,
             connection_reset: bool = false,
-            rooms_total: ?u64 = null,
+            list_totals: SlidingSync.ListTotals = .{},
+            live_rooms: []SlidingSync.LiveRoom = &.{},
             fell_back_to_v3: bool = false,
         },
-        /// Server expired the sliding sync `pos` (`400 M_UNKNOWN_POS`); reconnect fresh immediately.
-        sliding_reset,
+        /// Server expired the sliding sync `pos` (`400 M_UNKNOWN_POS`).
+        sliding_reset: struct {
+            had_pos: bool,
+            failure: matrix.sync.Failure,
+        },
         failed: matrix.sync.Failure,
         canceled,
         transport_failed,
 
         pub fn deinit(self: *SyncPollResult) void {
             switch (self.*) {
-                .updated => |*u| u.update.deinit(gpa),
+                .updated => |*u| {
+                    u.update.deinit(gpa);
+                    SlidingSync.freeLiveRooms(u.live_rooms);
+                },
+                .sliding_reset => |*r| r.failure.deinit(),
                 .failed => |*f| f.deinit(),
-                .sliding_reset, .canceled, .transport_failed => {},
+                .canceled, .transport_failed => {},
             }
             self.* = .canceled;
         }
@@ -964,6 +972,7 @@ pub const Worker = struct {
         save_status: SaveStatus = .unchanged,
         outbox_dirty_update: FlagUpdate = .unchanged,
         reconcile_needed_update: FlagUpdate = .unchanged,
+        sliding_probe: ?SlidingSync.ProbeResult = null,
         completed_commands: std.ArrayList(PendingCommand) = .empty,
         completed_actions: std.ArrayList(Action) = .empty,
         verifications: ?Verifications = null,
@@ -1010,6 +1019,7 @@ pub const Worker = struct {
         cache_only: bool,
         need_verify: bool,
         verify_only: bool = false,
+        probe_sliding: bool = false,
         retry_token_save: bool,
         reconcile_needed: bool,
         sync_retried_after_refresh: bool = false,
@@ -1018,6 +1028,7 @@ pub const Worker = struct {
         commands: std.ArrayList(PendingCommand) = .empty,
         actions: std.ArrayList(Action) = .empty,
         sync_update: ?matrix.SyncClient.Update = null,
+        live_rooms: []SlidingSync.LiveRoom = &.{},
         connection_reset: bool = false,
         sync_failure: ?matrix.sync.Failure = null,
         outbox_report: OutboxReport = .unchanged,
@@ -1050,6 +1061,7 @@ pub const Worker = struct {
     /// A media transfer found that the access token expired.
     refresh_needed: bool = false,
     pending_sync_update: ?matrix.SyncClient.Update = null,
+    pending_live_rooms: []SlidingSync.LiveRoom = &.{},
     pending_connection_reset: bool = false,
     pending_sync_failure: ?matrix.sync.Failure = null,
     /// MSC4186 Simplified Sliding Sync mode, progressive window, and active room subscription.
@@ -1260,7 +1272,7 @@ pub const Worker = struct {
         switch (self.active_job) {
             // It takes what waits only after this one.
             .work => {},
-            .sync_poll => if (has_work or self.refresh_needed or self.retry_requested) return at_once,
+            .sync_poll => if (has_work or self.refresh_needed or self.retry_requested or (self.sliding.mode == .enabled and self.sliding.subscription_dirty)) return at_once,
             .none => if (has_work or self.pending_sync_update != null or !self.offline or !self.loaded) return at_once,
         }
         const can_start = self.active_job != .work and self.loaded and !self.refresh_needed and self.http != null;
@@ -1310,6 +1322,7 @@ pub const Worker = struct {
         self.reconnect_at = null;
         self.reconnects +|= 1;
         self.offline = false;
+        self.sliding.retryProbe();
         // One that waits for the keys was never sent.
         if (self.outbox_failure) |failure| if (failure.kind != .crypto_unavailable) {
             self.outbox_held = true;
@@ -1327,6 +1340,8 @@ pub const Worker = struct {
         self.outbox_held = false;
         self.sync_retried_after_refresh = false;
         self.outbox_failure = null;
+        self.sliding.retryProbe();
+        self.sliding.unknown_pos_retried = false;
         self.crypto.retry();
         if (self.active_job != .none) self.retry_requested = true;
     }
@@ -2287,6 +2302,11 @@ pub const Worker = struct {
             };
             self.client = matrix.SyncClient.init(gpa, &self.http.?, ctx.session);
             self.client.?.store = saved;
+            if (self.client.?.store.next_batch) |nb| if (matrix.sliding_sync.isCheckpoint(nb)) {
+                // Restarting from an MSC4186 checkpoint opens a fresh server connection that omits
+                // historical device-list deltas; invalidate tracked users before encrypted sends run.
+                self.crypto.requireTrackedUsersRefresh(io);
+            };
             is_new_client = true;
         }
         self.crypto.open(io, .{
@@ -2342,17 +2362,35 @@ pub const Worker = struct {
                     .outbox_dirty_update = outbox_dirty_update,
                 };
             };
-            // On an MSC4186 connection reset the server omits historical device-list deltas,
-            // so mark tracked users dirty to re-query their devices before encrypted sends.
-            if (ctx.connection_reset) self.crypto.markAllTrackedUsersAsDirty(io);
+            // On an MSC4186 connection reset or fallback to /v3/sync the server omits historical
+            // device-list deltas, so require tracked users to refresh before encrypted sends resume.
+            if (ctx.connection_reset) self.crypto.requireTrackedUsersRefresh(io);
+            // Restrict notifications and call signals to each room's live suffix so progressive
+            // window expansion does not notify about historical messages (already committed above).
+            var live_rooms_buf: ?[]matrix.SyncStore.RoomChange = null;
+            defer if (live_rooms_buf) |buf| gpa.free(buf);
+            var live_update = update.*;
+            if (ctx.live_rooms.len > 0) {
+                if (gpa.alloc(matrix.SyncStore.RoomChange, update.changes.rooms.len)) |buf| {
+                    live_rooms_buf = buf;
+                    for (update.changes.rooms, buf) |change, *dst| {
+                        dst.* = change;
+                        const suffix = SlidingSync.liveSuffixLen(change.timeline.len, ctx.live_rooms, change.room_id);
+                        dst.timeline = change.timeline[change.timeline.len - suffix ..];
+                    }
+                    live_update.changes.rooms = buf;
+                } else |_| {
+                    live_update.changes.rooms = &.{};
+                }
+            }
             // An initial sync only holds history. A call that is lost for want of memory rings again
             // on no device, so the caller hears that nobody answers.
             var call_events: CallSignaling.Batch = if (self.notify_armed and update.changes.since != null)
-                CallSignaling.collect(io, update, &self.client.?.store, &self.crypto, ctx.session.user_id) catch .{}
+                CallSignaling.collect(io, &live_update, &self.client.?.store, &self.crypto, ctx.session.user_id) catch .{}
             else
                 .{};
             const notices: Notices.List = if (self.notify_armed and update.changes.since != null)
-                Notices.collect(io, update, &self.client.?.store, &self.crypto, ctx.session.user_id) catch .empty
+                Notices.collect(io, &live_update, &self.client.?.store, &self.crypto, ctx.session.user_id) catch .empty
             else
                 .empty;
             self.notify_armed = true;
@@ -2413,9 +2451,10 @@ pub const Worker = struct {
         }
 
         // Refresh is serialized inside the work phase so it never overlaps `SyncClient.next` or `sendText`.
+        var sliding_probe: ?SlidingSync.ProbeResult = null;
         const stopped = blk: {
             if (ctx.need_verify) if (self.verifySession(io, ctx, &save_status)) |result| break :blk result;
-            if (self.sliding.mode == .unknown) self.sliding.mode = SlidingSync.probe(&self.http.?, ctx.session);
+            if (ctx.probe_sliding) sliding_probe = SlidingSync.probe(&self.http.?, ctx.session);
             if (ctx.session.refresh_token != null and (ctx.refresh or session_mod.shouldRefreshProactively(io, self.token_expires_at))) {
                 if (self.refreshSession(io, ctx, &save_status)) |result| break :blk result;
             }
@@ -2425,6 +2464,7 @@ pub const Worker = struct {
         };
         if (stopped) |res| {
             var owned = res;
+            owned.sliding_probe = sliding_probe;
             if (reconcile_needed_update != .unchanged) owned.reconcile_needed_update = reconcile_needed_update;
             return owned;
         }
@@ -2433,12 +2473,14 @@ pub const Worker = struct {
             .kind = .storage_failed,
             .save_status = save_status,
             .reconcile_needed_update = reconcile_needed_update,
+            .sliding_probe = sliding_probe,
         };
         return .{
             .kind = .{ .rooms = .{ .snapshot = rooms, .synced = false, .verified = true, .outbox_changed = outbox_changed } },
             .save_status = save_status,
             .outbox_dirty_update = .clear,
             .reconcile_needed_update = reconcile_needed_update,
+            .sliding_probe = sliding_probe,
         };
     }
 
@@ -2452,6 +2494,7 @@ pub const Worker = struct {
         var ctx = ctx_in;
         defer {
             if (ctx.sync_update) |*u| u.deinit(gpa);
+            SlidingSync.freeLiveRooms(ctx.live_rooms);
             if (ctx.sync_failure) |*f| f.deinit();
             self.done.store(true, .release);
             self.wake.call();
@@ -2480,6 +2523,26 @@ pub const Worker = struct {
         return result;
     }
 
+    fn copyLiveRooms(meta: []const matrix.SyncClient.RoomMeta) []SlidingSync.LiveRoom {
+        if (meta.len == 0) return &.{};
+        const out = gpa.alloc(SlidingSync.LiveRoom, meta.len) catch return &.{};
+        var count: usize = 0;
+        errdefer {
+            for (out[0..count]) |r| gpa.free(r.room_id);
+            gpa.free(out);
+        }
+        for (meta) |room| {
+            const rid = gpa.dupe(u8, room.room_id) catch {
+                for (out[0..count]) |r| gpa.free(r.room_id);
+                gpa.free(out);
+                return &.{};
+            };
+            out[count] = .{ .room_id = rid, .num_live = room.num_live, .initial = room.initial };
+            count += 1;
+        }
+        return out;
+    }
+
     /// Runs ONLY `SyncClient.next` / `SyncClient.nextSliding`. Isolated from SQLite, `sendText`,
     /// and `refreshAndSave` so cancelling an idle long-poll can never interrupt writes or token rotation.
     ///
@@ -2490,7 +2553,7 @@ pub const Worker = struct {
         presence: ?Presence.State,
         ready: bool,
         sliding_mode: SlidingSync.Mode,
-        rooms_end: u64,
+        windows: SlidingSync.Windows,
         expanding: bool,
         subscribed_room: ?[]u8,
     ) SyncPollResult {
@@ -2501,15 +2564,15 @@ pub const Worker = struct {
         }
         var fell_back_to_v3 = false;
         if (sliding_mode == .enabled) {
-            var room_range: [1]matrix.sliding_sync.Range = undefined;
-            const lists = SlidingSync.buildLists(rooms_end, &room_range);
+            const had_pos = self.client.?.sliding_pos != null;
+            var ranges_buf: [3][1]matrix.sliding_sync.Range = undefined;
+            const lists = SlidingSync.buildLists(windows, &ranges_buf);
             var sub_buf: [1]matrix.sliding_sync.RoomSubscription = undefined;
             const subs: []const matrix.sliding_sync.RoomSubscription = if (subscribed_room) |rid| blk: {
                 sub_buf[0] = SlidingSync.buildSubscription(rid);
                 break :blk &sub_buf;
             } else &.{};
             var opts: matrix.SyncClient.SlidingNextOptions = .{
-                .set_presence = presence,
                 .conn_id = SlidingSync.conn_id,
                 .lists = &lists,
                 .room_subscriptions = subs,
@@ -2525,19 +2588,27 @@ pub const Worker = struct {
             switch (out) {
                 .updated => |sliding_upd| {
                     var owned = sliding_upd;
-                    const rooms_total = owned.listCount("rooms");
+                    const totals: SlidingSync.ListTotals = .{
+                        .rooms = owned.listCount("rooms"),
+                        .spaces = owned.listCount("spaces"),
+                        .invites = owned.listCount("invites"),
+                    };
                     const connection_reset = owned.connection_reset;
+                    const live_rooms = copyLiveRooms(owned.rooms);
                     return .{ .updated = .{
                         .update = owned.intoUpdate(gpa),
                         .connection_reset = connection_reset,
-                        .rooms_total = rooms_total,
+                        .list_totals = totals,
+                        .live_rooms = live_rooms,
                     } };
                 },
                 .failed => |reason| {
                     var owned = reason;
                     if (owned.isUnknownPos()) {
-                        owned.deinit();
-                        return .sliding_reset;
+                        return .{ .sliding_reset = .{
+                            .had_pos = had_pos,
+                            .failure = owned.intoSyncFailure(),
+                        } };
                     }
                     if (owned.isUnsupported()) {
                         owned.deinit();
@@ -2548,6 +2619,10 @@ pub const Worker = struct {
                 },
             }
         }
+        const from_sliding_checkpoint = if (self.client.?.store.next_batch) |nb|
+            matrix.sliding_sync.isCheckpoint(nb)
+        else
+            false;
         var options: matrix.SyncClient.NextOptions = .{ .set_presence = presence };
         if (!ready and self.client.?.store.next_batch != null) {
             options.timeout_ms = 0;
@@ -2558,7 +2633,11 @@ pub const Worker = struct {
             return if (err == error.Canceled) .canceled else .transport_failed;
         };
         return switch (out) {
-            .updated => |u| .{ .updated = .{ .update = u, .fell_back_to_v3 = fell_back_to_v3 } },
+            .updated => |u| .{ .updated = .{
+                .update = u,
+                .connection_reset = fell_back_to_v3 or from_sliding_checkpoint,
+                .fell_back_to_v3 = fell_back_to_v3,
+            } },
             .failed => |f| .{ .failed = f },
         };
     }
@@ -2577,9 +2656,10 @@ pub const Worker = struct {
         }
     }
 
-    fn applyWorkResult(self: *Worker, result_in: WorkResult, remembered: bool, now_ms: i64) bool {
+    fn applyWorkResult(self: *Worker, io: std.Io, result_in: WorkResult, remembered: bool, now_ms: i64) bool {
         var result = result_in;
         self.applySaveStatus(result.save_status, remembered);
+        if (result.sliding_probe) |probe_res| self.sliding.applyProbe(probe_res, io);
         if (result.verified) self.verified = true;
         switch (result.reconcile_needed_update) {
             .set => self.reconcile_needed = true,
@@ -2709,19 +2789,35 @@ pub const Worker = struct {
     fn applySyncPollResult(self: *Worker, result: SyncPollResult, was_canceled: bool) bool {
         switch (result) {
             .updated => |u| {
+                self.sliding.unknown_pos_retried = false;
                 if (u.fell_back_to_v3) {
                     self.sliding.mode = .unsupported;
+                    self.sliding.probe_retry_at = null;
                 } else if (self.sliding.mode == .enabled) {
-                    self.sliding.advanceWindow(u.rooms_total);
+                    self.sliding.advanceWindow(u.list_totals);
                 }
                 if (self.pending_sync_update) |*old| old.deinit(gpa);
+                SlidingSync.freeLiveRooms(self.pending_live_rooms);
                 self.pending_sync_update = u.update;
+                self.pending_live_rooms = u.live_rooms;
                 self.pending_connection_reset = u.connection_reset;
                 self.sync_retried_after_refresh = false;
                 return false;
             },
-            .sliding_reset => {
+            .sliding_reset => |r| {
+                var failure = r.failure;
                 self.sliding.resetWindow();
+                if (r.had_pos and !self.sliding.unknown_pos_retried) {
+                    failure.deinit();
+                    self.sliding.unknown_pos_retried = true;
+                    return false;
+                }
+                if (was_canceled) {
+                    failure.deinit();
+                    return false;
+                }
+                if (self.pending_sync_failure) |*old| old.deinit();
+                self.pending_sync_failure = failure;
                 return false;
             },
             .failed => |f| {
@@ -2799,14 +2895,14 @@ pub const Worker = struct {
                 if (!self.done.load(.acquire)) return false;
                 const result = work.future.await(io);
                 self.active_job = .none;
-                if (self.applyWorkResult(result, remembered, std.Io.Clock.real.now(io).toMilliseconds())) changed = true;
+                if (self.applyWorkResult(io, result, remembered, std.Io.Clock.real.now(io).toMilliseconds())) changed = true;
             },
             .sync_poll => |*job| {
                 if (self.done.load(.acquire)) {
                     const result = job.await(io);
                     self.active_job = .none;
                     if (self.applySyncPollResult(result, false)) changed = true;
-                } else if (self.commands.items.len > 0 or self.actions.items.len > 0 or self.refresh_needed or self.retry_requested or self.sliding.subscription_dirty) {
+                } else if (self.commands.items.len > 0 or self.actions.items.len > 0 or self.refresh_needed or self.retry_requested or (self.sliding.mode == .enabled and self.sliding.subscription_dirty)) {
                     // Only the pure `/sync` long-poll future can be cancelled by UI commands or room changes.
                     const result = job.cancel(io);
                     self.active_job = .none;
@@ -2828,6 +2924,8 @@ pub const Worker = struct {
             self.commands = .empty;
             const moved_update = self.pending_sync_update;
             self.pending_sync_update = null;
+            const moved_live_rooms = self.pending_live_rooms;
+            self.pending_live_rooms = &.{};
             const moved_reset = self.pending_connection_reset;
             self.pending_connection_reset = false;
             const moved_actions: std.ArrayList(Action) = if (actions_offline) self.actions else .empty;
@@ -2847,11 +2945,13 @@ pub const Worker = struct {
                 .commands = moved_commands,
                 .actions = moved_actions,
                 .sync_update = moved_update,
+                .live_rooms = moved_live_rooms,
                 .connection_reset = moved_reset,
             } }) catch {
                 // Restore moved state with zero allocation.
                 self.commands = moved_commands;
                 self.pending_sync_update = moved_update;
+                self.pending_live_rooms = moved_live_rooms;
                 self.pending_connection_reset = moved_reset;
                 if (actions_offline) self.actions = moved_actions;
                 self.offline = true;
@@ -2864,11 +2964,12 @@ pub const Worker = struct {
         if (self.offline and self.loaded and !self.startReconnect(io)) return changed;
 
         const need_proactive_refresh = s.refresh_token != null and session_mod.shouldRefreshProactively(io, self.token_expires_at);
+        const need_sliding_probe = self.sliding.needsProbe(io);
         // Do not include `reconcile_needed` here: if outbox cleanup fails persistently, `/sync`
         // must still advance between recovery attempts (which run on subsequent work steps or Retry).
         const need_online_work = self.pending_sync_failure != null or
             !self.verified or
-            self.sliding.mode == .unknown or
+            need_sliding_probe or
             self.outbox_dirty or
             need_proactive_refresh or
             self.refresh_needed or
@@ -2894,6 +2995,7 @@ pub const Worker = struct {
                 .cache_only = false,
                 .need_verify = !self.verified,
                 .verify_only = verify_only,
+                .probe_sliding = need_sliding_probe,
                 .retry_token_save = self.pending_token_save,
                 .reconcile_needed = self.reconcile_needed,
                 .sync_retried_after_refresh = self.sync_retried_after_refresh,
@@ -2923,7 +3025,7 @@ pub const Worker = struct {
             self.sync_presence,
             self.ready,
             self.sliding.mode,
-            self.sliding.rooms_end,
+            self.sliding.windows,
             self.sliding.isExpanding(),
             subscribed_copy,
         }) catch {
@@ -2968,6 +3070,7 @@ pub const Worker = struct {
         }
         if (self.last_key) |*k| k.deinit();
         if (self.pending_sync_update) |*u| u.deinit(gpa);
+        SlidingSync.freeLiveRooms(self.pending_live_rooms);
         if (self.pending_sync_failure) |*f| f.deinit();
         freeCommandList(&self.commands);
         freeCommandList(&self.completed_commands);
@@ -3677,7 +3780,7 @@ fn finishActiveJob(worker: *Worker, io: std.Io, remembered: bool) !bool {
                 .work => |*work| {
                     const res = work.future.await(io);
                     worker.active_job = .none;
-                    return worker.applyWorkResult(res, remembered, std.Io.Clock.real.now(io).toMilliseconds());
+                    return worker.applyWorkResult(io, res, remembered, std.Io.Clock.real.now(io).toMilliseconds());
                 },
                 .sync_poll => |*job| {
                     const res = job.await(io);
