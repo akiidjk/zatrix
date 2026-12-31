@@ -12,7 +12,7 @@ const scratch = std.heap.c_allocator;
 pub const own_type = "im.ponies.user_emotes";
 /// The stable name comes first, and wins.
 pub const room_types = [_]Text{ "m.room.image_pack", "im.ponies.room_emotes" };
-const reference_types = [_]Text{ "m.image_pack.rooms", "im.ponies.emote_rooms" };
+pub const reference_types = [_]Text{ "m.image_pack.rooms", "im.ponies.emote_rooms" };
 
 /// The largest number that every JSON reader keeps.
 const max_info = 1 << 53;
@@ -31,6 +31,17 @@ pub const Image = struct {
     h: ?u64 = null,
 };
 
+pub const Scope = enum {
+    /// Account-wide personal pack (`im.ponies.user_emotes`).
+    personal,
+    /// Pack from a room or Space enabled globally in user account_data (`m.image_pack.rooms` / `im.ponies.emote_rooms`).
+    global_room,
+    /// Pack defined in the open room.
+    room,
+    /// Pack defined in a Space that contains the open room.
+    space,
+};
+
 pub const Pack = struct {
     /// Tells packs apart.
     id: Text,
@@ -38,8 +49,25 @@ pub const Pack = struct {
     name: ?Text,
     /// The name is its own, and not that of its room.
     is_named: bool = false,
+    scope: Scope = .personal,
+    /// Room or Space that owns this pack, null for the account's personal pack.
+    room_id: ?Text = null,
+    /// State key inside `room_id`, empty for the default pack.
+    state_key: Text = "",
+    /// Display title of `room_id`, when known.
+    room_name: ?Text = null,
     images: []const Image,
 };
+
+/// Whether `(room_id, state_key)` is enabled across all rooms in `global_packs`.
+pub fn isGlobal(global_packs: []const Pack, room_id: Text, state_key: Text) bool {
+    for (global_packs) |pack| {
+        if (pack.scope != .global_room) continue;
+        const rid = pack.room_id orelse continue;
+        if (std.mem.eql(u8, rid, room_id) and std.mem.eql(u8, pack.state_key, state_key)) return true;
+    }
+    return false;
+}
 
 /// What the account can use in every room.
 pub fn everywhere(a: std.mem.Allocator, store: *const matrix.SyncStore) error{OutOfMemory}![]const Pack {
@@ -56,17 +84,18 @@ pub fn everywhere(a: std.mem.Allocator, store: *const matrix.SyncStore) error{Ou
             const room = store.rooms.getPtr(room_id) orelse continue;
             // Without a state key, the room is only known.
             if (room.membership != .join or keys != .object) continue;
-            for (keys.object.keys()) |state_key| try add(a, &packs, room, room_id, state_key);
+            for (keys.object.keys()) |state_key| try add(a, &packs, room, room_id, state_key, .global_room);
         }
     }
     return packs.items;
 }
 
-/// The packs of one room. Its title stands for a pack without a name.
-pub fn ofRoom(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, room_id: Text) error{OutOfMemory}![]const Pack {
+/// The packs of one room or Space. Its title stands for a pack without a name.
+pub fn ofRoom(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, room_id: Text, is_space: bool) error{OutOfMemory}![]const Pack {
     var packs: std.ArrayList(Pack) = .empty;
+    const scope: Scope = if (is_space) .space else .room;
     for (room.state.keys()) |key| for (room_types) |event_type| {
-        if (std.mem.eql(u8, key.event_type, event_type)) try add(a, &packs, room, room_id, key.state_key);
+        if (std.mem.eql(u8, key.event_type, event_type)) try add(a, &packs, room, room_id, key.state_key, scope);
     };
     return packs.items;
 }
@@ -104,7 +133,7 @@ pub fn typedName(a: std.mem.Allocator, lists: []const []const Pack, image: Image
     return image.shortcode;
 }
 
-fn add(a: std.mem.Allocator, packs: *std.ArrayList(Pack), room: *const matrix.SyncStore.Room, room_id: Text, state_key: Text) error{OutOfMemory}!void {
+fn add(a: std.mem.Allocator, packs: *std.ArrayList(Pack), room: *const matrix.SyncStore.Room, room_id: Text, state_key: Text, scope: Scope) error{OutOfMemory}!void {
     const id = try std.fmt.allocPrint(a, "{s}/{s}", .{ room_id, state_key });
     for (packs.items) |pack| if (std.mem.eql(u8, pack.id, id)) return;
     const raw = for (room_types) |event_type| {
@@ -112,7 +141,15 @@ fn add(a: std.mem.Allocator, packs: *std.ArrayList(Pack), room: *const matrix.Sy
     } else return;
     const doc = try contentOf(raw) orelse return;
     defer doc.deinit();
-    if (try parse(a, contentIn(doc), id, Inbox.title(a, room, room_id) catch room_id)) |pack| try packs.append(a, pack);
+    const room_title = Inbox.title(a, room, room_id) catch try a.dupe(u8, room_id);
+    if (try parse(a, contentIn(doc), id, room_title)) |parsed| {
+        var pack = parsed;
+        pack.scope = scope;
+        pack.room_id = try a.dupe(u8, room_id);
+        pack.state_key = try a.dupe(u8, state_key);
+        pack.room_name = room_title;
+        try packs.append(a, pack);
+    }
 }
 
 /// An event whose content `contentIn` gives.

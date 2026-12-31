@@ -125,7 +125,7 @@ pub fn frequent(self: *const EmojiPicker, out: []u16) []u16 {
 }
 
 /// One line of the grid: the name of a category or a pack, or up to `Tab.columns` emojis.
-const Line = struct { y: f32, header: ?Text = null, is_pack: bool = false, category: ?u8 = null, first: usize = 0, len: usize = 0 };
+const Line = struct { y: f32, header: ?Text = null, is_pack: bool = false, scope: ?Emotes.Scope = null, category: ?u8 = null, first: usize = 0, len: usize = 0 };
 
 const Shown = struct {
     tab: Tab = .emoji,
@@ -160,7 +160,10 @@ const Shown = struct {
         }
         const count = self.lines.items.len;
         try self.section(a, from_pack.name orelse sys.t("Your pack"), null, from);
-        if (self.lines.items.len > count) self.lines.items[count].is_pack = true;
+        if (self.lines.items.len > count) {
+            self.lines.items[count].is_pack = true;
+            self.lines.items[count].scope = from_pack.scope;
+        }
     }
 
     fn lineOf(self: Shown, index: usize) ?usize {
@@ -364,8 +367,20 @@ pub fn view(self: *EmojiPicker, c: *ui.Context, sys: design.System, anchor: ui.R
         for (shown.lines.items[from..to]) |line| {
             if (line.header) |name| {
                 ui.key(c, c.print("head:{d}", .{line.y}));
-                const head = ui.div(c).row().wFull().h(header_h).px(4).itemsCenter();
+                const head = ui.div(c).row().wFull().h(header_h).px(4).itemsCenter().gap(6);
                 ui.text(c, if (line.is_pack) name else sys.tr(name), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+                if (line.scope) |scope| {
+                    ui.spacer(c);
+                    const scope_label = switch (scope) {
+                        .personal => sys.t("Profile"),
+                        .global_room => sys.t("All rooms"),
+                        .room => sys.t("This room"),
+                        .space => sys.t("Space"),
+                    };
+                    const bg = if (scope == .personal) tk.primary_container else tk.surface_high;
+                    const fg = if (scope == .personal) tk.on_primary_container else tk.on_surface_variant;
+                    design.badge(c, sys, scope_label, bg, fg, tk.outline_variant);
+                }
                 head.end();
                 continue;
             }

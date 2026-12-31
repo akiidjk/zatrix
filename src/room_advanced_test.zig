@@ -575,3 +575,73 @@ test "the arrow keys keep the chosen role of a long list in view" {
     app.frame();
     try expect(inView(&app.tester, "Moderator", field.y + field.h));
 }
+
+test "role icons are saved, cleared cleanly, and Space roles inherit into child rooms with override and revert" {
+    var app: App = undefined;
+    try app.start(alice, admin);
+    defer app.deinit();
+    const space_id = "!garden:matrix.test";
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        try app.hub.rooms.append(app.hub.arena.allocator(), .{ .id = space_id, .encrypted = false, .members = &.{ alice, bob } });
+    }
+    try app.hub.setState(space_id, "m.room.create", "", alice, "{\"room_version\":\"11\",\"type\":\"m.space\"}");
+    try app.hub.setState(space_id, "m.room.name", "", alice, "{\"name\":\"Garden\"}");
+    try app.hub.setState(space_id, "m.room.member", alice, alice, "{\"membership\":\"join\"}");
+    try app.hub.setState(space_id, "m.space.child", room, alice, "{\"via\":[\"matrix.test\"]}");
+    try app.hub.setState(space_id, Inbox.Moderation.role_event, "", alice, "{\"30\":{\"name\":\"Ranger\",\"color\":\"#2e9e6b\",\"icon\":{\"key\":\"zatrix:shield\"}}}");
+
+    const moderation = &app.state.workspace.moderation;
+    manage(&app, room, .roles);
+    // The Space-wide role appears automatically in its child room with its Space origin badge and icon.
+    try app.waitText("30 · Ranger");
+    try expect(app.tester.hasText("From Garden"));
+    {
+        const inherited = moderation.state().?.role(30).?;
+        try expectEqualStrings("Ranger", inherited.name.?);
+        try expectEqual(0x2e9e6b, inherited.color.?);
+        try expectEqual(.shield, inherited.icon.?);
+        try expectEqualStrings("Garden", inherited.from_space.?);
+        try expect(!inherited.is_own);
+    }
+
+    // Overriding the inherited role in the child room writes a room-level tag with a chosen icon.
+    moderation.role_edit = .{ .level = 30, .color = 0x2e9e6b, .icon = .shield };
+    moderation.role_name.set("Warden");
+    app.frame();
+    try app.click("Crown");
+    try app.click("Save role");
+    try app.waitText("30 · Warden");
+    try app.waitGone("Save role");
+    try expectEqualStrings("{\"30\":{\"name\":\"Warden\",\"color\":\"#2e9e6b\",\"icon\":{\"key\":\"zatrix:crown\"}}}", try lastBody(&app.hub, role_path));
+    {
+        const overridden = moderation.state().?.role(30).?;
+        try expect(overridden.is_own and overridden.has_space_default and overridden.from_space == null);
+        try expectEqual(.crown, overridden.icon.?);
+    }
+
+    // Clearing the Zatrix icon removes the icon field cleanly.
+    moderation.role_edit = .{ .level = 30, .color = 0x2e9e6b, .icon = .crown };
+    moderation.role_name.set("Warden");
+    app.frame();
+    try app.click("No icon");
+    try app.click("Save role");
+    try app.waitGone("Save role");
+    try expectEqualStrings("{\"30\":{\"name\":\"Warden\",\"color\":\"#2e9e6b\"}}", try lastBody(&app.hub, role_path));
+    for (0..4000) |_| {
+        app.frame();
+        if (moderation.state().?.role(30).?.icon == null) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+    try expectEqual(@as(?Inbox.Moderation.RoleIcon, null), moderation.state().?.role(30).?.icon);
+
+    // "Use Space role" removes the room override and restores the inherited Space role.
+    moderation.role_edit = .{ .level = 30, .color = 0x2e9e6b, .icon = null };
+    moderation.role_name.set("Warden");
+    app.frame();
+    try app.click("Use Space role");
+    try app.waitText("30 · Ranger");
+    try expect(app.tester.hasText("From Garden"));
+    try expectEqual(.shield, moderation.state().?.role(30).?.icon.?);
+}

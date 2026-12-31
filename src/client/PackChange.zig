@@ -75,6 +75,60 @@ pub fn run(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: 
     };
 }
 
+/// Enables or disables a room/Space image pack across all rooms for this user via MSC2545
+/// account_data (`m.image_pack.rooms` / `im.ponies.emote_rooms`), keeping unrelated entries intact.
+pub fn setGlobal(io: std.Io, a: std.mem.Allocator, http: *matrix.HttpClient, session: *const matrix.auth.Session, room_id: Text, state_key: Text, enabled: bool) !Action.Outcome {
+    if (!enabled) {
+        for (Emotes.reference_types) |event_type| {
+            var content = switch (try AccountData.read(io, a, http, session, event_type)) {
+                .object => |object| object,
+                .failed => |failure| return .{ .failed = failure },
+            };
+            if (!try applyGlobal(a, &content, room_id, state_key, false)) continue;
+            const outcome = try AccountData.write(io, a, http, session, event_type, content);
+            if (outcome == .failed) return outcome;
+        }
+        return .done;
+    }
+    // Prefer the stable event type if the account already uses it; otherwise write the widely-read legacy name.
+    const stable = Emotes.reference_types[0];
+    const legacy = Emotes.reference_types[Emotes.reference_types.len - 1];
+    var target_type = legacy;
+    var content = switch (try AccountData.read(io, a, http, session, stable)) {
+        .object => |object| object,
+        .failed => |failure| return .{ .failed = failure },
+    };
+    if (content.get("rooms")) |rooms| {
+        if (rooms == .object) target_type = stable;
+    }
+    if (std.mem.eql(u8, target_type, legacy)) {
+        content = switch (try AccountData.read(io, a, http, session, legacy)) {
+            .object => |object| object,
+            .failed => |failure| return .{ .failed = failure },
+        };
+    }
+    if (!try applyGlobal(a, &content, room_id, state_key, true)) return .done;
+    return full(try AccountData.write(io, a, http, session, target_type, content));
+}
+
+/// Mutates a `m.image_pack.rooms` / `im.ponies.emote_rooms` object in place. Returns true when changed.
+fn applyGlobal(a: std.mem.Allocator, content: *ObjectMap, room_id: Text, state_key: Text, enabled: bool) error{OutOfMemory}!bool {
+    if (enabled) {
+        const rooms = try child(a, content, "rooms");
+        const keys = try child(a, rooms, room_id);
+        if (keys.contains(state_key)) return false;
+        try keys.put(a, state_key, .{ .object = .empty });
+        return true;
+    }
+    const rooms_val = content.getPtr("rooms") orelse return false;
+    if (rooms_val.* != .object) return false;
+    const keys_val = rooms_val.object.getPtr(room_id) orelse return false;
+    if (keys_val.* != .object) return false;
+    if (!keys_val.object.orderedRemove(state_key)) return false;
+    if (keys_val.object.count() == 0) _ = rooms_val.object.orderedRemove(room_id);
+    return true;
+}
+
 /// The list itself is too large, and not a picture.
 fn full(outcome: Action.Outcome) Action.Outcome {
     var next = outcome;
@@ -198,4 +252,28 @@ test "a file gives a shortcode that can be typed" {
         try std.testing.expectEqualStrings(case[1], name);
         try std.testing.expect(Emotes.isShortcode(name));
     }
+}
+
+test "applyGlobal adds and removes room pack references without losing other data" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var content = (try AccountData.parse(a,
+        \\{"org.other":1,"rooms":{"!keep:test":{"a":{}}}}
+    )).object;
+    try std.testing.expect(try applyGlobal(a, &content, "!room:test", "", true));
+    try std.testing.expect(!try applyGlobal(a, &content, "!room:test", "", true));
+    try std.testing.expect(try applyGlobal(a, &content, "!room:test", "cats", true));
+    try std.testing.expectEqualStrings(
+        \\{"org.other":1,"rooms":{"!keep:test":{"a":{}},"!room:test":{"":{},"cats":{}}}}
+    , try std.json.Stringify.valueAlloc(a, Value{ .object = content }, .{}));
+    try std.testing.expect(try applyGlobal(a, &content, "!room:test", "", false));
+    try std.testing.expect(!try applyGlobal(a, &content, "!room:test", "", false));
+    try std.testing.expectEqualStrings(
+        \\{"org.other":1,"rooms":{"!keep:test":{"a":{}},"!room:test":{"cats":{}}}}
+    , try std.json.Stringify.valueAlloc(a, Value{ .object = content }, .{}));
+    try std.testing.expect(try applyGlobal(a, &content, "!room:test", "cats", false));
+    try std.testing.expectEqualStrings(
+        \\{"org.other":1,"rooms":{"!keep:test":{"a":{}}}}
+    , try std.json.Stringify.valueAlloc(a, Value{ .object = content }, .{}));
 }

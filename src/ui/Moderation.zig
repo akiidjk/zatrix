@@ -46,6 +46,7 @@ const RoleEdit = struct {
     /// Null for a new role.
     level: ?i64,
     color: ?u24,
+    icon: ?Client.RoleIcon = null,
     picks_color: bool = false,
 };
 
@@ -606,7 +607,8 @@ fn memberRoles(self: *Moderation, c: *ui.Context, sys: design.System, found: *co
         ui.key(c, c.print("held:{d}", .{held.level}));
         const chip = memberChip(c, sys);
         defer chip.end();
-        roleDot(c, sys, if (found.role(held.level)) |role| role.color else null);
+        const role = found.role(held.level);
+        roleMark(c, sys, if (role) |r| r.color else null, if (role) |r| r.icon else null, 13);
         ui.text(c, label, .{ .size = sys.size(.label), .weight = .medium, .truncate = .ellipsis });
         const offer = held.take orelse continue;
         const box = ui.div(c).size(design.space.target_min, design.space.target_min).rounded(sys.radius_sm).center().hover(tk.surface_highest).control();
@@ -697,7 +699,7 @@ fn rolePicker(self: *Moderation, c: *ui.Context, sys: design.System) void {
         const role = found.role(offer.level) orelse continue;
         ui.key(c, c.print("role-pick:{d}", .{offer.level}));
         const row = ui.div(c).row().wFull().h(entry_h).px(8).gap(10).itemsCenter().rounded(sys.radius_sm).bg(if (index == self.role_at) tk.surface_highest else tk.surface_low).hover(tk.surface_highest).control();
-        roleDot(c, sys, role.color);
+        roleMark(c, sys, role.color, role.icon, 14);
         const label = roleName(c, sys, found, offer.level);
         const words = ui.div(c).row().grow().minW(0);
         ui.text(c, label, .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
@@ -809,14 +811,35 @@ fn personHeight(c: *ui.Context, sys: design.System, has_name: bool) f32 {
     return @max(28, if (has_name) label + 1 + design.lineHeight(c, sys, .caption, .regular) else label);
 }
 
-pub const RoleBadge = struct { label: Text, color: ?u24 };
+pub const RoleBadge = struct { label: Text, color: ?u24, icon: ?Client.RoleIcon = null };
+
+/// Maps a role's built-in icon choice to `design.Icon`.
+pub fn roleIconKind(kind: Client.RoleIcon) design.Icon {
+    return switch (kind) {
+        .crown => .crown,
+        .shield => .shield,
+        .star => .star,
+        .bolt => .bolt,
+        .check => .check_circle,
+        .heart => .heart,
+        .flame => .flame,
+        .code => .code,
+        .pin => .pin,
+        .flag => .flag,
+    };
+}
 
 /// The role of a member who has another than the default one.
 pub fn badgeOf(self: *const Moderation, c: *ui.Context, sys: design.System, user_id: Text) ?RoleBadge {
     const found = self.state() orelse return null;
     const power = found.power(user_id) orelse return null;
-    const level = power.level orelse return .{ .label = sys.t("Creator"), .color = null };
-    return .{ .label = roleName(c, sys, found, level), .color = if (found.role(level)) |role| role.color else null };
+    const level = power.level orelse return .{ .label = sys.t("Creator"), .color = null, .icon = .crown };
+    const role = found.role(level);
+    return .{
+        .label = roleName(c, sys, found, level),
+        .color = if (role) |r| r.color else null,
+        .icon = if (role) |r| r.icon else null,
+    };
 }
 
 fn roleName(c: *ui.Context, sys: design.System, found: *const Client.State, level: i64) Text {
@@ -839,12 +862,20 @@ fn roleDot(c: *ui.Context, sys: design.System, color: ?u24) void {
     dot.end();
 }
 
+/// Draws the role's icon when set, otherwise its colored dot.
+pub fn roleMark(c: *ui.Context, sys: design.System, color: ?u24, kind: ?Client.RoleIcon, size: f32) void {
+    if (kind) |chosen| {
+        const tint = if (color != null) sys.roleColor(color) else sys.tokens.on_surface_variant;
+        design.icon(c, roleIconKind(chosen), size, tint);
+    } else roleDot(c, sys, color);
+}
+
 /// Lower than the avatar, as `personHeight` does not know it.
 pub fn roleChip(c: *ui.Context, sys: design.System, badge: RoleBadge) void {
-    const chip = ui.div(c).row().maxW(120).px(6).py(2).gap(5).itemsCenter().rounded(sys.radius_sm).bg(sys.tokens.surface_high).border(sys.tokens.outline_variant).borderW(1);
+    const chip = ui.div(c).row().maxW(136).px(6).py(2).gap(5).itemsCenter().rounded(sys.radius_sm).bg(sys.tokens.surface_high).border(sys.tokens.outline_variant).borderW(1);
     defer chip.end();
-    if (badge.color) |rgb| roleDot(c, sys, rgb);
-    ui.text(c, badge.label, .{ .size = sys.size(.caption), .weight = .semibold, .truncate = .ellipsis });
+    if (badge.icon != null or badge.color != null) roleMark(c, sys, badge.color, badge.icon, 12);
+    ui.text(c, badge.label, .{ .size = sys.size(.caption), .weight = .semibold, .color = sys.roleColor(badge.color), .truncate = .ellipsis });
 }
 
 /// A row that selects a person. True when it was pressed.
@@ -1323,10 +1354,12 @@ pub fn roleInfoDialog(self: *Moderation, c: *ui.Context, sys: design.System) boo
     });
     defer dialog.end();
     {
-        const head = ui.div(c).row().wFull().itemsCenter().gap(8);
+        const head = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(4);
         defer head.end();
-        roleDot(c, sys, if (st.role(level)) |role| role.color else null);
+        const role = st.role(level);
+        roleMark(c, sys, if (role) |r| r.color else null, if (role) |r| r.icon else null, 15);
         ui.text(c, abilitySummary(c, sys, levels, level, env.is_space), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
+        if (role) |r| if (r.from_space) |space_title| design.badge(c, sys, sys.fmt(c, "From {s}", .{design.clip(space_title)}), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
     }
     const groups = permissionGroups(sys, env.is_space);
     var allowed_count: usize = 0;
@@ -1396,7 +1429,10 @@ fn rolesPage(self: *Moderation, c: *ui.Context, sys: design.System, found: ?*con
         self.role_edit = null;
         return note(c, sys, sys.t("The room's power levels are missing or unreadable, so they cannot be changed."));
     };
-    note(c, sys, sys.t("A role is a name for a level. Whoever has a higher level can do all that a lower one can. Some other apps show only the number."));
+    note(c, sys, if (env.is_space)
+        sys.t("Roles defined here apply to every room in this Space unless a room sets its own.")
+    else
+        sys.t("A role is a name for a level. Whoever has a higher level can do all that a lower one can. Some other apps show only the number."));
     ui.key(c, "roles");
     const panel = design.sectionCard(c, sys);
     defer panel.end();
@@ -1413,9 +1449,14 @@ fn rolesPage(self: *Moderation, c: *ui.Context, sys: design.System, found: ?*con
         };
         const row = ui.div(c).row().wFull().itemsCenter().gap(10);
         defer row.end();
-        roleDot(c, sys, role.color);
+        roleMark(c, sys, role.color, role.icon, 15);
         const words = ui.div(c).column().grow().minW(0).gap(2);
-        ui.text(c, levelText(c, sys, st, role.level), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
+        {
+            const title_row = ui.div(c).row().wFull().itemsCenter().gap(6).wrapRows(4);
+            defer title_row.end();
+            ui.text(c, levelText(c, sys, st, role.level), .{ .size = sys.size(.body), .weight = .semibold, .color = sys.roleColor(role.color), .truncate = .ellipsis });
+            if (role.from_space) |space_title| design.badge(c, sys, sys.fmt(c, "From {s}", .{design.clip(space_title)}), sys.tokens.surface_high, sys.tokens.on_surface_variant, sys.tokens.outline_variant);
+        }
         note(c, sys, abilitySummary(c, sys, levels, role.level, env.is_space));
         words.end();
         const actions = ui.div(c).row().itemsCenter().gap(6);
@@ -1425,7 +1466,7 @@ fn rolesPage(self: *Moderation, c: *ui.Context, sys: design.System, found: ?*con
             c.changed = true;
         }
         if (may and self.role_edit == null and self.button(c, sys, sys.t("Edit role"), .secondary, true)) {
-            self.role_edit = .{ .level = role.level, .color = role.color };
+            self.role_edit = .{ .level = role.level, .color = role.color, .icon = role.icon };
             self.role_name.set(roleName(c, sys, st, role.level));
         }
     }
@@ -1433,7 +1474,7 @@ fn rolesPage(self: *Moderation, c: *ui.Context, sys: design.System, found: ?*con
         // A sync can take away the role that is open.
         if (edit.level == null) self.roleForm(c, sys, st, levels, null) else if (st.role(edit.level.?) == null) self.role_edit = null;
     } else if (may and self.button(c, sys, sys.t("New role…"), .secondary, true)) {
-        self.role_edit = .{ .level = null, .color = null };
+        self.role_edit = .{ .level = null, .color = null, .icon = null };
         self.role_name.set("");
         self.role_level.set("");
     }
@@ -1465,7 +1506,17 @@ fn roleForm(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Cl
         break :level if (problem == null) typed else null;
     };
     if (level) |value| note(c, sys, abilitySummary(c, sys, levels, value, self.env.?.is_space));
+    // Icon picker
     {
+        note(c, sys, sys.t("Icon"));
+        const icon_row = ui.div(c).row().wFull().gap(6).wrapRows(6);
+        defer icon_row.end();
+        self.iconChip(c, sys, sys.t("No icon"), null);
+        for (std.enums.values(Client.RoleIcon)) |kind| self.iconChip(c, sys, sys.tr(kind.label()), kind);
+    }
+    // Color picker
+    {
+        note(c, sys, sys.t("Color"));
         const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
         defer row.end();
         var is_own = true;
@@ -1486,13 +1537,32 @@ fn roleForm(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Cl
     const row = ui.div(c).row().gap(8).wrapRows(6);
     defer row.end();
     if (self.button(c, sys, sys.t("Save role"), .primary, level != null and name.len > 0 and name.len <= Client.max_role_name)) {
-        self.submit(.roles, "", sys.t("save the role"), .{ .describe_role = .{ .room_id = room, .level = level.?, .name = name, .color = edit.color } });
+        self.submit(.roles, "", sys.t("save the role"), .{ .describe_role = .{ .room_id = room, .level = level.?, .name = name, .color = edit.color, .icon = edit.icon } });
     }
-    if (role) |old| if (old.is_own and self.button(c, sys, if (isUsual(st, old.level)) sys.t("Use the usual name") else sys.t("Delete role"), .danger, true)) {
+    if (role) |old| if (old.is_own and self.button(c, sys, if (old.has_space_default) sys.t("Use Space role") else if (isUsual(st, old.level)) sys.t("Use the usual name") else sys.t("Delete role"), .danger, true)) {
         self.submit(.roles, "", sys.t("delete the role"), .{ .forget_role = .{ .room_id = room, .level = old.level } });
     };
     if (self.button(c, sys, sys.t("Cancel"), .ghost, true)) self.role_edit = null;
-    if (role) |old| if (old.is_own and !isUsual(st, old.level)) note(c, sys, sys.t("Who has a deleted role keeps its level."));
+    if (role) |old| if (old.is_own and !isUsual(st, old.level) and !old.has_space_default) note(c, sys, sys.t("Who has a deleted role keeps its level."));
+}
+
+fn iconChip(self: *Moderation, c: *ui.Context, sys: design.System, label: Text, kind: ?Client.RoleIcon) void {
+    const tk = sys.tokens;
+    const edit = &(self.role_edit orelse return);
+    const is_chosen = edit.icon == kind;
+    ui.key(c, if (kind) |k| c.print("role-icon:{s}", .{@tagName(k)}) else "role-icon:none");
+    const chip = ui.div(c).row().px(10).py(6).gap(6).itemsCenter().rounded(sys.radius).bg(if (is_chosen) tk.surface_high else tk.surface_low).border(if (is_chosen) tk.outline else tk.outline_variant).borderW(1).hover(tk.surface_high).control();
+    if (kind) |k| {
+        const tint = if (edit.color != null) sys.roleColor(edit.color) else if (is_chosen) sys.theme.text else tk.on_surface_variant;
+        design.icon(c, roleIconKind(k), 14, tint);
+    } else if (is_chosen) design.icon(c, .check_circle, 13, sys.theme.text);
+    ui.text(c, label, .{ .size = sys.size(.label), .weight = if (is_chosen) .semibold else .medium });
+    chip.end();
+    ui.access.describe(c, chip.index, .{ .role = .button, .label = label, .selected = is_chosen });
+    if (c.interact(chip.index, .{ .focusable = true }).clicked) {
+        edit.icon = kind;
+        c.changed = true;
+    }
 }
 
 /// Whether the role is there without a name of the room.
@@ -1836,6 +1906,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
             .room_id = room.id,
             .is_space = env.is_space,
             .packs = room.packs,
+            .global_packs = env.worker.rooms.packs,
             .may_change = if (found) |st| st.set_packs != .denied else null,
         }),
         .general => {

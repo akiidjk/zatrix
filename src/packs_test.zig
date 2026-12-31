@@ -314,6 +314,67 @@ test "the pack of a Space can be used in its rooms, and nowhere else" {
     try expect(std.mem.find(u8, content, "data-mx-emoticon") == null);
 
     ws.manage(space, .packs);
-    try app.waitText("Everyone in this Space can use these in its rooms. Other apps may show them only in the Space itself.");
+    try app.waitText("This Space · All its rooms");
+    try app.waitText("Shared by everyone in this Space and its rooms. Turn on “Use in all rooms” on any pack to carry it to other chats too.");
     try app.waitText(":leaf:");
+}
+
+test "any member can toggle a room pack for all rooms and manage it from Settings" {
+    var app: App = undefined;
+    try app.start(1280);
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    // A room pack where Alice cannot edit room state, plus a pre-existing unrelated room entry.
+    try app.hub.setState(plain, "im.ponies.room_emotes", "club", bob, "{\"pack\":{\"display_name\":\"Club\"},\"images\":{\"wave\":{\"url\":\"mxc://matrix.test/w\"}}}");
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        const a = app.hub.arena.allocator();
+        try app.hub.account_data.put(
+            a,
+            "user/%40alice%3Amatrix.test/account_data/im.ponies.emote_rooms",
+            try std.json.parseFromSliceLeaky(std.json.Value, a, "{\"org.keep\":1,\"rooms\":{\"!keep:matrix.test\":{\"x\":{}}}}", .{ .allocate = .alloc_always }),
+        );
+    }
+
+    ws.manage(plain, .packs);
+    try app.waitText("This room");
+    try app.waitText("Club");
+    try app.waitText("Your role does not allow changes here.");
+    try app.waitText("Use in all rooms");
+    // Even without permission to edit the room pack, Alice can turn it on for all rooms.
+    try press(t, "Use Club in all rooms");
+    try app.waitText("Enabled on your profile — available in every chat.");
+    try waitIdle(&app);
+
+    // Close room settings and verify Club shows up in another room's emoji picker with its scope badge.
+    ws.managed_id = null;
+    try app.open(other);
+    try press(t, "Insert emoji");
+    try app.click("Custom emoji");
+    try app.waitText("Club");
+    try expect(t.hasText("All rooms"));
+    try press(t, "wave");
+    try std.testing.expectEqualStrings(":wave: ", ws.draftFor(other).?.text());
+
+    // Open Settings -> Emojis and stickers: Club appears under "From rooms and Spaces" and can be turned off.
+    ws.settings.is_open = true;
+    ws.settings.tab = .packs;
+    try app.waitText("Profile · All rooms");
+    try app.waitText("From rooms and Spaces");
+    try app.waitText("Club");
+    try press(t, "Use Club in all rooms");
+    try app.waitGone("Club");
+    try waitIdle(&app);
+
+    // Unrelated account_data entries stay intact.
+    app.hub.mutex.lockUncancelable(io);
+    defer app.hub.mutex.unlock(io);
+    const saved = try std.json.Stringify.valueAlloc(
+        app.hub.arena.allocator(),
+        app.hub.account_data.get("user/%40alice%3Amatrix.test/account_data/im.ponies.emote_rooms").?,
+        .{},
+    );
+    try std.testing.expectEqualStrings("{\"org.keep\":1,\"rooms\":{\"!keep:matrix.test\":{\"x\":{}}}}", saved);
 }
