@@ -1274,7 +1274,7 @@ fn createThread(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Room) 
     const name = c.alloc().dupe(u8, self.threads.nameFor(text)) catch return;
     const html = Inbox.Message.threadHtml(c.alloc(), name) catch return;
     self.threads.create_failed = name.len == 0 or SlashCommands.isCommand(text) or !self.sendMessage(c, io, room, .{ .body = name, .style = .{ .html = html } });
-    if (!self.threads.create_failed) self.threads.expect(self.message_actions.env.?.me, room.id, self.echoes.sent.getLast().transaction_id, name);
+    if (!self.threads.create_failed) self.threads.expect(self.shown_messages, self.message_actions.env.?.me, room.id, self.echoes.sent.getLast().transaction_id, name);
 }
 
 /// Goes on with a new thread whose name the server has.

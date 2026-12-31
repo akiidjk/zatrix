@@ -92,7 +92,7 @@ marked: ?u64 = null,
 
 /// The user can leave the room and come back while it is on its way.
 /// ponytail: one at a time. With another one the first message of the earlier one stays a draft.
-const First = struct { room: u64, transaction_id: [32]u8, name: u64 };
+const First = struct { room: u64, transaction_id: [32]u8, name: u64, after: i64 };
 
 /// The newest threads of the open room for the list of rooms.
 pub const Recent = struct {
@@ -244,6 +244,9 @@ pub fn roomChanged(self: *ThreadView) void {
     self.restart(false);
     self.name.set("");
     self.recent.clear();
+    self.room = 0;
+    self.wanted = null;
+    self.marked = null;
     self.has_unread = false;
 }
 
@@ -262,8 +265,9 @@ pub fn started(self: *ThreadView, messages: []const Inbox.Message, me: []const u
     const m = for (messages) |m| {
         if (std.mem.eql(u8, m.transaction_id orelse continue, &sent.transaction_id)) break m;
     } else for (messages) |m| {
-        // Not every server tells which transaction it was.
-        if (m.starts_thread and m.transaction_id == null and m.thread_reply_count == 0 and std.mem.eql(u8, m.sender, me) and hashOf("", m.body) == sent.name) break m;
+        // Not every server tells which transaction it was. An older one can have the same name.
+        if (!m.starts_thread or m.transaction_id != null or (m.position orelse continue) <= sent.after) continue;
+        if (std.mem.eql(u8, m.sender, me) and hashOf("", m.body) == sent.name) break m;
     } else return .waiting;
     if (m.delivery == .failed) {
         _ = self.refused(sent.transaction_id, m.body);
@@ -274,9 +278,11 @@ pub fn started(self: *ThreadView, messages: []const Inbox.Message, me: []const u
     return .{ .root = root };
 }
 
-/// Notes the message with the name of a new thread, which was just sent.
-pub fn expect(self: *ThreadView, me: []const u8, room_id: []const u8, transaction_id: [32]u8, name: []const u8) void {
-    self.first = .{ .room = hashOf(me, room_id), .transaction_id = transaction_id, .name = hashOf("", name) };
+/// Notes the message with the name of a new thread, which was just sent after `messages`.
+pub fn expect(self: *ThreadView, messages: []const Inbox.Message, me: []const u8, room_id: []const u8, transaction_id: [32]u8, name: []const u8) void {
+    var after: i64 = std.math.minInt(i64);
+    for (messages) |m| after = @max(after, m.position orelse continue);
+    self.first = .{ .room = hashOf(me, room_id), .transaction_id = transaction_id, .name = hashOf("", name), .after = after };
 }
 
 /// Puts a name that did not go out back into the form. False if it is some other message.
@@ -470,18 +476,21 @@ fn viewLive(
             if (is_part and live != null and live.?.can_load and design.link(c, sys, sys.t("Load earlier messages"))) action = .load_earlier;
             for (messages, 0..) |m, idx| {
                 if (!std.mem.eql(u8, m.thread_root_id orelse continue, root_id)) continue;
-                ui.key(c, c.print("tmsg:{d}", .{idx}));
+                if (m.transaction_id orelse m.event_id) |id| ui.key(c, c.print("tmsg:{s}", .{id})) else ui.key(c, c.print("tmsg:{d}", .{idx}));
                 const box = c.nodes.items.len;
                 action = renderLiveMessage(c, sys, m, live, top) orelse action;
                 self.goTo(c, sys, stream, @intCast(box), m);
+            }
+            if (action == .jump) {
+                // One that is not loaded yet is gone to once it is.
+                self.wanted = hashOf("", action.jump);
+                self.marked = self.wanted;
+                c.changed = true;
             }
             if (action == .jump) for (messages) |m| {
                 const id = m.event_id orelse continue;
                 if (!std.mem.eql(u8, id, action.jump)) continue;
                 if (!std.mem.eql(u8, id, root_id) and !std.mem.eql(u8, m.thread_root_id orelse "", root_id)) break;
-                self.wanted = hashOf("", id);
-                self.marked = self.wanted;
-                c.changed = true;
                 action = .none;
                 break;
             };
@@ -550,11 +559,12 @@ fn goTo(self: *ThreadView, c: *ui.Context, sys: design.System, stream: ui.Div, b
     if (self.marked != id) return;
     _ = (ui.Div{ .c = c, .index = box }).bg(sys.theme.surface_hover);
     if (self.wanted != id) return;
-    self.wanted = null;
+    // A box that is new has a place from the next frame on.
+    c.changed = true;
     const view_rect = c.rects.get(stream.id()) orelse return;
     const rect = c.rects.get(c.node(box).id) orelse return;
+    self.wanted = null;
     ui.setScrollOffset(c, stream.id(), .y, @max(0, ui.scrollOffset(c, stream.id(), .y) + rect.y - view_rect.y - 40));
-    c.changed = true;
 }
 
 /// Who answered last, what and when, on one line.

@@ -205,3 +205,22 @@ test "a reply in a thread leads to the answer in the thread, which scrolls there
     } else return error.MissingAnswer;
     try expect(at.y > 80 and at.y < 500 and app.tester.hasText("All threads"));
 }
+
+test "the name of a new thread is found without its transaction, but never an older one of that name" {
+    var threads: @import("ui/ThreadView.zig") = .{};
+    defer threads.deinit(std.testing.allocator);
+    const Message = @import("Inbox.zig").Message;
+    const old: Message = .{ .sender = bob, .body = "topic", .time = "", .starts_thread = true, .position = 4, .event_id = "$old" };
+    var new = old;
+    new.position = 9;
+    new.event_id = "$new";
+    new.thread_reply_count = 1;
+    threads.expect(&.{old}, bob, plain, @splat('t'), "topic");
+    try expect(threads.started(&.{old}, bob, plain) == .waiting);
+    try expect(threads.started(&.{ old, new }, bob, relations.other) == .waiting);
+    try std.testing.expectEqualStrings("$new", threads.started(&.{ old, new }, bob, plain).root);
+    // The form of another room does not get a name that is refused.
+    threads.expect(&.{}, bob, plain, @splat('t'), "topic");
+    threads.roomChanged();
+    try expect(threads.refused(@splat('t'), "topic") and !threads.is_creating and threads.name.text().len == 0);
+}

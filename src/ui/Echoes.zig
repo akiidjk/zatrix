@@ -178,9 +178,9 @@ pub fn refused(self: *Echoes, request_id: ?u64) ?Refused {
         if (request_id) |id| if (s.request_id != id) continue;
         if (s.in_read != null) continue;
         _ = self.sent.orderedRemove(index);
+        if (s.html) |html| wipe(html);
         const typed = s.typed orelse return .{ .room = s.room, .body = s.body, .transaction_id = s.transaction_id };
         wipe(s.body);
-        if (s.html) |html| wipe(html);
         return .{ .room = s.room, .body = typed, .transaction_id = s.transaction_id };
     }
     return null;

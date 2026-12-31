@@ -156,6 +156,7 @@ fn addNext(self: *PackEditor, worker: *Inbox.Worker) void {
 fn submit(self: *PackEditor, worker: *Inbox.Worker, change: PackChange) void {
     self.running = worker.submit(.{ .change_pack = change });
     if (self.running != null) return;
+    self.next_tab = null;
     self.stopQueue();
     self.say(true, i18n.mark("Could not queue the request."), .{});
 }
@@ -220,6 +221,7 @@ pub fn view(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env) voi
     const place = std.hash.Wyhash.hash(0, env.room_id orelse "");
     if (place != self.place) {
         self.place = place;
+        self.next_tab = null;
         self.form = .none;
         if (self.running == null) self.quiet(0);
     }
@@ -246,6 +248,7 @@ pub fn view(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env) voi
         for (std.enums.values(Tab), counts, [_]Text{ sys.t("Emojis"), sys.t("Stickers") }) |tab, count, label| {
             if (!design.tabButton(c, @tagName(tab), c.print("{s} ({d})", .{ label, count }), self.tab == tab, sys)) continue;
             self.tab = tab;
+            self.next_tab = null;
             self.form = .none;
         }
     }
