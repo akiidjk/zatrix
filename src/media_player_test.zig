@@ -150,6 +150,8 @@ const Rig = struct {
                 return true;
             }
         }.done);
+        // They may have filled only after the last look at them.
+        self.tick(0);
     }
 
     fn untilFullOrEnd(self: *Rig) !void {
