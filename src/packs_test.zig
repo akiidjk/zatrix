@@ -410,6 +410,8 @@ test "global pack toggle uses stable m.image_pack.rooms on fresh accounts and ke
     try app.waitText("Party");
 
     // Start renaming the pack, then toggle global availability while the draft is still open.
+    // The pack shows before it is known what the user may do.
+    try polls.waitFor(t, "Rename pack");
     try press(t, "Rename pack");
     retype(&app, "Party Draft");
     try press(t, "Use Party in all rooms");
