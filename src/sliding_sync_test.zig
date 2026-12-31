@@ -23,7 +23,7 @@ const RecordedHit = struct {
 };
 
 const MockSlidingServer = struct {
-    const Scenario = enum { recovery, always_unknown_pos, historical_expansion, transient_probe };
+    const Scenario = enum { recovery, always_unknown_pos, historical_expansion, transient_probe, fallback_suppresses_notices };
 
     scenario: Scenario = .recovery,
     advertise_sliding: std.atomic.Value(bool) = .init(true),
@@ -170,10 +170,39 @@ const MockSlidingServer = struct {
                         ,
                     };
                 },
+                .fallback_suppresses_notices => {
+                    if (hit == 0) {
+                        return .{
+                            .status = "200 OK",
+                            .body =
+                            \\{"pos":"p1","lists":{"rooms":{"count":1},"spaces":{"count":0},"invites":{"count":0}},
+                            \\"rooms":{"!r1:matrix.test":{"initial":true,"required_state":[
+                            \\{"type":"m.room.name","state_key":"","sender":"@alice:matrix.test","event_id":"$n1","origin_server_ts":1000,"content":{"name":"Sliding Room"}},
+                            \\{"type":"m.room.member","state_key":"@alice:matrix.test","sender":"@alice:matrix.test","event_id":"$m1","origin_server_ts":1000,"content":{"membership":"join"}}
+                            \\],"timeline":[]}}}
+                            ,
+                        };
+                    }
+                    return .{ .status = "404 Not Found", .body = "{\"errcode\":\"M_UNRECOGNIZED\",\"error\":\"Disabled\"}" };
+                },
             }
         }
         if (std.mem.startsWith(u8, target, "/_matrix/client/v3/sync")) {
             _ = self.v3_hits.fetchAdd(1, .acq_rel);
+            if (self.scenario == .fallback_suppresses_notices) {
+                return .{
+                    .status = "200 OK",
+                    .body =
+                    \\{"next_batch":"v3_1","rooms":{"join":{"!r1:matrix.test":{"state_after":{"events":[
+                    \\{"type":"m.room.name","state_key":"","sender":"@alice:matrix.test","event_id":"$n1","origin_server_ts":1000,"content":{"name":"Fallback Room"}},
+                    \\{"type":"m.room.member","state_key":"@alice:matrix.test","sender":"@alice:matrix.test","event_id":"$m1","origin_server_ts":1000,"content":{"membership":"join"}},
+                    \\{"type":"m.room.member","state_key":"@bob:matrix.test","sender":"@bob:matrix.test","event_id":"$m1b","origin_server_ts":1000,"content":{"membership":"join"}}
+                    \\]},"timeline":{"events":[
+                    \\{"type":"m.room.message","sender":"@bob:matrix.test","event_id":"$hist1","origin_server_ts":1500,"content":{"msgtype":"m.text","body":"Historical fallback message"}}
+                    \\]}}}}}
+                    ,
+                };
+            }
             return .{
                 .status = "200 OK",
                 .body = "{\"next_batch\":\"v3_1\",\"rooms\":{\"join\":{\"!r1:matrix.test\":{\"state_after\":{\"events\":[{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"@alice:matrix.test\",\"event_id\":\"$n1\",\"origin_server_ts\":1000,\"content\":{\"name\":\"Fallback Room\"}}]}}}}}",
@@ -432,4 +461,36 @@ test "Worker automatically falls back to /v3/sync if sliding sync endpoint retur
     try std.testing.expectEqual(@as(usize, 1), mock.sliding_hits.load(.acquire));
     try std.testing.expect(mock.v3_hits.load(.acquire) >= 1);
     try std.testing.expectEqualStrings("Fallback Room", worker.rooms.items[0].title);
+}
+
+test "Fallback to initial /v3/sync after an armed MSC4186 session suppresses historical notifications" {
+    var mock: MockSlidingServer = .{ .scenario = .fallback_suppresses_notices };
+    var server: TestServer = undefined;
+    try server.start(io, MockSlidingServer.handle);
+    server.userdata = &mock;
+    defer server.deinit();
+    var url_buf: [64]u8 = undefined;
+    var session = try testSession(try server.baseUrl(&url_buf));
+    defer session.deinit(gpa);
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    var keyring: SecretStore.Fake = .{};
+    defer keyring.deinit();
+
+    var worker: Inbox.Worker = .{};
+    defer worker.deinit(io);
+    worker.verified = false;
+
+    for (0..4000) |_| {
+        _ = worker.poll(io, root, &session, keyring.store(), false);
+        if (worker.sliding.mode == .unsupported and worker.syncs >= 2 and mock.v3_hits.load(.acquire) >= 1) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
+
+    try std.testing.expectEqual(Inbox.SlidingSync.Mode.unsupported, worker.sliding.mode);
+    try std.testing.expectEqualStrings("Fallback Room", worker.rooms.items[0].title);
+    try std.testing.expectEqual(@as(usize, 0), worker.notices.items.len);
 }

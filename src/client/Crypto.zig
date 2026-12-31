@@ -350,6 +350,19 @@ pub fn commit(self: *Crypto, io: std.Io, db: *Store, update: *const matrix.SyncC
     return self.commitWith(io, db, update, rooms, saveProcessed);
 }
 
+/// Non-blocking signal (safe from the UI thread, e.g. on `M_UNKNOWN_POS`) that tracked users'
+/// device lists are stale and must be invalidated and re-queried before encrypted sends resume.
+pub fn markRefreshRequired(self: *Crypto) void {
+    if (!enabled) return;
+    self.dirty_tracked_users_pending.store(true, .release);
+    self.device_lists_stale.store(true, .release);
+    self.flush_retry_ms_at.store(0, .release);
+}
+
+pub fn hasStaleDeviceLists(self: *const Crypto) bool {
+    return enabled and (self.dirty_tracked_users_pending.load(.acquire) or self.device_lists_stale.load(.acquire));
+}
+
 /// Records that tracked users' device lists must be invalidated and re-queried before encrypted
 /// sends resume (e.g., after an MSC4186 connection reset or fallback to `/v3/sync`). If the store
 /// is locked/closed or the machine call fails, the obligation stays pending and blocks encrypted

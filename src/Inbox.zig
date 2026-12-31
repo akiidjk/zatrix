@@ -828,6 +828,26 @@ pub const CacheKey = struct {
         defer gpa.free(file);
         return Store.open(io, gpa, file, .{ .user_id = self.user_id, .device_id = self.device_id });
     }
+
+    pub fn markDeviceRefresh(self: CacheKey, io: std.Io) !void {
+        const file_path = try self.path(".device_refresh");
+        defer gpa.free(file_path);
+        const file = try std.Io.Dir.cwd().createFile(io, file_path, .{ .truncate = true });
+        file.close(io);
+    }
+
+    pub fn hasDeviceRefresh(self: CacheKey, io: std.Io) bool {
+        const file_path = self.path(".device_refresh") catch return false;
+        defer gpa.free(file_path);
+        std.Io.Dir.cwd().access(io, file_path, .{}) catch return false;
+        return true;
+    }
+
+    pub fn clearDeviceRefresh(self: CacheKey, io: std.Io) void {
+        const file_path = self.path(".device_refresh") catch return;
+        defer gpa.free(file_path);
+        std.Io.Dir.cwd().deleteFile(io, file_path) catch {};
+    }
 };
 
 pub const Worker = struct {
@@ -908,6 +928,7 @@ pub const Worker = struct {
         updated: struct {
             update: matrix.SyncClient.Update,
             connection_reset: bool = false,
+            suppress_notifications: bool = false,
             list_totals: SlidingSync.ListTotals = .{},
             live_rooms: []SlidingSync.LiveRoom = &.{},
             fell_back_to_v3: bool = false,
@@ -1030,6 +1051,7 @@ pub const Worker = struct {
         sync_update: ?matrix.SyncClient.Update = null,
         live_rooms: []SlidingSync.LiveRoom = &.{},
         connection_reset: bool = false,
+        suppress_notifications: bool = false,
         sync_failure: ?matrix.sync.Failure = null,
         outbox_report: OutboxReport = .unchanged,
     };
@@ -1063,6 +1085,7 @@ pub const Worker = struct {
     pending_sync_update: ?matrix.SyncClient.Update = null,
     pending_live_rooms: []SlidingSync.LiveRoom = &.{},
     pending_connection_reset: bool = false,
+    pending_suppress_notifications: bool = false,
     pending_sync_failure: ?matrix.sync.Failure = null,
     /// MSC4186 Simplified Sliding Sync mode, progressive window, and active room subscription.
     sliding: SlidingSync.State = .{},
@@ -2023,11 +2046,14 @@ pub const Worker = struct {
     }
 
     /// Returns a result only if the session or the connection is lost.
-    fn flushCrypto(self: *Worker, io: std.Io, ctx: *const WorkContext, save_status: *SaveStatus) ?WorkResult {
+    fn flushCrypto(self: *Worker, io: std.Io, key: CacheKey, ctx: *const WorkContext, save_status: *SaveStatus) ?WorkResult {
         if (!self.crypto.wantsFlush(io)) return null;
         for (0..2) |attempt| {
             const failure = self.crypto.flush(io, &self.http.?, ctx.session) catch return self.goOffline(save_status.*);
-            const reason = failure orelse return null;
+            const reason = failure orelse {
+                if (!self.crypto.hasStaleDeviceLists()) key.clearDeviceRefresh(io);
+                return null;
+            };
             if (attempt == 0 and reason.refreshable and ctx.session.refresh_token != null) {
                 if (self.refreshSession(io, ctx, save_status)) |stopped| return stopped;
                 continue;
@@ -2302,11 +2328,13 @@ pub const Worker = struct {
             };
             self.client = matrix.SyncClient.init(gpa, &self.http.?, ctx.session);
             self.client.?.store = saved;
-            if (self.client.?.store.next_batch) |nb| if (matrix.sliding_sync.isCheckpoint(nb)) {
-                // Restarting from an MSC4186 checkpoint opens a fresh server connection that omits
-                // historical device-list deltas; invalidate tracked users before encrypted sends run.
+            const need_device_refresh = (self.client.?.store.next_batch != null and matrix.sliding_sync.isCheckpoint(self.client.?.store.next_batch.?)) or
+                (Crypto.enabled and key.hasDeviceRefresh(io));
+            if (need_device_refresh) {
+                // Restarting from an MSC4186 checkpoint (or with an uncompleted refresh marker)
+                // omits historical device-list deltas; invalidate tracked users before encrypted sends run.
                 self.crypto.requireTrackedUsersRefresh(io);
-            };
+            }
             is_new_client = true;
         }
         self.crypto.open(io, .{
@@ -2350,6 +2378,22 @@ pub const Worker = struct {
 
         if (ctx.sync_update) |*update| {
             const typing_updates = extractTypingUpdates(update, ctx.session.user_id);
+            // Persist the device-list refresh obligation BEFORE committing the replacement
+            // checkpoint so a crash or locked crypto store across a `/v3/sync` fallback never
+            // loses the obligation to re-query tracked users' devices.
+            if (ctx.connection_reset and Crypto.enabled) {
+                key.markDeviceRefresh(io) catch {
+                    var owned_tu = typing_updates;
+                    for (owned_tu.items) |*tu| tu.deinit();
+                    owned_tu.deinit(gpa);
+                    self.dropClient();
+                    return .{
+                        .kind = .storage_failed,
+                        .save_status = save_status,
+                        .outbox_dirty_update = outbox_dirty_update,
+                    };
+                };
+            }
             // Also removes the outbox entries whose events came back, in the same transaction.
             self.crypto.commit(io, &db, update, &self.client.?.store) catch {
                 var owned_tu = typing_updates;
@@ -2362,15 +2406,13 @@ pub const Worker = struct {
                     .outbox_dirty_update = outbox_dirty_update,
                 };
             };
-            // On an MSC4186 connection reset or fallback to /v3/sync the server omits historical
-            // device-list deltas, so require tracked users to refresh before encrypted sends resume.
             if (ctx.connection_reset) self.crypto.requireTrackedUsersRefresh(io);
             // Restrict notifications and call signals to each room's live suffix so progressive
             // window expansion does not notify about historical messages (already committed above).
             var live_rooms_buf: ?[]matrix.SyncStore.RoomChange = null;
             defer if (live_rooms_buf) |buf| gpa.free(buf);
             var live_update = update.*;
-            if (ctx.live_rooms.len > 0) {
+            if (!ctx.suppress_notifications and ctx.live_rooms.len > 0) {
                 if (gpa.alloc(matrix.SyncStore.RoomChange, update.changes.rooms.len)) |buf| {
                     live_rooms_buf = buf;
                     for (update.changes.rooms, buf) |change, *dst| {
@@ -2383,13 +2425,14 @@ pub const Worker = struct {
                     live_update.changes.rooms = &.{};
                 }
             }
-            // An initial sync only holds history. A call that is lost for want of memory rings again
-            // on no device, so the caller hears that nobody answers.
-            var call_events: CallSignaling.Batch = if (self.notify_armed and update.changes.since != null)
+            // An initial sync (or initial `/v3/sync` fallback) only holds history. A call that is
+            // lost for want of memory rings again on no device, so the caller hears that nobody answers.
+            const collect_live = self.notify_armed and update.changes.since != null and !ctx.suppress_notifications;
+            var call_events: CallSignaling.Batch = if (collect_live)
                 CallSignaling.collect(io, &live_update, &self.client.?.store, &self.crypto, ctx.session.user_id) catch .{}
             else
                 .{};
-            const notices: Notices.List = if (self.notify_armed and update.changes.since != null)
+            const notices: Notices.List = if (collect_live)
                 Notices.collect(io, &live_update, &self.client.?.store, &self.crypto, ctx.session.user_id) catch .empty
             else
                 .empty;
@@ -2458,7 +2501,7 @@ pub const Worker = struct {
             if (ctx.session.refresh_token != null and (ctx.refresh or session_mod.shouldRefreshProactively(io, self.token_expires_at))) {
                 if (self.refreshSession(io, ctx, &save_status)) |result| break :blk result;
             }
-            if (self.flushCrypto(io, ctx, &save_status)) |result| break :blk result;
+            if (self.flushCrypto(io, key, ctx, &save_status)) |result| break :blk result;
             if (self.runActions(io, ctx, &db, &save_status)) |result| break :blk result;
             break :blk if (ctx.hold_outbox) null else self.flushOutbox(io, &db, ctx, &save_status);
         };
@@ -2523,20 +2566,16 @@ pub const Worker = struct {
         return result;
     }
 
-    fn copyLiveRooms(meta: []const matrix.SyncClient.RoomMeta) []SlidingSync.LiveRoom {
+    fn copyLiveRooms(meta: []const matrix.SyncClient.RoomMeta) error{OutOfMemory}![]SlidingSync.LiveRoom {
         if (meta.len == 0) return &.{};
-        const out = gpa.alloc(SlidingSync.LiveRoom, meta.len) catch return &.{};
+        const out = try gpa.alloc(SlidingSync.LiveRoom, meta.len);
         var count: usize = 0;
         errdefer {
             for (out[0..count]) |r| gpa.free(r.room_id);
             gpa.free(out);
         }
         for (meta) |room| {
-            const rid = gpa.dupe(u8, room.room_id) catch {
-                for (out[0..count]) |r| gpa.free(r.room_id);
-                gpa.free(out);
-                return &.{};
-            };
+            const rid = try gpa.dupe(u8, room.room_id);
             out[count] = .{ .room_id = rid, .num_live = room.num_live, .initial = room.initial };
             count += 1;
         }
@@ -2594,10 +2633,17 @@ pub const Worker = struct {
                         .invites = owned.listCount("invites"),
                     };
                     const connection_reset = owned.connection_reset;
-                    const live_rooms = copyLiveRooms(owned.rooms);
+                    var suppress_notifications = false;
+                    const live_rooms: []SlidingSync.LiveRoom = copyLiveRooms(owned.rooms) catch blk: {
+                        // OOM copying live-suffix metadata must suppress collectors rather than
+                        // fall back to unfiltered timelines that could notify on history.
+                        suppress_notifications = true;
+                        break :blk &.{};
+                    };
                     return .{ .updated = .{
                         .update = owned.intoUpdate(gpa),
                         .connection_reset = connection_reset,
+                        .suppress_notifications = suppress_notifications,
                         .list_totals = totals,
                         .live_rooms = live_rooms,
                     } };
@@ -2636,6 +2682,7 @@ pub const Worker = struct {
             .updated => |u| .{ .updated = .{
                 .update = u,
                 .connection_reset = fell_back_to_v3 or from_sliding_checkpoint,
+                .suppress_notifications = fell_back_to_v3 or from_sliding_checkpoint,
                 .fell_back_to_v3 = fell_back_to_v3,
             } },
             .failed => |f| .{ .failed = f },
@@ -2801,12 +2848,16 @@ pub const Worker = struct {
                 self.pending_sync_update = u.update;
                 self.pending_live_rooms = u.live_rooms;
                 self.pending_connection_reset = u.connection_reset;
+                self.pending_suppress_notifications = u.suppress_notifications;
                 self.sync_retried_after_refresh = false;
                 return false;
             },
             .sliding_reset => |r| {
                 var failure = r.failure;
                 self.sliding.resetWindow();
+                // Position expiration forces a fresh MSC4186 connection that omits historical
+                // device-list deltas; immediately block encrypted sends until refreshed.
+                self.crypto.markRefreshRequired();
                 if (r.had_pos and !self.sliding.unknown_pos_retried) {
                     failure.deinit();
                     self.sliding.unknown_pos_retried = true;
@@ -2928,6 +2979,8 @@ pub const Worker = struct {
             self.pending_live_rooms = &.{};
             const moved_reset = self.pending_connection_reset;
             self.pending_connection_reset = false;
+            const moved_suppress = self.pending_suppress_notifications;
+            self.pending_suppress_notifications = false;
             const moved_actions: std.ArrayList(Action) = if (actions_offline) self.actions else .empty;
             if (actions_offline) self.actions = .empty;
             self.done.store(false, .monotonic);
@@ -2947,12 +3000,14 @@ pub const Worker = struct {
                 .sync_update = moved_update,
                 .live_rooms = moved_live_rooms,
                 .connection_reset = moved_reset,
+                .suppress_notifications = moved_suppress,
             } }) catch {
                 // Restore moved state with zero allocation.
                 self.commands = moved_commands;
                 self.pending_sync_update = moved_update;
                 self.pending_live_rooms = moved_live_rooms;
                 self.pending_connection_reset = moved_reset;
+                self.pending_suppress_notifications = moved_suppress;
                 if (actions_offline) self.actions = moved_actions;
                 self.offline = true;
                 return changed;
