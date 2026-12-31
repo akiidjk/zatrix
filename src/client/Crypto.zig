@@ -338,6 +338,17 @@ pub fn commit(self: *Crypto, io: std.Io, db: *Store, update: *const matrix.SyncC
     return self.commitWith(io, db, update, rooms, saveProcessed);
 }
 
+/// Invalidates all tracked users' cached device lists after a Sliding Sync connection reset so
+/// the next flush re-queries device keys before any encrypted event is sent.
+pub fn markAllTrackedUsersAsDirty(self: *Crypto, io: std.Io) void {
+    if (!enabled or self.getStatus() != .ready) return;
+    self.mutex.lockUncancelable(io);
+    defer self.mutex.unlock(io);
+    const engine = if (self.engine) |*e| e else return;
+    engine.client.markAllTrackedUsersAsDirty(io) catch return;
+    self.flush_needed = true;
+}
+
 /// The machine has already stored what the to-device messages contained.
 fn saveProcessed(db: *Store, a: std.mem.Allocator, changes: matrix.SyncStore.Changes) Store.SaveError!void {
     var rest = changes;

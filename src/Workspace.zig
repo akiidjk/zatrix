@@ -2666,6 +2666,7 @@ pub fn pollWorker(self: *Workspace, io: std.Io, root: Text, session: *@import("m
     // Both borrow the synced rooms, which a poll replaces.
     self.moderation.env = null;
     self.avatars.room = null;
+    self.worker.setSubscribedRoom(self.managed_id orelse self.selected);
     const worker_changed = self.worker.poll(io, root, session, store, remembered);
     const drafts_changed = self.applyDraftAcknowledgements();
     const actions_changed = self.applyCompletedActions(io);

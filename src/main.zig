@@ -1181,6 +1181,8 @@ test {
     _ = @import("unread_upgrade_test.zig");
     _ = @import("profile_test.zig");
     _ = @import("search_tests.zig");
+    _ = Inbox.SlidingSync;
+    _ = @import("sliding_sync_test.zig");
     _ = @import("ui/ExportChat.zig");
     _ = @import("ui/QrView.zig");
     _ = @import("qr_login_test.zig");
