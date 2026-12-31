@@ -330,7 +330,7 @@ const Screen = enum {
             .join => ws.create.open(c, .join, null),
             .new_message => ws.new_message.open(c, ""),
             .new_section => ws.sections.open(c, id),
-            .rename_section => ws.sections.openRename(c, "u.Orchard"),
+            .rename_section => ws.sections.openRename(c, "u.Orchard", &.{}),
             .delete_section => ws.sections.openDelete(c, "u.Orchard"),
             .list_menu => ws.list_menu.open(c, "\x00"),
             .empty_list_menu => ws.list_menu.openAt(c, "\x01", .{ .x = 120, .y = 300 }),

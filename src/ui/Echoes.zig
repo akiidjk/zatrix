@@ -54,6 +54,19 @@ const Child = struct {
     /// As in `Mark`.
     stored_at: ?u64 = null,
 };
+/// A section that is new or has a new name, or one that is deleted if it has none.
+const Section = struct {
+    action_id: u64,
+    tag: []u8,
+    name: ?[]u8,
+    /// As in `Mark`.
+    stored_at: ?u64 = null,
+
+    fn free(self: Section) void {
+        gpa.free(self.tag);
+        if (self.name) |name| gpa.free(name);
+    }
+};
 const Leave = struct { action_id: u64, room: []u8 };
 const Read = struct {
     room: []u8,
@@ -70,6 +83,7 @@ leaves: std.ArrayList(Leave) = .empty,
 marks: std.ArrayList(Mark) = .empty,
 read: std.ArrayList(Read) = .empty,
 children: std.ArrayList(Child) = .empty,
+sections: std.ArrayList(Section) = .empty,
 
 pub fn deinit(self: *Echoes) void {
     for (self.sent.items) |s| freeSent(s);
@@ -78,6 +92,8 @@ pub fn deinit(self: *Echoes) void {
         for (list.items) |item| free(item);
         list.deinit(gpa);
     }
+    for (self.sections.items) |section| section.free();
+    self.sections.deinit(gpa);
 }
 
 fn free(item: anytype) void {
@@ -352,6 +368,54 @@ fn has(list: []const Text, wanted: Text) bool {
     return false;
 }
 
+pub fn setSection(self: *Echoes, change: Inbox.ElementSections.Change, action_id: u64) error{OutOfMemory}!void {
+    const wanted: Inbox.ElementSections.Section, const has_name = switch (change) {
+        .create, .rename => |section| .{ section, true },
+        .delete => |tag| .{ .{ .tag = tag, .name = "" }, false },
+    };
+    const tag = try gpa.dupe(u8, wanted.tag);
+    errdefer gpa.free(tag);
+    const name = if (has_name) try gpa.dupe(u8, wanted.name) else null;
+    errdefer if (name) |copy| gpa.free(copy);
+    try self.sections.append(gpa, .{ .action_id = action_id, .tag = tag, .name = name });
+}
+
+/// The server took the change after `syncs` syncs.
+pub fn sectionStored(self: *Echoes, action_id: u64, syncs: u64) void {
+    for (self.sections.items) |*section| if (section.action_id == action_id) {
+        section.stored_at = syncs;
+    };
+}
+
+/// The synced sections of Element with what is on its way. Forgets what the sync already shows.
+pub fn ownSections(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.ElementSections.Section, syncs: u64) []const Inbox.ElementSections.Section {
+    if (self.sections.items.len == 0) return raw;
+    return self.ownSectionsAlloc(a, raw, syncs) catch raw;
+}
+
+fn ownSectionsAlloc(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.ElementSections.Section, syncs: u64) error{OutOfMemory}![]const Inbox.ElementSections.Section {
+    const indexOf = Inbox.ElementSections.indexOf;
+    var list: std.ArrayList(Inbox.ElementSections.Section) = .empty;
+    try list.appendSlice(a, raw);
+    var index: usize = 0;
+    while (index < self.sections.items.len) {
+        const change = self.sections.items[index];
+        const synced = indexOf(raw, change.tag);
+        const is_there = if (change.name) |name| synced != null and same(raw[synced.?].name, name) else synced == null;
+        if (if (change.stored_at) |at| is_there or syncs >= at + 2 else false) {
+            self.sections.orderedRemove(index).free();
+            continue;
+        }
+        index += 1;
+        const at = indexOf(list.items, change.tag);
+        if (change.name) |name| {
+            const shown: Inbox.ElementSections.Section = .{ .tag = try a.dupe(u8, change.tag), .name = try a.dupe(u8, name) };
+            if (at) |i| list.items[i] = shown else try list.append(a, shown);
+        } else if (at) |i| _ = list.orderedRemove(i);
+    }
+    return list.items;
+}
+
 pub fn setChildren(self: *Echoes, update: Inbox.SpaceChildren.Update, action_id: u64) void {
     for (update.changes) |change| self.setChild(update.space_id, change, action_id) catch return;
 }
@@ -456,6 +520,7 @@ fn drop(comptime T: type, list: *std.ArrayList(T), room: Text) void {
 
 /// A room request failed, so what it changed is shown as it was.
 pub fn failed(self: *Echoes, action_id: u64) void {
+    self.sectionFailed(action_id);
     inline for (.{ &self.modes, &self.tags, &self.leaves, &self.marks }) |list| {
         for (list.items, 0..) |item, index| if (item.action_id == action_id) {
             free(item);
@@ -468,6 +533,19 @@ pub fn failed(self: *Echoes, action_id: u64) void {
         index -= 1;
         if (self.children.items[index].action_id == action_id) free(self.children.orderedRemove(index));
     }
+}
+
+/// A section could not be changed. Without a new one, no room can be in it.
+fn sectionFailed(self: *Echoes, action_id: u64) void {
+    for (self.sections.items, 0..) |section, index| if (section.action_id == action_id) {
+        var i = self.tags.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (same(self.tags.items[i].tag, section.tag)) free(self.tags.orderedRemove(i));
+        }
+        self.sections.orderedRemove(index).free();
+        return;
+    };
 }
 
 /// The synced `raw` rooms with what is on its way. Forgets what the sync already shows.

@@ -25,6 +25,7 @@ pub const RichText = @import("client/RichText.zig");
 pub const Emotes = @import("client/Emotes.zig");
 pub const PackChange = @import("client/PackChange.zig");
 pub const RecentEmoji = @import("client/RecentEmoji.zig");
+pub const ElementSections = @import("client/ElementSections.zig");
 pub const Receipts = @import("client/Receipts.zig");
 pub const EventSource = @import("client/EventSource.zig");
 pub const CallSignaling = @import("client/CallSignaling.zig");
@@ -82,7 +83,8 @@ pub const Room = struct {
     /// Its place among the favourites, from 0 to 1. One without comes last.
     favourite_order: ?f64 = null,
     low_priority: bool = false,
-    /// The tags that the user made, by their full names like `u.work`, sorted.
+    /// The tags that the user made, by their full names like `u.work`, sorted. Those of Element are only
+    /// there if the account data names them.
     tags: []const Text = &.{},
     /// Its picture. Always a valid `mxc://` address.
     avatar_url: ?Text = null,
@@ -409,7 +411,7 @@ const Pieces = struct {
     pub fn forget(self: *Pieces, store: *const matrix.SyncStore, changes: matrix.SyncStore.Changes) void {
         for (changes.account_data) |write| {
             // What `buildRoom` reads of it. The rest is read for each snapshot.
-            if (!std.mem.eql(u8, write.key.event_type, "m.push_rules") and !std.mem.eql(u8, write.key.event_type, "m.direct")) continue;
+            if (!std.mem.eql(u8, write.key.event_type, "m.push_rules") and !std.mem.eql(u8, write.key.event_type, "m.direct") and !std.mem.eql(u8, write.key.event_type, ElementSections.event_type)) continue;
             for (self.rooms.items) |*known| self.dropRoom(known);
         }
         for (changes.rooms) |change| {
@@ -461,6 +463,8 @@ const Rooms = struct {
     packs: []const Emotes.Pack = &.{},
     /// Those that the user used most come first.
     recent_emoji: []const RecentEmoji.Used = &.{},
+    /// The sections that Element has too, in their order.
+    sections: []const ElementSections.Section = &.{},
     moderation: ?Moderation.State = null,
     /// Action ID of the `focus_moderation` that produced `moderation`.
     moderation_focus_id: u64 = 0,
@@ -1575,10 +1579,12 @@ pub const Worker = struct {
         arena: std.heap.ArenaAllocator = .init(gpa),
         rules: ?matrix.push_rules.Ruleset = null,
         direct: std.StringHashMapUnmanaged(Text) = .empty,
+        sections: []const ElementSections.Section = &.{},
 
         fn read(self: *AccountRules, store: *const matrix.SyncStore) !void {
             self.rules = try PushRules.ruleset(self.arena.allocator(), store);
             self.direct = try Direct.rooms(self.arena.allocator(), store);
+            self.sections = try ElementSections.list(self.arena.allocator(), store);
         }
     };
 
@@ -1603,6 +1609,10 @@ pub const Worker = struct {
         const other = account.direct.get(id);
         const peer: Peer = if (other) |user| try directPeer(a, stored, user) else .{};
         const tags = try RoomActions.tags(a, stored);
+        var custom: std.ArrayList(Text) = .empty;
+        for (tags.custom) |tag| {
+            if (!ElementSections.isTag(tag) or ElementSections.indexOf(account.sections, tag) != null) try custom.append(a, tag);
+        }
         const is_space = try isSpace(stored);
         var room: Room = .{
             .id = id,
@@ -1624,7 +1634,7 @@ pub const Worker = struct {
             .favourite = tags.favourite,
             .favourite_order = tags.favourite_order,
             .low_priority = tags.low_priority,
-            .tags = tags.custom,
+            .tags = custom.items,
             .avatar_url = try avatarUrl(a, stored),
             .marked_unread = try RoomActions.isMarkedUnread(stored),
             .tombstone = try tombstone(a, stored),
@@ -1717,6 +1727,7 @@ pub const Worker = struct {
         result.ignored = try Ignored.list(a, store);
         result.packs = try Emotes.everywhere(a, store);
         result.recent_emoji = try RecentEmoji.list(a, store);
+        result.sections = try ElementSections.list(a, store);
         try pieces.rooms.appendNTimes(gpa, .{}, store.rooms.count() - pieces.rooms.items.len);
         // One more for the Spaces.
         try result.pieces.ensureTotalCapacityPrecise(a, store.rooms.count() + 1);

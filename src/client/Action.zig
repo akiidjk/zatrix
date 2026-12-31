@@ -15,6 +15,7 @@ const Search = @import("Search.zig");
 const LinkPreview = @import("LinkPreview.zig");
 const Direct = @import("Direct.zig");
 const SpaceChildren = @import("SpaceChildren.zig");
+const ElementSections = @import("ElementSections.zig");
 const Ignored = @import("Ignored.zig");
 const Devices = @import("Devices.zig");
 pub const Account = @import("Account.zig");
@@ -57,6 +58,8 @@ pub const Request = union(enum) {
     set_room_notifications: struct { room_id: Text, mode: PushRules.Mode },
     /// Tags a room or a Space, or takes the tag away. Other clients show it too.
     set_tag: SetTag,
+    /// Makes, renames or deletes one of the user's own sections, for Element too.
+    change_section: ElementSections.Change,
     /// Lists the room as a direct chat with the user, or as none if that is null.
     mark_direct: Direct.Mark,
     /// Marks the room as unread for the user on all devices, or takes that back.

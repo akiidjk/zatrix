@@ -2145,6 +2145,7 @@ fn listedAlloc(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room
             .order = if (room.favourite) null else place,
         });
     }
+    const own = self.ownSections(a);
     const sorted = try a.alloc(Listed, list.items.len);
     defer a.free(sorted);
     var end: usize = 0;
@@ -2155,7 +2156,7 @@ fn listedAlloc(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room
             end += 1;
         };
         // The rooms come sorted by name, which is all that the others need.
-        if (kind == .custom or space != null) std.mem.sortUnstable(Listed, sorted[start..end], {}, Listed.isBefore);
+        if (kind == .custom or space != null) std.mem.sortUnstable(Listed, sorted[start..end], own, Listed.isBefore);
     }
     const shown = try a.alloc(*const Inbox.Room, sorted.len);
     for (shown, sorted) |*room, item| room.* = &rooms[item.index];
@@ -2170,9 +2171,12 @@ const Listed = struct {
     order: ?Text,
 
     /// For two of the same kind of section.
-    fn isBefore(_: void, x: Listed, y: Listed) bool {
-        if (Inbox.RoomActions.lessThan({}, x.section.tag, y.section.tag)) return true;
-        if (Inbox.RoomActions.lessThan({}, y.section.tag, x.section.tag)) return false;
+    fn isBefore(own: []const Inbox.ElementSections.Section, x: Listed, y: Listed) bool {
+        switch (Sections.compareTags(own, x.section.tag, y.section.tag)) {
+            .lt => return true,
+            .gt => return false,
+            .eq => {},
+        }
         // It keeps the order of the names where nothing else tells.
         return switch (Inbox.SpaceChildren.compare(x.order, y.order)) {
             .lt => true,
@@ -2421,7 +2425,7 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
             },
         }
         if (outcome == .failed and act.request == .set_read_markers) self.echoes.readFailed(act.request.set_read_markers.room_id);
-        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_tag) self.echoes.tagStored(act.id) else if (act.request == .set_marked_unread) self.echoes.markStored(act.id, self.worker.syncs) else if (act.request == .update_space_children) self.echoes.childrenStored(act.id, self.worker.syncs) else if (act.request == .set_read_markers) {
+        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_tag) self.echoes.tagStored(act.id) else if (act.request == .change_section) self.echoes.sectionStored(act.id, self.worker.syncs) else if (act.request == .set_marked_unread) self.echoes.markStored(act.id, self.worker.syncs) else if (act.request == .update_space_children) self.echoes.childrenStored(act.id, self.worker.syncs) else if (act.request == .set_read_markers) {
             self.echoes.readStored(act.request.set_read_markers.room_id, self.worker.syncs);
         }
         const is_silent = self.silent_action_ids.remove(act.id);
@@ -3191,7 +3195,7 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     // Without a filter, sections are there without a room too, also while there is no connection, or the
     // rows would move under the pointer once it is there.
     const is_whole = is_live and !self.isFiltered();
-    const tags = Sections.customTags(c.alloc(), rooms, &self.settings.sections) catch &.{};
+    const tags = Sections.customTags(c.alloc(), rooms, &self.settings.sections, self.ownSections(c.alloc())) catch &.{};
     var parts: std.ArrayList(Part) = .empty;
     const heights = c.alloc().alloc(f32, shown.len) catch return;
     const sizes: design.RoomRowSizes = .of(c, sys, self.settings.compact_sidebar);
@@ -3213,7 +3217,7 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
         const stays = switch (kind) {
             .rooms => is_whole,
             .direct => is_whole and space == null,
-            .custom => is_whole and self.settings.sections.isCreated(tag),
+            .custom => is_whole and (self.settings.sections.isCreated(tag) or Inbox.ElementSections.isTag(tag)),
             .favourites, .low_priority => is_whole,
         };
         const is_empty = next == first;
@@ -3467,9 +3471,9 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
         const heading = ui.div(c).row().grow().minW(0).h(24).px(4).itemsCenter().gap(4).rounded(sys.radius).control();
         if (ui.dragging(c) == null) _ = heading.hover(tk.surface_high);
         defer heading.end();
-        ui.access.describe(c, heading.index, .{ .role = .button, .label = c.print("{s} {s}, {d}", .{ if (is_folded) sys.t("Show") else sys.t("Fold"), section.title(sys), rooms.len }) });
+        ui.access.describe(c, heading.index, .{ .role = .button, .label = c.print("{s} {s}, {d}", .{ if (is_folded) sys.t("Show") else sys.t("Fold"), section.title(sys, self.ownSections(c.alloc())), rooms.len }) });
         design.icon(c, if (is_folded) .chevron_right else .chevron_down, 12, tk.on_surface_variant);
-        ui.text(c, section.title(sys), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, section.title(sys, self.ownSections(c.alloc())), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
         ui.text(c, c.print("{d}", .{rooms.len}), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
         if (is_folded) {
             var unread: u64 = 0;
@@ -3494,7 +3498,7 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
     if (!is_live) return;
     switch (section.kind) {
         .favourites, .low_priority => {},
-        .custom => if (design.iconButton(c, "sb-section", .more, self.list_menu.isOpenFor(section.tag), sys, sys.fmt(c, "More about {s}", .{section.label()}))) self.list_menu.open(c, section.tag),
+        .custom => if (design.iconButton(c, "sb-section", .more, self.list_menu.isOpenFor(section.tag), sys, sys.fmt(c, "More about {s}", .{section.label(self.ownSections(c.alloc()))}))) self.list_menu.open(c, section.tag),
         .direct => if (design.iconButton(c, "sb-new-message", .message_plus, false, sys, sys.t("New message"))) self.new_message.open(c, ""),
         .rooms => if (design.iconButton(c, "sb-new-room", .plus, self.create_menu.at != null, sys, sys.t("Create or join a room"))) self.create_menu.open(c, .rooms),
     }
@@ -3518,10 +3522,31 @@ fn setTag(self: *Workspace, c: *const ui.Context, change: Inbox.Action.SetTag) v
         self.setNotice(self.herePlace(c), .failed, self.t("Could not change the section."));
 }
 
+/// The sections that Element has too, with what is on its way.
+fn ownSections(self: *Workspace, a: std.mem.Allocator) []const Inbox.ElementSections.Section {
+    return self.echoes.ownSections(a, self.worker.rooms.sections, self.worker.syncs);
+}
+
+/// False if it could not be started, which the user is told.
+fn changeSection(self: *Workspace, c: *const ui.Context, change: Inbox.ElementSections.Change) bool {
+    if (self.submitFrom(self.herePlace(c), .{ .change_section = change })) |action_id| {
+        self.echoes.setSection(change, action_id) catch {};
+        return true;
+    }
+    self.setNotice(self.herePlace(c), .failed, self.t("Could not change the section."));
+    return false;
+}
+
+/// Makes a section and returns its tag.
+fn newSection(self: *Workspace, c: *ui.Context, io: std.Io, name: Text) ?Text {
+    const tag = Inbox.ElementSections.newTag(io, c.alloc()) catch return null;
+    return if (self.changeSection(c, .{ .create = .{ .tag = tag, .name = name } })) tag else null;
+}
+
 /// The user's own section that the room is taken out of stays, also when it was made on another device.
 fn keepSection(self: *Workspace, room: Inbox.Room) void {
     const section: Section = .of(room);
-    if (section.kind == .custom) _ = self.settings.sections.create(section.tag);
+    if (section.kind == .custom and !Inbox.ElementSections.isTag(section.tag)) _ = self.settings.sections.create(section.tag);
 }
 
 /// Puts the room in the section, and out of those that would hide it there.
@@ -3582,32 +3607,37 @@ fn markDirect(self: *Workspace, c: *const ui.Context, room: Inbox.Room, me: Text
         self.setNotice(self.herePlace(c), .failed, self.t("Could not change the direct messages."));
 }
 
-fn viewSectionDialog(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room) void {
-    const answer = self.sections.view(c, sys) orelse return;
+fn viewSectionDialog(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System, rooms: []const Inbox.Room) void {
+    const own = self.ownSections(c.alloc());
+    const answer = self.sections.view(c, sys, own) orelse return;
     const kept = &self.settings.sections;
     switch (answer) {
         .create => |new| {
-            // With a room it is there anyway.
-            if (!kept.create(new.tag) and new.room == null) self.setNotice(self.herePlace(c), .failed, sys.t("There are too many sections."));
+            const known: ?Text = for (own) |section| {
+                if (std.mem.eql(u8, section.name, new.name)) break section.tag;
+            } else null;
+            const tag = known orelse self.newSection(c, io, new.name);
             if (new.room) |id| {
-                if (findRoom(rooms, id)) |room| self.moveTo(c, room, .{ .kind = .custom, .tag = new.tag });
+                if (tag) |to| if (findRoom(rooms, id)) |room| self.moveTo(c, room, .{ .kind = .custom, .tag = to });
             } else {
                 // A filter hides sections without a room, and this one has none yet.
                 self.room_filter = .all;
                 self.query.set("");
             }
         },
-        .rename => |name| if (!std.mem.eql(u8, name.from, name.to)) {
-            for (rooms) |room| if (hasTag(room, name.from)) {
-                if (!hasTag(room, name.to)) self.setTag(c, .{ .room_id = room.id, .tag = name.to, .on = true });
-                self.setTag(c, .{ .room_id = room.id, .tag = name.from, .on = false });
+        .rename => |new| if (Inbox.ElementSections.isTag(new.from)) {
+            if (!std.mem.eql(u8, new.name, Sections.nameOf(own, new.from))) _ = self.changeSection(c, .{ .rename = .{ .tag = new.from, .name = new.name } });
+        } else if (self.newSection(c, io, new.name)) |to| {
+            // One that is only a tag becomes one that Element knows.
+            for (rooms) |room| if (hasTag(room, new.from)) {
+                self.setTag(c, .{ .room_id = room.id, .tag = to, .on = true });
+                self.setTag(c, .{ .room_id = room.id, .tag = new.from, .on = false });
             };
-            kept.forget(name.from);
-            _ = kept.create(name.to);
+            kept.forget(new.from);
         },
         .delete => |tag| {
             for (rooms) |room| if (hasTag(room, tag)) self.setTag(c, .{ .room_id = room.id, .tag = tag, .on = false });
-            kept.forget(tag);
+            if (Inbox.ElementSections.isTag(tag)) _ = self.changeSection(c, .{ .delete = tag }) else kept.forget(tag);
         },
     }
     self.sections.close(c);
@@ -3624,7 +3654,7 @@ fn viewListMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []c
     if (self.isModal()) return self.list_menu.close(c);
     if (self.list_menu.isOpenFor(empty_list)) return self.viewEmptyMenu(c, sys, rooms, space, is_live);
     if (!self.list_menu.isOpenFor(whole_list)) {
-        const tags = Sections.customTags(c.alloc(), rooms, &self.settings.sections) catch &.{};
+        const tags = Sections.customTags(c.alloc(), rooms, &self.settings.sections, self.ownSections(c.alloc())) catch &.{};
         for (self.settings.sections.all()) |kind| for (if (kind == .custom) tags else &[_]Text{""}) |tag| {
             const section: Section = .{ .kind = kind, .tag = tag };
             if (self.list_menu.isOpenFor(sectionOwner(c, section))) return self.viewSectionMenu(c, sys, section, rooms, tags.len > 0, space);
@@ -3756,7 +3786,7 @@ fn viewSectionMenu(self: *Workspace, c: *ui.Context, sys: design.System, section
         n += 1;
     };
     if (n == 0) return self.list_menu.close(c);
-    const chosen = self.list_menu.view(c, sys, section.title(sys), entries[0..n]) orelse return;
+    const chosen = self.list_menu.view(c, sys, section.title(sys, self.ownSections(c.alloc())), entries[0..n]) orelse return;
     switch (choices[chosen]) {
         .fold => self.settings.sections.toggle(section),
         .up => self.settings.sections.place(section.kind, above.?),
@@ -3764,7 +3794,7 @@ fn viewSectionMenu(self: *Workspace, c: *ui.Context, sys: design.System, section
         .message => self.new_message.open(c, ""),
         .room => if (is_own) self.create.openIn(c, section.tag) else self.create.open(c, .room, if (space) |s| if (s.can_add) s.id else null else null),
         .join => self.create.open(c, .join, null),
-        .rename => self.sections.openRename(c, section.tag),
+        .rename => self.sections.openRename(c, section.tag, self.ownSections(c.alloc())),
         .delete => self.sections.openDelete(c, section.tag),
     }
     c.changed = true;
@@ -3845,6 +3875,7 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System
         .rooms = rooms,
         .spaces = spaces,
         .sections = &self.settings.sections,
+        .own_sections = self.ownSections(c.alloc()),
     }) orelse return;
     // Closing frees it.
     const id = c.print("{s}", .{self.room_menu.id.?});
@@ -5505,7 +5536,7 @@ pub fn view(
         self.locations.view(c, system, .{ .io = io, .worker = &self.worker });
         for (self.locations.buffers()) |buffer| self.trackEditId(buffer.last_id);
     } else if (self.sections.isOpen() and session != null) {
-        self.viewSectionDialog(c, system, rooms);
+        self.viewSectionDialog(c, io, system, rooms);
     } else if (self.create.is_open) {
         self.create.view(c, system, .{ .worker = &self.worker, .rooms = rooms, .spaces = spaces, .me = user_id, .is_live = session != null });
     } else if (self.export_chat.isOpen() and session != null) {
