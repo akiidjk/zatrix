@@ -92,14 +92,19 @@ pub fn settle(self: *Invites, invites: []const Inbox.Invite, rooms: []const Inbo
 pub fn displayTitle(invite: Inbox.Invite, sys: design.System) Text {
     if (invite.title.len > 0 and !std.mem.startsWith(u8, invite.title, "!")) return design.clip(invite.title);
     if (invite.is_direct) {
-        if (invite.inviter_name) |name| if (name.len > 0) return design.clip(name);
         if (invite.inviter) |by| {
-            const local = design.localpart(by);
-            if (local.len > 0) return design.clip(local);
+            const name = inviterName(invite, by);
+            if (name.len > 0) return name;
         }
         return sys.t("Direct message");
     }
     return if (invite.is_space) sys.t("Unnamed Space") else sys.t("Unnamed room");
+}
+
+/// The page of the invite has the ID too.
+fn inviterName(invite: Inbox.Invite, user_id: Text) Text {
+    const name = design.clip(std.mem.trim(u8, invite.inviter_name orelse "", " \t\r\n"));
+    return if (name.len > 0 and name[0] != '@') name else design.clip(design.localpart(user_id));
 }
 
 /// The invites as a list. Where the rail shows those to Spaces, `.rooms` leaves them out.
@@ -145,8 +150,8 @@ pub fn view(self: *Invites, c: *ui.Context, sys: design.System, invites: []const
                 ui.text(c, kind_label, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
                 if (invite.encrypted) design.icon(c, .lock, 11, tk.on_surface_variant);
             }
-            // Wrapped, never cut: the ID is what tells the user who is asking.
-            ui.text(c, if (invite.inviter) |id| design.clip(id) else sys.t("Unknown inviter"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
+            const by = if (invite.inviter) |id| inviterName(invite, id) else sys.t("Unknown inviter");
+            if (!std.mem.eql(u8, by, heading)) ui.text(c, by, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
         }
         if (state == .failed) ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(state.failed.text())}), .{ .size = sys.size(.caption), .color = tk.info, .wrap = true });
         const buttons = ui.div(c).row().wFull().gap(6);
@@ -209,7 +214,7 @@ pub fn page(self: *Invites, c: *ui.Context, sys: design.System, invite: Inbox.In
         const row = ui.div(c).row().wFull().gap(12).itemsCenter().justifyCenter();
         defer row.end();
         const by = invite.inviter orelse "";
-        const name = design.clip(invite.inviter_name orelse design.localpart(by));
+        const name = inviterName(invite, by);
         const face = ui.div(c).size(36, 36).roundedFull().bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
         if (!avatars.picture(c, face, invite.inviter_avatar, 36, 18)) ui.text(c, Workspace.initial(name), .{ .size = 13, .weight = .bold });
         face.end();

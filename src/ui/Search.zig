@@ -352,7 +352,11 @@ pub fn view(self: *View, c: *ui.Context, sys: design.System, env: Env) Output {
         const card = ui.div(c).row().wFull().p(12).gap(12).itemsCenter().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).control();
         {
             const av = ui.div(c).size(30, 30).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
-            ui.text(c, senderInitial(name), .{ .size = 11, .weight = .bold });
+            const url = for (env.rooms) |room| {
+                if (std.mem.eql(u8, room.id, hit.room_id)) break room.avatars.get(hit.sender);
+            } else null;
+            const has_picture = if (sys.pictures) |pictures| pictures.picture(c, av, url, 30, sys.radius) else false;
+            if (!has_picture) ui.text(c, senderInitial(name), .{ .size = 11, .weight = .bold });
             av.end();
         }
         {
@@ -406,13 +410,13 @@ fn membersOf(env: Env, room_id: Text) []const Inbox.RoomMember {
 fn viewSenderFilters(self: *View, c: *ui.Context, sys: design.System, env: Env, vertical: bool) void {
     if (self.hits.items.len == 0) return;
     const tk = sys.tokens;
-    var unique_buf: [8]Text = undefined;
+    var unique_buf: [8]Inbox.RoomMember = undefined;
     var unique_len: usize = 0;
     outer: for (self.hits.items) |hit| {
         if (Inbox.Ignored.has(env.worker.rooms.ignored, hit.sender)) continue;
-        for (unique_buf[0..unique_len]) |seen| if (std.mem.eql(u8, seen, hit.sender)) continue :outer;
+        for (unique_buf[0..unique_len]) |seen| if (std.mem.eql(u8, seen.user_id, hit.sender)) continue :outer;
         if (unique_len < unique_buf.len) {
-            unique_buf[unique_len] = hit.sender;
+            unique_buf[unique_len] = .{ .user_id = hit.sender, .display_name = Inbox.nameOf(membersOf(env, hit.room_id), hit.sender) };
             unique_len += 1;
         }
     }
@@ -424,9 +428,10 @@ fn viewSenderFilters(self: *View, c: *ui.Context, sys: design.System, env: Env, 
         self.clearSenderFilter();
         c.changed = true;
     }
-    for (unique_buf[0..unique_len]) |sender| {
+    for (unique_buf[0..unique_len]) |person| {
+        const sender = person.user_id;
         const active = if (self.sender_filter) |sf| std.mem.eql(u8, sf, sender) else false;
-        if (design.listPill(c, sys, design.clip(sender), active)) {
+        if (design.listPill(c, sys, design.personName(c, unique_buf[0..unique_len], sender), active)) {
             self.setSenderFilter(if (active) null else sender);
             c.changed = true;
         }

@@ -97,7 +97,11 @@ pub fn view(self: *Profile, c: *ui.Context, sys: design.System, worker: *Inbox.W
         box.end();
         const column = ui.div(c).column().grow().gap(6);
         defer column.end();
-        ui.text(c, user_id, .{ .size = sys.size(.title), .weight = .semibold, .truncate = .ellipsis });
+        const name = std.mem.trim(u8, if (known) |profile| profile.display_name orelse "" else "", " \t\r\n");
+        const words = ui.div(c).column().wFull().gap(2);
+        ui.text(c, design.clip(if (name.len > 0) name else design.localpart(user_id)), .{ .size = sys.size(.title), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, design.clip(user_id), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .truncate = .ellipsis });
+        words.end();
         const buttons = ui.div(c).row().wFull().gap(6).wrapRows(6);
         defer buttons.end();
         if (ui.button(c, sys.t("Change picture…"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true, .disabled = !idle }).clicked) self.pick(worker);

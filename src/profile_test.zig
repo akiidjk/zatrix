@@ -99,6 +99,25 @@ test "the moving picture of a user stands still" {
     try std.testing.expectEqual(0, app.tester.text.images.anims.players.count());
 }
 
+test "the picture of a user shows in a format that NanoUI cannot read itself" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const avatars = &app.state.workspace.avatars;
+    // A server without a smaller one answers with the file itself.
+    const url = try app.hub.addMedia(@embedFile("testdata/picture.webp"));
+    try setPicture(&app, bob, url);
+    const key = try std.fmt.allocPrint(gpa, "avatar:{s}", .{url});
+    defer gpa.free(key);
+    for (0..2000) |_| {
+        app.frame();
+        if (avatars.cache.contains(key)) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    }
+    // Empty is what a broken picture leaves.
+    try std.testing.expect((avatars.cache.peek(key) orelse return error.PictureTimeout).len > 0);
+}
+
 test "pictures of users load only where pictures may load by themselves" {
     var app: App = undefined;
     try app.start(alice, "{}");

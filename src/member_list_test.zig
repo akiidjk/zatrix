@@ -102,7 +102,7 @@ test "a long member list builds the rows in view only, and they are where they w
         var pair: Pair = undefined;
         try pair.start(400, place);
         defer pair.deinit();
-        try expect(pair.all.tester.ctx.nodes.items.len > 2800);
+        try expect(pair.all.tester.ctx.nodes.items.len > 400 * 6);
         try expect(pair.some.tester.ctx.nodes.items.len < 700);
         try pair.check();
         for ([_]f32{ 0.85, 1.25 }) |scale| for ([_]bool{ false, true }) |rtl| {

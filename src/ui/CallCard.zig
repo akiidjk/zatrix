@@ -5,7 +5,7 @@ const CallHistory = @import("../client/CallHistory.zig");
 const Text = []const u8;
 
 /// True if the user wants to call back.
-pub fn view(c: *ui.Context, sys: design.System, card: CallHistory.Card, sender: Text, time: Text, can_call: bool) bool {
+pub fn view(c: *ui.Context, sys: design.System, card: CallHistory.Card, user_id: Text, sender: Text, time: Text, can_call: bool) bool {
     const tk = sys.tokens;
     const is_bad = card.status == .missed or card.status == .failed;
     const color = if (is_bad) tk.warning else tk.on_surface_variant;
@@ -17,7 +17,8 @@ pub fn view(c: *ui.Context, sys: design.System, card: CallHistory.Card, sender: 
     mark.end();
     const block = ui.div(c).row().w(0).grow().gap(8).itemsCenter().wrapRows(4);
     defer block.end();
-    ui.text(c, design.clip(sender), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
+    @import("Avatars.zig").mark(c, sys, user_id, sender, 18);
+    ui.text(c, sender, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
     const line_text: Text = if (card.duration_ms) |ms| blk: {
         var buffer: [16]u8 = undefined;
         break :blk c.print("{s}: {s}, {s}", .{ sys.tr(card.title()), sys.tr(card.text()), CallHistory.duration(&buffer, ms) });

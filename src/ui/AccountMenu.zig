@@ -65,7 +65,7 @@ pub fn view(self: *AccountMenu, c: *ui.Context, sys: design.System) void {
     if (self.entries.len == 0) return self.close(c);
     const entries = c.alloc().alloc(design.MenuEntry, self.entries.len + 1) catch return self.close(c);
     for (self.entries, entries[0..self.entries.len]) |account, *entry| entry.* = .{
-        .label = design.clip(account.user_id),
+        .label = self.nameOf(account.user_id),
         .icon = if (account.is_current) .check_circle else .users,
         .monogram = @import("../Workspace.zig").initial(account.user_id),
         .badge = badge(c, sys, account.counts),
@@ -82,17 +82,26 @@ pub fn view(self: *AccountMenu, c: *ui.Context, sys: design.System) void {
     } else if (!self.entries[index].is_current) self.request = .{ .show = self.entries[index].serial };
 }
 
+/// The localpart, or the ID if another account has the same one elsewhere.
+fn nameOf(self: *const AccountMenu, user_id: Text) Text {
+    const name = design.localpart(user_id);
+    for (self.entries) |other| {
+        if (!std.mem.eql(u8, other.user_id, user_id) and std.mem.eql(u8, design.localpart(other.user_id), name)) return design.clip(user_id);
+    }
+    return design.clip(name);
+}
+
 /// Why no call can start here. Null while no other account is in one.
 pub fn callNote(self: *const AccountMenu, c: *ui.Context, sys: design.System) ?Text {
     const call = self.call orelse return null;
     if (call.is_ringing) return null;
-    return sys.fmt(c, "{s} is in a call. Another one can start after it.", .{design.clip(call.user_id)});
+    return sys.fmt(c, "{s} is in a call. Another one can start after it.", .{self.nameOf(call.user_id)});
 }
 
 /// What goes on in another account, with a way there.
 pub fn banner(self: *AccountMenu, c: *ui.Context, sys: design.System) void {
     const call = self.call orelse return;
-    const words = self.callNote(c, sys) orelse sys.fmt(c, "Incoming call for {s}", .{design.clip(call.user_id)});
+    const words = self.callNote(c, sys) orelse sys.fmt(c, "Incoming call for {s}", .{self.nameOf(call.user_id)});
     if (!design.statusBanner(c, sys, .phone, words, sys.t("Switch account"), .info)) return;
     self.request = .{ .show = call.serial };
     c.changed = true;

@@ -150,7 +150,7 @@ pub fn collect(io: std.Io, update: *const matrix.SyncClient.Update, store: *cons
         defer name_arena.deinit();
         found.room = try plain(try Inbox.title(name_arena.allocator(), room, change.room_id), max_name_bytes);
         const sender = Inbox.string(latest, "sender") orelse "";
-        found.sender = try plain(try memberText(a, room, sender, "displayname") orelse sender, max_name_bytes);
+        found.sender = try plain(try memberText(a, room, sender, "displayname") orelse Inbox.localpart(sender), max_name_bytes);
         found.avatar = try gpa.dupe(u8, try memberText(a, room, sender, "avatar_url") orelse "");
         if (Inbox.field(latest, "content")) |content| {
             found.body = try plain(try Inbox.contentPreview(a, content) orelse "", max_body_bytes);
@@ -172,7 +172,7 @@ fn invite(a: std.mem.Allocator, change: matrix.SyncStore.RoomChange, room: *cons
     const match = matrix.push_rules.evaluate(ruleset, matrix.Event.fromValue(value) catch return null, context.context) orelse return null;
     if (!match.actions.notify()) return null;
 
-    const name = try memberText(a, room, sender, "displayname") orelse sender;
+    const name = try memberText(a, room, sender, "displayname") orelse Inbox.localpart(sender);
     const title = try Inbox.title(a, room, change.room_id);
     var notice: Notice = .{ .kind = .invite, .count = 1, .sound = match.actions.sound() != null };
     errdefer notice.deinit();

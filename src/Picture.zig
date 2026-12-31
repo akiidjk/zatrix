@@ -1,5 +1,5 @@
 //! Turns pictures that NanoUI cannot draw itself into PNG: WebP with libwebp, and AVIF, HEIC, JPEG XL,
-//! TIFF and BMP with what the system brings (gdk-pixbuf on Linux, ImageIO on macOS).
+//! TIFF and BMP with what the system brings (gdk-pixbuf on Linux, ImageIO on macOS). SVG too, on Linux.
 const std = @import("std");
 const builtin = @import("builtin");
 const ui = @import("nanoui").ui;
@@ -10,7 +10,7 @@ const max_side = 1024;
 /// A small file can claim a huge picture.
 const max_pixels = 50_000_000;
 
-const Kind = enum { webp, avif, heic, jxl, tiff, bmp };
+const Kind = enum { webp, avif, heic, jxl, tiff, bmp, svg };
 
 /// By content, as the type that the sender gives proves nothing.
 fn detect(bytes: Text) ?Kind {
@@ -24,7 +24,16 @@ fn detect(bytes: Text) ?Kind {
     if (std.mem.startsWith(u8, bytes, "\xff\x0a") or std.mem.startsWith(u8, bytes, "\x00\x00\x00\x0cJXL ")) return .jxl;
     if (std.mem.startsWith(u8, bytes, "II*\x00") or std.mem.startsWith(u8, bytes, "MM\x00*")) return .tiff;
     if (std.mem.startsWith(u8, bytes, "BM")) return .bmp;
-    return null;
+    return if (isSvg(bytes)) .svg else null;
+}
+
+fn isSvg(bytes: Text) bool {
+    const text = std.mem.trimStart(u8, bytes[if (std.mem.startsWith(u8, bytes, "\xef\xbb\xbf")) 3 else 0..], " \t\r\n");
+    if (std.mem.startsWith(u8, text, "<svg")) return true;
+    const has_prolog = for ([_]Text{ "<?xml", "<!--", "<!DOCTYPE svg" }) |start| {
+        if (std.mem.startsWith(u8, text, start)) break true;
+    } else false;
+    return has_prolog and std.mem.find(u8, text[0..@min(text.len, 4096)], "<svg") != null;
 }
 
 /// Whether a picture of this MIME type has a chance to be shown here.
@@ -371,6 +380,20 @@ test "a helper leaves no file behind when it dies or is cancelled" {
         try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, std.mem.trim(u8, path[4..], "\n"), .{}));
         try tmp.dir.deleteFile(io, "dir");
     }
+}
+
+test "an SVG is known by its content, and the system draws it or it is refused" {
+    const gpa = std.testing.allocator;
+    const svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"4\"><rect width=\"8\" height=\"4\" fill=\"#f00\"/></svg>";
+    for ([_]Text{ svg, "\xef\xbb\xbf\n" ++ svg, "<?xml version=\"1.0\"?>\n<!-- made by hand -->\n" ++ svg }) |file| try std.testing.expectEqual(.svg, detect(file).?);
+    for ([_]Text{ "<html><body><svg></svg></body></html>", "<?xml version=\"1.0\"?><feed></feed>" }) |file| try std.testing.expectEqual(null, detect(file));
+    const done = try toPng(gpa, std.testing.io, svg) orelse return error.SkipZigTest;
+    defer gpa.free(done.png);
+    const d = try ui.png.decode(gpa, done.png);
+    defer d.deinit(gpa);
+    try std.testing.expectEqual(8, d.width);
+    try std.testing.expectEqual(4, d.height);
+    try std.testing.expectEqual([4]u8{ 0, 0, 255, 255 }, d.bgra[0..4].*);
 }
 
 test "the system reads a BMP, or it is refused" {

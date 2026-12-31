@@ -185,6 +185,7 @@ pub const texts = .{
     .@"That did not work. Try again." = "Non ha funzionato. Riprova.",
     .@"A blocked device gets no new message keys from you. It can still read what it already received." = "Un dispositivo bloccato non riceve da te nuove chiavi dei messaggi. Può ancora leggere ciò che ha già ricevuto.",
     .@"Other room members are not listed here yet." = "Gli altri membri della stanza non sono ancora elencati qui.",
+    .@"Pinned message" = "Messaggio fissato",
     .@"Pinned messages" = "Messaggi fissati",
     .@"No pinned messages in this room." = "Nessun messaggio fissato in questa stanza.",
     .@"This message is older than the loaded ones." = "Questo messaggio è meno recente di quelli caricati.",

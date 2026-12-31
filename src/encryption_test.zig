@@ -821,7 +821,7 @@ test "the settings list the own devices, and one of them is verified or blocked"
     try a.waitText("With C");
     try waitBoth(&c, &a, "Verification request from A");
     try c.click("Review");
-    try std.testing.expect(!c.tester.hasText(comptime "With " ++ alice));
+    try std.testing.expect(!c.tester.hasText("With alice (" ++ alice ++ ")"));
     try c.click("Accept");
     try waitBoth(&a, &c, "Ready to compare");
     // The dialog grows with the code, and the button moves.

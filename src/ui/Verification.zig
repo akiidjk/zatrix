@@ -125,7 +125,7 @@ pub fn banner(self: *Verification, c: *ui.Context, sys: design.System, env: Env)
         defer bar.end();
         design.icon(c, .shield, 15, tc.fg);
         const words = ui.div(c).column().grow().minW(0);
-        const who = self.nameOf(c, sys, flow, env.devices);
+        const who = self.nameOf(c, sys, flow, env);
         ui.text(c, if (self.failed != null)
             sys.t("That did not work. Try again.")
         else if (is_new)
@@ -148,11 +148,11 @@ fn step(self: *Verification, worker: *Inbox.Worker, flow: Flow, action: Inbox.Cr
 }
 
 /// Who is on the other side, in words. For a device of the user, never their own Matrix ID.
-fn nameOf(self: *const Verification, c: *ui.Context, sys: design.System, flow: Flow, devices: ?[]const Device) Text {
-    if (!flow.is_self_verification) return design.clip(flow.other_user_id);
+fn nameOf(self: *const Verification, c: *ui.Context, sys: design.System, flow: Flow, env: Env) Text {
+    if (!flow.is_self_verification) return design.knownPerson(c, env.worker.rooms.items, flow.other_user_id).name;
     const asked = if (std.mem.eql(u8, self.flow_id orelse "", flow.flow_id)) self.asked_device_id else null;
     const id = flow.other_device_id orelse asked orelse return sys.t("your other device");
-    for (devices orelse &.{}) |device| if (std.mem.eql(u8, device.device_id, id)) {
+    for (env.devices orelse &.{}) |device| if (std.mem.eql(u8, device.device_id, id)) {
         if (device.display_name) |name| if (name.len > 0) return c.print("{s} ({s})", .{ design.clip(name), design.clip(id) });
     };
     return design.clip(id);
@@ -179,7 +179,8 @@ pub fn view(self: *Verification, c: *ui.Context, sys: design.System, io: std.Io,
     var dialog = Dialog.begin(c, sys, .{
         .key = "verification",
         .title = if (found) |flow| if (flow.is_self_verification) sys.t("Verify a device of yours") else sys.t("Verify a person") else sys.t("Verification"),
-        .subtitle = if (found) |flow| sys.fmt(c, "With {s}", .{self.nameOf(c, sys, flow, env.devices)}) else null,
+        // A name can be faked, and here the user vouches for the ID.
+        .subtitle = if (found) |flow| sys.fmt(c, "With {s}", .{if (flow.is_self_verification) self.nameOf(c, sys, flow, env) else c.print("{s} ({s})", .{ self.nameOf(c, sys, flow, env), design.clip(flow.other_user_id) })}) else null,
         .failure = if (self.failed) |kind| if (kind == .invalid_request and self.is_entering)
             sys.t("This is not a code for this verification. Take the one that the other device shows right now.")
         else
@@ -192,7 +193,7 @@ pub fn view(self: *Verification, c: *ui.Context, sys: design.System, io: std.Io,
             .cancelled => sys.tokens.warning,
             else => sys.theme.text,
         } });
-        ui.text(c, explain(c, sys, flow, self.nameOf(c, sys, flow, env.devices)), .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant, .wrap = true });
+        ui.text(c, explain(c, sys, flow, self.nameOf(c, sys, flow, env)), .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant, .wrap = true });
         if (flow.phase == .keys_exchanged) viewCompared(c, sys, flow);
         if (flow.phase == .ready) self.viewCodes(c, sys, io, env.worker, flow);
     } else if (self.failed == null) ui.text(c, sys.t("Sending the request…"), .{ .size = sys.size(.body), .color = sys.tokens.on_surface_variant });

@@ -467,14 +467,14 @@ test "unknown permissions are shown and left to the server" {
     try std.testing.expectEqual(0, app.hub.count("PUT "));
 }
 
-test "removal asks with the full ID, Cancel sends nothing, and the member leaves with the sync" {
+test "removal asks with the name, Cancel sends nothing, and the member leaves with the sync" {
     var app: App = undefined;
     try app.start(alice, admin_levels);
     defer app.deinit();
     try app.click("Robert");
     try app.waitText("Remove from room");
     try app.click("Remove from room");
-    try std.testing.expect(app.tester.hasText("Remove " ++ bob ++ " from the room?"));
+    try std.testing.expect(app.tester.hasText("Remove Robert from the room?"));
     try app.click("Cancel");
     try std.testing.expectEqual(0, app.hub.count("/kick"));
     try app.click("Remove from room");
@@ -491,7 +491,7 @@ test "a failed ban shows beside the member, Retry sends it, and the ban can be u
     try app.waitText("Ban");
     app.hub.fault = .{ .match = "/ban", .status = "500 Internal Server Error" };
     try app.click("Ban");
-    try std.testing.expect(app.tester.hasText("Ban " ++ bob ++ "?"));
+    try std.testing.expect(app.tester.hasText("Ban Robert?"));
     try app.click("Confirm ban");
     try app.waitText("Could not ban: server error");
     try app.click("Retry");
@@ -533,7 +533,7 @@ test "the message of another user is deleted after a confirmation that names the
     try app.messageActions();
     try app.waitText("Delete");
     try app.click("Delete");
-    try std.testing.expect(app.tester.hasText("Delete the message of " ++ bob ++ "?"));
+    try std.testing.expect(app.tester.hasText("Delete the message of Robert?"));
     try app.click("Keep");
     try std.testing.expectEqual(0, app.hub.count("/redact/"));
     try app.messageActions();
@@ -612,7 +612,7 @@ test "making someone Admin warns that it cannot be undone, and name and join rul
     try app.waitLabel("Add a role");
     try app.clickLabel("Add a role");
     try app.clickLabel("Admin");
-    try std.testing.expect(app.tester.hasText("Change " ++ bob ++ " to Admin?") and app.tester.hasText("You cannot undo this."));
+    try std.testing.expect(app.tester.hasText("Change Robert to Admin?") and app.tester.hasText("You cannot undo this."));
     try app.click("Cancel");
     try std.testing.expectEqual(0, app.hub.count("state/m.room.power_levels"));
     try app.clickLabel("Add a role");

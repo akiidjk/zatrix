@@ -1178,8 +1178,7 @@ fn deletePage(self: *MessageActions, c: *ui.Context, sys: design.System, m: Inbo
     const pop = design.popover(c, sys, "message-delete", self.menu_at, 280, if (mine) 92 else 124);
     defer pop.end();
     _ = pop.panel.p(12).gap(12);
-    // Display names can be faked, so another sender is named by ID.
-    ui.text(c, if (mine) sys.t("Delete this message?") else sys.fmt(c, "Delete the message of {s}?", .{design.clip(m.sender)}), .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
+    ui.text(c, if (mine) sys.t("Delete this message?") else sys.fmt(c, "Delete the message of {s}?", .{design.personName(c, self.env.?.members, m.sender)}), .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
     const row = ui.div(c).row().wFull().justifyEnd().gap(8);
     defer row.end();
     const keep = ui.button(c, sys.t("Keep"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked;

@@ -489,19 +489,20 @@ pub fn string(value: std.json.Value, key: Text) ?Text {
 
 pub fn title(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text) !Text {
     if (try givenTitle(a, room)) |given| return given;
-    return if (room.heroes.len > 0) a.dupe(u8, room.heroes[0]) else id;
+    return if (room.heroes.len > 0) (try directPeer(a, room, room.heroes[0])).name.? else id;
 }
 
 const Peer = struct { name: ?Text = null, left: bool = false };
 
 /// The other user of a direct chat, who names it as long as nobody else did.
 fn directPeer(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, user_id: Text) !Peer {
-    const doc = try stateDoc(room, "m.room.member", user_id) orelse return .{ .name = try a.dupe(u8, user_id) };
+    const doc = try stateDoc(room, "m.room.member", user_id) orelse return .{ .name = try a.dupe(u8, localpart(user_id)) };
     defer doc.deinit();
-    const content = field(doc.value, "content") orelse return .{ .name = try a.dupe(u8, user_id) };
+    const content = field(doc.value, "content") orelse return .{ .name = try a.dupe(u8, localpart(user_id)) };
     const membership = string(content, "membership") orelse "";
+    const name = std.mem.trim(u8, string(content, "displayname") orelse "", " \t\r\n");
     return .{
-        .name = try a.dupe(u8, string(content, "displayname") orelse user_id),
+        .name = try a.dupe(u8, if (name.len > 0) name else localpart(user_id)),
         .left = std.mem.eql(u8, membership, "leave") or std.mem.eql(u8, membership, "ban"),
     };
 }
@@ -558,7 +559,7 @@ fn invite(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, id: Text, us
     return result;
 }
 
-fn localpart(user_id: Text) Text {
+pub fn localpart(user_id: Text) Text {
     const rest = if (std.mem.startsWith(u8, user_id, "@")) user_id[1..] else user_id;
     return if (std.mem.findScalar(u8, rest, ':')) |colon| rest[0..colon] else rest;
 }

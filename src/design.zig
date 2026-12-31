@@ -1677,18 +1677,42 @@ pub fn localpart(user_id: []const u8) []const u8 {
     return if (end > start) user_id[start..end] else user_id;
 }
 
-/// What to call a user of a room: the display name, or else the ID. A name that somebody else there has
-/// too, or that looks like an ID, has the ID behind it, so nobody passes for another.
-// ponytail: folds ASCII case only and reads all members for each name. Only the rows in view ask.
+/// What to call a user of a room: the display name, or else the localpart. Never the ID, which only the
+/// card of a person shows, unless nothing else tells two people apart.
 pub fn personName(c: *ui.Context, members: []const Inbox.RoomMember, user_id: []const u8) []const u8 {
-    const id = clip(user_id);
-    const name = clip(Inbox.nameOf(members, user_id) orelse return id);
-    if (name.len == 0) return id;
-    const is_unique = name[0] != '@' and for (members) |member| {
-        const theirs = std.mem.trim(u8, member.display_name orelse continue, " \t\r\n");
-        if (std.ascii.eqlIgnoreCase(clip(theirs), name) and !std.mem.eql(u8, member.user_id, user_id)) break false;
-    } else true;
-    return if (is_unique) name else c.print("{s} ({s})", .{ name, id });
+    return personAs(c, members, user_id, Inbox.nameOf(members, user_id));
+}
+
+/// Like `personName`, for someone who need not be in the room. A name that a member goes by too has the
+/// localpart behind it, or the ID if they share that as well, so nobody passes for another.
+// ponytail: folds ASCII case only and reads all members for each name. Only the rows in view ask.
+pub fn personAs(c: *ui.Context, members: []const Inbox.RoomMember, user_id: []const u8, display_name: ?[]const u8) []const u8 {
+    const name = nameOrLocalpart(display_name, user_id);
+    const local = clip(localpart(user_id));
+    var is_taken = false;
+    for (members) |member| {
+        if (std.mem.eql(u8, member.user_id, user_id)) continue;
+        if (!std.ascii.eqlIgnoreCase(nameOrLocalpart(member.display_name, member.user_id), name)) continue;
+        if (std.ascii.eqlIgnoreCase(clip(localpart(member.user_id)), local)) return c.print("{s} ({s})", .{ name, clip(user_id) });
+        is_taken = true;
+    }
+    return if (is_taken) c.print("{s} ({s})", .{ name, local }) else name;
+}
+
+/// A name that looks like an ID, or has nothing to read, is none.
+fn nameOrLocalpart(display_name: ?[]const u8, user_id: []const u8) []const u8 {
+    const name = clip(std.mem.trim(u8, display_name orelse "", " \t\r\n"));
+    return if (name.len == 0 or name[0] == '@') clip(localpart(user_id)) else name;
+}
+
+pub const KnownPerson = struct { name: []const u8, avatar_url: ?[]const u8 = null };
+
+/// Someone as the first room that has them shows them, for places that belong to no room.
+pub fn knownPerson(c: *ui.Context, rooms: []const Inbox.Room, user_id: []const u8) KnownPerson {
+    for (rooms) |room| for (room.members) |member| {
+        if (std.mem.eql(u8, member.user_id, user_id)) return .{ .name = personName(c, room.members, user_id), .avatar_url = room.avatars.get(user_id) };
+    };
+    return .{ .name = clip(localpart(user_id)) };
 }
 
 /// Marks a message that mentions the user, by a bar beside it and not by its tint alone. `item` holds

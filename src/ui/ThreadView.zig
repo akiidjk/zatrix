@@ -577,7 +577,9 @@ fn lastAnswer(c: *ui.Context, sys: design.System, members: []const Inbox.RoomMem
     const author_style = sys.people.styleOf(last.sender);
     const name_color = sys.roleColor(author_style.color);
     if (author_style.icon) |kind| design.icon(c, @import("Moderation.zig").roleIconKind(kind), 11, if (author_style.color != null) name_color else tk.on_surface_variant);
-    ui.text(c, design.personName(c, members, last.sender), .{ .size = sys.size(.caption), .weight = .semibold, .color = name_color, .truncate = .ellipsis });
+    const name = design.personName(c, members, last.sender);
+    Avatars.mark(c, sys, last.sender, name, 16);
+    ui.text(c, name, .{ .size = sys.size(.caption), .weight = .semibold, .color = name_color, .truncate = .ellipsis });
     who.end();
     // Takes what is left, however long it is.
     const text = ui.div(c).row().w(0).grow().minW(0).clip();
@@ -718,9 +720,9 @@ fn renderReplyRow(c: *ui.Context, sys: design.System, rep: Reply, avatars: ?*Ava
         const name_color = sys.roleColor(author_style.color);
         const sender = ui.div(c).row().h(design.space.target_min).itemsCenter().gap(4).control();
         if (c.interact(sender.index, .{ .focusable = true }).clicked) hit = true;
-        c.addA11y(sender.index, .button, rep.label orelse rep.sender, "", false, true);
+        c.addA11y(sender.index, .button, rep.label orelse design.localpart(rep.sender), "", false, true);
         if (author_style.icon) |kind| design.icon(c, @import("Moderation.zig").roleIconKind(kind), 12, if (author_style.color != null) name_color else tk.on_surface_variant);
-        ui.text(c, rep.label orelse rep.sender, .{ .size = sys.size(.label), .weight = .semibold, .color = name_color, .truncate = .ellipsis });
+        ui.text(c, rep.label orelse design.localpart(rep.sender), .{ .size = sys.size(.label), .weight = .semibold, .color = name_color, .truncate = .ellipsis });
         sender.end();
         menu = ContextMenu.asked(c, sender) orelse menu;
         if (rep.time.len > 0) ui.text(c, rep.time, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });

@@ -68,7 +68,7 @@ pub fn view(self: *Report, c: *ui.Context, sys: design.System, worker: *Inbox.Wo
     var dialog = Dialog.begin(c, sys, .{
         .key = "report",
         .title = if (self.message != null) sys.t("Report message") else sys.t("Report user"),
-        .subtitle = design.clip(user),
+        .subtitle = design.knownPerson(c, worker.rooms.items, user).name,
         .busy = busy,
         .failure = if (self.failure) |kind| sys.fmt(c, "Could not send the report: {s}.", .{sys.tr(kind.text())}) else null,
     });

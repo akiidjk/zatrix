@@ -97,10 +97,12 @@ fn viewPeople(c: *ui.Context, sys: design.System, session: *RtcSession) void {
             break;
         }
         shown += 1;
-        const pill = ui.div(c).maxW(200).px(8).py(4).rounded(sys.radius_sm).bg(sys.tokens.surface_high);
+        const name = design.personName(c, sys.people.members, member.sender);
+        const pill = ui.div(c).row().itemsCenter().gap(6).maxW(200).px(8).py(4).rounded(sys.radius_sm).bg(sys.tokens.surface_high);
         defer pill.end();
-        ui.access.describe(c, pill.index, .{ .role = .static_text, .label = member.sender });
-        ui.text(c, design.localpart(member.sender), .{ .size = sys.size(.label), .truncate = .ellipsis });
+        ui.access.describe(c, pill.index, .{ .role = .static_text, .label = name });
+        @import("Avatars.zig").mark(c, sys, member.sender, name, 18);
+        ui.text(c, name, .{ .size = sys.size(.label), .truncate = .ellipsis });
     }
 }
 

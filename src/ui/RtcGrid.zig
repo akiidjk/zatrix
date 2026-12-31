@@ -279,7 +279,7 @@ fn viewTile(_: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSessio
     ui.key(c, tile.key);
     const box = ui.div(c).size(size.w, size.h).rounded(sys.radius_md).bg(sys.tokens.surface_high).border(if (tile.is_speaking) accent else sys.tokens.outline_variant).borderW(if (tile.is_speaking) 2 else 1).clip().center();
     defer box.end();
-    const name = if (tile.is_local) sys.t("You") else design.localpart(tile.user_id);
+    const name = if (tile.is_local) sys.t("You") else design.personName(c, sys.people.members, tile.user_id);
     ui.access.describe(c, box.index, .{ .role = .group, .label = if (tile.is_screen) sys.fmt(c, "Screen of {s}", .{name}) else c.print("{s}{s}{s}", .{ name, if (tile.is_muted) sys.t(", muted") else "", if (tile.is_speaking) sys.t(", speaking") else "" }) });
     const drawn = if (tile.track) |track| pictures.draw(c, session.engine.?, track, size) else false;
     if (!drawn) {
