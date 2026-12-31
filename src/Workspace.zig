@@ -2033,6 +2033,35 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
     }
 }
 
+/// Who is typing, below the messages and in line with them. Outside the list, so it also shows
+/// while older messages are read.
+fn viewTyping(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox.Room) void {
+    var first: ?Text = null;
+    var count: usize = 0;
+    for (self.worker.roomTyping(room.id)) |user| {
+        if (Inbox.Ignored.has(self.worker.rooms.ignored, user)) continue;
+        first = first orelse user;
+        count += 1;
+    }
+    const user = first orelse return;
+    const name = design.personName(c, room.members, user);
+    const padding: f32 = if (c.size.w < design.space.compact_breakpoint) 14 else 20;
+
+    ui.key(c, "ws-typing");
+    const row = ui.div(c).row().wFull().itemsCenter().gap(12).px(self.readingMargin(c, padding)).pb(padding);
+    defer row.end();
+    if (sys.chat.avatars) {
+        if (count == 1) {
+            const avatar = ui.div(c).size(34, 34).rounded(sys.radius).bg(c.theme.surface_hover).border(c.theme.border).borderW(1).center();
+            ui.access.hide(c, avatar.index);
+            self.avatars.view(c, avatar, user, initial(name), 34, sys.radius, 12);
+            avatar.end();
+        } else ui.div(c).size(34, 34).end();
+    }
+    const label = if (count == 1) sys.fmt(c, "{s} is typing…", .{name}) else sys.fmt(c, "{d} people are typing…", .{count});
+    ui.text(c, label, .{ .size = sys.size(.body), .weight = .semibold, .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+}
+
 /// The line in the timeline that says who started which thread, with the way into it.
 fn viewThreadStart(self: *Workspace, c: *ui.Context, sys: design.System, members: []const Inbox.RoomMember, m: Inbox.Message, top: ?f32) void {
     const tk = sys.tokens;
@@ -6377,6 +6406,7 @@ fn viewPages(
     };
     self.viewPredecessor(c, system, rooms, room);
     self.viewTimeline(c, io, room, messages, session != null, if (session) |s| s.user_id else null);
+    if (session != null and self.settings.show_typing) self.viewTyping(c, system, room);
 
     if (self.message_actions.open_user) |user| {
         self.message_actions.open_user = null;
@@ -6416,19 +6446,6 @@ fn viewPages(
     defer composer.end();
     const crypto_status = self.worker.crypto.getStatus();
     const can_send_encrypted = Inbox.Crypto.enabled and crypto_status == .ready;
-
-    if (session != null and self.settings.show_typing) {
-        var typing: std.ArrayList(Text) = .empty;
-        for (self.worker.roomTyping(room.id)) |user| {
-            if (!Inbox.Ignored.has(self.worker.rooms.ignored, user)) typing.append(c.alloc(), user) catch {};
-        }
-        const typers = typing.items;
-        if (typers.len == 1) {
-            ui.text(c, system.fmt(c, "{s} is typing…", .{typers[0]}), .{ .size = system.size(.caption), .color = tk.on_surface_variant });
-        } else if (typers.len > 1) {
-            ui.text(c, system.fmt(c, "{d} people are typing…", .{typers.len}), .{ .size = system.size(.caption), .color = tk.on_surface_variant });
-        }
-    }
 
     if (session != null) {
         self.renderTransferBar(c, io, system, false);
