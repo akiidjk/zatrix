@@ -1259,7 +1259,7 @@ const PermissionGroup = struct {
 fn permissionGroups(sys: design.System, is_space: bool) [4]PermissionGroup {
     return .{
         .{
-            .title = sys.t("General"),
+            .title = sys.t("General permissions"),
             .items = &.{ .users_default, .events_default, .reaction, .notify_room, .call_member },
         },
         .{
