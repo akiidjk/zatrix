@@ -938,7 +938,7 @@ pub const State = struct {
         if (!in_workspace and !self.components) self.workspace.viewLink(c, system);
         if (self.components) return self.gallery.view(c, system, &self.workspace.customization);
         if (self.farewell) |about| {
-            const words = if (about.user_id) |user| c.print("{s}: {s}", .{ design.clip(user), system.tr(about.text) }) else system.tr(about.text);
+            const words = if (about.user_id) |user| c.print("{s}: {s}", .{ design.clip(design.localpart(user)), system.tr(about.text) }) else system.tr(about.text);
             if (design.statusBanner(c, system, .warning, words, system.t("Dismiss"), .warning)) {
                 self.clearFarewell();
                 c.changed = true;
@@ -1334,7 +1334,7 @@ pub fn confirmSignOut(tester: *ui.Tester) !void {
 
 pub fn hasAccount(tester: *ui.Tester, user_id: []const u8) bool {
     for (tester.ctx.a11y_items.items) |item| {
-        if (std.mem.startsWith(u8, item.label, "Account, ") and std.mem.find(u8, item.label, user_id) != null) return true;
+        if (std.mem.startsWith(u8, item.label, "Account, ") and std.mem.find(u8, item.label, design.localpart(user_id)) != null) return true;
     }
     return false;
 }
@@ -2557,8 +2557,8 @@ test "timeline groups adjacent messages within 5 minutes and shows UTC date divi
     // Both UTC dates appear as dividers.
     try std.testing.expect(tester.hasText("14 November 2023 UTC"));
     try std.testing.expect(tester.hasText("15 November 2023 UTC"));
-    // 4 messages from @bob:matrix.test: $g1+$g2 grouped (1), $g3 >5m gap (2), $g4 next UTC day (3).
-    try std.testing.expectEqual(@as(usize, 3), countTextNodes(&tester, "@bob:matrix.test"));
+    // 4 messages from bob: $g1+$g2 grouped (1), $g3 >5m gap (2), $g4 next UTC day (3).
+    try std.testing.expectEqual(@as(usize, 3), countTextNodes(&tester, "bob"));
 }
 
 test "timeline preserves scroll anchor on prepend and incoming sync, shows unread boundary and jump-to-latest, and clears on sign-out" {
@@ -4384,7 +4384,7 @@ fn waitCount(state: *State, tester: *ui.Tester, count: *std.atomic.Value(usize),
     return error.RequestTimeout;
 }
 
-test "an invite shows its full inviter ID, and Accept joins once and opens the room" {
+test "an invite shows its inviter without the server, and Accept joins once and opens the room" {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -4403,8 +4403,9 @@ test "an invite shows its full inviter ID, and Accept joins once and opens the r
 
     try waitText(&state, &tester, "Invites");
     try std.testing.expect(tester.hasText("Secret plans"));
-    // The whole ID wraps inside the sidebar instead of being cut.
-    const id = tester.findText(InviteHub.inviter) orelse return error.TextNotFound;
+    // The whole name wraps inside the sidebar instead of being cut.
+    try std.testing.expect(!tester.hasText(InviteHub.inviter));
+    const id = tester.findText(design.localpart(InviteHub.inviter)) orelse return error.TextNotFound;
     const list = tester.findText("Old room") orelse return error.TextNotFound;
     try std.testing.expect(id.x + id.w < list.x + 280);
 
@@ -5206,7 +5207,7 @@ test "the sidebar, a chosen Space and the settings show what they are for" {
     const theme_rect = labelRect(&tester, "Next theme", 0).?;
     try std.testing.expect(theme_rect.x >= design.space.rail);
     // Clicking the account dock opens the card of the user, which leads to Settings → Account. Settings nav has Exit preview.
-    try clickRect(&tester, labelRect(&tester, "Account, @alex:example.org, Preview", 56));
+    try clickRect(&tester, labelRect(&tester, "Account, alex, Preview", 56));
     try std.testing.expect(!state.workspace.settings.is_open and tester.hasText("@alex:example.org"));
     try tester.clickText("Edit profile");
     tester.settle(0.2);

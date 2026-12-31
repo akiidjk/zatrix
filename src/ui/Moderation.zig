@@ -422,7 +422,6 @@ fn cardPanel(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []con
     const modal = ui.div(c).column().w(@min(420, c.size.w - 32)).maxH(@max(120, c.size.h - 100)).rounded(sys.radius_md).bg(tk.surface_low).border(tk.outline_variant).borderW(1).p(18).gap(14).scrollY().occlude();
     defer modal.end();
 
-    var name: ?Text = null;
     var in_room = false;
     var shared: usize = 0;
     for (rooms) |room| for (room.members) |member| {
@@ -432,18 +431,18 @@ fn cardPanel(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []con
     };
     if (here) |room| for (room.members) |member| if (std.mem.eql(u8, member.user_id, user_id)) {
         in_room = true;
-        name = member.display_name;
     };
+    const name = if (in_room) design.personName(c, here.?.members, user_id) else design.knownPerson(c, rooms, user_id).name;
     const is_me = std.mem.eql(u8, user_id, me);
     var closed = beside.clicked;
     {
         const top = ui.div(c).row().wFull().gap(12).itemsStart();
         defer top.end();
         const avatar = ui.div(c).size(56, 56).rounded(sys.radius).bg(tk.surface_high).border(tk.outline_variant).borderW(1).center();
-        env.avatars.view(c, avatar, user_id, @import("../Workspace.zig").initial(name orelse user_id), 56, sys.radius, 20);
+        env.avatars.view(c, avatar, user_id, @import("../Workspace.zig").initial(name), 56, sys.radius, 20);
         avatar.end();
         const column = ui.div(c).column().grow().minW(0).gap(3);
-        ui.text(c, design.clip(name orelse user_id), .{ .size = sys.size(.title), .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, name, .{ .size = sys.size(.title), .weight = .semibold, .truncate = .ellipsis });
         ui.text(c, design.clip(user_id), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
         note(c, sys, if (is_me) sys.t("You") else if (in_room) sys.t("In this room") else sys.t("Not in this room"));
         if (env.worker.presenceOf(user_id)) |entry| Presence.line(c, sys, entry, .label);
@@ -467,7 +466,7 @@ fn cardPanel(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []con
             if (design.actionButton(c, sys, "card-report", .flag, sys.t("Report user…"), .{ .icon_only = true })) self.wants_report = true;
         }
     }
-    if (!is_me) self.ignoring(c, sys, user_id);
+    if (!is_me) self.ignoring(c, sys, user_id, name);
     design.hLine(c, tk.outline_variant);
 
     const activity = self.activity;
@@ -477,7 +476,7 @@ fn cardPanel(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []con
     if (activity.last_ms) |ms| fact(c, sys, sys.t("Last message"), sys.dateText(c, sys.chat.clock.day(ms)));
     if (!is_me) fact(c, sys, sys.t("Rooms you share"), c.print("{d}", .{shared}));
     note(c, sys, sys.t("Counted in the history on this device. Scroll up in the room to load more."));
-    self.details(c, sys, user_id);
+    self.details(c, sys, user_id, name);
     if (closed) {
         self.select(null);
         c.changed = true;
@@ -486,14 +485,14 @@ fn cardPanel(self: *Moderation, c: *ui.Context, sys: design.System, rooms: []con
 }
 
 /// What hiding the messages and invites of the user means, which needs no permission of the room.
-fn ignoring(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text) void {
+fn ignoring(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text, name: Text) void {
     const is_ignored = Inbox.Ignored.has(self.env.?.worker.rooms.ignored, user_id);
     if (is_ignored and self.confirm == .ignore) self.confirm = .none;
     if (is_ignored) note(c, sys, sys.t("You ignore this user, so their messages and invites are hidden."));
     if (self.confirm == .ignore) {
         const alert = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(sys.tokens.warning_container).border(sys.tokens.warning).borderW(1);
         defer alert.end();
-        ui.text(c, sys.fmt(c, "Ignore {s}? You no longer see their messages and invites in any room, and get no notifications of them. They are not told. You can end it here or in the privacy settings.", .{design.clip(user_id)}), .{ .size = sys.size(.caption), .color = sys.tokens.on_warning_container, .wrap = true });
+        ui.text(c, sys.fmt(c, "Ignore {s}? You no longer see their messages and invites in any room, and get no notifications of them. They are not told. You can end it here or in the privacy settings.", .{name}), .{ .size = sys.size(.caption), .color = sys.tokens.on_warning_container, .wrap = true });
         const row = ui.div(c).row().gap(6);
         defer row.end();
         if (self.button(c, sys, sys.t("Confirm ignore"), .danger, true)) {
@@ -512,12 +511,11 @@ fn fact(c: *ui.Context, sys: design.System, label: Text, value: Text) void {
 }
 
 /// The role and actions of the selected user, once the worker checked them.
-fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text) void {
+fn details(self: *Moderation, c: *ui.Context, sys: design.System, user_id: Text, shown: Text) void {
     const found = self.state() orelse return;
     const member = found.member orelse return;
     if (!std.mem.eql(u8, member.user_id, user_id)) return;
     const env = self.env.?;
-    const shown = design.clip(member.user_id);
     ui.key(c, "member-details");
     const box = ui.div(c).column().wFull().gap(12);
     defer box.end();
@@ -726,7 +724,7 @@ pub fn others(self: *Moderation, c: *ui.Context, sys: design.System) void {
         ui.key(c, c.print("invited:{s}", .{invited.user_id}));
         const box = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
         defer box.end();
-        if (person(c, sys, self.env.?.avatars, invited.user_id, invited.display_name, null)) self.open(c, invited.user_id);
+        if (person(c, sys, self.env.?.avatars, invited.user_id, design.personAs(c, sys.people.members, invited.user_id, invited.display_name), null)) self.open(c, invited.user_id);
     }
     if (found.banned_count == 0) return;
     ui.key(c, "banned");
@@ -741,7 +739,7 @@ pub fn others(self: *Moderation, c: *ui.Context, sys: design.System) void {
         ui.key(c, c.print("ban:{s}", .{banned.user_id}));
         const panel = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
         defer panel.end();
-        ui.text(c, design.clip(banned.user_id), .{ .size = sys.size(.caption), .wrap = true });
+        if (person(c, sys, self.env.?.avatars, banned.user_id, design.personAs(c, sys.people.members, banned.user_id, banned.display_name), null)) self.open(c, banned.user_id);
         if (banned.unban != .denied and self.button(c, sys, sys.t("Unban"), .secondary, true)) {
             self.submit(.bans, banned.user_id, "unban", .{ .unban_user = .{ .room_id = self.env.?.room, .user_id = banned.user_id } });
         }
@@ -775,12 +773,11 @@ pub const Others = struct {
         } else members.len;
         var self: Others = .{ .members = members, .me = place, .rows = .{ .heights = &.{}, .gap = options.gap, .from = 0, .to = 0 } };
         const heights = c.alloc().alloc(f32, members.len - @intFromBool(place < members.len)) catch return self;
-        const named = options.around + personHeight(c, sys, true);
-        const unnamed = options.around + personHeight(c, sys, false);
+        const usual = options.around + personHeight(c, sys);
         var kept: std.ArrayList(usize) = .empty;
         for (heights, 0..) |*height, index| {
             const member = self.at(index);
-            height.* = if (member.display_name != null) named else unnamed;
+            height.* = usual;
             if (options.larger) |larger| if (std.mem.eql(u8, larger.user_id, member.user_id)) {
                 if (larger.height) |known| height.* = known;
                 kept.append(c.alloc(), index) catch {};
@@ -806,9 +803,8 @@ pub const Others = struct {
 };
 
 /// The height of `person`. Both change together.
-fn personHeight(c: *ui.Context, sys: design.System, has_name: bool) f32 {
-    const label = design.lineHeight(c, sys, .label, .semibold);
-    return @max(28, if (has_name) label + 1 + design.lineHeight(c, sys, .caption, .regular) else label);
+fn personHeight(c: *ui.Context, sys: design.System) f32 {
+    return @max(28, design.lineHeight(c, sys, .label, .semibold));
 }
 
 pub const RoleBadge = struct { label: Text, color: ?u24, icon: ?Client.RoleIcon = null };
@@ -879,9 +875,8 @@ pub fn roleChip(c: *ui.Context, sys: design.System, badge: RoleBadge) void {
 }
 
 /// A row that selects a person. True when it was pressed.
-pub fn person(c: *ui.Context, sys: design.System, avatars: *Avatars, user_id: Text, display_name: ?Text, role: ?RoleBadge) bool {
+pub fn person(c: *ui.Context, sys: design.System, avatars: *Avatars, user_id: Text, label: Text, role: ?RoleBadge) bool {
     const tk = sys.tokens;
-    const label = design.clip(display_name orelse user_id);
     const row = ui.div(c).row().wFull().gap(10).itemsCenter().control();
     const interaction = c.interact(row.index, .{ .focusable = true });
     const presence = if (avatars.worker) |worker| worker.presenceOf(user_id) else null;
@@ -892,7 +887,6 @@ pub fn person(c: *ui.Context, sys: design.System, avatars: *Avatars, user_id: Te
     avatar.end();
     const column = ui.div(c).column().grow().minW(0).gap(1);
     ui.text(c, label, .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
-    if (display_name != null) ui.text(c, design.clip(user_id), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
     column.end();
     if (role) |badge| roleChip(c, sys, badge);
     row.end();
@@ -1053,7 +1047,7 @@ fn requestsPage(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
         ui.key(c, c.print("knock:{s}", .{knock.user_id}));
         const box = ui.div(c).column().wFull().p(12).gap(8).rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1);
         defer box.end();
-        if (person(c, sys, avatars, knock.user_id, knock.display_name, null)) self.open(c, knock.user_id);
+        if (person(c, sys, avatars, knock.user_id, design.personAs(c, sys.people.members, knock.user_id, knock.display_name), null)) self.open(c, knock.user_id);
         if (knock.reason) |reason| if (reason.len > 0) ui.text(c, design.clipTo(reason, Client.max_reason), .{ .size = sys.size(.label), .wrap = true });
         const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
         if (st.invite != .denied and self.button(c, sys, sys.t("Approve"), .primary, true)) {
@@ -1890,7 +1884,6 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
         design.hLine(c, tk.outline_variant);
         const foot = ui.div(c).column().wFull().pt(8).gap(2);
         ui.text(c, design.clip(room.title), .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
-        ui.text(c, design.clip(room.id), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
         foot.end();
         nav.end();
         design.vLine(c, tk.outline_variant);
@@ -1950,7 +1943,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
                 design.hLine(c, tk.outline_variant);
                 ui.key(c, c.print("fmem:{s}", .{member.user_id}));
                 const mrow = ui.div(c).column().wFull().p(12).gap(6);
-                if (person(c, sys, avatars, member.user_id, member.display_name, self.badgeOf(c, sys, member.user_id))) self.open(c, member.user_id);
+                if (person(c, sys, avatars, member.user_id, design.personName(c, room.members, member.user_id), self.badgeOf(c, sys, member.user_id))) self.open(c, member.user_id);
                 mrow.end();
                 if (ContextMenu.asked(c, mrow)) |at| self.person_menu.open(c, member.user_id, at);
                 if (LongList.hasFocus(c, mrow.index)) self.list_focus = hashOf(member.user_id);
@@ -1974,7 +1967,9 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
                         if (i > 0) design.hLine(c, tk.outline_variant);
                         ui.key(c, c.print("fban:{s}", .{banned.user_id}));
                         const row = ui.div(c).row().wFull().p(12).itemsCenter().justifyBetween().gap(10);
-                        ui.text(c, design.clip(banned.user_id), .{ .size = sys.size(.label), .weight = .medium, .wrap = true });
+                        const who = ui.div(c).column().grow().minW(0);
+                        if (person(c, sys, avatars, banned.user_id, design.personAs(c, room.members, banned.user_id, banned.display_name), null)) self.open(c, banned.user_id);
+                        who.end();
                         if (banned.unban != .denied and self.button(c, sys, sys.t("Unban"), .secondary, true)) {
                             self.submit(.bans, banned.user_id, "unban", .{ .unban_user = .{ .room_id = self.env.?.room, .user_id = banned.user_id } });
                         }

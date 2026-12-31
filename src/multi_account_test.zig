@@ -354,7 +354,7 @@ test "signing out of one account leaves the others signed in, and the last one l
     try app.waitRecord(&.{alice});
     try expect(app.hub.count("/logout") == 0);
     // Says whose end that was.
-    try expect(app.tester.hasText(bob ++ ": Signed out on this device. Could not notify the server."));
+    try expect(app.tester.hasText("bob: Signed out on this device. Could not notify the server."));
     try expect(!app.tester.hasText("draft of bob") and !app.tester.hasText(bobs));
     try app.wait("the end of the slot", {}, struct {
         fn call(a: *App, _: void) bool {
@@ -386,10 +386,10 @@ test "a session that the server ended goes alone" {
     try app.waitUser(bob);
     try expect(app.tester.hasText(bobs));
     // Bob is told why alice is gone.
-    try expect(app.tester.hasText(alice ++ ": " ++ session_mod.invalid_session_message));
+    try expect(app.tester.hasText("alice: " ++ session_mod.invalid_session_message));
     try app.tester.clickText("Dismiss");
     app.frame();
-    try expect(!app.tester.hasText(alice ++ ": " ++ session_mod.invalid_session_message));
+    try expect(!app.tester.hasText("alice: " ++ session_mod.invalid_session_message));
 }
 
 test "two hidden accounts that end at once are both told of" {
@@ -408,7 +408,7 @@ test "two hidden accounts that end at once are both told of" {
             }
         }.call);
         app.frame();
-        const user = if (app.tester.hasText(alice ++ ": " ++ session_mod.invalid_session_message)) alice else bob;
+        const user = if (app.tester.hasText("alice: " ++ session_mod.invalid_session_message)) alice else bob;
         try expectEqualStrings(user, app.accounts.current().farewell.?.user_id.?);
         try app.tester.clickText("Dismiss");
     }
@@ -545,7 +545,7 @@ test "a saved account that the server refuses does not take the others with it" 
     defer app.deinit();
     try app.waitUser(alice);
     // Alice is told whose session it was.
-    try expect(app.tester.hasText(bob ++ ": " ++ session_mod.invalid_session_message) or app.tester.hasText(bob ++ ": " ++ session_mod.mismatched_session_message));
+    try expect(app.tester.hasText("bob: " ++ session_mod.invalid_session_message) or app.tester.hasText("bob: " ++ session_mod.mismatched_session_message));
     try app.waitText("hello alice");
     try app.waitRecord(&.{alice});
 }
@@ -657,7 +657,7 @@ test "a session that ended while the program was closed goes with the rooms it s
         app.hub.hold_request.store(false, .release);
         try app.waitUser(bob);
         try app.waitText("hello bob");
-        try expect(app.tester.hasText(app.tester.ctx.print("{s}: {s}", .{ alice, case.message })));
+        try expect(app.tester.hasText(app.tester.ctx.print("{s}: {s}", .{ "alice", case.message })));
         try expect(!app.tester.hasText(alices_second) and !app.tester.hasText("hello alice"));
         try expectEqual(1, app.accounts.slots.items.len);
         try app.waitRecord(&.{bob});
@@ -850,7 +850,7 @@ test "a call rings in every account, and only one at a time has the devices" {
     app.frame();
     const invite = "{\"call_id\":\"one\",\"version\":\"1\",\"party_id\":\"CAROL\",\"lifetime\":90000,\"offer\":{\"type\":\"offer\",\"sdp\":\"v=0 fake offer 1 microphone\"}}";
     try app.hub.receiveAt(std.Io.Clock.real.now(io).toMilliseconds(), alices, carol, "m.call.invite", invite);
-    try app.waitText("Incoming call for " ++ alice);
+    try app.waitText("Incoming call for alice");
     try app.tester.clickText("Switch account");
     try app.waitUser(alice);
     try press(&app.tester, "Accept");
@@ -866,7 +866,7 @@ test "a call rings in every account, and only one at a time has the devices" {
     }.call);
     try expect(app.slot(alice).workspace.calls.isBusy());
     try expect(!app.slot(bob).workspace.calls.isAvailable());
-    const note = alice ++ " is in a call. Another one can start after it.";
+    const note = "alice is in a call. Another one can start after it.";
     try app.waitText(note);
     const workspace = &app.slot(bob).workspace;
     // Nor join one in a room, or try the devices, and both say why.
@@ -913,8 +913,8 @@ test "the menu lists the accounts for the keyboard and screen readers, with what
     }.call);
     const workspace = &app.accounts.current().workspace;
     try app.openAccounts();
-    try expect(has(t, alice ++ ", Unread: 3") and has(t, bob) and has(t, "Add account"));
-    for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, bob)) try expect(item.selected);
+    try expect(has(t, "alice, Unread: 3") and has(t, "bob") and has(t, "Add account"));
+    for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, "bob")) try expect(item.selected);
     _ = t.shortcut(.{ .key = ui.Shortcut.escape });
     app.frame();
     try expect(workspace.accounts.at == null and !has(t, "Add account"));
@@ -930,7 +930,7 @@ test "the menu lists the accounts for the keyboard and screen readers, with what
         app.frame();
         try press(t, "Cambia account, Account");
         app.frame();
-        try expect(has(t, "Aggiungi account") and has(t, alice ++ ", Non letti: 3"));
+        try expect(has(t, "Aggiungi account") and has(t, "alice, Non letti: 3"));
         try expectEqual(0, try audit(t, "accounts", .it));
         _ = t.shortcut(.{ .key = ui.Shortcut.escape });
         app.frame();
@@ -942,7 +942,7 @@ test "the menu lists the accounts for the keyboard and screen readers, with what
     workspace.customization.rtl = true;
     app.frame();
     const dock = for (t.ctx.a11y_items.items) |item| {
-        if (std.mem.startsWith(u8, item.label, "Account, " ++ bob) and std.mem.endsWith(u8, item.label, ", Account, Non letti: 3")) break t.ctx.rects.get(item.id).?;
+        if (std.mem.startsWith(u8, item.label, "Account, bob, ") and std.mem.endsWith(u8, item.label, ", Account, Non letti: 3")) break t.ctx.rects.get(item.id).?;
     } else return error.MissingButton;
     t.click(dock.x + dock.w / 2, dock.y + dock.h / 2);
     app.frame();
@@ -953,7 +953,7 @@ test "the menu lists the accounts for the keyboard and screen readers, with what
     } else return error.NoMenu;
     try expect(row.x > 1160 / 2 and row.x + row.w <= 1160);
     try expectEqual(0, try audit(t, "accounts right to left", .it));
-    try press(t, alice ++ ", Non letti: 3");
+    try press(t, "alice, Non letti: 3");
     try app.waitUser(alice);
 }
 

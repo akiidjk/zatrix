@@ -1184,14 +1184,14 @@ test "a verification asks from any screen, names the device and speaks in words"
         try expect(!s.verification.is_open);
     }
 
-    // Somebody else is named by their ID.
+    // Somebody else is named, and by their ID too once the user is to vouch for it.
     var other = flowIn(.received);
     other.is_self_verification = false;
     other.other_user_id = "@bob:matrix.test";
     s.worker.verifications.items = &.{other};
     defer s.worker.verifications.items = &.{};
     s.frame();
-    try s.has("Verification request from @bob:matrix.test");
+    try s.has("Verification request from bob");
 }
 
 test "account, encryption and devices are pages of their own, and the preview ends without a question" {

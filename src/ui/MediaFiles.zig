@@ -52,15 +52,15 @@ pub const Older = enum { none, offered, loading };
 active_tab: usize = 0,
 
 pub const sample_media = [_]MediaItem{
-    .{ .name = "q4-metrics-overview.png", .sender = "@elena", .size_label = "640 KB", .date_label = "14:11", .icon_kind = .image },
-    .{ .name = "workspace-flow.svg", .sender = "@mvance", .size_label = "118 KB", .date_label = "11:40", .icon_kind = .image },
-    .{ .name = "theme-presets-preview.png", .sender = "@sora", .size_label = "312 KB", .date_label = "Yesterday", .icon_kind = .image },
+    .{ .name = "q4-metrics-overview.png", .sender = "Elena", .size_label = "640 KB", .date_label = "14:11", .icon_kind = .image },
+    .{ .name = "workspace-flow.svg", .sender = "Vance", .size_label = "118 KB", .date_label = "11:40", .icon_kind = .image },
+    .{ .name = "theme-presets-preview.png", .sender = "Sora", .size_label = "312 KB", .date_label = "Yesterday", .icon_kind = .image },
 };
 
 pub const sample_files = [_]FileItem{
-    .{ .name = "q4-roadmap-summary.pdf", .sender = "@mvance:matrix.org", .size_label = "420 KB", .kind_label = "PDF Document", .date_label = "14:19" },
-    .{ .name = "design-tokens-v3.fig", .sender = "@elena:zatrix.dev", .size_label = "1.8 MB", .kind_label = "Figma File", .date_label = "13:05" },
-    .{ .name = "release-notes-draft.md", .sender = "@alex:zatrix.dev", .size_label = "14 KB", .kind_label = "Markdown", .date_label = "Yesterday" },
+    .{ .name = "q4-roadmap-summary.pdf", .sender = "Vance", .size_label = "420 KB", .kind_label = "PDF Document", .date_label = "14:19" },
+    .{ .name = "design-tokens-v3.fig", .sender = "Elena", .size_label = "1.8 MB", .kind_label = "Figma File", .date_label = "13:05" },
+    .{ .name = "release-notes-draft.md", .sender = "Alex", .size_label = "14 KB", .kind_label = "Markdown", .date_label = "Yesterday" },
 };
 
 pub fn formatBytes(buf: *[32]u8, bytes: ?u64) []const u8 {
@@ -171,7 +171,13 @@ pub fn viewPanel(
                 }
                 const meta = ui.div(c).column().grow().gap(2);
                 ui.text(c, label, .{ .size = sys.size(.label), .weight = .medium, .truncate = .ellipsis });
-                ui.text(c, c.print("{s} · {s} · {s}", .{ design.personName(c, members, m.sender), size_str, sys.chat.clock.time(c, m) }), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+                const author = design.personName(c, members, m.sender);
+                const by = ui.div(c).row().wFull().itemsCenter().gap(5);
+                @import("Avatars.zig").mark(c, sys, m.sender, author, 16);
+                const words = ui.div(c).row().w(0).grow().minW(0);
+                ui.text(c, c.print("{s} · {s} · {s}", .{ author, size_str, sys.chat.clock.time(c, m) }), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+                words.end();
+                by.end();
                 meta.end();
                 const btns = ui.div(c).row().gap(4);
                 if (cache == null and ui.button(c, if (cache_key != null) sys.t("Load preview") else sys.t("Fetch"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {

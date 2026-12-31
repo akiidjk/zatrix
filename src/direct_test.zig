@@ -54,15 +54,15 @@ test "a direct chat starts from the list, is marked for other clients, and opens
     try app.click("Start one");
     try app.waitText("Name or @user:server");
     // People of the shared rooms are there without a search, and the own account is not.
-    try std.testing.expect(app.tester.hasText("Robert") and app.tester.hasText("@carol:matrix.test"));
+    try std.testing.expect(app.tester.hasText("Robert") and app.tester.hasText("carol"));
     app.tester.typeText("dav");
     try app.waitText("David");
-    try std.testing.expect(app.tester.hasText(dave));
+    try std.testing.expect(!app.tester.hasText(dave));
     try std.testing.expectEqualStrings("{\"search_term\":\"dav\",\"limit\":20}", try lastBody(&app, "user_directory/search"));
     try app.click("David");
     const chat = try waitDirect(&app, dave);
     try std.testing.expect(!app.state.workspace.new_message.is_open);
-    try std.testing.expectEqualStrings(dave, chat.title);
+    try std.testing.expectEqualStrings("dave", chat.title);
     const body = try lastBody(&app, create);
     for ([_]Text{ "\"is_direct\":true", "\"invite\":[\"" ++ dave ++ "\"]", "\"preset\":\"trusted_private_chat\"" }) |part| try std.testing.expect(std.mem.find(u8, body, part) != null);
     const marked = try lastBody(&app, "PUT /_matrix/client/v3/user/%40alice%3Amatrix.test" ++ marks);
@@ -129,7 +129,7 @@ test "an accepted direct invite is a direct chat, and writing to its sender acce
         try std.testing.expect(!app.tester.hasText("!hello:matrix.test"));
         try std.testing.expect(app.tester.hasText("dave"));
         try std.testing.expect(app.tester.hasText("Direct message"));
-        try std.testing.expect(app.tester.hasText(dave));
+        try std.testing.expect(!app.tester.hasText(dave));
         if (by_message) {
             app.state.workspace.new_message.open(&app.tester.ctx, dave);
             app.frame();

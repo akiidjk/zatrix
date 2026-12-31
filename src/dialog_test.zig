@@ -176,7 +176,7 @@ test "the settings keep the page behind them, and every way there opens them" {
     try expect(!ws.settings.is_open and ws.quick_switcher_open);
     p.shortcut(escape);
 
-    try p.click("Account, @alex:example.org, Preview");
+    try p.click("Account, alex, Preview");
     try p.click("Edit profile");
     try expect(ws.settings.is_open and ws.settings.tab == .account);
     try expect(!p.tester.hasText("Connection details"));

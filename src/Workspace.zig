@@ -1916,7 +1916,7 @@ pub fn viewTimeline(self: *Workspace, c: *ui.Context, io: std.Io, room: Inbox.Ro
             continue;
         }
         if (m.call) |card| {
-            if (CallCard.view(c, sys, card, design.personName(c, members, m.sender), sys.chat.clock.time(c, m), self.callee(room) != null and !self.calls.call.isLive())) self.calls.place(room.id, self.callee(room).?, card.video);
+            if (CallCard.view(c, sys, card, m.sender, design.personName(c, members, m.sender), sys.chat.clock.time(c, m), self.callee(room) != null and !self.calls.call.isLive())) self.calls.place(room.id, self.callee(room).?, card.video);
             if (readers.get(row_index)) |users| SeenBy.view(c, sys, &self.avatars, members, users);
             item.end();
             continue;
@@ -2079,7 +2079,9 @@ fn viewThreadStart(self: *Workspace, c: *ui.Context, sys: design.System, members
         const author_style = sys.people.styleOf(m.sender);
         const name_color = sys.roleColor(author_style.color);
         if (author_style.icon) |kind| design.icon(c, Moderation.roleIconKind(kind), 13, if (author_style.color != null) name_color else tk.on_surface_variant);
-        ui.text(c, design.personName(c, members, m.sender), .{ .size = sys.size(.body), .weight = .semibold, .color = name_color, .truncate = .ellipsis });
+        const name = design.personName(c, members, m.sender);
+        Avatars.mark(c, sys, m.sender, name, 18);
+        ui.text(c, name, .{ .size = sys.size(.body), .weight = .semibold, .color = name_color, .truncate = .ellipsis });
         ui.text(c, sys.t("started a thread:"), .{ .size = sys.size(.body), .color = tk.on_surface_variant });
         ui.text(c, design.clipTo(m.body, 200), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
         const status = switch (m.delivery) {
@@ -2114,7 +2116,9 @@ fn viewPin(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, 
     mark.end();
     const block = ui.div(c).row().w(0).grow().gap(8).itemsCenter().wrapRows(4);
     defer block.end();
-    ui.text(c, design.personName(c, members, m.sender), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
+    const name = design.personName(c, members, m.sender);
+    Avatars.mark(c, sys, m.sender, name, 18);
+    ui.text(c, name, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
     ui.text(c, if (pin.event_id == null) sys.t("changed the pinned messages.") else sys.t("pinned a message."), .{ .size = sys.size(.body), .color = tk.on_surface_variant });
     ui.text(c, sys.chat.clock.time(c, m), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
     if (pin.event_id) |event_id| {
@@ -4434,11 +4438,11 @@ fn viewSidePanel(
             self.are_members_drawn = true;
             ui.text(c, sys.t("Room members"), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant });
             if (is_preview) {
-                const sample_members = [_][3][]const u8{
-                    .{ "ER", "Morgan", "@elena:zatrix.dev" },
-                    .{ "MV", "Sam", "@mvance:matrix.org" },
-                    .{ "ST", "Kim", "@sora:zatrix.dev" },
-                    .{ initial(user_id), sys.t("You (signed in)"), user_id },
+                const sample_members = [_][2][]const u8{
+                    .{ "M", "Morgan" },
+                    .{ "S", "Sam" },
+                    .{ "K", "Kim" },
+                    .{ initial(user_id), sys.t("You (signed in)") },
                 };
                 for (sample_members) |m| {
                     ui.key(c, m[1]);
@@ -4448,7 +4452,6 @@ fn viewSidePanel(
                     av.end();
                     const col = ui.div(c).column().grow().gap(1);
                     ui.text(c, m[1], .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
-                    ui.text(c, m[2], .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
                     col.end();
                     row.end();
                 }
@@ -4465,7 +4468,6 @@ fn viewSidePanel(
                 av.end();
                 const col = ui.div(c).column().grow().minW(0).gap(1);
                 ui.text(c, sys.t("You (signed in)"), .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
-                ui.text(c, user_id, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
                 col.end();
                 if (self.moderation.badgeOf(c, sys, user_id)) |badge| Moderation.roleChip(c, sys, badge);
                 row.end();
@@ -4485,7 +4487,7 @@ fn viewSidePanel(
                 while (others.next(c)) |member| {
                     ui.key(c, c.print("mem:{s}", .{member.user_id}));
                     const mcard = ui.div(c).column().wFull().p(8).gap(6).rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
-                    if (Moderation.person(c, sys, &self.avatars, member.user_id, member.display_name, self.moderation.badgeOf(c, sys, member.user_id))) self.moderation.open(c, member.user_id);
+                    if (Moderation.person(c, sys, &self.avatars, member.user_id, design.personName(c, room.members, member.user_id), self.moderation.badgeOf(c, sys, member.user_id))) self.moderation.open(c, member.user_id);
                     if (crypto_ready) {
                         const act_row = ui.div(c).row().wFull().gap(6);
                         if (ui.button(c, sys.t("Verify"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
@@ -4562,8 +4564,14 @@ fn viewSidePanel(
                         }
                     }
                     const hdr = ui.div(c).row().wFull().itemsCenter().gap(2);
+                    const author: ?Text = if (found) |msg| design.personName(c, room.members, msg.sender) else null;
+                    if (author) |name| {
+                        const face = ui.div(c).pr(6);
+                        Avatars.mark(c, sys, found.?.sender, name, 24);
+                        face.end();
+                    }
                     const who = ui.div(c).column().grow().minW(0).gap(1);
-                    ui.text(c, if (found) |msg| design.personName(c, room.members, msg.sender) else eid, .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
+                    ui.text(c, author orelse sys.t("Pinned message"), .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
                     if (found) |msg| ui.text(c, msg.time, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
                     who.end();
                     if (design.iconButton(c, "pin-show", .go_to, false, sys, sys.t("Show message"))) {
@@ -6034,8 +6042,8 @@ fn viewPages(
             defer dock.end();
             {
                 ui.key(c, "dock-account");
-                const account = ui.div(c).row().grow().minW(0).px(6).py(4).itemsCenter().gap(8).rounded(system.radius).hover(tk.surface_high).tooltip(c.print("{s} · {s}", .{ user_id, status_label }), .{}).control();
-                const label = system.fmt(c, "Account, {s}, {s}", .{ user_id, status_label });
+                const account = ui.div(c).row().grow().minW(0).px(6).py(4).itemsCenter().gap(8).rounded(system.radius).hover(tk.surface_high).tooltip(c.print("{s} · {s}", .{ design.clip(design.localpart(user_id)), status_label }), .{}).control();
+                const label = system.fmt(c, "Account, {s}, {s}", .{ design.clip(design.localpart(user_id)), status_label });
                 // The way to the other accounts, so it tells what waits there.
                 const others = self.accounts.others;
                 const has_news = self.accounts.entries.len > 0 and others.unread + others.mentions > 0;

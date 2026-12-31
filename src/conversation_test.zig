@@ -19,7 +19,7 @@ fn now() i64 {
     return std.Io.Clock.real.now(std.testing.io).toMilliseconds();
 }
 
-test "messages, quotes and find use the names of people, and a name that could deceive has the ID too" {
+test "messages, quotes and find use the names of people, and a name that two share says whose it is" {
     var app: App = undefined;
     try app.start(alice, "{}");
     defer app.deinit();
@@ -32,8 +32,8 @@ test "messages, quotes and find use the names of people, and a name that could d
     try expect(!app.tester.hasText(bob));
     // Over the message from before and the first one of these, and in the quote.
     try std.testing.expectEqual(3, count(&app, "Robert"));
-    // One without a name keeps the ID.
-    try expect(app.tester.hasText(carol));
+    // One without a name goes by the localpart.
+    try expect(app.tester.hasText("carol") and !app.tester.hasText(carol));
 
     _ = app.tester.shortcut(.{ .key = 'f', .cmd = true });
     app.frame();
@@ -43,11 +43,11 @@ test "messages, quotes and find use the names of people, and a name that could d
     app.escape();
 
     try app.hub.setState(room, "m.room.member", carol, carol, "{\"membership\":\"join\",\"displayname\":\"robert \"}");
-    try app.waitText("robert (" ++ carol ++ ")");
-    try expect(app.tester.hasText("Robert (" ++ bob ++ ")"));
+    try app.waitText("robert (carol)");
+    try expect(app.tester.hasText("Robert (bob)"));
 }
 
-test "a name that looks like an ID, or that is empty once cleaned, never stands alone" {
+test "a name that looks like an ID, or that is empty once cleaned, is none, and the ID shows only if nothing else tells two apart" {
     var app: App = undefined;
     try app.start(null, "");
     defer app.deinit();
@@ -56,10 +56,15 @@ test "a name that looks like an ID, or that is empty once cleaned, never stands 
         .{ .user_id = "@b:x", .display_name = "\x01Boss" },
         .{ .user_id = "@c:x", .display_name = "  " },
         .{ .user_id = "@d:x", .display_name = "Dora\nsaid yes" },
+        .{ .user_id = "@eve:x", .display_name = "Eve" },
+        .{ .user_id = "@eve:y" },
+        // Passes for the one without a name.
+        .{ .user_id = "@mallory:x", .display_name = "C" },
     };
     for ([_][2]Text{
-        .{ "@a:x", "@boss:x (@a:x)" }, .{ "@b:x", "@b:x" },       .{ "@c:x", "@c:x" },
-        .{ "@d:x", "Dora" },           .{ "@gone:x", "@gone:x" },
+        .{ "@a:x", "a" },              .{ "@b:x", "b" },              .{ "@c:x", "c (c)" },
+        .{ "@d:x", "Dora" },           .{ "@gone:x", "gone" },        .{ "@mallory:x", "C (mallory)" },
+        .{ "@eve:x", "Eve (@eve:x)" }, .{ "@eve:y", "eve (@eve:y)" },
     }) |case| try expectEqualStrings(case[1], design.personName(&app.tester.ctx, &members, case[0]));
 }
 

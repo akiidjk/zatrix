@@ -330,7 +330,7 @@ pub fn view(
         }
         design.hLine(c, tk.outline_variant);
         const foot = ui.div(c).column().wFull().pt(8).gap(2);
-        ui.text(c, user_id, .{ .size = sys.size(.label), .weight = .medium, .truncate = .ellipsis });
+        ui.text(c, design.clip(design.localpart(user_id)), .{ .size = sys.size(.label), .weight = .medium, .truncate = .ellipsis });
         const unverified = count: {
             var n: usize = 0;
             for (e2ee.devices orelse &.{}) |device| n += @intFromBool(!device.isTrusted() and device.trust() != .unknown);
@@ -380,7 +380,7 @@ pub fn view(
         .shortcuts => self.viewShortcuts(c, sys),
         .privacy => {
             self.viewPrivacy(c, sys);
-            if (viewIgnored(c, sys, if (e2ee.worker) |worker| worker.rooms.ignored else &.{}, is_preview)) |user| action = .{ .unignore = user };
+            if (viewIgnored(c, sys, e2ee.worker, is_preview)) |user| action = .{ .unignore = user };
         },
         .chat => {
             self.viewChat(c, sys, &custom.chat, compact);
@@ -1111,13 +1111,14 @@ fn viewPrivacy(self: *Settings, c: *ui.Context, sys: design.System) void {
     ui.text(c, sys.t("Your homeserver opens the linked page, not this device. In an encrypted room, it learns the link that way."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
 }
 
-fn viewIgnored(c: *ui.Context, sys: design.System, ignored: []const []const u8, is_preview: bool) ?[]const u8 {
+fn viewIgnored(c: *ui.Context, sys: design.System, worker: ?*Inbox.Worker, is_preview: bool) ?[]const u8 {
     const tk = sys.tokens;
     var chosen: ?[]const u8 = null;
     const card = design.sectionCard(c, sys);
     defer card.end();
     ui.text(c, sys.t("Ignored users"), .{ .size = sys.size(.title), .weight = .semibold });
     hint(c, sys, sys.t("You do not see their messages and invites, on all your devices. They are not told. Click a name in a room to ignore someone."));
+    const ignored = if (worker) |known| known.rooms.ignored else &.{};
     if (ignored.len == 0) {
         ui.text(c, sys.t("You ignore nobody."), .{ .size = sys.size(.body), .color = tk.on_surface_variant });
         return null;
@@ -1126,8 +1127,13 @@ fn viewIgnored(c: *ui.Context, sys: design.System, ignored: []const []const u8, 
         ui.key(c, c.print("ignored:{s}", .{user}));
         const row = ui.div(c).row().wFull().itemsCenter().gap(10);
         defer row.end();
-        const name = ui.div(c).column().grow().minW(0);
-        ui.text(c, design.clip(user), .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
+        const known = design.knownPerson(c, worker.?.rooms.items, user);
+        const face = ui.div(c).size(32, 32).rounded(sys.radius).bg(tk.surface_high).center();
+        const has_picture = if (sys.pictures) |pictures| pictures.picture(c, face, known.avatar_url, 32, sys.radius) else false;
+        if (!has_picture) ui.text(c, @import("../Workspace.zig").initial(known.name), .{ .size = 12, .weight = .bold });
+        face.end();
+        const name = ui.div(c).column().grow().minW(0).tooltip(design.clip(user), .{});
+        ui.text(c, known.name, .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
         name.end();
         const it = ui.button(c, sys.t("Unignore"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true, .disabled = is_preview });
         if (it.clicked) chosen = user;

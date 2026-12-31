@@ -100,7 +100,7 @@ test "ignoring from the card hides messages, reactions, replies and invites, and
     ws.settings.is_open = true;
     ws.settings.tab = .privacy;
     app.frame();
-    try expect(t.hasText("Ignored users") and t.hasText(bob) and t.hasText("@eve:matrix.test"));
+    try expect(t.hasText("Ignored users") and t.hasText("Robert") and t.hasText("eve"));
     // Sorted by ID, so the first one.
     try app.click("Unignore");
     try wait(&app, struct {
@@ -157,7 +157,7 @@ test "an ignored user is no search result, and is in no room kept from before" {
     for ([_]Text{ bob, carol }) |sender| try ws.search.hits.append(ws.search.arena.allocator(), .{ .room_id = room, .event_id = sender, .sender = sender, .timestamp_ms = 1, .snippet = "found" });
     ws.main_view = .search;
     app.frame();
-    try expect(app.tester.hasText("2 results"));
+    try expect(app.tester.hasText("2 results") and app.tester.hasText("Robert"));
 
     try setIgnored(&app, "{\"ignored_users\":{\"" ++ bob ++ "\":{}}}");
     try wait(&app, struct {
@@ -167,7 +167,7 @@ test "an ignored user is no search result, and is in no room kept from before" {
     }.ready);
     try expectEqual(0, ws.pages.items.len);
     app.frame();
-    try expect(app.tester.hasText("1 result") and !app.tester.hasText(bob));
+    try expect(app.tester.hasText("1 result") and !app.tester.hasText("Robert"));
 }
 
 test "the push rules do not count what an ignored user wrote" {

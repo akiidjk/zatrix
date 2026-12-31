@@ -225,16 +225,17 @@ pub fn view(self: *Mentions, c: *ui.Context, sys: design.System, field: *ui.Text
             ui.key(c, text_of);
             const row = ui.div(c).row().wFull().h(row_h).px(8).gap(8).itemsCenter().rounded(sys.radius)
                 .bg(if (i == self.index) sys.tokens.primary_container else sys.tokens.surface_low).hover(sys.tokens.primary_container).control();
-            const name: ?Text, const hint: Text = switch (offer) {
-                .member => |member| .{ member.display_name, design.clip(member.user_id) },
+            const name: Text, const hint: Text = switch (offer) {
+                .member => |member| .{ design.personName(c, people.members, member.user_id), "" },
                 .everyone => .{ text_of, sys.t("Everyone in this room") },
                 .role => |role| .{ text_of, sys.count(c, role.user_ids.len, "Role of 1 member", "Role of {d} members") },
             };
             if (offer == .role) if (offer.role.icon) |kind| {
                 design.icon(c, @import("Moderation.zig").roleIconKind(kind), 13, if (offer.role.color != null) sys.roleColor(offer.role.color) else sys.tokens.on_surface_variant);
             };
-            if (name) |words| ui.text(c, design.clipTo(words, Moderation.max_role_name + 1), .{ .size = sys.size(.body), .weight = .medium, .color = if (offer == .role) sys.roleColor(offer.role.color) else null, .truncate = .ellipsis });
-            ui.text(c, hint, .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+            if (offer == .member) @import("Avatars.zig").mark(c, sys, offer.member.user_id, name, 20);
+            ui.text(c, if (offer == .role) design.clipTo(name, Moderation.max_role_name + 1) else name, .{ .size = sys.size(.body), .weight = .medium, .color = if (offer == .role) sys.roleColor(offer.role.color) else null, .truncate = .ellipsis });
+            if (hint.len > 0) ui.text(c, hint, .{ .size = sys.size(.caption), .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
             row.end();
             // The press, as it also takes the focus from the field.
             if (row.hovered() and c.input.pressed and c.input.button == .left) chosen = i;

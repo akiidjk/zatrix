@@ -284,10 +284,10 @@ test "a request to join shows who asks and why, and is approved or rejected" {
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
     } else return error.Timeout;
     try expect(app.state.workspace.managed_id != null);
-    for ([_]Text{ "Eve", eve, "We met at the fair", "@mallory:matrix.test" }) |text| try app.waitText(text);
+    for ([_]Text{ "Eve", "We met at the fair", "mallory" }) |text| try app.waitText(text);
 
     // The first is the one of eve.
-    const first = app.tester.findText("Eve").?.y < app.tester.findText("@mallory:matrix.test").?.y;
+    const first = app.tester.findText("Eve").?.y < app.tester.findText("mallory").?.y;
     try expect(first);
     try app.click("Approve");
     try app.waitText("Join requests (1)");

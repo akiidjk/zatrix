@@ -185,7 +185,7 @@ test "a message that only looks like the name of a thread shows all that is in i
     try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"nested\",\"format\":\"org.matrix.custom.html\",\"formatted_body\":\"" ++ mark ++ "nested</strong>\",\"m.relates_to\":{\"m.in_reply_to\":{\"event_id\":\"$event0\"}}}");
     try app.waitText("nested");
     try expect(!app.tester.hasText("started a thread:") and !app.tester.containsText("hidden"));
-    try expect(app.tool("Answer to " ++ bob ++ ": from bob") != null);
+    try expect(app.tool("Answer to bob: from bob") != null);
 }
 
 test "a reply in a thread leads to the answer in the thread, which scrolls there" {
@@ -197,7 +197,7 @@ test "a reply in a thread leads to the answer in the thread, which scrolls there
     try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"about it\",\"m.relates_to\":{\"rel_type\":\"m.thread\",\"event_id\":\"$event0\",\"is_falling_back\":false,\"m.in_reply_to\":{\"event_id\":\"$event3\"}}}");
     try app.waitText("31 replies");
     try app.press("Thread from bob");
-    try app.press("Answer to " ++ bob ++ ": answer 2");
+    try app.press("Answer to bob: answer 2");
     app.frame();
     // The line over the reply says it too, further down.
     const at = for (app.tester.ctx.nodes.items) |node| {

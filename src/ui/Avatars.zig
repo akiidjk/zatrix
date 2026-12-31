@@ -41,6 +41,16 @@ pub fn view(self: *Avatars, c: *ui.Context, box: ui.Div, user_id: Text, fallback
     if (!self.picture(c, box, url, side, radius)) ui.text(c, fallback, .{ .size = size, .weight = .bold });
 }
 
+/// The small round picture before the name of a user of the shown room, for lines of text.
+pub fn mark(c: *ui.Context, sys: design.System, user_id: Text, name: Text, side: f32) void {
+    if (!sys.chat.avatars) return;
+    const box = ui.div(c).size(side, side).rounded(side / 2).bg(sys.tokens.surface_high).center().clip();
+    defer box.end();
+    ui.access.hide(c, box.index);
+    const letter = @import("../Workspace.zig").initial(name);
+    if (sys.pictures) |all| all.view(c, box, user_id, letter, side, side / 2, @round(side * 0.5)) else ui.text(c, letter, .{ .size = @round(side * 0.5), .weight = .bold });
+}
+
 /// The tile of a room or a Space: its picture, or the letters of its name.
 pub fn space(self: *Avatars, c: *ui.Context, sys: design.System, url: ?Text, title: Text, side: f32) void {
     const box = ui.div(c).size(side, side).rounded(sys.radius).bg(sys.tokens.surface_high).border(sys.tokens.outline_variant).borderW(1).center();

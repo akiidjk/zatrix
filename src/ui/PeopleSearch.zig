@@ -34,7 +34,7 @@ pub const Env = struct {
 
 /// What a text found, for this frame.
 pub const Result = struct {
-    /// Without the user.
+    /// Without the user. Each has a name that tells them from the others.
     people: []const Person = &.{},
     /// The text is a whole ID.
     is_exact: bool,
@@ -118,7 +118,11 @@ pub fn look(self: *PeopleSearch, c: *ui.Context, env: Env, q: Text) std.mem.Allo
         if (!entry.found_existing) try people.append(a, person);
     };
     if (is_exact and !seen.contains(q)) try people.insert(a, 0, .{ .user_id = q });
-    return .{ .people = people.items[0..@min(people.items.len, max_shown)], .is_exact = is_exact };
+    const shown = people.items[0..@min(people.items.len, max_shown)];
+    const members = try a.alloc(Inbox.RoomMember, shown.len);
+    for (members, shown) |*member, person| member.* = .{ .user_id = person.user_id, .display_name = person.display_name };
+    for (shown) |*person| person.display_name = design.personName(c, members, person.user_id);
+    return .{ .people = shown, .is_exact = is_exact };
 }
 
 fn matches(user_id: Text, name: ?Text, q: Text) bool {
@@ -150,16 +154,15 @@ pub fn emptyText(self: *const PeopleSearch, sys: design.System, result: Result, 
     return if (self.searching != null) sys.t("Searching…") else sys.t("Nobody found. Enter a full ID such as @alice:example.org.");
 }
 
-/// The picture, name and ID of a person, in the open row of whoever lists them.
+/// The picture and name of a person, in the open row of whoever lists them.
 pub fn viewPerson(c: *ui.Context, sys: design.System, avatars: *Avatars, person: Person) void {
     const tk = sys.tokens;
-    const label = design.clip(person.display_name orelse person.user_id);
+    const label = design.clip(person.display_name orelse design.localpart(person.user_id));
     const picture = ui.div(c).size(32, 32).rounded(sys.radius).bg(tk.surface_high).center();
     if (!avatars.picture(c, picture, person.avatar_url, 32, sys.radius)) ui.text(c, @import("../Workspace.zig").initial(label), .{ .size = 12, .weight = .bold });
     picture.end();
-    const column = ui.div(c).column().grow().minW(0).gap(1);
+    // Names can be taken by anyone, so the pointer finds the ID.
+    const column = ui.div(c).column().grow().minW(0).gap(1).tooltip(design.clip(person.user_id), .{});
     ui.text(c, label, .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
-    // Names can be taken by anyone, so the ID is always there.
-    if (person.display_name != null) ui.text(c, design.clip(person.user_id), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
     column.end();
 }

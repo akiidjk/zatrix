@@ -393,7 +393,7 @@ test "people are invited to a Space, whose settings are its own" {
     try app.click("Invite people");
     try app.waitText("Name or @user:server");
     // Who is known comes first, and the user is not among them.
-    try expect(labelled(&app, "Invite Robert") != null and labelled(&app, "Invite " ++ alice) == null);
+    try expect(labelled(&app, "Invite Robert") != null and labelled(&app, "Invite alice") == null);
     app.state.workspace.invite.search.query.set("no id");
     app.frame();
     try expect(labelled(&app, "Invite no id") == null and labelled(&app, "Invite Robert") == null);
@@ -402,14 +402,14 @@ test "people are invited to a Space, whose settings are its own" {
     app.frame();
     // A refusal is told where it was tried, and it can be tried again.
     app.hub.fault = .{ .match = "/invite", .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"no\"}" };
-    try app.clickLabel("Invite @dave:elsewhere.test");
+    try app.clickLabel("Invite dave");
     try app.waitText("Could not invite them: not allowed");
     app.hub.fault = null;
-    try app.clickLabel("Invite @dave:elsewhere.test");
+    try app.clickLabel("Invite dave");
     try app.waitText("Invited");
     try expect(!app.tester.containsText("Could not invite"));
     // It stays open for the next one.
-    try expect(app.state.workspace.invite.room != null and labelled(&app, "Invite @dave:elsewhere.test") == null);
+    try expect(app.state.workspace.invite.room != null and labelled(&app, "Invite dave") == null);
     try expectEqual(2, app.hub.count("POST " ++ rooms_path ++ "%21space%3Amatrix.test/invite"));
     const ws = &app.state.workspace;
     // It is over the conversation, which is still there.

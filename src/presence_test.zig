@@ -131,7 +131,7 @@ test "a sync tells how others are, in the list, the open chat, the members and t
     app.tester.resize(1160, 1400);
     ws.side_panel_tab = .members;
     app.frame();
-    try waitTold(&app, bob, "Unavailable");
+    try waitTold(&app, "bob", "Unavailable");
 
     ws.moderation.open(&app.tester.ctx, bob);
     app.frame();

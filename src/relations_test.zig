@@ -281,11 +281,11 @@ test "reply: Escape cancels and keeps the draft, sending clears it and the sync 
 
     app.draft(plain).set("half written");
     try app.act("from bob", "Reply");
-    try std.testing.expect(app.tester.hasText("Replying to " ++ bob));
+    try std.testing.expect(app.tester.hasText("Replying to bob"));
     app.tester.key(.escape);
     _ = app.tester.shortcut(.{ .key = ui.Shortcut.escape });
     app.frame();
-    try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
+    try std.testing.expect(!app.tester.hasText("Replying to bob"));
     try std.testing.expectEqualStrings("half written", app.draft(plain).text());
 
     try app.act("from bob", "Reply");
@@ -295,7 +295,7 @@ test "reply: Escape cancels and keeps the draft, sending clears it and the sync 
     try App.expectContains(content, "\"m.in_reply_to\":{\"event_id\":\"$event0\"}");
     try App.expectContains(content, "\"user_ids\":[\"" ++ bob ++ "\"]");
     try app.waitText("answer");
-    try app.waitGone("Replying to " ++ bob);
+    try app.waitGone("Replying to bob");
     try std.testing.expectEqualStrings("", app.draft(plain).text());
 }
 
@@ -392,7 +392,7 @@ test "a failed reply keeps its text, and Retry reuses the transaction" {
     try app.waitText("Could not send reply: server error");
     // The timeline has the text, so the composer is free for another.
     try std.testing.expect(app.tester.hasText("kept") and app.tester.hasText("Failed to send"));
-    try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
+    try std.testing.expect(!app.tester.hasText("Replying to bob"));
     try app.click("Retry");
     try std.testing.expect(!app.tester.hasText("Could not send reply: server error"));
     try app.waitRequests("/send/m.room.message/", 2);
@@ -452,12 +452,12 @@ test "the menu of a message floats at the pointer, copies its text, link and ID,
     t.key(.down);
     t.key(.enter);
     app.frame();
-    try std.testing.expect(t.hasText("Replying to " ++ bob));
+    try std.testing.expect(t.hasText("Replying to bob"));
     // Escape closes the menu only.
     try app.actions("from bob");
     _ = t.shortcut(.{ .key = ui.Shortcut.escape });
     app.frame();
-    try std.testing.expect(!t.hasText("Copy text") and t.hasText("Replying to " ++ bob));
+    try std.testing.expect(!t.hasText("Copy text") and t.hasText("Replying to bob"));
 }
 
 test "every emoji is a reaction away, by name, with a skin tone, and the last one used comes first" {
@@ -891,19 +891,19 @@ test "a deleted target and a room change leave the composer mode, and sign-out p
     app.draft(plain).set("room draft");
     try app.act("from bob", "Reply");
     try app.open(secret);
-    try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
+    try std.testing.expect(!app.tester.hasText("Replying to bob"));
     try app.open(plain);
     try app.waitText("from bob");
-    try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
+    try std.testing.expect(!app.tester.hasText("Replying to bob"));
     try std.testing.expectEqualStrings("room draft", app.draft(plain).text());
 
     try app.act("from bob", "Reply");
-    try app.waitText("Replying to " ++ bob);
+    try app.waitText("Replying to bob");
     try app.receiveEvent(plain, "B/2",
         \\{"type":"m.room.redaction","sender":"@bob:matrix.test","event_id":"$gone","origin_server_ts":2,"redacts":"$event0","content":{"redacts":"$event0"}}
     );
     try app.waitText("The message was deleted.");
-    try std.testing.expect(!app.tester.hasText("Replying to " ++ bob));
+    try std.testing.expect(!app.tester.hasText("Replying to bob"));
     try std.testing.expectEqualStrings("room draft", app.draft(plain).text());
 
     try desktop.clickSignOut(&app.tester);
@@ -975,7 +975,7 @@ test "the pointer over a message shows its actions without moving anything" {
         try std.testing.expect(app.tool("Reply to message") == null);
         const before = app.tester.findText("from bob").?;
         try app.useTool("from bob", "Reply to message");
-        try std.testing.expect(app.tester.hasText("Replying to " ++ bob));
+        try std.testing.expect(app.tester.hasText("Replying to bob"));
         // Another user's message.
         try std.testing.expect(app.tool("Edit message") == null);
         try std.testing.expectEqual(before.x, app.tester.findText("from bob").?.x);
@@ -1138,7 +1138,7 @@ test "the actions of a message whose top is scrolled out stay in view, and close
     defer app.deinit();
     const lines: [80 * 6]u8 = comptime @bitCast(@as([80][6]u8, @splat("line\\n".*)));
     try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"" ++ lines ++ "end\"}");
-    try app.waitText(bob);
+    try app.waitText("bob");
     for (0..4000) |_| {
         app.frame();
         if (app.state.workspace.reader.messages.items.len == 2) break;
@@ -1163,7 +1163,7 @@ test "the actions of a message whose top is scrolled out stay in view, and close
     const reply = app.tool("Reply to message") orelse return error.MissingTool;
     app.tester.click(reply.x + 16, reply.y + 16);
     app.frame();
-    try std.testing.expect(app.tester.hasText("Replying to " ++ bob));
+    try std.testing.expect(app.tester.hasText("Replying to bob"));
 }
 
 test "the actions do not stay behind for a message that is scrolled away" {
@@ -1249,7 +1249,7 @@ test "the keyboard mentions members, walks the rooms and writes without a click"
     app.frame();
     const draft = &workspace.drafts.getPtr(plain).?.buffer;
     try std.testing.expectEqualStrings("hi @bo", draft.text());
-    try std.testing.expect(workspace.message_actions.mentions.open and app.tester.hasText(bob));
+    try std.testing.expect(workspace.message_actions.mentions.open and app.tester.hasText("bob"));
     // Escape closes the suggestions, another letter opens them again.
     try std.testing.expect(app.tester.shortcut(.{ .key = ui.Shortcut.escape }));
     app.frame();
@@ -1492,7 +1492,7 @@ test "controls over and beside a message neither select nor lose their clicks" {
     app.frame();
 
     // The quote above the text, and the name of its sender.
-    for ([_]Text{ "from bob", bob }) |label| {
+    for ([_]Text{ "from bob", "bob" }) |label| {
         const quote = for (0..t.ctx.nodes.items.len) |i| {
             const node = t.ctx.nodes.items[t.ctx.nodes.items.len - 1 - i];
             if (node.content == .text and std.mem.eql(u8, node.content.text.str, label)) break node.rect;
@@ -1520,7 +1520,7 @@ test "controls over and beside a message neither select nor lose their clicks" {
     t.drag(pill.x + 1, pill.y + 5, pill.x + pill.w, pill.y + 5);
     try std.testing.expectEqual(0, t.ctx.selection.text.items.len);
     try app.useTool("see https://b.example/c now", "Reply to message");
-    try std.testing.expect(t.hasText("Replying to " ++ alice));
+    try std.testing.expect(t.hasText("Replying to alice"));
 }
 
 test "a selection ends with its room and with the session" {
@@ -2046,7 +2046,7 @@ test "a reply says over its header what it answers, and a click goes there" {
     try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"in between\"}");
     try app.hub.receiveMessage(plain, bob, "{\"msgtype\":\"m.text\",\"body\":\"the reply\",\"m.relates_to\":{\"m.in_reply_to\":{\"event_id\":\"$event0\"}}}");
     try app.waitText("the reply");
-    const line = app.tool("Answer to " ++ bob ++ ": from bob") orelse return error.MissingLine;
+    const line = app.tool("Answer to bob: from bob") orelse return error.MissingLine;
     const reply = app.place("the reply").?;
     try std.testing.expect(line.y + line.h <= reply.y - 20 and line.x == reply.x);
     app.tester.click(line.x + 30, line.y + line.h / 2);
