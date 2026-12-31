@@ -79,7 +79,7 @@ pub fn covers(self: *const CallOverlay, c: *const ui.Context, other: ui.Rect) bo
     return own.y + own.h > other.y and own.x < other.x + other.w and own.x + own.w > other.x and own.y < other.y + other.h;
 }
 
-/// Takes space of its own, at the top.
+/// Takes space of its own, at the top, when the sidebar is hidden.
 pub fn bar(c: *ui.Context, sys: design.System, calls: *Controller) void {
     const tk = sys.tokens;
     ui.key(c, "call-bar");
@@ -89,6 +89,23 @@ pub fn bar(c: *ui.Context, sys: design.System, calls: *Controller) void {
     design.icon(c, if (calls.call.state == .ended) .phone_off else .phone, 16, sys.theme.text);
     const words = ui.div(c).column().grow().minW(0);
     ui.text(c, design.clip(calls.title()), .{ .size = sys.size(.label), .weight = .semibold, .truncate = .ellipsis });
+    CallView.status(c, sys, calls);
+    words.end();
+    buttons(c, sys, calls);
+}
+
+/// Docked in one compact row in the sidebar right above the user bar, like Discord.
+pub fn dock(c: *ui.Context, sys: design.System, calls: *Controller) void {
+    const tk = sys.tokens;
+    design.hLine(c, tk.outline_variant);
+    ui.key(c, "call-dock");
+    const box = ui.div(c).row().wFull().px(8).py(6).itemsCenter().gap(4).bg(tk.surface_lowest);
+    defer box.end();
+    ui.access.describe(c, box.index, .{ .role = .group, .label = sys.fmt(c, "Call with {s}", .{design.clip(calls.title())}), .expose_controls = true });
+    const tone = if (calls.call.state == .ended) design.toneColors(sys, .neutral) else design.toneColors(sys, .success);
+    design.icon(c, if (calls.call.state == .ended) .phone_off else .phone, 14, tone.fg);
+    const words = ui.div(c).column().grow().minW(0).gap(1);
+    ui.text(c, design.clip(calls.title()), .{ .size = sys.size(.caption), .weight = .semibold, .truncate = .ellipsis });
     CallView.status(c, sys, calls);
     words.end();
     buttons(c, sys, calls);

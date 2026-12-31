@@ -14,6 +14,8 @@ const Text = []const u8;
 at: ?ui.Rect = null,
 /// What had the keyboard before.
 focus: u64 = 0,
+/// Panel node ID from the last frame so the popover sits flush above `at`.
+panel_id: u64 = 0,
 
 pub const Choice = enum { edit, switch_account, feedback, sign_out };
 
@@ -60,9 +62,13 @@ pub fn view(self: *ProfileCard, c: *ui.Context, sys: design.System, env: Env) ?C
     const entry = if (env.is_live) env.presence.own(env.worker, env.user_id) else null;
 
     const rows: f32 = 3 + @as(f32, if (env.is_live) 4 else 0) + @as(f32, if (env.has_accounts) 1 else 0);
+    const est_h = banner_h + 106 + rows * row_h + @as(f32, if (env.is_live) 10 else 6);
+    const measured = if (self.panel_id != 0) c.rects.get(self.panel_id) else null;
+    if (measured == null) c.frameIn(0);
     // What is behind cannot be reached with Tab.
     c.focusable_ids.clearRetainingCapacity();
-    const pop = design.popover(c, sys, "profile-card", at, @min(width, c.size.w - 16), banner_h + 130 + rows * row_h + @as(f32, if (env.is_live) 18 else 9));
+    const pop = design.popover(c, sys, "profile-card", at, @min(width, c.size.w - 16), if (measured) |r| r.h else est_h);
+    self.panel_id = pop.panel.id();
     defer pop.end();
     {
         const banner = ui.div(c).wFull().h(banner_h).bg(sys.theme.accent);

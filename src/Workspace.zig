@@ -2038,7 +2038,7 @@ fn viewThreadStart(self: *Workspace, c: *ui.Context, sys: design.System, members
     defer row.end();
     if (self.message_actions.env) |env| if (MessageActions.mentionsUser(env, m)) design.mentionMark(c, sys, &row);
     const mark = ui.div(c).row().w(if (sys.chat.avatars) 34 else 16).pt(2).justifyCenter();
-    design.icon(c, .forum, 16, tk.on_surface_variant);
+    design.icon(c, .threads, 16, tk.on_surface_variant);
     mark.end();
     const block = ui.div(c).column().w(0).grow().minW(0).gap(4);
     {
@@ -3190,8 +3190,9 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     const sizes: design.RoomRowSizes = .of(c, sys, self.settings.compact_sidebar);
     for (heights, shown) |*height, room| {
         const row = self.roomRow(c, sys, room.*, is_live);
-        const threads: f32 = @floatFromInt(self.threadsUnder(room.id).len);
-        height.* = sizes.height(row) + 2 * self.rowPadding(row) + threads * (thread_row_height + list_gap);
+        const thread_count = self.threadsUnder(room.id).len;
+        const threads_h: f32 = if (thread_count > 0) list_gap + @as(f32, @floatFromInt(thread_count)) * thread_row_height else 0;
+        height.* = sizes.height(row) + 2 * self.rowPadding(row) + threads_h;
     }
     const above = heightAbove(c, list);
     var y = above orelse 0;
@@ -3264,7 +3265,14 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
         while (rows.next(c)) |index| {
             const room = part.rooms[index];
             self.viewRoomRow(c, sys, room.*, is_live);
-            for (self.threadsUnder(room.id)) |thread| self.viewThreadRow(c, sys, room.id, thread);
+            const threads = self.threadsUnder(room.id);
+            if (threads.len > 0) {
+                // Zero gap inside the thread group keeps the vertical tree stem continuous.
+                ui.key(c, c.print("threads-of:{s}", .{room.id}));
+                const group = ui.div(c).column().wFull();
+                defer group.end();
+                for (threads, 0..) |thread, ti| self.viewThreadRow(c, sys, room.id, thread, ti + 1 == threads.len);
+            }
         }
         first += part.rooms.len;
     }
@@ -3317,17 +3325,24 @@ fn threadsUnder(self: *const Workspace, room_id: Text) []const ThreadView.Recent
     return if (std.mem.eql(u8, self.selected orelse return &.{}, room_id)) self.threads.recent.of(room_id) else &.{};
 }
 
-fn viewThreadRow(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, thread: ThreadView.Recent.Item) void {
+fn viewThreadRow(self: *Workspace, c: *ui.Context, sys: design.System, room_id: Text, thread: ThreadView.Recent.Item, is_last: bool) void {
     const tk = sys.tokens;
     const is_open = self.main_view == .timeline and self.showsSide(c, .threads) and std.mem.eql(u8, self.active_thread_root orelse "", thread.root_id);
     ui.key(c, c.print("thread-row:{s}", .{thread.root_id}));
     const line = ui.div(c).row().wFull().h(thread_row_height).itemsCenter();
     defer line.end();
-    // Below the middle of the picture of the room.
+    // Below the middle of the picture of the room. `├` while another thread follows, `└` on the last one.
     ui.div(c).w(if (self.settings.compact_sidebar) 19 else 23).h(1).end();
-    ui.div(c).w(1).hFull().bg(tk.outline).end();
-    ui.div(c).w(8).h(1).bg(tk.outline).end();
-    const row = ui.div(c).row().w(0).grow().minW(0).hFull().px(8).gap(6).itemsCenter().rounded(sys.radius).control();
+    {
+        const branch = ui.div(c).w(9).hFull().column();
+        defer branch.end();
+        const upper = ui.div(c).row().wFull().h(thread_row_height / 2).itemsEnd();
+        ui.div(c).w(1).hFull().bg(tk.outline).end();
+        ui.div(c).w(8).h(1).bg(tk.outline).end();
+        upper.end();
+        if (!is_last) ui.div(c).w(1).grow().bg(tk.outline).end();
+    }
+    const row = ui.div(c).row().w(0).grow().minW(0).h(thread_row_height - 2).px(8).gap(6).itemsCenter().rounded(sys.radius).control();
     if (is_open) _ = row.bg(tk.surface_high);
     if (ui.dragging(c) == null) _ = row.hover(tk.surface_high);
     {
@@ -5396,7 +5411,8 @@ pub fn view(
 
     const call_area = self.callArea(c, compact);
     const has_picture = CallOverlay.fits(c, &self.calls, call_area);
-    if (self.calls.isShown() and !self.calls.is_full and !has_picture) CallOverlay.bar(c, system, &self.calls);
+    const has_sidebar = self.showsSidebar(c, active);
+    if (self.calls.isShown() and !self.calls.is_full and !has_picture and !has_sidebar) CallOverlay.bar(c, system, &self.calls);
 
     // Explicit keys on body and chat keep timeline scroll IDs stable across compact toggles and banners.
     ui.key(c, "ws-body");
@@ -5408,19 +5424,20 @@ pub fn view(
         .active = active,
         .user_id = user_id,
         .mentions = total_mentions,
+        .has_call_picture = has_picture,
     });
     body.end();
 
     // Over the pages, the last one on top.
     if (self.calls.isShown() and !self.calls.is_full and has_picture) self.call_overlay.view(c, system, &self.calls, call_area.?);
-    if (self.rtc) |*host| {
+    if (!has_sidebar) if (self.rtc) |*host| {
         const top = if (call_area) |area| area.y else 48;
         if (host.viewBar(c, system, if (call_room) |room| room.id else null, top, wallMs(io))) |id| {
             self.goToRoom(id);
             self.showCall(true);
             c.changed = true;
         }
-    }
+    };
     const over: u32 = @intCast(c.nodes.items.len);
     if (self.calls.isShown() and self.calls.is_full) self.call_view.view(c, system, &self.calls, &self.settings.calls) else self.call_view.devices_at = null;
     if (self.main_view == .timeline and !self.isModal()) self.message_actions.floating(c, system);
@@ -5494,7 +5511,7 @@ pub fn view(
         const m = managed.?;
         // Its members, not those of the room behind.
         self.avatars.room = &m.room.avatars;
-        if (self.moderation.view(c, system, m.room.*, user_id)) self.closeManaged(c) else if (!self.moderation.accessDialog(c, system)) self.viewUserCard(c, system, rooms, m.room.*, user_id);
+        if (self.moderation.view(c, system, m.room.*, user_id)) self.closeManaged(c) else if (!self.moderation.accessDialog(c, system) and !self.moderation.roleInfoDialog(c, system)) self.viewUserCard(c, system, rooms, m.room.*, user_id);
     } else if (session != null) {
         _ = self.moderation.accessDialog(c, system);
     }
@@ -5771,7 +5788,16 @@ const Shown = struct {
     active: ?Inbox.Room,
     user_id: Text,
     mentions: u64,
+    has_call_picture: bool = false,
 };
+
+fn showsSidebar(self: *const Workspace, c: *const ui.Context, active: ?Inbox.Room) bool {
+    const compact = c.size.w < design.space.compact_breakpoint;
+    return if (compact)
+        (self.main_view == .timeline and (!self.show_room or active == null))
+    else
+        !self.settings.sidebars.is_list_hidden;
+}
 
 /// The rail, the room list, and the page beside them.
 fn viewPages(
@@ -5798,10 +5824,7 @@ fn viewPages(
     }
 
     // B. Conversation Sidebar (as wide as the user likes on the desktop, full width single-pane on compact when no room selected)
-    const show_sidebar = if (compact)
-        (self.main_view == .timeline and (!self.show_room or active == null))
-    else
-        !self.settings.sidebars.is_list_hidden;
+    const show_sidebar = self.showsSidebar(c, active);
     if (show_sidebar) {
         ui.key(c, "ws-side");
         const side_w: f32 = if (compact) c.size.w else self.sideWidths(c).list;
@@ -5809,14 +5832,14 @@ fn viewPages(
         defer side.end();
 
         {
-            const heading = ui.div(c).row().wFull().h(48).pl(12).pr(8).itemsCenter().gap(4).bg(tk.surface_low);
+            const heading = ui.div(c).row().wFull().h(48).pl(if (space != null) 6 else 12).pr(8).itemsCenter().gap(4).bg(tk.surface_low);
             defer {
                 heading.end();
                 if (ContextMenu.asked(c, heading)) |at| self.list_menu.openAt(c, empty_list, at);
             }
             if (space) |selected_space| {
                 const is_on = self.main_view == .space_overview;
-                const name = ui.div(c).row().grow().minW(0).h(32).gap(8).itemsCenter().rounded(system.radius).hover(tk.surface_high).control().tooltip(system.t("Space overview"), .{});
+                const name = ui.div(c).row().grow().minW(0).h(32).px(6).gap(8).itemsCenter().rounded(system.radius).hover(tk.surface_high).control().tooltip(system.t("Space overview"), .{});
                 ui.access.describe(c, name.index, .{ .role = .button, .label = system.t("Space overview"), .selected = is_on });
                 if (selected_space.avatar_url) |url| self.avatars.space(c, system, url, selected_space.title, 22) else design.icon(c, .spaces, 16, tk.on_surface_variant);
                 ui.text(c, design.clip(selected_space.title), .{ .size = system.size(.message), .weight = .semibold, .truncate = .ellipsis });
@@ -5914,6 +5937,16 @@ fn viewPages(
             design.icon(c, if (self.worker.isConnectionLost()) .wifi_off else .warning, 13, sync_dot);
             if (design.textLink(c, system, system.t("Connection details"), .caption)) self.openSettings(c, .connection);
             strip.end();
+        }
+        if (self.rtc) |*host| {
+            if (host.viewDock(c, system, side_w, wallMs(io))) |id| {
+                self.goToRoom(id);
+                self.showCall(true);
+                c.changed = true;
+            }
+        }
+        if (self.calls.isShown() and !self.calls.is_full and !shown_now.has_call_picture) {
+            CallOverlay.dock(c, system, &self.calls);
         }
         design.hLine(c, tk.outline_variant);
         {
@@ -6578,7 +6611,7 @@ fn threadsButton(self: *Workspace, c: *ui.Context, sys: design.System) void {
     ui.key(c, "hdr-threads-box");
     const box = ui.div(c).row();
     defer box.end();
-    if (design.iconButton(c, "hdr-threads", .forum, self.showsSide(c, .threads), sys, if (has_news) sys.t("Threads with new replies") else sys.t("Threads"))) {
+    if (design.iconButton(c, "hdr-threads", .threads, self.showsSide(c, .threads), sys, if (has_news) sys.t("Threads with new replies") else sys.t("Threads"))) {
         self.setActiveThreadRoot(null);
         self.threads.restart(false);
         self.toggleSide(c, .threads);
@@ -6621,7 +6654,7 @@ fn viewMoreMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System
     if (self.more_menu.isOpenFor(composer_menu)) {
         switch (self.more_menu.view(c, sys, sys.t("More to send"), &.{
             .{ .label = sys.t("Document"), .icon = .paperclip },
-            .{ .label = sys.t("Create thread"), .icon = .forum },
+            .{ .label = sys.t("Create thread"), .icon = .threads },
             .{ .label = sys.t("Create poll"), .icon = .chart },
             .{ .label = sys.t("Share location"), .icon = .map_pin },
         }) orelse return) {
@@ -6633,7 +6666,7 @@ fn viewMoreMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System
         return;
     }
     const entries = [_]design.MenuEntry{
-        .{ .label = sys.t("Threads"), .icon = .forum, .is_current = self.showsSide(c, .threads) },
+        .{ .label = sys.t("Threads"), .icon = .threads, .is_current = self.showsSide(c, .threads) },
         .{ .label = sys.t("Pinned messages"), .icon = .pin, .is_current = self.showsSide(c, .pinned) },
         .{ .label = sys.t("Media and files"), .icon = .folder, .is_current = self.showsSide(c, .files) },
         .{ .label = sys.t("Room settings"), .icon = .settings, .apart = true },
@@ -6967,7 +7000,7 @@ fn threadButton(c: *ui.Context, sys: design.System, label: Text) bool {
     const tk = sys.tokens;
     ui.key(c, "msg-thread");
     const box = ui.div(c).row().h(design.space.target_min).px(8).gap(6).itemsCenter().rounded(sys.radius_sm).bg(tk.surface_high).hover(tk.surface_highest).control();
-    design.icon(c, .forum, 13, tk.on_surface_variant);
+    design.icon(c, .threads, 13, tk.on_surface_variant);
     ui.text(c, label, .{ .size = sys.size(.caption), .weight = .medium });
     box.end();
     ui.access.describe(c, box.index, .{ .role = .button, .label = label });

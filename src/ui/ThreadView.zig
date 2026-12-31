@@ -352,7 +352,7 @@ pub fn view(
 
     {
         const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
-        design.icon(c, .forum, 14, tk.on_surface_variant);
+        design.icon(c, .threads, 14, tk.on_surface_variant);
         ui.text(c, sys.fmt(c, "Thread in {s}", .{room_title}), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
         hdr.end();
     }
@@ -444,7 +444,7 @@ fn viewLive(
             if (ui.button(c, sys.t("All threads"), .{ .variant = .ghost, .size = sys.size(.caption), .focusable = true }).clicked) {
                 action = .back_to_list;
             }
-            design.icon(c, .forum, 14, tk.on_surface_variant);
+            design.icon(c, .threads, 14, tk.on_surface_variant);
             const name = ui.div(c).row().w(0).grow().minW(0);
             defer name.end();
             ui.text(c, title(c, sys, thread), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
@@ -506,7 +506,7 @@ fn viewLive(
     const can_begin = if (live) |l| l.actions.env.?.can_send else false;
     {
         const hdr = ui.div(c).row().wFull().px(12).py(8).itemsCenter().gap(8).bg(tk.surface_low);
-        design.icon(c, .forum, 14, tk.on_surface_variant);
+        design.icon(c, .threads, 14, tk.on_surface_variant);
         const name = ui.div(c).row().grow().minW(0);
         ui.text(c, sys.fmt(c, "Threads in {s}", .{room_title}), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
         name.end();
@@ -517,7 +517,7 @@ fn viewLive(
 
     if (self.now.len == 0) {
         const empty = ui.div(c).column().wFull().grow().p(20).itemsCenter().justifyCenter().gap(8);
-        design.icon(c, .forum, 22, tk.on_surface_variant);
+        design.icon(c, .threads, 22, tk.on_surface_variant);
         ui.text(c, sys.t("No threads yet"), .{ .size = sys.size(.message), .weight = .semibold });
         ui.text(c, sys.t("A thread keeps a side topic together, outside of the main conversation. Start one here, or point at a message and choose “Create thread”."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true, .text_align = .center });
         if (can_begin and ui.button(c, sys.t("Create thread"), .{ .variant = .primary, .size = sys.size(.label), .focusable = true }).clicked) action = .begin;
@@ -537,7 +537,7 @@ fn viewLive(
         {
             const top = ui.div(c).row().wFull().itemsCenter().gap(6);
             defer top.end();
-            design.icon(c, .forum, 13, tk.on_surface_variant);
+            design.icon(c, .threads, 13, tk.on_surface_variant);
             const box = ui.div(c).row().w(0).grow().minW(0);
             ui.text(c, name, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
             box.end();
@@ -592,7 +592,7 @@ pub fn summary(c: *ui.Context, sys: design.System, members: []const Inbox.RoomMe
     {
         const top = ui.div(c).row().itemsCenter().gap(6);
         defer top.end();
-        design.icon(c, .forum, 13, sys.theme.accent);
+        design.icon(c, .threads, 13, sys.theme.accent);
         ui.text(c, count, .{ .size = sys.size(.caption), .weight = .semibold });
         if (thread.unread > 0) design.statusChip(c, sys, sys.fmt(c, "{d} new", .{thread.unread}), .info);
         ui.text(c, sys.t("Open thread"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });

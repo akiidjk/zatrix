@@ -245,6 +245,7 @@ fn forget(self: *RtcSession) void {
     self.connecting = null;
     self.publishing = null;
     self.transport = null;
+    self.member.abandon();
     if (self.found) |*found| found.deinit();
     self.found = null;
     if (self.member_id) |id| self.allocator.free(id);
@@ -286,7 +287,7 @@ fn feed(self: *RtcSession, input: RtcRoom.Input, now_ms: u64) void {
         self.wants = .{ .job = .discover, .at = now_ms };
     }
     if (effects.authorize) {
-        if (self.member.state == .idle or self.member.state == .lost) self.name() catch return self.feed(.{ .failed = .membership_failed }, now_ms);
+        if (self.member_id == null or self.member.state == .idle or self.member.state == .lost) self.name() catch return self.feed(.{ .failed = .membership_failed }, now_ms);
         self.wants = .{ .job = .authorize, .at = now_ms };
     }
     if (effects.publish_membership) {
@@ -340,9 +341,9 @@ pub fn takeTask(self: *RtcSession, now_ms: u64) Allocator.Error!?Task {
                 .transport = try copyOf(a, self.transport.?),
                 .trusted = trusted: {
                     const items = self.found.?.transports.items;
-                    const copies = try a.alloc(rtc.Transport, items.len);
-                    for (copies, items) |*copy, item| copy.* = .{ .livekit = try copyOf(a, item.livekit) };
-                    break :trusted copies;
+                    var copies: std.ArrayList(rtc.Transport) = try .initCapacity(a, items.len);
+                    for (items) |item| if (item == .livekit) copies.appendAssumeCapacity(.{ .livekit = try copyOf(a, item.livekit) });
+                    break :trusted copies.items;
                 },
                 .tokens = self.found.?.features.tokens,
                 .room_id = try a.dupe(u8, self.room.?.id),
@@ -446,7 +447,9 @@ pub fn complete(self: *RtcSession, id: u64, result: Result, now_ms: u64) void {
 /// The SFU of whoever is there the longest, if the homeserver offers it too. Otherwise its first one.
 fn choose(self: *RtcSession) void {
     const items = self.found.?.transports.items;
-    self.transport = items[0].livekit;
+    self.transport = for (items) |item| {
+        if (item == .livekit) break item.livekit;
+    } else return;
     var has_legacy = false;
     var oldest: ?rtc.Membership = null;
     for (self.roster.entries.items) |entry| {
@@ -454,7 +457,7 @@ fn choose(self: *RtcSession) void {
         has_legacy = has_legacy or entry.member.mode == .legacy_state;
         if (entry.member.transports.len > 0 and (oldest == null or entry.member.created_ts < oldest.?.created_ts)) oldest = entry.member;
     }
-    if (oldest) |member| for (items) |item| if (RtcDiscovery.isTrusted(item.livekit, member.transports)) {
+    if (oldest) |member| for (items) |item| if (item == .livekit and RtcDiscovery.isTrusted(item.livekit, member.transports)) {
         self.transport = item.livekit;
         break;
     };

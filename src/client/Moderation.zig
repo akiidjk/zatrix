@@ -91,6 +91,58 @@ pub const Threshold = enum {
     redact,
     /// `notifications.room`, for `@room`.
     notify_room,
+    /// Per-event overrides in `events`.
+    reaction,
+    call_member,
+    room_name,
+    room_avatar,
+    room_topic,
+    canonical_alias,
+    pinned_events,
+    join_rules,
+    guest_access,
+    history_visibility,
+    power_levels,
+    encryption,
+    server_acl,
+    tombstone,
+    room_emotes,
+    space_child,
+
+    /// The Matrix event type in `events` for per-event thresholds, or null for top-level fields.
+    pub fn eventType(self: Threshold) ?Text {
+        return switch (self) {
+            .reaction => "m.reaction",
+            .call_member => "org.matrix.msc3401.call.member",
+            .room_name => "m.room.name",
+            .room_avatar => "m.room.avatar",
+            .room_topic => "m.room.topic",
+            .canonical_alias => "m.room.canonical_alias",
+            .pinned_events => "m.room.pinned_events",
+            .join_rules => "m.room.join_rules",
+            .guest_access => "m.room.guest_access",
+            .history_visibility => "m.room.history_visibility",
+            .power_levels => "m.room.power_levels",
+            .encryption => "m.room.encryption",
+            .server_acl => "m.room.server_acl",
+            .tombstone => "m.room.tombstone",
+            .room_emotes => Inbox.Emotes.room_types[1],
+            .space_child => "m.space.child",
+            else => null,
+        };
+    }
+
+    pub fn isState(self: Threshold) bool {
+        return self != .reaction;
+    }
+
+    pub fn appliesTo(self: Threshold, is_space: bool) bool {
+        return switch (self) {
+            .space_child => is_space,
+            .pinned_events, .guest_access, .encryption, .reaction, .call_member, .notify_room => !is_space,
+            else => true,
+        };
+    }
 
     fn of(self: Threshold, levels: ce.PowerLevels) i64 {
         return switch (self) {
@@ -102,6 +154,11 @@ pub const Threshold = enum {
             .ban => levels.banLevel(),
             .redact => levels.redactLevel(),
             .notify_room => levels.notificationLevel("room").?,
+            .call_member => levels.events.get("org.matrix.msc3401.call.member") orelse
+                levels.events.get("m.call.member") orelse
+                levels.events.get("m.rtc.member") orelse
+                levels.state_default orelse 50,
+            else => levels.eventLevel(self.eventType().?, self.isState()),
         };
     }
 };
@@ -829,6 +886,19 @@ fn setLevels(ctx: Context, room_id: Text, changes: []const LevelChange) !Action.
         if (old > current.own or change.level > current.own) return .{ .failed = .{ .kind = .forbidden } };
         is_new = true;
         const level: Value = .{ .number_string = try std.fmt.allocPrint(ctx.a, "{d}", .{change.level}) };
+        if (change.threshold.eventType()) |event_type| {
+            const entry = try current.content.object.getOrPutValue(ctx.a, "events", .{ .object = .empty });
+            if (entry.value_ptr.* != .object) return .{ .failed = .{ .kind = .unusable_power_levels } };
+            try entry.value_ptr.object.put(ctx.a, event_type, level);
+            if (change.threshold == .call_member) {
+                for ([_]Text{ "m.call.member", "m.rtc.member" }) |alias| {
+                    if ((current.levels.events.get(alias) orelse current.own) <= current.own) {
+                        try entry.value_ptr.object.put(ctx.a, alias, level);
+                    }
+                }
+            }
+            continue;
+        }
         if (change.threshold != .notify_room) {
             try current.content.object.put(ctx.a, @tagName(change.threshold), level);
             continue;

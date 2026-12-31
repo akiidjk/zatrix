@@ -941,7 +941,7 @@ fn threadLabel(sys: design.System, m: Inbox.Message) Text {
 }
 
 fn threadIcon(m: Inbox.Message) design.Icon {
-    return if (hasThread(m)) .forum else .message_plus;
+    return if (hasThread(m)) .threads else .message_plus;
 }
 
 const Choice = enum { react, open_link, copy_address, open_picture, save_media, edit, reply, forward, thread, copy_text, pin, copy_link, report, delete, view_source, copy_id };

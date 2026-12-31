@@ -86,12 +86,12 @@ test "guests are allowed and forbidden again" {
     defer app.deinit();
     const path = put_state ++ "m.room.guest_access";
     manage(&app, room, .advanced);
-    try app.waitText("Allow guests");
+    try app.waitText("Security and options");
     try app.click("Allow guests");
-    try app.waitText("Forbid guests");
+    try app.waitText("Guest access: people without an account can join, if the room is public.");
     try expectEqualStrings("{\"guest_access\":\"can_join\"}", try lastBody(&app.hub, path));
-    try app.click("Forbid guests");
-    try app.waitText("Allow guests");
+    try app.click("Allow guests");
+    try app.waitText("Guest access: only people with an account can join.");
     try expectEqualStrings("{\"guest_access\":\"forbidden\"}", try lastBody(&app.hub, path));
 }
 
@@ -106,7 +106,9 @@ test "without the power for it, the settings only say how things are" {
     try app.waitText("Members since they were invited");
     try app.waitText("Guest access: people without an account can join, if the room is public.");
     try expect(app.tester.hasText("Room version 11"));
-    for ([_]Text{ "All members", "Anyone", "Allow guests", "Forbid guests", "Enable encryption", "Upgrade room…" }) |label| try expect(!app.tester.hasText(label));
+    for ([_]Text{ "All members", "Anyone", "Upgrade room…" }) |label| try expect(!app.tester.hasText(label));
+    // Read-only switches are not interactive controls.
+    try expect(!app.hasLabel("Allow guests") and !app.hasLabel("End-to-end encryption"));
     try app.click("Permissions");
     try expect(app.tester.hasText("Ban people") and !app.tester.hasText("Edit permissions"));
     // Everyone may invite here, and only bob may remove.
@@ -127,17 +129,17 @@ test "encryption is enabled after a question, and then cannot be turned off" {
     defer app.deinit();
     const path = put_state ++ "m.room.encryption";
     manage(&app, room, .advanced);
-    try app.waitText("Enable encryption");
-    try app.click("Enable encryption");
+    try app.waitText("End-to-end encryption");
+    try app.click("End-to-end encryption");
     try expect(app.tester.hasText("Once enabled, encryption cannot be turned off in this room."));
     try app.click("Cancel");
     try expectEqual(0, app.hub.count(path));
-    try app.click("Enable encryption");
+    try app.click("End-to-end encryption");
     try app.click("Confirm encryption");
     try app.waitText("Encrypted (cannot be disabled)");
     try expectEqual(1, app.hub.count(path));
     try expectEqualStrings("{\"algorithm\":\"m.megolm.v1.aes-sha2\"}", try lastBody(&app.hub, path));
-    try expect(!app.tester.hasText("Enable encryption") and !app.tester.hasText("Confirm encryption"));
+    try expect(!app.hasLabel("End-to-end encryption") and !app.tester.hasText("Confirm encryption"));
 }
 
 test "a Space has no history, guests or encryption to set, and the worker refuses to encrypt it" {
@@ -147,7 +149,7 @@ test "a Space has no history, guests or encryption to set, and the worker refuse
     try addSpace(&app);
     manage(&app, space, .advanced);
     try app.waitText("Room version 11");
-    for ([_]Text{ "Who can read the history", "Guests", "Encryption", "Enable encryption", "Upgrade room…" }) |label| try expect(!app.tester.hasText(label));
+    for ([_]Text{ "Who can read the history", "Allow guests", "End-to-end encryption", "Upgrade room…" }) |label| try expect(!app.tester.hasText(label));
 
     const ws = &app.state.workspace;
     const id = ws.worker.submit(.{ .enable_encryption = .{ .room_id = space } }).?;
@@ -187,8 +189,9 @@ test "new levels go into what the server has, and everything else stays as it is
         .{ .threshold = .ban, .level = 75 },
         .{ .threshold = .events_default, .level = -5 },
         .{ .threshold = .notify_room, .level = 20 },
+        .{ .threshold = .room_topic, .level = 40 },
     } } }, null);
-    const expected = "{\"users\":{\"" ++ alice ++ "\":100,\"" ++ bob ++ "\":25},\"events\":{\"m.room.name\":60,\"org.example.vote\":7},\"ban\":75,\"notifications\":{\"room\":20,\"org.example.loud\":3},\"org.example.big\":123456789012345678901234567890,\"org.example.note\":{\"keep\":[true,null]},\"events_default\":-5}";
+    const expected = "{\"users\":{\"" ++ alice ++ "\":100,\"" ++ bob ++ "\":25},\"events\":{\"m.room.name\":60,\"org.example.vote\":7,\"m.room.topic\":40},\"ban\":75,\"notifications\":{\"room\":20,\"org.example.loud\":3},\"org.example.big\":123456789012345678901234567890,\"org.example.note\":{\"keep\":[true,null]},\"events_default\":-5}";
     try expectEqualStrings(expected, try lastBody(&party.hub, path));
 
     // What is there already is not sent again.
@@ -232,7 +235,7 @@ test "the permissions are edited, checked while typing, and keep changes from el
     const path = put_state ++ "m.room.power_levels";
     manage(&app, room, .permissions);
     try app.waitText("Edit permissions");
-    for ([_]Text{ "Send messages", "Default user role", "Change room settings", "Invite people", "Remove people", "Ban people", "Delete messages of others", "Notify everyone with @room", "50 · Moderator" }) |label| try expect(app.tester.hasText(label));
+    for ([_]Text{ "Send messages", "Default user role", "Change room settings", "Invite people", "Remove people", "Ban people", "Delete messages of others", "Notify everyone with @room", "Send reactions", "Change room name", "Pin messages", "Change permissions", "50 · Moderator" }) |label| try expect(app.tester.hasText(label));
     try app.click("Edit permissions");
     // Out of reach, so it has no field.
     try expect(app.tester.hasText("90") and fields[at(.redact)].last_id == 0);
@@ -314,8 +317,8 @@ test "the new pages of the room settings fit every theme and width" {
         t.resize(size[0], size[1]);
         ws.show_room = true;
         for ([_]Page{
-            .{ .advanced, "Who can read the history", &.{ "Anyone", "Members since they were invited", "Allow guests", "Enable encryption", "Upgrade room…" } },
-            .{ .permissions, "Edit permissions", &.{ "Edit permissions", "Notify everyone with @room" } },
+            .{ .advanced, "Who can read the history", &.{ "Anyone", "Members since they were invited", "Security and options", "Allow guests", "End-to-end encryption", "Upgrade room…" } },
+            .{ .permissions, "Edit permissions", &.{ "Edit permissions", "Notify everyone with @room", "Change room name" } },
             .{ .roles, "New role…", &.{ "New role…", "Edit role", "100 · Admin" } },
             .{ .requests, "Approve", &.{ "Approve", "Reject", "We met at the fair" } },
         }) |page| {
@@ -327,11 +330,9 @@ test "the new pages of the room settings fit every theme and width" {
                 try expect(rect.w > 0 and rect.x >= margin and rect.x + rect.w <= size[0] - margin);
             }
             if (page[0] == .permissions) {
-                // A short window has the button below its edge.
-                t.scroll(size[0] / 2, size[1] / 2, -1000);
-                app.frame();
                 try app.click("Edit permissions");
-                for (ws.moderation.level_fields) |field| {
+                for (std.enums.values(Inbox.Moderation.Threshold), ws.moderation.level_fields) |threshold, field| {
+                    if (!threshold.appliesTo(false)) continue;
                     const rect = t.ctx.rects.get(field.last_id) orelse return error.Missing;
                     try expect(rect.w >= 60 and rect.x + rect.w <= size[0] - margin);
                 }
@@ -435,6 +436,13 @@ test "a role is made, given to a member, renamed and deleted" {
     manage(&app, room, .roles);
     try app.waitText("New role…");
     for ([_]Text{ "100 · Admin", "50 · Moderator", "0 · User" }) |label| try expect(app.tester.hasText(label));
+    // Role rows show compact permission counts and an info button opening the organized permissions modal.
+    try expect(!app.tester.hasText("Send messages · Change room settings"));
+    try app.clickLabel("Permissions of User");
+    try app.waitText("Role permissions");
+    try expect(app.tester.hasText("Allowed") and app.tester.hasText("Not allowed") and app.tester.hasText("Send messages"));
+    app.escape();
+    try expect(!app.tester.hasText("Role permissions") and app.state.workspace.managed_id != null);
     try app.click("New role…");
     moderation.role_name.set(" Helper ");
     for ([_]struct { Text, Text }{ .{ "x", "Enter a whole number." }, .{ "101", "Your own level is 100, so you cannot go higher." }, .{ "50", "Another role has this level." } }) |wrong| {
