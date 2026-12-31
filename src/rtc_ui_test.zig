@@ -433,3 +433,71 @@ test "rtc_ui: the badge shows a number only for a call that somebody is in" {
     try std.testing.expectEqualStrings("Voice and video room", found.items[0].label);
     try std.testing.expectEqualStrings("4 in the call, with you", found.items[2].label);
 }
+
+test "rtc_ui: the sidebar dock shows call status and controls above the user bar" {
+    const Sidebar = struct {
+        fake: contracts.FakeSfuEngine = .{ .allocator = gpa },
+        host: Integration.Host = undefined,
+        tester: ui.Tester = undefined,
+        now: u64 = 1_000_000,
+        returned: ?Text = null,
+
+        fn draw(self: *@This(), c: *ui.Context) void {
+            const sys = design.presets[0];
+            sys.apply(c);
+            self.host.update(self.now);
+            const side = ui.div(c).column().w(260).hFull().bg(sys.tokens.surface_low);
+            defer side.end();
+            ui.spacer(c);
+            if (self.host.viewDock(c, sys, self.now)) |id| self.returned = id;
+            design.hLine(c, sys.tokens.outline_variant);
+            const user = ui.div(c).row().wFull().h(48).px(8).itemsCenter();
+            ui.text(c, "Account", .{});
+            user.end();
+        }
+    };
+    var sidebar: Sidebar = .{};
+    sidebar.host = .init(gpa, io, sidebar.fake.engine(), "@me:x", "DEV");
+    defer sidebar.host.deinit();
+    defer sidebar.fake.deinit();
+    try sidebar.tester.init(gpa, .init(&sidebar, Sidebar.draw), .{ .width = 260, .height = 600, .shared = try .process() });
+    defer sidebar.tester.deinit();
+
+    const session = &sidebar.host.session;
+    try session.open(room, sidebar.now);
+    session.join(sidebar.now);
+    while (try session.takeTask(sidebar.now)) |next| {
+        var task = next;
+        defer task.deinit();
+        const result: RtcSession.Result = switch (task.job) {
+            .discover => .{ .discovered = .{ .found = .{ .source = .stable, .features = .{ .delayed = .stable }, .transports = try rtc.parseWellKnownFoci(gpa, "{\"m.rtc_foci\":[{\"type\":\"livekit\",\"livekit_service_url\":\"https://jwt.example.org\"}]}") } } },
+            .authorize => .{ .authorized = .{ .credentials = .{ .url = try gpa.dupe(u8, "wss://sfu.example.org"), .jwt = try gpa.dupe(u8, "the.jwt") } } },
+            .membership => |job| .{ .membership = if (job.op == .schedule) .{ .scheduled = RtcMembership.DelayId.from("d").? } else .ok },
+        };
+        session.complete(task.id, result, sidebar.now);
+    }
+    try sidebar.fake.say(.{ .connection = .{ .session = session.media, .state = .connected } });
+    sidebar.tester.settle(0.2);
+
+    const user_rect = sidebar.tester.findText("Account").?;
+    var elems: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&sidebar.tester.ctx, sidebar.tester.ctx.alloc(), &elems);
+    const findEl = struct {
+        fn of(items: []const ui.access.Element, label: Text) ?ui.access.Element {
+            for (items) |el| if (std.mem.eql(u8, el.label, label)) return el;
+            return null;
+        }
+    }.of;
+    const mute = findEl(elems.items, "Mute the microphone") orelse return error.MissingButton;
+    const leave = findEl(elems.items, "Leave the call") orelse return error.MissingButton;
+    // Above the user dock, in the bottom half of the sidebar.
+    try expect(mute.rect.y > 300 and mute.rect.y + mute.rect.h <= user_rect.y + 4);
+    try expect(leave.rect.y > 300 and leave.rect.y + leave.rect.h <= user_rect.y + 4);
+
+    sidebar.tester.click(mute.rect.x + mute.rect.w / 2, mute.rect.y + mute.rect.h / 2);
+    sidebar.tester.settle(0.2);
+    try expect(!session.microphone);
+    sidebar.tester.click(leave.rect.x + leave.rect.w / 2, leave.rect.y + leave.rect.h / 2);
+    sidebar.tester.settle(0.2);
+    try expect(session.machine.state != .connected);
+}

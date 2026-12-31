@@ -416,6 +416,28 @@ test "rtc_rooms: a sticky member that the server ended comes back under a new na
     try expectEqual(.connected, call.session.machine.state);
 }
 
+test "rtc_rooms: rejoining a call after leaving allocates a member name and connects again" {
+    var call: Call = .{};
+    call.start();
+    defer call.deinit();
+    try call.connected();
+    call.session.leave(call.now);
+    try call.settle();
+    try expectEqual(.idle, call.session.machine.state);
+
+    try call.session.open(Call.room, call.now);
+    call.session.join(call.now);
+    {
+        var task = try call.take(.discover);
+        defer task.deinit();
+        call.session.complete(task.id, try Call.found(false), call.now);
+    }
+    try call.authorize();
+    try call.settle();
+    try call.say(.{ .connection = .{ .session = call.session.media, .state = .connected } });
+    try expectEqual(.connected, call.session.machine.state);
+}
+
 test "rtc_rooms: the older member with a server that the homeserver offers decides, and no other does" {
     var call: Call = .{};
     call.start();

@@ -284,6 +284,17 @@ pub const Host = struct {
         return null;
     }
 
+    /// The call controls docked in the sidebar right above the user bar. Returns the room to go to.
+    pub fn viewDock(self: *Host, c: *ui.Context, sys: design.System, now_ms: u64) ?Text {
+        if (!self.session.isActive()) return null;
+        const id = self.session.room.?.id;
+        switch (RtcMiniBar.dock(c, sys, &self.session) orelse return null) {
+            .return_to_call => return id,
+            .leave => self.session.leave(now_ms),
+        }
+        return null;
+    }
+
     /// Opens the lobby of a room, unless another call runs. `state` is what the sync knows about it.
     pub fn openRoom(self: *Host, room: RtcSession.Room, state: CallState, now_ms: u64) void {
         if (self.session.isIn(room.id)) return;

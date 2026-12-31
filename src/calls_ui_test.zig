@@ -274,7 +274,8 @@ test "a voice call has a bar in the other rooms, and keeps recordings and clips 
     try app.base.open(relations.other);
     app.base.frame();
     const bar = try app.mini();
-    try expect(bar.w == t.ctx.size.w and !overlaps(bar, app.composer()));
+    // Docked inside the sidebar near the bottom user bar, never overlapping the composer.
+    try expect(bar.y > t.ctx.size.h / 2 and bar.x < t.ctx.size.w / 2 and !overlaps(bar, app.composer()));
     for (0..4000) |_| {
         app.base.frame();
         if (ws.voices.recorder == null) break;

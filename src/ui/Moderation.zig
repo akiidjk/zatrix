@@ -95,6 +95,8 @@ role_search: ui.TextBuffer = .{},
 role_at: usize = 0,
 /// The role that is being changed or made, with `role_name` and `role_level`.
 role_edit: ?RoleEdit = null,
+/// The role whose permissions modal is open.
+role_info: ?i64 = null,
 role_name: ui.TextBuffer = .{},
 role_level: ui.TextBuffer = .{},
 picker: OwnColor.Picker = .{},
@@ -177,6 +179,7 @@ pub fn roomChanged(self: *Moderation) void {
     self.history = null;
     self.levels = null;
     self.role_edit = null;
+    self.role_info = null;
     self.drop();
     self.focused = 0;
 }
@@ -213,7 +216,7 @@ pub fn open(self: *Moderation, c: *ui.Context, user_id: Text) void {
 
 /// Closes the innermost layer. False if there was none.
 pub fn escape(self: *Moderation) bool {
-    if (self.role_picker) self.role_picker = false else if (self.confirm != .none) self.confirm = .none else if (self.access != null) self.access = null else if (self.history != null) self.history = null else if (self.levels != null) self.levels = null else if (self.role_edit != null) self.role_edit = null else if (self.member != null) self.select(null) else if (self.isEdited()) self.forgetTexts() else return false;
+    if (self.role_picker) self.role_picker = false else if (self.role_info != null) self.role_info = null else if (self.confirm != .none) self.confirm = .none else if (self.access != null) self.access = null else if (self.history != null) self.history = null else if (self.levels != null) self.levels = null else if (self.role_edit != null) self.role_edit = null else if (self.member != null) self.select(null) else if (self.isEdited()) self.forgetTexts() else return false;
     return true;
 }
 
@@ -1037,12 +1040,115 @@ fn requestsPage(self: *Moderation, c: *ui.Context, sys: design.System, avatars: 
 /// What a Space has no use for is left out there.
 fn advancedPage(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.Room, found: ?*const Client.State) void {
     const st = found orelse return note(c, sys, sys.t("Loading room permissions…"));
-    if (!self.env.?.is_space) {
-        self.historyCards(c, sys, st);
-        self.guestSetting(c, sys, st);
-        self.encryptionSetting(c, sys, st, room);
+    if (!self.env.?.is_space) self.historyCards(c, sys, st);
+    self.securityAndOptions(c, sys, st, room);
+}
+
+fn switchRow(self: *Moderation, c: *ui.Context, sys: design.System, key: Text, title: Text, about: Text, value: bool, enabled: bool) bool {
+    ui.key(c, key);
+    const clickable = enabled and !self.busy();
+    var row = ui.div(c).row().wFull().itemsCenter().gap(12).py(2);
+    if (enabled) row = row.control();
+    const words = ui.div(c).column().grow().minW(0).gap(2);
+    ui.text(c, title, .{ .size = sys.size(.body), .weight = .semibold, .wrap = true });
+    note(c, sys, about);
+    words.end();
+    const it: ?ui.Interaction = if (enabled) c.interact(row.index, .{ .focusable = true }) else null;
+    if (enabled) c.addA11y(row.index, .switch_toggle, title, "", value, clickable);
+    const t = c.animate(if (it) |hit| hit.id else c.node(row.index).id, 0, if (value) 1 else 0, 16);
+    var track = ui.div(c).row().size(40, 24).rounded(12).pl(2 + t * 16).pt(2).bg(c.theme.track.mix(c.theme.success, t));
+    if (!clickable) track = track.opacity(0.45);
+    ui.div(c).size(20, 20).rounded(10).bg(c.theme.knob).end();
+    track.end();
+    row.end();
+    if (clickable and it != null and it.?.clicked) {
+        c.changed = true;
+        return true;
     }
-    self.versionSetting(c, sys, st, room);
+    return false;
+}
+
+fn securityAndOptions(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, room: Inbox.Room) void {
+    const env = self.env.?;
+    const tk = sys.tokens;
+    ui.text(c, if (env.is_space) sys.t("Version") else sys.t("Security and options"), .{ .size = sys.size(.title), .weight = .semibold });
+    ui.key(c, "security-options");
+    const panel = design.sectionCard(c, sys);
+    defer panel.end();
+
+    if (!env.is_space) {
+        // Guests
+        {
+            const about = if (st.guests_can_join)
+                sys.t("Guest access: people without an account can join, if the room is public.")
+            else
+                sys.t("Guest access: only people with an account can join.");
+            if (self.switchRow(c, sys, "guests-switch", sys.t("Allow guests"), about, st.guests_can_join, st.set_guests != .denied)) {
+                self.submit(.guests, "", sys.t("change the guest access"), .{ .set_guest_access = .{ .room_id = env.room, .can_join = !st.guests_can_join } });
+            }
+            self.status(c, sys, .guests, "");
+        }
+        design.hLine(c, tk.outline_variant);
+        // Encryption
+        {
+            if (room.encrypted and self.confirm == .encrypt) self.confirm = .none;
+            const may = !room.encrypted and st.encrypt != .denied and room.tombstone == null;
+            if (!may and self.confirm == .encrypt) self.confirm = .none;
+            const about = if (room.encrypted)
+                sys.t("Encrypted (cannot be disabled)")
+            else
+                sys.t("Not encrypted. The servers of the members can read the messages.");
+            if (self.switchRow(c, sys, "encryption-switch", sys.t("End-to-end encryption"), about, room.encrypted or self.confirm == .encrypt, may)) {
+                self.confirm = if (self.confirm == .encrypt) .none else .encrypt;
+            }
+            if (self.confirm == .encrypt) {
+                const alert = self.warningBox(c, sys);
+                defer alert.end();
+                warningText(c, sys, sys.t("Once enabled, encryption cannot be turned off in this room."));
+                warningText(c, sys, sys.t("Messages from before stay readable for the servers."));
+                if (!Inbox.Crypto.enabled) warningText(c, sys, sys.t("This build of Zatrix has no encryption, so you could no longer read or write here."));
+                const row = ui.div(c).row().gap(6).wrapRows(6);
+                defer row.end();
+                if (self.button(c, sys, sys.t("Confirm encryption"), .danger, true)) self.submit(.encryption, "", sys.t("enable encryption"), .{ .enable_encryption = .{ .room_id = env.room } });
+                if (self.button(c, sys, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
+            }
+            self.status(c, sys, .encryption, "");
+        }
+        design.hLine(c, tk.outline_variant);
+    }
+
+    // Room version
+    {
+        ui.key(c, "version");
+        const may = st.upgrade != .denied and room.tombstone == null and !env.is_space;
+        if (!may and self.confirm == .upgrade) self.confirm = .none;
+        const row = ui.div(c).row().wFull().itemsCenter().gap(12).py(2);
+        const words = ui.div(c).column().grow().minW(0).gap(2);
+        ui.text(c, sys.t("Room version"), .{ .size = sys.size(.body), .weight = .semibold, .wrap = true });
+        note(c, sys, if (st.version_name) |name| sys.fmt(c, "Room version {s}", .{design.clip(name)}) else sys.t("Room version unknown"));
+        if (room.tombstone != null) note(c, sys, sys.t("This room has been replaced by a newer one."));
+        words.end();
+        if (may and self.confirm != .upgrade and self.button(c, sys, sys.t("Upgrade room…"), .secondary, true)) {
+            self.confirm = .upgrade;
+            self.version.set(c.print("{d}", .{nextVersion(st.version)}));
+        }
+        row.end();
+        if (self.confirm == .upgrade) {
+            const alert = self.warningBox(c, sys);
+            defer alert.end();
+            warningText(c, sys, sys.t("Upgrading archives this room and creates a replacement room with the new version."));
+            warningText(c, sys, sys.t("This cannot be undone. The other members have to join the new room."));
+            _ = self.field(c, sys, &self.version, "version-field", sys.t("New version"), false);
+            const version = std.mem.trim(u8, self.version.text(), " \t\r\n");
+            const is_valid = isVersion(version);
+            if (!is_valid) warningText(c, sys, sys.t("Enter a room version, like 11."));
+            const actions = ui.div(c).row().gap(6).wrapRows(6);
+            defer actions.end();
+            if (self.button(c, sys, sys.t("Confirm upgrade"), .danger, is_valid)) self.submit(.upgrade, "", sys.t("upgrade the room"), .{ .upgrade_room = .{ .room_id = env.room, .version = version } });
+            if (self.button(c, sys, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
+        }
+        self.status(c, sys, .upgrade, "");
+    }
 }
 
 fn historyCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State) void {
@@ -1097,44 +1203,6 @@ fn historyCards(self: *Moderation, c: *ui.Context, sys: design.System, st: *cons
     self.status(c, sys, .history, "");
 }
 
-fn guestSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State) void {
-    ui.text(c, sys.t("Guests"), .{ .size = sys.size(.title), .weight = .semibold });
-    ui.key(c, "guests");
-    const panel = design.sectionCard(c, sys);
-    defer panel.end();
-    note(c, sys, if (st.guests_can_join) sys.t("Guest access: people without an account can join, if the room is public.") else sys.t("Guest access: only people with an account can join."));
-    if (st.set_guests != .denied and self.button(c, sys, if (st.guests_can_join) sys.t("Forbid guests") else sys.t("Allow guests"), .secondary, true)) {
-        self.submit(.guests, "", sys.t("change the guest access"), .{ .set_guest_access = .{ .room_id = self.env.?.room, .can_join = !st.guests_can_join } });
-    }
-    self.status(c, sys, .guests, "");
-}
-
-fn encryptionSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, room: Inbox.Room) void {
-    ui.text(c, sys.t("Encryption"), .{ .size = sys.size(.title), .weight = .semibold });
-    ui.key(c, "encryption");
-    const panel = design.sectionCard(c, sys);
-    defer panel.end();
-    if (room.encrypted) {
-        if (self.confirm == .encrypt) self.confirm = .none;
-        return note(c, sys, sys.t("Encrypted (cannot be disabled)"));
-    }
-    note(c, sys, sys.t("Not encrypted. The servers of the members can read the messages."));
-    const may = st.encrypt != .denied and room.tombstone == null;
-    if (!may and self.confirm == .encrypt) self.confirm = .none;
-    if (self.confirm == .encrypt) {
-        const alert = self.warningBox(c, sys);
-        defer alert.end();
-        warningText(c, sys, sys.t("Once enabled, encryption cannot be turned off in this room."));
-        warningText(c, sys, sys.t("Messages from before stay readable for the servers."));
-        if (!Inbox.Crypto.enabled) warningText(c, sys, sys.t("This build of Zatrix has no encryption, so you could no longer read or write here."));
-        const row = ui.div(c).row().gap(6).wrapRows(6);
-        defer row.end();
-        if (self.button(c, sys, sys.t("Confirm encryption"), .danger, true)) self.submit(.encryption, "", sys.t("enable encryption"), .{ .enable_encryption = .{ .room_id = self.env.?.room } });
-        if (self.button(c, sys, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
-    } else if (may and self.button(c, sys, sys.t("Enable encryption"), .secondary, true)) self.confirm = .encrypt;
-    self.status(c, sys, .encryption, "");
-}
-
 fn warningBox(_: *const Moderation, c: *ui.Context, sys: design.System) ui.Div {
     return ui.div(c).column().wFull().p(10).gap(6).rounded(sys.radius).bg(sys.tokens.warning_container).border(sys.tokens.warning).borderW(1);
 }
@@ -1154,36 +1222,6 @@ fn isVersion(text: Text) bool {
     return true;
 }
 
-fn versionSetting(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Client.State, room: Inbox.Room) void {
-    const env = self.env.?;
-    ui.text(c, sys.t("Version"), .{ .size = sys.size(.title), .weight = .semibold });
-    ui.key(c, "version");
-    const panel = design.sectionCard(c, sys);
-    defer panel.end();
-    note(c, sys, if (st.version_name) |name| sys.fmt(c, "Room version {s}", .{design.clip(name)}) else sys.t("Room version unknown"));
-    if (room.tombstone != null) note(c, sys, sys.t("This room has been replaced by a newer one."));
-    const may = st.upgrade != .denied and room.tombstone == null and !env.is_space;
-    if (!may and self.confirm == .upgrade) self.confirm = .none;
-    if (self.confirm == .upgrade) {
-        const alert = self.warningBox(c, sys);
-        defer alert.end();
-        warningText(c, sys, sys.t("Upgrading archives this room and creates a replacement room with the new version."));
-        warningText(c, sys, sys.t("This cannot be undone. The other members have to join the new room."));
-        _ = self.field(c, sys, &self.version, "version-field", sys.t("New version"), false);
-        const version = std.mem.trim(u8, self.version.text(), " \t\r\n");
-        const is_valid = isVersion(version);
-        if (!is_valid) warningText(c, sys, sys.t("Enter a room version, like 11."));
-        const row = ui.div(c).row().gap(6).wrapRows(6);
-        defer row.end();
-        if (self.button(c, sys, sys.t("Confirm upgrade"), .danger, is_valid)) self.submit(.upgrade, "", sys.t("upgrade the room"), .{ .upgrade_room = .{ .room_id = env.room, .version = version } });
-        if (self.button(c, sys, sys.t("Cancel"), .ghost, true)) self.confirm = .none;
-    } else if (may and self.button(c, sys, sys.t("Upgrade room…"), .secondary, true)) {
-        self.confirm = .upgrade;
-        self.version.set(c.print("{d}", .{nextVersion(st.version)}));
-    }
-    self.status(c, sys, .upgrade, "");
-}
-
 fn thresholdLabel(sys: design.System, threshold: Client.Threshold) struct { Text, Text } {
     return switch (threshold) {
         .users_default => .{ sys.t("Default user role"), sys.t("The level of everyone without a role of their own") },
@@ -1194,6 +1232,48 @@ fn thresholdLabel(sys: design.System, threshold: Client.Threshold) struct { Text
         .ban => .{ sys.t("Ban people"), "" },
         .redact => .{ sys.t("Delete messages of others"), "" },
         .notify_room => .{ sys.t("Notify everyone with @room"), "" },
+        .reaction => .{ sys.t("Send reactions"), "" },
+        .call_member => .{ sys.t("Join voice and video calls"), "" },
+        .room_name => .{ sys.t("Change room name"), "" },
+        .room_avatar => .{ sys.t("Change room picture"), "" },
+        .room_topic => .{ sys.t("Change room topic"), "" },
+        .canonical_alias => .{ sys.t("Change room address"), "" },
+        .pinned_events => .{ sys.t("Pin messages"), "" },
+        .join_rules => .{ sys.t("Change who can join"), "" },
+        .guest_access => .{ sys.t("Change guest access"), "" },
+        .history_visibility => .{ sys.t("Change history visibility"), "" },
+        .power_levels => .{ sys.t("Change permissions"), "" },
+        .encryption => .{ sys.t("Enable encryption"), "" },
+        .server_acl => .{ sys.t("Change server access rules"), "" },
+        .tombstone => .{ sys.t("Upgrade room"), "" },
+        .room_emotes => .{ sys.t("Manage emojis and stickers"), "" },
+        .space_child => .{ sys.t("Manage rooms in Space"), "" },
+    };
+}
+
+const PermissionGroup = struct {
+    title: Text,
+    items: []const Client.Threshold,
+};
+
+fn permissionGroups(sys: design.System, is_space: bool) [4]PermissionGroup {
+    return .{
+        .{
+            .title = sys.t("General"),
+            .items = &.{ .users_default, .events_default, .reaction, .notify_room, .call_member },
+        },
+        .{
+            .title = sys.t("Moderation"),
+            .items = &.{ .invite, .kick, .ban, .redact, .pinned_events },
+        },
+        .{
+            .title = if (is_space) sys.t("Space settings") else sys.t("Room settings"),
+            .items = &.{ .state_default, .room_name, .room_avatar, .room_topic, .canonical_alias, .join_rules, .guest_access, .history_visibility, .room_emotes, .space_child },
+        },
+        .{
+            .title = sys.t("Security and administration"),
+            .items = &.{ .power_levels, .encryption, .server_acl, .tombstone },
+        },
     };
 }
 
@@ -1213,19 +1293,103 @@ fn parseLevel(text: Text) ?i64 {
     return if (level <= Client.max_level and level >= -Client.max_level) level else null;
 }
 
-/// What the level is enough for.
-fn abilities(c: *ui.Context, sys: design.System, levels: Client.Levels, level: i64) Text {
-    var out: std.ArrayList(u8) = .empty;
+/// Compact summary of how many permissions a level grants.
+fn abilitySummary(c: *ui.Context, sys: design.System, levels: Client.Levels, level: i64, is_space: bool) Text {
+    var allowed: usize = 0;
     for (thresholds, levels.values) |threshold, needed| {
-        if (threshold == .users_default or needed > level) continue;
-        if (out.items.len > 0) out.appendSlice(c.alloc(), " · ") catch return "";
-        out.appendSlice(c.alloc(), thresholdLabel(sys, threshold)[0]) catch return "";
+        if (threshold == .users_default or !threshold.appliesTo(is_space)) continue;
+        if (needed <= level) allowed += 1;
     }
-    return if (out.items.len == 0) sys.t("Can only read") else out.items;
+    return if (allowed == 0) sys.t("Can only read") else sys.count(c, allowed, "1 permission", "{d} permissions");
+}
+
+/// Organized modal listing every permission a role grants or lacks.
+pub fn roleInfoDialog(self: *Moderation, c: *ui.Context, sys: design.System) bool {
+    const level = self.role_info orelse return false;
+    const env = self.env orelse return false;
+    const st = self.state() orelse {
+        self.role_info = null;
+        return false;
+    };
+    const levels = st.levels orelse {
+        self.role_info = null;
+        return false;
+    };
+    const tk = sys.tokens;
+    var dialog = Dialog.begin(c, sys, .{
+        .key = "role-info-dialog",
+        .title = levelText(c, sys, st, level),
+        .subtitle = sys.t("Role permissions"),
+    });
+    defer dialog.end();
+    {
+        const head = ui.div(c).row().wFull().itemsCenter().gap(8);
+        defer head.end();
+        roleDot(c, sys, if (st.role(level)) |role| role.color else null);
+        ui.text(c, abilitySummary(c, sys, levels, level, env.is_space), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
+    }
+    const groups = permissionGroups(sys, env.is_space);
+    var allowed_count: usize = 0;
+    var denied_count: usize = 0;
+    for (groups) |group| for (group.items) |threshold| {
+        if (threshold == .users_default or !threshold.appliesTo(env.is_space)) continue;
+        if (levels.values[@backingInt(threshold)] <= level) allowed_count += 1 else denied_count += 1;
+    };
+
+    ui.text(c, sys.t("Allowed"), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant });
+    {
+        const panel = design.sectionCard(c, sys);
+        defer panel.end();
+        if (allowed_count == 0) {
+            note(c, sys, sys.t("Can only read"));
+        } else {
+            var shown: usize = 0;
+            for (groups) |group| for (group.items) |threshold| {
+                if (threshold == .users_default or !threshold.appliesTo(env.is_space)) continue;
+                if (levels.values[@backingInt(threshold)] > level) continue;
+                if (shown > 0) design.hLine(c, tk.outline_variant);
+                shown += 1;
+                const row = ui.div(c).row().wFull().itemsCenter().gap(8);
+                defer row.end();
+                design.icon(c, .check_circle, 15, tk.success);
+                const label = thresholdLabel(sys, threshold)[0];
+                ui.text(c, label, .{ .size = sys.size(.body), .wrap = true });
+            };
+        }
+    }
+
+    if (denied_count > 0) {
+        ui.text(c, sys.t("Not allowed"), .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant });
+        const panel = design.sectionCard(c, sys);
+        defer panel.end();
+        var shown: usize = 0;
+        for (groups) |group| for (group.items) |threshold| {
+            if (threshold == .users_default or !threshold.appliesTo(env.is_space)) continue;
+            const needed = levels.values[@backingInt(threshold)];
+            if (needed <= level) continue;
+            if (shown > 0) design.hLine(c, tk.outline_variant);
+            shown += 1;
+            const row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8);
+            defer row.end();
+            const left = ui.div(c).row().grow().minW(0).itemsCenter().gap(8);
+            ui.text(c, thresholdLabel(sys, threshold)[0], .{ .size = sys.size(.body), .color = tk.on_surface_variant, .wrap = true });
+            left.end();
+            design.badge(c, sys, levelText(c, sys, st, needed), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
+        };
+    }
+
+    dialog.footer(c, sys);
+    if (ui.button(c, sys.t("Close"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
+    if (dialog.closed) {
+        self.role_info = null;
+        c.changed = true;
+    }
+    return true;
 }
 
 /// The names of the levels, which every client that knows them shows.
 fn rolesPage(self: *Moderation, c: *ui.Context, sys: design.System, found: ?*const Client.State) void {
+    const env = self.env.?;
     ui.text(c, sys.t("Roles"), .{ .size = sys.size(.title), .weight = .semibold });
     const st = found orelse return note(c, sys, sys.t("Loading room permissions…"));
     const levels = st.levels orelse {
@@ -1252,8 +1416,14 @@ fn rolesPage(self: *Moderation, c: *ui.Context, sys: design.System, found: ?*con
         roleDot(c, sys, role.color);
         const words = ui.div(c).column().grow().minW(0).gap(2);
         ui.text(c, levelText(c, sys, st, role.level), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
-        note(c, sys, abilities(c, sys, levels, role.level));
+        note(c, sys, abilitySummary(c, sys, levels, role.level, env.is_space));
         words.end();
+        const actions = ui.div(c).row().itemsCenter().gap(6);
+        defer actions.end();
+        if (design.iconButton(c, c.print("role-info:{d}", .{role.level}), .info, self.role_info == role.level, sys, sys.fmt(c, "Permissions of {s}", .{roleName(c, sys, st, role.level)}))) {
+            self.role_info = role.level;
+            c.changed = true;
+        }
         if (may and self.role_edit == null and self.button(c, sys, sys.t("Edit role"), .secondary, true)) {
             self.role_edit = .{ .level = role.level, .color = role.color };
             self.role_name.set(roleName(c, sys, st, role.level));
@@ -1294,7 +1464,7 @@ fn roleForm(self: *Moderation, c: *ui.Context, sys: design.System, st: *const Cl
         if (problem) |text| ui.text(c, text, .{ .size = sys.size(.caption), .color = sys.tokens.@"error", .wrap = true });
         break :level if (problem == null) typed else null;
     };
-    if (level) |value| note(c, sys, abilities(c, sys, levels, value));
+    if (level) |value| note(c, sys, abilitySummary(c, sys, levels, value, self.env.?.is_space));
     {
         const row = ui.div(c).row().wFull().gap(6).wrapRows(6);
         defer row.end();
@@ -1350,67 +1520,109 @@ fn colorChip(self: *Moderation, c: *ui.Context, sys: design.System, label: Text,
 /// The level that each action needs.
 fn permissionsPage(self: *Moderation, c: *ui.Context, sys: design.System, found: ?*const Client.State) void {
     const tk = sys.tokens;
-    ui.text(c, sys.t("Permissions"), .{ .size = sys.size(.title), .weight = .semibold });
-    const st = found orelse return note(c, sys, sys.t("Loading room permissions…"));
+    const env = self.env.?;
+    const st = found orelse {
+        ui.text(c, sys.t("Permissions"), .{ .size = sys.size(.title), .weight = .semibold });
+        return note(c, sys, sys.t("Loading room permissions…"));
+    };
     const now = st.levels orelse {
         self.levels = null;
+        ui.text(c, sys.t("Permissions"), .{ .size = sys.size(.title), .weight = .semibold });
         return note(c, sys, sys.t("The room's power levels are missing or unreadable, so they cannot be changed."));
     };
     const may = st.set_levels != .denied;
     if (!may) self.levels = null;
+    {
+        const head = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8).wrapRows(6);
+        defer head.end();
+        ui.text(c, sys.t("Permissions"), .{ .size = sys.size(.title), .weight = .semibold });
+        if (self.levels == null and may and self.button(c, sys, sys.t("Edit permissions"), .secondary, true)) {
+            self.levels = now;
+            for (&self.level_fields, now.values) |*buffer, value| buffer.set(c.print("{d}", .{value}));
+        }
+    }
     note(c, sys, sys.t("The level that someone needs for each of these. Users have 0, moderators 50 and admins 100."));
-    const panel = design.sectionCard(c, sys);
-    defer panel.end();
     var changes: [thresholds.len]Client.LevelChange = undefined;
     var changed: usize = 0;
     var is_valid = true;
-    for (thresholds, 0..) |threshold, i| {
-        if (i > 0) design.hLine(c, tk.outline_variant);
-        const label, const about = thresholdLabel(sys, threshold);
-        ui.key(c, c.print("level:{t}", .{threshold}));
-        const row = ui.div(c).row().wFull().itemsCenter().gap(10);
-        defer row.end();
-        const words = ui.div(c).column().grow().minW(0).gap(2);
-        ui.text(c, label, .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
-        if (about.len > 0) note(c, sys, about);
-        const base = self.levels orelse {
-            words.end();
-            ui.text(c, levelText(c, sys, st, now.values[i]), .{ .size = sys.size(.label), .weight = .semibold });
-            continue;
-        };
-        const old = base.values[i];
-        // Nobody changes what is above them.
-        if (old > now.own) {
-            words.end();
-            ui.text(c, levelText(c, sys, st, old), .{ .size = sys.size(.label), .weight = .semibold });
-            continue;
+    // Validate first so both top and bottom Save buttons reflect the current state.
+    if (self.levels) |base| {
+        for (thresholds, 0..) |threshold, i| {
+            if (!threshold.appliesTo(env.is_space)) continue;
+            const old = base.values[i];
+            if (old > now.own) continue;
+            const typed = parseLevel(self.level_fields[i].text());
+            if (typed == null or (typed.? != old and typed.? > now.own)) {
+                is_valid = false;
+            } else if (typed.? != old) {
+                changes[changed] = .{ .threshold = threshold, .level = typed.? };
+                changed += 1;
+            }
         }
-        const typed = parseLevel(self.level_fields[i].text());
-        const problem: ?Text = if (typed == null) sys.t("Enter a whole number.") else if (typed.? != old and typed.? > now.own) sys.fmt(c, "Your own level is {d}, so you cannot go higher.", .{now.own}) else null;
-        if (problem) |text| {
-            is_valid = false;
-            ui.text(c, text, .{ .size = sys.size(.caption), .color = tk.@"error", .wrap = true });
-        } else if (typed.? != old) {
-            changes[changed] = .{ .threshold = threshold, .level = typed.? };
-            changed += 1;
-        }
-        words.end();
-        const box = ui.div(c).w(110);
-        _ = self.field(c, sys, &self.level_fields[i], @tagName(threshold), label, false);
-        box.end();
     }
     if (self.levels != null) {
+        ui.key(c, "perm-actions-top");
         const row = ui.div(c).row().gap(8);
         if (self.button(c, sys, sys.t("Save permissions"), .primary, is_valid and changed > 0)) {
-            self.submit(.levels, "", sys.t("change the permissions"), .{ .set_power_levels = .{ .room_id = self.env.?.room, .changes = changes[0..changed] } });
+            self.submit(.levels, "", sys.t("change the permissions"), .{ .set_power_levels = .{ .room_id = env.room, .changes = changes[0..changed] } });
         }
         if (self.button(c, sys, sys.t("Cancel"), .ghost, true)) self.levels = null;
         row.end();
-    } else if (may and self.button(c, sys, sys.t("Edit permissions"), .secondary, true)) {
-        self.levels = now;
-        for (&self.level_fields, now.values) |*buffer, value| buffer.set(c.print("{d}", .{value}));
     }
     self.status(c, sys, .levels, "");
+    for (permissionGroups(sys, env.is_space), 0..) |group, gi| {
+        var visible: usize = 0;
+        for (group.items) |threshold| visible += @intFromBool(threshold.appliesTo(env.is_space));
+        if (visible == 0) continue;
+        ui.key(c, c.print("perm-group:{d}", .{gi}));
+        const section = ui.div(c).column().wFull().gap(8);
+        defer section.end();
+        ui.text(c, group.title, .{ .size = sys.size(.label), .weight = .semibold, .color = tk.on_surface_variant });
+        const panel = design.sectionCard(c, sys);
+        defer panel.end();
+        var shown: usize = 0;
+        for (group.items) |threshold| {
+            if (!threshold.appliesTo(env.is_space)) continue;
+            if (shown > 0) design.hLine(c, tk.outline_variant);
+            shown += 1;
+            const i = @backingInt(threshold);
+            const label, const about = thresholdLabel(sys, threshold);
+            ui.key(c, c.print("level:{t}", .{threshold}));
+            const row = ui.div(c).row().wFull().itemsCenter().gap(10);
+            defer row.end();
+            const words = ui.div(c).column().grow().minW(0).gap(2);
+            ui.text(c, label, .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
+            if (about.len > 0) note(c, sys, about);
+            const base = self.levels orelse {
+                words.end();
+                ui.text(c, levelText(c, sys, st, now.values[i]), .{ .size = sys.size(.label), .weight = .semibold });
+                continue;
+            };
+            const old = base.values[i];
+            // Nobody changes what is above them.
+            if (old > now.own) {
+                words.end();
+                ui.text(c, levelText(c, sys, st, old), .{ .size = sys.size(.label), .weight = .semibold });
+                continue;
+            }
+            const typed = parseLevel(self.level_fields[i].text());
+            const problem: ?Text = if (typed == null) sys.t("Enter a whole number.") else if (typed.? != old and typed.? > now.own) sys.fmt(c, "Your own level is {d}, so you cannot go higher.", .{now.own}) else null;
+            if (problem) |text| ui.text(c, text, .{ .size = sys.size(.caption), .color = tk.@"error", .wrap = true });
+            words.end();
+            const box = ui.div(c).w(110);
+            _ = self.field(c, sys, &self.level_fields[i], @tagName(threshold), label, false);
+            box.end();
+        }
+    }
+    if (self.levels != null) {
+        ui.key(c, "perm-actions-bottom");
+        const row = ui.div(c).row().gap(8);
+        if (self.button(c, sys, sys.t("Save permissions"), .primary, is_valid and changed > 0)) {
+            self.submit(.levels, "", sys.t("change the permissions"), .{ .set_power_levels = .{ .room_id = env.room, .changes = changes[0..changed] } });
+        }
+        if (self.button(c, sys, sys.t("Cancel"), .ghost, true)) self.levels = null;
+        row.end();
+    }
 }
 
 fn ruleName(sys: design.System, rule: @import("matrix").community_events.JoinRule) Text {
@@ -1520,6 +1732,7 @@ pub fn leave(self: *Moderation) void {
     self.history = null;
     self.levels = null;
     self.role_edit = null;
+    self.role_info = null;
     self.forgetTexts();
 }
 
@@ -1532,7 +1745,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     const compact = c.size.w < design.space.compact_breakpoint;
 
     // What is open over or in the pages goes first.
-    const is_layered = self.confirm != .none or self.access != null or self.history != null or self.levels != null or self.role_edit != null or self.member != null or self.isEdited() or (self.full_tab == .packs and env.packs.form != .none);
+    const is_layered = self.confirm != .none or self.access != null or self.role_info != null or self.history != null or self.levels != null or self.role_edit != null or self.member != null or self.isEdited() or (self.full_tab == .packs and env.packs.form != .none);
     if (is_layered and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         if (!self.escape()) _ = env.packs.escape();
         c.changed = true;
@@ -1547,7 +1760,7 @@ pub fn view(self: *Moderation, c: *ui.Context, sys: design.System, room: Inbox.R
     });
     defer dialog.end();
     // The card of a user is over it.
-    if (self.member != null or self.access != null) ui.access.hide(c, dialog.backdrop.index);
+    if (self.member != null or self.access != null or self.role_info != null) ui.access.hide(c, dialog.backdrop.index);
 
     const found = self.state();
     const waiting = if (found) |st| st.knocks.len else 0;
