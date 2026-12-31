@@ -3181,8 +3181,9 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     // Also in the frame that lets it go, as the sections have to be there to take it.
     const dragged: ?Dragged = if (can_drag and c.payload_drag.dragging) .of(c.payload_drag.payload, rooms) else null;
     const list_rect = c.rects.get(list.id()) orelse ui.Rect{};
-    // Where something new starts, those sections are there without a room too.
-    const is_whole = can_drag and !self.isFiltered();
+    // Without a filter, sections are there without a room too, also while there is no connection, or the
+    // rows would move under the pointer once it is there.
+    const is_whole = is_live and !self.isFiltered();
     const tags = Sections.customTags(c.alloc(), rooms, &self.settings.sections) catch &.{};
     var parts: std.ArrayList(Part) = .empty;
     const heights = c.alloc().alloc(f32, shown.len) catch return;
@@ -3204,9 +3205,8 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
         const stays = switch (kind) {
             .rooms => is_whole,
             .direct => is_whole and space == null,
-            // Also while there is no connection.
-            .custom => is_live and !self.isFiltered() and self.settings.sections.isCreated(tag),
-            .favourites, .low_priority => is_live and !self.isFiltered(),
+            .custom => is_whole and self.settings.sections.isCreated(tag),
+            .favourites, .low_priority => is_whole,
         };
         const is_empty = next == first;
         if (is_empty and !stays and !(fits and dragged.? == .room)) continue;

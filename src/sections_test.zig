@@ -678,3 +678,16 @@ test "a new section shows also where a filter or a Space would leave it out" {
     app.frame();
     try expect(listed(&app, "Plans") != null and app.tester.hasText("No rooms yet. Drag one here."));
 }
+
+test "the rooms stay in place when the connection is ready, so that a click hits the one it was for" {
+    var app: App = undefined;
+    try start(&app);
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const after = listed(&app, "Aardvark").?;
+    ws.worker.ready = false;
+    app.frame();
+    try expect(!ws.worker.ready);
+    try expectEqual(after, listed(&app, "Aardvark").?);
+    ws.worker.ready = true;
+}
