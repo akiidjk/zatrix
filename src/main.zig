@@ -4130,9 +4130,9 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     try settleRequest(&state, &tester);
     try waitText(&state, &tester, "Release checklist pinned");
 
-    // Header shows live member count; typing line shows Bob (excluding self).
+    // Header shows live member count; typing line names Bob (excluding self).
     try std.testing.expect(tester.hasText("2 members"));
-    try std.testing.expect(tester.hasText("@bob:matrix.test is typing…"));
+    try std.testing.expect(tester.hasText("Bob Builder is typing…"));
 
     // Read markers sent once per (room_id, event_id), not spammed every frame.
     for (0..4000) |_| {
@@ -4146,7 +4146,7 @@ test "Z7 live pinned messages, members, typing indicator, deduplicated read mark
     state.workspace.settings.show_typing = false;
     tester.ctx.changed = true;
     tester.settle(0.1);
-    try std.testing.expect(!tester.hasText("@bob:matrix.test is typing…"));
+    try std.testing.expect(!tester.hasText("Bob Builder is typing…"));
     const draft = state.workspace.draftFor("!room:matrix.test") orelse return error.MissingDraft;
     draft.set("quiet");
     tester.ctx.changed = true;
