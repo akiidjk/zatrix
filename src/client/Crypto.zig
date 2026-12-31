@@ -193,7 +193,13 @@ mutex: std.Io.Mutex = .init,
 engine: if (enabled) ?Engine else void = if (enabled) null else {},
 flows: std.ArrayList(Flow) = .empty,
 flush_needed: bool = false,
-flush_retry_at: ?std.Io.Timestamp = null,
+flush_retry_ms_at: std.atomic.Value(i64) = .init(0),
+/// Pending `markAllTrackedUsersAsDirty` obligation after a Sliding Sync connection reset or
+/// fallback to `/v3/sync`. Persists across locked/closed store and transient errors until applied.
+dirty_tracked_users_pending: std.atomic.Value(bool) = .init(false),
+/// True while a tracked-user device-list invalidation has not yet finished flushing outgoing
+/// key-query requests; blocks encrypted sends so messages are never encrypted to stale devices.
+device_lists_stale: std.atomic.Value(bool) = .init(false),
 backup_replaced: bool = false,
 unfinished: if (enabled) ?Unfinished else void = if (enabled) null else {},
 /// Decrypted events by room and event ID, so that timelines do not wait for `mutex` during a send.
@@ -205,10 +211,11 @@ pub fn getStatus(self: *const Crypto) Status {
     return self.status.load(.acquire);
 }
 
-/// Makes the next work step open the store again.
+/// Makes the next work step open the store again and immediately retry any pending flush.
 pub fn retry(self: *Crypto) void {
     _ = self.status.cmpxchgStrong(.locked, .closed, .acq_rel, .acquire);
     _ = self.status.cmpxchgStrong(.failed, .closed, .acq_rel, .acquire);
+    self.flush_retry_ms_at.store(0, .release);
 }
 
 /// No other use may be running or follow.
@@ -273,6 +280,11 @@ fn openLocked(self: *Crypto, io: std.Io, ctx: OpenContext) Status {
         self.engine = null;
         return .failed;
     };
+    if (self.dirty_tracked_users_pending.load(.acquire)) {
+        if (self.engine.?.client.markAllTrackedUsersAsDirty(io)) |_| {
+            self.dirty_tracked_users_pending.store(false, .release);
+        } else |_| {}
+    }
     self.flush_needed = true;
     return .ready;
 }
@@ -336,6 +348,38 @@ fn addMembers(a: std.mem.Allocator, room: *const matrix.SyncStore.Room, users: *
 /// saved, and the same sync must be repeated. Run it where cancellation cannot reach.
 pub fn commit(self: *Crypto, io: std.Io, db: *Store, update: *const matrix.SyncClient.Update, rooms: *const matrix.SyncStore) !void {
     return self.commitWith(io, db, update, rooms, saveProcessed);
+}
+
+/// Non-blocking signal (safe from the UI thread, e.g. on `M_UNKNOWN_POS`) that tracked users'
+/// device lists are stale and must be invalidated and re-queried before encrypted sends resume.
+pub fn markRefreshRequired(self: *Crypto) void {
+    if (!enabled) return;
+    self.dirty_tracked_users_pending.store(true, .release);
+    self.device_lists_stale.store(true, .release);
+    self.flush_retry_ms_at.store(0, .release);
+}
+
+pub fn hasStaleDeviceLists(self: *const Crypto) bool {
+    return enabled and (self.dirty_tracked_users_pending.load(.acquire) or self.device_lists_stale.load(.acquire));
+}
+
+/// Records that tracked users' device lists must be invalidated and re-queried before encrypted
+/// sends resume (e.g., after an MSC4186 connection reset or fallback to `/v3/sync`). If the store
+/// is locked/closed or the machine call fails, the obligation stays pending and blocks encrypted
+/// sends until both invalidation and `flush()` succeed.
+pub fn requireTrackedUsersRefresh(self: *Crypto, io: std.Io) void {
+    if (!enabled) return;
+    self.dirty_tracked_users_pending.store(true, .release);
+    self.device_lists_stale.store(true, .release);
+    self.mutex.lockUncancelable(io);
+    defer self.mutex.unlock(io);
+    self.flush_needed = true;
+    self.flush_retry_ms_at.store(0, .release);
+    if (self.getStatus() != .ready) return;
+    const engine = if (self.engine) |*e| e else return;
+    if (engine.client.markAllTrackedUsersAsDirty(io)) |_| {
+        self.dirty_tracked_users_pending.store(false, .release);
+    } else |_| {}
 }
 
 /// The machine has already stored what the to-device messages contained.
@@ -550,9 +594,11 @@ fn clearCacheLocked(self: *Crypto) void {
 
 /// Whether a work step should call `flush`. A failed flush waits before the next attempt.
 pub fn wantsFlush(self: *const Crypto, io: std.Io) bool {
-    if (!enabled or !self.flush_needed or self.getStatus() != .ready) return false;
-    const at = self.flush_retry_at orelse return true;
-    return std.Io.Timestamp.now(io, .awake).nanoseconds >= at.nanoseconds;
+    const needs_work = self.flush_needed or self.dirty_tracked_users_pending.load(.acquire) or self.device_lists_stale.load(.acquire);
+    if (!enabled or !needs_work or self.getStatus() != .ready) return false;
+    const at = self.flush_retry_ms_at.load(.acquire);
+    if (at == 0) return true;
+    return std.Io.Timestamp.now(io, .awake).toMilliseconds() >= at;
 }
 
 /// Uploads keys, queries devices and sends verification and backup requests.
@@ -565,19 +611,24 @@ pub fn flush(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *cons
         error.Canceled => return error.Canceled,
         else => Failure.fromError(err),
     };
-    self.flush_needed = failure != null;
-    self.flush_retry_at = if (failure) |reason| std.Io.Timestamp.now(io, .awake).addDuration(
+    self.flush_needed = failure != null or self.device_lists_stale.load(.acquire);
+    self.flush_retry_ms_at.store(if (failure) |reason| std.Io.Timestamp.now(io, .awake).addDuration(
         .fromMilliseconds(@intCast(@min(@max(reason.retry_after_ms orelse 0, flush_retry_ms), std.time.ms_per_day))),
-    ) else null;
+    ).toMilliseconds() else 0, .release);
     return failure;
 }
 
 fn flushLocked(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *const Session) !?Failure {
     const client = &self.engine.?.client;
+    if (self.dirty_tracked_users_pending.load(.acquire)) {
+        try client.markAllTrackedUsersAsDirty(io);
+        self.dirty_tracked_users_pending.store(false, .release);
+    }
     var outcome = try client.flushOutgoingRequests(io, gpa, http, session, .{});
     defer outcome.deinit(gpa);
     switch (outcome) {
         .flushed => |count| {
+            self.device_lists_stale.store(false, .release);
             if (count != 0) self.clearCache(io);
             return null;
         },
@@ -610,7 +661,7 @@ pub const SendResult = union(enum) {
 
 /// Encrypts and sends a pending outbox entry.
 pub fn sendEntry(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *const Session, entry: matrix.Outbox.Entry) !SendResult {
-    if (!enabled or self.getStatus() != .ready) return .unavailable;
+    if (!enabled or self.getStatus() != .ready or self.device_lists_stale.load(.acquire)) return .unavailable;
     try self.mutex.lock(io);
     defer self.mutex.unlock(io);
     return sendResult(io, try mc.Outbox.sendEntry(&self.engine.?.client, io, gpa, http, session, entry, .{}));
@@ -618,7 +669,7 @@ pub fn sendEntry(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *
 
 /// Encrypts and sends one event of any type. `content_json` carries its relation, if any.
 pub fn sendEvent(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *const Session, room_id: Text, transaction_id: Text, event_type: Text, content_json: Text) !SendResult {
-    if (!enabled or self.getStatus() != .ready) return .unavailable;
+    if (!enabled or self.getStatus() != .ready or self.device_lists_stale.load(.acquire)) return .unavailable;
     try self.mutex.lock(io);
     defer self.mutex.unlock(io);
     return sendResult(io, try self.engine.?.client.sendEncryptedEvent(io, gpa, http, session, .{ .room_id = room_id, .transaction_id = transaction_id, .event_type = event_type, .content_json = content_json }, .{}));
@@ -626,7 +677,7 @@ pub fn sendEvent(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *
 
 /// Encrypts and sends the event of an uploaded file.
 pub fn sendMedia(self: *Crypto, io: std.Io, http: *matrix.HttpClient, session: *const Session, room_id: Text, transaction_id: Text, content: matrix.media_events.MediaContent) !SendResult {
-    if (!enabled or self.getStatus() != .ready) return .unavailable;
+    if (!enabled or self.getStatus() != .ready or self.device_lists_stale.load(.acquire)) return .unavailable;
     try self.mutex.lock(io);
     defer self.mutex.unlock(io);
     return sendResult(io, try self.engine.?.client.sendEncryptedMedia(io, gpa, http, session, .{ .room_id = room_id, .transaction_id = transaction_id, .content = content }, .{}));

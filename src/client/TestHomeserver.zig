@@ -418,6 +418,9 @@ fn route(self: *TestHomeserver, request: TestServer.Request, target: []u8, bytes
         waiting.proven = true;
         return .{ .status = "200 OK", .body = "{\"success\":true}" };
     }
+    if (std.mem.eql(u8, target, "/_matrix/client/versions")) {
+        return .{ .status = "200 OK", .body = "{\"versions\":[\"v1.19\"]}" };
+    }
     const prefix = "Bearer tok-";
     if (!std.mem.startsWith(u8, request.auth, prefix)) return error.MissingToken;
     const device = try a.dupe(u8, request.auth[prefix.len..]);
