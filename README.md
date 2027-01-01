@@ -14,7 +14,7 @@
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-2F6FED?style=flat-square&labelColor=141518"></a>
 </p>
 
-**[zatrix.org](https://zatrix.org)** · [Quick start](#quick-start) · [Features](docs/features.md) · [Design](docs/design.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
+**[zatrix.org](https://zatrix.org)** · [Quick start](#quick-start) · [Platform support](#platform-support) · [Formats & limits](#supported-files--size-limits) · [Features](docs/features.md) · [Design](docs/design.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
 
 <br>
 
@@ -75,6 +75,33 @@ Zatrix ships with three built-in presets — **Mono** (dark monochrome, default)
 | `Ctrl+,` | Settings |
 | `Ctrl+/` | All shortcuts |
 | `Enter` / `Shift+Enter` | Send message / insert newline |
+
+## Platform support
+
+Zatrix builds for **Linux**, **macOS** and **Windows** (`x86_64` and `aarch64`), with automated headless CI on all three operating systems. Every capability is currently **Experimental** — see the full feature-by-feature [platform support matrix](docs/features.md#platform-support-matrix) for what is CI-tested, locally tested, compiled only, or unsupported.
+
+| Area | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Core UI, sync, Spaces, E2EE, LaTeX math | CI tested (live Synapse) | CI tested | CI tested |
+| Secret store (Remember this device) | Live local (`libsecret`) | CI tested (Keychain) | CI tested (DPAPI) |
+| Desktop notifications | Live local (`org.freedesktop.Notifications`) | Compiled only (`Zatrix.app` required) | Compiled only (`Shell_NotifyIconW`, Wine only) |
+| Spellcheck | Live local (`Enchant 2`) | CI tested (`NSSpellChecker`) | CI tested (`ISpellChecker`) |
+| Inline images | PNG, JPEG, GIF, WebP + AVIF/HEIC/JXL/TIFF/BMP/SVG (`gdk-pixbuf`) | PNG, JPEG, GIF, WebP + AVIF/HEIC/JXL/TIFF/BMP (`ImageIO`) | PNG, JPEG, GIF, WebP |
+| Inline audio & voice recording | Ogg Opus, MP3, WAV, FLAC + M4A/AAC (GStreamer) | Ogg Opus, MP3, WAV, FLAC + M4A/AAC (AudioToolbox) | Ogg Opus, MP3, WAV, FLAC + M4A/AAC (Media Foundation) |
+| Inline video | MP4/MOV/M4V (H.264, HEVC) & WebM (VP8/VP9/AV1) | MP4/MOV/M4V (H.264, HEVC) | MP4/MOV/M4V (H.264) |
+| 1:1 calls, screen share & MatrixRTC rooms | CI tested / live local LiveKit | Not supported (`-Dcalls=off`) | Not supported (`-Dcalls=off`) |
+| Releases | `.tar.gz`, `.deb`, `.rpm`, `.flatpak` | `Zatrix.app` (`.tar.gz`, unsigned) | `.zip`, installer (unsigned) |
+
+## Supported files & size limits
+
+- **Images:** PNG, JPEG, GIF (animated inline up to `1024 × 1024` px) and WebP (first frame) on all OSes; AVIF, HEIC/HEIF, JPEG XL, TIFF and BMP via system loaders on Linux and macOS (plus SVG on Linux).
+- **Audio & video:** Ogg Opus, MP3, WAV and FLAC play everywhere via a built-in sandboxed decoder (voice messages record as 48 kHz mono Ogg Opus); M4A (AAC) and MP4/MOV/M4V play via system decoders (H.264 everywhere, HEVC on Linux/macOS); WebM (VP8/VP9/AV1) plays on Linux. Unsupported formats remain downloadable via **Save as...**.
+- **Documents & exports:** Any file type can be sent as `m.file` and saved to disk. Cached chat history exports to **HTML**, **plain text**, or **JSON**.
+- **Key limits:**
+  - **Messages:** Plain text follows the Matrix/homeserver event cap (**64 KiB**); Markdown & auto-HTML apply up to **16 KiB** source (**44 KiB** estimated payload); incoming HTML/spoilers up to **64 KiB**; LaTeX formulas up to **4 KiB**.
+  - **Uploads & media:** Disk uploads follow the **homeserver's `max_upload_size`**; clipboard image paste caps at **50 MiB**; avatars and custom emoji/sticker uploads cap at **8 MiB**; inline image preview caps at **8 MiB**; inline audio/video playback caps at **50 MiB** (auto video poster up to **16 MiB**); voice recording caps at **30 minutes**; **Save as...** streams up to **4 GiB**; on-disk `MediaCache` holds up to **256 MiB** LRU (**50 MiB** per entry).
+
+Full tables live in [Supported file formats](docs/features.md#supported-file-formats) and [Message & media size limits](docs/features.md#message--media-size-limits).
 
 ## Status
 
