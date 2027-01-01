@@ -111,6 +111,8 @@ const Entry = struct {
     suggested: bool = false,
     /// The Space itself lists it, so its place there can be changed.
     is_child: bool = false,
+    /// Nesting depth below the open Space (0 = direct child).
+    depth: u8 = 0,
 };
 
 /// The rows of a listing: every room below the Space that lists it, each only once.
@@ -128,7 +130,7 @@ const Arrangement = struct {
         var entries: std.ArrayList(Entry) = .empty;
         // The next one is at the end. A Space can list one that lists it, but no room comes twice.
         var stack: std.ArrayList(Entry) = .empty;
-        try push(a, &stack, rest, siblings, true);
+        try push(a, &stack, rest, siblings, true, 0);
         while (stack.pop()) |entry| {
             if (!rest.orderedRemove(entry.room.id)) continue;
             try entries.append(a, entry);
@@ -140,7 +142,7 @@ const Arrangement = struct {
                 for (siblings) |sibling| if (std.mem.eql(u8, sibling.child.id, link.room_id)) continue :next;
                 try below.append(a, .{ .id = link.room_id, .order = link.order, .suggested = link.suggested });
             }
-            try push(a, &stack, rest, try sorted(a, rest, below.items), false);
+            try push(a, &stack, rest, try sorted(a, rest, below.items), false, @min(entry.depth + 1, 8));
         }
         for (rest.values()) |room| try entries.append(a, .{ .room = room });
         return .{ .siblings = siblings, .entries = entries.items };
@@ -153,12 +155,12 @@ const Arrangement = struct {
         return siblings;
     }
 
-    fn push(a: std.mem.Allocator, stack: *std.ArrayList(Entry), rooms: std.array_hash_map.String(Room), siblings: []const Sibling, is_child: bool) error{OutOfMemory}!void {
+    fn push(a: std.mem.Allocator, stack: *std.ArrayList(Entry), rooms: std.array_hash_map.String(Room), siblings: []const Sibling, is_child: bool, depth: u8) error{OutOfMemory}!void {
         var index = siblings.len;
         while (index > 0) {
             index -= 1;
             const child = siblings[index].child;
-            if (rooms.get(child.id)) |room| try stack.append(a, .{ .room = room, .suggested = child.suggested, .is_child = is_child });
+            if (rooms.get(child.id)) |room| try stack.append(a, .{ .room = room, .suggested = child.suggested, .is_child = is_child, .depth = depth });
         }
     }
 
@@ -514,10 +516,9 @@ pub fn view(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: Data
             if (shown > 0) design.hLine(c, tk.outline_variant);
             shown += 1;
             const row = Row.begin(c, sys, room.id, room.title, room.encrypted, room.rtc, room.is_call, true);
-            viewMark(c, sys, data.avatars, room.avatar_url, room.title, room.encrypted, room.is_call);
+            viewMark(c, sys, data.avatars, room.avatar_url, room.title, room.is_call);
             const col = ui.div(c).column().grow().minW(0).gap(2);
             const name = ui.div(c).row().wFull().itemsCenter().gap(6);
-            if (room.avatar_url != null and room.encrypted) design.lock(c, sys, 12);
             if (room.avatar_url != null and room.is_call) RtcRoomBadge.mark(c, sys, 12);
             ui.text(c, design.clip(room.title), .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
             if (room.rtc) |summary| RtcRoomBadge.view(c, sys, summary);
@@ -590,12 +591,18 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
     const rows = Arrangement.of(c.alloc(), listing, children) catch Arrangement{ .entries = &.{} };
     const may_change = data.is_live and data.space != null and data.space.?.can_add;
     const compact = c.size.w < design.space.compact_breakpoint;
+    const is_tree = listing.source == .space;
+    var visible: std.ArrayList(Entry) = .empty;
+    for (rows.entries) |entry| {
+        const room = entry.room;
+        if (is_tree and !self.matches(&.{ design.clip(nameOf(room)), design.clip(room.topic orelse ""), room.alias orelse "" })) continue;
+        visible.append(c.alloc(), entry) catch break;
+    }
     {
         const table = tableBox(c, sys);
         defer table.end();
         if (is_wide) {
             const th = ui.div(c).row().wFull().px(14).py(7).itemsCenter().gap(12).bg(tk.surface);
-            ui.div(c).w(28).end(); // Above the pictures.
             for ([_]Text{ sys.t("Room"), sys.t("Topic") }) |label| {
                 const box = column(c);
                 defer box.end();
@@ -608,25 +615,28 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             th.end();
             design.hLine(c, tk.outline_variant);
         }
-        for (rows.entries) |entry| {
+        for (visible.items, 0..) |entry, vi| {
             const room = entry.room;
             const name = design.clip(nameOf(room));
             const topic = design.clip(room.topic orelse "");
-            if (listing.source == .space and !self.matches(&.{ name, topic, room.alias orelse "" })) continue;
             if (shown > 0) design.hLine(c, tk.outline_variant);
             shown += 1;
+            const depth: u8 = if (is_tree) entry.depth else 0;
+            const branch = if (depth > 0) treeBranch(visible.items, vi, depth) else TreeBranch{};
             // Its strings outlive those of the listing, which a click can replace.
             const joined: ?Text = joinedId(data, room.id);
             if (joined != null) self.forget(room.id);
             const call: ?RtcRoomBadge.RtcSummary = if (room.is_call) joinedCall(data, room.id) orelse Rtc.directorySummary() else null;
             const row = Row.begin(c, sys, c.print("dir:{s}", .{room.id}), name, room.encrypted and !room.is_space, call, room.is_call, joined != null);
             const url = room.avatar_url orelse joinedPicture(data, room.id);
-            if (room.is_space) data.avatars.space(c, sys, url, name, 28) else viewMark(c, sys, data.avatars, url, name, room.encrypted, room.is_call);
             {
-                const col = if (is_wide) column(c).gap(2) else ui.div(c).column().grow().minW(0).gap(2);
+                const lead = if (is_wide) ui.div(c).row().w(0).grow().minW(0).itemsCenter().gap(10) else ui.div(c).row().grow().minW(0).itemsCenter().gap(10);
+                defer lead.end();
+                if (depth > 0) viewTreePrefix(c, sys, depth, branch);
+                if (room.is_space) data.avatars.space(c, sys, url, name, 28) else viewMark(c, sys, data.avatars, url, name, room.is_call);
+                const col = ui.div(c).column().grow().minW(0).gap(2);
                 defer col.end();
                 const title_row = ui.div(c).row().itemsCenter().gap(6).wrapRows(2);
-                if (url != null and room.encrypted and !room.is_space) design.lock(c, sys, 12);
                 if (url != null and room.is_call) RtcRoomBadge.mark(c, sys, 12);
                 ui.text(c, name, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
                 if (call) |summary| RtcRoomBadge.view(c, sys, summary);
@@ -739,12 +749,67 @@ fn joinedPicture(data: Data, id: Text) ?Text {
     return null;
 }
 
-/// The picture of a room, or an icon as wide as one, so that the names line up. The lock of a room with
-/// a picture is beside its name.
-fn viewMark(c: *ui.Context, sys: design.System, avatars: *Avatars, url: ?Text, title: Text, encrypted: bool, is_call: bool) void {
+const TreeBranch = struct {
+    is_last: bool = true,
+    /// Bit `k` is set when ancestor level `k + 1` still has another sibling below this row.
+    guides: u16 = 0,
+};
+
+fn treeBranch(entries: []const Entry, index: usize, depth: u8) TreeBranch {
+    var result: TreeBranch = .{};
+    for (1..depth + 1) |level| {
+        var has_more = false;
+        for (entries[index + 1 ..]) |after| {
+            if (after.depth < level) break;
+            if (after.depth == level) {
+                has_more = true;
+                break;
+            }
+        }
+        if (level == depth) {
+            result.is_last = !has_more;
+        } else if (has_more) {
+            result.guides |= @as(u16, 1) << @intCast(level - 1);
+        }
+    }
+    return result;
+}
+
+/// Tree guide connectors for nested rows inside a Space hierarchy listing.
+fn viewTreePrefix(c: *ui.Context, sys: design.System, depth: u8, branch: TreeBranch) void {
+    const tk = sys.tokens;
+    const prefix = ui.div(c).row().h(28).itemsCenter();
+    defer prefix.end();
+    for (0..depth) |level| {
+        const is_leaf = level + 1 == depth;
+        const slot = ui.div(c).w(18).hFull().column();
+        defer slot.end();
+        if (is_leaf) {
+            const upper = ui.div(c).row().wFull().h(14).itemsEnd();
+            ui.div(c).w(8).h(1).end();
+            ui.div(c).w(1).hFull().bg(tk.outline).end();
+            ui.div(c).w(9).h(1).bg(tk.outline).end();
+            upper.end();
+            if (!branch.is_last) {
+                const lower = ui.div(c).row().wFull().grow();
+                ui.div(c).w(8).h(1).end();
+                ui.div(c).w(1).hFull().bg(tk.outline).end();
+                lower.end();
+            }
+        } else if ((branch.guides & (@as(u16, 1) << @intCast(level))) != 0) {
+            const stem = ui.div(c).row().wFull().hFull();
+            ui.div(c).w(8).h(1).end();
+            ui.div(c).w(1).hFull().bg(tk.outline).end();
+            stem.end();
+        }
+    }
+}
+
+/// The picture of a room, or an icon as wide as one, so that the names line up.
+fn viewMark(c: *ui.Context, sys: design.System, avatars: *Avatars, url: ?Text, title: Text, is_call: bool) void {
     if (url != null) return avatars.space(c, sys, url, title, 28);
     const mark = ui.div(c).row().w(28).justifyCenter();
-    design.roomIcon(c, sys, encrypted, is_call, 14);
+    design.roomIcon(c, sys, false, is_call, 14);
     mark.end();
 }
 
@@ -859,8 +924,8 @@ test "every room below a Space comes once, after the Space that lists it, in its
     const children = [_]Inbox.SpaceChild{ .{ .id = "!b" }, .{ .id = "!a" }, .{ .id = "!sub", .order = "z" }, .{ .id = "!hidden", .order = "zz" } };
     const rows = try Arrangement.of(a, &listing, &children);
     var ids: std.ArrayList(u8) = .empty;
-    for (rows.entries) |entry| try ids.print(a, "{s}{s}{s} ", .{ entry.room.id, if (entry.suggested) "+" else "", if (entry.is_child) "" else "-" });
-    try std.testing.expectEqualStrings("!sub !y+- !x- !a !b !lost- ", ids.items);
+    for (rows.entries) |entry| try ids.print(a, "{s}:{d}{s}{s} ", .{ entry.room.id, entry.depth, if (entry.suggested) "+" else "", if (entry.is_child) "" else "-" });
+    try std.testing.expectEqualStrings("!sub:0 !y:1+- !x:1- !a:0 !b:0 !lost:0- ", ids.items);
 
     // It goes past the room that the listing does not have.
     const changes = try rows.move(a, "!sub", false);

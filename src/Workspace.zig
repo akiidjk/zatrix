@@ -394,6 +394,16 @@ reader: Inbox.Reader = .{},
 media_reader: Inbox.Reader = .{ .filter = .media },
 selected: ?Text = null,
 pending_select: ?[]u8 = null,
+/// Deferred action when interacting with a participant in a voice room that is not selected yet.
+pending_person: ?struct {
+    room: []u8,
+    user: []u8,
+    action: PersonAction = .profile,
+} = null,
+/// Where the currently dragged sidebar room row came from, so Space moves unlink only that source.
+drag_origin: ?DragOrigin = null,
+/// Unlink requests waiting for their destination Space link request (keyed by action ID) to succeed.
+pending_unlinks: std.AutoHashMapUnmanaged(u64, PendingUnlink) = .empty,
 pending_call_view: bool = false,
 show_room: bool = false,
 send_error: bool = false,
@@ -1517,6 +1527,15 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.presence.deinit();
     self.verification.deinit();
     if (self.pending_select) |id| gpa.free(id);
+    if (self.pending_person) |pending| {
+        gpa.free(pending.room);
+        gpa.free(pending.user);
+    }
+    self.clearDragOrigin();
+    var unlink_iter = self.pending_unlinks.valueIterator();
+    while (unlink_iter.next()) |pending| pending.deinit();
+    self.pending_unlinks.deinit(gpa);
+    self.create_menu.deinit();
     if (self.awaited) |id| gpa.free(id);
     if (self.selected) |id| gpa.free(id);
     if (self.space_id) |id| gpa.free(id);
@@ -2194,13 +2213,38 @@ pub fn initial(name: Text) Text {
     return name[start..@min(name.len, start + len)];
 }
 
+/// Where a listed room row belongs in the sidebar: a standard/personal section or a child sub-space.
+const ListOwner = union(enum) {
+    section: Section,
+    subspace: usize,
+
+    fn eql(self: ListOwner, other: ListOwner) bool {
+        return switch (self) {
+            .section => |s| other == .section and s.eql(other.section),
+            .subspace => |i| other == .subspace and i == other.subspace,
+        };
+    }
+};
+
+const ListedEntry = struct {
+    room: *const Inbox.Room,
+    owner: ListOwner,
+};
+
 /// The rooms that the list shows, in its order, also those of folded sections. They point into `rooms`.
 pub fn listed(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, space: ?Inbox.Space) []const *const Inbox.Room {
     return self.listedWithSpaces(a, rooms, self.worker.rooms.spaces, space);
 }
 
 fn listedWithSpaces(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, spaces: []const Inbox.Space, space: ?Inbox.Space) []const *const Inbox.Room {
-    return self.listedAlloc(a, rooms, spaces, space) catch &.{};
+    const entries = self.listedEntriesAlloc(a, rooms, spaces, space) catch return &.{};
+    const shown = a.alloc(*const Inbox.Room, entries.len) catch return &.{};
+    for (shown, entries) |*dst, entry| dst.* = entry.room;
+    return shown;
+}
+
+fn listedEntries(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, spaces: []const Inbox.Space, space: ?Inbox.Space) []const ListedEntry {
+    return self.listedEntriesAlloc(a, rooms, spaces, space) catch &.{};
 }
 
 /// Direct joined child sub-spaces of `space`, in its `m.space.child` order.
@@ -2247,9 +2291,10 @@ fn parentSpace(self: *const Workspace, spaces: []const Inbox.Space, space: Inbox
     return first;
 }
 
-/// Index in `subspaces` that groups `room` in the sidebar, or null if `room` stays in its own section.
-fn subSpaceOwner(room: Inbox.Room, space: Inbox.Space, subspaces: []const Inbox.Space) ?usize {
-    if (subspaces.len == 0 or Section.of(room).kind != .rooms) return null;
+/// Canonical child sub-space index for `room` under `space`, ignoring client-side personal tags so
+/// Favourites, Low priority and custom sections act as symlinks without removing rooms from their sub-space.
+fn canonicalSubSpace(room: Inbox.Room, space: Inbox.Space, subspaces: []const Inbox.Space) ?usize {
+    if (subspaces.len == 0 or Sections.isDirect(room)) return null;
     if (space.lists(room.id)) return null;
     for (subspaces, 0..) |sub, idx| {
         if (sub.contains(room.id)) return idx;
@@ -2257,7 +2302,7 @@ fn subSpaceOwner(room: Inbox.Room, space: Inbox.Space, subspaces: []const Inbox.
     return null;
 }
 
-fn listedAlloc(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, spaces: []const Inbox.Space, space: ?Inbox.Space) ![]const *const Inbox.Room {
+fn listedEntriesAlloc(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, spaces: []const Inbox.Space, space: ?Inbox.Space) ![]const ListedEntry {
     const subspaces = childSubSpaces(a, spaces, space);
     // What the open Space reaches, with the place it gives to its own children.
     var places: std.StringHashMapUnmanaged(?Text) = .empty;
@@ -2279,47 +2324,43 @@ fn listedAlloc(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room
         const place: ?Text = if (space != null) places.get(room.id) orelse continue else null;
         if (!matchesFilter(room, self.room_filter, search)) continue;
         const section: Section = .of(room.*);
-        const sub_idx = if (space) |s| subSpaceOwner(room.*, s, subspaces) else null;
-        const order: ?Text = if (room.favourite)
-            // The favourites are the user's own, so they stay as they are.
-            null
-        else if (sub_idx) |idx|
-            if (subspaces[idx].child(room.id)) |link| link.order else null
-        else
-            place;
+        const sub_idx = if (space) |s| canonicalSubSpace(room.*, s, subspaces) else null;
         list.appendAssumeCapacity(.{
             .index = index,
             .section = section,
             .subspace = sub_idx,
-            .order = order,
+            // The favourites are the user's own, so they stay as they are.
+            .order = if (room.favourite) null else place,
         });
     }
     const own = self.ownSections(a);
-    const sorted = try a.alloc(Listed, list.items.len);
-    defer a.free(sorted);
-    var end: usize = 0;
+    var out: std.ArrayList(ListedEntry) = .empty;
+    var bucket: std.ArrayList(Listed) = .empty;
+    defer bucket.deinit(a);
     for (self.settings.sections.all()) |kind| {
-        const start = end;
+        bucket.clearRetainingCapacity();
         for (list.items) |item| if (item.section.kind == kind and (kind != .rooms or item.subspace == null)) {
-            sorted[end] = item;
-            end += 1;
+            try bucket.append(a, item);
         };
         // The rooms come sorted by name, which is all that the others need.
-        if (kind == .custom or space != null) std.mem.sortUnstable(Listed, sorted[start..end], own, Listed.isBefore);
+        if (kind == .custom or space != null) std.mem.sortUnstable(Listed, bucket.items, own, Listed.isBefore);
+        for (bucket.items) |item| try out.append(a, .{ .room = &rooms[item.index], .owner = .{ .section = item.section } });
+
         if (kind == .rooms and subspaces.len > 0) {
-            for (0..subspaces.len) |sub_idx| {
-                const sub_start = end;
-                for (list.items) |item| if (item.section.kind == .rooms and item.subspace == sub_idx) {
-                    sorted[end] = item;
-                    end += 1;
+            for (subspaces, 0..) |sub, sub_idx| {
+                bucket.clearRetainingCapacity();
+                for (list.items) |item| if (item.subspace == sub_idx) {
+                    var copy = item;
+                    copy.section = .{ .kind = .rooms };
+                    copy.order = if (sub.child(rooms[item.index].id)) |link| link.order else null;
+                    try bucket.append(a, copy);
                 };
-                std.mem.sortUnstable(Listed, sorted[sub_start..end], own, Listed.isBefore);
+                std.mem.sortUnstable(Listed, bucket.items, own, Listed.isBefore);
+                for (bucket.items) |item| try out.append(a, .{ .room = &rooms[item.index], .owner = .{ .subspace = sub_idx } });
             }
         }
     }
-    const shown = try a.alloc(*const Inbox.Room, sorted.len);
-    for (shown, sorted) |*room, item| room.* = &rooms[item.index];
-    return shown;
+    return out.toOwnedSlice(a);
 }
 
 /// What sorts a room, which is much smaller than the room.
@@ -2360,9 +2401,11 @@ fn isFoldedSubSpace(self: *const Workspace, id: Text) bool {
     return !self.isFiltered() and self.settings.sections.isFoldedSubSpace(id);
 }
 
-fn isRoomFolded(self: *const Workspace, room: Inbox.Room, space: ?Inbox.Space, subspaces: []const Inbox.Space) bool {
-    if (space) |s| if (subSpaceOwner(room, s, subspaces)) |idx| return self.isFoldedSubSpace(subspaces[idx].id);
-    return self.isFolded(.of(room));
+fn isEntryFolded(self: *const Workspace, owner: ListOwner, subspaces: []const Inbox.Space) bool {
+    return switch (owner) {
+        .section => |section| self.isFolded(section),
+        .subspace => |idx| self.isFoldedSubSpace(subspaces[idx].id),
+    };
 }
 
 fn matchesFilter(room: *const Inbox.Room, filter: RoomFilter, search: Text) bool {
@@ -2617,6 +2660,16 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         if (is_follow) self.follow_action_id = null;
         const is_devices = self.devices_action_id == act.id;
         if (is_devices) self.devices_action_id = null;
+        if (self.pending_unlinks.fetchRemove(act.id)) |entry| {
+            defer entry.value.deinit();
+            if (outcome == .done) {
+                _ = self.submitFrom(entry.value.place, .{ .link_child = .{
+                    .space_id = entry.value.space_id,
+                    .room_id = entry.value.room_id,
+                    .linked = false,
+                } });
+            }
+        }
         if (self.search.complete(&act)) {
             any = true;
             act.deinit();
@@ -3230,18 +3283,44 @@ fn stepRoom(self: *Workspace, c: *ui.Context, all: []const Inbox.Room, spaces: [
         if (c.shortcut(.{ .key = step.key, .alt = true, .shift = step.unread })) break step;
     } else return;
     const subspaces = childSubSpaces(c.alloc(), spaces, space);
-    const rooms = self.listedWithSpaces(c.alloc(), all, spaces, space);
-    if (rooms.len == 0) return;
-    // The open room may not be in the list, and then it starts at its first or last one.
-    const current = for (rooms, 0..) |room, i| {
+    const entries = self.listedEntries(c.alloc(), all, spaces, space);
+    if (entries.len == 0) return;
+    // Deduplicate rooms keeping each room's first eligible occurrence so symlinked rooms
+    // in personal sections and sub-spaces never trap Alt+Up/Alt+Down in a cycle.
+    var unique: std.ArrayList(*const Inbox.Room) = .empty;
+    for (entries) |entry| {
+        if (!step.unread and self.isEntryFolded(entry.owner, subspaces)) continue;
+        const seen = for (unique.items) |prev| {
+            if (std.mem.eql(u8, prev.id, entry.room.id)) break true;
+        } else false;
+        if (!seen) unique.append(c.alloc(), entry.room) catch break;
+    }
+    if (unique.items.len == 0) return;
+    const maybe_current = for (unique.items, 0..) |room, i| {
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break i;
-    } else if (step.back) 0 else rooms.len - 1;
-    for (1..rooms.len + 1) |n| {
-        const room = rooms[(current + if (step.back) rooms.len - n else n) % rooms.len];
+    } else null;
+    if (maybe_current) |current| {
+        for (1..unique.items.len + 1) |n| {
+            const room = unique.items[(current + if (step.back) unique.items.len - n else n) % unique.items.len];
+            if (std.mem.eql(u8, self.selected orelse "", room.id)) continue;
+            if (step.unread and !room.isUnread()) continue;
+            self.queueSelect(room.id);
+            self.show_room = true;
+            self.main_view = .timeline;
+            return;
+        }
+        return;
+    }
+    // The open room is either folded or outside the list: step from its raw position if present.
+    const raw_current = for (entries, 0..) |entry, i| {
+        if (std.mem.eql(u8, self.selected orelse "", entry.room.id)) break i;
+    } else if (step.back) 0 else entries.len - 1;
+    for (1..entries.len + 1) |n| {
+        const entry = entries[(raw_current + if (step.back) entries.len - n else n) % entries.len];
+        const room = entry.room;
         if (std.mem.eql(u8, self.selected orelse "", room.id)) continue;
         if (step.unread and !room.isUnread()) continue;
-        // What is new is worth going to where the list does not show it.
-        if (!step.unread and self.isRoomFolded(room.*, space, subspaces)) continue;
+        if (!step.unread and self.isEntryFolded(entry.owner, subspaces)) continue;
         self.queueSelect(room.id);
         self.show_room = true;
         self.main_view = .timeline;
@@ -3369,18 +3448,19 @@ fn scrollForDrag(self: *Workspace, c: *ui.Context, list: ui.Div, parts: []const 
 }
 
 /// Every part of the room list that is there now, in order, each with its rooms.
-fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.Div, rooms: []const Inbox.Room, spaces: []const Inbox.Space, shown: []const *const Inbox.Room, space: ?Inbox.Space, is_live: bool) void {
+fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.Div, rooms: []const Inbox.Room, spaces: []const Inbox.Space, entries: []const ListedEntry, space: ?Inbox.Space, is_live: bool) void {
     const tk = sys.tokens;
     const can_drag = is_live and self.worker.ready;
     const active = if (can_drag) ui.dragging(c) else null;
+    if (!c.payload_drag.dragging and c.payload_drag.source == 0) self.clearDragOrigin();
     // Also in the frame that lets it go, as the sections have to be there to take it.
     const dragged: ?Dragged = if (can_drag and c.payload_drag.dragging) .of(c.payload_drag.payload, rooms) else null;
     const list_rect = c.rects.get(list.id()) orelse ui.Rect{};
-    // Without a filter, sections are there without a room too, also while there is no connection, or the
-    // rows would move under the pointer once it is there.
     const is_whole = is_live and !self.isFiltered();
     const subspaces = childSubSpaces(c.alloc(), spaces, space);
     const tags = Sections.customTags(c.alloc(), rooms, &self.settings.sections, self.ownSections(c.alloc())) catch &.{};
+    const shown = c.alloc().alloc(*const Inbox.Room, entries.len) catch return;
+    for (shown, entries) |*dst, entry| dst.* = entry.room;
     var parts: std.ArrayList(Part) = .empty;
     const heights = c.alloc().alloc(f32, shown.len) catch return;
     const sizes: design.RoomRowSizes = .of(c, sys, self.settings.compact_sidebar);
@@ -3403,25 +3483,30 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     for (self.settings.sections.all()) |kind| {
         for (if (kind == .custom) tags else &[_]Text{""}) |tag| {
             const section: Section = .{ .kind = kind, .tag = tag };
+            const owner: ListOwner = .{ .section = section };
             const first = next;
-            while (next < shown.len and Section.of(shown[next].*).eql(section) and (kind != .rooms or space == null or subSpaceOwner(shown[next].*, space.?, subspaces) == null)) next += 1;
-            const fits = if (dragged) |what| what.fits(section) else false;
-            // Also in a Space, or a section that was just made there would not show. Chats are in none.
+            while (next < entries.len and entries[next].owner.eql(owner)) next += 1;
+            const is_space_row = if (self.drag_origin) |origin| origin != .section else false;
+            const move_to_root = kind == .rooms and space != null and space.?.can_add and subspaces.len > 0 and
+                self.dragOriginSubSpace() != null and
+                if (dragged) |what| what == .room and !Sections.isDirect(what.room) and !space.?.lists(what.room.id) else false;
+            // Dropping a Space/sub-space row onto Rooms is a Space move, not a personal-tag removal.
+            const fits = move_to_root or if (kind == .rooms and is_space_row) false else if (dragged) |what| what.fits(section) else false;
+            const is_empty = next == first;
+            // Private sections (Favourites, custom, Low priority) stay hidden when empty,
+            // appearing only as drop targets while dragging a room.
             const stays = switch (kind) {
                 .rooms => is_whole and subspaces.len == 0,
                 .direct => is_whole and space == null,
-                .custom => is_whole and (self.settings.sections.isCreated(tag) or Inbox.ElementSections.isTag(tag)),
-                .favourites, .low_priority => is_whole,
+                .favourites, .custom, .low_priority => false,
             };
-            const is_empty = next == first;
             if (is_empty and !stays and !(fits and dragged.? == .room)) continue;
             const is_folded = self.isFolded(section);
             parts.append(c.alloc(), .{
                 .section = section,
                 .rooms = shown[first..next],
                 .heights = if (is_folded) &.{} else heights[first..next],
-                // The whole list says so itself if it has no room.
-                .hint = if (!is_empty or !stays or is_folded) null else switch (kind) {
+                .hint = if (!is_empty or is_folded) null else switch (kind) {
                     .custom, .favourites, .low_priority => if (can_drag) sys.t("No rooms yet. Drag one here.") else sys.t("No rooms yet"),
                     .direct => if (shown.len > 0) sys.t("No direct messages yet") else null,
                     .rooms => if (shown.len > 0) sys.t("No rooms yet") else null,
@@ -3434,10 +3519,12 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
         }
         if (kind == .rooms and space != null and subspaces.len > 0) {
             for (subspaces, 0..) |sub, sub_idx| {
+                const owner: ListOwner = .{ .subspace = sub_idx };
                 const sub_first = next;
-                while (next < shown.len and Section.of(shown[next].*).kind == .rooms and subSpaceOwner(shown[next].*, space.?, subspaces) == sub_idx) next += 1;
+                while (next < entries.len and entries[next].owner.eql(owner)) next += 1;
                 const sub_empty = next == sub_first;
-                if (sub_empty and !is_whole) continue;
+                const sub_fits = if (dragged) |what| what == .room and sub.can_add and !sub.lists(what.room.id) and !Sections.isDirect(what.room) else false;
+                if (sub_empty and !is_whole and !sub_fits) continue;
                 const sub_folded = self.isFoldedSubSpace(sub.id);
                 parts.append(c.alloc(), .{
                     .section = .{ .kind = .rooms },
@@ -3446,8 +3533,8 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
                     .heights = if (sub_folded) &.{} else heights[sub_first..next],
                     .hint = if (!sub_empty or sub_folded) null else sys.t("No rooms yet"),
                     .y = y,
-                    .fits = false,
-                    .is_passing = false,
+                    .fits = sub_fits,
+                    .is_passing = sub_empty and !is_whole,
                 }) catch return;
                 y += parts.items[parts.items.len - 1].height() + list_gap;
             }
@@ -3489,7 +3576,8 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
         };
         while (rows.next(c)) |index| {
             const room = part.rooms[index];
-            self.viewRoomRow(c, sys, room.*, is_live);
+            const row_origin: RowOrigin = if (part.subspace) |sub| .{ .subspace = sub.id } else if (part.section.kind == .rooms and space != null) .{ .parent_space = space.?.id } else .{ .section = part.section.kind };
+            self.viewRoomRow(c, sys, room.*, row_origin, is_live);
             if (self.voiceSession(room.*)) |session| self.voiceRoster(c, sys, room, session);
             const threads = self.threadsUnder(room.id);
             if (threads.len > 0) {
@@ -3506,7 +3594,15 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
         if (ui.dropTarget(c, list_rect) != null) {
             switch (dragged.?) {
                 .section => |kind| self.settings.sections.place(kind, part.section.kind),
-                .room => |room| self.moveTo(c, room, part.section),
+                .room => |room| if (part.subspace) |target_sub| {
+                    const source = self.sourceSpaceForMove(space, subspaces, room.id, target_sub.id);
+                    self.moveRoomSpace(c, room.id, source, target_sub.id);
+                } else if (part.section.kind == .rooms and space != null and space.?.can_add and subspaces.len > 0 and !space.?.lists(room.id) and !Sections.isDirect(room) and self.dragOriginSubSpace() != null) {
+                    const source = self.sourceSpaceForMove(space, subspaces, room.id, space.?.id);
+                    self.moveRoomSpace(c, room.id, source, space.?.id);
+                } else if (!(part.section.kind == .rooms and (if (self.drag_origin) |origin| origin != .section else false))) {
+                    self.moveTo(c, room, part.section);
+                },
             }
             c.changed = true;
         }
@@ -3604,11 +3700,12 @@ fn voiceRoster(self: *Workspace, c: *ui.Context, sys: design.System, room: *cons
     const now = wallMs(session.io);
     const speaker = self.rtc.?.grid.activeSpeaker(c, session, now);
     ui.key(c, "local");
-    self.voicePerson(c, sys, room, session.user_id, !session.microphone, false, if (self.rtc_connected_at) |start| now -| start else null);
+    self.voicePerson(c, sys, room, session.user_id, !session.microphone, false, false, if (self.rtc_connected_at) |start| now -| start else null);
     for (session.participants.items) |peer| {
         const user = peer.user_id orelse continue;
         ui.key(c, peer.identity);
-        self.voicePerson(c, sys, room, user, peer.tracks.get(.microphone) == null, speaker != null and speaker.? == std.hash.Wyhash.hash(0, peer.identity), null);
+        const local_muted = session.isPeerMuted(user);
+        self.voicePerson(c, sys, room, user, peer.tracks.get(.microphone) == null, local_muted, !local_muted and speaker != null and speaker.? == std.hash.Wyhash.hash(0, peer.identity), null);
     }
     ui.key(c, "invite");
     const invite = ui.div(c).row().wFull().px(4).h(voice_line).itemsCenter().gap(8).rounded(sys.radius_sm).hover(sys.tokens.surface_high).control();
@@ -3621,25 +3718,159 @@ fn voiceRoster(self: *Workspace, c: *ui.Context, sys: design.System, room: *cons
     if (c.interact(invite.index, .{ .focusable = true }).clicked) self.invite.open(c, id);
 }
 
-fn voicePerson(self: *Workspace, c: *ui.Context, sys: design.System, room: *const Inbox.Room, user: Text, muted: bool, speaking: bool, elapsed: ?u64) void {
-    const row = ui.div(c).row().wFull().h(voice_line).itemsCenter().gap(8);
+const PersonAction = enum { profile, kick, ban, mention };
+
+const RowOrigin = union(enum) {
+    section: Sections.Kind,
+    parent_space: Text,
+    subspace: Text,
+};
+
+const DragOrigin = union(enum) {
+    section: Sections.Kind,
+    parent_space: []u8,
+    subspace: []u8,
+
+    fn deinit(self: DragOrigin) void {
+        switch (self) {
+            .section => {},
+            .parent_space, .subspace => |id| gpa.free(id),
+        }
+    }
+};
+
+const PendingUnlink = struct {
+    space_id: []u8,
+    room_id: []u8,
+    place: Notice.Place,
+
+    fn deinit(self: PendingUnlink) void {
+        gpa.free(self.space_id);
+        gpa.free(self.room_id);
+    }
+};
+
+fn clearDragOrigin(self: *Workspace) void {
+    if (self.drag_origin) |origin| origin.deinit();
+    self.drag_origin = null;
+}
+
+fn setDragOrigin(self: *Workspace, origin: RowOrigin) void {
+    const next: DragOrigin = switch (origin) {
+        .section => |kind| .{ .section = kind },
+        .parent_space => |id| .{ .parent_space = gpa.dupe(u8, id) catch return },
+        .subspace => |id| .{ .subspace = gpa.dupe(u8, id) catch return },
+    };
+    self.clearDragOrigin();
+    self.drag_origin = next;
+}
+
+fn dragOriginSubSpace(self: *const Workspace) ?Text {
+    return switch (self.drag_origin orelse return null) {
+        .subspace => |id| id,
+        else => null,
+    };
+}
+
+/// Returns the writable source Space ID to unlink after moving `room_id` into `target_id`,
+/// preserving unrelated Space memberships.
+fn sourceSpaceForMove(self: *const Workspace, parent: ?Inbox.Space, subspaces: []const Inbox.Space, room_id: Text, target_id: Text) ?Text {
+    const origin = self.drag_origin orelse return null;
+    const src_id: Text = switch (origin) {
+        .section => return null,
+        .parent_space => |id| id,
+        .subspace => |id| id,
+    };
+    if (std.mem.eql(u8, src_id, target_id)) return null;
+    if (parent) |p| if (std.mem.eql(u8, p.id, src_id)) {
+        return if (p.can_add and p.lists(room_id)) p.id else null;
+    };
+    for (subspaces) |sub| if (std.mem.eql(u8, sub.id, src_id)) {
+        return if (sub.can_add and sub.lists(room_id)) sub.id else null;
+    };
+    return null;
+}
+
+fn openPersonInRoom(self: *Workspace, c: *ui.Context, room_id: Text, user_id: Text, action: PersonAction) void {
+    if (std.mem.eql(u8, self.selected orelse "", room_id)) {
+        switch (action) {
+            .profile => self.moderation.open(c, user_id),
+            .kick => {
+                self.moderation.open(c, user_id);
+                self.moderation.confirm = .kick;
+            },
+            .ban => {
+                self.moderation.open(c, user_id);
+                self.moderation.confirm = .ban;
+            },
+            .mention => {
+                self.show_room = true;
+                self.main_view = .timeline;
+                if (self.findPlace(room_id)) |place| if (place.room.is_call) self.showCall(false);
+                self.message_actions.setInsert(.room, c.print("{s} ", .{user_id}));
+            },
+        }
+        return;
+    }
+    const room_copy = gpa.dupe(u8, room_id) catch return;
+    const user_copy = gpa.dupe(u8, user_id) catch {
+        gpa.free(room_copy);
+        return;
+    };
+    if (self.pending_person) |old| {
+        gpa.free(old.room);
+        gpa.free(old.user);
+    }
+    self.pending_person = .{ .room = room_copy, .user = user_copy, .action = action };
+    self.goToRoom(room_id);
+}
+
+fn voicePerson(self: *Workspace, c: *ui.Context, sys: design.System, room: *const Inbox.Room, user: Text, muted: bool, local_muted: bool, speaking: bool, elapsed: ?u64) void {
+    const row = ui.div(c).row().wFull().px(4).h(voice_line).itemsCenter().gap(8).rounded(sys.radius_sm).hover(sys.tokens.surface_high).control();
     defer row.end();
+    if (LongList.hasFocus(c, row.index)) self.list_focus = Dragged.payloadOf(room.id);
     const name = design.personName(c, room.members, user);
-    ui.access.describe(c, row.index, .{ .role = .group, .label = c.print("{s}{s}{s}", .{ name, if (muted) sys.t(", muted") else "", if (speaking) sys.t(", speaking") else "" }) });
+    ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}{s}{s}{s}", .{ name, if (muted) sys.t(", muted") else "", if (local_muted) sys.t(", muted for you") else "", if (speaking) sys.t(", speaking") else "" }) });
     {
         const face = ui.div(c).size(22, 22).rounded(11).bg(sys.tokens.surface_high).center().clip();
         defer face.end();
         ui.access.hide(c, face.index);
         if (!self.avatars.picture(c, face, room.avatars.get(user), 22, 11)) ui.text(c, initial(name), .{ .size = 11, .weight = .bold });
     }
-    ui.text(c, name, .{ .size = sys.size(.label), .weight = .semibold, .color = if (speaking) design.toneColors(sys, .success).fg else sys.theme.text, .truncate = .ellipsis });
-    if (muted) Rtc.RtcRoomBadge.icon(c, .microphone_off, 14, sys.tokens.on_surface_variant);
+    ui.text(c, name, .{ .size = sys.size(.label), .weight = .semibold, .color = if (speaking) design.toneColors(sys, .success).fg else if (local_muted) sys.tokens.on_surface_variant else sys.theme.text, .truncate = .ellipsis });
+    if (muted or local_muted) Rtc.RtcRoomBadge.icon(c, .microphone_off, 14, if (local_muted) design.toneColors(sys, .warning).fg else sys.tokens.on_surface_variant);
     if (elapsed) |ms| {
         ui.spacer(c);
         var buffer: [16]u8 = undefined;
         ui.text(c, c.print("{s}", .{@import("client/CallHistory.zig").duration(&buffer, ms)}), .{ .size = sys.size(.caption), .color = design.toneColors(sys, .success).fg });
         c.frameIn(1);
     }
+    if (ContextMenu.asked(c, row)) |at| {
+        self.moderation.person_menu.openInRoom(c, user, room.id, at);
+        c.changed = true;
+    }
+    if (c.interact(row.index, .{ .focusable = true }).clicked) {
+        self.openPersonInRoom(c, room.id, user, .profile);
+        c.changed = true;
+    }
+}
+
+/// Links `room_id` into `target_space` and, only after that link succeeds, unlinks it from `source_space`.
+fn moveRoomSpace(self: *Workspace, c: *const ui.Context, room_id: Text, source_space: ?Text, target_space: Text) void {
+    const place = self.herePlace(c);
+    const link_id = self.submitFrom(place, .{ .link_child = .{ .space_id = target_space, .room_id = room_id, .linked = true } }) orelse {
+        return self.setNotice(place, .failed, self.t("Could not change the Space."));
+    };
+    const from = source_space orelse return;
+    const space_copy = gpa.dupe(u8, from) catch return;
+    const room_copy = gpa.dupe(u8, room_id) catch {
+        gpa.free(space_copy);
+        return;
+    };
+    self.pending_unlinks.put(gpa, link_id, .{ .space_id = space_copy, .room_id = room_copy, .place = place }) catch {
+        gpa.free(space_copy);
+        gpa.free(room_copy);
+    };
 }
 
 /// A row of one line needs less around it than one of two.
@@ -3676,7 +3907,7 @@ fn roomRow(self: *const Workspace, c: *ui.Context, sys: design.System, room: Inb
 
 /// A room of the list. What can be done with it shows under the pointer, for the keyboard and on the
 /// open one.
-fn viewRoomRow(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox.Room, is_live: bool) void {
+fn viewRoomRow(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox.Room, origin: RowOrigin, is_live: bool) void {
     const tk = sys.tokens;
     const current = std.mem.eql(u8, self.selected orelse "", room.id);
     const can_change = is_live and self.worker.ready;
@@ -3710,7 +3941,11 @@ fn viewRoomRow(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox
         design.roomRow(c, sys, look);
         main.end();
         design.describeRoom(c, sys, main, room.encrypted, room.marked_unread, current, if (presence) |entry| sys.tr(Presence.label(entry)) else null, room.is_call);
-        const it = if (can_change) ui.dragSourceWith(c, main.index, Dragged.payloadOf(room.id), .{ .focusable = true }).interaction else c.interact(main.index, .{ .focusable = true });
+        const it = if (can_change) blk: {
+            const drag = ui.dragSourceWith(c, main.index, Dragged.payloadOf(room.id), .{ .focusable = true });
+            if (c.payload_drag.source == drag.interaction.id) self.setDragOrigin(origin);
+            break :blk drag.interaction;
+        } else c.interact(main.index, .{ .focusable = true });
         if (it.clicked) {
             if (!current) self.queueSelect(room.id) else self.opened(room.id);
             self.show_room = true;
@@ -3827,7 +4062,8 @@ fn viewSubSpaceSection(self: *Workspace, c: *ui.Context, sys: design.System, sub
         }
     }
     if (is_live and sub.can_add) {
-        if (design.iconButton(c, "sb-sub-new-room", .plus, false, sys, sys.fmt(c, "New room in {s}", .{title}))) self.create.open(c, .room, sub.id);
+        const is_open = if (self.create_menu.space_id) |sid| self.create_menu.at != null and std.mem.eql(u8, sid, sub.id) else false;
+        if (design.iconButton(c, "sb-sub-new-room", .plus, is_open, sys, sys.fmt(c, "Create or join in {s}", .{title}))) self.create_menu.openForSpace(c, .all, sub.id);
     }
 }
 
@@ -4086,11 +4322,18 @@ fn viewSectionMenu(self: *Workspace, c: *ui.Context, sys: design.System, section
     const order = &self.settings.sections.order;
     if (std.mem.findScalar(Sections.Kind, order, section.kind)) |here| for (order, 0..) |kind, index| {
         const is_shown = switch (kind) {
-            .custom => has_own,
-            .favourites => !self.isFiltered() or for (rooms) |room| {
-                if (room.favourite) break true;
+            .direct => !self.isFiltered() and space == null or for (rooms) |room| {
+                if (Section.of(room).kind == .direct) break true;
             } else false,
-            else => true,
+            .rooms => !self.isFiltered() or for (rooms) |room| {
+                if (Section.of(room).kind == .rooms) break true;
+            } else false,
+            .custom => has_own and for (rooms) |room| {
+                if (Section.of(room).kind == .custom) break true;
+            } else false,
+            .favourites, .low_priority => for (rooms) |room| {
+                if (Section.of(room).kind == kind) break true;
+            } else false,
         };
         if (!is_shown) continue;
         if (index < here) above = kind;
@@ -4156,36 +4399,59 @@ fn markAllRead(self: *Workspace, c: *const ui.Context, rooms: []const Inbox.Room
 fn viewPersonMenu(self: *Workspace, c: *ui.Context, sys: design.System, me: Text) void {
     const menu = &self.moderation.person_menu;
     const user_id = menu.user orelse return;
-    const env = self.moderation.env orelse return menu.close(c);
-    const members = if (self.findPlace(env.room)) |place| place.room.members else &.{};
+    const target_room = menu.room orelse (if (self.moderation.env) |env| env.room else return menu.close(c));
+    const place = self.findPlace(target_room);
+    const members = if (place) |p| p.room.members else &.{};
     const is_me = std.mem.eql(u8, user_id, me);
-    // Only of this person, as the worker answers later.
-    const member = if (self.moderation.state()) |found| if (found.member) |m| if (std.mem.eql(u8, m.user_id, user_id)) m else null else null else null;
-    const is_composing = self.main_view == .timeline and !self.hasDialog() and if (self.message_actions.env) |actions| actions.can_send else false;
+    const same_room = if (self.moderation.env) |env| std.mem.eql(u8, env.room, target_room) else false;
+    // Only of this person in the matching room, as the worker answers later.
+    const member = if (self.moderation.stateFor(&self.worker, target_room)) |found|
+        if (found.member) |m| if (std.mem.eql(u8, m.user_id, user_id)) m else null else null
+    else
+        null;
+    const crypto_ready = Inbox.Crypto.enabled and self.worker.crypto.getStatus() == .ready;
+    const target_can_send = !self.hasDialog() and if (place) |p| p.room.tombstone == null and (!p.room.encrypted or crypto_ready) else false;
+    const is_composing = if (menu.room != null)
+        target_can_send
+    else
+        same_room and self.main_view == .timeline and target_can_send and if (self.message_actions.env) |actions| actions.can_send else false;
+    const voice_session: ?*Rtc.RtcSession = if (self.rtc) |*host|
+        if (host.session.isIn(target_room) and host.session.isActive()) &host.session else null
+    else
+        null;
+    const voice: ?@import("ui/PersonMenu.zig").Voice = if (voice_session) |session| .{
+        .is_muted = if (is_me) !session.microphone else session.isPeerMuted(user_id),
+    } else null;
     const choice = menu.view(c, sys, .{
         .name = design.personName(c, members, user_id),
         .is_me = is_me,
         .can_mention = is_composing and !is_me,
         .can_kick = if (member) |m| m.kick != .denied else false,
         .can_ban = if (member) |m| m.ban != .denied else false,
+        .voice = voice,
     }) orelse return;
-    // Closing frees it.
+    // Closing frees `user` and `room`.
     const id = c.print("{s}", .{user_id});
+    const room_id = c.print("{s}", .{target_room});
     const pane: MessageActions.Pane = if (menu.in_thread) .thread else .room;
     menu.close(c);
     switch (choice) {
-        .profile => self.moderation.open(c, id),
+        .profile => self.openPersonInRoom(c, room_id, id, .profile),
         .message => {
             self.moderation.select(id);
             self.moderation.wants_message = true;
         },
-        .mention => self.message_actions.setInsert(pane, c.print("{s} ", .{id})),
-        .copy_id => c.clipboard.write(c.clipboard.ctx, id),
-        // The card asks first.
-        .kick, .ban => {
-            self.moderation.open(c, id);
-            self.moderation.confirm = if (choice == .kick) .kick else .ban;
+        .mention => if (same_room and pane == .thread) {
+            self.message_actions.setInsert(.thread, c.print("{s} ", .{id}));
+        } else {
+            self.openPersonInRoom(c, room_id, id, .mention);
         },
+        .copy_id => c.clipboard.write(c.clipboard.ctx, id),
+        .toggle_mute => if (voice_session) |session| {
+            if (is_me) session.setMicrophone(!session.microphone) else session.setPeerMuted(id, !session.isPeerMuted(id));
+        },
+        // The card asks first.
+        .kick, .ban => self.openPersonInRoom(c, room_id, id, if (choice == .kick) .kick else .ban),
     }
     c.changed = true;
 }
@@ -4250,19 +4516,20 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System
     c.changed = true;
 }
 
-fn viewCreateMenu(self: *Workspace, c: *ui.Context, sys: design.System, space: ?Inbox.Space, is_live: bool) void {
+fn viewCreateMenu(self: *Workspace, c: *ui.Context, sys: design.System, spaces: []const Inbox.Space, space: ?Inbox.Space, is_live: bool) void {
     if (self.quick_switcher_open or self.command_palette_open or self.hasDialog()) return self.create_menu.close(c);
-    switch (self.create_menu.view(c, sys, .{ .space = space, .is_live = is_live }) orelse return) {
+    const target_space = if (self.create_menu.space_id) |sid| findSpace(spaces, sid) orelse return self.create_menu.close(c) else space;
+    switch (self.create_menu.view(c, sys, .{ .space = target_space, .is_live = is_live }) orelse return) {
         .message => self.new_message.open(c, ""),
-        .room, .call => |kind| self.create.open(c, if (kind == .room) .room else .call, if (space) |s| if (s.can_add) s.id else null else null),
+        .room, .call => |kind| self.create.open(c, if (kind == .room) .room else .call, if (target_space) |s| if (s.can_add) s.id else null else null),
         .space => self.create.open(c, .space, null),
-        .subspace => self.create.open(c, .space, space.?.id),
+        .subspace => self.create.open(c, .space, target_space.?.id),
         .join => self.create.open(c, .join, null),
-        .add_room => self.create.open(c, .add_rooms, space.?.id),
-        .add_space => self.create.open(c, .add_spaces, space.?.id),
-        .invite => self.invite.open(c, space.?.id),
+        .add_room => self.create.open(c, .add_rooms, target_space.?.id),
+        .add_space => self.create.open(c, .add_spaces, target_space.?.id),
+        .invite => self.invite.open(c, target_space.?.id),
         .explore => {
-            if (space != null) self.selectSpace(null);
+            if (target_space != null) self.selectSpace(null);
             self.main_view = .space_overview;
         },
     }
@@ -5735,6 +6002,31 @@ pub fn view(
             .is_space = if (managed orelse inviting) |m| m.is_space else false,
         };
         self.moderation.focus(&self.worker, id);
+        if (self.pending_person) |pending| if (std.mem.eql(u8, id, pending.room)) {
+            self.pending_person = null;
+            defer {
+                gpa.free(pending.room);
+                gpa.free(pending.user);
+            }
+            switch (pending.action) {
+                .profile => self.moderation.open(c, pending.user),
+                .kick => {
+                    self.moderation.open(c, pending.user);
+                    self.moderation.confirm = .kick;
+                },
+                .ban => {
+                    self.moderation.open(c, pending.user);
+                    self.moderation.confirm = .ban;
+                },
+                .mention => {
+                    if (self.findPlace(id)) |place| if (place.room.is_call) self.showCall(false);
+                    self.message_actions.setInsert(.room, c.print("{s} ", .{pending.user}));
+                },
+            }
+            c.changed = true;
+        };
+    } else if (self.moderation.person_menu.room) |menu_room| {
+        self.moderation.focus(&self.worker, menu_room);
     };
     system.people = if (session == null) .{ .members = &sample_people, .me = user_id } else if (active) |room| self.peopleIn(c.alloc(), room, user_id) else .{};
     self.system = system;
@@ -5850,7 +6142,7 @@ pub fn view(
             self.viewUserCard(c, system, rooms, active, s.user_id);
         self.viewRoomMenu(c, io, system, s.user_id);
     }
-    self.viewCreateMenu(c, system, space, session != null);
+    self.viewCreateMenu(c, system, spaces, space, session != null);
     self.viewListMenu(c, system, rooms, space, session != null);
     self.viewMoreMenu(c, io, system);
     self.viewProfileCard(c, system, user_id, session != null);
@@ -6302,9 +6594,9 @@ fn viewPages(
         // The rail has the Spaces.
         if (self.invites.view(c, system, self.worker.rooms.invites, &self.avatars, if (compact) .all else .rooms)) |event| self.handleInvite(c, event);
         const subspaces = childSubSpaces(c.alloc(), spaces, space);
-        const shown = self.listedWithSpaces(c.alloc(), rooms, spaces, space);
-        self.viewSections(c, system, list, rooms, spaces, shown, space, session != null);
-        if (shown.len == 0 and (self.isFiltered() or subspaces.len == 0)) {
+        const entries = self.listedEntries(c.alloc(), rooms, spaces, space);
+        self.viewSections(c, system, list, rooms, spaces, entries, space, session != null);
+        if (entries.len == 0 and (self.isFiltered() or subspaces.len == 0)) {
             if (session != null and space == null and self.room_filter == .direct and self.query.text().len == 0) {
                 const empty = ui.div(c).column().wFull().p(16).itemsCenter().gap(10);
                 ui.text(c, system.t("No direct messages yet"), .{ .size = system.size(.label), .weight = .semibold });

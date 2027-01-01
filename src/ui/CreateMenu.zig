@@ -1,13 +1,17 @@
 //! The menu of what can be started from here: at Home, or in a Space. It only says what the user
 //! chose, and the workspace does it.
+const std = @import("std");
 const ui = @import("nanoui").ui;
 const design = @import("../design.zig");
 const Inbox = @import("../Inbox.zig");
 const CreateMenu = @This();
+const gpa = std.heap.c_allocator;
 
 /// Where it is open.
 at: ?ui.Rect = null,
 offers: Offers = .all,
+/// Optional target Space override (e.g. a sub-space's `+` button in the sidebar).
+space_id: ?[]u8 = null,
 /// What had the keyboard before.
 focus: u64 = 0,
 
@@ -24,13 +28,26 @@ pub const Data = struct {
     is_live: bool,
 };
 
+pub fn deinit(self: *CreateMenu) void {
+    if (self.space_id) |id| gpa.free(id);
+    self.* = .{};
+}
+
 /// Opens it at the button that was just used.
 pub fn open(self: *CreateMenu, c: *ui.Context, offers: Offers) void {
     self.openAt(c, offers, c.rects.get(c.focus) orelse .{ .x = c.input.mouse.x, .y = c.input.mouse.y });
 }
 
+/// Opens it for a specific Space (such as a sub-space category in the sidebar).
+pub fn openForSpace(self: *CreateMenu, c: *ui.Context, offers: Offers, space_id: []const u8) void {
+    const copy = gpa.dupe(u8, space_id) catch return;
+    self.open(c, offers);
+    self.space_id = copy;
+}
+
 /// Opens it where `ContextMenu.asked` says.
 pub fn openAt(self: *CreateMenu, c: *ui.Context, offers: Offers, at: ui.Rect) void {
+    if (self.space_id) |id| gpa.free(id);
     self.* = .{ .offers = offers, .at = at, .focus = c.focus };
     // Its keys are not for the composer.
     c.focus = 0;
@@ -40,7 +57,7 @@ pub fn openAt(self: *CreateMenu, c: *ui.Context, offers: Offers, at: ui.Rect) vo
 pub fn close(self: *CreateMenu, c: *ui.Context) void {
     if (self.at == null) return;
     c.focus = self.focus;
-    self.* = .{};
+    self.deinit();
     c.changed = true;
 }
 
