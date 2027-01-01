@@ -1034,24 +1034,27 @@ fn fetchAloud(self: *Workspace, source: matrix.media_events.Source, content_type
     return id;
 }
 
-/// Loads a picture that came into view, once. One that fails waits for the button.
+/// Loads a picture that came into view, once. One that fails waits for the button. Until the
+/// server answers, only the disk is asked, which does not count as that.
 fn autoFetch(self: *Workspace, source: matrix.media_events.Source, content_type: ?Text, size: ?u64, preview: ImageCache.Preview, label: Text, limit: u64) void {
     const cache_key = preview.key;
-    if (self.worker.offline or !self.worker.ready) return;
+    const local = self.worker.offline or !self.worker.ready;
+    if (local and !self.worker.loaded) return;
     if (preview.smaller == null and (size orelse 0) > limit) return;
-    const seen = self.auto_fetched.getOrPut(gpa, std.hash.Wyhash.hash(0, cache_key)) catch return;
+    const seen = self.auto_fetched.getOrPut(gpa, std.hash.Wyhash.hash(@intFromBool(local), cache_key)) catch return;
     if (seen.found_existing) return;
     seen.value_ptr.* = false;
-    if (!self.fetchQuietly(source, content_type, preview, label, limit)) _ = self.auto_fetched.remove(seen.key_ptr.*);
+    if (!self.fetchQuietly(source, content_type, preview, label, limit, local)) _ = self.auto_fetched.remove(seen.key_ptr.*);
 }
 
 /// Says nothing about the download, also if it fails.
-fn fetchQuietly(self: *Workspace, source: matrix.media_events.Source, content_type: ?Text, preview: ImageCache.Preview, label: Text, limit: u64) bool {
+fn fetchQuietly(self: *Workspace, source: matrix.media_events.Source, content_type: ?Text, preview: ImageCache.Preview, label: Text, limit: u64, local: bool) bool {
     const id = self.worker.submit(.{ .fetch_media = .{
         .source = source,
         .content_type = content_type,
         .max_bytes = limit,
         .smaller = preview.smaller,
+        .local = local,
     } }) orelse return false;
     self.submitSilentAction(id);
     self.trackTransfer(id, .thumbnail, label, preview.key, self.roomPlace());
@@ -1071,7 +1074,7 @@ fn openPicture(self: *Workspace, c: *ui.Context, content: matrix.media_events.Me
 fn loadShown(self: *Workspace) void {
     const shown = self.picture_viewer.shown orelse return;
     if (self.image_cache.contains(shown.key) or self.hasActiveTransferForKey(shown.key) != null) return;
-    _ = self.fetchQuietly(shown.source, null, .{ .key = shown.key }, shown.label, ImageCache.max_entry_bytes);
+    _ = self.fetchQuietly(shown.source, null, .{ .key = shown.key }, shown.label, ImageCache.max_entry_bytes, false);
 }
 
 /// Starts saving media to `path` via `Action.Request.save_media`. Headless-testable seam.
@@ -4432,7 +4435,9 @@ fn viewPersonMenu(self: *Workspace, c: *ui.Context, sys: design.System, me: Text
     const is_me = std.mem.eql(u8, user_id, me);
     const same_room = if (self.moderation.env) |env| std.mem.eql(u8, env.room, target_room) else false;
     // Only of this person in the matching room, as the worker answers later.
-    const member = if (self.moderation.stateFor(&self.worker, target_room)) |found|
+    const member = if (!self.moderation.isChecked(&self.worker, target_room))
+        null
+    else if (self.moderation.stateFor(&self.worker, target_room)) |found|
         if (found.member) |m| if (std.mem.eql(u8, m.user_id, user_id)) m else null else null
     else
         null;
@@ -5703,6 +5708,7 @@ fn fetchPosters(self: *Workspace, sys: design.System) void {
 fn forgetFetched(self: *Workspace, cache_key: Text) void {
     const hash = std.hash.Wyhash.hash(0, cache_key);
     if (self.auto_fetched.get(hash) orelse false) _ = self.auto_fetched.remove(hash);
+    _ = self.auto_fetched.remove(std.hash.Wyhash.hash(1, cache_key));
 }
 
 /// Runs after the frame was built, so that it sees where its clicks led.

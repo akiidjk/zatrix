@@ -622,6 +622,72 @@ test "the rooms of the last time show while the server does not answer, and noth
     try app.waitRecord(&.{ alice, bob });
 }
 
+/// How many pictures of this color are drawn from their pixels.
+fn drawnIn(app: *App, color: [4]u8) usize {
+    var count: usize = 0;
+    for (app.tester.ctx.nodes.items) |node| {
+        if (node.content == .image and node.content.image.source == .pixels and std.mem.eql(u8, node.content.image.source.pixels.bgra[0..4], &color)) count += 1;
+    }
+    return count;
+}
+
+test "the pictures of the last time come from the disk while the server does not answer, and others once it does" {
+    const a = std.testing.allocator;
+    const red: [4]u8 = .{ 0, 0, 255, 255 };
+    const green: [4]u8 = .{ 0, 255, 0, 255 };
+    const blue: [4]u8 = .{ 255, 0, 0, 255 };
+    var files: [3][]u8 = undefined;
+    for (&files, [_][4]u8{ red, green, blue }) |*file, color| {
+        var pixels: [96 * 96][4]u8 = @splat(color);
+        file.* = try ui.png.encode(a, .{ .bytes = std.mem.sliceAsBytes(&pixels), .width = 96, .height = 96 });
+    }
+    defer for (files) |file| a.free(file);
+    const shows = struct {
+        fn call(app: *App, color: [4]u8) bool {
+            return drawnIn(app, color) > 0;
+        }
+    }.call;
+
+    var app: App = undefined;
+    try app.start(
+        \\{"v":1,"base_url":"{s}","user_id":"@alice:matrix.test","device_id":"ALICEDEV","access_token":"tok-ALICEDEV"}
+    );
+    defer app.deinit();
+    try app.waitText("hello alice");
+    var buffer: [256]u8 = undefined;
+    try app.hub.setState(alices, "m.room.avatar", "", carol, try std.fmt.bufPrint(&buffer, "{{\"url\":\"{s}\"}}", .{try app.hub.addMedia(files[0])}));
+    try app.hub.receiveMessage(alices, carol, try std.fmt.bufPrint(&buffer, "{{\"msgtype\":\"m.image\",\"body\":\"photo\",\"url\":\"{s}\",\"info\":{{\"mimetype\":\"image/png\",\"w\":96,\"h\":96,\"size\":500}}}}", .{try app.hub.addMedia(files[1])}));
+    try app.open(alices);
+    try app.wait("the picture of the room", red, shows);
+    try app.wait("the photo", green, shows);
+    // One that the server does not give, so the disk has none of it.
+    app.hub.fault = .{ .match = "/media/thumbnail/", .status = "500 Internal Server Error" };
+    try app.hub.setState(alices_second, "m.room.avatar", "", carol, try std.fmt.bufPrint(&buffer, "{{\"url\":\"{s}\"}}", .{try app.hub.addMedia(files[2])}));
+    try app.wait("the refused picture", {}, struct {
+        fn call(app_now: *App, _: void) bool {
+            return app_now.hub.count("/media/thumbnail/") == 2;
+        }
+    }.call);
+
+    holdCheck(&app);
+    defer app.hub.hold_request.store(false, .release);
+    try restart(&app);
+    const asked = app.hub.count("/media/");
+    try app.waitText(alices_second);
+    try app.open(alices);
+    try app.wait("the picture of the room from the disk", red, shows);
+    try app.wait("the photo from the disk", green, shows);
+    const worker = &app.slot(alice).workspace.worker;
+    try expect(!worker.verified and !worker.ready);
+    try expectEqual(0, drawnIn(&app, blue));
+    try expectEqual(asked, app.hub.count("/media/"));
+
+    // What the disk did not have is not given up.
+    app.hub.hold_request.store(false, .release);
+    try app.wait("the picture from the server", blue, shows);
+    try expectEqual(asked + 1, app.hub.count("/media/"));
+}
+
 test "a session that ended while the program was closed goes with the rooms it showed, and another account comes" {
     for ([_]struct { status: Text, body: Text, message: Text }{
         .{ .status = "401 Unauthorized", .body = "{\"errcode\":\"M_UNKNOWN_TOKEN\",\"error\":\"synthetic\"}", .message = session_mod.invalid_session_message },

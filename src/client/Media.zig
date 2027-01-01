@@ -45,8 +45,8 @@ const Slot = struct {
     action: Action,
     /// A refreshed token was already tried.
     retried: bool,
-    /// Private copy, because the worker may refresh its session during a transfer.
-    session: Session,
+    /// Private copy, because the worker may refresh its session during a transfer. Null for a local one.
+    session: ?Session,
     future: std.Io.Future(void) = undefined,
     done: std.atomic.Value(bool) = .init(false),
     transferred: std.atomic.Value(u64) = .init(0),
@@ -91,11 +91,11 @@ pub fn isTransferring(self: *const Media) bool {
 
 /// Whether the next `poll` ends or starts a transfer that waits. `can_start` as with a session in `PollContext`.
 pub fn needsPoll(self: *const Media, can_start: bool) bool {
-    const has_room = can_start and for (&self.slots) |*slot| {
+    const has_room = for (&self.slots) |*slot| {
         if (slot.* == null) break true;
     } else false;
     return for (self.queue.items) |*item| {
-        if (item.action.outcome != null or has_room and !self.isFetching(&item.action)) break true;
+        if (item.action.outcome != null or has_room and (can_start or isLocal(&item.action)) and !self.isFetching(&item.action)) break true;
     } else false;
 }
 
@@ -128,7 +128,7 @@ pub fn failQueued(self: *Media, kind: Failure.Kind) void {
 pub fn deinit(self: *Media, io: std.Io) void {
     for (&self.slots) |*optional| if (optional.*) |*slot| {
         slot.future.cancel(io);
-        slot.session.deinit(gpa);
+        if (slot.session) |*session| session.deinit(gpa);
         slot.action.deinit();
     };
     for (self.queue.items) |*item| item.action.deinit();
@@ -139,7 +139,7 @@ pub fn deinit(self: *Media, io: std.Io) void {
 
 pub const PollContext = struct {
     key: Inbox.CacheKey,
-    /// Null while transfers must not start, because the worker may be changing the session.
+    /// Null while only local transfers may start, because the worker may be changing the session.
     session: ?*const Session,
     http: ?*matrix.HttpClient,
     offline: bool,
@@ -162,8 +162,8 @@ pub fn poll(self: *Media, io: std.Io, ctx: PollContext) Finished {
         const slot = &(optional.* orelse continue);
         if (!slot.done.load(.acquire)) continue;
         slot.future.await(io);
-        const can_refresh = slot.session.refresh_token != null;
-        slot.session.deinit(gpa);
+        const can_refresh = if (slot.session) |session| session.refresh_token != null else false;
+        if (slot.session) |*session| session.deinit(gpa);
         var action = slot.action;
         const retried = slot.retried;
         optional.* = null;
@@ -187,22 +187,28 @@ pub fn poll(self: *Media, io: std.Io, ctx: PollContext) Finished {
     }
     if (finished.needs_refresh) return finished;
 
-    const session = ctx.session orelse return finished;
-    const http = ctx.http orelse return finished;
+    const can_start = ctx.session != null and ctx.http != null;
     for (&self.slots) |*optional| {
         if (optional.* != null) continue;
         const next = for (self.queue.items, 0..) |*queued, at| {
-            if (!self.isFetching(&queued.action)) break at;
+            if ((can_start or isLocal(&queued.action)) and !self.isFetching(&queued.action)) break at;
         } else break;
         const item = self.queue.orderedRemove(next);
         var action = item.action;
-        self.start(io, ctx, http, session, optional, item) catch {
+        self.start(io, ctx, optional, item) catch {
             optional.* = null;
             action.fail(.internal);
             finished.actions.append(gpa, action) catch action.deinit();
         };
     }
     return finished;
+}
+
+fn isLocal(action: *const Action) bool {
+    return switch (action.request) {
+        inline .fetch_media, .fetch_thumbnail => |r| r.local,
+        else => false,
+    };
 }
 
 /// Whether the file is on its way for another transfer. It is in the cache after that, as for a video
@@ -223,16 +229,10 @@ fn fetched(action: *const Action) ?Text {
     };
 }
 
-fn start(self: *Media, io: std.Io, ctx: PollContext, http: *matrix.HttpClient, session: *const Session, optional: *?Slot, item: Queued) !void {
-    var copy = try Session.init(gpa, .{
-        .base_url = session.base_url,
-        .scheme_policy = session.scheme_policy,
-        .user_id = session.user_id,
-        .access_token = session.access_token,
-        .device_id = session.device_id,
-        .refresh_token = session.refresh_token,
-    });
-    errdefer copy.deinit(gpa);
+fn start(self: *Media, io: std.Io, ctx: PollContext, optional: *?Slot, item: Queued) !void {
+    const is_local = isLocal(&item.action);
+    var copy: ?Session = if (is_local) null else try copySession(ctx.session.?);
+    errdefer if (copy) |*session| session.deinit(gpa);
     optional.* = .{ .action = item.action, .retried = item.retried, .session = copy };
     const slot = &optional.*.?;
     var room_encrypted: ?bool = null;
@@ -241,18 +241,30 @@ fn start(self: *Media, io: std.Io, ctx: PollContext, http: *matrix.HttpClient, s
     };
     slot.future = try io.concurrent(run, .{ self, slot, Job{
         .io = io,
-        .http = http,
+        .http = if (is_local) null else ctx.http.?,
         .key = ctx.key,
-        .offline = ctx.offline,
+        .offline = ctx.offline or is_local,
         .room_encrypted = room_encrypted,
         .crypto = ctx.crypto,
         .wake = ctx.wake,
     } });
 }
 
+fn copySession(session: *const Session) !Session {
+    return Session.init(gpa, .{
+        .base_url = session.base_url,
+        .scheme_policy = session.scheme_policy,
+        .user_id = session.user_id,
+        .access_token = session.access_token,
+        .device_id = session.device_id,
+        .refresh_token = session.refresh_token,
+    });
+}
+
 const Job = struct {
     io: std.Io,
-    http: *matrix.HttpClient,
+    /// Null for a local transfer, which counts as offline.
+    http: ?*matrix.HttpClient,
     key: Inbox.CacheKey,
     offline: bool,
     /// Last known state of the target room. Null if it is not joined.
@@ -297,7 +309,7 @@ fn execute(self: *Media, slot: *Slot, job: Job) anyerror!?Outcome {
             defer memory.free(picture.bgra);
             break :blk .{ .still = .{ .bgra = try a.dupe(u8, picture.bgra), .width = picture.w, .height = picture.h } };
         },
-        .link_preview => |r| if (job.offline) refuse(.offline) else try @import("LinkPreview.zig").fetch(job.io, a, job.http, &slot.session, r.url),
+        .link_preview => |r| if (job.offline) refuse(.offline) else try @import("LinkPreview.zig").fetch(job.io, a, job.http.?, &slot.session.?, r.url),
         .save_media => |r| try self.save(a, slot, job, r.source, r.path, r.overwrite),
         .send_media => |*r| try self.upload(a, slot, job, r),
         .set_avatar => |r| try setAvatar(a, slot, job, r.path),
@@ -398,7 +410,7 @@ fn fetch(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, source: even
             if (job.offline) return refuse(.offline);
             var ciphertext: std.Io.Writer.Allocating = .init(gpa);
             defer ciphertext.deinit();
-            switch (try receive(job, matrix.media.download(job.http, a, &slot.session, file.url, &ciphertext.writer, .{ .max_body_bytes = max_bytes, .progress = slot.callback() }))) {
+            switch (try receive(job, matrix.media.download(job.http.?, a, &slot.session.?, file.url, &ciphertext.writer, .{ .max_body_bytes = max_bytes, .progress = slot.callback() }))) {
                 .content_type => {},
                 .failed => |failure| return .{ .failed = failure },
             }
@@ -418,9 +430,9 @@ fn fetchPlain(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, key: ma
     var body: std.Io.Writer.Allocating = .init(gpa);
     defer body.deinit();
     const result = if (@TypeOf(options) == matrix.media.ThumbnailOptions)
-        matrix.media.thumbnail(job.http, a, &slot.session, key.thumbnail.uri.bytes, &body.writer, options)
+        matrix.media.thumbnail(job.http.?, a, &slot.session.?, key.thumbnail.uri.bytes, &body.writer, options)
     else
-        matrix.media.download(job.http, a, &slot.session, key.original.bytes, &body.writer, options);
+        matrix.media.download(job.http.?, a, &slot.session.?, key.original.bytes, &body.writer, options);
     const content_type = switch (try receive(job, result)) {
         .content_type => |content_type| content_type,
         .failed => |failure| return .{ .failed = failure },
@@ -504,7 +516,7 @@ fn uploadPicture(a: std.mem.Allocator, slot: *Slot, job: Job, path: Text, measur
         break :size .{ .w = @floatFromInt(picture.w), .h = @floatFromInt(picture.h) };
     } else null;
     var reader: std.Io.Reader = .fixed(bytes);
-    return switch (try matrix.media.upload(job.http, a, &slot.session, &reader, bytes.len, .{ .content_type = content_type, .progress = slot.callback() })) {
+    return switch (try matrix.media.upload(job.http.?, a, &slot.session.?, &reader, bytes.len, .{ .content_type = content_type, .progress = slot.callback() })) {
         .uploaded => |uri| if (matrix.MxcUri.parse(uri)) |parsed| .{ .picture = .{ .uri = parsed, .content_type = content_type, .bytes = bytes, .size = size } } else |_| .{ .failed = refuse(.invalid_response) },
         .failed => |reason| .{ .failed = .{ .failed = .from(reason, io) } },
     };
@@ -515,7 +527,7 @@ fn setAvatar(a: std.mem.Allocator, slot: *Slot, job: Job, path: Text) !Outcome {
         .picture => |picture| picture.uri,
         .failed => |outcome| return outcome,
     };
-    return switch (try matrix.profile.set(job.http, a, &slot.session, .{ .avatar_url = uri }, .{})) {
+    return switch (try matrix.profile.set(job.http.?, a, &slot.session.?, .{ .avatar_url = uri }, .{})) {
         .done => .done,
         .failed => |reason| .{ .failed = .from(reason, job.io) },
     };
@@ -526,7 +538,7 @@ fn addToPack(a: std.mem.Allocator, slot: *Slot, job: Job, change: Inbox.PackChan
         .picture => |picture| picture,
         .failed => |outcome| return outcome,
     };
-    return Inbox.PackChange.run(job.io, a, job.http, &slot.session, change, .{
+    return Inbox.PackChange.run(job.io, a, job.http.?, &slot.session.?, change, .{
         .url = picture.uri.bytes,
         .mimetype = picture.content_type,
         .size = picture.bytes.len,
@@ -542,7 +554,7 @@ fn setRoomAvatar(a: std.mem.Allocator, slot: *Slot, job: Job, room_id: Text, pat
         .failed => |outcome| return outcome,
     };
     const content = try std.json.Stringify.valueAlloc(a, .{ .url = uri.bytes }, .{});
-    return switch (try matrix.rooms.putState(job.http, a, &slot.session, .{ .room_id = room_id, .event_type = "m.room.avatar", .content = content }, .{})) {
+    return switch (try matrix.rooms.putState(job.http.?, a, &slot.session.?, .{ .room_id = room_id, .event_type = "m.room.avatar", .content = content }, .{})) {
         .sent => .done,
         .failed => |reason| .{ .failed = .from(reason, job.io) },
     };
@@ -568,8 +580,8 @@ fn save(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, source: event
         writer.interface.writeAll(outcome.media.bytes) catch return writeFailure(&writer);
     } else {
         const result = switch (source) {
-            .plain => |uri| try matrix.media.download(job.http, a, &slot.session, uri.bytes, &writer.interface, .{ .max_body_bytes = max_save_bytes, .progress = slot.callback() }),
-            .encrypted => |encrypted| try matrix.media.downloadEncrypted(job.http, a, &slot.session, encrypted, &writer.interface, .{ .max_body_bytes = max_save_bytes, .progress = slot.callback() }),
+            .plain => |uri| try matrix.media.download(job.http.?, a, &slot.session.?, uri.bytes, &writer.interface, .{ .max_body_bytes = max_save_bytes, .progress = slot.callback() }),
+            .encrypted => |encrypted| try matrix.media.downloadEncrypted(job.http.?, a, &slot.session.?, encrypted, &writer.interface, .{ .max_body_bytes = max_save_bytes, .progress = slot.callback() }),
         };
         if (result == .failed) return .{ .failed = .from(result.failed, io) };
     }
@@ -605,7 +617,7 @@ fn upload(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request: *A
     const known = job.room_encrypted orelse return refuse(.forbidden);
     if (job.offline) return refuse(.offline);
     // Asked before the upload, because an upload already reveals the content to the server.
-    const encrypted = known or switch (try checkEncryption(a, job, slot.session, request.room_id)) {
+    const encrypted = known or switch (try checkEncryption(a, job, slot.session.?, request.room_id)) {
         .encrypted => |value| value,
         .failed => |failure| return .{ .failed = failure },
     };
@@ -639,7 +651,7 @@ fn upload(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request: *A
         if (info.kind != .file) return refuse(.file);
         break :size info.size;
     } else request.bytes.?.len;
-    const limit = switch (try matrix.media.getConfig(job.http, a, &slot.session, .{})) {
+    const limit = switch (try matrix.media.getConfig(job.http.?, a, &slot.session.?, .{})) {
         .config => |config| config.max_upload_size,
         .failed => |reason| return .{ .failed = .from(reason, io) },
     };
@@ -651,13 +663,13 @@ fn upload(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request: *A
     var memory: std.Io.Reader = .fixed(request.bytes orelse "");
     const reader = if (file != null) &file_reader.interface else &memory;
     // The name of an encrypted file is sent only inside the encrypted event.
-    const source: events.Source = if (encrypted) switch (try matrix.media.uploadEncrypted(job.http, a, &slot.session, reader, size, .{
+    const source: events.Source = if (encrypted) switch (try matrix.media.uploadEncrypted(job.http.?, a, &slot.session.?, reader, size, .{
         .max_upload_size = limit,
         .progress = slot.callback(),
     })) {
         .uploaded => |uploaded| .{ .encrypted = uploaded },
         .failed => |reason| return .{ .failed = .from(reason, io) },
-    } else switch (try matrix.media.upload(job.http, a, &slot.session, reader, size, .{
+    } else switch (try matrix.media.upload(job.http.?, a, &slot.session.?, reader, size, .{
         .content_type = request.content_type,
         .filename = std.fs.path.basename(request.path),
         .max_upload_size = limit,
@@ -674,11 +686,11 @@ fn upload(self: *Media, a: std.mem.Allocator, slot: *Slot, job: Job, request: *A
 /// Null if that fails, as the video is worth sending without it.
 fn uploadCover(a: std.mem.Allocator, slot: *Slot, job: Job, png: Text, encrypted: bool, limit: ?u64) !?events.ThumbnailSource {
     var reader: std.Io.Reader = .fixed(png);
-    if (encrypted) return switch (try matrix.media.uploadEncrypted(job.http, a, &slot.session, &reader, png.len, .{ .max_upload_size = limit })) {
+    if (encrypted) return switch (try matrix.media.uploadEncrypted(job.http.?, a, &slot.session.?, &reader, png.len, .{ .max_upload_size = limit })) {
         .uploaded => |file| .{ .encrypted = file },
         .failed => null,
     };
-    return switch (try matrix.media.upload(job.http, a, &slot.session, &reader, png.len, .{ .content_type = "image/png", .max_upload_size = limit })) {
+    return switch (try matrix.media.upload(job.http.?, a, &slot.session.?, &reader, png.len, .{ .content_type = "image/png", .max_upload_size = limit })) {
         .uploaded => |uri| .{ .plain = matrix.MxcUri.parse(uri) catch return null },
         .failed => null,
     };
@@ -722,7 +734,7 @@ fn checkEncryption(a: std.mem.Allocator, job: Job, session: Session, room_id: Te
     });
     const authorization = try std.fmt.allocPrint(a, "Bearer {s}", .{session.access_token});
     defer std.crypto.secureZero(u8, authorization);
-    const response = job.http.get(a, url, .{
+    const response = job.http.?.get(a, url, .{
         .max_body_bytes = 64 * 1024,
         .headers = &.{.{ .name = "authorization", .value = authorization }},
         .credential_policy = switch (session.scheme_policy) {

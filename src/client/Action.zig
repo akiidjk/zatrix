@@ -176,6 +176,8 @@ pub const Request = union(enum) {
         smaller: ?Smaller = null,
         /// A sound to play, which is no picture to convert or keep.
         for_player: bool = false,
+        /// As in `Thumbnail`.
+        local: bool = false,
     },
     fetch_thumbnail: Thumbnail,
     /// Asks the homeserver what a linked page is about.
@@ -297,6 +299,8 @@ pub const Thumbnail = struct {
     method: matrix.media.ThumbnailMethod = .scale,
     /// Asks for `Outcome.still`, with neither side longer than this.
     still: ?u32 = null,
+    /// Only looks at the disk, which needs no session that the server knows. A miss fails as offline.
+    local: bool = false,
 };
 
 pub const SendMedia = struct {
