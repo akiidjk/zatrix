@@ -5,6 +5,8 @@ const ui = @import("nanoui").ui;
 const desktop = @import("main.zig");
 const design = @import("design.zig");
 const Workspace = @import("Workspace.zig");
+const Settings = @import("ui/Settings.zig");
+const SettingsSearch = @import("ui/SettingsSearch.zig");
 const App = @import("moderation_test.zig").App;
 const io = std.testing.io;
 const expect = std.testing.expect;
@@ -234,6 +236,95 @@ test "the search of the settings finds one by its name, and leads to it" {
     t.typeText("fuso");
     p.frame();
     try expect(isShown(t, "Fuso orario, Chat"));
+}
+
+test "the search of the settings reads the pages, and knows other words and what does not show now" {
+    var p: Preview = undefined;
+    try p.start(1040, 720);
+    defer p.deinit();
+    const t = &p.tester;
+    const settings = &p.state.workspace.settings;
+    settings.show_link_previews = false;
+    settings.feedback.subject.set("zanzibar");
+    p.shortcut(settings_key);
+    // Reading them changed nothing.
+    try expect(!settings.show_link_previews and settings.tab == .appearance);
+    for ([_][2]Text{
+        .{ "dark theme", "Theme, Appearance" },
+        .{ "underlines dictionary", "Check spelling, Chat" },
+        .{ "ctrl+k", "Quick switcher, Shortcuts" },
+        .{ "webcam", "Camera, Audio & Video" },
+        .{ "logout", "Sign out of Zatrix, Account" },
+        // This system shows no notifications.
+        .{ "sounds", "Notification sounds, Notifications" },
+        .{ "previews encrypted", "Link previews in encrypted rooms, Privacy" },
+    }) |case| {
+        try p.click("Search settings");
+        settings.query.set(case[0]);
+        p.frame();
+        if (!isShown(t, case[1])) {
+            std.debug.print("not found: {s}\n", .{case[0]});
+            return error.NotFound;
+        }
+    }
+    try p.click("Link previews in encrypted rooms, Privacy");
+    p.frame();
+    try expect(settings.tab == .privacy and t.hasText("Link previews"));
+    // What the user wrote is not part of it.
+    settings.query.set("zanzibar");
+    p.frame();
+    try expect(t.hasText("No matches"));
+    // Each of the other words belongs to something.
+    for (SettingsSearch.synonyms) |pair| {
+        for (settings.index.entries.items) |entry| {
+            if (std.mem.eql(u8, entry.title, pair[0])) break;
+        } else {
+            std.debug.print("no setting: {s}\n", .{pair[0]});
+            return error.NoSetting;
+        }
+    }
+}
+
+test "the search of the settings knows each heading of the pages that need an account" {
+    var app: App = undefined;
+    try app.start(null, "");
+    defer app.deinit();
+    const t = &app.tester;
+    const settings = &app.state.workspace.settings;
+    app.state.workspace.side_panel_open = false;
+    settings.is_open = true;
+    for ([_]@TypeOf(settings.tab){ .account, .devices, .encryption, .packs }) |tab| {
+        settings.tab = tab;
+        for (0..30) |_| {
+            app.frame();
+            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        }
+        const nodes = t.ctx.nodes.items;
+        const title = for (nodes, 0..) |node, index| {
+            if (node.content == .text and std.mem.startsWith(u8, node.content.text.str, "Settings / ")) break index;
+        } else return error.NoPage;
+        for (nodes[title + 1 ..]) |node| {
+            if (node.content != .text or node.content.text.style.weight != .semibold) continue;
+            const text = node.content.text.str;
+            // What the account holds, and how it is doing.
+            const is_state = for ([_]Text{ "alice", "Online", "Unknown", "Not in this build", "Other devices (0)", "Profile · All rooms", "No emojis yet" }) |state| {
+                if (std.mem.eql(u8, text, state)) break true;
+            } else false;
+            if (is_state) continue;
+            for (settings.index.entries.items) |entry| {
+                if (std.mem.eql(u8, entry.title, text)) break;
+            } else {
+                std.debug.print("not in the search: {t}, {s}\n", .{ tab, text });
+                return error.NotFound;
+            }
+        }
+        if (tab == .account) for (Settings.behind_account) |entry| {
+            if (entry[0] == tab and !t.hasText(entry[1])) {
+                std.debug.print("not on its page: {s}\n", .{entry[1]});
+                return error.NotShown;
+            }
+        };
+    }
 }
 
 test "the connection is a tab of the settings, from wherever it is asked for" {

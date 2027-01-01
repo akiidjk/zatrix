@@ -25,6 +25,7 @@ const Spellcheck = @import("Spellcheck.zig");
 const shortcuts = @import("../shortcuts.zig");
 const Feedback = @import("Feedback.zig");
 const PackEditor = @import("PackEditor.zig");
+const SettingsSearch = @import("SettingsSearch.zig");
 const Controller = @import("../calls/Controller.zig");
 const Palette = design.Palette;
 const Settings = @This();
@@ -44,7 +45,7 @@ pub const Tab = enum(usize) {
     feedback = 11,
     packs = 12,
 
-    fn label(self: Tab) []const u8 {
+    pub fn label(self: Tab) []const u8 {
         return switch (self) {
             .appearance => i18n.mark("Appearance"),
             .account => i18n.mark("Account"),
@@ -192,89 +193,45 @@ feedback: Feedback = .{},
 save_failed: bool = false,
 /// What is looked for in the settings. Its results take the place of the page.
 query: ui.TextBuffer = .{},
-/// The chosen result, until its page has been laid out and scrolls there.
-reveal: ?[]const u8 = null,
+index: SettingsSearch = .{},
+/// The chosen entry of `index`, until its page has been laid out and scrolls there.
+reveal: ?usize = null,
+/// Drawn for the search only.
+is_sample: bool = false,
 
 const all_tabs = [_]Tab{ .appearance, .chat, .packs, .account, .encryption, .devices, .notifications, .calls, .accessibility, .shortcuts, .privacy, .connection, .feedback };
 
-const Found = struct { tab: Tab, text: []const u8 };
-
-/// What the search finds beside the names of the pages, each as its page shows it.
-// ponytail: written by hand, so a new setting needs its line here.
-const searchable = [_]Found{
-    .{ .tab = .appearance, .text = i18n.mark("Theme") },
-    .{ .tab = .appearance, .text = i18n.mark("Follow the system") },
-    .{ .tab = .appearance, .text = i18n.mark("Save theme") },
-    .{ .tab = .appearance, .text = i18n.mark("Import theme") },
-    .{ .tab = .appearance, .text = i18n.mark("Colors") },
-    .{ .tab = .appearance, .text = i18n.mark("Ready-made accents") },
-    .{ .tab = .appearance, .text = i18n.mark("Spacing") },
-    .{ .tab = .appearance, .text = i18n.mark("Corner radius") },
-    .{ .tab = .appearance, .text = i18n.mark("Compact room list") },
-    .{ .tab = .appearance, .text = i18n.mark("Text size") },
-    .{ .tab = .appearance, .text = i18n.mark("Language") },
-    .{ .tab = .chat, .text = i18n.mark("Enter sends the message") },
-    .{ .tab = .chat, .text = i18n.mark("Check spelling") },
-    .{ .tab = .chat, .text = i18n.mark("Show avatars") },
-    .{ .tab = .chat, .text = i18n.mark("Group messages of the same author") },
-    .{ .tab = .chat, .text = i18n.mark("Format Markdown") },
-    .{ .tab = .chat, .text = i18n.mark("Show actions under the pointer") },
-    .{ .tab = .chat, .text = i18n.mark("Load pictures automatically") },
-    .{ .tab = .chat, .text = i18n.mark("Largest size") },
-    .{ .tab = .chat, .text = i18n.mark("Clock") },
-    .{ .tab = .chat, .text = i18n.mark("Time zone") },
-    .{ .tab = .chat, .text = i18n.mark("Room list") },
-    .{ .tab = .account, .text = i18n.mark("Display name") },
-    .{ .tab = .account, .text = i18n.mark("Change picture…") },
-    .{ .tab = .account, .text = i18n.mark("Status") },
-    .{ .tab = .account, .text = i18n.mark("Status message") },
-    .{ .tab = .account, .text = i18n.mark("Email addresses and phone numbers") },
-    .{ .tab = .account, .text = i18n.mark("Password") },
-    .{ .tab = .account, .text = i18n.mark("Deactivate account") },
-    .{ .tab = .account, .text = i18n.mark("Sign out") },
-    .{ .tab = .encryption, .text = i18n.mark("Recovery key") },
-    .{ .tab = .encryption, .text = i18n.mark("Recover encrypted history") },
-    .{ .tab = .encryption, .text = i18n.mark("Verify this device") },
-    .{ .tab = .devices, .text = i18n.mark("Your devices") },
-    .{ .tab = .devices, .text = i18n.mark("Link a new device…") },
-    .{ .tab = .notifications, .text = i18n.mark("Desktop notifications") },
-    .{ .tab = .notifications, .text = i18n.mark("Notification sounds") },
-    .{ .tab = .notifications, .text = i18n.mark("Show sender name") },
-    .{ .tab = .notifications, .text = i18n.mark("Show message preview") },
-    .{ .tab = .calls, .text = i18n.mark("Open voice rooms in call view instead of chat") },
-    .{ .tab = .calls, .text = i18n.mark("Start video calls with the camera off") },
-    .{ .tab = .calls, .text = i18n.mark("Ring for incoming calls") },
-    .{ .tab = .calls, .text = i18n.mark("Always use a relay") },
-    .{ .tab = .calls, .text = i18n.mark("Test microphone and camera") },
-    .{ .tab = .accessibility, .text = i18n.mark("High contrast borders") },
-    .{ .tab = .accessibility, .text = i18n.mark("Reduce motion") },
-    .{ .tab = .accessibility, .text = i18n.mark("Right-to-left (RTL) layout") },
-    .{ .tab = .shortcuts, .text = i18n.mark("Quick switcher") },
-    .{ .tab = .shortcuts, .text = i18n.mark("Previous / next room") },
-    .{ .tab = .shortcuts, .text = i18n.mark("Previous / next unread room") },
-    .{ .tab = .shortcuts, .text = i18n.mark("Mention a member") },
-    .{ .tab = .shortcuts, .text = i18n.mark("Command palette") },
-    .{ .tab = .shortcuts, .text = i18n.mark("Find in the open room, or search messages") },
-    .{ .tab = .shortcuts, .text = i18n.mark("Commands (at the start of a message)") },
-    .{ .tab = .shortcuts, .text = i18n.mark("Correct the word at the cursor") },
-    .{ .tab = .shortcuts, .text = i18n.mark("Filter rooms") },
-    .{ .tab = .shortcuts, .text = i18n.mark("Open settings") },
-    .{ .tab = .shortcuts, .text = i18n.mark("Menu of what has the keyboard") },
-    .{ .tab = .shortcuts, .text = i18n.mark("Close what is open") },
-    .{ .tab = .shortcuts, .text = i18n.mark("Edit your last message (nothing typed)") },
-    .{ .tab = .privacy, .text = i18n.mark("Send read receipts") },
-    .{ .tab = .privacy, .text = i18n.mark("Show typing indicators") },
-    .{ .tab = .privacy, .text = i18n.mark("Link previews") },
-    .{ .tab = .privacy, .text = i18n.mark("Link previews in encrypted rooms") },
-    .{ .tab = .privacy, .text = i18n.mark("Ignored users") },
-    .{ .tab = .connection, .text = i18n.mark("Encryption keys") },
-    .{ .tab = .connection, .text = i18n.mark("Outbox") },
-    .{ .tab = .feedback, .text = i18n.mark("Bug report") },
-} ++ blk: {
-    const actions = std.enums.values(shortcuts.Action);
-    var found: [actions.len]Found = undefined;
-    for (&found, actions) |*entry, action| entry.* = .{ .tab = .shortcuts, .text = action.label() };
-    break :blk found;
+/// What the pages show only with an account or a device, or how that is doing, so the search cannot read it from them. In the
+/// order of its page.
+pub const behind_account = [_]struct { Tab, []const u8 }{
+    .{ .account, i18n.mark("Change picture…") },
+    .{ .account, i18n.mark("Display name") },
+    .{ .account, i18n.mark("Status") },
+    .{ .account, i18n.mark("Status message") },
+    .{ .account, i18n.mark("Email addresses and phone numbers") },
+    .{ .account, i18n.mark("Password") },
+    .{ .account, i18n.mark("Deactivate account") },
+    .{ .account, i18n.mark("Sign out of Zatrix") },
+    .{ .encryption, i18n.mark("Set up encryption") },
+    .{ .encryption, i18n.mark("Verify this device") },
+    .{ .encryption, i18n.mark("Recovery key") },
+    .{ .encryption, i18n.mark("Turn on key backup") },
+    .{ .encryption, i18n.mark("Recover encrypted history") },
+    .{ .devices, i18n.mark("Your devices") },
+    .{ .devices, i18n.mark("This device") },
+    .{ .devices, i18n.mark("Link a new device…") },
+    .{ .packs, i18n.mark("Emojis") },
+    .{ .packs, i18n.mark("Stickers") },
+    .{ .packs, i18n.mark("Your emojis and stickers") },
+    .{ .packs, i18n.mark("New pack…") },
+    .{ .packs, i18n.mark("From rooms and Spaces") },
+    .{ .calls, i18n.mark("Microphone") },
+    .{ .calls, i18n.mark("Speaker") },
+    .{ .calls, i18n.mark("Camera") },
+    .{ .calls, i18n.mark("Test microphone and camera") },
+    .{ .connection, i18n.mark("Updating conversations") },
+    .{ .connection, i18n.mark("Encryption keys") },
+    .{ .connection, i18n.mark("Outbox") },
 };
 
 /// What outlives the session and the program.
@@ -299,6 +256,7 @@ pub const Choices = struct {
 pub fn deinit(self: *Settings) void {
     self.theme_input.deinit();
     self.query.deinit();
+    self.index.deinit();
     self.picker.deinit();
     self.devices.deinit();
 }
@@ -345,6 +303,7 @@ pub fn view(
         self.query.set("");
         c.changed = true;
     }
+    if (self.index.locale != sys.locale) self.readPages(c, sys) catch self.index.restart(sys.locale);
     var dialog = Dialog.begin(c, sys, .{ .key = "settings", .title = sys.fmt(c, "Settings / {s}", .{sys.tr(self.tab.label())}), .size = .wide, .scroll = false });
 
     if (compact) {
@@ -437,13 +396,61 @@ pub fn view(
     const scroll = ui.div(c).column().grow().hFull().scrollY().p(if (compact) 14 else 24).gap(20);
     const inner = ui.div(c).column().wFull().maxW(760).gap(20);
 
-    if (is_searching) self.viewResults(c, sys) else switch (self.tab) {
+    if (is_searching) {
+        self.viewResults(c, sys);
+    } else {
+        const asked = self.viewPage(c, sys, preset, custom, user_id, is_preview, e2ee, compact);
+        if (asked != .none) action = asked;
+    }
+    inner.end();
+    scroll.end();
+    if (!is_searching) self.scrollToFound(c, scroll);
+    body.end();
+
+    dialog.footer(c, sys);
+    if (self.tab == .appearance and ui.button(c, sys.t("Reset appearance…"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) {
+        self.asks_reset = true;
+        c.changed = true;
+    }
+    ui.spacer(c);
+    if (self.save_failed) {
+        design.statusChip(c, sys, sys.t("Not saved on this device"), .warning);
+    } else if (self.saved_notice) {
+        design.statusChip(c, sys, sys.t("Saved"), .success);
+    }
+    if (ui.button(c, sys.t("Close"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
+    if (dialog.closed and action == .none) action = .close;
+    dialog.end();
+    if (dialog.closed or self.tab != .notifications) self.room_mode.close(c);
+    if (self.viewRoomMode(c, sys, e2ee.rooms, dialog.backdrop.index)) |asked| action = asked;
+    if (dialog.closed or self.tab != .appearance) self.asks_reset = false;
+    if (self.asks_reset) {
+        ui.access.hide(c, dialog.backdrop.index);
+        self.viewReset(c, sys, preset, custom);
+    }
+    return action;
+}
+
+fn viewPage(
+    self: *Settings,
+    c: *ui.Context,
+    sys: design.System,
+    preset: *usize,
+    custom: *design.ThemeCustomization,
+    user_id: []const u8,
+    is_preview: bool,
+    e2ee: E2EEState,
+    compact: bool,
+) Action {
+    const tk = sys.tokens;
+    var action: Action = .none;
+    switch (self.tab) {
         .appearance => self.viewAppearance(c, sys, preset, custom, compact),
         .account => {
-            action = viewAccount(c, sys, user_id, is_preview, e2ee, action);
+            action = viewAccount(c, sys, user_id, is_preview, e2ee, .none);
         },
         .encryption => {
-            action = viewEncryption(c, sys, user_id, is_preview, e2ee, action);
+            action = viewEncryption(c, sys, user_id, is_preview, e2ee, .none);
         },
         .devices => {
             const asked = self.devices.view(c, sys, .{
@@ -483,36 +490,43 @@ pub fn view(
         else
             ui.text(c, sys.t("Sign in to make a pack of your own."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true }),
     }
-    inner.end();
-    scroll.end();
-    if (!is_searching) self.scrollToFound(c, sys, scroll);
-    body.end();
-
-    dialog.footer(c, sys);
-    if (self.tab == .appearance and ui.button(c, sys.t("Reset appearance…"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) {
-        self.asks_reset = true;
-        c.changed = true;
-    }
-    ui.spacer(c);
-    if (self.save_failed) {
-        design.statusChip(c, sys, sys.t("Not saved on this device"), .warning);
-    } else if (self.saved_notice) {
-        design.statusChip(c, sys, sys.t("Saved"), .success);
-    }
-    if (ui.button(c, sys.t("Close"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
-    if (dialog.closed and action == .none) action = .close;
-    dialog.end();
-    if (dialog.closed or self.tab != .notifications) self.room_mode.close(c);
-    if (self.viewRoomMode(c, sys, e2ee.rooms, dialog.backdrop.index)) |asked| action = asked;
-    if (dialog.closed or self.tab != .appearance) self.asks_reset = false;
-    if (self.asks_reset) {
-        ui.access.hide(c, dialog.backdrop.index);
-        self.viewReset(c, sys, preset, custom);
-    }
     return action;
 }
 
-fn openTab(self: *Settings, c: *ui.Context, tab: Tab, found: ?[]const u8) void {
+/// Draws the pages for the search, where nobody sees them: with the choices of a new user, so that it
+/// changes nothing and reads no name. The next pass over the same frame starts without them.
+fn readPages(self: *Settings, c: *ui.Context, sys: design.System) std.mem.Allocator.Error!void {
+    self.reveal = null;
+    self.index.restart(sys.locale);
+    c.changed = true;
+    var sample: Settings = .{ .is_sample = true, .system_notifications = .available };
+    defer sample.deinit();
+    var preset: usize = 0;
+    var custom: design.ThemeCustomization = .{};
+    ui.key(c, "set-read");
+    const hidden = ui.div(c).fixed().size(0, 0).clip();
+    defer hidden.end();
+    ui.access.hide(c, hidden.index);
+    for (all_tabs) |tab| {
+        _ = try self.index.add(tab, sys.tr(tab.label()), true);
+        for (behind_account) |entry| {
+            if (entry[0] == tab) _ = try self.index.add(tab, sys.tr(entry[1]), false);
+        }
+        switch (tab) {
+            .account, .encryption, .devices, .packs, .connection => continue,
+            else => {},
+        }
+        sample.tab = tab;
+        ui.key(c, @tagName(tab));
+        const page = ui.div(c).column();
+        defer page.end();
+        _ = sample.viewPage(c, sys, &preset, &custom, "", true, .{}, false);
+        try self.index.addPage(c, sys, tab, page.index);
+    }
+    try self.index.finish();
+}
+
+fn openTab(self: *Settings, c: *ui.Context, tab: Tab, found: ?usize) void {
     self.tab = tab;
     self.saved_notice = false;
     self.query.set("");
@@ -530,70 +544,57 @@ fn viewSearch(self: *Settings, c: *ui.Context, sys: design.System) void {
     const box = ui.div(c).wFull();
     defer box.end();
     if (!ui.textField(c, &self.query, .{ .label = sys.t("Search settings"), .placeholder = sys.t("Search…"), .width = .fill, .size = sys.control }).submitted) return;
-    var results: Results = .{ .sys = sys, .term = self.term() };
-    if (results.term.len == 0) return;
-    if (results.next()) |found| self.openTab(c, found.tab, found.text);
+    const results = self.index.find(c.alloc(), self.term()) catch return;
+    if (results.len > 0) self.openTab(c, self.index.entries.items[results[0]].tab, results[0]);
 }
-
-/// The pages whose name has the term, and then the settings on them.
-// ponytail: folds ASCII case only, as the other searches do.
-const Results = struct {
-    sys: design.System,
-    term: []const u8,
-    index: usize = 0,
-
-    fn next(self: *Results) ?Found {
-        while (self.index < all_tabs.len + searchable.len) {
-            defer self.index += 1;
-            const found: Found = if (self.index < all_tabs.len)
-                .{ .tab = all_tabs[self.index], .text = all_tabs[self.index].label() }
-            else
-                searchable[self.index - all_tabs.len];
-            if (std.ascii.findIgnoreCase(self.sys.tr(found.text), self.term) != null) return found;
-        }
-        return null;
-    }
-};
 
 fn viewResults(self: *Settings, c: *ui.Context, sys: design.System) void {
     const tk = sys.tokens;
     const list = ui.div(c).column().wFull().gap(4);
     defer list.end();
-    var chosen: ?Found = null;
-    var results: Results = .{ .sys = sys, .term = self.term() };
-    while (results.next()) |found| {
-        const text = sys.tr(found.text);
-        const page = sys.tr(found.tab.shortLabel());
-        ui.key(c, c.print("found:{d}", .{results.index}));
+    const results = self.index.find(c.alloc(), self.term()) catch &.{};
+    if (results.len == 0) hint(c, sys, sys.t("No matches"));
+    var chosen: ?usize = null;
+    for (results) |index| {
+        const entry = self.index.entries.items[index];
+        const page = sys.tr(entry.tab.shortLabel());
+        ui.key(c, c.print("found:{d}", .{index}));
         const row = ui.div(c).row().wFull().px(10).py(8).gap(10).itemsCenter().rounded(sys.radius).hover(tk.surface_high).control();
-        design.icon(c, found.tab.iconKind(), 15, tk.on_surface_variant);
+        design.icon(c, entry.tab.iconKind(), 15, tk.on_surface_variant);
         const words = ui.div(c).column().grow().minW(0).gap(2);
-        ui.text(c, text, .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
-        if (results.index > all_tabs.len) ui.text(c, page, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+        ui.text(c, entry.title, .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
+        if (!entry.is_page) ui.text(c, page, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .wrap = true });
         words.end();
         row.end();
-        ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ text, page }) });
-        if (c.interact(row.index, .{ .focusable = true }).clicked) chosen = found;
+        ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ entry.title, page }) });
+        if (c.interact(row.index, .{ .focusable = true }).clicked) chosen = index;
     }
-    if (chosen) |found| {
-        self.openTab(c, found.tab, found.text);
-    } else if (c.node(list.index).first_child == std.math.maxInt(u32)) hint(c, sys, sys.t("No matches"));
+    if (chosen) |index| self.openTab(c, self.index.entries.items[index].tab, index);
 }
 
-/// Scrolls to the chosen result, or to the top if the page does not show it now.
-fn scrollToFound(self: *Settings, c: *ui.Context, sys: design.System, scroll: ui.Div) void {
-    const marked = self.reveal orelse return;
+/// Scrolls to the chosen result. If the page does not show it now, what comes before it says why.
+fn scrollToFound(self: *Settings, c: *ui.Context, scroll: ui.Div) void {
+    const chosen = self.reveal orelse return;
     // The page is new, so nothing says yet where its parts are.
     const view_rect = c.rects.get(scroll.id()) orelse return c.frameIn(0);
     self.reveal = null;
-    const text = sys.tr(marked);
-    const offset = for (c.nodes.items[scroll.index..]) |node| {
-        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, text)) continue;
-        const rect = c.rects.get(node.id) orelse continue;
+    var index = chosen + 1;
+    const offset = while (index > 0) {
+        index -= 1;
+        const entry = self.index.entries.items[index];
+        if (entry.is_page) break 0;
+        const rect = textRect(c, scroll, entry.title) orelse continue;
         break ui.scrollOffset(c, scroll.id(), .y) + rect.y - view_rect.y - 24;
     } else 0;
     ui.setScrollOffset(c, scroll.id(), .y, @max(0, offset));
     c.frameIn(0);
+}
+
+fn textRect(c: *ui.Context, within: ui.Div, text: []const u8) ?ui.Rect {
+    for (c.nodes.items[within.index..]) |node| {
+        if (node.content == .text and std.mem.eql(u8, node.content.text.str, text)) return c.rects.get(node.id) orelse continue;
+    }
+    return null;
 }
 
 /// The question before the look is as it was at first, over the dialog.
@@ -651,7 +652,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
         const both = if (compact) ui.div(c).column().wFull().gap(16) else ui.div(c).row().wFull().gap(16);
         defer both.end();
         self.viewColors(c, sys, preset.*, custom);
-        viewSample(c, sys, custom);
+        if (!self.is_sample) viewSample(c, sys, custom);
     }
 
     design.hLine(c, tk.outline_variant);
@@ -1126,7 +1127,7 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
         }
 
         // An example of what a notification shows
-        {
+        if (!self.is_sample) {
             const preview = ui.div(c).row().wFull().p(12).gap(12).itemsCenter().justifyBetween().rounded(sys.radius).bg(tk.surface).border(tk.outline_variant).borderW(1);
             const left = ui.div(c).row().grow().itemsCenter().gap(10);
             const badge = ui.div(c).size(30, 30).rounded(sys.radius).bg(sys.theme.accent).center();
