@@ -83,4 +83,11 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | Cross-platform notifications | Done | macOS and Windows notification adapters, and clicking a notification opens the target room (not yet verified on a real macOS or Windows desktop; macOS needs an app bundle). |
 | Widgets & integrations | Planned | Evaluate native support or external handoff for room widgets and integrations without embedding a browser engine. |
 
-Target Linux, macOS and Windows on x86_64 and aarch64. Verify native binaries first. Progress to Linux tarballs, AppImage, Flatpak and AUR, macOS DMG and Homebrew, Windows portable and installer. Review signing, notarization and third-party notices before distribution.
+### Mobile platforms
+
+| Feature | Status | Scope |
+| --- | --- | --- |
+| iOS support | Planned | Native iOS client built on NanoUI's UIKit/Metal backend with responsive touch navigation, safe-area insets, iOS Keychain session storage, push notifications, media/camera integration, and E2EE (`matrix_crypto`). |
+| Android support | Planned | Native Android client built on NanoUI's NativeActivity/OpenGL ES 3 backend with responsive touch navigation, system bar/IME insets, Android Keystore session storage, push notifications, media/camera integration, and E2EE (`matrix_crypto`). |
+
+Target Linux, macOS and Windows on x86_64 and aarch64 first, followed by iOS and Android. Verify native binaries first. Progress to Linux tarballs, AppImage, Flatpak and AUR, macOS DMG and Homebrew, Windows portable and installer, and mobile app bundles (`.ipa` / `.apk`). Review signing, notarization and third-party notices before distribution.
