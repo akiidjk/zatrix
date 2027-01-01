@@ -161,8 +161,17 @@ test "the menu of an own section renames, deletes after a question, and makes a 
     defer app.deinit();
     const ws = &app.state.workspace;
     try expect(ws.settings.sections.create("u.Orchard"));
-    app.frame();
-    const heading = "Fold Orchard, 0";
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        try app.hub.account_data.put(
+            app.hub.arena.allocator(),
+            "user/%40alice%3Amatrix.test/rooms/%21other%3Amatrix.test/tags/u.Orchard",
+            .{ .object = .empty },
+        );
+    }
+    try app.waitText("Orchard");
+    const heading = "Fold Orchard, 1";
     rightClick(&app, try labelled(&app, heading));
     try app.clickLabel("Delete section");
     // Only the question.
