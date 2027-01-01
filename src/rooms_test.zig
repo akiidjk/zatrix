@@ -748,3 +748,399 @@ test "Home has the people and rooms of the user, the last one that was open firs
     try app.clickLabel("Explore public rooms");
     try expectEqual(.space_overview, ws.main_view);
 }
+
+test "sub-spaces show as collapsible categories in the sidebar, keep their order, and can fold and navigate back" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    const team_space = "!team:matrix.test";
+    const cda_space = "!cda:matrix.test";
+    const board_room = "!board:matrix.test";
+    try addSpace(&app);
+    try addSpaceWith(&app, team_space, "{\"name\":\"Team\"}", &.{other});
+    try addSpaceWith(&app, cda_space, "{\"name\":\"CDA\"}", &.{board_room});
+    try app.hub.setState(room, "m.room.name", "", alice, "{\"name\":\"Lobby\"}");
+    try app.hub.setState(other, "m.room.name", "", alice, "{\"name\":\"Chat\"}");
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        try app.hub.rooms.append(app.hub.arena.allocator(), .{ .id = board_room, .encrypted = false, .members = &.{alice} });
+    }
+    try app.hub.setState(board_room, "m.room.create", "", alice, "{\"room_version\":\"11\"}");
+    try app.hub.setState(board_room, "m.room.member", alice, alice, "{\"membership\":\"join\"}");
+    try app.hub.setState(board_room, "m.room.name", "", alice, "{\"name\":\"Board\"}");
+    try app.hub.setState(space, "m.space.child", room, alice, "{\"via\":[\"matrix.test\"],\"order\":\"a\"}");
+    try app.hub.setState(space, "m.space.child", team_space, alice, "{\"via\":[\"matrix.test\"],\"order\":\"b\"}");
+    try app.hub.setState(space, "m.space.child", cda_space, alice, "{\"via\":[\"matrix.test\"],\"order\":\"c\"}");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            for (x.state.workspace.worker.rooms.spaces) |s| {
+                if (std.mem.eql(u8, s.id, space) and s.children.len == 3 and s.reachable.len >= 5) return true;
+            }
+            return false;
+        }
+    }.ready);
+
+    const sidebarText = struct {
+        fn find(tester: *ui.Tester, text: Text) ?ui.Rect {
+            for (tester.ctx.nodes.items) |node| {
+                if (node.content != .text or !std.mem.eql(u8, node.content.text.str, text)) continue;
+                const rect = tester.ctx.rects.get(node.id) orelse continue;
+                if (rect.x < 330) return rect;
+            }
+            return null;
+        }
+    }.find;
+
+    // Open Garden: direct room under Rooms, then Team and CDA as ordered sub-space categories.
+    try app.click("G");
+    const team_heading = labelled(&app, "Fold Team, 1") orelse return error.MissingSubSpace;
+    const cda_heading = labelled(&app, "Fold CDA, 1") orelse return error.MissingSubSpace;
+    const lobby_row = sidebarText(t, "Lobby") orelse return error.MissingRoom;
+    const chat_row = sidebarText(t, "Chat") orelse return error.MissingRoom;
+    const board_row = sidebarText(t, "Board") orelse return error.MissingRoom;
+    try expect(lobby_row.y < team_heading.y);
+    try expect(team_heading.y < chat_row.y);
+    try expect(chat_row.y < cda_heading.y);
+    try expect(cda_heading.y < board_row.y);
+
+    // Folding Team hides Chat while keeping Board visible; filtering still reveals Chat.
+    try app.clickLabel("Fold Team, 1");
+    try expect(labelled(&app, "Show Team, 1") != null);
+    try expect(sidebarText(t, "Chat") == null);
+    try expect(sidebarText(t, "Board") != null);
+    ws.query.set("Chat");
+    app.frame();
+    try expect(sidebarText(t, "Chat") != null);
+    ws.query.set("");
+    app.frame();
+    try expect(sidebarText(t, "Chat") == null);
+    try app.clickLabel("Show Team, 1");
+    try expect(sidebarText(t, "Chat") != null);
+
+    // The category "+" button creates a room inside that sub-space.
+    try app.clickLabel("New room in Team");
+    try expect(ws.create.is_open and ws.create.kind == .room);
+    try expectEqualStrings(team_space, ws.create.space.?);
+    app.escape();
+
+    // Right-clicking a sub-space category opens its Space menu, and drilling in offers Back to Garden.
+    const heading = labelled(&app, "Fold Team, 1").?;
+    t.secondaryClick(heading.x + 5, heading.y + 5);
+    app.frame();
+    try app.click("Open");
+    try expectEqualStrings(team_space, ws.space_id.?);
+    try expect(labelled(&app, "Back to Garden") != null);
+    try app.clickLabel("Back to Garden");
+    try expectEqualStrings(space, ws.space_id.?);
+    try expect(labelled(&app, "Back to Garden") == null);
+}
+
+test "a sub-space can be created inside a Space and an existing Space can be linked without cycles" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    const extra_space = "!extra:matrix.test";
+    try addSpace(&app);
+    try addSpaceWith(&app, extra_space, "{\"name\":\"Extra\"}", &.{});
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            return x.state.workspace.worker.rooms.spaces.len == 2;
+        }
+    }.ready);
+
+    // Create a new sub-space inside Garden.
+    try app.click("G");
+    try app.clickLabel("Create or join");
+    try app.click("New sub-space in this Space");
+    try expect(ws.create.is_open and ws.create.kind == .space);
+    try expectEqual(.spaces, ws.create.access);
+    try expect(t.hasText("New sub-space in Garden"));
+    ws.create.name.set("SubTeam");
+    app.frame();
+    try app.click("Create sub-space");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            for (x.state.workspace.worker.rooms.spaces) |s| {
+                if (std.mem.eql(u8, s.id, space) and s.children.len == 1) return !x.state.workspace.create.is_open;
+            }
+            return false;
+        }
+    }.ready);
+    const body = try lastBody(&app, "/createRoom");
+    for ([_]Text{ "\"name\":\"SubTeam\"", "\"type\":\"m.space\"", "\"m.space.parent\"", "\"join_rule\":\"restricted\"" }) |part| {
+        try expect(std.mem.find(u8, body, part) != null);
+    }
+    try expectEqual(1, app.hub.count("PUT " ++ child_path));
+
+    const addButtons = struct {
+        fn count(tester: *ui.Tester) usize {
+            var n: usize = 0;
+            for (tester.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, "Add")) {
+                n += 1;
+            };
+            return n;
+        }
+    }.count;
+
+    // Return to Garden and link Extra as an existing sub-space.
+    try app.clickLabel("Back to Garden");
+    try app.clickLabel("Create or join");
+    try app.click("Add an existing Space");
+    try expect(ws.create.is_open and ws.create.kind == .add_spaces);
+    try expect(t.hasText("Add Spaces to Garden") and t.hasText("Extra"));
+    // Only Extra can be added; Garden itself and already-linked SubTeam are excluded.
+    try expectEqual(1, addButtons(t));
+    try app.click("Add");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            for (x.state.workspace.worker.rooms.spaces) |s| {
+                if (std.mem.eql(u8, s.id, space) and s.children.len == 2) return true;
+            }
+            return false;
+        }
+    }.ready);
+    try expect(t.hasText("No other Spaces can be added here."));
+    try app.click("Done");
+    try expect(!ws.create.is_open);
+
+    // Cycle prevention: Garden cannot be added inside Extra because Extra is under Garden,
+    // so only sibling SubTeam is offered (1 button, not 2).
+    ws.create.open(&t.ctx, .add_spaces, extra_space);
+    app.frame();
+    try expect(t.hasText("Add Spaces to Extra"));
+    try expectEqual(1, addButtons(t));
+    app.escape();
+
+    // Failed sub-space linking surfaces its notice on the Space overview screen.
+    try app.clickLabel("Create or join");
+    try app.click("New sub-space in this Space");
+    ws.create.name.set("Detached");
+    app.frame();
+    app.hub.fault = .{ .match = "m.space.child", .status = "403 Forbidden", .body = "{\"errcode\":\"M_FORBIDDEN\"}" };
+    try app.click("Create sub-space");
+    try app.waitText("Could not add this Space to its parent Space: not allowed. Add it from the menu of the Space.");
+}
+
+test "deep sub-space chain past eight levels prevents cycles in both Create and RoomMenu, and RoomMenu can unlink" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    const ids = [_]Text{
+        "!s0:matrix.test", "!s1:matrix.test", "!s2:matrix.test", "!s3:matrix.test", "!s4:matrix.test",
+        "!s5:matrix.test", "!s6:matrix.test", "!s7:matrix.test", "!s8:matrix.test", "!s9:matrix.test",
+    };
+    const names = [_]Text{
+        "{\"name\":\"Chain0\"}", "{\"name\":\"Chain1\"}", "{\"name\":\"Chain2\"}", "{\"name\":\"Chain3\"}", "{\"name\":\"Chain4\"}",
+        "{\"name\":\"Chain5\"}", "{\"name\":\"Chain6\"}", "{\"name\":\"Chain7\"}", "{\"name\":\"Chain8\"}", "{\"name\":\"Chain9\"}",
+    };
+    for (ids, names, 0..) |id, name, i| {
+        const children: []const Text = if (i + 1 < ids.len) &.{ids[i + 1]} else &.{};
+        try addSpaceWith(&app, id, name, children);
+    }
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            const spaces = x.state.workspace.worker.rooms.spaces;
+            if (spaces.len != 10) return false;
+            for (spaces) |s| {
+                if (std.mem.eql(u8, s.id, "!s0:matrix.test") and s.children.len == 1) return true;
+            }
+            return false;
+        }
+    }.ready);
+
+    // Depth 9 exceeds Inbox's max_space_depth=8 walk, yet reachesSpace detects the ancestry.
+    const spaces = ws.worker.rooms.spaces;
+    try expect(@import("Inbox.zig").Space.reachesSpace(spaces, ids[0], ids[9]));
+    try expect(!@import("Inbox.zig").Space.reachesSpace(spaces, ids[9], ids[0]));
+
+    // Create.add_spaces on Chain9 must exclude all 9 ancestors (0 eligible Spaces).
+    ws.create.open(&t.ctx, .add_spaces, ids[9]);
+    app.frame();
+    try expect(t.hasText("Add Spaces to Chain9"));
+    try expect(t.hasText("No other Spaces can be added here."));
+    app.escape();
+
+    // RoomMenu.spaces on Chain0 must not offer Chain9 as a parent (would form a 10-node cycle).
+    ws.room_menu.open(&t.ctx, ids[0]);
+    app.frame();
+    try expect(labelled(&app, "Spaces") == null);
+    app.escape();
+
+    // RoomMenu.spaces on Chain1 offers removing it from Chain0 and sends an empty m.space.child.
+    ws.room_menu.open(&t.ctx, ids[1]);
+    app.frame();
+    try app.click("Spaces");
+    try expect(labelled(&app, "Remove from Chain0") != null);
+    try expect(labelled(&app, "Add to Chain9") == null);
+    try app.click("Remove from Chain0");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            return x.hub.count("PUT " ++ rooms_path ++ "%21s0%3Amatrix.test/state/m.space.child/%21s1%3Amatrix.test") == 1;
+        }
+    }.ready);
+}
+
+test "sub-space categories support keyboard fold skipping, unread rollups, empty categories, shared rooms, persisted folds and second-parent back navigation" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    const parent_a = "!parenta:matrix.test";
+    const parent_b = "!parentb:matrix.test";
+    const team_space = "!team:matrix.test";
+    const cda_space = "!cda:matrix.test";
+    const empty_space = "!archive:matrix.test";
+    const deep_space = "!deep:matrix.test";
+    const board_room = "!board:matrix.test";
+
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        try app.hub.rooms.append(app.hub.arena.allocator(), .{ .id = board_room, .encrypted = false, .members = &.{alice} });
+    }
+    try app.hub.setState(board_room, "m.room.create", "", alice, "{\"room_version\":\"11\"}");
+    try app.hub.setState(board_room, "m.room.member", alice, alice, "{\"membership\":\"join\"}");
+    try app.hub.setState(board_room, "m.room.name", "", alice, "{\"name\":\"Board\"}");
+    try app.hub.setState(room, "m.room.name", "", alice, "{\"name\":\"Lobby\"}");
+    try app.hub.setState(other, "m.room.name", "", alice, "{\"name\":\"Chat\"}");
+
+    // Shared room `other` ("Chat") is in both Team and CDA; Team owns it first so it appears once.
+    try addSpaceWith(&app, deep_space, "{\"name\":\"Deep\"}", &.{});
+    try addSpaceWith(&app, team_space, "{\"name\":\"Team\"}", &.{ other, deep_space });
+    try addSpaceWith(&app, cda_space, "{\"name\":\"CDA\"}", &.{ other, board_room });
+    try addSpaceWith(&app, empty_space, "{\"name\":\"Archive\"}", &.{});
+    try addSpaceWith(&app, parent_a, "{\"name\":\"ParentA\"}", &.{});
+    try addSpaceWith(&app, parent_b, "{\"name\":\"ParentB\"}", &.{team_space});
+    try app.hub.setState(parent_a, "m.space.child", room, alice, "{\"via\":[\"matrix.test\"],\"order\":\"a\"}");
+    try app.hub.setState(parent_a, "m.space.child", team_space, alice, "{\"via\":[\"matrix.test\"],\"order\":\"b\"}");
+    try app.hub.setState(parent_a, "m.space.child", cda_space, alice, "{\"via\":[\"matrix.test\"],\"order\":\"c\"}");
+    try app.hub.setState(parent_a, "m.space.child", empty_space, alice, "{\"via\":[\"matrix.test\"],\"order\":\"d\"}");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            if (x.state.workspace.worker.rooms.spaces.len != 6) return false;
+            for (x.state.workspace.worker.rooms.spaces) |s| {
+                if (std.mem.eql(u8, s.id, "!parenta:matrix.test") and s.children.len == 4 and s.reachable.len >= 7) return true;
+            }
+            return false;
+        }
+    }.ready);
+
+    // Open ParentA: shared room Chat appears once (under Team), empty Archive shows "No rooms yet".
+    try app.clickLabel("ParentA");
+    try expect(labelled(&app, "Fold Team, 1") != null);
+    try expect(labelled(&app, "Fold CDA, 1") != null);
+    try expect(labelled(&app, "Fold Archive, 0") != null);
+    try expect(t.hasText("No rooms yet"));
+    var chat_count: usize = 0;
+    for (t.ctx.nodes.items) |node| {
+        if (node.content == .text and std.mem.eql(u8, node.content.text.str, "Chat")) {
+            if (t.ctx.rects.get(node.id)) |r| if (r.x < 330) {
+                chat_count += 1;
+            };
+        }
+    }
+    try expectEqual(1, chat_count);
+
+    // While filtering, empty Archive disappears and Team heading does not advertise a Fold button.
+    ws.query.set("Chat");
+    app.frame();
+    try expect(labelled(&app, "Fold Team, 1") == null);
+    try expect(labelled(&app, "Team, 1") != null);
+    try expect(labelled(&app, "Fold Archive, 0") == null and labelled(&app, "Archive, 0") == null);
+    ws.query.set("");
+    app.frame();
+
+    // Fold Team and verify fold persists through settings round-trip (choices/valid/choose).
+    try app.clickLabel("Fold Team, 1");
+    try expect(ws.settings.sections.isFoldedSubSpace(team_space));
+    const saved = ws.settings.choices();
+    ws.settings.choose(saved);
+    app.frame();
+    try expect(ws.settings.sections.isFoldedSubSpace(team_space));
+
+    // Deliver unread messages into Chat while Team is folded: folded heading exposes rollup.
+    ws.pending_select = try std.heap.c_allocator.dupe(u8, room);
+    app.frame();
+    app.frame();
+    app.hub.unread = .{ .room = other, .count = 2 };
+    try app.hub.receiveMessage(other, bob, "{\"msgtype\":\"m.text\",\"body\":\"news in team\"}");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            for (x.state.workspace.worker.rooms.items) |r| {
+                if (std.mem.eql(u8, r.id, other) and r.notification_count == 2) return true;
+            }
+            return false;
+        }
+    }.ready);
+    app.frame();
+    try expect(labelled(&app, "Show Team, 1, 2 new") != null);
+    try expect(t.hasText("2 new"));
+
+    // Alt+Down from Lobby skips folded Team's Chat and jumps to Board; Alt+Shift+Down jumps to unread Chat.
+    _ = t.shortcut(.{ .key = ui.Shortcut.down, .alt = true });
+    app.frame();
+    app.frame();
+    try expectEqualStrings(board_room, ws.selected.?);
+    _ = t.shortcut(.{ .key = ui.Shortcut.down, .alt = true, .shift = true });
+    app.frame();
+    app.frame();
+    try expectEqualStrings(other, ws.selected.?);
+
+    // Switching parents directly must clear prior trail: ParentA -> Team -> ParentB -> Team -> Back goes to ParentB.
+    const team_in_a = labelled(&app, "Show Team, 1, 2 new") orelse labelled(&app, "Show Team, 1") orelse return error.MissingSubSpace;
+    t.secondaryClick(team_in_a.x + 5, team_in_a.y + 5);
+    app.frame();
+    try app.click("Open");
+    try expectEqualStrings(team_space, ws.space_id.?);
+    try expect(labelled(&app, "Back to ParentA") != null);
+
+    // Nested back navigation: switch directly to ParentB, then Team -> Deep -> Back to Team still remembers Back to ParentB.
+    try app.clickLabel("ParentB");
+    try expectEqualStrings(parent_b, ws.space_id.?);
+    const team_in_b = labelled(&app, "Show Team, 1, 2 new") orelse labelled(&app, "Show Team, 1") orelse return error.MissingSubSpace;
+    t.secondaryClick(team_in_b.x + 5, team_in_b.y + 5);
+    app.frame();
+    try app.click("Open");
+    try expectEqualStrings(team_space, ws.space_id.?);
+    try expect(labelled(&app, "Back to ParentB") != null);
+    try expect(labelled(&app, "Back to ParentA") == null);
+    const deep_in_team = labelled(&app, "Fold Deep, 0") orelse return error.MissingSubSpace;
+    t.secondaryClick(deep_in_team.x + 5, deep_in_team.y + 5);
+    app.frame();
+    try app.click("Open");
+    try expectEqualStrings(deep_space, ws.space_id.?);
+    try expect(labelled(&app, "Back to Team") != null);
+    try app.clickLabel("Back to Team");
+    try expectEqualStrings(team_space, ws.space_id.?);
+    try expect(labelled(&app, "Back to ParentB") != null);
+    try expect(labelled(&app, "Back to ParentA") == null);
+    try app.clickLabel("Back to ParentB");
+    try expectEqualStrings(parent_b, ws.space_id.?);
+    try expect(labelled(&app, "Back to Team") == null);
+
+    // If ParentB unlinks Team while navigated from ParentB, parentSpace validates and falls back to ParentA.
+    const team_in_b2 = labelled(&app, "Show Team, 1, 2 new") orelse labelled(&app, "Show Team, 1") orelse return error.MissingSubSpace;
+    t.secondaryClick(team_in_b2.x + 5, team_in_b2.y + 5);
+    app.frame();
+    try app.click("Open");
+    try expect(labelled(&app, "Back to ParentB") != null);
+    try app.hub.setState(parent_b, "m.space.child", team_space, alice, "{}");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            for (x.state.workspace.worker.rooms.spaces) |s| {
+                if (std.mem.eql(u8, s.id, "!parentb:matrix.test") and s.children.len == 0) return true;
+            }
+            return false;
+        }
+    }.ready);
+    app.frame();
+    try expect(labelled(&app, "Back to ParentA") != null);
+}

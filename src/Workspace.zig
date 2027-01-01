@@ -403,6 +403,8 @@ main_view: MainView = .timeline,
 room_filter: RoomFilter = .all,
 /// The Space that filters the room list. Null is Home.
 space_id: ?[]u8 = null,
+/// Parent Spaces navigated through to reach `space_id` (most recent last).
+space_trail: std.ArrayList([]u8) = .empty,
 /// The room that was last open in each Space.
 last_space_room: std.StringHashMapUnmanaged([]u8) = .empty,
 side_panel_open: bool = false,
@@ -1518,6 +1520,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     if (self.awaited) |id| gpa.free(id);
     if (self.selected) |id| gpa.free(id);
     if (self.space_id) |id| gpa.free(id);
+    self.clearSpaceTrail();
+    self.space_trail.deinit(gpa);
     var last_iter = self.last_space_room.iterator();
     while (last_iter.next()) |entry| {
         gpa.free(entry.key_ptr.*);
@@ -1682,9 +1686,51 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
     self.moderation.roomChanged();
 }
 
+fn clearSpaceTrail(self: *Workspace) void {
+    for (self.space_trail.items) |id| gpa.free(id);
+    self.space_trail.clearRetainingCapacity();
+}
+
+const SpaceNav = enum { navigate, back };
+
 /// Filters the room list to a Space, or to nothing for Home. A listing in flight is forgotten.
 fn selectSpace(self: *Workspace, id: ?Text) void {
+    self.selectSpaceMode(id, .navigate);
+}
+
+fn selectSpaceMode(self: *Workspace, id: ?Text, mode: SpaceNav) void {
     const next = if (id) |key| gpa.dupe(u8, key) catch return else null;
+    if (next) |new_id| {
+        switch (mode) {
+            .back => {
+                if (self.space_trail.items.len > 0 and std.mem.eql(u8, self.space_trail.items[self.space_trail.items.len - 1], new_id)) {
+                    gpa.free(self.space_trail.pop().?);
+                } else self.clearSpaceTrail();
+            },
+            .navigate => {
+                const is_child = if (self.space_id) |prev| blk: {
+                    if (std.mem.eql(u8, prev, new_id)) break :blk false;
+                    const current = findSpace(self.worker.rooms.spaces, prev) orelse break :blk false;
+                    if (!current.lists(new_id)) break :blk false;
+                    if (findSpace(self.worker.rooms.spaces, new_id)) |target| {
+                        if (target.top_level) break :blk false;
+                    }
+                    break :blk true;
+                } else false;
+                if (is_child) {
+                    const prev = self.space_id.?;
+                    if (self.space_trail.items.len >= 32) gpa.free(self.space_trail.orderedRemove(0));
+                    if (self.space_trail.append(gpa, prev)) |_| {
+                        self.space_id = next;
+                        self.room_filter = .all;
+                        self.spaces.leave();
+                        if (self.action_notice) |notice| if (notice.seen and notice.place == .spaces) self.clearNotice();
+                        return;
+                    } else |_| {}
+                } else self.clearSpaceTrail();
+            },
+        }
+    } else self.clearSpaceTrail();
     if (self.space_id) |old| gpa.free(old);
     self.space_id = next;
     if (next != null) self.room_filter = .all;
@@ -2150,10 +2196,69 @@ pub fn initial(name: Text) Text {
 
 /// The rooms that the list shows, in its order, also those of folded sections. They point into `rooms`.
 pub fn listed(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, space: ?Inbox.Space) []const *const Inbox.Room {
-    return self.listedAlloc(a, rooms, space) catch &.{};
+    return self.listedWithSpaces(a, rooms, self.worker.rooms.spaces, space);
 }
 
-fn listedAlloc(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, space: ?Inbox.Space) ![]const *const Inbox.Room {
+fn listedWithSpaces(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, spaces: []const Inbox.Space, space: ?Inbox.Space) []const *const Inbox.Room {
+    return self.listedAlloc(a, rooms, spaces, space) catch &.{};
+}
+
+/// Direct joined child sub-spaces of `space`, in its `m.space.child` order.
+fn childSubSpaces(a: std.mem.Allocator, spaces: []const Inbox.Space, space: ?Inbox.Space) []const Inbox.Space {
+    const parent = space orelse return &.{};
+    const Item = struct { space: Inbox.Space, order: ?Text, index: usize };
+    var found: std.ArrayList(Item) = .empty;
+    for (spaces, 0..) |sub, index| {
+        if (std.mem.eql(u8, sub.id, parent.id)) continue;
+        const link = parent.child(sub.id) orelse continue;
+        found.append(a, .{ .space = sub, .order = link.order, .index = index }) catch return &.{};
+    }
+    if (found.items.len == 0) return &.{};
+    std.mem.sortUnstable(Item, found.items, {}, struct {
+        fn less(_: void, x: Item, y: Item) bool {
+            return switch (Inbox.SpaceChildren.compare(x.order, y.order)) {
+                .lt => true,
+                .gt => false,
+                .eq => x.index < y.index,
+            };
+        }
+    }.less);
+    const out = a.alloc(Inbox.Space, found.items.len) catch return &.{};
+    for (out, found.items) |*dst, item| dst.* = item.space;
+    return out;
+}
+
+/// A joined parent Space of `space` when `space` is a sub-space, preferring the parent navigated
+/// from when that link still exists.
+fn parentSpace(self: *const Workspace, spaces: []const Inbox.Space, space: Inbox.Space) ?Inbox.Space {
+    if (space.top_level) return null;
+    if (self.space_trail.items.len > 0) {
+        const origin_id = self.space_trail.items[self.space_trail.items.len - 1];
+        if (!std.mem.eql(u8, origin_id, space.id)) if (findSpace(spaces, origin_id)) |origin| {
+            if (origin.lists(space.id)) return origin;
+        };
+    }
+    var first: ?Inbox.Space = null;
+    for (spaces) |other| {
+        if (std.mem.eql(u8, other.id, space.id) or !other.lists(space.id)) continue;
+        if (other.top_level) return other;
+        if (first == null) first = other;
+    }
+    return first;
+}
+
+/// Index in `subspaces` that groups `room` in the sidebar, or null if `room` stays in its own section.
+fn subSpaceOwner(room: Inbox.Room, space: Inbox.Space, subspaces: []const Inbox.Space) ?usize {
+    if (subspaces.len == 0 or Section.of(room).kind != .rooms) return null;
+    if (space.lists(room.id)) return null;
+    for (subspaces, 0..) |sub, idx| {
+        if (sub.contains(room.id)) return idx;
+    }
+    return null;
+}
+
+fn listedAlloc(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room, spaces: []const Inbox.Space, space: ?Inbox.Space) ![]const *const Inbox.Room {
+    const subspaces = childSubSpaces(a, spaces, space);
     // What the open Space reaches, with the place it gives to its own children.
     var places: std.StringHashMapUnmanaged(?Text) = .empty;
     defer places.deinit(a);
@@ -2174,11 +2279,19 @@ fn listedAlloc(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room
         const place: ?Text = if (space != null) places.get(room.id) orelse continue else null;
         if (!matchesFilter(room, self.room_filter, search)) continue;
         const section: Section = .of(room.*);
+        const sub_idx = if (space) |s| subSpaceOwner(room.*, s, subspaces) else null;
+        const order: ?Text = if (room.favourite)
+            // The favourites are the user's own, so they stay as they are.
+            null
+        else if (sub_idx) |idx|
+            if (subspaces[idx].child(room.id)) |link| link.order else null
+        else
+            place;
         list.appendAssumeCapacity(.{
             .index = index,
             .section = section,
-            // The favourites are the user's own, so they stay as they are.
-            .order = if (room.favourite) null else place,
+            .subspace = sub_idx,
+            .order = order,
         });
     }
     const own = self.ownSections(a);
@@ -2187,12 +2300,22 @@ fn listedAlloc(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room
     var end: usize = 0;
     for (self.settings.sections.all()) |kind| {
         const start = end;
-        for (list.items) |item| if (item.section.kind == kind) {
+        for (list.items) |item| if (item.section.kind == kind and (kind != .rooms or item.subspace == null)) {
             sorted[end] = item;
             end += 1;
         };
         // The rooms come sorted by name, which is all that the others need.
         if (kind == .custom or space != null) std.mem.sortUnstable(Listed, sorted[start..end], own, Listed.isBefore);
+        if (kind == .rooms and subspaces.len > 0) {
+            for (0..subspaces.len) |sub_idx| {
+                const sub_start = end;
+                for (list.items) |item| if (item.section.kind == .rooms and item.subspace == sub_idx) {
+                    sorted[end] = item;
+                    end += 1;
+                };
+                std.mem.sortUnstable(Listed, sorted[sub_start..end], own, Listed.isBefore);
+            }
+        }
     }
     const shown = try a.alloc(*const Inbox.Room, sorted.len);
     for (shown, sorted) |*room, item| room.* = &rooms[item.index];
@@ -2203,7 +2326,9 @@ fn listedAlloc(self: *Workspace, a: std.mem.Allocator, rooms: []const Inbox.Room
 const Listed = struct {
     index: usize,
     section: Section,
-    /// Its place in the open Space.
+    /// Index into `childSubSpaces` when grouped under a sub-space, or null otherwise.
+    subspace: ?usize = null,
+    /// Its place in the open Space or sub-space.
     order: ?Text,
 
     /// For two of the same kind of section.
@@ -2229,6 +2354,15 @@ fn isFiltered(self: *const Workspace) bool {
 /// Whether the rooms of the section are out of sight. What a filter found never is.
 fn isFolded(self: *const Workspace, section: Section) bool {
     return !self.isFiltered() and self.settings.sections.isFolded(section);
+}
+
+fn isFoldedSubSpace(self: *const Workspace, id: Text) bool {
+    return !self.isFiltered() and self.settings.sections.isFoldedSubSpace(id);
+}
+
+fn isRoomFolded(self: *const Workspace, room: Inbox.Room, space: ?Inbox.Space, subspaces: []const Inbox.Space) bool {
+    if (space) |s| if (subSpaceOwner(room, s, subspaces)) |idx| return self.isFoldedSubSpace(subspaces[idx].id);
+    return self.isFolded(.of(room));
 }
 
 fn matchesFilter(room: *const Inbox.Room, filter: RoomFilter, search: Text) bool {
@@ -2346,7 +2480,10 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         if (made != .other) {
             var buffer: [256]u8 = undefined;
             switch (made) {
-                .unlinked => |failed| self.setNotice(.ofRoom(failed.room), .failed, self.locale().bufPrint(&buffer, "Could not add this room to its Space: {s}. Add it from the menu of the Space.", .{self.tr(failed.kind.text())}) catch self.t("Could not add this room to its Space.")),
+                .unlinked => |failed| if (failed.is_space)
+                    self.setNotice(.spaces, .failed, self.locale().bufPrint(&buffer, "Could not add this Space to its parent Space: {s}. Add it from the menu of the Space.", .{self.tr(failed.kind.text())}) catch self.t("Could not add this Space to its parent Space."))
+                else
+                    self.setNotice(.ofRoom(failed.room), .failed, self.locale().bufPrint(&buffer, "Could not add this room to its Space: {s}. Add it from the menu of the Space.", .{self.tr(failed.kind.text())}) catch self.t("Could not add this room to its Space.")),
                 .without_picture => |kind| self.setNotice(.spaces, .failed, self.locale().bufPrint(&buffer, "Could not set the new picture: {s}. Try again in the settings.", .{self.tr(kind.text())}) catch self.t("Could not set the new picture.")),
                 else => {},
             }
@@ -3082,7 +3219,7 @@ fn pressKey(self: *Workspace, c: *ui.Context, key: Text, action: shortcuts.Actio
 }
 
 /// Alt+Up and Alt+Down go through the rooms of the list, with Shift only through those with something new.
-fn stepRoom(self: *Workspace, c: *ui.Context, all: []const Inbox.Room, space: ?Inbox.Space) void {
+fn stepRoom(self: *Workspace, c: *ui.Context, all: []const Inbox.Room, spaces: []const Inbox.Space, space: ?Inbox.Space) void {
     const Step = struct { key: u21, back: bool, unread: bool };
     const step = for ([_]Step{
         .{ .key = ui.Shortcut.up, .back = true, .unread = false },
@@ -3092,7 +3229,8 @@ fn stepRoom(self: *Workspace, c: *ui.Context, all: []const Inbox.Room, space: ?I
     }) |step| {
         if (c.shortcut(.{ .key = step.key, .alt = true, .shift = step.unread })) break step;
     } else return;
-    const rooms = self.listed(c.alloc(), all, space);
+    const subspaces = childSubSpaces(c.alloc(), spaces, space);
+    const rooms = self.listedWithSpaces(c.alloc(), all, spaces, space);
     if (rooms.len == 0) return;
     // The open room may not be in the list, and then it starts at its first or last one.
     const current = for (rooms, 0..) |room, i| {
@@ -3103,7 +3241,7 @@ fn stepRoom(self: *Workspace, c: *ui.Context, all: []const Inbox.Room, space: ?I
         if (std.mem.eql(u8, self.selected orelse "", room.id)) continue;
         if (step.unread and !room.isUnread()) continue;
         // What is new is worth going to where the list does not show it.
-        if (!step.unread and self.isFolded(.of(room.*))) continue;
+        if (!step.unread and self.isRoomFolded(room.*, space, subspaces)) continue;
         self.queueSelect(room.id);
         self.show_room = true;
         self.main_view = .timeline;
@@ -3175,6 +3313,8 @@ fn keptRows(self: *const Workspace, c: *ui.Context, shown: []const *const Inbox.
 /// A section as the list has it now.
 const Part = struct {
     section: Section,
+    /// When set, this part is a joined child sub-space category under the open Space.
+    subspace: ?Inbox.Space = null,
     rooms: []const *const Inbox.Room,
     /// Of the rows that show.
     heights: []const f32,
@@ -3229,7 +3369,7 @@ fn scrollForDrag(self: *Workspace, c: *ui.Context, list: ui.Div, parts: []const 
 }
 
 /// Every part of the room list that is there now, in order, each with its rooms.
-fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.Div, rooms: []const Inbox.Room, shown: []const *const Inbox.Room, space: ?Inbox.Space, is_live: bool) void {
+fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.Div, rooms: []const Inbox.Room, spaces: []const Inbox.Space, shown: []const *const Inbox.Room, space: ?Inbox.Space, is_live: bool) void {
     const tk = sys.tokens;
     const can_drag = is_live and self.worker.ready;
     const active = if (can_drag) ui.dragging(c) else null;
@@ -3239,6 +3379,7 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     // Without a filter, sections are there without a room too, also while there is no connection, or the
     // rows would move under the pointer once it is there.
     const is_whole = is_live and !self.isFiltered();
+    const subspaces = childSubSpaces(c.alloc(), spaces, space);
     const tags = Sections.customTags(c.alloc(), rooms, &self.settings.sections, self.ownSections(c.alloc())) catch &.{};
     var parts: std.ArrayList(Part) = .empty;
     const heights = c.alloc().alloc(f32, shown.len) catch return;
@@ -3259,37 +3400,59 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     const above = heightAbove(c, list);
     var y = above orelse 0;
     var next: usize = 0;
-    for (self.settings.sections.all()) |kind| for (if (kind == .custom) tags else &[_]Text{""}) |tag| {
-        const section: Section = .{ .kind = kind, .tag = tag };
-        const first = next;
-        while (next < shown.len and Section.of(shown[next].*).eql(section)) next += 1;
-        const fits = if (dragged) |what| what.fits(section) else false;
-        // Also in a Space, or a section that was just made there would not show. Chats are in none.
-        const stays = switch (kind) {
-            .rooms => is_whole,
-            .direct => is_whole and space == null,
-            .custom => is_whole and (self.settings.sections.isCreated(tag) or Inbox.ElementSections.isTag(tag)),
-            .favourites, .low_priority => is_whole,
-        };
-        const is_empty = next == first;
-        if (is_empty and !stays and !(fits and dragged.? == .room)) continue;
-        const is_folded = self.isFolded(section);
-        parts.append(c.alloc(), .{
-            .section = section,
-            .rooms = shown[first..next],
-            .heights = if (is_folded) &.{} else heights[first..next],
-            // The whole list says so itself if it has no room.
-            .hint = if (!is_empty or !stays or is_folded) null else switch (kind) {
-                .custom, .favourites, .low_priority => if (can_drag) sys.t("No rooms yet. Drag one here.") else sys.t("No rooms yet"),
-                .direct => if (shown.len > 0) sys.t("No direct messages yet") else null,
-                .rooms => if (shown.len > 0) sys.t("No rooms yet") else null,
-            },
-            .y = y,
-            .fits = fits,
-            .is_passing = is_empty and !stays,
-        }) catch return;
-        y += parts.items[parts.items.len - 1].height() + list_gap;
-    };
+    for (self.settings.sections.all()) |kind| {
+        for (if (kind == .custom) tags else &[_]Text{""}) |tag| {
+            const section: Section = .{ .kind = kind, .tag = tag };
+            const first = next;
+            while (next < shown.len and Section.of(shown[next].*).eql(section) and (kind != .rooms or space == null or subSpaceOwner(shown[next].*, space.?, subspaces) == null)) next += 1;
+            const fits = if (dragged) |what| what.fits(section) else false;
+            // Also in a Space, or a section that was just made there would not show. Chats are in none.
+            const stays = switch (kind) {
+                .rooms => is_whole and subspaces.len == 0,
+                .direct => is_whole and space == null,
+                .custom => is_whole and (self.settings.sections.isCreated(tag) or Inbox.ElementSections.isTag(tag)),
+                .favourites, .low_priority => is_whole,
+            };
+            const is_empty = next == first;
+            if (is_empty and !stays and !(fits and dragged.? == .room)) continue;
+            const is_folded = self.isFolded(section);
+            parts.append(c.alloc(), .{
+                .section = section,
+                .rooms = shown[first..next],
+                .heights = if (is_folded) &.{} else heights[first..next],
+                // The whole list says so itself if it has no room.
+                .hint = if (!is_empty or !stays or is_folded) null else switch (kind) {
+                    .custom, .favourites, .low_priority => if (can_drag) sys.t("No rooms yet. Drag one here.") else sys.t("No rooms yet"),
+                    .direct => if (shown.len > 0) sys.t("No direct messages yet") else null,
+                    .rooms => if (shown.len > 0) sys.t("No rooms yet") else null,
+                },
+                .y = y,
+                .fits = fits,
+                .is_passing = is_empty and !stays,
+            }) catch return;
+            y += parts.items[parts.items.len - 1].height() + list_gap;
+        }
+        if (kind == .rooms and space != null and subspaces.len > 0) {
+            for (subspaces, 0..) |sub, sub_idx| {
+                const sub_first = next;
+                while (next < shown.len and Section.of(shown[next].*).kind == .rooms and subSpaceOwner(shown[next].*, space.?, subspaces) == sub_idx) next += 1;
+                const sub_empty = next == sub_first;
+                if (sub_empty and !is_whole) continue;
+                const sub_folded = self.isFoldedSubSpace(sub.id);
+                parts.append(c.alloc(), .{
+                    .section = .{ .kind = .rooms },
+                    .subspace = sub,
+                    .rooms = shown[sub_first..next],
+                    .heights = if (sub_folded) &.{} else heights[sub_first..next],
+                    .hint = if (!sub_empty or sub_folded) null else sys.t("No rooms yet"),
+                    .y = y,
+                    .fits = false,
+                    .is_passing = false,
+                }) catch return;
+                y += parts.items[parts.items.len - 1].height() + list_gap;
+            }
+        }
+    }
     self.scrollForDrag(c, list, parts.items, y, if (dragged != null) active else null, dragged != null);
     const scrolled = c.scroll.get(list.id()) orelse 0;
     // Layout keeps the offset within the list, which can be shorter than in the last frame.
@@ -3300,7 +3463,7 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
     var first: usize = 0;
     for (parts.items) |part| {
         const section = part.section;
-        ui.key(c, c.print("section-box:{t}:{s}", .{ section.kind, section.tag }));
+        if (part.subspace) |sub| ui.key(c, c.print("subspace-box:{s}", .{sub.id})) else ui.key(c, c.print("section-box:{t}:{s}", .{ section.kind, section.tag }));
         const box = ui.div(c).column().wFull().gap(list_gap);
         defer box.end();
         if (part.fits and list_rect.contains(c.input.mouse)) {
@@ -3308,7 +3471,7 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
             // Up to the next one, so that no place between them takes nothing.
             if (c.input.mouse.y >= top and c.input.mouse.y < top + part.height() + list_gap) target = part;
         }
-        self.viewSection(c, sys, section, part.rooms, is_live);
+        if (part.subspace) |sub| self.viewSubSpaceSection(c, sys, sub, part.rooms, is_live) else self.viewSection(c, sys, section, part.rooms, is_live);
         if (part.hint) |hint| {
             const line = ui.div(c).row().wFull().h(Part.hint_height).px(20).itemsCenter();
             ui.text(c, hint, .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
@@ -3610,6 +3773,64 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
     }
 }
 
+/// The heading of a joined child sub-space category in the room list, which folds its rooms.
+fn viewSubSpaceSection(self: *Workspace, c: *ui.Context, sys: design.System, sub: Inbox.Space, rooms: []const *const Inbox.Room, is_live: bool) void {
+    const tk = sys.tokens;
+    const is_filtered = self.isFiltered();
+    const is_folded = self.isFoldedSubSpace(sub.id);
+    const title = design.clip(sub.title);
+    ui.key(c, c.print("subspace:{s}", .{sub.id}));
+    const row = ui.div(c).row().wFull().h(heading_height).itemsCenter().gap(6);
+    defer {
+        row.end();
+        if (is_live) if (ContextMenu.asked(c, row)) |at| self.openRoomMenu(c, sub.id, at);
+    }
+    {
+        var unread: u64 = 0;
+        var mentions: u64 = 0;
+        var marked = false;
+        if (is_folded) for (rooms) |room| {
+            marked = marked or room.marked_unread;
+            unread += room.notification_count;
+            mentions += room.highlight_count;
+        };
+        var heading = ui.div(c).row().grow().minW(0).h(24).px(4).itemsCenter().gap(4).rounded(sys.radius);
+        if (!is_filtered) {
+            heading = heading.control();
+            if (ui.dragging(c) == null) _ = heading.hover(tk.surface_high);
+        }
+        defer heading.end();
+        if (is_filtered) {
+            ui.access.describe(c, heading.index, .{ .role = .static_text, .label = c.print("{s}, {d}", .{ title, rooms.len }), .header = true, .level = 3 });
+        } else {
+            const rollup: Text = if (!is_folded)
+                ""
+            else if (mentions > 0)
+                sys.count(c, mentions, ", 1 mention", ", {d} mentions")
+            else if (unread > 0)
+                sys.count(c, unread, ", 1 new", ", {d} new")
+            else if (marked)
+                sys.t(", Marked as unread")
+            else
+                "";
+            ui.access.describe(c, heading.index, .{ .role = .button, .label = c.print("{s} {s}, {d}{s}", .{ if (is_folded) sys.t("Show") else sys.t("Fold"), title, rooms.len, rollup }) });
+        }
+        design.icon(c, if (is_folded) .chevron_right else .chevron_down, 12, tk.on_surface_variant);
+        ui.text(c, title, .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant, .truncate = .ellipsis });
+        ui.text(c, c.print("{d}", .{rooms.len}), .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+        if (is_folded) {
+            if (mentions > 0) design.badge(c, sys, c.print("@{d}", .{mentions}), tk.mention, tk.on_mention, null) else if (unread > 0) design.badge(c, sys, sys.fmt(c, "{d} new", .{unread}), tk.surface_highest, sys.theme.text, null) else if (marked) design.unreadDot(c, sys);
+        }
+        if (!is_filtered and c.interact(heading.index, .{ .focusable = true }).clicked) {
+            self.settings.sections.toggleSubSpace(sub.id);
+            c.changed = true;
+        }
+    }
+    if (is_live and sub.can_add) {
+        if (design.iconButton(c, "sb-sub-new-room", .plus, false, sys, sys.fmt(c, "New room in {s}", .{title}))) self.create.open(c, .room, sub.id);
+    }
+}
+
 /// `at` is null for the button that was just used.
 fn openRoomMenu(self: *Workspace, c: *ui.Context, id: Text, at: ?ui.Rect) void {
     if (!self.worker.ready) return;
@@ -3814,12 +4035,14 @@ fn sectionOwner(c: *ui.Context, section: Section) Text {
 
 /// What can be made here, for a right-click beside the rooms.
 fn viewEmptyMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room, space: ?Inbox.Space, is_live: bool) void {
-    const Choice = enum { message, room, add_room, section, space, join, explore, read, filters };
+    const Choice = enum { message, room, subspace, add_room, add_space, section, space, join, explore, read, filters };
     const can_add = if (space) |s| s.can_add else false;
     const offers = [_]struct { bool, Choice, design.MenuEntry }{
         .{ is_live, .message, .{ .label = sys.t("New message"), .icon = .message_plus } },
         .{ true, .room, .{ .label = if (can_add) sys.t("New room in this Space") else sys.t("New room"), .icon = .plus } },
+        .{ can_add, .subspace, .{ .label = sys.t("New sub-space in this Space"), .icon = .spaces } },
         .{ can_add, .add_room, .{ .label = sys.t("Add an existing room"), .icon = .link } },
+        .{ can_add, .add_space, .{ .label = sys.t("Add an existing Space"), .icon = .link } },
         .{ is_live, .section, .{ .label = sys.t("New section…"), .icon = .folder } },
         .{ true, .space, .{ .label = sys.t("New Space"), .icon = .spaces } },
         .{ true, .join, .{ .label = sys.t("Join a room by address"), .icon = .link, .apart = true } },
@@ -3839,7 +4062,9 @@ fn viewEmptyMenu(self: *Workspace, c: *ui.Context, sys: design.System, rooms: []
     switch (choices[chosen]) {
         .message => self.new_message.open(c, ""),
         .room => self.create.open(c, .room, if (can_add) space.?.id else null),
+        .subspace => self.create.open(c, .space, space.?.id),
         .add_room => self.create.open(c, .add_rooms, space.?.id),
+        .add_space => self.create.open(c, .add_spaces, space.?.id),
         .section => self.sections.open(c, null),
         .space => self.create.open(c, .space, null),
         .join => self.create.open(c, .join, null),
@@ -4006,7 +4231,13 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System
         .direct => |on| if (room) |r| self.markDirect(c, r, me, on),
         .notify => |mode| self.setNotifyMode(id, mode, self.herePlace(c)),
         .link => |link| if (self.submitFrom(self.herePlace(c), .{ .link_child = .{ .space_id = link.space, .room_id = id, .linked = link.linked } }) == null) self.setNotice(self.herePlace(c), .failed, sys.t("Could not change the Space.")),
-        .create_room, .add_room => self.create.open(c, if (choice == .create_room) .room else .add_rooms, id),
+        .create_room, .create_space, .add_room, .add_space => self.create.open(c, switch (choice) {
+            .create_room => .room,
+            .create_space => .space,
+            .add_room => .add_rooms,
+            .add_space => .add_spaces,
+            else => unreachable,
+        }, id),
         .invite => self.invite.open(c, id),
         .settings => self.manage(id, .general),
         .export_chat => self.openExport(c, io, id),
@@ -4025,8 +4256,10 @@ fn viewCreateMenu(self: *Workspace, c: *ui.Context, sys: design.System, space: ?
         .message => self.new_message.open(c, ""),
         .room, .call => |kind| self.create.open(c, if (kind == .room) .room else .call, if (space) |s| if (s.can_add) s.id else null else null),
         .space => self.create.open(c, .space, null),
+        .subspace => self.create.open(c, .space, space.?.id),
         .join => self.create.open(c, .join, null),
         .add_room => self.create.open(c, .add_rooms, space.?.id),
+        .add_space => self.create.open(c, .add_spaces, space.?.id),
         .invite => self.invite.open(c, space.?.id),
         .explore => {
             if (space != null) self.selectSpace(null);
@@ -4084,7 +4317,11 @@ fn goToRoom(self: *Workspace, id: Text) void {
 /// Goes to the room that was last open in the Space, or stays in the open one if it is in there too.
 /// Without either, the page of the Space is where to choose one.
 fn openSpace(self: *Workspace, rooms: []const Inbox.Room, space: Inbox.Space) void {
-    if (!std.mem.eql(u8, self.space_id orelse "", space.id)) self.selectSpace(space.id);
+    self.openSpaceMode(rooms, space, .navigate);
+}
+
+fn openSpaceMode(self: *Workspace, rooms: []const Inbox.Room, space: Inbox.Space, mode: SpaceNav) void {
+    if (!std.mem.eql(u8, self.space_id orelse "", space.id)) self.selectSpaceMode(space.id, mode);
     self.room_filter = .all;
     for ([_]?Text{ self.last_space_room.get(space.id), self.selected }) |candidate| {
         const id = candidate orelse continue;
@@ -5432,7 +5669,7 @@ pub fn view(
         defer gpa.free(id);
         self.showRoom(c, io, id);
     };
-    if (!self.hasDialog() and !self.quick_switcher_open and !self.command_palette_open and self.main_view != .search) self.stepRoom(c, rooms, space);
+    if (!self.hasDialog() and !self.quick_switcher_open and !self.command_palette_open and self.main_view != .search) self.stepRoom(c, rooms, spaces, space);
     const active: ?Inbox.Room = for (rooms) |room| {
         if (std.mem.eql(u8, self.selected orelse "", room.id)) break room;
     } else if (rooms.len > 0) rooms[0] else null;
@@ -6009,6 +6246,9 @@ fn viewPages(
                 if (ContextMenu.asked(c, heading)) |at| self.list_menu.openAt(c, empty_list, at);
             }
             if (space) |selected_space| {
+                if (self.parentSpace(spaces, selected_space)) |parent| {
+                    if (design.iconButton(c, "sb-parent-space", .chevron_left, false, system, system.fmt(c, "Back to {s}", .{design.clip(parent.title)}))) self.openSpaceMode(rooms, parent, .back);
+                }
                 const is_on = self.main_view == .space_overview;
                 const name = ui.div(c).row().grow().minW(0).h(32).px(6).gap(8).itemsCenter().rounded(system.radius).hover(tk.surface_high).control().tooltip(system.t("Space overview"), .{});
                 ui.access.describe(c, name.index, .{ .role = .button, .label = system.t("Space overview"), .selected = is_on });
@@ -6061,9 +6301,10 @@ fn viewPages(
         self.trackScrollId(list.c.node(list.index).id);
         // The rail has the Spaces.
         if (self.invites.view(c, system, self.worker.rooms.invites, &self.avatars, if (compact) .all else .rooms)) |event| self.handleInvite(c, event);
-        const shown = self.listed(c.alloc(), rooms, space);
-        self.viewSections(c, system, list, rooms, shown, space, session != null);
-        if (shown.len == 0) {
+        const subspaces = childSubSpaces(c.alloc(), spaces, space);
+        const shown = self.listedWithSpaces(c.alloc(), rooms, spaces, space);
+        self.viewSections(c, system, list, rooms, spaces, shown, space, session != null);
+        if (shown.len == 0 and (self.isFiltered() or subspaces.len == 0)) {
             if (session != null and space == null and self.room_filter == .direct and self.query.text().len == 0) {
                 const empty = ui.div(c).column().wFull().p(16).itemsCenter().gap(10);
                 ui.text(c, system.t("No direct messages yet"), .{ .size = system.size(.label), .weight = .semibold });

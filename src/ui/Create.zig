@@ -24,6 +24,7 @@ pub const Kind = enum {
     space,
     join,
     add_rooms,
+    add_spaces,
 };
 
 is_open: bool = false,
@@ -45,8 +46,9 @@ running: ?u64 = null,
 failure: ?Failure = null,
 /// The room that opens once the sync delivers it.
 made: ?[]u8 = null,
-/// A new room goes into its Space.
+/// A new room or Space goes into its parent Space.
 linking: ?u64 = null,
+linking_is_space: bool = false,
 /// The file with the picture of a new room or Space, uploaded once that is there.
 picture: ?[]u8 = null,
 /// This system has no dialog to choose one.
@@ -89,7 +91,7 @@ pub fn open(self: *Create, c: *ui.Context, kind: Kind, space: ?Text) void {
         self.section = null;
         for (self.buffers()) |buffer| buffer.set("");
         self.kind = kind;
-        self.access = if ((kind == .room or kind == .call) and space != null) .spaces else .invite;
+        self.access = if ((kind == .room or kind == .call or kind == .space) and space != null) .spaces else .invite;
         self.encrypted = true;
         self.tried = false;
         self.failure = null;
@@ -146,8 +148,8 @@ pub const Completion = union(enum) {
     other,
     /// The caller frees the action.
     handled,
-    /// The new room is there, but not in its Space. The ID lives as long as the action.
-    unlinked: struct { room: Text, kind: Failure },
+    /// The new room or Space is there, but not in its Space. The ID lives as long as the action.
+    unlinked: struct { room: Text, is_space: bool, kind: Failure },
     /// The new room or Space is there, but without the chosen picture.
     without_picture: Failure,
 };
@@ -156,7 +158,7 @@ pub fn complete(self: *Create, worker: *Inbox.Worker, action: *const Inbox.Actio
     const outcome = action.outcome.?;
     if (self.linking == action.id) {
         self.linking = null;
-        return if (outcome == .failed) .{ .unlinked = .{ .room = action.request.link_child.room_id, .kind = outcome.failed.kind } } else .other;
+        return if (outcome == .failed) .{ .unlinked = .{ .room = action.request.link_child.room_id, .is_space = self.linking_is_space, .kind = outcome.failed.kind } } else .other;
     }
     if (self.uploads.remove(action.id)) return if (outcome == .failed) .{ .without_picture = outcome.failed.kind } else .handled;
     if (self.running != action.id) return .other;
@@ -173,9 +175,10 @@ pub fn complete(self: *Create, worker: *Inbox.Worker, action: *const Inbox.Actio
     if (self.made == null) self.is_open = false;
     // Of the two that can go wrong, the link says more: without it the room is hard to find.
     var result: Completion = if (self.sendPicture(worker, id)) .handled else .{ .without_picture = .internal };
-    if (self.kind == .room or self.kind == .call) if (self.space) |space| {
+    if (self.kind == .room or self.kind == .call or self.kind == .space) if (self.space) |space| {
+        self.linking_is_space = self.kind == .space;
         self.linking = worker.submit(.{ .link_child = .{ .space_id = space, .room_id = id, .linked = true } });
-        if (self.linking == null) result = .{ .unlinked = .{ .room = id, .kind = .internal } };
+        if (self.linking == null) result = .{ .unlinked = .{ .room = id, .is_space = self.linking_is_space, .kind = .internal } };
     };
     // A refused one leaves the room among the others, where it can be moved.
     if (self.kind == .room) if (self.section) |tag| {
@@ -220,29 +223,32 @@ pub fn view(self: *Create, c: *ui.Context, sys: design.System, env: Env) void {
         .title = switch (self.kind) {
             .room => if (space) |s| sys.fmt(c, "New room in {s}", .{design.clip(s.title)}) else sys.t("New room"),
             .call => if (space) |s| sys.fmt(c, "New voice and video room in {s}", .{design.clip(s.title)}) else sys.t("New voice and video room"),
-            .space => sys.t("New Space"),
+            .space => if (space) |s| sys.fmt(c, "New sub-space in {s}", .{design.clip(s.title)}) else sys.t("New Space"),
             .join => sys.t("Join a room"),
             .add_rooms => sys.fmt(c, "Add rooms to {s}", .{design.clip(space.?.title)}),
+            .add_spaces => sys.fmt(c, "Add Spaces to {s}", .{design.clip(space.?.title)}),
         },
         .subtitle = switch (self.kind) {
             .room => null,
             .call => sys.t("Its call is always there. Everyone in the room can join it."),
-            .space => sys.t("A Space keeps rooms and people together."),
+            .space => if (space != null) sys.t("Groups rooms inside this Space as a collapsible category.") else sys.t("A Space keeps rooms and people together."),
             .join => sys.t("With the address or the ID that someone gave you."),
             .add_rooms => sys.t("Rooms you are in. Private chats are not listed."),
+            .add_spaces => sys.t("Spaces you are in that can be placed under this Space."),
         },
-        .size = if (self.kind == .add_rooms) .medium else .compact,
+        .size = if (self.kind == .add_rooms or self.kind == .add_spaces) .medium else .compact,
         .busy = busy,
         .failure = if (self.failure) |kind| c.print("{s}: {s}.", .{ switch (self.kind) {
             .room, .call => sys.t("Could not create the room"),
             .space => sys.t("Could not create the Space"),
             .join => sys.t("Could not join the room"),
-            .add_rooms => sys.t("Could not change the Space"),
+            .add_rooms, .add_spaces => sys.t("Could not change the Space"),
         }, sys.tr(kind.text()) }) else null,
     });
     defer dialog.end();
     const send = switch (self.kind) {
         .add_rooms => return self.viewRooms(c, sys, env, space.?, &dialog),
+        .add_spaces => return self.viewSpaces(c, sys, env, space.?, &dialog),
         .join => self.viewAddress(c, sys),
         .room, .call, .space => self.viewForm(c, sys, space != null, busy),
     };
@@ -252,9 +258,9 @@ pub fn view(self: *Create, c: *ui.Context, sys: design.System, env: Env) void {
     if (ui.button(c, sys.t("Cancel"), .{ .variant = .ghost, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     const label: Text = switch (self.kind) {
         .room, .call => if (busy) sys.t("Creating…") else if (space != null) sys.t("Create in this Space") else sys.t("Create room"),
-        .space => if (busy) sys.t("Creating…") else sys.t("Create Space"),
+        .space => if (busy) sys.t("Creating…") else if (space != null) sys.t("Create sub-space") else sys.t("Create Space"),
         .join => if (busy) sys.t("Joining…") else sys.t("Join room"),
-        .add_rooms => unreachable,
+        .add_rooms, .add_spaces => unreachable,
     };
     const clicked = ui.button(c, label, .{ .variant = .primary, .size = sys.size(.body), .disabled = busy or !env.is_live, .focusable = true }).clicked;
     if (dialog.closed) return self.close(c);
@@ -433,6 +439,33 @@ fn viewRooms(self: *Create, c: *ui.Context, sys: design.System, env: Env, space:
         }
     }
     if (shown == 0) ui.text(c, sys.t("All of your rooms are in this Space."), .{ .size = sys.size(.body), .color = tk.on_surface_variant });
+    dialog.footer(c, sys);
+    if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
+    if (dialog.closed) self.close(c);
+}
+
+/// The Spaces that can be placed under `space` without creating a cycle. It stays open, to add several.
+fn viewSpaces(self: *Create, c: *ui.Context, sys: design.System, env: Env, space: Inbox.Space, dialog: *Dialog) void {
+    const tk = sys.tokens;
+    var shown: usize = 0;
+    for (env.spaces) |other| {
+        if (std.mem.eql(u8, other.id, space.id) or space.lists(other.id) or Inbox.Space.reachesSpace(env.spaces, other.id, space.id)) continue;
+        shown += 1;
+        ui.key(c, c.print("add-space:{s}", .{other.id}));
+        const row = ui.div(c).row().wFull().itemsCenter().gap(10);
+        defer row.end();
+        design.icon(c, .spaces, 14, tk.on_surface_variant);
+        const title = ui.div(c).column().grow().minW(0);
+        ui.text(c, design.clip(other.title), .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
+        title.end();
+        const add = ui.button(c, sys.t("Add"), .{ .variant = .secondary, .size = sys.size(.label), .disabled = self.running != null or !env.is_live, .focusable = true });
+        if (add.clicked) {
+            self.running = env.worker.submit(.{ .link_child = .{ .space_id = space.id, .room_id = other.id, .linked = true } });
+            self.failure = if (self.running == null) .internal else null;
+            c.changed = true;
+        }
+    }
+    if (shown == 0) ui.text(c, sys.t("No other Spaces can be added here."), .{ .size = sys.size(.body), .color = tk.on_surface_variant });
     dialog.footer(c, sys);
     if (ui.button(c, sys.t("Done"), .{ .variant = .primary, .size = sys.size(.body), .focusable = true }).clicked) dialog.closed = true;
     if (dialog.closed) self.close(c);

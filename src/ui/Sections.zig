@@ -153,8 +153,19 @@ pub const Choices = struct {
         return std.mem.findScalar(u32, &self.folded, section.hash()) != null;
     }
 
+    pub fn isFoldedSubSpace(self: *const Choices, id: Text) bool {
+        return std.mem.findScalar(u32, &self.folded, subSpaceHash(id)) != null;
+    }
+
     pub fn toggle(self: *Choices, section: Section) void {
-        const hash = section.hash();
+        self.toggleHash(section.hash());
+    }
+
+    pub fn toggleSubSpace(self: *Choices, id: Text) void {
+        self.toggleHash(subSpaceHash(id));
+    }
+
+    fn toggleHash(self: *Choices, hash: u32) void {
         const at = std.mem.findScalar(u32, &self.folded, hash);
         const from = at orelse 0;
         std.mem.copyForwards(u32, self.folded[from .. self.folded.len - 1], self.folded[from + 1 ..]);
@@ -163,6 +174,15 @@ pub const Choices = struct {
             std.mem.copyBackwards(u32, self.folded[1..], self.folded[0 .. self.folded.len - 1]);
             self.folded[0] = 0;
         } else self.folded[self.folded.len - 1] = hash;
+    }
+
+    /// Never 0, and distinct from `Section.hash`.
+    fn subSpaceHash(id: Text) u32 {
+        var hasher: std.hash.Wyhash = .init(0);
+        hasher.update("subspace");
+        hasher.update(&.{0});
+        hasher.update(id);
+        return @max(1, @as(u32, @truncate(hasher.final())));
     }
 
     /// Puts `kind` where `target` is now.
