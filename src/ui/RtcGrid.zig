@@ -185,11 +185,7 @@ pub fn view(self: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSes
     self.viewControls(c, sys, session, now_ms);
 }
 
-fn viewTiles(self: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSession, pictures: *Pictures, avatars: ?*Avatars, now_ms: u64) !void {
-    const a = c.alloc();
-    var people: std.ArrayList(Tile) = .empty;
-    var screens: std.ArrayList(Tile) = .empty;
-    try people.append(a, .{ .key = "rtc-tile:me", .user_id = session.user_id, .is_local = true, .is_muted = !session.microphone, .track = session.local.get(.camera) });
+pub fn activeSpeaker(self: *RtcGrid, c: *ui.Context, session: *const RtcSession, now_ms: u64) ?u64 {
     var loudest: ?u64 = null;
     var level: u8 = 0;
     for (session.participants.items) |participant| if (participant.user_id != null and participant.level > level) {
@@ -199,6 +195,15 @@ fn viewTiles(self: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSe
     const speaking = self.speaker.update(loudest, now_ms);
     // The highlight moves on by itself, also when nothing else does.
     if (speaking != null) c.frameIn(0.2);
+    return speaking;
+}
+
+fn viewTiles(self: *RtcGrid, c: *ui.Context, sys: design.System, session: *RtcSession, pictures: *Pictures, avatars: ?*Avatars, now_ms: u64) !void {
+    const a = c.alloc();
+    var people: std.ArrayList(Tile) = .empty;
+    var screens: std.ArrayList(Tile) = .empty;
+    try people.append(a, .{ .key = "rtc-tile:me", .user_id = session.user_id, .is_local = true, .is_muted = !session.microphone, .track = session.local.get(.camera) });
+    const speaking = self.activeSpeaker(c, session, now_ms);
     for (session.participants.items, 0..) |participant, index| {
         const user_id = participant.user_id orelse continue;
         try people.append(a, .{

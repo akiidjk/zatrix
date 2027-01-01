@@ -485,8 +485,8 @@ test "the settings show the devices, and the preview only runs while it is asked
 
     settings.tab = .calls;
     app.base.frame();
-    for ([_]Text{ "Start video calls with the camera off", "Ring for incoming calls", "Always use a relay" }) |label| try press(t, label);
-    try expect(settings.calls.camera_off and !settings.calls.ringtone and settings.calls.relay_only);
+    for ([_]Text{ "Open voice rooms in call view instead of chat", "Start video calls with the camera off", "Ring for incoming calls", "Always use a relay" }) |label| try press(t, label);
+    try expect(settings.calls.open_voice_view and settings.calls.camera_off and !settings.calls.ringtone and settings.calls.relay_only);
     settings.is_open = false;
     app.base.frame();
     // The choices count for the next call: a relay is missing, so it fails and says why.
@@ -510,6 +510,7 @@ test "the choices for calls are kept, and a damaged one costs only itself" {
     try expect(choices.app.calls.ringtone and !choices.app.calls.camera_off and !choices.app.calls.relay_only);
     choices.app.calls.choose(.microphone, "alsa:\"hw\"");
     choices.app.calls.relay_only = true;
+    choices.app.calls.open_voice_view = true;
     try expectEqual(.waiting, preferences.step(io, root, choices));
     try expectEqual(.saved, preferences.step(io, root, choices));
     var again: Preferences = .{};
@@ -647,6 +648,7 @@ test "a direct call and the call of a room never have the engine at the same tim
     // A direct call runs: the room says so, and takes nothing.
     try app.place("Start a voice call");
     try press(t, "Back to the chat (Escape)");
+    ws.settings.calls.open_voice_view = true;
     try app.base.open(standup);
     app.base.frame();
     try expect(t.containsText("End the call with") and !has(t, "Join"));

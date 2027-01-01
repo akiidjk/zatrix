@@ -1999,7 +1999,7 @@ pub fn roomRow(c: *ui.Context, sys: System, room_row: RoomRow) void {
         const top = ui.div(c).row().wFull().itemsCenter().gap(6);
         defer top.end();
         if (it.encrypted) icon(c, .lock, 11, tk.lock);
-        if (it.call != null) RtcRoomBadge.icon(c, .call_room, 13, tk.on_surface_variant);
+        if (it.call) |summary| RtcRoomBadge.icon(c, .call_room, 13, if (summary.joined_locally) toneColors(sys, .success).fg else tk.on_surface_variant);
         ui.text(c, it.title, .{
             .size = sys.size(.body),
             .weight = if (has_count or it.marked or it.selected) .semibold else .medium,
