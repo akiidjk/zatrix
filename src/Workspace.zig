@@ -2640,8 +2640,19 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
                 continue;
             },
         }
+        if (self.pending_unlinks.fetchRemove(act.id)) |entry| {
+            defer entry.value.deinit();
+            if (outcome == .done) {
+                const unlink_id = self.submitFrom(entry.value.place, .{ .link_child = .{
+                    .space_id = entry.value.space_id,
+                    .room_id = entry.value.room_id,
+                    .linked = false,
+                } });
+                self.echoes.rebindChild(act.id, entry.value.space_id, entry.value.room_id, unlink_id);
+            }
+        }
         if (outcome == .failed and act.request == .set_read_markers) self.echoes.readFailed(act.request.set_read_markers.room_id);
-        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_tag) self.echoes.tagStored(act.id) else if (act.request == .change_section) self.echoes.sectionStored(act.id, self.worker.syncs) else if (act.request == .set_marked_unread) self.echoes.markStored(act.id, self.worker.syncs) else if (act.request == .update_space_children) self.echoes.childrenStored(act.id, self.worker.syncs) else if (act.request == .set_read_markers) {
+        if (outcome == .failed) self.echoes.failed(act.id) else if (act.request == .set_tag) self.echoes.tagStored(act.id) else if (act.request == .change_section) self.echoes.sectionStored(act.id, self.worker.syncs) else if (act.request == .set_marked_unread) self.echoes.markStored(act.id, self.worker.syncs) else if (act.request == .update_space_children or act.request == .link_child) self.echoes.childrenStored(act.id, self.worker.syncs) else if (act.request == .set_read_markers) {
             self.echoes.readStored(act.request.set_read_markers.room_id, self.worker.syncs);
         }
         const is_silent = self.silent_action_ids.remove(act.id);
@@ -2660,16 +2671,6 @@ fn applyCompletedActions(self: *Workspace, io: std.Io) bool {
         if (is_follow) self.follow_action_id = null;
         const is_devices = self.devices_action_id == act.id;
         if (is_devices) self.devices_action_id = null;
-        if (self.pending_unlinks.fetchRemove(act.id)) |entry| {
-            defer entry.value.deinit();
-            if (outcome == .done) {
-                _ = self.submitFrom(entry.value.place, .{ .link_child = .{
-                    .space_id = entry.value.space_id,
-                    .room_id = entry.value.room_id,
-                    .linked = false,
-                } });
-            }
-        }
         if (self.search.complete(&act)) {
             any = true;
             act.deinit();
@@ -3855,12 +3856,36 @@ fn voicePerson(self: *Workspace, c: *ui.Context, sys: design.System, room: *cons
     }
 }
 
-/// Links `room_id` into `target_space` and, only after that link succeeds, unlinks it from `source_space`.
+/// Cancels any queued deferred unlink of `(space_id, room_id)` so a newer move back into
+/// `space_id` cannot be undone when an earlier move finishes.
+fn cancelPendingUnlinks(self: *Workspace, space_id: Text, room_id: Text) void {
+    var stale: [8]u64 = undefined;
+    var count: usize = 0;
+    var iter = self.pending_unlinks.iterator();
+    while (iter.next()) |entry| {
+        if (!std.mem.eql(u8, entry.value_ptr.space_id, space_id) or !std.mem.eql(u8, entry.value_ptr.room_id, room_id)) continue;
+        if (count < stale.len) {
+            stale[count] = entry.key_ptr.*;
+            count += 1;
+        }
+    }
+    for (stale[0..count]) |old_id| {
+        if (self.pending_unlinks.fetchRemove(old_id)) |removed| {
+            self.echoes.dropChild(old_id, removed.value.space_id, removed.value.room_id, false);
+            removed.value.deinit();
+        }
+    }
+}
+
+/// Links `room_id` into `target_space` with immediate optimistic UI and, only after that link
+/// succeeds, unlinks it from `source_space`.
 fn moveRoomSpace(self: *Workspace, c: *const ui.Context, room_id: Text, source_space: ?Text, target_space: Text) void {
     const place = self.herePlace(c);
     const link_id = self.submitFrom(place, .{ .link_child = .{ .space_id = target_space, .room_id = room_id, .linked = true } }) orelse {
         return self.setNotice(place, .failed, self.t("Could not change the Space."));
     };
+    self.cancelPendingUnlinks(target_space, room_id);
+    self.echoes.setLink(target_space, room_id, true, link_id);
     const from = source_space orelse return;
     const space_copy = gpa.dupe(u8, from) catch return;
     const room_copy = gpa.dupe(u8, room_id) catch {
@@ -3870,7 +3895,9 @@ fn moveRoomSpace(self: *Workspace, c: *const ui.Context, room_id: Text, source_s
     self.pending_unlinks.put(gpa, link_id, .{ .space_id = space_copy, .room_id = room_copy, .place = place }) catch {
         gpa.free(space_copy);
         gpa.free(room_copy);
+        return;
     };
+    self.echoes.setLink(from, room_id, false, link_id);
 }
 
 /// A row of one line needs less around it than one of two.
@@ -4004,7 +4031,7 @@ fn viewSection(self: *Workspace, c: *ui.Context, sys: design.System, section: Se
         .favourites, .low_priority => {},
         .custom => if (design.iconButton(c, "sb-section", .more, self.list_menu.isOpenFor(section.tag), sys, sys.fmt(c, "More about {s}", .{section.label(self.ownSections(c.alloc()))}))) self.list_menu.open(c, section.tag),
         .direct => if (design.iconButton(c, "sb-new-message", .message_plus, false, sys, sys.t("New message"))) self.new_message.open(c, ""),
-        .rooms => if (design.iconButton(c, "sb-new-room", .plus, self.create_menu.at != null, sys, sys.t("Create or join a room"))) self.create_menu.open(c, .rooms),
+        .rooms => if (design.iconButton(c, "sb-new-room", .plus, self.create_menu.isOpenFor("sb-new-room"), sys, sys.t("Create or join a room"))) self.create_menu.openFrom(c, .rooms, "sb-new-room"),
     }
 }
 
@@ -4062,7 +4089,7 @@ fn viewSubSpaceSection(self: *Workspace, c: *ui.Context, sys: design.System, sub
         }
     }
     if (is_live and sub.can_add) {
-        const is_open = if (self.create_menu.space_id) |sid| self.create_menu.at != null and std.mem.eql(u8, sid, sub.id) else false;
+        const is_open = self.create_menu.isOpenFor(sub.id);
         if (design.iconButton(c, "sb-sub-new-room", .plus, is_open, sys, sys.fmt(c, "Create or join in {s}", .{title}))) self.create_menu.openForSpace(c, .all, sub.id);
     }
 }
@@ -4496,7 +4523,12 @@ fn viewRoomMenu(self: *Workspace, c: *ui.Context, io: std.Io, sys: design.System
         .move => |way| self.moveSpace(c, spaces, id, way == .up),
         .direct => |on| if (room) |r| self.markDirect(c, r, me, on),
         .notify => |mode| self.setNotifyMode(id, mode, self.herePlace(c)),
-        .link => |link| if (self.submitFrom(self.herePlace(c), .{ .link_child = .{ .space_id = link.space, .room_id = id, .linked = link.linked } }) == null) self.setNotice(self.herePlace(c), .failed, sys.t("Could not change the Space.")),
+        .link => |link| if (self.submitFrom(self.herePlace(c), .{ .link_child = .{ .space_id = link.space, .room_id = id, .linked = link.linked } })) |act_id| {
+            if (link.linked) self.cancelPendingUnlinks(link.space, id);
+            self.echoes.setLink(link.space, id, link.linked, act_id);
+        } else {
+            self.setNotice(self.herePlace(c), .failed, sys.t("Could not change the Space."));
+        },
         .create_room, .create_space, .add_room, .add_space => self.create.open(c, switch (choice) {
             .create_room => .room,
             .create_space => .space,
@@ -6554,7 +6586,7 @@ fn viewPages(
                 name.end();
             }
             if (design.iconButton(c, "sb-menu", .more, self.list_menu.isOpenFor(whole_list), system, system.t("List options"))) self.list_menu.open(c, whole_list);
-            if (design.iconButton(c, "sb-create", .plus, self.create_menu.at != null, system, system.t("Create or join"))) self.create_menu.open(c, .all);
+            if (design.iconButton(c, "sb-create", .plus, self.create_menu.isOpenFor("sb-create"), system, system.t("Create or join"))) self.create_menu.openFrom(c, .all, "sb-create");
         }
         design.hLine(c, tk.outline_variant);
 

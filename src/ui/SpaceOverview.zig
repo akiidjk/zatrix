@@ -112,7 +112,7 @@ const Entry = struct {
     /// The Space itself lists it, so its place there can be changed.
     is_child: bool = false,
     /// Nesting depth below the open Space (0 = direct child).
-    depth: u8 = 0,
+    depth: u16 = 0,
 };
 
 /// The rows of a listing: every room below the Space that lists it, each only once.
@@ -142,7 +142,7 @@ const Arrangement = struct {
                 for (siblings) |sibling| if (std.mem.eql(u8, sibling.child.id, link.room_id)) continue :next;
                 try below.append(a, .{ .id = link.room_id, .order = link.order, .suggested = link.suggested });
             }
-            try push(a, &stack, rest, try sorted(a, rest, below.items), false, @min(entry.depth + 1, 8));
+            try push(a, &stack, rest, try sorted(a, rest, below.items), false, entry.depth +| 1);
         }
         for (rest.values()) |room| try entries.append(a, .{ .room = room });
         return .{ .siblings = siblings, .entries = entries.items };
@@ -155,7 +155,7 @@ const Arrangement = struct {
         return siblings;
     }
 
-    fn push(a: std.mem.Allocator, stack: *std.ArrayList(Entry), rooms: std.array_hash_map.String(Room), siblings: []const Sibling, is_child: bool, depth: u8) error{OutOfMemory}!void {
+    fn push(a: std.mem.Allocator, stack: *std.ArrayList(Entry), rooms: std.array_hash_map.String(Room), siblings: []const Sibling, is_child: bool, depth: u16) error{OutOfMemory}!void {
         var index = siblings.len;
         while (index > 0) {
             index -= 1;
@@ -228,12 +228,25 @@ search: ui.TextBuffer = .{},
 server: ui.TextBuffer = .{},
 listing: Listing = .{},
 answers: std.ArrayList(Answer) = .empty,
+/// Collapsed sub-space rows in the Space Overview tree, keyed by hash of room ID.
+folded: std.AutoHashMapUnmanaged(u64, void) = .empty,
 
 pub fn deinit(self: *SpaceOverview) void {
     for (self.buffers()) |buffer| buffer.deinit();
     self.listing.arena.deinit();
     for (self.answers.items) |item| gpa.free(item.room_id);
     self.answers.deinit(gpa);
+    self.folded.deinit(gpa);
+}
+
+fn isFolded(self: *const SpaceOverview, id: Text) bool {
+    return self.folded.contains(std.hash.Wyhash.hash(0, id));
+}
+
+fn toggleFold(self: *SpaceOverview, id: Text) void {
+    const key = std.hash.Wyhash.hash(0, id);
+    if (self.folded.remove(key)) return;
+    self.folded.put(gpa, key, {}) catch {};
 }
 
 pub fn buffers(self: *SpaceOverview) [3]*ui.TextBuffer {
@@ -544,8 +557,19 @@ const Row = struct {
     opened: bool,
 
     fn begin(c: *ui.Context, sys: design.System, key: Text, title: Text, encrypted: bool, call: ?RtcRoomBadge.RtcSummary, is_call: bool, is_joined: bool) Row {
+        return beginStyled(c, sys, key, title, encrypted, call, is_call, is_joined, null);
+    }
+
+    fn beginCard(c: *ui.Context, sys: design.System, key: Text, title: Text, encrypted: bool, call: ?RtcRoomBadge.RtcSummary, is_call: bool, is_joined: bool, is_space: bool) Row {
+        return beginStyled(c, sys, key, title, encrypted, call, is_call, is_joined, if (is_space) sys.tokens.surface else sys.tokens.surface_low);
+    }
+
+    fn beginStyled(c: *ui.Context, sys: design.System, key: Text, title: Text, encrypted: bool, call: ?RtcRoomBadge.RtcSummary, is_call: bool, is_joined: bool, card_bg: ?ui.Color) Row {
         ui.key(c, key);
-        var box = ui.div(c).row().wFull().px(14).itemsCenter().gap(12);
+        var box = if (card_bg) |bg|
+            ui.div(c).row().w(0).grow().minW(0).px(12).itemsCenter().gap(12).rounded(sys.radius).bg(bg).border(sys.tokens.outline_variant).borderW(1)
+        else
+            ui.div(c).row().wFull().px(14).itemsCenter().gap(12);
         if (is_joined) box = box.hover(sys.tokens.surface_high).control();
         // The edges around the button, which is the part that has the keyboard.
         const by_edge = is_joined and c.interact(box.index, .{}).clicked;
@@ -583,22 +607,164 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
     const listing = &self.listing;
     // The columns need the width of a desktop window.
     const is_wide = c.size.w >= 1100;
-    const members_w = 60;
-    const access_w = 100;
-    const action_w = 120;
+    const topic_w: f32 = if (c.size.w >= 1360) 220 else 130;
+    const members_w: f32 = 56;
+    const access_w: f32 = 100;
+    const action_w: f32 = 100;
     var shown: usize = 0;
     const children = if (data.space) |space| space.children else &.{};
     const rows = Arrangement.of(c.alloc(), listing, children) catch Arrangement{ .entries = &.{} };
     const may_change = data.is_live and data.space != null and data.space.?.can_add;
     const compact = c.size.w < design.space.compact_breakpoint;
     const is_tree = listing.source == .space;
-    var visible: std.ArrayList(Entry) = .empty;
-    for (rows.entries) |entry| {
+    const is_filtering = is_tree and self.filter.text().len > 0;
+
+    const VisibleEntry = struct {
+        entry: Entry,
+        descendants: usize = 0,
+    };
+    var visible: std.ArrayList(VisibleEntry) = .empty;
+    var has_tree_gutter = false;
+    var hidden_depth: ?u16 = null;
+    for (rows.entries, 0..) |entry, idx| {
         const room = entry.room;
-        if (is_tree and !self.matches(&.{ design.clip(nameOf(room)), design.clip(room.topic orelse ""), room.alias orelse "" })) continue;
-        visible.append(c.alloc(), entry) catch break;
+        var descendants: usize = 0;
+        if (is_tree and room.is_space) {
+            for (rows.entries[idx + 1 ..]) |after| {
+                if (after.depth <= entry.depth) break;
+                descendants += 1;
+            }
+            if (descendants > 0) has_tree_gutter = true;
+        }
+        if (is_tree and !is_filtering) {
+            if (hidden_depth) |limit| {
+                if (entry.depth > limit) continue;
+                hidden_depth = null;
+            }
+            visible.append(c.alloc(), .{ .entry = entry, .descendants = descendants }) catch break;
+            if (room.is_space and descendants > 0 and self.isFolded(room.id)) hidden_depth = entry.depth;
+        } else {
+            if (is_tree and !self.matches(&.{ design.clip(nameOf(room)), design.clip(room.topic orelse ""), room.alias orelse "" })) continue;
+            visible.append(c.alloc(), .{ .entry = entry, .descendants = descendants }) catch break;
+        }
     }
-    {
+
+    if (is_tree) {
+        const tree = ui.div(c).column().wFull().gap(6);
+        defer tree.end();
+        if (is_wide and visible.items.len > 0) {
+            const th = ui.div(c).row().wFull().px(12).py(4).itemsCenter().gap(12);
+            if (has_tree_gutter) ui.div(c).w(18).h(1).end();
+            {
+                const box = column(c);
+                defer box.end();
+                ui.text(c, sys.t("Room"), .{ .size = sys.size(.caption), .weight = .semibold, .color = tk.on_surface_variant });
+            }
+            cell(c, sys, topic_w, sys.t("Topic"));
+            cell(c, sys, members_w, sys.t("Members"));
+            cell(c, sys, access_w, sys.t("Who can join"));
+            if (may_change) cell(c, sys, controls_w, "");
+            cell(c, sys, action_w, "");
+            th.end();
+        }
+        for (visible.items) |item| {
+            const entry = item.entry;
+            const room = entry.room;
+            const name = design.clip(nameOf(room));
+            const topic = design.clip(room.topic orelse "");
+            shown += 1;
+            const depth: u16 = entry.depth;
+            const joined: ?Text = joinedId(data, room.id);
+            if (joined != null) self.forget(room.id);
+            const call: ?RtcRoomBadge.RtcSummary = if (room.is_call) joinedCall(data, room.id) orelse Rtc.directorySummary() else null;
+            const url = room.avatar_url orelse joinedPicture(data, room.id);
+            // Cap visual indentation while preserving full logical depth for collapse/expand.
+            const indent_px: f32 = @as(f32, @floatFromInt(@min(depth, 8))) * 24;
+            {
+                ui.key(c, c.print("tree:{s}", .{room.id}));
+                const outer = ui.div(c).row().wFull().itemsCenter().gap(6);
+                defer outer.end();
+                if (indent_px > 0) ui.div(c).w(indent_px).h(1).end();
+                if (has_tree_gutter) {
+                    if (room.is_space and item.descendants > 0 and !is_filtering) {
+                        const folded = self.isFolded(room.id);
+                        const toggle_label = if (folded) sys.fmt(c, "Expand {s}", .{name}) else sys.fmt(c, "Collapse {s}", .{name});
+                        ui.key(c, "fold");
+                        const toggle = ui.div(c).size(24, 24).rounded(sys.radius_sm).bg(tk.surface_low).border(tk.outline_variant).borderW(1).hover(tk.surface_high).center().control().tooltip(toggle_label, .{});
+                        ui.access.describe(c, toggle.index, .{ .role = .button, .label = toggle_label, .selected = !folded });
+                        design.icon(c, if (folded) .chevron_right else .chevron_down, 13, tk.on_surface_variant);
+                        toggle.end();
+                        if (c.interact(toggle.index, .{ .focusable = true }).clicked) {
+                            self.toggleFold(room.id);
+                            c.changed = true;
+                        }
+                    } else {
+                        const slot = ui.div(c).size(24, 24).center();
+                        if (depth > 0) ui.div(c).size(6, 6).roundedFull().border(tk.outline_variant).borderW(1).end();
+                        slot.end();
+                    }
+                }
+                const row = Row.beginCard(c, sys, c.print("dir:{s}", .{room.id}), name, room.encrypted and !room.is_space, call, room.is_call, joined != null, room.is_space);
+                {
+                    const lead = if (is_wide) ui.div(c).row().w(0).grow().minW(0).itemsCenter().gap(10) else ui.div(c).row().grow().minW(0).itemsCenter().gap(10);
+                    defer lead.end();
+                    if (room.is_space) data.avatars.space(c, sys, url, name, 28) else viewMark(c, sys, data.avatars, url, name, room.is_call);
+                    const col = ui.div(c).column().grow().minW(0).gap(2);
+                    defer col.end();
+                    const title_row = ui.div(c).row().itemsCenter().gap(6).wrapRows(2);
+                    if (url != null and room.is_call) RtcRoomBadge.mark(c, sys, 12);
+                    ui.text(c, name, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
+                    if (call) |summary| RtcRoomBadge.view(c, sys, summary);
+                    if (room.is_space) design.badge(c, sys, sys.t("Space"), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
+                    if (room.is_space and item.descendants > 0) design.badge(c, sys, c.print("{d}", .{item.descendants}), tk.surface_high, tk.on_surface_variant, null);
+                    // Who can change it has the star as a button.
+                    if (entry.suggested and !may_change) {
+                        const mark = ui.div(c).tooltip(sys.t("Suggested"), .{});
+                        ui.access.describe(c, mark.index, .{ .role = .image, .label = sys.t("Suggested") });
+                        design.icon(c, .star_filled, 14, tk.lock);
+                        mark.end();
+                    }
+                    title_row.end();
+                    if (!is_wide and topic.len > 0) ui.text(c, topic, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .truncate = .ellipsis });
+                    if (room.alias) |alias| ui.text(c, design.clip(alias), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
+                    if (self.answer(room.id)) |ans| if (ans.state == .failed) {
+                        ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(ans.state.failed.text())}), .{ .size = sys.size(.caption), .color = tk.info, .wrap = true });
+                    };
+                }
+                if (!is_wide) ui.text(c, sys.count(c, room.members, "1 member", "{d} members"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant }) else {
+                    {
+                        const box = ui.div(c).column().w(topic_w);
+                        defer box.end();
+                        ui.text(c, if (topic.len > 0) topic else "–", .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true, .max_lines = 2 });
+                    }
+                    cell(c, sys, members_w, c.print("{d}", .{room.members}));
+                    cell(c, sys, access_w, switch (room.join_rule) {
+                        .public => sys.t("Public"),
+                        .restricted => sys.t("Space members"),
+                        .knock, .knock_restricted => sys.t("On request"),
+                        .invite => sys.t("Invited people"),
+                        else => sys.t("Private"),
+                    });
+                }
+                row.main.end();
+                if (may_change and !compact) self.viewControls(c, sys, data.space.?.id, rows, entry, name, action);
+                const end = (if (is_wide) ui.div(c).row().w(action_w) else ui.div(c).row()).itemsCenter().justifyEnd().gap(4);
+                if (joined != null) ui.text(c, sys.t("Joined"), .{ .size = sys.size(.label), .color = tk.on_surface_variant }) else self.viewRoomAction(c, sys, room, action);
+                end.end();
+                if (joined) |id| row.end(c, data, id, room.is_space, action) else row.box.end();
+            }
+            if (may_change and compact and entry.is_child) {
+                const below = ui.div(c).row().wFull().px(14).pb(4).justifyEnd();
+                self.viewControls(c, sys, data.space.?.id, rows, entry, name, action);
+                below.end();
+            }
+        }
+        if (shown == 0 and listing.pending == null and !listing.is_due and listing.failure == null) {
+            const box = tableBox(c, sys);
+            self.viewEmpty(c, sys, if (listing.next_batch != null) sys.t("No rooms on this page") else sys.t("No rooms to show"));
+            box.end();
+        }
+    } else {
         const table = tableBox(c, sys);
         defer table.end();
         if (is_wide) {
@@ -615,14 +781,13 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             th.end();
             design.hLine(c, tk.outline_variant);
         }
-        for (visible.items, 0..) |entry, vi| {
+        for (visible.items) |item| {
+            const entry = item.entry;
             const room = entry.room;
             const name = design.clip(nameOf(room));
             const topic = design.clip(room.topic orelse "");
             if (shown > 0) design.hLine(c, tk.outline_variant);
             shown += 1;
-            const depth: u8 = if (is_tree) entry.depth else 0;
-            const branch = if (depth > 0) treeBranch(visible.items, vi, depth) else TreeBranch{};
             // Its strings outlive those of the listing, which a click can replace.
             const joined: ?Text = joinedId(data, room.id);
             if (joined != null) self.forget(room.id);
@@ -632,7 +797,6 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
             {
                 const lead = if (is_wide) ui.div(c).row().w(0).grow().minW(0).itemsCenter().gap(10) else ui.div(c).row().grow().minW(0).itemsCenter().gap(10);
                 defer lead.end();
-                if (depth > 0) viewTreePrefix(c, sys, depth, branch);
                 if (room.is_space) data.avatars.space(c, sys, url, name, 28) else viewMark(c, sys, data.avatars, url, name, room.is_call);
                 const col = ui.div(c).column().grow().minW(0).gap(2);
                 defer col.end();
@@ -641,7 +805,6 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
                 ui.text(c, name, .{ .size = sys.size(.body), .weight = .semibold, .truncate = .ellipsis });
                 if (call) |summary| RtcRoomBadge.view(c, sys, summary);
                 if (room.is_space) design.badge(c, sys, sys.t("Space"), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
-                // Who can change it has the star as a button.
                 if (entry.suggested and !may_change) {
                     const mark = ui.div(c).tooltip(sys.t("Suggested"), .{});
                     ui.access.describe(c, mark.index, .{ .role = .image, .label = sys.t("Suggested") });
@@ -651,8 +814,8 @@ fn viewListing(self: *SpaceOverview, c: *ui.Context, sys: design.System, data: D
                 title_row.end();
                 if (!is_wide and topic.len > 0) ui.text(c, topic, .{ .size = sys.size(.label), .color = tk.on_surface_variant, .truncate = .ellipsis });
                 if (room.alias) |alias| ui.text(c, design.clip(alias), .{ .size = sys.size(.caption), .color = tk.on_surface_variant, .truncate = .ellipsis });
-                if (self.answer(room.id)) |item| if (item.state == .failed) {
-                    ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(item.state.failed.text())}), .{ .size = sys.size(.caption), .color = tk.info, .wrap = true });
+                if (self.answer(room.id)) |ans| if (ans.state == .failed) {
+                    ui.text(c, sys.fmt(c, "Action failed: {s}", .{sys.tr(ans.state.failed.text())}), .{ .size = sys.size(.caption), .color = tk.info, .wrap = true });
                 };
             }
             if (!is_wide) ui.text(c, sys.count(c, room.members, "1 member", "{d} members"), .{ .size = sys.size(.caption), .color = tk.on_surface_variant }) else {
@@ -747,62 +910,6 @@ fn joinedPicture(data: Data, id: Text) ?Text {
     for (data.rooms) |room| if (std.mem.eql(u8, room.id, id)) return room.avatar_url;
     for (data.spaces) |space| if (std.mem.eql(u8, space.id, id)) return space.avatar_url;
     return null;
-}
-
-const TreeBranch = struct {
-    is_last: bool = true,
-    /// Bit `k` is set when ancestor level `k + 1` still has another sibling below this row.
-    guides: u16 = 0,
-};
-
-fn treeBranch(entries: []const Entry, index: usize, depth: u8) TreeBranch {
-    var result: TreeBranch = .{};
-    for (1..depth + 1) |level| {
-        var has_more = false;
-        for (entries[index + 1 ..]) |after| {
-            if (after.depth < level) break;
-            if (after.depth == level) {
-                has_more = true;
-                break;
-            }
-        }
-        if (level == depth) {
-            result.is_last = !has_more;
-        } else if (has_more) {
-            result.guides |= @as(u16, 1) << @intCast(level - 1);
-        }
-    }
-    return result;
-}
-
-/// Tree guide connectors for nested rows inside a Space hierarchy listing.
-fn viewTreePrefix(c: *ui.Context, sys: design.System, depth: u8, branch: TreeBranch) void {
-    const tk = sys.tokens;
-    const prefix = ui.div(c).row().h(28).itemsCenter();
-    defer prefix.end();
-    for (0..depth) |level| {
-        const is_leaf = level + 1 == depth;
-        const slot = ui.div(c).w(18).hFull().column();
-        defer slot.end();
-        if (is_leaf) {
-            const upper = ui.div(c).row().wFull().h(14).itemsEnd();
-            ui.div(c).w(8).h(1).end();
-            ui.div(c).w(1).hFull().bg(tk.outline).end();
-            ui.div(c).w(9).h(1).bg(tk.outline).end();
-            upper.end();
-            if (!branch.is_last) {
-                const lower = ui.div(c).row().wFull().grow();
-                ui.div(c).w(8).h(1).end();
-                ui.div(c).w(1).hFull().bg(tk.outline).end();
-                lower.end();
-            }
-        } else if ((branch.guides & (@as(u16, 1) << @intCast(level))) != 0) {
-            const stem = ui.div(c).row().wFull().hFull();
-            ui.div(c).w(8).h(1).end();
-            ui.div(c).w(1).hFull().bg(tk.outline).end();
-            stem.end();
-        }
-    }
 }
 
 /// The picture of a room, or an icon as wide as one, so that the names line up.
@@ -931,4 +1038,30 @@ test "every room below a Space comes once, after the Space that lists it, in its
     const changes = try rows.move(a, "!sub", false);
     try std.testing.expect(rows.neighbour("!sub", true) == null and rows.neighbour("!b", false) == null);
     try std.testing.expect(changes.len > 0 and (try rows.move(a, "!sub", true)).len == 0);
+}
+
+test "SpaceOverview preserves logical traversal depth past 8 levels so deep sub-spaces remain collapsible" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var listing: Listing = .{ .source = .space, .space_id = "!root" };
+    defer listing.arena.deinit();
+    var rooms: [11]Room = undefined;
+    rooms[0] = .{ .id = "!root", .name = "Root", .is_space = true };
+    var links: [9]Inbox.Action.Link = undefined;
+    for (1..10) |i| {
+        const id = try std.fmt.allocPrint(a, "!s{d}", .{i});
+        rooms[i] = .{ .id = id, .name = id, .is_space = true };
+    }
+    rooms[10] = .{ .id = "!leaf", .name = "Leaf", .is_space = false };
+    for (1..9) |i| {
+        links[i - 1] = .{ .space_id = rooms[i].id, .room_id = rooms[i + 1].id, .via = &.{} };
+    }
+    links[8] = .{ .space_id = rooms[9].id, .room_id = "!leaf", .via = &.{} };
+    try listing.append(.{ .rooms = &rooms, .links = &links });
+    const rows = try Arrangement.of(a, &listing, &.{.{ .id = rooms[1].id }});
+    try std.testing.expectEqual(10, rows.entries.len);
+    for (rows.entries, 0..) |entry, expected_depth| {
+        try std.testing.expectEqual(@as(u16, @intCast(expected_depth)), entry.depth);
+    }
 }

@@ -239,7 +239,7 @@ pub const Space = struct {
 };
 pub const SpaceChildren = @import("client/SpaceChildren.zig");
 pub const serverOf = RoomActions.serverOf;
-const max_space_depth = 8;
+pub const max_space_depth = 8;
 pub const Reaction = struct {
     key: Text,
     count: usize,

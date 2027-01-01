@@ -1573,6 +1573,8 @@ pub const texts = .{
     .@"Load more" = "Carica altro",
     .@"Do not suggest {s}" = "Non consigliare {s}",
     .@"Suggest {s}" = "Consiglia {s}",
+    .@"Collapse {s}" = "Comprimi {s}",
+    .@"Expand {s}" = "Espandi {s}",
     .@"Request to join" = "Chiedi di entrare",
     .Join = "Entra",
     // src/ui/ThreadView.zig

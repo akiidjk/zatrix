@@ -51,6 +51,8 @@ const Child = struct {
     space: []u8,
     order: ?[]u8 = null,
     suggested: ?bool = null,
+    /// When set, optimistically adds (`true`) or removes (`false`) `room` from `space`'s direct children.
+    linked: ?bool = null,
     /// As in `Mark`.
     stored_at: ?u64 = null,
 };
@@ -420,6 +422,50 @@ pub fn setChildren(self: *Echoes, update: Inbox.SpaceChildren.Update, action_id:
     for (update.changes) |change| self.setChild(update.space_id, change, action_id) catch return;
 }
 
+/// Optimistically adds (`linked = true`) or removes (`linked = false`) `room` from `space`.
+pub fn setLink(self: *Echoes, space: Text, room: Text, linked: bool, action_id: u64) void {
+    const room_copy = gpa.dupe(u8, room) catch return;
+    const space_copy = gpa.dupe(u8, space) catch {
+        gpa.free(room_copy);
+        return;
+    };
+    self.children.append(gpa, .{
+        .action_id = action_id,
+        .room = room_copy,
+        .space = space_copy,
+        .linked = linked,
+    }) catch {
+        gpa.free(room_copy);
+        gpa.free(space_copy);
+    };
+}
+
+/// Rebinds an optimistic unlink echo from the destination link action to the follow-up unlink action
+/// (or drops it if the unlink could not be submitted).
+pub fn rebindChild(self: *Echoes, old_action_id: u64, space: Text, room: Text, new_action_id: ?u64) void {
+    for (self.children.items, 0..) |*child, index| {
+        if (child.action_id != old_action_id or child.linked != false) continue;
+        if (!same(child.space, space) or !same(child.room, room)) continue;
+        if (new_action_id) |next_id| {
+            child.action_id = next_id;
+            child.stored_at = null;
+        } else {
+            free(self.children.orderedRemove(index));
+        }
+        return;
+    }
+}
+
+/// Drops a pending optimistic link/unlink echo (e.g. when a later move supersedes an earlier unlink).
+pub fn dropChild(self: *Echoes, action_id: u64, space: Text, room: Text, linked: bool) void {
+    for (self.children.items, 0..) |child, index| {
+        if (child.action_id != action_id or child.linked != linked) continue;
+        if (!same(child.space, space) or !same(child.room, room)) continue;
+        free(self.children.orderedRemove(index));
+        return;
+    }
+}
+
 fn setChild(self: *Echoes, space: Text, change: Inbox.SpaceChildren.Change, action_id: u64) error{OutOfMemory}!void {
     const room = try gpa.dupe(u8, change.room_id);
     errdefer gpa.free(room);
@@ -432,14 +478,38 @@ fn setChild(self: *Echoes, space: Text, change: Inbox.SpaceChildren.Change, acti
 
 /// The server took the change after `syncs` syncs.
 pub fn childrenStored(self: *Echoes, action_id: u64, syncs: u64) void {
-    for (self.children.items) |*child| if (child.action_id == action_id) {
+    var index: usize = 0;
+    while (index < self.children.items.len) {
+        const child = &self.children.items[index];
+        if (child.action_id != action_id) {
+            index += 1;
+            continue;
+        }
         child.stored_at = syncs;
-    };
+        if (child.linked != null) {
+            // Retire older superseded link/unlink echoes for the same (space, room) so an
+            // already-matching newer unlink cannot retire while leaving an older link alive.
+            const space_id = child.space;
+            const room_id = child.room;
+            var prev: usize = 0;
+            while (prev < index) {
+                const older = self.children.items[prev];
+                if (older.linked != null and older.action_id != action_id and same(older.space, space_id) and same(older.room, room_id)) {
+                    free(self.children.orderedRemove(prev));
+                    index -= 1;
+                } else {
+                    prev += 1;
+                }
+            }
+        }
+        index += 1;
+    }
 }
 
 /// The rooms of a Space with the changes that are on their way. Forgets those that the sync shows.
 fn placed(self: *Echoes, a: std.mem.Allocator, space: Inbox.Space, syncs: u64) error{OutOfMemory}![]const Inbox.SpaceChild {
-    const list = try a.dupe(Inbox.SpaceChild, space.children);
+    var list: std.ArrayList(Inbox.SpaceChild) = .empty;
+    try list.appendSlice(a, space.children);
     var index: usize = 0;
     while (index < self.children.items.len) {
         const change = self.children.items[index];
@@ -448,7 +518,9 @@ fn placed(self: *Echoes, a: std.mem.Allocator, space: Inbox.Space, syncs: u64) e
             continue;
         }
         const synced = space.child(change.room);
-        const is_there = if (synced) |child|
+        const is_there = if (change.linked) |linked|
+            (synced != null) == linked
+        else if (synced) |child|
             (change.order == null or same(change.order.?, child.order orelse "")) and (change.suggested == null or change.suggested.? == child.suggested)
         else
             true;
@@ -458,12 +530,30 @@ fn placed(self: *Echoes, a: std.mem.Allocator, space: Inbox.Space, syncs: u64) e
             continue;
         }
         index += 1;
-        for (list) |*child| if (same(child.id, change.room)) {
-            if (change.order) |order| child.order = try a.dupe(u8, order);
-            if (change.suggested) |suggested| child.suggested = suggested;
-        };
+        if (change.linked) |linked| {
+            if (linked) {
+                const present = for (list.items) |child| {
+                    if (same(child.id, change.room)) break true;
+                } else false;
+                if (!present) try list.append(a, .{
+                    .id = try a.dupe(u8, change.room),
+                    .order = if (change.order) |order| try a.dupe(u8, order) else null,
+                    .suggested = change.suggested orelse false,
+                });
+            } else {
+                for (list.items, 0..) |child, ci| if (same(child.id, change.room)) {
+                    _ = list.orderedRemove(ci);
+                    break;
+                };
+            }
+        } else {
+            for (list.items) |*child| if (same(child.id, change.room)) {
+                if (change.order) |order| child.order = try a.dupe(u8, order);
+                if (change.suggested) |suggested| child.suggested = suggested;
+            };
+        }
     }
-    return list;
+    return list.items;
 }
 
 /// The synced Spaces with what is on its way.
@@ -477,6 +567,53 @@ pub fn spaces(self: *Echoes, a: std.mem.Allocator, raw: []const Inbox.Space, syn
         shown.favourite_order = room.favourite_order;
         shown.children = self.placed(a, space, syncs) catch return raw;
         list.append(a, shown) catch return raw;
+    }
+    // When any link/unlink echo is active, recompute `reachable` from the optimistic child graph
+    // across all Spaces (order-independent, cycle-safe, and updating ancestors too).
+    var any_link_echo = false;
+    for (self.children.items) |change| {
+        if (change.linked != null) {
+            any_link_echo = true;
+            break;
+        }
+    }
+    if (any_link_echo) {
+        const Entry = struct { index: usize, depth: usize };
+        const next_reachable = a.alloc([]const Text, list.items.len) catch return raw;
+        for (list.items, 0..) |shown, si| {
+            var reachable: std.ArrayList(Text) = .empty;
+            var visited_spaces: std.ArrayList(Text) = .empty;
+            var queue: std.ArrayList(Entry) = .empty;
+            visited_spaces.append(a, shown.id) catch return raw;
+            queue.append(a, .{ .index = si, .depth = 0 }) catch return raw;
+            var head: usize = 0;
+            while (head < queue.items.len) : (head += 1) {
+                const item = queue.items[head];
+                if (item.depth >= Inbox.max_space_depth) continue;
+                const cur = list.items[item.index];
+                for (cur.children) |child| {
+                    if (same(child.id, shown.id)) continue;
+                    const seen_room = for (reachable.items) |id| {
+                        if (same(id, child.id)) break true;
+                    } else false;
+                    if (!seen_room) reachable.append(a, child.id) catch return raw;
+                    if (item.depth + 1 >= Inbox.max_space_depth) continue;
+                    for (list.items, 0..) |other, oi| {
+                        if (!same(other.id, child.id)) continue;
+                        const seen_space = for (visited_spaces.items) |sid| {
+                            if (same(sid, other.id)) break true;
+                        } else false;
+                        if (!seen_space) {
+                            visited_spaces.append(a, other.id) catch return raw;
+                            queue.append(a, .{ .index = oi, .depth = item.depth + 1 }) catch return raw;
+                        }
+                        break;
+                    }
+                }
+            }
+            next_reachable[si] = reachable.items;
+        }
+        for (list.items, next_reachable) |*shown, r| shown.reachable = r;
     }
     std.mem.sort(Inbox.Space, list.items, {}, Inbox.Space.isBefore);
     return list.items;
@@ -696,4 +833,121 @@ test "a mark shows at once, waits for its own request, and gives way to another 
     // Marked elsewhere right after, so no sync shows it as read.
     try std.testing.expect(self.rooms(a, &raw, 11)[0].marked_unread);
     try std.testing.expectEqual(0, self.marks.items.len);
+}
+
+test "optimistic Space moves update at once, rollback on link failure, and track rebind unlink" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var self: Echoes = .{};
+    defer self.deinit();
+    var raw = [_]Inbox.Space{
+        .{ .id = "!cda", .title = "CDA", .children = &.{}, .reachable = &.{} },
+        .{ .id = "!team", .title = "Team", .children = &.{.{ .id = "!chat" }}, .reachable = &.{"!chat"} },
+    };
+
+    // Moving !chat from !team to !cda reflects immediately before any server response.
+    self.setLink("!cda", "!chat", true, 1);
+    self.setLink("!team", "!chat", false, 1);
+    const moved = self.spaces(a, &raw, 0);
+    try std.testing.expect(moved[0].lists("!chat") and moved[0].contains("!chat"));
+    try std.testing.expect(!moved[1].lists("!chat") and !moved[1].contains("!chat"));
+
+    // A rejected destination link rolls back both halves of the optimistic move.
+    self.failed(1);
+    const rolled = self.spaces(a, &raw, 0);
+    try std.testing.expect(!rolled[0].lists("!chat") and !rolled[0].contains("!chat"));
+    try std.testing.expect(rolled[1].lists("!chat") and rolled[1].contains("!chat"));
+
+    // When the link succeeds and the unlink is rebound to action 2, failing action 2 reverts only !team.
+    self.setLink("!cda", "!chat", true, 2);
+    self.setLink("!team", "!chat", false, 2);
+    self.rebindChild(2, "!team", "!chat", 3);
+    self.childrenStored(2, 5);
+    self.failed(3);
+    const partial = self.spaces(a, &raw, 5);
+    try std.testing.expect(partial[0].lists("!chat") and partial[0].contains("!chat"));
+    try std.testing.expect(partial[1].lists("!chat") and partial[1].contains("!chat"));
+
+    // Once sync confirms !cda has !chat, the stored echo retires.
+    raw[0].children = &.{.{ .id = "!chat" }};
+    raw[0].reachable = &.{"!chat"};
+    _ = self.spaces(a, &raw, 5);
+    try std.testing.expectEqual(0, self.children.items.len);
+
+    // Reachability is independent of Space iteration order and updates ancestors too.
+    var hierarchy = [_]Inbox.Space{
+        // Parent comes BEFORE sub-space in the raw slice.
+        .{ .id = "!org", .title = "Org", .children = &.{ .{ .id = "!lobby" }, .{ .id = "!team" } }, .reachable = &.{ "!lobby", "!team" } },
+        .{ .id = "!team", .title = "Team", .children = &.{}, .reachable = &.{} },
+    };
+    // Move !lobby from parent !org into child !team: !org must still reach !lobby via !team.
+    self.setLink("!team", "!lobby", true, 10);
+    self.setLink("!org", "!lobby", false, 10);
+    const parent_to_sub = self.spaces(a, &hierarchy, 0);
+    try std.testing.expect(!parent_to_sub[0].lists("!lobby") and parent_to_sub[0].contains("!lobby"));
+    try std.testing.expect(parent_to_sub[1].lists("!lobby") and parent_to_sub[1].contains("!lobby"));
+    self.failed(10);
+
+    // Linking a new room into !team updates ancestor !org.contains even with no echo on !org,
+    // and unlinking it removes it from !org.contains as well.
+    self.setLink("!team", "!vault", true, 11);
+    const added_to_sub = self.spaces(a, &hierarchy, 0);
+    try std.testing.expect(added_to_sub[0].contains("!vault") and added_to_sub[1].contains("!vault"));
+    self.failed(11);
+    hierarchy[1].children = &.{.{ .id = "!vault" }};
+    hierarchy[1].reachable = &.{"!vault"};
+    hierarchy[0].reachable = &.{ "!lobby", "!team", "!vault" };
+    self.setLink("!team", "!vault", false, 12);
+    const removed_from_sub = self.spaces(a, &hierarchy, 0);
+    try std.testing.expect(!removed_from_sub[0].contains("!vault") and !removed_from_sub[1].contains("!vault"));
+    self.failed(12);
+
+    // Unlinking a sub-space from its parent drops both the sub-space and its descendants from
+    // the parent's reachable set, and a cycle never adds a Space to its own reachable set.
+    self.setLink("!org", "!team", false, 13);
+    const unlinked_sub = self.spaces(a, &hierarchy, 0);
+    try std.testing.expect(!unlinked_sub[0].contains("!team") and !unlinked_sub[0].contains("!vault"));
+    try std.testing.expect(unlinked_sub[1].contains("!vault"));
+    self.failed(13);
+
+    var cyclic = [_]Inbox.Space{
+        .{ .id = "!a", .title = "A", .children = &.{.{ .id = "!b" }}, .reachable = &.{"!b"} },
+        .{ .id = "!b", .title = "B", .children = &.{.{ .id = "!a" }}, .reachable = &.{"!a"} },
+    };
+    self.setLink("!b", "!r", true, 14);
+    const cyclic_out = self.spaces(a, &cyclic, 0);
+    try std.testing.expect(!cyclic_out[0].contains("!a") and cyclic_out[0].contains("!b") and cyclic_out[0].contains("!r"));
+    try std.testing.expect(!cyclic_out[1].contains("!b") and cyclic_out[1].contains("!a") and cyclic_out[1].contains("!r"));
+    self.failed(14);
+
+    // Reachability enforces the same max_space_depth (8) cutoff as synced spaces.
+    var deep: [9]Inbox.Space = undefined;
+    var deep_children: [9][1]Inbox.SpaceChild = undefined;
+    const names = [_]Text{ "S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8" };
+    const ids = [_]Text{ "!s0", "!s1", "!s2", "!s3", "!s4", "!s5", "!s6", "!s7", "!s8" };
+    for (0..9) |i| {
+        const next_id = if (i + 1 < 9) ids[i + 1] else "!leaf9";
+        deep_children[i] = .{.{ .id = next_id }};
+        deep[i] = .{ .id = ids[i], .title = names[i], .children = &deep_children[i] };
+    }
+    self.setLink("!s8", "!extra", true, 15);
+    const deep_out = self.spaces(a, &deep, 0);
+    try std.testing.expect(deep_out[0].contains("!s8"));
+    try std.testing.expect(!deep_out[0].contains("!leaf9"));
+    try std.testing.expect(!deep_out[0].contains("!extra"));
+    try std.testing.expect(deep_out[1].contains("!leaf9") and deep_out[1].contains("!extra"));
+    self.failed(15);
+
+    // Rapid link followed by unlink both succeeding before sync must not resurrect the stale link.
+    var rev = [_]Inbox.Space{
+        .{ .id = "!s", .title = "S", .children = &.{}, .reachable = &.{} },
+    };
+    self.setLink("!s", "!r", true, 20);
+    self.setLink("!s", "!r", false, 21);
+    self.childrenStored(20, 1);
+    self.childrenStored(21, 1);
+    const rev_out = self.spaces(a, &rev, 1);
+    try std.testing.expect(!rev_out[0].lists("!r") and !rev_out[0].contains("!r"));
+    try std.testing.expectEqual(0, self.children.items.len);
 }

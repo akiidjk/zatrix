@@ -1284,12 +1284,15 @@ test "personal sections act as symlinks inside Spaces with sub-spaces, rooms can
     }.ready);
     app.frame();
 
-    // If linking into CDA fails, Team is NOT unlinked.
+    // If linking into CDA is in flight, UI updates optimistically at once; if it fails, it rolls
+    // back to Team and Team is NOT unlinked.
     const team_rect_fail = labelled(&app, "Fold Team, 1") orelse return error.MissingSubSpace;
     const chat_in_team_fail = sidebarRectAfter(t, "Chat", team_rect_fail.y) orelse return error.MissingRoom;
     const cda_rect_fail = labelled(&app, "Fold CDA, 1") orelse return error.MissingSubSpace;
     {
         app.hub.mutex.lockUncancelable(io);
+        app.hub.hold_target = "%21cda%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test";
+        app.hub.hold_request.store(true, .release);
         app.hub.fault = .{
             .match = "PUT " ++ rooms_path ++ "%21cda%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test",
             .status = "403 Forbidden",
@@ -1297,14 +1300,57 @@ test "personal sections act as symlinks inside Spaces with sub-spaces, rooms can
         };
         app.hub.mutex.unlock(io);
     }
+    defer app.hub.hold_request.store(false, .release);
     dragBetween(t, chat_in_team_fail, cda_rect_fail);
+    app.frame();
+    // Optimistic UI moves Chat to CDA immediately while the request is still in flight.
+    try expect(labelled(&app, "Fold Team, 0") != null);
+    try expect(labelled(&app, "Fold CDA, 2") != null);
+    app.hub.hold_request.store(false, .release);
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return x.hub.count("PUT " ++ rooms_path ++ "%21cda%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 1 and
-                x.state.workspace.pending_unlinks.count() == 0;
+                x.state.workspace.pending_unlinks.count() == 0 and
+                labelled(x, "Fold Team, 1") != null and
+                labelled(x, "Fold CDA, 1") != null;
         }
     }.ready);
     try expectEqual(0, app.hub.count("PUT " ++ rooms_path ++ "%21team%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test"));
+
+    // Dragging Team -> CDA and immediately back CDA -> Team while the first move is still in flight
+    // cancels the stale Team unlink so Chat stays in Team and is unlinked from CDA.
+    {
+        app.hub.mutex.lockUncancelable(io);
+        app.hub.hold_target = "%21cda%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test";
+        app.hub.hold_request.store(true, .release);
+        app.hub.mutex.unlock(io);
+    }
+    const team_bounce = labelled(&app, "Fold Team, 1") orelse return error.MissingSubSpace;
+    const chat_bounce_1 = sidebarRectAfter(t, "Chat", team_bounce.y) orelse return error.MissingRoom;
+    const cda_bounce = labelled(&app, "Fold CDA, 1") orelse return error.MissingSubSpace;
+    dragBetween(t, chat_bounce_1, cda_bounce);
+    app.frame();
+    const cda_bounce_2 = labelled(&app, "Fold CDA, 2") orelse return error.MissingSubSpace;
+    const chat_bounce_2 = sidebarRectAfter(t, "Chat", cda_bounce_2.y) orelse return error.MissingRoom;
+    const team_bounce_2 = labelled(&app, "Fold Team, 0") orelse return error.MissingSubSpace;
+    dragBetween(t, chat_bounce_2, team_bounce_2);
+    app.frame();
+    app.hub.hold_request.store(false, .release);
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            var in_team = false;
+            var in_cda = false;
+            for (x.state.workspace.worker.rooms.spaces) |s| {
+                if (std.mem.eql(u8, s.id, team_space)) in_team = s.lists(other);
+                if (std.mem.eql(u8, s.id, cda_space)) in_cda = s.lists(other);
+            }
+            return x.hub.count("PUT " ++ rooms_path ++ "%21cda%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 3 and
+                x.hub.count("PUT " ++ rooms_path ++ "%21team%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 1 and
+                x.state.workspace.pending_unlinks.count() == 0 and
+                in_team and !in_cda;
+        }
+    }.ready);
+    app.frame();
 
     // Drag Chat from Team onto CDA: links Chat into CDA, unlinks ONLY Team, and preserves Ops membership.
     const team_rect = labelled(&app, "Fold Team, 1") orelse return error.MissingSubSpace;
@@ -1313,8 +1359,8 @@ test "personal sections act as symlinks inside Spaces with sub-spaces, rooms can
     dragBetween(t, chat_in_team, cda_rect);
     try wait(&app, struct {
         fn ready(x: *App) bool {
-            return x.hub.count("PUT " ++ rooms_path ++ "%21cda%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 2 and
-                x.hub.count("PUT " ++ rooms_path ++ "%21team%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 1;
+            return x.hub.count("PUT " ++ rooms_path ++ "%21cda%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 4 and
+                x.hub.count("PUT " ++ rooms_path ++ "%21team%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 2;
         }
     }.ready);
     try expectEqual(0, app.hub.count("PUT " ++ rooms_path ++ "%21ops%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test"));
@@ -1369,7 +1415,7 @@ test "personal sections act as symlinks inside Spaces with sub-spaces, rooms can
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return x.hub.count("PUT " ++ rooms_path ++ "%21space%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 1 and
-                x.hub.count("PUT " ++ rooms_path ++ "%21cda%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 3;
+                x.hub.count("PUT " ++ rooms_path ++ "%21cda%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 5;
         }
     }.ready);
     try expectEqual(0, app.hub.count("DELETE /_matrix/client/v3/user/%40alice%3Amatrix.test/rooms/%21other%3Amatrix.test/tags/m.favourite"));
@@ -1391,13 +1437,26 @@ test "personal sections act as symlinks inside Spaces with sub-spaces, rooms can
             return false;
         }
     }.ready);
+    // Clicking one `+` button only marks that button active, not the other `+` buttons.
+    const isSelected = struct {
+        fn of(tester: *ui.Tester, label: Text) bool {
+            for (tester.ctx.a11y_items.items) |item| {
+                if (std.mem.eql(u8, item.label, label)) return item.selected;
+            }
+            return false;
+        }
+    }.of;
     try app.clickLabel("Create or join in Team");
+    try expect(isSelected(t, "Create or join in Team"));
+    try expect(!isSelected(t, "Create or join"));
+    try expect(!isSelected(t, "Create or join in CDA"));
     try app.click("Add an existing room");
     app.frame();
     try expect(labelled(&app, "Vault, Encrypted") != null);
     try app.click("Done");
 
-    // Space Overview shows nested rooms indented to the right of their parent sub-space.
+    // Space Overview shows nested rooms indented to the right of their parent sub-space and
+    // lets sub-space rows collapse and expand their descendants.
     try app.clickLabel("Space overview");
     try app.waitText("Rooms in this Space");
     const mainTextX = struct {
@@ -1420,4 +1479,12 @@ test "personal sections act as symlinks inside Spaces with sub-spaces, rooms can
     const lobby_x = mainTextX(t, "Lobby") orelse return error.MissingRoom;
     try expect(board_x > cda_x);
     try expect(lobby_x <= cda_x + 1);
+
+    try app.clickLabel("Collapse CDA");
+    app.frame();
+    try expect(mainTextX(t, "Board") == null);
+    try expect(labelled(&app, "Expand CDA") != null);
+    try app.clickLabel("Expand CDA");
+    app.frame();
+    try expect(mainTextX(t, "Board") != null);
 }
