@@ -97,7 +97,9 @@ pub fn audit(t: *ui.Tester, name: Text, locale: i18n.Locale) !usize {
             std.debug.print("{s}: a {t} without a label at {any}\n", .{ name, element.role, element.rect });
             found += 1;
         }
-        if (is_control and element.enabled and element.role != .splitter and element.role != .option and !isFocusable(c, element.id)) {
+        // The keyboard has the buttons beside the slider of the text size.
+        const is_text_size = element.role == .slider and std.mem.eql(u8, element.label, locale.t("Text size"));
+        if (is_control and element.enabled and !is_text_size and element.role != .splitter and element.role != .option and !isFocusable(c, element.id)) {
             std.debug.print("{s}: not reached with Tab: {t} {s}\n", .{ name, element.role, element.label });
             found += 1;
         }
@@ -471,6 +473,11 @@ test "every control of the preview has a name, a stop for Tab, a place in the wi
                 found += try audit(&p.tester, try std.fmt.bufPrint(&name, "settings {t} {t} {d}", .{ tab, locale, size[0] }), locale);
                 Screen.away(ws, &p.tester, "design");
             }
+            p.shortcut(settings_key);
+            ws.settings.query.set("s");
+            p.frame();
+            found += try audit(&p.tester, "results in the settings", locale);
+            Screen.away(ws, &p.tester, "design");
         }
     }
     try expectEqual(0, found);
@@ -882,6 +889,11 @@ test "from right to left, the window is turned around at every width, and nothin
             found += try audit(t, @tagName(tab), .en);
             Screen.away(ws, t, "design");
         }
+        p.shortcut(settings_key);
+        ws.settings.query.set("s");
+        p.frame();
+        found += try audit(t, "results in the settings", .en);
+        Screen.away(ws, t, "design");
     }
     try expectEqual(0, found);
 }
@@ -918,6 +930,11 @@ test "with the largest text nothing is cut off, in Italian too, and every text o
             found += try audit(t, @tagName(tab), locale);
             Screen.away(ws, t, "design");
         }
+        p.shortcut(settings_key);
+        ws.settings.query.set("s");
+        p.frame();
+        found += try audit(t, "results in the settings", locale);
+        Screen.away(ws, t, "design");
     };
     try expectEqual(0, found);
 }

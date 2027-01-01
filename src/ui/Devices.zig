@@ -241,13 +241,14 @@ fn advise(self: *Devices, c: *ui.Context, sys: design.System, color: ui.Color, f
 
 fn viewThis(self: *Devices, c: *ui.Context, sys: design.System, env: Env, this: ?Device, has_others: bool, action: *Action) void {
     ui.key(c, "dev-this");
-    _ = sys.anchor(c, "Device name");
     const card = design.sectionCard(c, sys);
     defer card.end();
     ui.text(c, sys.t("This device"), .{ .size = sys.size(.message), .weight = .semibold });
     if (this) |device| {
+        if (sys.wants("Device name")) self.expanded_id = hashOf(device);
         if (self.viewHead(c, sys, env, device, false)) {
             viewDetails(c, sys, env, device, if (device.ed25519 != null) sys.t("Your other devices show the same fingerprint for this one.") else sys.t("The encryption keys of this device are not known right now."));
+            _ = sys.anchor(c, "Device name");
             if (self.renamed_id != hashOf(device)) {
                 const row = ui.div(c).row().wFull();
                 defer row.end();

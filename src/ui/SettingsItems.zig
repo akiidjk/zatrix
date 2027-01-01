@@ -128,8 +128,8 @@ pub const items = pages ++ [_]Item{
     .{ .tab = .shortcuts, .title = i18n.both("Edit your last message (nothing typed)"), .control = words("Up") },
     .{ .tab = .privacy, .title = i18n.both("Send read receipts"), .more = i18n.both("seen read confirmation"), .control = toggle(.settings, "send_read_receipts") },
     .{ .tab = .privacy, .title = i18n.both("Show typing indicators"), .more = i18n.both("is writing"), .control = toggle(.settings, "show_typing") },
-    .{ .tab = .privacy, .title = i18n.both("Link previews"), .about = i18n.both("Your homeserver opens the linked page, not this device. In an encrypted room, it learns the link that way."), .more = i18n.both("url preview embed"), .control = toggle(.settings, "show_link_previews") },
-    .{ .tab = .privacy, .title = i18n.both("Link previews in encrypted rooms"), .control = toggle(.settings, "encrypted_link_previews"), .is_shown = &hasLinkPreviews, .under = "Link previews" },
+    .{ .tab = .privacy, .title = i18n.both("Link previews"), .about = i18n.both("Your homeserver opens the linked page, not this device."), .more = i18n.both("url preview embed"), .control = toggle(.settings, "show_link_previews") },
+    .{ .tab = .privacy, .title = i18n.both("Link previews in encrypted rooms"), .about = i18n.both("Your homeserver opens those pages too, and so learns the links that are encrypted otherwise."), .control = toggle(.settings, "encrypted_link_previews"), .is_shown = &hasLinkPreviews, .under = "Link previews" },
     .{ .tab = .privacy, .title = i18n.both("Ignored users"), .about = i18n.both("You do not see their messages and invites, on all your devices. They are not told. Click a name in a room to ignore someone."), .more = i18n.both("blocked block mute people") },
     .{ .tab = .connection, .title = i18n.both("Updating conversations"), .more = i18n.both("sync offline reconnect network") },
     .{ .tab = .connection, .title = i18n.both("Encryption keys"), .under = "Updating conversations" },
@@ -189,8 +189,12 @@ fn toggle(comptime root: Root, comptime name: Text) Control {
     }.of };
 }
 
+/// Of one choice.
+pub const max_names = 4;
+
 /// Of an enum, whose names are in its order.
 fn choice(comptime root: Root, comptime name: Text, comptime names: []const Text) Control {
+    if (names.len > max_names) @compileError("more values than max_names: " ++ name);
     return .{ .choice = .{ .names = names, .value = &struct {
         fn of(env: Env, next: ?usize) usize {
             const value = &@field(rootOf(root, env), name);
@@ -281,17 +285,17 @@ fn textSize(env: Env, c: *ui.Context, sys: design.System) void {
     }
 }
 
-/// The items with a word that starts like each one of `term`, in any order: pages first, then those
-/// whose title has them all, then the ones whose title has some.
+/// The items with a word that starts like each one of `term`, in any order: first those that are called
+/// so, then pages, then those whose title has all words, then the ones whose title has some.
 pub const Results = struct {
     found: [items.len]*const Item = undefined,
     len: usize = 0,
 
     pub fn of(sys: design.System, term: Text) Results {
-        var ranks: [items.len]?u2 = undefined;
+        var ranks: [items.len]?u3 = undefined;
         for (&ranks, &items) |*to, *item| to.* = rank(sys, item, term);
         var self: Results = .{};
-        for (0..4) |wanted| for (ranks, &items) |known, *item| if (known == @as(u2, @intCast(wanted))) {
+        for (0..5) |wanted| for (ranks, &items) |known, *item| if (known == @as(u3, @intCast(wanted))) {
             self.found[self.len] = item;
             self.len += 1;
         };
@@ -303,7 +307,7 @@ pub const Results = struct {
     }
 };
 
-fn rank(sys: design.System, item: *const Item, term: Text) ?u2 {
+fn rank(sys: design.System, item: *const Item, term: Text) ?u3 {
     var all: usize = 0;
     var in_title: usize = 0;
     var parts = std.mem.tokenizeAny(u8, term, " \t\r\n");
@@ -311,7 +315,9 @@ fn rank(sys: design.System, item: *const Item, term: Text) ?u2 {
         if (hasEither(item.title, word)) in_title += 1 else if (!hasBeside(sys, item, word)) return null;
     }
     if (all == 0) return null;
-    return if (in_title == all) @intFromBool(item.control != .page) else if (in_title > 0) 2 else 3;
+    if (isCalled(item.title.source, term) or isCalled(item.title.italian, term)) return 0;
+    if (in_title == all) return if (item.control == .page) 1 else 2;
+    return if (in_title > 0) 3 else 4;
 }
 
 fn hasBeside(sys: design.System, item: *const Item, word: Text) bool {
@@ -330,6 +336,15 @@ fn hasBeside(sys: design.System, item: *const Item, word: Text) bool {
 /// Many know the English name of something.
 fn hasEither(entry: i18n.Entry, word: Text) bool {
     return hasWord(entry.source, word) or hasWord(entry.italian, word);
+}
+
+fn isCalled(title: Text, term: Text) bool {
+    const view = std.unicode.Utf8View.init(title) catch return false;
+    const wanted = std.unicode.Utf8View.init(term) catch return false;
+    var letters: Letters = .{ .points = view.iterator() };
+    var others: Letters = .{ .points = wanted.iterator() };
+    while (letters.next()) |letter| if (others.next() != letter) return false;
+    return others.next() == null;
 }
 
 fn hasWord(text: Text, start: Text) bool {
@@ -355,7 +370,7 @@ fn hasWord(text: Text, start: Text) bool {
 const Letters = struct {
     points: std.unicode.Utf8Iterator,
 
-    fn next(self: *Letters) ?u21 {
+    fn next(self: *Letters) ?u31 {
         while (self.points.nextCodepoint()) |point| {
             const small = switch (point) {
                 'A'...'Z', 0xC0...0xD6, 0xD8...0xDE => point + 32,
@@ -385,6 +400,8 @@ test "a setting is found by the start of its words, in any order, without case a
     for ([_]struct { Text, Tab, Text }{
         .{ "ACCESSIBILITA", .accessibility, "Accessibility" },
         .{ "accessibilita\u{300}", .accessibility, "Accessibility" },
+        .{ "stickers", .packs, "Stickers" },
+        .{ "notifiche", .notifications, "Notifications" },
         .{ "testo dim", .appearance, "Text size" },
         .{ "tema scuro", .appearance, "Theme" },
         .{ "dark theme", .appearance, "Theme" },

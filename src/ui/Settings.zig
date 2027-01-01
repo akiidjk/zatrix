@@ -195,6 +195,10 @@ save_failed: bool = false,
 query: ui.TextBuffer = .{},
 /// The chosen result, until its page has been laid out and scrolls there.
 reveal: ?*const SettingsItems.Item = null,
+/// The page does not show it yet, as its account may still be read.
+waiting: ?struct { since: f64, offset: ?f32 = null } = null,
+/// Of the term whose results show.
+results_of: u64 = 0,
 
 pub const all_tabs = [_]Tab{ .appearance, .chat, .packs, .account, .encryption, .devices, .notifications, .calls, .accessibility, .shortcuts, .privacy, .connection, .feedback };
 
@@ -360,8 +364,11 @@ pub fn view(
     const inner = ui.div(c).column().wFull().maxW(760).gap(20);
 
     const env: SettingsItems.Env = .{ .settings = self, .custom = custom, .compact = compact };
-    var target: ?design.Target = if (self.reveal) |item| .{ .title = item.title.source, .under = item.under } else null;
+    var target: ?design.Target = if (self.reveal) |item| .{ .title = if (item.control == .page) "" else item.title.source, .under = item.under } else null;
     if (is_searching) {
+        const term_hash = std.hash.Wyhash.hash(0, self.term());
+        if (self.results_of != term_hash) ui.setScrollOffset(c, scroll.id(), .y, 0);
+        self.results_of = term_hash;
         viewResults(c, sys, env);
     } else {
         var page = sys;
@@ -488,9 +495,11 @@ fn viewItem(c: *ui.Context, sys: design.System, env: SettingsItems.Env, item: *c
             return;
         },
         .keys => |keys| {
-            const row = ui.div(c).row().wFull().itemsCenter().justifyBetween().py(4);
+            const row = ui.div(c).row().wFull().itemsCenter().gap(10).py(4);
             defer row.end();
-            ui.text(c, title, .{ .size = sys.size(.body), .color = sys.theme.text });
+            const words = ui.div(c).column().w(0).grow();
+            ui.text(c, title, .{ .size = sys.size(.body), .color = sys.theme.text, .wrap = true });
+            words.end();
             design.kbdTag(c, sys, keys(sys));
             return;
         },
@@ -508,7 +517,8 @@ fn chooseOne(c: *ui.Context, sys: design.System, label: []const u8, names: []con
     const row = if (env.compact) ui.div(c).column().wFull().gap(6) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
     defer row.end();
     ui.text(c, label, .{ .size = sys.size(.body), .color = sys.theme.text });
-    const shown = c.alloc().alloc([]const u8, names.len) catch return false;
+    var buffer: [SettingsItems.max_names][]const u8 = undefined;
+    const shown = buffer[0..names.len];
     for (shown, names) |*to, name| to.* = sys.tr(name);
     ui.key(c, label);
     var index = value(env, null);
@@ -522,6 +532,7 @@ fn openTab(self: *Settings, c: *ui.Context, tab: Tab, found: ?*const SettingsIte
     self.saved_notice = false;
     self.query.set("");
     self.reveal = found;
+    self.waiting = null;
     c.changed = true;
 }
 
@@ -552,7 +563,7 @@ fn viewResults(c: *ui.Context, sys: design.System, env: SettingsItems.Env) void 
     if (results.len == 0) hint(c, sys, sys.t("No matches"));
     var chosen: ?*const SettingsItems.Item = null;
     for (results.slice()) |item| {
-        ui.key(c, c.print("found:{t}:{s}", .{ item.tab, item.title.source }));
+        ui.key(c, c.print("found:{t}:{t}:{s}", .{ item.control, item.tab, item.title.source }));
         const card = design.sectionCard(c, sys);
         defer card.end();
         const is_simple = item.isSimple(env);
@@ -567,29 +578,46 @@ fn viewWay(c: *ui.Context, sys: design.System, item: *const SettingsItems.Item, 
     const tk = sys.tokens;
     const title = sys.locale.of(item.title);
     const page = sys.tr(item.tab.shortLabel());
-    const row = ui.div(c).row().wFull().gap(10).itemsCenter().rounded(sys.radius_sm).hover(tk.surface_high).control();
+    const row = ui.div(c).row().wFull().py(5).gap(10).itemsCenter().rounded(sys.radius_sm).hover(tk.surface_high).control();
     defer row.end();
     design.icon(c, item.tab.iconKind(), 15, tk.on_surface_variant);
     const words = ui.div(c).column().grow().minW(0).gap(2);
     defer words.end();
     if (!is_simple) ui.text(c, title, .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
     if (is_simple or item.control != .page) ui.text(c, page, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
-    ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ title, page }) });
+    ui.access.describe(c, row.index, .{ .role = .button, .label = if (item.control == .page) sys.fmt(c, "Settings / {s}", .{title}) else c.print("{s}, {s}", .{ title, page }) });
     return c.interact(row.index, .{ .focusable = true }).clicked;
 }
 
-/// Scrolls to the chosen result, to what it stands under, or to the top of its page.
+/// Scrolls to the chosen result. Until its page shows it, to what it stands under or to the top: for
+/// some seconds, unless the user scrolls meanwhile.
 fn scrollTo(self: *Settings, c: *ui.Context, scroll: ui.Div, target: design.Target) void {
     // The page is new, so nothing says yet where its parts are.
-    const view_rect = c.rects.get(scroll.id()) orelse return c.frameIn(0);
-    self.reveal = null;
-    const offset = if (target.node orelse target.beside) |node| offset: {
-        if (node >= c.nodes.items.len) break :offset 0;
-        const rect = c.rects.get(c.node(node).id) orelse break :offset 0;
-        break :offset ui.scrollOffset(c, scroll.id(), .y) + rect.y - view_rect.y - 24;
-    } else 0;
-    ui.setScrollOffset(c, scroll.id(), .y, @max(0, offset));
+    if (c.rects.get(scroll.id()) == null) return c.frameIn(0);
+    if (target.node != null) {
+        const offset = offsetOf(c, scroll, target.node) orelse return c.frameIn(0);
+        self.reveal = null;
+        ui.setScrollOffset(c, scroll.id(), .y, offset);
+        return c.frameIn(0);
+    }
+    if (self.waiting) |*waiting| {
+        const now = ui.scrollOffset(c, scroll.id(), .y);
+        if (waiting.offset == null) waiting.offset = now;
+        if (waiting.offset != now or c.time - waiting.since > 10) self.reveal = null;
+        return;
+    }
+    ui.setScrollOffset(c, scroll.id(), .y, offsetOf(c, scroll, target.beside) orelse 0);
     c.frameIn(0);
+    // A page as a whole has nothing to wait for.
+    if (target.title.len == 0) self.reveal = null else self.waiting = .{ .since = c.time };
+}
+
+/// Where to scroll for this node. Null before it was laid out.
+fn offsetOf(c: *ui.Context, scroll: ui.Div, node: ?u32) ?f32 {
+    const index = node orelse return null;
+    if (index >= c.nodes.items.len) return null;
+    const rect = c.rects.get(c.node(index).id) orelse return null;
+    return @max(0, ui.scrollOffset(c, scroll.id(), .y) + rect.y - c.rects.get(scroll.id()).?.y - 24);
 }
 
 /// The question before the look is as it was at first, over the dialog.

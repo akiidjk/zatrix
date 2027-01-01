@@ -486,6 +486,11 @@ pub const System = struct {
     /// What the settings scroll to.
     target: ?*Target = null,
 
+    /// This setting is looked for, so its page opens what holds it.
+    pub fn wants(self: System, source: []const u8) bool {
+        return if (self.target) |target| std.mem.eql(u8, target.title, source) else false;
+    }
+
     /// What is drawn next is the setting with this title. True if it is the one that is asked for.
     pub fn anchor(self: System, c: *ui.Context, source: []const u8) bool {
         const target = self.target orelse return false;
@@ -493,7 +498,7 @@ pub const System = struct {
         if (target.under) |under| if (std.mem.eql(u8, under, source)) {
             target.beside = node;
         };
-        if (!std.mem.eql(u8, target.title, source)) return false;
+        if (!self.wants(source)) return false;
         target.node = node;
         return true;
     }

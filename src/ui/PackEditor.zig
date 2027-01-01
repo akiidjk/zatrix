@@ -264,7 +264,9 @@ pub fn view(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env) voi
             for (&counts, std.enums.values(Tab)) |*sum, tab| sum.* += tab.count(pack);
         };
         for ([_]Text{ "Emojis", "Stickers" }, std.enums.values(Tab)) |title, tab| {
-            if (!sys.anchor(c, title) or self.tab == tab) continue;
+            if (!sys.anchor(c, title)) continue;
+            self.next_tab = null;
+            if (self.tab == tab) continue;
             self.tab = tab;
             self.form = .none;
         }

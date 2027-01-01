@@ -3043,6 +3043,7 @@ fn openSettings(self: *Workspace, c: *ui.Context, tab: ?Settings.Tab) void {
     self.command_palette_open = false;
     self.settings.is_open = true;
     self.settings.query.set("");
+    self.settings.reveal = null;
     if (tab) |next| self.settings.tab = next;
     c.changed = true;
 }
