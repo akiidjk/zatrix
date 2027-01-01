@@ -104,10 +104,12 @@ pub fn view(self: *Profile, c: *ui.Context, sys: design.System, worker: *Inbox.W
         words.end();
         const buttons = ui.div(c).row().wFull().gap(6).wrapRows(6);
         defer buttons.end();
+        _ = sys.anchor(c, "Change picture…");
         if (ui.button(c, sys.t("Change picture…"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true, .disabled = !idle }).clicked) self.pick(worker);
         if (known != null and known.?.avatar_url != null and
             ui.button(c, sys.t("Remove picture"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true, .disabled = !idle }).clicked) self.submit(worker, .remove_avatar);
     }
+    _ = sys.anchor(c, "Display name");
     ui.text(c, sys.t("Display name"), .{ .size = sys.size(.label), .weight = .medium });
     {
         const row = ui.div(c).row().wFull().itemsCenter().gap(8);

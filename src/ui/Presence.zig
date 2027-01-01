@@ -151,6 +151,7 @@ pub fn view(self: *Presence, c: *ui.Context, sys: design.System, worker: *Inbox.
     const tk = sys.tokens;
     const card = design.sectionCard(c, sys);
     defer card.end();
+    _ = sys.anchor(c, "Status");
     ui.text(c, sys.t("Status"), .{ .size = sys.size(.message), .weight = .semibold });
     const known = self.own(worker, me);
     if (known) |entry| line(c, sys, entry, .label);
@@ -167,6 +168,7 @@ pub fn view(self: *Presence, c: *ui.Context, sys: design.System, worker: *Inbox.
     const states = [_]State{ .online, .unavailable, .offline };
     var index = std.mem.findScalar(State, &states, chosen) orelse 0;
     if (design.segmented(c, sys, &.{ choiceLabel(sys, .online), choiceLabel(sys, .unavailable), choiceLabel(sys, .offline) }, &index)) self.choose(c, worker, me, states[index]);
+    _ = sys.anchor(c, "Status message");
     ui.text(c, sys.t("Status message"), .{ .size = sys.size(.label), .weight = .medium });
     const text = trimmed(self.message.text());
     const problem = problemOf(c, sys, text);

@@ -61,6 +61,7 @@ pub fn view(self: *Contacts, c: *ui.Context, sys: design.System, is_offline: boo
     ui.key(c, "contacts");
     const card = design.sectionCard(c, sys);
     defer card.end();
+    _ = sys.anchor(c, "Email addresses and phone numbers");
     ui.text(c, sys.t("Email addresses and phone numbers"), .{ .size = sys.size(.body), .weight = .semibold });
     hint(c, sys, sys.t("You can use them to get back into your account. They are not shown to other people."));
     if (self.failure) |kind| if (!is_offline) {

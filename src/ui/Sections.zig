@@ -250,6 +250,7 @@ pub fn customTags(a: std.mem.Allocator, rooms: []const Inbox.Room, choices: *con
 pub fn settings(c: *ui.Context, sys: design.System, choices: *Choices) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
+    _ = sys.anchor(c, "Room list");
     ui.text(c, sys.t("Room list"), .{ .size = sys.size(.title), .weight = .semibold });
     ui.text(c, sys.t("Low priority is always last. Click a heading in the list to fold its rooms, or drag it to another place."), .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
     for (choices.order, 0..) |kind, index| {

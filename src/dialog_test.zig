@@ -6,7 +6,7 @@ const desktop = @import("main.zig");
 const design = @import("design.zig");
 const Workspace = @import("Workspace.zig");
 const Settings = @import("ui/Settings.zig");
-const SettingsSearch = @import("ui/SettingsSearch.zig");
+const SettingsItems = @import("ui/SettingsItems.zig");
 const App = @import("moderation_test.zig").App;
 const io = std.testing.io;
 const expect = std.testing.expect;
@@ -184,7 +184,22 @@ test "the settings keep the page behind them, and every way there opens them" {
     try expect(!p.tester.hasText("Connection details"));
 }
 
-test "the search of the settings finds one by its name, and leads to it" {
+/// The box of a text inside of the settings that is in view, unlike what `hasText` finds.
+fn inView(t: *ui.Tester, text: Text) bool {
+    for (t.ctx.nodes.items) |node| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, text)) continue;
+        if (node.rect.y > 60 and node.rect.y + node.rect.h < t.ctx.size.h - 60) return true;
+    }
+    return false;
+}
+
+fn lookFor(t: *ui.Tester, settings: *Settings, term: Text) void {
+    settings.query.set(term);
+    t.ctx.changed = true;
+    t.settle(0.2);
+}
+
+test "the search of the settings finds one by its name, changes it there, and leads to its page" {
     var p: Preview = undefined;
     try p.start(1040, 720);
     defer p.deinit();
@@ -199,21 +214,33 @@ test "the search of the settings finds one by its name, and leads to it" {
         p.frame();
         // The results take the place of the page.
         try expect(!t.hasText("Send read receipts") and !isShown(t, "Time zone, Chat"));
+        const before = p.state.workspace.customization.font_scale;
+        try p.click("Larger text");
+        try expect(p.state.workspace.customization.font_scale > before);
+        p.state.workspace.customization.font_scale = before;
+        p.frame();
+        // It is far down on its page.
         try p.click("Text size, Appearance");
-        for (0..3) |_| p.frame();
-        try expectEqual(.appearance, settings.tab);
-        // It is far down on its page, and in view now.
-        const rect = t.findText("Text size").?;
-        try expect(rect.y > 0 and rect.y + rect.h < 720 - 64);
-        try expect(t.findText("Theme").?.y < 0);
+        try expect(settings.tab == .appearance and inView(t, "Text size") and !inView(t, "Theme"));
+
+        lookFor(t, settings, "read receipts");
+        try p.click("Send read receipts");
+        try expect(!settings.send_read_receipts and settings.tab == .appearance);
+        try p.click("Send read receipts");
+        lookFor(t, settings, "clock");
+        try p.tester.clickText("12 hours");
+        try expectEqual(.h12, p.state.workspace.customization.chat.clock.hours);
+        p.state.workspace.customization.chat.clock.hours = .h24;
 
         // Enter takes the first one.
+        settings.query.set("");
+        p.frame();
         try p.click("Search settings");
         t.typeText("zone");
         p.frame();
         t.key(.enter);
         p.frame();
-        try expect(settings.tab == .chat and t.hasText("Time zone"));
+        try expect(settings.tab == .chat and inView(t, "Time zone"));
 
         try p.click("Search settings");
         t.typeText("qqq");
@@ -238,54 +265,72 @@ test "the search of the settings finds one by its name, and leads to it" {
     try expect(isShown(t, "Fuso orario, Chat"));
 }
 
-test "the search of the settings reads the pages, and knows other words and what does not show now" {
+test "the search of the settings leads to each of them, and next to what does not show now" {
     var p: Preview = undefined;
     try p.start(1040, 720);
     defer p.deinit();
     const t = &p.tester;
     const settings = &p.state.workspace.settings;
+    // A saved theme may have the name of a setting.
+    try expect(settings.themes.put(@import("design.zig").Palette.Named.init("Text size", design.presets[0].palette()).?));
     settings.show_link_previews = false;
-    settings.feedback.subject.set("zanzibar");
+    settings.system_notifications = .unavailable;
     p.shortcut(settings_key);
-    // Reading them changed nothing.
-    try expect(!settings.show_link_previews and settings.tab == .appearance);
-    for ([_][2]Text{
-        .{ "dark theme", "Theme, Appearance" },
-        .{ "underlines dictionary", "Check spelling, Chat" },
-        .{ "ctrl+k", "Quick switcher, Shortcuts" },
-        .{ "webcam", "Camera, Audio & Video" },
-        .{ "logout", "Sign out of Zatrix, Account" },
-        // This system shows no notifications.
-        .{ "sounds", "Notification sounds, Notifications" },
-        .{ "previews encrypted", "Link previews in encrypted rooms, Privacy" },
-    }) |case| {
-        try p.click("Search settings");
-        settings.query.set(case[0]);
-        p.frame();
-        if (!isShown(t, case[1])) {
-            std.debug.print("not found: {s}\n", .{case[0]});
-            return error.NotFound;
+    for (&SettingsItems.items) |*item| {
+        switch (item.tab) {
+            // The preview has no account for them, and no devices.
+            .account, .encryption, .devices, .packs, .notifications, .calls => if (item.control != .toggle) continue,
+            else => {},
         }
-    }
-    try p.click("Link previews in encrypted rooms, Privacy");
-    p.frame();
-    try expect(settings.tab == .privacy and t.hasText("Link previews"));
-    // What the user wrote is not part of it.
-    settings.query.set("zanzibar");
-    p.frame();
-    try expect(t.hasText("No matches"));
-    // Each of the other words belongs to something.
-    for (SettingsSearch.synonyms) |pair| {
-        for (settings.index.entries.items) |entry| {
-            if (std.mem.eql(u8, entry.title, pair[0])) break;
-        } else {
-            std.debug.print("no setting: {s}\n", .{pair[0]});
-            return error.NoSetting;
+        if (item.tab == .notifications) continue;
+        lookFor(t, settings, item.title.source);
+        var buffer: [128]u8 = undefined;
+        const label = try std.fmt.bufPrint(&buffer, "{s}, {s}", .{ item.title.source, item.tab.shortLabel() });
+        // Some are too far down for a click.
+        if (item.control != .page) t.resize(1040, 4000);
+        p.frame();
+        press(t, label) catch |err| {
+            std.debug.print("no result: {s}\n", .{item.title.source});
+            return err;
+        };
+        try expectEqual(item.tab, settings.tab);
+        if (item.control == .page) continue;
+        settings.reveal = item;
+        t.resize(1040, 720);
+        p.frame();
+        const shown = if (std.mem.eql(u8, item.title.source, "Messages waiting to be sent")) "Messages waiting to be sent (0)" else if (t.hasText(item.title.source)) item.title.source else item.under orelse return error.NotShown;
+        if (!inView(t, shown)) {
+            std.debug.print("not in view: {s}\n", .{item.title.source});
+            return error.NotInView;
         }
     }
 }
 
-test "the search of the settings knows each heading of the pages that need an account" {
+test "the pages of the settings have no switch that the search does not know" {
+    var p: Preview = undefined;
+    try p.start(1040, 4000);
+    defer p.deinit();
+    const t = &p.tester;
+    const settings = &p.state.workspace.settings;
+    p.shortcut(settings_key);
+    for (Settings.all_tabs) |tab| {
+        settings.tab = tab;
+        p.frame();
+        var elements: std.ArrayList(ui.access.Element) = .empty;
+        try ui.access.tree(&t.ctx, t.ctx.alloc(), &elements);
+        for (elements.items) |element| {
+            if (element.role != .switch_toggle or std.mem.eql(u8, element.label, "Include facts about this program")) continue;
+            for (&SettingsItems.items) |*item| {
+                if (item.tab == tab and std.mem.eql(u8, item.title.source, element.label)) break;
+            } else {
+                std.debug.print("not in src/ui/SettingsItems.zig: {s}\n", .{element.label});
+                return error.NotFound;
+            }
+        }
+    }
+}
+
+test "the search of the settings leads to what needs an account" {
     var app: App = undefined;
     try app.start(null, "");
     defer app.deinit();
@@ -293,38 +338,36 @@ test "the search of the settings knows each heading of the pages that need an ac
     const settings = &app.state.workspace.settings;
     app.state.workspace.side_panel_open = false;
     settings.is_open = true;
-    for ([_]@TypeOf(settings.tab){ .account, .devices, .encryption, .packs }) |tab| {
-        settings.tab = tab;
-        for (0..30) |_| {
-            app.frame();
-            try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    settings.tab = .account;
+    t.resize(1040, 500);
+    try app.waitText("Email addresses and phone numbers");
+    for ([_][2]Text{
+        .{ "logout", "Sign out of Zatrix, Account" },
+        .{ "choose a new password", "Password, Account" },
+        .{ "delete account", "Deactivate account, Account" },
+        .{ "nickname", "Display name, Account" },
+        .{ "e-mail", "Email addresses and phone numbers, Account" },
+        .{ "rename", "Device name, Devices" },
+        .{ "encryption keys", "Encryption keys, Connection" },
+    }) |case| {
+        lookFor(t, settings, case[0]);
+        try press(t, case[1]);
+        app.frame();
+        const comma = std.mem.findScalarLast(u8, case[1], ',').?;
+        const title = case[1][0..comma];
+        if (!inView(t, if (std.mem.eql(u8, title, "Device name")) "This device" else title)) {
+            std.debug.print("not in view: {s}\n", .{title});
+            return error.NotInView;
         }
-        const nodes = t.ctx.nodes.items;
-        const title = for (nodes, 0..) |node, index| {
-            if (node.content == .text and std.mem.startsWith(u8, node.content.text.str, "Settings / ")) break index;
-        } else return error.NoPage;
-        for (nodes[title + 1 ..]) |node| {
-            if (node.content != .text or node.content.text.style.weight != .semibold) continue;
-            const text = node.content.text.str;
-            // What the account holds, and how it is doing.
-            const is_state = for ([_]Text{ "alice", "Online", "Unknown", "Not in this build", "Other devices (0)", "Profile · All rooms", "No emojis yet" }) |state| {
-                if (std.mem.eql(u8, text, state)) break true;
-            } else false;
-            if (is_state) continue;
-            for (settings.index.entries.items) |entry| {
-                if (std.mem.eql(u8, entry.title, text)) break;
-            } else {
-                std.debug.print("not in the search: {t}, {s}\n", .{ tab, text });
-                return error.NotFound;
-            }
-        }
-        if (tab == .account) for (Settings.behind_account) |entry| {
-            if (entry[0] == tab and !t.hasText(entry[1])) {
-                std.debug.print("not on its page: {s}\n", .{entry[1]});
-                return error.NotShown;
-            }
-        };
     }
+    lookFor(t, settings, "stickers");
+    try press(t, "Stickers, Emojis and stickers");
+    app.frame();
+    try expect(app.state.workspace.pack_editor.tab == .stickers);
+    // It can be left again.
+    try press(t, "Emojis (0)");
+    app.frame();
+    try expect(app.state.workspace.pack_editor.tab == .emojis);
 }
 
 test "the search of the settings gives way to a page that is asked for, and leaves nothing behind" {

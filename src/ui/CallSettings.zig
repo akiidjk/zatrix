@@ -58,16 +58,6 @@ pub fn view(c: *ui.Context, sys: design.System, choices: *Choices, calls: ?*Cont
             preview(c, sys, controller);
         } else hint(c, sys, sys.t("Calls need the media component, which this build or system does not have. Your choices below stay saved."));
     }
-    {
-        const card = design.sectionCard(c, sys);
-        defer card.end();
-        ui.text(c, sys.t("Calls"), .{ .size = sys.size(.title), .weight = .semibold });
-        _ = design.toggle(c, sys, sys.t("Open voice rooms in call view instead of chat"), &choices.open_voice_view);
-        _ = design.toggle(c, sys, sys.t("Start video calls with the camera off"), &choices.camera_off);
-        _ = design.toggle(c, sys, sys.t("Ring for incoming calls"), &choices.ringtone);
-        _ = design.toggle(c, sys, sys.t("Always use a relay"), &choices.relay_only);
-        hint(c, sys, sys.t("A relay hides the network address of this device from the other person. Calls fail if your homeserver offers none."));
-    }
 }
 
 fn hint(c: *ui.Context, sys: design.System, text: []const u8) void {
@@ -87,6 +77,7 @@ pub fn deviceList(c: *ui.Context, sys: design.System, calls: *Controller, choice
     ui.key(c, @tagName(kind));
     const group = ui.div(c).column().wFull().gap(4);
     defer group.end();
+    _ = sys.anchor(c, kindLabel(kind));
     ui.text(c, sys.tr(kindLabel(kind)), .{ .size = sys.size(.body), .weight = .medium });
     if (!calls.devices.is_known) return hint(c, sys, sys.t("Looking for devices…"));
     if (!calls.devices.has(kind)) return hint(c, sys, sys.t("None is connected."));
@@ -116,6 +107,7 @@ fn choice(c: *ui.Context, sys: design.System, key: []const u8, label: []const u8
 fn preview(c: *ui.Context, sys: design.System, calls: *Controller) void {
     if (calls.isBusy() or calls.is_elsewhere) return hint(c, sys, sys.t("The preview is not available during a call."));
     ui.key(c, "call-preview");
+    _ = sys.anchor(c, "Test microphone and camera");
     if (ui.button(c, if (calls.is_previewing) sys.t("Stop preview") else sys.t("Test microphone and camera"), .{ .size = sys.size(.body), .focusable = true }).clicked) {
         calls.setPreview(!calls.is_previewing);
         c.changed = true;

@@ -440,6 +440,15 @@ pub const TextRole = enum {
     heading,
 };
 
+/// A setting that is looked for while its page is drawn, by its English title.
+pub const Target = struct {
+    title: []const u8,
+    /// Stands in for it if the page does not show it now.
+    under: ?[]const u8 = null,
+    node: ?u32 = null,
+    beside: ?u32 = null,
+};
+
 pub const System = struct {
     name: []const u8,
     theme: ui.Theme,
@@ -474,6 +483,20 @@ pub const System = struct {
     now_ms: u64 = 0,
     /// Whose keys the hints name.
     os: shortcuts.Os = shortcuts.native,
+    /// What the settings scroll to.
+    target: ?*Target = null,
+
+    /// What is drawn next is the setting with this title. True if it is the one that is asked for.
+    pub fn anchor(self: System, c: *ui.Context, source: []const u8) bool {
+        const target = self.target orelse return false;
+        const node: u32 = @intCast(c.nodes.items.len);
+        if (target.under) |under| if (std.mem.eql(u8, under, source)) {
+            target.beside = node;
+        };
+        if (!std.mem.eql(u8, target.title, source)) return false;
+        target.node = node;
+        return true;
+    }
 
     /// The text in the language of the user.
     pub fn t(self: System, comptime source: []const u8) []const u8 {

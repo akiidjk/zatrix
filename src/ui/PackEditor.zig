@@ -263,6 +263,11 @@ pub fn view(self: *PackEditor, c: *ui.Context, sys: design.System, env: Env) voi
         for (env.packs) |pack| if (stateKey(env.room_id, pack) != null) {
             for (&counts, std.enums.values(Tab)) |*sum, tab| sum.* += tab.count(pack);
         };
+        for ([_]Text{ "Emojis", "Stickers" }, std.enums.values(Tab)) |title, tab| {
+            if (!sys.anchor(c, title) or self.tab == tab) continue;
+            self.tab = tab;
+            self.form = .none;
+        }
         ui.key(c, "pack-tabs");
         const row = ui.div(c).row().wFull().gap(4);
         defer row.end();
@@ -327,6 +332,7 @@ fn viewGlobalPacks(self: *PackEditor, c: *ui.Context, sys: design.System, env: E
     {
         const head = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(4);
         defer head.end();
+        _ = sys.anchor(c, "From rooms and Spaces");
         ui.text(c, sys.t("From rooms and Spaces"), .{ .size = sys.size(.title), .weight = .semibold });
         if (global_count > 0) design.badge(c, sys, c.print("{d}", .{global_count}), tk.surface_high, tk.on_surface_variant, tk.outline_variant);
     }
