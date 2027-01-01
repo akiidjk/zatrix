@@ -1446,6 +1446,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         purgeEditId(ctx, self.invite_input.last_id);
         purgeEditId(ctx, self.profile.name.last_id);
         purgeEditId(ctx, self.settings.devices.new_name.last_id);
+        purgeEditId(ctx, self.settings.query.last_id);
         purgeEditId(ctx, self.remove_devices.password.last_id);
         for (self.account_security.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         purgeEditId(ctx, self.presence.message.last_id);
@@ -3048,6 +3049,7 @@ fn closeSettings(self: *Workspace, c: *ui.Context) void {
     if (!self.settings.is_open) return;
     self.settings.is_open = false;
     self.settings.asks_reset = false;
+    self.settings.query.set("");
     self.settleFocus(c);
     c.changed = true;
 }

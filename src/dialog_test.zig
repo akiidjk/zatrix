@@ -182,6 +182,60 @@ test "the settings keep the page behind them, and every way there opens them" {
     try expect(!p.tester.hasText("Connection details"));
 }
 
+test "the search of the settings finds one by its name, and leads to it" {
+    var p: Preview = undefined;
+    try p.start(1040, 720);
+    defer p.deinit();
+    const t = &p.tester;
+    const settings = &p.state.workspace.settings;
+    for ([_]f32{ 1040, 375 }) |w| {
+        t.resize(w, 720);
+        settings.tab = .privacy;
+        p.shortcut(settings_key);
+        try p.click("Search settings");
+        t.typeText("tExT siz");
+        p.frame();
+        // The results take the place of the page.
+        try expect(!t.hasText("Send read receipts") and !isShown(t, "Time zone, Chat"));
+        try p.click("Text size, Appearance");
+        for (0..3) |_| p.frame();
+        try expectEqual(.appearance, settings.tab);
+        // It is far down on its page, and in view now.
+        const rect = t.findText("Text size").?;
+        try expect(rect.y > 0 and rect.y + rect.h < 720 - 64);
+        try expect(t.findText("Theme").?.y < 0);
+
+        // Enter takes the first one.
+        try p.click("Search settings");
+        t.typeText("zone");
+        p.frame();
+        t.key(.enter);
+        p.frame();
+        try expect(settings.tab == .chat and t.hasText("Time zone"));
+
+        try p.click("Search settings");
+        t.typeText("qqq");
+        p.frame();
+        try expect(t.hasText("No matches"));
+        t.key(.enter);
+        p.frame();
+        try expect(settings.tab == .chat and t.hasText("No matches"));
+        // Escape ends the search first, and then the dialog.
+        p.shortcut(escape);
+        try expect(settings.is_open and t.hasText("Time zone"));
+        p.shortcut(escape);
+        try expect(!settings.is_open);
+    }
+
+    // In the language that shows.
+    settings.language = .it;
+    p.shortcut(settings_key);
+    try p.click("Cerca nelle impostazioni");
+    t.typeText("fuso");
+    p.frame();
+    try expect(isShown(t, "Fuso orario, Chat"));
+}
+
 test "the connection is a tab of the settings, from wherever it is asked for" {
     var p: Preview = undefined;
     try p.start(1040, 720);

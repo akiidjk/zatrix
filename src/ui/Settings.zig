@@ -190,8 +190,92 @@ language: i18n.Choice = .system,
 feedback: Feedback = .{},
 /// The choices could not be written to disk.
 save_failed: bool = false,
+/// What is looked for in the settings. Its results take the place of the page.
+query: ui.TextBuffer = .{},
+/// The chosen result, until its page has been laid out and scrolls there.
+reveal: ?[]const u8 = null,
 
 const all_tabs = [_]Tab{ .appearance, .chat, .packs, .account, .encryption, .devices, .notifications, .calls, .accessibility, .shortcuts, .privacy, .connection, .feedback };
+
+const Found = struct { tab: Tab, text: []const u8 };
+
+/// What the search finds beside the names of the pages, each as its page shows it.
+// ponytail: written by hand, so a new setting needs its line here.
+const searchable = [_]Found{
+    .{ .tab = .appearance, .text = i18n.mark("Theme") },
+    .{ .tab = .appearance, .text = i18n.mark("Follow the system") },
+    .{ .tab = .appearance, .text = i18n.mark("Save theme") },
+    .{ .tab = .appearance, .text = i18n.mark("Import theme") },
+    .{ .tab = .appearance, .text = i18n.mark("Colors") },
+    .{ .tab = .appearance, .text = i18n.mark("Ready-made accents") },
+    .{ .tab = .appearance, .text = i18n.mark("Spacing") },
+    .{ .tab = .appearance, .text = i18n.mark("Corner radius") },
+    .{ .tab = .appearance, .text = i18n.mark("Compact room list") },
+    .{ .tab = .appearance, .text = i18n.mark("Text size") },
+    .{ .tab = .appearance, .text = i18n.mark("Language") },
+    .{ .tab = .chat, .text = i18n.mark("Enter sends the message") },
+    .{ .tab = .chat, .text = i18n.mark("Check spelling") },
+    .{ .tab = .chat, .text = i18n.mark("Show avatars") },
+    .{ .tab = .chat, .text = i18n.mark("Group messages of the same author") },
+    .{ .tab = .chat, .text = i18n.mark("Format Markdown") },
+    .{ .tab = .chat, .text = i18n.mark("Show actions under the pointer") },
+    .{ .tab = .chat, .text = i18n.mark("Load pictures automatically") },
+    .{ .tab = .chat, .text = i18n.mark("Largest size") },
+    .{ .tab = .chat, .text = i18n.mark("Clock") },
+    .{ .tab = .chat, .text = i18n.mark("Time zone") },
+    .{ .tab = .chat, .text = i18n.mark("Room list") },
+    .{ .tab = .account, .text = i18n.mark("Display name") },
+    .{ .tab = .account, .text = i18n.mark("Change picture…") },
+    .{ .tab = .account, .text = i18n.mark("Status") },
+    .{ .tab = .account, .text = i18n.mark("Status message") },
+    .{ .tab = .account, .text = i18n.mark("Email addresses and phone numbers") },
+    .{ .tab = .account, .text = i18n.mark("Password") },
+    .{ .tab = .account, .text = i18n.mark("Deactivate account") },
+    .{ .tab = .account, .text = i18n.mark("Sign out") },
+    .{ .tab = .encryption, .text = i18n.mark("Recovery key") },
+    .{ .tab = .encryption, .text = i18n.mark("Recover encrypted history") },
+    .{ .tab = .encryption, .text = i18n.mark("Verify this device") },
+    .{ .tab = .devices, .text = i18n.mark("Your devices") },
+    .{ .tab = .devices, .text = i18n.mark("Link a new device…") },
+    .{ .tab = .notifications, .text = i18n.mark("Desktop notifications") },
+    .{ .tab = .notifications, .text = i18n.mark("Notification sounds") },
+    .{ .tab = .notifications, .text = i18n.mark("Show sender name") },
+    .{ .tab = .notifications, .text = i18n.mark("Show message preview") },
+    .{ .tab = .calls, .text = i18n.mark("Open voice rooms in call view instead of chat") },
+    .{ .tab = .calls, .text = i18n.mark("Start video calls with the camera off") },
+    .{ .tab = .calls, .text = i18n.mark("Ring for incoming calls") },
+    .{ .tab = .calls, .text = i18n.mark("Always use a relay") },
+    .{ .tab = .calls, .text = i18n.mark("Test microphone and camera") },
+    .{ .tab = .accessibility, .text = i18n.mark("High contrast borders") },
+    .{ .tab = .accessibility, .text = i18n.mark("Reduce motion") },
+    .{ .tab = .accessibility, .text = i18n.mark("Right-to-left (RTL) layout") },
+    .{ .tab = .shortcuts, .text = i18n.mark("Quick switcher") },
+    .{ .tab = .shortcuts, .text = i18n.mark("Previous / next room") },
+    .{ .tab = .shortcuts, .text = i18n.mark("Previous / next unread room") },
+    .{ .tab = .shortcuts, .text = i18n.mark("Mention a member") },
+    .{ .tab = .shortcuts, .text = i18n.mark("Command palette") },
+    .{ .tab = .shortcuts, .text = i18n.mark("Find in the open room, or search messages") },
+    .{ .tab = .shortcuts, .text = i18n.mark("Commands (at the start of a message)") },
+    .{ .tab = .shortcuts, .text = i18n.mark("Correct the word at the cursor") },
+    .{ .tab = .shortcuts, .text = i18n.mark("Filter rooms") },
+    .{ .tab = .shortcuts, .text = i18n.mark("Open settings") },
+    .{ .tab = .shortcuts, .text = i18n.mark("Menu of what has the keyboard") },
+    .{ .tab = .shortcuts, .text = i18n.mark("Close what is open") },
+    .{ .tab = .shortcuts, .text = i18n.mark("Edit your last message (nothing typed)") },
+    .{ .tab = .privacy, .text = i18n.mark("Send read receipts") },
+    .{ .tab = .privacy, .text = i18n.mark("Show typing indicators") },
+    .{ .tab = .privacy, .text = i18n.mark("Link previews") },
+    .{ .tab = .privacy, .text = i18n.mark("Link previews in encrypted rooms") },
+    .{ .tab = .privacy, .text = i18n.mark("Ignored users") },
+    .{ .tab = .connection, .text = i18n.mark("Encryption keys") },
+    .{ .tab = .connection, .text = i18n.mark("Outbox") },
+    .{ .tab = .feedback, .text = i18n.mark("Bug report") },
+} ++ blk: {
+    const actions = std.enums.values(shortcuts.Action);
+    var found: [actions.len]Found = undefined;
+    for (&found, actions) |*entry, action| entry.* = .{ .tab = .shortcuts, .text = action.label() };
+    break :blk found;
+};
 
 /// What outlives the session and the program.
 pub const Choices = struct {
@@ -214,6 +298,7 @@ pub const Choices = struct {
 
 pub fn deinit(self: *Settings) void {
     self.theme_input.deinit();
+    self.query.deinit();
     self.picker.deinit();
     self.devices.deinit();
 }
@@ -256,15 +341,19 @@ pub fn view(
         _ = packs.escape();
         c.changed = true;
     };
+    if (self.term().len > 0 and c.shortcut(.{ .key = ui.Shortcut.escape })) {
+        self.query.set("");
+        c.changed = true;
+    }
     var dialog = Dialog.begin(c, sys, .{ .key = "settings", .title = sys.fmt(c, "Settings / {s}", .{sys.tr(self.tab.label())}), .size = .wide, .scroll = false });
 
     if (compact) {
+        const top = ui.div(c).wFull().px(10).pt(8).bg(tk.surface_low);
+        self.viewSearch(c, sys);
+        top.end();
         const tabs_bar = ui.div(c).row().wFull().px(10).py(8).gap(6).wrapRows(6).bg(tk.surface_low);
         for (all_tabs) |t| {
-            if (design.tabButton(c, c.print("stab-m:{s}", .{@tagName(t)}), sys.tr(t.shortLabel()), self.tab == t, sys)) {
-                self.tab = t;
-                self.saved_notice = false;
-            }
+            if (design.tabButton(c, c.print("stab-m:{s}", .{@tagName(t)}), sys.tr(t.shortLabel()), self.tab == t, sys)) self.openTab(c, t, null);
         }
         tabs_bar.end();
         design.hLine(c, tk.outline_variant);
@@ -288,6 +377,7 @@ pub fn view(
 
     if (!compact) {
         const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
+        self.viewSearch(c, sys);
         // Only the pages scroll, so that the sign-out stays in view in a low window.
         const pages = ui.div(c).column().wFull().grow().scrollY().gap(4);
         for (all_tabs) |t| {
@@ -299,11 +389,7 @@ pub fn view(
             ui.text(c, sys.tr(t.shortLabel()), .{ .size = sys.size(.body), .weight = if (active) .semibold else .medium, .color = if (active) sys.theme.text else tk.on_surface_variant });
             item.end();
             ui.access.describe(c, item.index, .{ .role = .tab, .label = sys.tr(t.shortLabel()), .selected = active });
-            if (c.interact(item.index, .{ .focusable = true }).clicked) {
-                self.tab = t;
-                self.saved_notice = false;
-                c.changed = true;
-            }
+            if (c.interact(item.index, .{ .focusable = true }).clicked) self.openTab(c, t, null);
         }
         pages.end();
         design.hLine(c, tk.outline_variant);
@@ -346,10 +432,12 @@ pub fn view(
     }
 
     // Active settings panel
+    const is_searching = self.term().len > 0;
+    ui.key(c, if (is_searching) "set-results" else "set-page");
     const scroll = ui.div(c).column().grow().hFull().scrollY().p(if (compact) 14 else 24).gap(20);
     const inner = ui.div(c).column().wFull().maxW(760).gap(20);
 
-    switch (self.tab) {
+    if (is_searching) self.viewResults(c, sys) else switch (self.tab) {
         .appearance => self.viewAppearance(c, sys, preset, custom, compact),
         .account => {
             action = viewAccount(c, sys, user_id, is_preview, e2ee, action);
@@ -397,6 +485,7 @@ pub fn view(
     }
     inner.end();
     scroll.end();
+    if (!is_searching) self.scrollToFound(c, sys, scroll);
     body.end();
 
     dialog.footer(c, sys);
@@ -421,6 +510,90 @@ pub fn view(
         self.viewReset(c, sys, preset, custom);
     }
     return action;
+}
+
+fn openTab(self: *Settings, c: *ui.Context, tab: Tab, found: ?[]const u8) void {
+    self.tab = tab;
+    self.saved_notice = false;
+    self.query.set("");
+    self.reveal = found;
+    c.changed = true;
+}
+
+fn term(self: *const Settings) []const u8 {
+    return std.mem.trim(u8, self.query.text(), " \t");
+}
+
+/// Enter opens the first result.
+fn viewSearch(self: *Settings, c: *ui.Context, sys: design.System) void {
+    ui.key(c, "set-search");
+    const box = ui.div(c).wFull();
+    defer box.end();
+    if (!ui.textField(c, &self.query, .{ .label = sys.t("Search settings"), .placeholder = sys.t("Search…"), .width = .fill, .size = sys.control }).submitted) return;
+    var results: Results = .{ .sys = sys, .term = self.term() };
+    if (results.term.len == 0) return;
+    if (results.next()) |found| self.openTab(c, found.tab, found.text);
+}
+
+/// The pages whose name has the term, and then the settings on them.
+// ponytail: folds ASCII case only, as the other searches do.
+const Results = struct {
+    sys: design.System,
+    term: []const u8,
+    index: usize = 0,
+
+    fn next(self: *Results) ?Found {
+        while (self.index < all_tabs.len + searchable.len) {
+            defer self.index += 1;
+            const found: Found = if (self.index < all_tabs.len)
+                .{ .tab = all_tabs[self.index], .text = all_tabs[self.index].label() }
+            else
+                searchable[self.index - all_tabs.len];
+            if (std.ascii.findIgnoreCase(self.sys.tr(found.text), self.term) != null) return found;
+        }
+        return null;
+    }
+};
+
+fn viewResults(self: *Settings, c: *ui.Context, sys: design.System) void {
+    const tk = sys.tokens;
+    const list = ui.div(c).column().wFull().gap(4);
+    defer list.end();
+    var chosen: ?Found = null;
+    var results: Results = .{ .sys = sys, .term = self.term() };
+    while (results.next()) |found| {
+        const text = sys.tr(found.text);
+        const page = sys.tr(found.tab.shortLabel());
+        ui.key(c, c.print("found:{d}", .{results.index}));
+        const row = ui.div(c).row().wFull().px(10).py(8).gap(10).itemsCenter().rounded(sys.radius).hover(tk.surface_high).control();
+        design.icon(c, found.tab.iconKind(), 15, tk.on_surface_variant);
+        const words = ui.div(c).column().grow().minW(0).gap(2);
+        ui.text(c, text, .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
+        if (results.index > all_tabs.len) ui.text(c, page, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+        words.end();
+        row.end();
+        ui.access.describe(c, row.index, .{ .role = .button, .label = c.print("{s}, {s}", .{ text, page }) });
+        if (c.interact(row.index, .{ .focusable = true }).clicked) chosen = found;
+    }
+    if (chosen) |found| {
+        self.openTab(c, found.tab, found.text);
+    } else if (c.node(list.index).first_child == std.math.maxInt(u32)) hint(c, sys, sys.t("No matches"));
+}
+
+/// Scrolls to the chosen result, or to the top if the page does not show it now.
+fn scrollToFound(self: *Settings, c: *ui.Context, sys: design.System, scroll: ui.Div) void {
+    const marked = self.reveal orelse return;
+    // The page is new, so nothing says yet where its parts are.
+    const view_rect = c.rects.get(scroll.id()) orelse return c.frameIn(0);
+    self.reveal = null;
+    const text = sys.tr(marked);
+    const offset = for (c.nodes.items[scroll.index..]) |node| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, text)) continue;
+        const rect = c.rects.get(node.id) orelse continue;
+        break ui.scrollOffset(c, scroll.id(), .y) + rect.y - view_rect.y - 24;
+    } else 0;
+    ui.setScrollOffset(c, scroll.id(), .y, @max(0, offset));
+    c.frameIn(0);
 }
 
 /// The question before the look is as it was at first, over the dialog.
