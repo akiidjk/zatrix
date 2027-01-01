@@ -51,6 +51,7 @@ pub fn view(self: *Feedback, c: *ui.Context, sys: design.System) void {
     defer card.end();
     ui.text(c, sys.t("Report a bug & Feedback"), .{ .size = sys.size(.title), .weight = .semibold });
     ui.text(c, sys.fmt(c, "This becomes an email to {s} in your mail program. You can read and change it there, and nothing goes out before you send it. We then see your email address.", .{Backend.address}), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
+    if (sys.anchor(c, "Bug report")) self.kind = 0;
     _ = design.segmented(c, sys, &.{ sys.t("Bug report"), sys.t("Feedback") }, &self.kind);
     _ = sys.field(c, &self.subject, sys.t("Subject"), sys.t("What it is about, in a few words"), false);
     if (is_bug) {

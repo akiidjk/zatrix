@@ -371,6 +371,7 @@ fn viewSetUp(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker:
     say(c, sys, sys.t("Encryption setup creates your identity, which lets you and others check that your devices are yours. A key backup follows."));
     if (self.asks_password) return self.viewPassword(c, sys, worker);
     if (self.unsupported_uia) return viewUnsupported(c, sys);
+    _ = sys.anchor(c, "Set up encryption");
     if (self.button(c, sys, sys.t("Set up encryption"), .primary)) {
         self.reset = false;
         self.bootstrap(worker, null);
@@ -398,6 +399,7 @@ fn viewPassword(self: *EncryptionSetup, c: *ui.Context, sys: design.System, work
 }
 
 fn viewRecoveryField(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: *Inbox.Worker, label: Text) void {
+    _ = sys.anchor(c, "Recovery key");
     const submitted = sys.field(c, &self.recovery_key, sys.t("Recovery key"), "EsT… recovery key", true);
     if ((self.button(c, sys, label, .ghost) or submitted) and trimmed(&self.recovery_key).len > 0 and self.running == null) {
         self.submit(worker, .recover, .{ .recover = .{ .recovery_key = trimmed(&self.recovery_key) } });
@@ -407,6 +409,7 @@ fn viewRecoveryField(self: *EncryptionSetup, c: *ui.Context, sys: design.System,
 
 fn viewNotHeld(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker: *Inbox.Worker, user_id: Text) void {
     say(c, sys, sys.t("Verify it from one of your other devices, or use your recovery key."));
+    _ = sys.anchor(c, "Verify this device");
     if (self.button(c, sys, sys.t("Verify this device"), .primary)) self.submit(worker, .verify, .{ .request_verification = .{ .user_id = user_id } });
     self.viewRecoveryField(c, sys, worker, sys.t("Use recovery key"));
     design.hLine(c, sys.tokens.outline_variant);
@@ -445,6 +448,7 @@ fn viewNoBackup(self: *EncryptionSetup, c: *ui.Context, sys: design.System, work
         self.viewReplace(c, sys, worker);
     } else {
         say(c, sys, sys.t("Key backup keeps your encrypted history readable on a new device. A recovery key is shown once at the end: have somewhere ready to save it."));
+        _ = sys.anchor(c, "Turn on key backup");
         if (self.button(c, sys, if (backup.on) sys.t("Create recovery key") else sys.t("Turn on key backup"), .primary)) {
             self.replace = false;
             self.enableBackup(worker, null);
@@ -477,6 +481,7 @@ fn viewReady(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker:
     {
         const row = ui.div(c).row().gap(6).wrapRows(6);
         defer row.end();
+        _ = sys.anchor(c, "Back up now");
         if (self.button(c, sys, sys.t("Back up now"), .primary)) self.backUp(worker);
         if (self.confirm != .turn_off and self.button(c, sys, sys.t("Turn off backup…"), .ghost)) self.confirm = .turn_off;
     }
@@ -490,6 +495,7 @@ fn viewReady(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worker:
         }
         if (self.button(c, sys, sys.t("Cancel"), .ghost)) self.confirm = .none;
     }
+    _ = sys.anchor(c, "Recover encrypted history");
     self.viewRecoveryField(c, sys, worker, sys.t("Recover encrypted history"));
 }
 
@@ -588,7 +594,9 @@ fn viewKeyFile(self: *EncryptionSetup, c: *ui.Context, sys: design.System, worke
         .none => {
             const row = ui.div(c).row().gap(6).wrapRows(6);
             defer row.end();
+            _ = sys.anchor(c, "Export room keys…");
             if (self.button(c, sys, sys.t("Export room keys…"), .ghost)) self.file_form = .exporting;
+            _ = sys.anchor(c, "Import room keys…");
             if (self.button(c, sys, sys.t("Import room keys…"), .ghost)) self.file_form = .importing;
         },
         .exporting => {

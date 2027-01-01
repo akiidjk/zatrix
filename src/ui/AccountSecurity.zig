@@ -445,6 +445,7 @@ pub fn cards(c: *ui.Context, sys: design.System, management: OwnDevices.Manageme
     if (management != .here) {
         const card = design.sectionCard(c, sys);
         defer card.end();
+        _ = sys.anchor(c, "Password");
         ui.text(c, sys.t("Password, email and account"), .{ .size = sys.size(.message), .weight = .semibold });
         switch (management) {
             .here => unreachable,
@@ -466,10 +467,11 @@ pub fn cards(c: *ui.Context, sys: design.System, management: OwnDevices.Manageme
     }
     const contact = contacts.view(c, sys, is_offline);
     if (contact != .none) asked = .{ .contact = contact };
-    for ([_]struct { Text, Text, Text, Asked }{
-        .{ sys.t("Password"), sys.t("Choose a new password for your account."), sys.t("Change password…"), .change_password },
-        .{ sys.t("Deactivate account"), sys.t("Ends your account for good. This cannot be undone."), sys.t("Deactivate account…"), .deactivate },
+    for ([_]struct { Text, Text, Text, Asked, Text }{
+        .{ sys.t("Password"), sys.t("Choose a new password for your account."), sys.t("Change password…"), .change_password, "Password" },
+        .{ sys.t("Deactivate account"), sys.t("Ends your account for good. This cannot be undone."), sys.t("Deactivate account…"), .deactivate, "Deactivate account" },
     }) |entry| {
+        _ = sys.anchor(c, entry[4]);
         ui.key(c, entry[0]);
         const card = design.sectionCard(c, sys);
         defer card.end();

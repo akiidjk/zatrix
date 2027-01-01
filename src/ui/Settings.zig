@@ -25,6 +25,7 @@ const Spellcheck = @import("Spellcheck.zig");
 const shortcuts = @import("../shortcuts.zig");
 const Feedback = @import("Feedback.zig");
 const PackEditor = @import("PackEditor.zig");
+const SettingsItems = @import("SettingsItems.zig");
 const Controller = @import("../calls/Controller.zig");
 const Palette = design.Palette;
 const Settings = @This();
@@ -44,7 +45,7 @@ pub const Tab = enum(usize) {
     feedback = 11,
     packs = 12,
 
-    fn label(self: Tab) []const u8 {
+    pub fn label(self: Tab) []const u8 {
         return switch (self) {
             .appearance => i18n.mark("Appearance"),
             .account => i18n.mark("Account"),
@@ -62,7 +63,7 @@ pub const Tab = enum(usize) {
         };
     }
 
-    fn shortLabel(self: Tab) []const u8 {
+    pub fn shortLabel(self: Tab) []const u8 {
         return switch (self) {
             .appearance => i18n.mark("Appearance"),
             .account => i18n.mark("Account"),
@@ -190,8 +191,16 @@ language: i18n.Choice = .system,
 feedback: Feedback = .{},
 /// The choices could not be written to disk.
 save_failed: bool = false,
+/// What is looked for in the settings. Its results take the place of the page.
+query: ui.TextBuffer = .{},
+/// The chosen result, until its page has been laid out and scrolls there.
+reveal: ?*const SettingsItems.Item = null,
+/// The page does not show it yet, as its account may still be read.
+waiting: ?struct { since: f64, offset: ?f32 = null } = null,
+/// Of the term whose results show.
+results_of: u64 = 0,
 
-const all_tabs = [_]Tab{ .appearance, .chat, .packs, .account, .encryption, .devices, .notifications, .calls, .accessibility, .shortcuts, .privacy, .connection, .feedback };
+pub const all_tabs = [_]Tab{ .appearance, .chat, .packs, .account, .encryption, .devices, .notifications, .calls, .accessibility, .shortcuts, .privacy, .connection, .feedback };
 
 /// What outlives the session and the program.
 pub const Choices = struct {
@@ -214,6 +223,7 @@ pub const Choices = struct {
 
 pub fn deinit(self: *Settings) void {
     self.theme_input.deinit();
+    self.query.deinit();
     self.picker.deinit();
     self.devices.deinit();
 }
@@ -248,6 +258,11 @@ pub fn view(
         self.asks_reset = false;
         c.changed = true;
     }
+    // It hides the page with its forms.
+    if (self.term().len > 0 and c.shortcut(.{ .key = ui.Shortcut.escape })) {
+        self.query.set("");
+        c.changed = true;
+    }
     if (self.theme_form != .none and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         self.theme_form = .none;
         c.changed = true;
@@ -259,12 +274,12 @@ pub fn view(
     var dialog = Dialog.begin(c, sys, .{ .key = "settings", .title = sys.fmt(c, "Settings / {s}", .{sys.tr(self.tab.label())}), .size = .wide, .scroll = false });
 
     if (compact) {
+        const top = ui.div(c).wFull().px(10).pt(8).bg(tk.surface_low);
+        self.viewSearch(c, sys);
+        top.end();
         const tabs_bar = ui.div(c).row().wFull().px(10).py(8).gap(6).wrapRows(6).bg(tk.surface_low);
         for (all_tabs) |t| {
-            if (design.tabButton(c, c.print("stab-m:{s}", .{@tagName(t)}), sys.tr(t.shortLabel()), self.tab == t, sys)) {
-                self.tab = t;
-                self.saved_notice = false;
-            }
+            if (design.tabButton(c, c.print("stab-m:{s}", .{@tagName(t)}), sys.tr(t.shortLabel()), self.tab == t, sys)) self.openTab(c, t, null);
         }
         tabs_bar.end();
         design.hLine(c, tk.outline_variant);
@@ -288,22 +303,20 @@ pub fn view(
 
     if (!compact) {
         const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
+        self.viewSearch(c, sys);
         // Only the pages scroll, so that the sign-out stays in view in a low window.
-        const pages = ui.div(c).column().wFull().grow().scrollY().gap(4);
+        // The rows are low enough for all of them to show at the usual height, 720.
+        const pages = ui.div(c).column().wFull().grow().scrollY().gap(2);
         for (all_tabs) |t| {
             ui.key(c, c.print("stab:{s}", .{@tagName(t)}));
             const active = self.tab == t;
-            var item = ui.div(c).row().wFull().px(10).py(8).gap(9).itemsCenter().rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
+            var item = ui.div(c).row().wFull().px(10).py(5).gap(9).itemsCenter().rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
             if (active) item = item.border(tk.outline_variant).borderW(1);
             design.icon(c, t.iconKind(), 15, if (active) sys.theme.text else tk.on_surface_variant);
             ui.text(c, sys.tr(t.shortLabel()), .{ .size = sys.size(.body), .weight = if (active) .semibold else .medium, .color = if (active) sys.theme.text else tk.on_surface_variant });
             item.end();
             ui.access.describe(c, item.index, .{ .role = .tab, .label = sys.tr(t.shortLabel()), .selected = active });
-            if (c.interact(item.index, .{ .focusable = true }).clicked) {
-                self.tab = t;
-                self.saved_notice = false;
-                c.changed = true;
-            }
+            if (c.interact(item.index, .{ .focusable = true }).clicked) self.openTab(c, t, null);
         }
         pages.end();
         design.hLine(c, tk.outline_variant);
@@ -346,57 +359,27 @@ pub fn view(
     }
 
     // Active settings panel
+    const is_searching = self.term().len > 0;
+    ui.key(c, if (is_searching) "set-results" else "set-page");
     const scroll = ui.div(c).column().grow().hFull().scrollY().p(if (compact) 14 else 24).gap(20);
     const inner = ui.div(c).column().wFull().maxW(760).gap(20);
 
-    switch (self.tab) {
-        .appearance => self.viewAppearance(c, sys, preset, custom, compact),
-        .account => {
-            action = viewAccount(c, sys, user_id, is_preview, e2ee, action);
-        },
-        .encryption => {
-            action = viewEncryption(c, sys, user_id, is_preview, e2ee, action);
-        },
-        .devices => {
-            const asked = self.devices.view(c, sys, .{
-                .status = e2ee.status,
-                .is_preview = is_preview,
-                .is_offline = if (e2ee.worker) |worker| worker.offline else true,
-                .devices = e2ee.devices,
-                .device_id = e2ee.device_id,
-                .setup = e2ee.setup,
-                .now_ms = e2ee.now_ms,
-                .management = e2ee.management,
-                .can_link = e2ee.can_link,
-                .failure = e2ee.devices_failure,
-            });
-            if (asked != .none) action = .{ .devices = asked };
-        },
-        .notifications => {
-            self.viewNotifications(c, sys, e2ee.rooms);
-        },
-        .calls => CallSettings.view(c, sys, &self.calls, e2ee.calls),
-        .accessibility => self.viewAccessibility(c, sys, custom),
-        .shortcuts => self.viewShortcuts(c, sys),
-        .privacy => {
-            self.viewPrivacy(c, sys);
-            if (viewIgnored(c, sys, e2ee.worker, is_preview)) |user| action = .{ .unignore = user };
-        },
-        .chat => {
-            self.viewChat(c, sys, &custom.chat, compact);
-            Sections.settings(c, sys, &self.sections);
-        },
-        .connection => if (ConnectionStates.view(c, sys, e2ee.connection)) {
-            action = .retry_connection;
-        },
-        .feedback => self.feedback.view(c, sys),
-        .packs => if (e2ee.packs) |packs|
-            packs.view(c, sys, .{ .io = e2ee.io.?, .worker = e2ee.worker.?, .packs = e2ee.worker.?.rooms.packs })
-        else
-            ui.text(c, sys.t("Sign in to make a pack of your own."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true }),
+    const env: SettingsItems.Env = .{ .settings = self, .custom = custom, .compact = compact };
+    var target: ?design.Target = if (self.reveal) |item| .{ .title = if (item.control == .page) "" else item.title.source, .under = item.under } else null;
+    if (is_searching) {
+        const term_hash = std.hash.Wyhash.hash(0, self.term());
+        if (self.results_of != term_hash) ui.setScrollOffset(c, scroll.id(), .y, 0);
+        self.results_of = term_hash;
+        viewResults(c, sys, env);
+    } else {
+        var page = sys;
+        if (target) |*wanted| page.target = wanted;
+        const asked = self.viewPage(c, page, preset, custom, user_id, is_preview, e2ee, compact);
+        if (asked != .none) action = asked;
     }
     inner.end();
     scroll.end();
+    if (!is_searching) if (target) |wanted| self.scrollTo(c, scroll, wanted);
     body.end();
 
     dialog.footer(c, sys);
@@ -421,6 +404,221 @@ pub fn view(
         self.viewReset(c, sys, preset, custom);
     }
     return action;
+}
+
+fn viewPage(
+    self: *Settings,
+    c: *ui.Context,
+    sys: design.System,
+    preset: *usize,
+    custom: *design.ThemeCustomization,
+    user_id: []const u8,
+    is_preview: bool,
+    e2ee: E2EEState,
+    compact: bool,
+) Action {
+    const tk = sys.tokens;
+    const env: SettingsItems.Env = .{ .settings = self, .custom = custom, .compact = compact };
+    var action: Action = .none;
+    switch (self.tab) {
+        .appearance => self.viewAppearance(c, sys, env, preset),
+        .account => {
+            action = viewAccount(c, sys, user_id, is_preview, e2ee, .none);
+        },
+        .encryption => {
+            action = viewEncryption(c, sys, user_id, is_preview, e2ee, .none);
+        },
+        .devices => {
+            const asked = self.devices.view(c, sys, .{
+                .status = e2ee.status,
+                .is_preview = is_preview,
+                .is_offline = if (e2ee.worker) |worker| worker.offline else true,
+                .devices = e2ee.devices,
+                .device_id = e2ee.device_id,
+                .setup = e2ee.setup,
+                .now_ms = e2ee.now_ms,
+                .management = e2ee.management,
+                .can_link = e2ee.can_link,
+                .failure = e2ee.devices_failure,
+            });
+            if (asked != .none) action = .{ .devices = asked };
+        },
+        .notifications => {
+            self.viewNotifications(c, sys, env, e2ee.rooms);
+        },
+        .calls => {
+            CallSettings.view(c, sys, &self.calls, e2ee.calls);
+            viewCard(c, sys, env, .calls, sys.t("Calls"), &.{ "Open voice rooms in call view instead of chat", "Start video calls with the camera off", "Ring for incoming calls", "Always use a relay" });
+        },
+        .accessibility => viewCard(c, sys, env, .accessibility, null, &.{ "High contrast borders", "Reduce motion", "Right-to-left (RTL) layout" }),
+        .shortcuts => viewShortcuts(c, sys, env),
+        .privacy => {
+            viewCard(c, sys, env, .privacy, null, &.{ "Send read receipts", "Show typing indicators", "Link previews", "Link previews in encrypted rooms" });
+            if (viewIgnored(c, sys, e2ee.worker, is_preview)) |user| action = .{ .unignore = user };
+        },
+        .chat => {
+            viewCard(c, sys, env, .chat, sys.t("Writing"), &.{ "Enter sends the message", "Check spelling" });
+            viewCard(c, sys, env, .chat, sys.t("Messages"), &.{ "Show avatars", "Group messages of the same author", "Format Markdown", "Show actions under the pointer" });
+            viewCard(c, sys, env, .chat, sys.t("Pictures"), &.{ "Load pictures automatically", "Largest size" });
+            viewCard(c, sys, env, .chat, sys.t("Time"), &.{ "Clock", "Time zone" });
+            Sections.settings(c, sys, &self.sections);
+        },
+        .connection => if (ConnectionStates.view(c, sys, e2ee.connection)) {
+            action = .retry_connection;
+        },
+        .feedback => self.feedback.view(c, sys),
+        .packs => if (e2ee.packs) |packs|
+            packs.view(c, sys, .{ .io = e2ee.io.?, .worker = e2ee.worker.?, .packs = e2ee.worker.?.rooms.packs })
+        else
+            ui.text(c, sys.t("Sign in to make a pack of your own."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true }),
+    }
+    return action;
+}
+
+/// Settings that are drawn from `SettingsItems`.
+fn viewCard(c: *ui.Context, sys: design.System, env: SettingsItems.Env, comptime tab: Tab, title: ?[]const u8, comptime names: []const []const u8) void {
+    const card = design.sectionCard(c, sys);
+    defer card.end();
+    if (title) |text| ui.text(c, text, .{ .size = sys.size(.title), .weight = .semibold });
+    inline for (names) |name| viewItem(c, sys, env, SettingsItems.get(tab, name));
+}
+
+fn viewItem(c: *ui.Context, sys: design.System, env: SettingsItems.Env, item: *const SettingsItems.Item) void {
+    if (!item.isSimple(env)) return;
+    _ = sys.anchor(c, item.title.source);
+    const title = sys.locale.of(item.title);
+    const is_changed = switch (item.control) {
+        .page, .link => unreachable,
+        .toggle => |value| design.toggle(c, sys, title, value(env)),
+        .choice => |values| chooseOne(c, sys, title, values.names, values.value, env),
+        .draw => |draw| {
+            draw(env, c, sys);
+            return;
+        },
+        .keys => |keys| {
+            const row = ui.div(c).row().wFull().itemsCenter().gap(10).py(4);
+            defer row.end();
+            const words = ui.div(c).column().w(0).grow();
+            ui.text(c, title, .{ .size = sys.size(.body), .color = sys.theme.text, .wrap = true });
+            words.end();
+            design.kbdTag(c, sys, keys(sys));
+            return;
+        },
+    };
+    if (is_changed) {
+        if (item.tab == .appearance) env.settings.saved_notice = true;
+        c.changed = true;
+    }
+    if (item.control != .toggle) return;
+    if (item.hint) |text| hint(c, sys, text(env, c, sys)) else if (item.about) |about| hint(c, sys, sys.locale.of(about));
+}
+
+/// One of a few values. True once another one is chosen.
+fn chooseOne(c: *ui.Context, sys: design.System, label: []const u8, names: []const []const u8, value: *const fn (SettingsItems.Env, ?usize) usize, env: SettingsItems.Env) bool {
+    const row = if (env.compact) ui.div(c).column().wFull().gap(6) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
+    defer row.end();
+    ui.text(c, label, .{ .size = sys.size(.body), .color = sys.theme.text });
+    var buffer: [SettingsItems.max_names][]const u8 = undefined;
+    const shown = buffer[0..names.len];
+    for (shown, names) |*to, name| to.* = sys.tr(name);
+    ui.key(c, label);
+    var index = value(env, null);
+    if (!design.segmented(c, sys, shown, &index)) return false;
+    _ = value(env, index);
+    return true;
+}
+
+fn openTab(self: *Settings, c: *ui.Context, tab: Tab, found: ?*const SettingsItems.Item) void {
+    self.tab = tab;
+    self.saved_notice = false;
+    self.query.set("");
+    self.reveal = found;
+    self.waiting = null;
+    c.changed = true;
+}
+
+/// The user sees this page: neither closed nor behind the results of a search.
+pub fn shows(self: *const Settings, tab: Tab) bool {
+    return self.is_open and self.tab == tab and self.term().len == 0;
+}
+
+fn term(self: *const Settings) []const u8 {
+    return std.mem.trim(u8, self.query.text(), " \t");
+}
+
+/// Enter opens the first result.
+fn viewSearch(self: *Settings, c: *ui.Context, sys: design.System) void {
+    ui.key(c, "set-search");
+    const box = ui.div(c).wFull();
+    defer box.end();
+    if (!ui.textField(c, &self.query, .{ .label = sys.t("Search settings"), .placeholder = sys.t("Search…"), .width = .fill, .size = sys.control }).submitted) return;
+    const results: SettingsItems.Results = .of(sys, self.term());
+    if (results.len > 0) self.openTab(c, results.found[0].tab, results.found[0]);
+}
+
+/// What can be changed at once shows here as on its page. The name of the page leads to it.
+fn viewResults(c: *ui.Context, sys: design.System, env: SettingsItems.Env) void {
+    const list = ui.div(c).column().wFull().gap(8);
+    defer list.end();
+    const results: SettingsItems.Results = .of(sys, env.settings.term());
+    if (results.len == 0) hint(c, sys, sys.t("No matches"));
+    var chosen: ?*const SettingsItems.Item = null;
+    for (results.slice()) |item| {
+        ui.key(c, c.print("found:{t}:{t}:{s}", .{ item.control, item.tab, item.title.source }));
+        const card = design.sectionCard(c, sys);
+        defer card.end();
+        const is_simple = item.isSimple(env);
+        if (viewWay(c, sys, item, is_simple)) chosen = item;
+        if (is_simple) viewItem(c, sys, env, item);
+    }
+    if (chosen) |item| env.settings.openTab(c, item.tab, item);
+}
+
+/// The way to the page of a result, with its title unless that follows.
+fn viewWay(c: *ui.Context, sys: design.System, item: *const SettingsItems.Item, is_simple: bool) bool {
+    const tk = sys.tokens;
+    const title = sys.locale.of(item.title);
+    const page = sys.tr(item.tab.shortLabel());
+    const row = ui.div(c).row().wFull().py(5).gap(10).itemsCenter().rounded(sys.radius_sm).hover(tk.surface_high).control();
+    defer row.end();
+    design.icon(c, item.tab.iconKind(), 15, tk.on_surface_variant);
+    const words = ui.div(c).column().grow().minW(0).gap(2);
+    defer words.end();
+    if (!is_simple) ui.text(c, title, .{ .size = sys.size(.body), .weight = .medium, .wrap = true });
+    if (is_simple or item.control != .page) ui.text(c, page, .{ .size = sys.size(.caption), .color = tk.on_surface_variant });
+    ui.access.describe(c, row.index, .{ .role = .button, .label = if (item.control == .page) sys.fmt(c, "Settings / {s}", .{title}) else c.print("{s}, {s}", .{ title, page }) });
+    return c.interact(row.index, .{ .focusable = true }).clicked;
+}
+
+/// Scrolls to the chosen result. Until its page shows it, to what it stands under or to the top: for
+/// some seconds, unless the user scrolls meanwhile.
+fn scrollTo(self: *Settings, c: *ui.Context, scroll: ui.Div, target: design.Target) void {
+    // The page is new, so nothing says yet where its parts are.
+    if (c.rects.get(scroll.id()) == null) return c.frameIn(0);
+    if (target.node != null) {
+        const offset = offsetOf(c, scroll, target.node) orelse return c.frameIn(0);
+        self.reveal = null;
+        ui.setScrollOffset(c, scroll.id(), .y, offset);
+        return c.frameIn(0);
+    }
+    if (self.waiting) |*waiting| {
+        const now = ui.scrollOffset(c, scroll.id(), .y);
+        if (waiting.offset == null) waiting.offset = now;
+        if (waiting.offset != now or c.time - waiting.since > 10) self.reveal = null;
+        return;
+    }
+    ui.setScrollOffset(c, scroll.id(), .y, offsetOf(c, scroll, target.beside) orelse 0);
+    c.frameIn(0);
+    // A page as a whole has nothing to wait for.
+    if (target.title.len == 0) self.reveal = null else self.waiting = .{ .since = c.time };
+}
+
+/// Where to scroll for this node. Null before it was laid out.
+fn offsetOf(c: *ui.Context, scroll: ui.Div, node: ?u32) ?f32 {
+    const index = node orelse return null;
+    if (index >= c.nodes.items.len) return null;
+    const rect = c.rects.get(c.node(index).id) orelse return null;
+    return @max(0, ui.scrollOffset(c, scroll.id(), .y) + rect.y - c.rects.get(scroll.id()).?.y - 24);
 }
 
 /// The question before the look is as it was at first, over the dialog.
@@ -466,8 +664,10 @@ fn viewRoomMode(self: *Settings, c: *ui.Context, sys: design.System, rooms: []co
     return if (mode == room.notify_mode.?) null else .{ .set_room_notifications = .{ .room_id = room.id, .mode = mode } };
 }
 
-fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *usize, custom: *design.ThemeCustomization, compact: bool) void {
+fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, env: SettingsItems.Env, preset: *usize) void {
     const tk = sys.tokens;
+    const custom = env.custom;
+    const compact = env.compact;
 
     self.viewThemes(c, sys, preset, custom, compact);
 
@@ -486,6 +686,7 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
     // Accent override swatches
     {
         const sec = ui.div(c).column().wFull().gap(8);
+        _ = sys.anchor(c, "Ready-made accents");
         ui.text(c, sys.t("Ready-made accents"), .{ .size = sys.size(.message), .weight = .semibold });
         const row = ui.div(c).row().wFull().gap(8).wrapRows(6);
         var mine = paletteOf(preset.*, custom.*);
@@ -527,76 +728,10 @@ fn viewAppearance(self: *Settings, c: *ui.Context, sys: design.System, preset: *
 
     design.hLine(c, tk.outline_variant);
 
-    // Typography, density & radius
-    {
-        const grid = if (compact) ui.div(c).column().wFull().gap(10) else ui.div(c).row().wFull().gap(12);
-        {
-            const card = design.sectionCard(c, sys);
-            ui.text(c, sys.t("Spacing"), .{ .size = sys.size(.body), .weight = .semibold });
-            var dens = custom.density.index();
-            if (design.segmented(c, sys, &.{ sys.t("Compact"), sys.t("Default"), sys.t("Spacious") }, &dens)) {
-                custom.density = design.Density.fromIndex(dens);
-                self.saved_notice = true;
-                c.changed = true;
-            }
-            card.end();
-        }
-        {
-            const card = design.sectionCard(c, sys);
-            ui.text(c, sys.t("Corner radius"), .{ .size = sys.size(.body), .weight = .semibold });
-            var rad = custom.radius_mode.index();
-            if (design.segmented(c, sys, &.{ sys.t("Sharp"), sys.t("Default"), sys.t("Soft") }, &rad)) {
-                custom.radius_mode = design.RadiusMode.fromIndex(rad);
-                self.saved_notice = true;
-                c.changed = true;
-            }
-            card.end();
-        }
-        grid.end();
-    }
-
-    {
-        const card = design.sectionCard(c, sys);
-        defer card.end();
-        if (design.toggle(c, sys, sys.t("Compact room list"), &self.compact_sidebar)) {
-            self.saved_notice = true;
-            c.changed = true;
-        }
-        ui.text(c, sys.t("One line for each room, with smaller pictures, in a narrower list."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
-    }
-
-    // Font scale slider
-    {
-        const card = design.sectionCard(c, sys);
-        const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
-        ui.text(c, sys.t("Text size"), .{ .size = sys.size(.body), .weight = .semibold });
-        ui.text(c, c.print("{d}px", .{@as(i32, @intFromFloat(@round(13.0 * custom.font_scale)))}), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
-        top.end();
-        const line = ui.div(c).row().wFull().itemsCenter().gap(6);
-        const before = custom.font_scale;
-        // The keyboard cannot move a slider.
-        if (design.iconButton(c, "text-smaller", .chevron_down, false, sys, sys.t("Smaller text"))) custom.font_scale = @max(0.85, before - 0.05);
-        _ = ui.slider(c, &custom.font_scale, .{ .min = 0.85, .max = 1.25, .width = .fill, .label = sys.t("Text size") });
-        if (design.iconButton(c, "text-larger", .chevron_up, false, sys, sys.t("Larger text"))) custom.font_scale = @min(1.25, before + 0.05);
-        line.end();
-        if (custom.font_scale != before) {
-            self.saved_notice = true;
-            c.changed = true;
-        }
-        card.end();
-    }
-
-    {
-        const card = design.sectionCard(c, sys);
-        defer card.end();
-        const before = self.language;
-        // Each language has its own name, so that who cannot read the current one finds theirs.
-        choice(c, sys, sys.t("Language"), &.{ sys.t("System"), "English", "Italiano" }, &self.language, compact);
-        if (self.language != before) {
-            self.saved_notice = true;
-            c.changed = true;
-        }
-    }
+    viewCard(c, sys, env, .appearance, null, &.{ "Spacing", "Corner radius" });
+    viewCard(c, sys, env, .appearance, null, &.{"Compact room list"});
+    viewCard(c, sys, env, .appearance, null, &.{"Text size"});
+    viewCard(c, sys, env, .appearance, null, &.{"Language"});
 }
 
 /// The presets, and the themes that the user saved.
@@ -607,10 +742,13 @@ fn viewThemes(self: *Settings, c: *ui.Context, sys: design.System, preset: *usiz
     {
         const hdr = ui.div(c).row().wFull().itemsCenter().gap(8).wrapRows(6);
         defer hdr.end();
+        _ = sys.anchor(c, "Theme");
         ui.text(c, sys.t("Theme"), .{ .size = sys.size(.title), .weight = .semibold });
         if (custom.isCustom()) design.statusChip(c, sys, sys.t("Custom"), .info);
         ui.spacer(c);
+        _ = sys.anchor(c, "Save theme");
         if (ui.button(c, sys.t("Save theme"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true }).clicked) self.openForm(.save);
+        _ = sys.anchor(c, "Import theme");
         if (ui.button(c, sys.t("Import theme"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) self.openForm(.import);
     }
     {
@@ -619,6 +757,7 @@ fn viewThemes(self: *Settings, c: *ui.Context, sys: design.System, preset: *usiz
         ui.text(c, sys.t("Mono and Cobalt are dark, Paper is light."), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
         ui.spacer(c);
         // Paper while the system is light, and Mono while it is dark.
+        _ = sys.anchor(c, "Follow the system");
         if (design.toggle(c, sys, sys.t("Follow the system"), &custom.follow_system_theme)) {
             if (custom.follow_system_theme) custom.palette = null;
             self.part = null;
@@ -744,6 +883,7 @@ fn viewColors(self: *Settings, c: *ui.Context, sys: design.System, preset: usize
     const tk = sys.tokens;
     const col = ui.div(c).column().wFull().gap(6);
     defer col.end();
+    _ = sys.anchor(c, "Colors");
     ui.text(c, sys.t("Colors"), .{ .size = sys.size(.message), .weight = .semibold });
     var palette = paletteOf(preset, custom.*);
     const before = palette;
@@ -871,6 +1011,7 @@ fn viewAccount(
     const out_card = design.sectionCard(c, sys);
     const out_row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
     const out_col = ui.div(c).column().grow().gap(2);
+    _ = sys.anchor(c, "Sign out of Zatrix");
     ui.text(c, if (is_preview) sys.t("Exit preview session") else sys.t("Sign out of Zatrix"), .{ .size = sys.size(.body), .weight = .semibold });
     const blocked = if (e2ee.setup) |setup| setup.blocksSignOut() else false;
     ui.text(c, if (blocked) sys.t("Wait until the key backup is set up.") else if (is_preview) sys.t("Return to the sign-in screen.") else sys.t("Rooms stay stored on this device, without encryption, after you sign out."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
@@ -925,7 +1066,7 @@ fn viewEncryption(
     return action;
 }
 
-fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms: []const Inbox.Room) void {
+fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, env: SettingsItems.Env, rooms: []const Inbox.Room) void {
     const tk = sys.tokens;
     system: {
         const card = design.sectionCard(c, sys);
@@ -939,18 +1080,12 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
         if (self.system_notifications == .failing) {
             ui.text(c, sys.t("The last notification could not be shown. The system may not allow it."), .{ .size = sys.size(.label), .color = tk.warning, .wrap = true });
         }
-        _ = design.toggle(c, sys, sys.t("Desktop notifications"), &self.desktop_notifications);
-        _ = design.toggle(c, sys, sys.t("Notification sounds"), &self.notification_sounds);
+        viewItem(c, sys, env, SettingsItems.get(.notifications, "Desktop notifications"));
+        viewItem(c, sys, env, SettingsItems.get(.notifications, "Notification sounds"));
         design.hLine(c, tk.outline_variant);
         ui.text(c, sys.t("What a notification shows"), .{ .size = sys.size(.body), .weight = .medium });
-        var shows_sender = self.notification_mode >= 1;
-        var shows_text = self.notification_mode == 2;
-        // The text says little without who wrote it.
-        if (design.toggle(c, sys, sys.t("Show sender name"), &shows_sender)) self.notification_mode = @intFromBool(shows_sender);
-        if (design.toggle(c, sys, sys.t("Show message preview"), &shows_text)) self.notification_mode = if (shows_text) 2 else 1;
-        if (self.notification_mode == 2) {
-            ui.text(c, sys.t("The system may store notification text, including text of encrypted messages."), .{ .size = sys.size(.label), .color = tk.warning, .wrap = true });
-        }
+        viewItem(c, sys, env, SettingsItems.get(.notifications, "Show sender name"));
+        viewItem(c, sys, env, SettingsItems.get(.notifications, "Show message preview"));
 
         // An example of what a notification shows
         {
@@ -982,6 +1117,7 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
     if (has_modes) {
         const sec = ui.div(c).column().wFull().gap(8);
         defer sec.end();
+        _ = sys.anchor(c, "Rooms");
         ui.text(c, sys.t("Rooms"), .{ .size = sys.size(.title), .weight = .semibold });
         ui.text(c, sys.t("Choose for each room what notifies you."), .{ .size = sys.size(.label), .color = tk.on_surface_variant });
         const table = ui.div(c).column().wFull().rounded(sys.radius).bg(tk.surface_low).border(tk.outline_variant).borderW(1).clip();
@@ -1002,113 +1138,19 @@ fn viewNotifications(self: *Settings, c: *ui.Context, sys: design.System, rooms:
     }
 }
 
-fn viewAccessibility(_: *Settings, c: *ui.Context, sys: design.System, custom: *design.ThemeCustomization) void {
-    const card = design.sectionCard(c, sys);
-    defer card.end();
-    if (design.toggle(c, sys, sys.t("High contrast borders"), &custom.high_contrast)) c.changed = true;
-    if (design.toggle(c, sys, sys.t("Reduce motion"), &custom.reduced_motion)) c.changed = true;
-    if (design.toggle(c, sys, sys.t("Right-to-left (RTL) layout"), &custom.rtl)) c.changed = true;
-}
-
-fn viewChat(self: *Settings, c: *ui.Context, sys: design.System, chat: *design.Chat, compact: bool) void {
-    const before = chat.*;
-    defer if (!std.meta.eql(before, chat.*)) {
-        c.changed = true;
-    };
-    {
-        const card = design.sectionCard(c, sys);
-        defer card.end();
-        ui.text(c, sys.t("Writing"), .{ .size = sys.size(.title), .weight = .semibold });
-        _ = design.toggle(c, sys, sys.t("Enter sends the message"), &chat.enter_sends);
-        hint(c, sys, if (chat.enter_sends) sys.t("Shift+Enter starts a new line.") else sys.fmt(c, "{s} sends. Enter starts a new line.", .{sys.keys("Enter")}));
-        _ = design.toggle(c, sys, sys.t("Check spelling"), &self.spellcheck);
-        hint(c, sys, if (self.spellcheck and self.system_spelling == .unavailable)
-            sys.t("There is no dictionary for your language on this computer, so spelling is not checked.")
-        else
-            sys.t("Underlines wrong words while you write, with the dictionary of this computer."));
-    }
-    {
-        const card = design.sectionCard(c, sys);
-        defer card.end();
-        ui.text(c, sys.t("Messages"), .{ .size = sys.size(.title), .weight = .semibold });
-        _ = design.toggle(c, sys, sys.t("Show avatars"), &chat.avatars);
-        _ = design.toggle(c, sys, sys.t("Group messages of the same author"), &chat.grouped);
-        _ = design.toggle(c, sys, sys.t("Format Markdown"), &chat.markdown);
-        hint(c, sys, sys.t("Bold, lists, code, quotes and links. Otherwise texts show as they were typed."));
-        _ = design.toggle(c, sys, sys.t("Show actions under the pointer"), &chat.hover_actions);
-        hint(c, sys, sys.t("They are always in the menu of a message: right-click it."));
-    }
-    {
-        const card = design.sectionCard(c, sys);
-        defer card.end();
-        ui.text(c, sys.t("Pictures"), .{ .size = sys.size(.title), .weight = .semibold });
-        _ = design.toggle(c, sys, sys.t("Load pictures automatically"), &chat.auto_pictures);
-        hint(c, sys, sys.t("Up to 8 MB each, once they are in view."));
-        choice(c, sys, sys.t("Largest size"), &.{ sys.t("Small"), sys.t("Medium"), sys.t("Large") }, &chat.picture_size, compact);
-    }
-    {
-        const card = design.sectionCard(c, sys);
-        defer card.end();
-        ui.text(c, sys.t("Time"), .{ .size = sys.size(.title), .weight = .semibold });
-        choice(c, sys, sys.t("Clock"), &.{ sys.t("24 hours"), sys.t("12 hours") }, &chat.clock.hours, compact);
-        choice(c, sys, sys.t("Time zone"), &.{ sys.t("This computer"), sys.t("UTC") }, &chat.clock.zone, compact);
-    }
-}
-
 fn hint(c: *ui.Context, sys: design.System, text: []const u8) void {
     ui.text(c, text, .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .wrap = true });
 }
 
-/// One of the values of an enum, whose names are in its order.
-fn choice(c: *ui.Context, sys: design.System, label: []const u8, names: []const []const u8, value: anytype, compact: bool) void {
-    const row = if (compact) ui.div(c).column().wFull().gap(6) else ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(12);
-    defer row.end();
-    ui.text(c, label, .{ .size = sys.size(.body), .color = sys.theme.text });
-    ui.key(c, label);
-    var index: usize = @backingInt(value.*);
-    if (design.segmented(c, sys, names, &index)) value.* = @fromBackingInt(@intCast(index));
-}
-
-fn viewShortcuts(_: *Settings, c: *ui.Context, sys: design.System) void {
+fn viewShortcuts(c: *ui.Context, sys: design.System, env: SettingsItems.Env) void {
     const card = design.sectionCard(c, sys);
     defer card.end();
-    const all = [_][2][]const u8{
-        .{ sys.t("Quick switcher"), sys.keys("K") },
-        .{ sys.t("Previous / next room"), sys.t("Alt+Up / Alt+Down") },
-        .{ sys.t("Previous / next unread room"), sys.t("Alt+Shift+Up / Down") },
-        .{ sys.t("Mention a member"), "@" },
-        .{ sys.t("Command palette"), sys.keys("Shift+P") },
-        .{ sys.t("Find in the open room, or search messages"), sys.keys("F") },
-        .{ sys.t("Commands (at the start of a message)"), "/" },
-        .{ sys.t("Correct the word at the cursor"), if (shortcuts.spellingKey(sys.os) == ';') sys.keys(";") else sys.keys(".") },
-        .{ sys.t("Filter rooms"), sys.keys("Shift+F") },
-        .{ sys.t("Open settings"), sys.keys(",") },
-        .{ sys.t("Menu of what has the keyboard"), sys.t("Shift+F10") },
-        .{ sys.t("Close what is open"), sys.t("Escape") },
-        .{ sys.t("Edit your last message (nothing typed)"), sys.t("Up") },
+    var is_first = true;
+    for (&SettingsItems.items) |*item| if (item.control == .keys) {
+        if (!is_first) design.hLine(c, sys.tokens.outline_variant);
+        is_first = false;
+        viewItem(c, sys, env, item);
     };
-    const actions = comptime std.enums.values(shortcuts.Action);
-    var rows: [all.len + actions.len][2][]const u8 = undefined;
-    @memcpy(rows[0..all.len], &all);
-    for (actions, rows[all.len..]) |action, *row| row.* = .{ sys.tr(action.label()), action.keys(sys.os) };
-    for (rows, 0..) |pair, i| {
-        if (i > 0) design.hLine(c, sys.tokens.outline_variant);
-        const row = ui.div(c).row().wFull().itemsCenter().justifyBetween().py(4);
-        ui.text(c, pair[0], .{ .size = sys.size(.body), .color = sys.theme.text });
-        design.kbdTag(c, sys, pair[1]);
-        row.end();
-    }
-}
-
-fn viewPrivacy(self: *Settings, c: *ui.Context, sys: design.System) void {
-    const tk = sys.tokens;
-    const card = design.sectionCard(c, sys);
-    defer card.end();
-    _ = design.toggle(c, sys, sys.t("Send read receipts"), &self.send_read_receipts);
-    _ = design.toggle(c, sys, sys.t("Show typing indicators"), &self.show_typing);
-    _ = design.toggle(c, sys, sys.t("Link previews"), &self.show_link_previews);
-    if (self.show_link_previews) _ = design.toggle(c, sys, sys.t("Link previews in encrypted rooms"), &self.encrypted_link_previews);
-    ui.text(c, sys.t("Your homeserver opens the linked page, not this device. In an encrypted room, it learns the link that way."), .{ .size = sys.size(.label), .color = tk.on_surface_variant, .wrap = true });
 }
 
 fn viewIgnored(c: *ui.Context, sys: design.System, worker: ?*Inbox.Worker, is_preview: bool) ?[]const u8 {
@@ -1116,6 +1158,7 @@ fn viewIgnored(c: *ui.Context, sys: design.System, worker: ?*Inbox.Worker, is_pr
     var chosen: ?[]const u8 = null;
     const card = design.sectionCard(c, sys);
     defer card.end();
+    _ = sys.anchor(c, "Ignored users");
     ui.text(c, sys.t("Ignored users"), .{ .size = sys.size(.title), .weight = .semibold });
     hint(c, sys, sys.t("You do not see their messages and invites, on all your devices. They are not told. Click a name in a room to ignore someone."));
     const ignored = if (worker) |known| known.rooms.ignored else &.{};

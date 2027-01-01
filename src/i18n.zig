@@ -42,6 +42,13 @@ pub const Locale = enum {
         };
     }
 
+    pub fn of(self: Locale, entry: Entry) Text {
+        return switch (self) {
+            .en => entry.source,
+            .it => entry.italian,
+        };
+    }
+
     /// The translation of a text that went through `mark`. Any other one stays as it is.
     pub fn tr(self: Locale, marked: Text) Text {
         if (self == .en) return marked;
@@ -69,6 +76,11 @@ pub const Choice = enum {
 pub fn mark(comptime source: Text) Text {
     _ = comptime translation(source);
     return source;
+}
+
+/// The text in all languages, for where `mark` would have to look it up too often.
+pub fn both(comptime source: Text) Entry {
+    return .{ .source = source, .italian = comptime translation(source) };
 }
 
 fn translation(comptime source: Text) Text {

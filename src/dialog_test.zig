@@ -5,6 +5,8 @@ const ui = @import("nanoui").ui;
 const desktop = @import("main.zig");
 const design = @import("design.zig");
 const Workspace = @import("Workspace.zig");
+const Settings = @import("ui/Settings.zig");
+const SettingsItems = @import("ui/SettingsItems.zig");
 const App = @import("moderation_test.zig").App;
 const io = std.testing.io;
 const expect = std.testing.expect;
@@ -180,6 +182,280 @@ test "the settings keep the page behind them, and every way there opens them" {
     try p.click("Edit profile");
     try expect(ws.settings.is_open and ws.settings.tab == .account);
     try expect(!p.tester.hasText("Connection details"));
+}
+
+/// The whole text shows in the part of the settings that scrolls, unlike what `hasText` finds.
+fn inView(t: *ui.Tester, text: Text) bool {
+    for (t.ctx.nodes.items) |node| {
+        if (node.content != .text or !std.mem.eql(u8, node.content.text.str, text)) continue;
+        var at = node.parent;
+        while (at != 0 and !t.ctx.node(at).style.scroll) at = t.ctx.node(at).parent;
+        if (at == 0) continue;
+        const box = t.ctx.node(at).rect;
+        if (node.rect.y >= box.y and node.rect.y + node.rect.h <= box.y + box.h and node.rect.x >= box.x and node.rect.x + node.rect.w <= box.x + box.w + 0.5) return true;
+    }
+    return false;
+}
+
+fn lookFor(t: *ui.Tester, settings: *Settings, term: Text) void {
+    settings.query.set(term);
+    t.ctx.changed = true;
+    t.settle(0.2);
+}
+
+test "the search of the settings finds one by its name, changes it there, and leads to its page" {
+    var p: Preview = undefined;
+    try p.start(1040, 720);
+    defer p.deinit();
+    const t = &p.tester;
+    const settings = &p.state.workspace.settings;
+    for ([_]f32{ 1040, 375 }) |w| {
+        t.resize(w, 720);
+        settings.tab = .privacy;
+        p.shortcut(settings_key);
+        try p.click("Search settings");
+        t.typeText("tExT siz");
+        p.frame();
+        // The results take the place of the page.
+        try expect(!t.hasText("Send read receipts") and !isShown(t, "Time zone, Chat"));
+        const before = p.state.workspace.customization.font_scale;
+        try p.click("Larger text");
+        try expect(p.state.workspace.customization.font_scale > before);
+        p.state.workspace.customization.font_scale = before;
+        p.frame();
+        // It is far down on its page.
+        try p.click("Text size, Appearance");
+        try expect(settings.tab == .appearance and inView(t, "Text size") and !inView(t, "Theme"));
+
+        lookFor(t, settings, "read receipts");
+        try p.click("Send read receipts");
+        try expect(!settings.send_read_receipts and settings.tab == .appearance);
+        try p.click("Send read receipts");
+        lookFor(t, settings, "clock");
+        try p.tester.clickText("12 hours");
+        try expectEqual(.h12, p.state.workspace.customization.chat.clock.hours);
+        p.state.workspace.customization.chat.clock.hours = .h24;
+
+        // Enter takes the first one.
+        settings.query.set("");
+        p.frame();
+        try p.click("Search settings");
+        t.typeText("zone");
+        p.frame();
+        t.key(.enter);
+        p.frame();
+        try expect(settings.tab == .chat and inView(t, "Time zone"));
+
+        try p.click("Search settings");
+        t.typeText("qqq");
+        p.frame();
+        try expect(t.hasText("No matches"));
+        t.key(.enter);
+        p.frame();
+        try expect(settings.tab == .chat and t.hasText("No matches"));
+        // Other results start at the top.
+        lookFor(t, settings, "a");
+        try expect(isShown(t, "Settings / Appearance"));
+        for (0..5) |_| t.scroll(w / 2 + 100, 500, -400);
+        t.settle(0.5);
+        try expect(!isShown(t, "Settings / Appearance"));
+        lookFor(t, settings, "ap");
+        try expect(isShown(t, "Settings / Appearance"));
+        // The warning about encrypted rooms goes with their switch.
+        lookFor(t, settings, "encrypted rooms");
+        try expect(t.hasText("Your homeserver opens those pages too, and so learns the links that are encrypted otherwise."));
+        // Escape ends the search first, and then the dialog.
+        p.shortcut(escape);
+        try expect(settings.is_open and t.hasText("Time zone"));
+        p.shortcut(escape);
+        try expect(!settings.is_open);
+    }
+
+    // In the language that shows.
+    settings.language = .it;
+    p.shortcut(settings_key);
+    try p.click("Cerca nelle impostazioni");
+    t.typeText("fuso");
+    p.frame();
+    try expect(isShown(t, "Fuso orario, Chat"));
+}
+
+test "the search of the settings leads to each of them, and next to what does not show now" {
+    var p: Preview = undefined;
+    try p.start(1040, 720);
+    defer p.deinit();
+    const t = &p.tester;
+    const settings = &p.state.workspace.settings;
+    // A saved theme may have the name of a setting.
+    try expect(settings.themes.put(@import("design.zig").Palette.Named.init("Text size", design.presets[0].palette()).?));
+    settings.show_link_previews = false;
+    settings.system_notifications = .unavailable;
+    p.shortcut(settings_key);
+    for (&SettingsItems.items) |*item| {
+        switch (item.tab) {
+            // The preview has no account for them, and no devices.
+            .account, .encryption, .devices, .packs, .notifications, .calls => if (item.control != .toggle) continue,
+            else => {},
+        }
+        if (item.tab == .notifications) continue;
+        lookFor(t, settings, item.title.source);
+        var buffer: [128]u8 = undefined;
+        const label = if (item.control == .page)
+            try std.fmt.bufPrint(&buffer, "Settings / {s}", .{item.title.source})
+        else
+            try std.fmt.bufPrint(&buffer, "{s}, {s}", .{ item.title.source, item.tab.shortLabel() });
+        press(t, label) catch |err| {
+            std.debug.print("no result: {s}\n", .{item.title.source});
+            return err;
+        };
+        try expectEqual(item.tab, settings.tab);
+        p.frame();
+        if (item.control == .page) {
+            try expect(settings.reveal == null);
+            if (item.tab == .shortcuts) try expect(inView(t, "Quick switcher"));
+            continue;
+        }
+        const shown = if (std.mem.eql(u8, item.title.source, "Messages waiting to be sent")) "Messages waiting to be sent (0)" else if (t.hasText(item.title.source)) item.title.source else item.under orelse return error.NotShown;
+        if (!inView(t, shown)) {
+            std.debug.print("not in view: {s}\n", .{item.title.source});
+            return error.NotInView;
+        }
+    }
+}
+
+test "the pages of the settings have no switch that the search does not know" {
+    var p: Preview = undefined;
+    try p.start(1040, 4000);
+    defer p.deinit();
+    const t = &p.tester;
+    const settings = &p.state.workspace.settings;
+    p.shortcut(settings_key);
+    for (Settings.all_tabs) |tab| {
+        settings.tab = tab;
+        p.frame();
+        var elements: std.ArrayList(ui.access.Element) = .empty;
+        try ui.access.tree(&t.ctx, t.ctx.alloc(), &elements);
+        for (elements.items) |element| {
+            if (element.role != .switch_toggle or std.mem.eql(u8, element.label, "Include facts about this program")) continue;
+            for (&SettingsItems.items) |*item| {
+                if (item.tab == tab and std.mem.eql(u8, item.title.source, element.label)) break;
+            } else {
+                std.debug.print("not in src/ui/SettingsItems.zig: {s}\n", .{element.label});
+                return error.NotFound;
+            }
+        }
+    }
+}
+
+test "the search of the settings leads to what needs an account" {
+    var app: App = undefined;
+    try app.start(null, "");
+    defer app.deinit();
+    const t = &app.tester;
+    const settings = &app.state.workspace.settings;
+    app.state.workspace.side_panel_open = false;
+    settings.is_open = true;
+    t.resize(1040, 500);
+    // The first ones are asked for before their page has read anything.
+    for ([_][2]Text{
+        .{ "delete account", "Deactivate account, Account" },
+        .{ "rename", "Device name, Devices" },
+        .{ "logout", "Sign out of Zatrix, Account" },
+        .{ "choose a new password", "Password, Account" },
+        .{ "nickname", "Display name, Account" },
+        .{ "e-mail", "Email addresses and phone numbers, Account" },
+        .{ "encryption keys", "Encryption keys, Connection" },
+    }) |case| {
+        lookFor(t, settings, case[0]);
+        try press(t, case[1]);
+        const comma = std.mem.findScalarLast(u8, case[1], ',').?;
+        const title = if (std.mem.eql(u8, case[0], "rename")) "Rename" else case[1][0..comma];
+        for (0..60) |_| {
+            app.frame();
+            if (inView(t, title)) break;
+            try std.Io.sleep(io, .fromMilliseconds(15), .awake);
+        } else {
+            std.debug.print("not in view: {s}\n", .{title});
+            return error.NotInView;
+        }
+    }
+    // Enter takes the one that is called so, before the page with a longer name.
+    try press(t, "Search settings");
+    t.typeText("stickers");
+    app.frame();
+    t.key(.enter);
+    app.frame();
+    try expect(app.state.workspace.pack_editor.tab == .stickers);
+    // It can be left again.
+    try press(t, "Emojis (0)");
+    app.frame();
+    try expect(app.state.workspace.pack_editor.tab == .emojis);
+}
+
+test "the search of the settings gives way to a page that is asked for, and leaves nothing behind" {
+    var app: App = undefined;
+    try app.start(null, "");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    ws.settings.is_open = true;
+    app.frame();
+    try press(t, "Search settings");
+    t.typeText("outbox");
+    app.frame();
+    _ = t.shortcut(.{ .key = '/', .cmd = true });
+    app.frame();
+    try expect(ws.settings.tab == .shortcuts and t.hasText("Quick switcher"));
+
+    // What is hidden does not take Escape first.
+    ws.settings.tab = .appearance;
+    ws.settings.theme_form = .save;
+    app.frame();
+    try press(t, "Search settings");
+    t.typeText("outbox");
+    app.frame();
+    _ = t.shortcut(escape);
+    app.frame();
+    try expect(ws.settings.theme_form == .save and ws.settings.query.text().len == 0);
+
+    // A new recovery key shows once, so nothing may cover it.
+    try press(t, "Search settings");
+    t.typeText("outbox");
+    app.frame();
+    ws.setup.new_key = try @import("session.zig").zeroing_gpa.dupe(u8, "synthetic");
+    app.frame();
+    try expect(ws.settings.tab == .encryption and ws.settings.query.text().len == 0);
+    t.typeText("outbox");
+    app.frame();
+    try expect(ws.settings.query.text().len == 0);
+    ws.setup.deinit();
+    ws.setup = .{};
+
+    // Undo could bring the text back to the next account.
+    app.frame();
+    try press(t, "Search settings");
+    t.typeText("outbox");
+    app.frame();
+    const wide = ws.settings.query.last_id;
+    try expect(t.ctx.edits.contains(wide));
+    t.resize(375, 720);
+    app.frame();
+    const narrow = ws.settings.query.last_id;
+    ws.resetSession(io, &t.ctx);
+    try expect(!t.ctx.edits.contains(wide) and !t.ctx.edits.contains(narrow));
+}
+
+test "each page of the settings is in view beside the search, with room for the taller text of other systems" {
+    var p: Preview = undefined;
+    try p.start(1040, 700);
+    defer p.deinit();
+    p.shortcut(settings_key);
+    const settings = &p.state.workspace.settings;
+    for (Settings.all_tabs) |tab| {
+        errdefer std.debug.print("{t}\n", .{tab});
+        try p.click(tab.shortLabel());
+        try expect(settings.tab == tab);
+    }
 }
 
 test "the connection is a tab of the settings, from wherever it is asked for" {

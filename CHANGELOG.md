@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Search the settings: the field over their pages finds a setting by its name, its description or other words for it, also without accents. Switches and simple choices can be changed right in the results, and a click or Enter leads to the page.
 - The menu of a person no longer takes **Remove from room…** and **Ban…** away for a moment, which lost a click on them, if it was open just before.
 - After a start, the pictures of people, rooms and Spaces, and the photos of the open room, show at once if this device has them from before. They waited until the server had answered. They also show without a connection.
 - Desktop notifications show at once. In a window that nobody looked at, they could wait for up to half a minute. If they may name the sender, the title is **name (room)** with the message below it, and on Linux the picture of the sender beside it.

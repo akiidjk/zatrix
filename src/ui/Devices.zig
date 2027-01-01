@@ -145,6 +145,7 @@ pub fn view(self: *Devices, c: *ui.Context, sys: design.System, env: Env) Action
     {
         const head = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8);
         defer head.end();
+        _ = sys.anchor(c, "Your devices");
         ui.text(c, sys.t("Your devices"), .{ .size = sys.size(.title), .weight = .semibold });
         if (!env.is_preview and ui.button(c, sys.t("Refresh"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) action = .refresh;
     }
@@ -244,8 +245,10 @@ fn viewThis(self: *Devices, c: *ui.Context, sys: design.System, env: Env, this: 
     defer card.end();
     ui.text(c, sys.t("This device"), .{ .size = sys.size(.message), .weight = .semibold });
     if (this) |device| {
+        if (sys.wants("Device name")) self.expanded_id = hashOf(device);
         if (self.viewHead(c, sys, env, device, false)) {
             viewDetails(c, sys, env, device, if (device.ed25519 != null) sys.t("Your other devices show the same fingerprint for this one.") else sys.t("The encryption keys of this device are not known right now."));
+            _ = sys.anchor(c, "Device name");
             if (self.renamed_id != hashOf(device)) {
                 const row = ui.div(c).row().wFull();
                 defer row.end();
@@ -326,6 +329,7 @@ fn viewOthers(self: *Devices, c: *ui.Context, sys: design.System, env: Env, othe
     if (env.can_link and chosen.len == 0) {
         const row = ui.div(c).row().wFull();
         defer row.end();
+        _ = sys.anchor(c, "Link a new device…");
         if (ui.button(c, sys.t("Link a new device…"), .{ .variant = .secondary, .size = sys.size(.label), .focusable = true, .disabled = env.is_offline }).clicked) action.* = .link;
     }
     viewManagement(c, sys, env, others, can_remove and chosen.len == 0, action);
@@ -354,6 +358,7 @@ fn viewManagement(c: *ui.Context, sys: design.System, env: Env, others: []const 
         .here => if (!can_remove) return,
         else => {},
     }
+    _ = sys.anchor(c, "Remove all other devices…");
     ui.key(c, "dev-management");
     const box = ui.div(c).column().wFull().gap(8);
     defer box.end();

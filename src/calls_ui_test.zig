@@ -483,6 +483,16 @@ test "the settings show the devices, and the preview only runs while it is asked
     app.base.frame();
     try expect(!app.fake.isCapturing() and !shows(t, 33) and !app.fake.hasPixels());
 
+    // The results of a search hide the preview and the button that ends it.
+    settings.tab = .calls;
+    app.base.frame();
+    try press(t, "Test microphone and camera");
+    try expect(app.fake.previewing);
+    settings.query.set("clock");
+    app.base.frame();
+    try expect(!app.fake.previewing and !app.fake.isCapturing());
+    settings.query.set("");
+
     settings.tab = .calls;
     app.base.frame();
     for ([_]Text{ "Open voice rooms in call view instead of chat", "Start video calls with the camera off", "Ring for incoming calls", "Always use a relay" }) |label| try press(t, label);

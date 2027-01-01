@@ -44,6 +44,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) bool {
         const card = design.sectionCard(c, sys);
         defer card.end();
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween().wrapRows(2);
+        _ = sys.anchor(c, "Updating conversations");
         ui.text(c, sys.t("Updating conversations"), .{ .size = sys.size(.message), .weight = .semibold, .wrap = true });
         const progress_text = if (st.is_preview)
             sys.fmt(c, "Preview with {d} sample rooms", .{st.room_count})
@@ -64,6 +65,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) bool {
         const card = design.sectionCard(c, sys);
         defer card.end();
         const top = ui.div(c).row().wFull().itemsCenter().justifyBetween();
+        _ = sys.anchor(c, "Encryption keys");
         ui.text(c, sys.t("Encryption keys"), .{ .size = sys.size(.message), .weight = .semibold });
         const crypto_chip: struct { []const u8, design.Tone } = switch (st.crypto_status) {
             .ready => .{ sys.t("Ready"), .success },
@@ -113,6 +115,7 @@ pub fn view(c: *ui.Context, sys: design.System, st: Status) bool {
         const card = design.sectionCard(c, sys);
         defer card.end();
         const hdr = ui.div(c).row().wFull().itemsCenter().justifyBetween();
+        _ = sys.anchor(c, "Messages waiting to be sent");
         ui.text(c, sys.fmt(c, "Messages waiting to be sent ({d})", .{queued_count}), .{ .size = sys.size(.message), .weight = .semibold });
         if (queued_count > 0 and ui.button(c, sys.t("Retry all"), .{ .variant = .ghost, .size = sys.size(.label), .focusable = true }).clicked) {
             retry = true;

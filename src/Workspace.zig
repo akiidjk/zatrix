@@ -1433,7 +1433,6 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
     self.spelling.close(io);
     if (c) |ctx| for (self.settings.feedback.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
     self.settings.feedback.close();
-    self.settings.deinit();
     if (c) |ctx| ctx.selection.clear();
     // Deinitialize readers before worker so neither reader can dereference `worker.crypto` after deinit.
     self.reader.deinit(io);
@@ -1446,6 +1445,7 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         purgeEditId(ctx, self.invite_input.last_id);
         purgeEditId(ctx, self.profile.name.last_id);
         purgeEditId(ctx, self.settings.devices.new_name.last_id);
+        purgeEditId(ctx, self.settings.query.last_id);
         purgeEditId(ctx, self.remove_devices.password.last_id);
         for (self.account_security.buffers()) |buffer| purgeEditId(ctx, buffer.last_id);
         purgeEditId(ctx, self.presence.message.last_id);
@@ -1465,6 +1465,8 @@ fn clearBuffers(self: *Workspace, io: std.Io, c: ?*ui.Context) void {
         var scroll_iter = self.seen_scroll_ids.keyIterator();
         while (scroll_iter.next()) |id| purgeScrollId(ctx, id.*);
     }
+    // After its fields are forgotten, as this clears their IDs.
+    self.settings.deinit();
     self.seen_edit_ids.deinit(gpa);
     self.seen_scroll_ids.deinit(gpa);
     var rs_iter = self.room_states.iterator();
@@ -3040,6 +3042,8 @@ fn openSettings(self: *Workspace, c: *ui.Context, tab: ?Settings.Tab) void {
     self.quick_switcher_open = false;
     self.command_palette_open = false;
     self.settings.is_open = true;
+    self.settings.query.set("");
+    self.settings.reveal = null;
     if (tab) |next| self.settings.tab = next;
     c.changed = true;
 }
@@ -3048,6 +3052,7 @@ fn closeSettings(self: *Workspace, c: *ui.Context) void {
     if (!self.settings.is_open) return;
     self.settings.is_open = false;
     self.settings.asks_reset = false;
+    self.settings.query.set("");
     self.settleFocus(c);
     c.changed = true;
 }
@@ -5510,7 +5515,7 @@ fn holdRecoveryKey(self: *Workspace, c: *ui.Context, io: std.Io) void {
     if (self.remove_devices.isOpen()) self.remove_devices.close();
     if (self.account_security.isOpen()) self.account_security.close();
     self.playback.shrink(c);
-    if (self.settings.is_open and self.settings.tab == .encryption and !self.quick_switcher_open and !self.command_palette_open) return;
+    if (self.settings.shows(.encryption) and !self.quick_switcher_open and !self.command_palette_open) return;
     self.openSettings(c, .encryption);
     c.frameIn(0);
 }
@@ -5714,7 +5719,7 @@ fn forgetFetched(self: *Workspace, cache_key: Text) void {
 /// Runs after the frame was built, so that it sees where its clicks led.
 fn settleSetup(self: *Workspace, c: *ui.Context, io: std.Io) void {
     self.holdRecoveryKey(c, io);
-    if (self.setup.visible and !(self.settings.is_open and self.settings.tab == .encryption)) self.setup.leave(c);
+    if (self.setup.visible and !self.settings.shows(.encryption)) self.setup.leave(c);
 }
 
 fn retryCrypto(self: *Workspace, c: *ui.Context) void {
@@ -5753,7 +5758,7 @@ fn viewSettings(
     user_id: Text,
     now_ms: i64,
 ) Action {
-    for ([_]*const ui.TextBuffer{ &self.settings.theme_input, &self.settings.picker.text, &self.moderation.picker.text, &self.settings.devices.new_name, &self.presence.message }) |buffer| self.trackEditId(buffer.last_id);
+    for ([_]*const ui.TextBuffer{ &self.settings.query, &self.settings.theme_input, &self.settings.picker.text, &self.moderation.picker.text, &self.settings.devices.new_name, &self.presence.message }) |buffer| self.trackEditId(buffer.last_id);
     for (self.settings.feedback.buffers()) |buffer| self.trackEditId(buffer.last_id);
     self.settings.system_notifications = if (self.notifications.adapter.isAlwaysUnavailable()) .unavailable else if (self.notifications.failed) .failing else .available;
     // Says whether there is a dictionary.
@@ -6276,7 +6281,7 @@ fn settleCall(self: *Workspace, c: *ui.Context, io: std.Io, me: Text, is_seen: b
         self.setStagedNotice(self.tr(not_in_call));
     }
     // Only while the user looks at it.
-    if (calls.is_previewing and !(self.settings.is_open and self.settings.tab == .calls)) calls.setPreview(false);
+    if (calls.is_previewing and !self.settings.shows(.calls)) calls.setPreview(false);
     if (!calls.call.isRinging()) return self.notifications.stopRinging();
     if (self.rung == calls.call.session or is_seen or calls.ringtone.is_silenced) return;
     self.rung = calls.call.session;
