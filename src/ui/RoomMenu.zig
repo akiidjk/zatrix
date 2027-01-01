@@ -43,7 +43,9 @@ pub const Choice = union(enum) {
     /// Lists the room in the Space with this ID, or takes it out.
     link: struct { space: Text, linked: bool },
     create_room,
+    create_space,
     add_room,
+    add_space,
     copy_link,
     copy_id,
     leave,
@@ -192,13 +194,20 @@ fn fill(self: *const RoomMenu, sys: design.System, a: std.mem.Allocator, out: *s
             };
             if (space) |s| if (s.can_add) {
                 try out.append(a, .{ .label = i18n.mark("Create a room here"), .icon = .plus, .apart = true, .act = .{ .choose = .create_room } });
+                try out.append(a, .{ .label = i18n.mark("Create a sub-space here"), .icon = .spaces, .act = .{ .choose = .create_space } });
                 try out.append(a, .{ .label = i18n.mark("Add an existing room"), .icon = .link, .act = .{ .choose = .add_room } });
+                try out.append(a, .{ .label = i18n.mark("Add an existing Space"), .icon = .link, .act = .{ .choose = .add_space } });
             };
             try out.append(a, .{ .label = i18n.mark("Invite people"), .icon = .user_plus, .apart = true, .act = .{ .choose = .invite } });
             if (room) |r| {
                 const is_direct = r.direct_user != null;
                 try out.append(a, .{ .label = if (is_direct) i18n.mark("Unmark as Direct Message") else i18n.mark("Mark as Direct Message"), .icon = .users, .act = .{ .choose = .{ .direct = !is_direct } } });
                 for (data.spaces) |s| if (s.can_add) {
+                    try out.append(a, .{ .label = i18n.mark("Spaces"), .icon = .spaces, .act = .{ .turn = .spaces } });
+                    break;
+                };
+            } else if (space) |child| {
+                for (data.spaces) |parent| if (canLinkSpace(data.spaces, parent, child)) {
                     try out.append(a, .{ .label = i18n.mark("Spaces"), .icon = .spaces, .act = .{ .turn = .spaces } });
                     break;
                 };
@@ -239,8 +248,15 @@ fn fill(self: *const RoomMenu, sys: design.System, a: std.mem.Allocator, out: *s
             }
             try out.append(a, .{ .label = i18n.mark("New section…"), .icon = .plus, .apart = true, .act = .{ .choose = .new_section } });
         },
-        .spaces => for (data.spaces) |s| if (s.can_add) {
-            const linked = s.lists(room.?.id);
+        .spaces => for (data.spaces) |s| {
+            const target_id = if (room) |r| blk: {
+                if (!s.can_add) continue;
+                break :blk r.id;
+            } else blk: {
+                if (!canLinkSpace(data.spaces, s, space.?)) continue;
+                break :blk space.?.id;
+            };
+            const linked = s.lists(target_id);
             try out.append(a, .{
                 .label = try std.fmt.allocPrint(a, "{s} {s}", .{ if (linked) sys.t("Remove from") else sys.t("Add to"), design.clip(s.title) }),
                 .icon = if (linked) .check_circle else .plus,
@@ -252,4 +268,10 @@ fn fill(self: *const RoomMenu, sys: design.System, a: std.mem.Allocator, out: *s
             try out.append(a, .{ .label = i18n.mark("Stay"), .icon = .chevron_left, .act = .{ .turn = .main } });
         },
     }
+}
+
+/// Whether `child` can be linked into or unlinked from `parent` without forming a cycle.
+fn canLinkSpace(spaces: []const Inbox.Space, parent: Inbox.Space, child: Inbox.Space) bool {
+    if (!parent.can_add or std.mem.eql(u8, parent.id, child.id)) return false;
+    return parent.lists(child.id) or !Inbox.Space.reachesSpace(spaces, child.id, parent.id);
 }

@@ -206,6 +206,36 @@ pub const Space = struct {
         for (self.reachable) |id| if (std.mem.eql(u8, id, room_id)) return true;
         return false;
     }
+
+    /// Whether `target_id` is reachable from `root_id` across direct joined `children` links of
+    /// `spaces`, without `max_space_depth` cutoff and guarding against cycles. Fails closed on OOM.
+    pub fn reachesSpace(spaces: []const Space, root_id: Text, target_id: Text) bool {
+        if (std.mem.eql(u8, root_id, target_id)) return true;
+        const visited = gpa.alloc(bool, spaces.len) catch return true;
+        defer gpa.free(visited);
+        @memset(visited, false);
+        const stack = gpa.alloc(usize, spaces.len) catch return true;
+        defer gpa.free(stack);
+        var sp: usize = 0;
+        for (spaces, 0..) |s, i| if (std.mem.eql(u8, s.id, root_id)) {
+            visited[i] = true;
+            stack[sp] = i;
+            sp += 1;
+            break;
+        };
+        while (sp > 0) {
+            sp -= 1;
+            const current = spaces[stack[sp]];
+            if (current.lists(target_id)) return true;
+            for (spaces, 0..) |other, i| {
+                if (visited[i] or !current.lists(other.id)) continue;
+                visited[i] = true;
+                stack[sp] = i;
+                sp += 1;
+            }
+        }
+        return false;
+    }
 };
 pub const SpaceChildren = @import("client/SpaceChildren.zig");
 pub const serverOf = RoomActions.serverOf;

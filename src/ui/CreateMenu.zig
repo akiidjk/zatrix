@@ -15,7 +15,7 @@ focus: u64 = 0,
 /// there. Where nothing else offers those, it has it all.
 pub const Offers = enum { all, rooms };
 
-pub const Choice = enum { message, room, call, space, join, explore, add_room, invite };
+pub const Choice = enum { message, room, call, space, subspace, join, explore, add_room, add_space, invite };
 
 pub const Data = struct {
     /// The Space that the room list shows, or null for Home.
@@ -54,7 +54,9 @@ pub fn view(self: *CreateMenu, c: *ui.Context, sys: design.System, data: Data) ?
     const offers = [_]struct { bool, Choice, design.MenuEntry }{
         .{ can_add, .room, .{ .label = sys.t("New room in this Space"), .icon = .plus } },
         .{ can_add, .call, .{ .label = sys.t("New voice and video room in this Space"), .icon = .video } },
+        .{ can_add, .subspace, .{ .label = sys.t("New sub-space in this Space"), .icon = .spaces } },
         .{ can_add, .add_room, .{ .label = sys.t("Add an existing room"), .icon = .link } },
+        .{ can_add, .add_space, .{ .label = sys.t("Add an existing Space"), .icon = .link } },
         .{ all and data.space != null and data.is_live, .invite, .{ .label = sys.t("Invite people"), .icon = .users } },
         .{ all and data.is_live, .message, .{ .label = sys.t("Direct message"), .icon = .message_plus, .apart = data.space != null } },
         .{ general, .room, .{ .label = sys.t("New room"), .icon = .tag } },
