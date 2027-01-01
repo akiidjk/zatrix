@@ -14,13 +14,17 @@ const gpa = std.heap.c_allocator;
 /// Twice the largest one drawn, for dense screens.
 const pixels = 96;
 const max_loading = 2;
+/// From the disk nothing waits for long.
+const max_loading_local = 16;
 
 /// Decoded pictures, so that a GIF stands still.
 cache: ImageCache = .{ .cap_entries = 512 },
-/// Hashes of the pictures asked for. One that fails is not asked for again in this session.
+/// Hashes of the pictures asked for. One that fails is not asked for again until `online` changes.
 asked: std.AutoHashMapUnmanaged(u64, void) = .empty,
 /// The running requests.
 loading: std.AutoHashMapUnmanaged(u64, void) = .empty,
+/// Whether `asked` is about the server. Else only about the disk.
+online: bool = false,
 /// Null in a preview. Set for the frame, like `room`.
 worker: ?*Inbox.Worker = null,
 /// The pictures in the shown room, by user.
@@ -127,11 +131,13 @@ pub fn emoteEntry(self: *Avatars, c: *ui.Context, url: Text, seen: bool) ?ImageC
 
 fn request(self: *Avatars, uri: matrix.MxcUri, key: Text) void {
     const worker = self.worker orelse return;
-    // What failed with the connection may load once it is back.
-    if (worker.offline) self.asked.clearRetainingCapacity();
-    if (worker.offline or !worker.ready) return;
+    const online = worker.ready and !worker.offline;
+    // What is not on the disk, or failed with the connection, may load once the server answers.
+    if (online != self.online) self.asked.clearRetainingCapacity();
+    self.online = online;
+    if (!online and !worker.loaded) return;
     // Other transfers wait in the same queue, and what is scrolled away need not load.
-    if (self.loading.count() >= max_loading) return;
+    if (self.loading.count() >= @as(usize, if (online) max_loading else max_loading_local)) return;
     const seen = self.asked.getOrPut(gpa, std.hash.Wyhash.hash(0, key)) catch return;
     if (seen.found_existing) return;
     const id = worker.submit(.{
@@ -142,6 +148,7 @@ fn request(self: *Avatars, uri: matrix.MxcUri, key: Text) void {
             // Only a user has a picture that may lose its edges.
             .method = if (std.mem.startsWith(u8, key, "avatar:")) .crop else .scale,
             .still = pixels,
+            .local = !online,
         },
     }) orelse return;
     self.loading.put(gpa, id, {}) catch {};

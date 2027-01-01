@@ -186,9 +186,17 @@ test "only pictures in view load, few at a time, and those lost with the connect
     const asked = app.hub.count(thumbnails);
     try std.testing.expect(asked > 5 and asked < 60);
 
+    // Without a connection only the disk is asked, and then the server again.
     app.state.workspace.worker.offline = true;
     app.frame();
-    try std.testing.expectEqual(0, avatars.asked.count());
+    try std.testing.expect(avatars.loading.count() > 2);
+    try std.testing.expectEqual(asked, app.hub.count(thumbnails));
+    app.state.workspace.worker.offline = false;
+    for (0..4000) |_| {
+        app.frame();
+        if (app.hub.count(thumbnails) > asked) break;
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+    } else return error.Timeout;
 }
 
 test "a picture that is much too large for its place is not kept" {
