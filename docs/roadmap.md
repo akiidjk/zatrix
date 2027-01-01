@@ -59,6 +59,7 @@ Feature work targeted after Z8 for full Element parity. See [features.md](featur
 | Knock approval queue | Done | Review, approve or reject pending knock requests for restricted rooms. |
 | Room upgrades & tombstones | Done | Upgrade room versions and follow `m.room.tombstone` links smoothly across upgraded rooms. |
 | Space ordering & suggested rooms | Done | Reorder child rooms within a Space and mark rooms as suggested. |
+| Sub-spaces in sidebar & UI | Planned | Render nested sub-spaces as collapsible categories in the room list sidebar when viewing a parent Space, and add UI flows to create a sub-space inside a Space and link existing Spaces as children. |
 
 ### Auth, accounts & E2EE
 

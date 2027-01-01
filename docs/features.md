@@ -1,5 +1,107 @@
 # Desktop capabilities
 
+Jump to: [Platform support matrix](#platform-support-matrix) · [Supported file formats](#supported-file-formats) · [Message & media size limits](#message--media-size-limits) · [Feature verification details](#feature-verification-details)
+
+## Platform support matrix
+
+Zatrix builds for Linux (`x86_64`, `aarch64`), macOS (`arm64`, `x86_64`) and Windows (`x86_64`, `aarch64`). Every feature is currently **Experimental** until verified on real desktops; see [testing](testing.md) and [release](release.md) for package and runtime requirements.
+
+**Legend:**
+- **CI tested** — Automated headless UI, loopback, or helper tests run in CI on this OS; not yet verified on a real desktop unless noted.
+- **Live local** — Verified against a local daemon/server on this OS (e.g., isolated keyring, disposable Synapse, local LiveKit).
+- **Compiled only** — Native OS adapter compiles (and platform-free logic is unit-tested), but the OS integration has not been run on a real desktop.
+- **Not supported** — Not implemented or disabled in builds on this OS.
+
+| Feature | Linux | macOS | Windows | Notes |
+| --- | --- | --- | --- | --- |
+| Core UI, sync, Spaces, search, moderation | CI tested (live Synapse) | CI tested | CI tested | Real display, IME, clipboard and screen readers unverified on all OSes |
+| End-to-end encryption (`-Dcrypto=true`) | CI tested (live Synapse) | CI tested | CI tested | Included in release archives; host builds need `rustup` |
+| LaTeX math rendering (`-Dmath=true`, RaTeX) | CI tested | CI tested | CI tested | Included in release archives; falls back to Unicode text without `-Dmath=true` |
+| Native secret store (Remember this device) | Live local (`libsecret`) | CI tested (Keychain) | CI tested (DPAPI) | macOS Keychain & Windows DPAPI exercised in CI, not yet via the desktop app |
+| Desktop notifications | Live local (`org.freedesktop.Notifications`, private bus) | Compiled only (`UNUserNotificationCenter`) | Compiled only (`Shell_NotifyIconW`, Wine only) | `zig build test-notify` on Linux; macOS requires `Zatrix.app`; Windows balloon text capped at 63/255 UTF-16 units |
+| System tray | Compiled only | Compiled only | Compiled only | Fake tray tested headlessly; real tray untested on all OSes |
+| Single-instance & `matrix:` deep links | Compiled only (Unix socket + `.desktop`) | CI smoke (`Zatrix.app` on arm64) | Compiled only (`WM_COPYDATA` + installer) | Requires package/desktop file (Linux), `Zatrix.app` (macOS), or installer (Windows) |
+| Native menu bar & system theme tracking | CI tested (theme) | Compiled only | Compiled only | macOS menu bar & system theme/locale change callbacks untested on a real desktop |
+| Composer spellcheck | Live local (`Enchant 2`) | CI tested (`NSSpellChecker`) | CI tested (`ISpellChecker`) | Linux needs `libenchant-2` + dictionary; macOS/Windows CI checks English lookup only; real desktop untested |
+| Drag-and-drop & clipboard paste | CI tested (headless) | CI tested (headless) | CI tested (headless) | Not verified with real OS clipboard or desktop drag-and-drop |
+| Inline images: PNG, JPEG, GIF, WebP | CI tested | CI tested | CI tested | WebP uses bundled `libwebp` (first frame only) |
+| Inline images: AVIF, HEIC/HEIF, JXL, TIFF, BMP | CI tested (`gdk-pixbuf` helper) | CI tested (`ImageIO`) | Not supported (`Save as...`) | Linux also renders SVG via `gdk-pixbuf` (`librsvg`); unsupported formats offer **Save as...** |
+| Inline audio: Ogg Opus, MP3, WAV, FLAC | CI tested (null speaker) | CI tested (null speaker) | CI tested (null speaker) | Built-in sandboxed decoder (`--decode-sound`); untested on real speakers |
+| Inline audio: M4A (AAC) | CI tested (GStreamer) | CI tested (AudioToolbox) | CI tested (Media Foundation) | Linux needs optional GStreamer AAC plugins; Windows N needs Media Feature Pack |
+| Voice message recording (Ogg Opus) | CI tested (tone/Pulse) | CI tested (tone) | CI tested (tone) | Untested with a real microphone on macOS and Windows |
+| Inline video: MP4 / MOV / M4V (H.264) | CI tested (GStreamer) | CI tested (VideoToolbox) | CI tested (Media Foundation) | Linux needs GStreamer H.264 plugins; Windows N needs Media Feature Pack |
+| Inline video: MP4 / MOV (HEVC / H.265) | CI tested (GStreamer) | CI tested (VideoToolbox) | Not supported (`Save as...`) | Falls back to **Save as...** on Windows |
+| Inline video: WebM (VP8, VP9, AV1) | CI tested (GStreamer) | Not supported (`Save as...`) | Not supported (`Save as...`) | Falls back to **Save as...** on macOS and Windows |
+| 1:1 voice & video calls + screen sharing | CI tested (GStreamer WebRTC) | Not supported (`-Dcalls=off`) | Not supported (`-Dcalls=off`) | Linux needs GStreamer `webrtcbin` + `libnice` (and PipeWire/portal or X11 for screen share) |
+| Group voice & video rooms (MatrixRTC / LiveKit) | Live local (LiveKit) | Not supported (`-Dcalls=off`) | Not supported (`-Dcalls=off`) | Plain rooms only (no media E2EE yet); untested with Synapse + Element Call |
+| Release packages & installers | `.tar.gz`, `.deb`, `.rpm`, `.flatpak` | `Zatrix.app` (`.tar.gz`, unsigned) | `.zip`, Inno Setup installer (unsigned) | Unsigned on macOS (ad-hoc) and Windows (SmartScreen warning) |
+
+## Supported file formats
+
+Any file can be sent as a generic attachment (`m.file` via **Document**, drag-and-drop, or paste) and downloaded to disk with **Save as...**. The tables below list formats with inline preview, playback, recording, or export support.
+
+### Images
+
+| Format | Extensions / MIME | Inline rendering | Notes |
+| --- | --- | --- | --- |
+| PNG | `.png` (`image/png`) | Linux, macOS, Windows | Native decoding; also used for pasted clipboard images and video covers |
+| JPEG | `.jpg`, `.jpeg` (`image/jpeg`) | Linux, macOS, Windows | Native decoding |
+| GIF | `.gif` (`image/gif`) | Linux, macOS, Windows | Animates inline while in view up to `1024 × 1024` px; larger GIFs and avatars display a still frame |
+| WebP | `.webp` (`image/webp`) | Linux, macOS, Windows | Decoded via bundled `libwebp` to PNG (first frame only for animated WebP; scaled to max 1024 px side) |
+| AVIF, HEIC/HEIF, JPEG XL, TIFF, BMP | `.avif`, `.heic`, `.heif`, `.jxl`, `.tif`/`.tiff`, `.bmp` | Linux (`gdk-pixbuf`), macOS (`ImageIO`) | Converted to PNG (max 1024 px side, 50 MP source cap); Linux runs in a separate helper process. **Save as...** on Windows |
+| SVG | `.svg` (`image/svg+xml`) | Linux (`gdk-pixbuf`) | Converted to PNG on Linux when `gdk-pixbuf` has an SVG loader; **Save as...** on macOS and Windows |
+
+### Audio & voice messages
+
+| Format | Extensions / MIME | Inline playback | Notes |
+| --- | --- | --- | --- |
+| Ogg Opus | `.ogg`, `.oga`, `.opus` (`audio/ogg`, `audio/opus`) | Linux, macOS, Windows | Built-in sandboxed decoder; also the output format for recorded voice messages (48 kHz mono Opus, MSC3245/MSC3246 waveform) |
+| MP3 | `.mp3` (`audio/mpeg`, `audio/mp3`) | Linux, macOS, Windows | Built-in sandboxed decoder (`miniaudio`) |
+| WAV | `.wav` (`audio/wav`, `audio/x-wav`) | Linux, macOS, Windows | Built-in sandboxed decoder (`miniaudio`) |
+| FLAC | `.flac` (`audio/flac`, `audio/x-flac`) | Linux, macOS, Windows | Built-in sandboxed decoder (`miniaudio`) |
+| M4A (AAC) | `.m4a` (`audio/mp4`, `audio/m4a`, `audio/x-m4a`) | Linux (GStreamer), macOS (AudioToolbox), Windows (Media Foundation) | Requires optional GStreamer AAC plugins on Linux and Media Feature Pack on Windows N; otherwise **Save as...** |
+
+### Video
+
+| Container | Extensions / MIME | Supported codecs by OS | Notes |
+| --- | --- | --- | --- |
+| MP4 / MOV / M4V | `.mp4`, `.mov`, `.m4v` (`video/mp4`, `video/quicktime`, `video/x-m4v`) | **Linux**: H.264, HEVC/H.265 (+ AAC/Opus audio via GStreamer)<br>**macOS**: H.264, HEVC/H.265 (+ AAC audio via VideoToolbox/AudioToolbox)<br>**Windows**: H.264 (+ AAC audio via Media Foundation) | Audio-less or undecodable-audio videos play silently; unsupported codecs (e.g. HEVC on Windows, 10-bit/HDR where rejected) offer **Save as...** |
+| WebM | `.webm` (`video/webm`) | **Linux**: VP8, VP9, AV1 (+ Opus/AAC audio via GStreamer)<br>**macOS / Windows**: Not supported inline | Falls back to **Save as...** on macOS and Windows; AV1 on Linux requires `dav1d` or `aom` GStreamer plugin |
+| Matroska & other video | `.mkv` (`video/x-matroska`) and others | **Save as...** only on all OSes | `.mkv` is tagged as `m.video` on upload; other unknown containers attach as `m.file` |
+
+### Documents, exports & other files
+
+| Category | Formats | Notes |
+| --- | --- | --- |
+| General attachments (`m.file`) | Any file type (inferred MIME for `.pdf`, `.txt`, `.md`, `.json`, `.zip`; fallback `application/octet-stream`) | Sent one file at a time into the room (not threads); encrypted rooms always encrypt media v2 with no plaintext fallback |
+| Chat history export | `.html`, `.txt`, `.json` | Local cached history only (plain and decrypted E2EE), without attached media files |
+| QR login & verification files | Raw QR payload bytes or Base64 text | Loaded from file or pasted text (no camera scanner) |
+
+## Message & media size limits
+
+Hard limits enforced by Zatrix are listed below. Homeservers may enforce stricter limits (notably `max_upload_size` and Matrix's 64 KiB event ceiling).
+
+| Category | Limit | Where enforced / notes |
+| --- | --- | --- |
+| Plain text message | Homeserver limit (Matrix spec: **64 KiB** per event) | No separate client character cap on plain text; E2EE adds ~1/3 payload overhead and edits include both bodies |
+| Markdown & auto-HTML sending | **16 KiB** source text / **44 KiB** estimated event payload | Longer messages are sent and displayed as plain text without Markdown formatting (`Markdown.max_shown`, `Markdown.fits`) |
+| Incoming rich HTML & spoilers | **64 KiB** | Larger `formatted_body` payloads fall back to plain text (`RichText`, `Spoilers`) |
+| LaTeX math formula | **4 KiB** source per formula | Larger formulas render as plain/Unicode text (`Math.max_source`) |
+| Room / Space metadata & inputs | Name **255 B**, topic **1,000 B**, kick/ban/knock reason **500 B**, role name **100 B** (up to 250 roles shown), emote shortcode **100 B**, status message **100 chars** (512 B incoming), location description **1,000 B**, poll choices **20**, role `@` mention notify cap **50 members**, feedback text fields **10,000 B** | Validated in client dialogs before sending |
+| File & media upload (from disk) | **Homeserver `max_upload_size`** | Queried via `/_matrix/media/v3/config` before upload; no separate hardcoded client cap on disk uploads |
+| Pasted clipboard image | **50 MiB** | Kept in zeroed memory until sent; larger clipboard images are refused with a notice (`Media.max_fetch_bytes`) |
+| Avatars (account, room, Space) | **8 MiB** (or lower if server limit is smaller) | Uploaded unencrypted as PNG/JPEG/GIF (`ImageCache.max_entry_bytes`); fetched still avatar thumbnails capped at **512 KiB** (`max_still_bytes`) |
+| Custom emoji & sticker pack uploads | **8 MiB** (or lower if server limit is smaller) | Uploaded via `uploadPicture` (`ImageCache.max_entry_bytes`); encrypted sticker sends also cap source fetch at **8 MiB** |
+| Inline image display & memory cache | **8 MiB** per image; **32 MiB** / **64 entries** compressed + **16 MiB** decoded pixels | Larger images are not auto-rendered inline and remain downloadable via **Save as...**; converted system images cap at **50 MP** (scaled to **1024 px** longest side; Linux helper stdin cap **128 MiB**) |
+| Inline audio & video playback | **50 MiB** per clip; max duration **24 h** | Clips over 50 MiB offer **Save as...** only (`MediaPlayer.max_bytes`). Video frames cap at **4096 × 2304 px** decoded and are scaled to at most **1920 × 1080 px** |
+| Auto-generated video cover / poster | **16 MiB** | When a video message lacks a sender thumbnail, Zatrix extracts a cover only for videos up to 16 MiB (`Playback.max_cover_bytes`) |
+| Voice message recording | **30 minutes** (~5 MiB Ogg Opus) | Recording stops automatically at 30 minutes (`Recorder.max_minutes`) |
+| Streaming download (**Save as...**) | **4 GiB** | Streams directly to disk without buffering the full file in RAM (`Media.max_save_bytes`) |
+| On-disk media cache (`MediaCache`) | **256 MiB** total LRU, **50 MiB** max single entry | Stores plain media and verified encrypted ciphertext only; up to **3 concurrent transfers** (`Media.cache_config`, `Media.max_transfers`) |
+| Link previews | **3** previews per message, **256 KiB** HTML response, **2,048 B** URL | Kept in memory only; disabled in encrypted rooms by default (`LinkPreview`) |
+
+## Feature verification details
+
 | Feature | Desktop status | SDK dependency | Evidence |
 | --- | --- | --- | --- |
 | Native preview | Experimental | None | Headless details interaction |
