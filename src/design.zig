@@ -1483,7 +1483,7 @@ pub fn statusBanner(
     ui.spacer(c);
     var acted = false;
     if (action_label) |lbl| {
-        const btn = ui.div(c).px(10).py(4).rounded(sys.radius_sm).bg(tc.solid).center().hover(tc.solid.mix(tc.on_solid, 0.14)).control();
+        const btn = ui.div(c).px(10).py(6).rounded(sys.radius_sm).bg(tc.solid).center().hover(tc.solid.mix(tc.on_solid, 0.14)).control();
         ui.text(c, lbl, .{ .size = sys.size(.caption), .weight = .semibold, .color = tc.on_solid });
         btn.end();
         if (c.interact(btn.index, .{ .focusable = true }).clicked) acted = true;
