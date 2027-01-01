@@ -4408,7 +4408,9 @@ fn viewPersonMenu(self: *Workspace, c: *ui.Context, sys: design.System, me: Text
     const is_me = std.mem.eql(u8, user_id, me);
     const same_room = if (self.moderation.env) |env| std.mem.eql(u8, env.room, target_room) else false;
     // Only of this person in the matching room, as the worker answers later.
-    const member = if (self.moderation.stateFor(&self.worker, target_room)) |found|
+    const member = if (!self.moderation.isChecked(&self.worker, target_room))
+        null
+    else if (self.moderation.stateFor(&self.worker, target_room)) |found|
         if (found.member) |m| if (std.mem.eql(u8, m.user_id, user_id)) m else null else null
     else
         null;

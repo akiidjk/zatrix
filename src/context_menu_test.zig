@@ -301,6 +301,30 @@ test "a person can be mentioned and removed from the menu of their name, never w
     try expect(app.tester.hasText("Messages here"));
 }
 
+test "what the menu of a person offers stays there once it shows, also if the menu was open just before" {
+    var app: App = undefined;
+    try start(&app, admin);
+    defer app.deinit();
+    const worker = &app.state.workspace.worker;
+    rightClick(&app, app.tester.findText("Robert").?);
+    try app.waitLabel("Ban…");
+    app.escape();
+    try expect(!app.hasLabel("Ban…"));
+    // The worker still has to answer that nobody is chosen, and then for this one.
+    const before = worker.rooms.moderation_focus_id;
+    rightClick(&app, app.tester.findText("Robert").?);
+    var was_shown = false;
+    for (0..4000) |_| {
+        const is_shown = app.hasLabel("Ban…");
+        try expect(is_shown or !was_shown);
+        was_shown = is_shown;
+        const found = worker.rooms.moderation;
+        if (is_shown and worker.rooms.moderation_focus_id > before and found != null and found.?.member != null) break;
+        try std.Io.sleep(io, .fromMilliseconds(2), .awake);
+        app.tester.frame();
+    } else return error.Timeout;
+}
+
 test "a person cannot be removed by someone who may not" {
     var app: App = undefined;
     try start(&app, "{\"users\":{\"" ++ alice ++ "\":0,\"" ++ bob ++ "\":100}}");

@@ -130,6 +130,8 @@ focused: u64 = 0,
 focused_room: u64 = 0,
 /// Action ID of the focus request for the current room, so a stale snapshot from an earlier room switch is ignored.
 room_focus_id: u64 = 0,
+/// The last request of all.
+focus_id: u64 = 0,
 notice: ?struct { control: Control, text: Text } = null,
 
 /// Takes the user whose card asked for a direct chat, and closes it. The caller frees the ID.
@@ -254,21 +256,33 @@ fn isEdited(self: *Moderation) bool {
     return false;
 }
 
-/// Tells the worker what to check, when that changed.
-pub fn focus(self: *Moderation, worker: *Inbox.Worker, room: Text) void {
-    // The menu says what the user may do too (including in a sidebar voice room).
+/// What the worker has to check. The menu says what the user may do too, also in a voice room of the
+/// sidebar.
+fn wanted(self: *const Moderation, room: Text) struct { room: Text, user: ?Text, hash: u64 } {
     const user = self.member orelse self.person_menu.user;
     const target = if (self.member == null) (self.person_menu.room orelse room) else room;
-    const room_hash = hashOf(target);
     var hash: std.hash.Wyhash = .init(1);
     hash.update(target);
     hash.update(&.{ 0, @intFromBool(self.bans_open), @intFromBool(user != null) });
     hash.update(user orelse "");
-    const next = hash.final();
-    if (next == self.focused) return;
+    return .{ .room = target, .user = user, .hash = hash.final() };
+}
+
+/// Whether the worker checked just that. An older answer may be about the same user, but one about
+/// nobody can still follow it.
+pub fn isChecked(self: *const Moderation, worker: *const Inbox.Worker, room: Text) bool {
+    return self.wanted(room).hash == self.focused and worker.rooms.moderation_focus_id >= self.focus_id;
+}
+
+/// Tells the worker what to check, when that changed.
+pub fn focus(self: *Moderation, worker: *Inbox.Worker, room: Text) void {
+    const next = self.wanted(room);
+    if (next.hash == self.focused) return;
+    const room_hash = hashOf(next.room);
     const is_new_room = self.focused == 0 or self.focused_room != room_hash;
-    if (worker.submit(.{ .focus_moderation = .{ .room_id = target, .user_id = user, .bans = self.bans_open } })) |id| {
-        self.focused = next;
+    if (worker.submit(.{ .focus_moderation = .{ .room_id = next.room, .user_id = next.user, .bans = self.bans_open } })) |id| {
+        self.focused = next.hash;
+        self.focus_id = id;
         if (is_new_room) {
             self.focused_room = room_hash;
             self.room_focus_id = id;
