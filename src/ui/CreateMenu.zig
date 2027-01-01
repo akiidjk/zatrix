@@ -12,6 +12,8 @@ at: ?ui.Rect = null,
 offers: Offers = .all,
 /// Optional target Space override (e.g. a sub-space's `+` button in the sidebar).
 space_id: ?[]u8 = null,
+/// Hash of the trigger button that opened this menu, so only that button shows active state.
+caller: u64 = 0,
 /// What had the keyboard before.
 focus: u64 = 0,
 
@@ -33,9 +35,20 @@ pub fn deinit(self: *CreateMenu) void {
     self.* = .{};
 }
 
+/// Whether the menu is currently open for `caller`.
+pub fn isOpenFor(self: *const CreateMenu, caller: []const u8) bool {
+    return self.at != null and self.caller == std.hash.Wyhash.hash(0, caller);
+}
+
 /// Opens it at the button that was just used.
 pub fn open(self: *CreateMenu, c: *ui.Context, offers: Offers) void {
     self.openAt(c, offers, c.rects.get(c.focus) orelse .{ .x = c.input.mouse.x, .y = c.input.mouse.y });
+}
+
+/// Opens it from a named trigger button so only that button highlights as active.
+pub fn openFrom(self: *CreateMenu, c: *ui.Context, offers: Offers, caller: []const u8) void {
+    self.open(c, offers);
+    self.caller = std.hash.Wyhash.hash(0, caller);
 }
 
 /// Opens it for a specific Space (such as a sub-space category in the sidebar).
@@ -43,6 +56,7 @@ pub fn openForSpace(self: *CreateMenu, c: *ui.Context, offers: Offers, space_id:
     const copy = gpa.dupe(u8, space_id) catch return;
     self.open(c, offers);
     self.space_id = copy;
+    self.caller = std.hash.Wyhash.hash(0, space_id);
 }
 
 /// Opens it where `ContextMenu.asked` says.
