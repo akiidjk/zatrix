@@ -327,6 +327,59 @@ test "the search of the settings knows each heading of the pages that need an ac
     }
 }
 
+test "the search of the settings gives way to a page that is asked for, and leaves nothing behind" {
+    var app: App = undefined;
+    try app.start(null, "");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    ws.settings.is_open = true;
+    app.frame();
+    try press(t, "Search settings");
+    t.typeText("outbox");
+    app.frame();
+    _ = t.shortcut(.{ .key = '/', .cmd = true });
+    app.frame();
+    try expect(ws.settings.tab == .shortcuts and t.hasText("Quick switcher"));
+
+    // What is hidden does not take Escape first.
+    ws.settings.tab = .appearance;
+    ws.settings.theme_form = .save;
+    app.frame();
+    try press(t, "Search settings");
+    t.typeText("outbox");
+    app.frame();
+    _ = t.shortcut(escape);
+    app.frame();
+    try expect(ws.settings.theme_form == .save and ws.settings.query.text().len == 0);
+
+    // A new recovery key shows once, so nothing may cover it.
+    try press(t, "Search settings");
+    t.typeText("outbox");
+    app.frame();
+    ws.setup.new_key = try @import("session.zig").zeroing_gpa.dupe(u8, "synthetic");
+    app.frame();
+    try expect(ws.settings.tab == .encryption and ws.settings.query.text().len == 0);
+    t.typeText("outbox");
+    app.frame();
+    try expect(ws.settings.query.text().len == 0);
+    ws.setup.deinit();
+    ws.setup = .{};
+
+    // Undo could bring the text back to the next account.
+    app.frame();
+    try press(t, "Search settings");
+    t.typeText("outbox");
+    app.frame();
+    const wide = ws.settings.query.last_id;
+    try expect(t.ctx.edits.contains(wide));
+    t.resize(375, 720);
+    app.frame();
+    const narrow = ws.settings.query.last_id;
+    ws.resetSession(io, &t.ctx);
+    try expect(!t.ctx.edits.contains(wide) and !t.ctx.edits.contains(narrow));
+}
+
 test "the connection is a tab of the settings, from wherever it is asked for" {
     var p: Preview = undefined;
     try p.start(1040, 720);

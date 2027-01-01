@@ -291,6 +291,11 @@ pub fn view(
         self.asks_reset = false;
         c.changed = true;
     }
+    // It hides the page with its forms.
+    if (self.term().len > 0 and c.shortcut(.{ .key = ui.Shortcut.escape })) {
+        self.query.set("");
+        c.changed = true;
+    }
     if (self.theme_form != .none and c.shortcut(.{ .key = ui.Shortcut.escape })) {
         self.theme_form = .none;
         c.changed = true;
@@ -299,10 +304,6 @@ pub fn view(
         _ = packs.escape();
         c.changed = true;
     };
-    if (self.term().len > 0 and c.shortcut(.{ .key = ui.Shortcut.escape })) {
-        self.query.set("");
-        c.changed = true;
-    }
     if (self.index.locale != sys.locale) self.readPages(c, sys) catch self.index.restart(sys.locale);
     var dialog = Dialog.begin(c, sys, .{ .key = "settings", .title = sys.fmt(c, "Settings / {s}", .{sys.tr(self.tab.label())}), .size = .wide, .scroll = false });
 
@@ -532,6 +533,11 @@ fn openTab(self: *Settings, c: *ui.Context, tab: Tab, found: ?usize) void {
     self.query.set("");
     self.reveal = found;
     c.changed = true;
+}
+
+/// The user sees this page: neither closed nor behind the results of a search.
+pub fn shows(self: *const Settings, tab: Tab) bool {
+    return self.is_open and self.tab == tab and self.term().len == 0;
 }
 
 fn term(self: *const Settings) []const u8 {
