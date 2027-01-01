@@ -394,6 +394,7 @@ reader: Inbox.Reader = .{},
 media_reader: Inbox.Reader = .{ .filter = .media },
 selected: ?Text = null,
 pending_select: ?[]u8 = null,
+pending_call_view: bool = false,
 show_room: bool = false,
 send_error: bool = false,
 session_generation: u64 = 1,
@@ -481,7 +482,8 @@ rtc: ?Rtc.Host = null,
 /// The rooms that it knows, as `Worker.room_changes`.
 rtc_rooms: u64 = 0,
 /// The messages of a call room are shown instead of its call.
-show_messages: bool = false,
+show_messages: bool = true,
+rtc_connected_at: ?u64 = null,
 /// The call of any other room is shown instead of its messages.
 show_call: bool = false,
 /// The call that the system was told about.
@@ -1604,7 +1606,7 @@ fn select(self: *Workspace, c: *ui.Context, io: std.Io, id: ?Text) void {
         self.calls.is_full = false;
         self.side_page = false;
         self.show_call = false;
-        self.show_messages = false;
+        self.show_messages = !self.settings.calls.open_voice_view;
         self.voices.finish();
         if (self.staged_attachment) |att| if (att.voice != null) if (self.selected) |old| {
             self.voices.keep(old, att, false);
@@ -1731,6 +1733,7 @@ fn queueSelect(self: *Workspace, id: Text) void {
     const copy = gpa.dupe(u8, id) catch return;
     if (self.pending_select) |old| gpa.free(old);
     self.pending_select = copy;
+    self.pending_call_view = false;
 }
 
 /// Layout can take the timeline to its end or away from it, after "Jump to latest" was drawn or not.
@@ -3245,6 +3248,13 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
         const thread_count = self.threadsUnder(room.id).len;
         const threads_h: f32 = if (thread_count > 0) list_gap + @as(f32, @floatFromInt(thread_count)) * thread_row_height else 0;
         height.* = sizes.height(row) + 2 * self.rowPadding(row) + threads_h;
+        if (self.voiceSession(room.*)) |session| {
+            var lines: usize = 2;
+            for (session.participants.items) |peer| {
+                if (peer.user_id != null) lines += 1;
+            }
+            height.* += list_gap + voice_line * @as(f32, @floatFromInt(lines));
+        }
     }
     const above = heightAbove(c, list);
     var y = above orelse 0;
@@ -3317,6 +3327,7 @@ fn viewSections(self: *Workspace, c: *ui.Context, sys: design.System, list: ui.D
         while (rows.next(c)) |index| {
             const room = part.rooms[index];
             self.viewRoomRow(c, sys, room.*, is_live);
+            if (self.voiceSession(room.*)) |session| self.voiceRoster(c, sys, room, session);
             const threads = self.threadsUnder(room.id);
             if (threads.len > 0) {
                 // Zero gap inside the thread group keeps the vertical tree stem continuous.
@@ -3412,6 +3423,60 @@ fn viewThreadRow(self: *Workspace, c: *ui.Context, sys: design.System, room_id: 
     self.show_room = true;
     self.main_view = .timeline;
     self.openThread(c, thread.root_id);
+}
+
+const voice_line = 30;
+
+fn voiceSession(self: *Workspace, room: Inbox.Room) ?*Rtc.RtcSession {
+    if (!room.is_call) return null;
+    const session = &(self.rtc orelse return null).session;
+    return if (session.isIn(room.id) and session.isActive()) session else null;
+}
+
+fn voiceRoster(self: *Workspace, c: *ui.Context, sys: design.System, room: *const Inbox.Room, session: *Rtc.RtcSession) void {
+    const id = room.id;
+    ui.key(c, c.print("voice:{s}", .{id}));
+    const group = ui.div(c).column().wFull().pl(if (self.settings.compact_sidebar) 28 else 32).pr(6);
+    defer group.end();
+    const now = wallMs(session.io);
+    const speaker = self.rtc.?.grid.activeSpeaker(c, session, now);
+    ui.key(c, "local");
+    self.voicePerson(c, sys, room, session.user_id, !session.microphone, false, if (self.rtc_connected_at) |start| now -| start else null);
+    for (session.participants.items) |peer| {
+        const user = peer.user_id orelse continue;
+        ui.key(c, peer.identity);
+        self.voicePerson(c, sys, room, user, peer.tracks.get(.microphone) == null, speaker != null and speaker.? == std.hash.Wyhash.hash(0, peer.identity), null);
+    }
+    ui.key(c, "invite");
+    const invite = ui.div(c).row().wFull().px(4).h(voice_line).itemsCenter().gap(8).rounded(sys.radius_sm).hover(sys.tokens.surface_high).control();
+    defer invite.end();
+    if (LongList.hasFocus(c, invite.index)) self.list_focus = Dragged.payloadOf(id);
+    const label = sys.t("Invite to voice");
+    ui.access.describe(c, invite.index, .{ .role = .button, .label = label });
+    design.icon(c, .user_plus, 18, sys.tokens.on_surface_variant);
+    ui.text(c, label, .{ .size = sys.size(.label), .color = sys.tokens.on_surface_variant, .truncate = .ellipsis });
+    if (c.interact(invite.index, .{ .focusable = true }).clicked) self.invite.open(c, id);
+}
+
+fn voicePerson(self: *Workspace, c: *ui.Context, sys: design.System, room: *const Inbox.Room, user: Text, muted: bool, speaking: bool, elapsed: ?u64) void {
+    const row = ui.div(c).row().wFull().h(voice_line).itemsCenter().gap(8);
+    defer row.end();
+    const name = design.personName(c, room.members, user);
+    ui.access.describe(c, row.index, .{ .role = .group, .label = c.print("{s}{s}{s}", .{ name, if (muted) sys.t(", muted") else "", if (speaking) sys.t(", speaking") else "" }) });
+    {
+        const face = ui.div(c).size(22, 22).rounded(11).bg(sys.tokens.surface_high).center().clip();
+        defer face.end();
+        ui.access.hide(c, face.index);
+        if (!self.avatars.picture(c, face, room.avatars.get(user), 22, 11)) ui.text(c, initial(name), .{ .size = 11, .weight = .bold });
+    }
+    ui.text(c, name, .{ .size = sys.size(.label), .weight = .semibold, .color = if (speaking) design.toneColors(sys, .success).fg else sys.theme.text, .truncate = .ellipsis });
+    if (muted) Rtc.RtcRoomBadge.icon(c, .microphone_off, 14, sys.tokens.on_surface_variant);
+    if (elapsed) |ms| {
+        ui.spacer(c);
+        var buffer: [16]u8 = undefined;
+        ui.text(c, c.print("{s}", .{@import("client/CallHistory.zig").duration(&buffer, ms)}), .{ .size = sys.size(.caption), .color = design.toneColors(sys, .success).fg });
+        c.frameIn(1);
+    }
 }
 
 /// A row of one line needs less around it than one of two.
@@ -3999,6 +4064,15 @@ fn closeManaged(self: *Workspace, c: *ui.Context) void {
     self.moderation.leave();
     self.settleFocus(c);
     c.changed = true;
+}
+
+fn returnToCall(self: *Workspace, id: Text) void {
+    self.goToRoom(id);
+    if (std.mem.eql(u8, self.selected orelse "", id)) {
+        self.showCall(true);
+    } else if (std.mem.eql(u8, self.pending_select orelse "", id)) {
+        self.pending_call_view = true;
+    }
 }
 
 fn goToRoom(self: *Workspace, id: Text) void {
@@ -5300,7 +5374,10 @@ pub fn view(
     if (self.pending_select) |next_id| {
         self.pending_select = null;
         defer gpa.free(next_id);
+        const open_call = self.pending_call_view;
+        self.pending_call_view = false;
         self.select(c, io, next_id);
+        if (open_call and std.mem.eql(u8, self.selected orelse "", next_id)) self.showCall(true);
         self.opened(next_id);
     }
     self.are_members_drawn = false;
@@ -5517,8 +5594,7 @@ pub fn view(
     if (!has_sidebar) if (self.rtc) |*host| {
         const top = if (call_area) |area| area.y else 48;
         if (host.viewBar(c, system, if (call_room) |room| room.id else null, top, wallMs(io))) |id| {
-            self.goToRoom(id);
-            self.showCall(true);
+            self.returnToCall(id);
             c.changed = true;
         }
     };
@@ -5702,6 +5778,17 @@ fn settleRtc(self: *Workspace, c: *ui.Context, io: std.Io, session: *const matri
         if (self.calls.is_lent) self.calls.wants_accept = null else self.calls.accept(video);
     }
     host.update(now);
+    switch (host.session.machine.state) {
+        .connected => if (self.rtc_connected_at == null) {
+            self.rtc_connected_at = now;
+            if (shown) |room| if (room.is_call and host.session.isIn(room.id) and !self.settings.calls.open_voice_view) {
+                self.showCall(false);
+                c.frameIn(0);
+            };
+        },
+        .reconnecting => {},
+        else => self.rtc_connected_at = null,
+    }
     self.takeEngineBack(host);
     if (self.calls.is_lent) {
         if (!self.calls.devices.is_known and host.session.devices.items.len > 0) self.calls.devices.update(host.session.devices.items);
@@ -5841,13 +5928,13 @@ fn openGroupCall(self: *Workspace, video: bool) void {
 
 /// Tells in the room that a call runs there.
 fn viewCallNote(self: *Workspace, c: *ui.Context, sys: design.System, room: Inbox.Room) void {
-    if (room.is_call or self.show_call or room.rtc == null or !self.hasGroupCall(room)) return;
+    if (self.show_call or room.rtc == null or !self.hasGroupCall(room)) return;
     // The bar at the top, or the button, leads to the own one.
     if (self.calls.call.isLive() or self.rtc != null and self.rtc.?.session.isActive()) return;
     const words = Rtc.RtcRoomBadge.countText(c, sys, room.rtc.?) orelse return;
     ui.key(c, "room-call");
     if (design.statusBanner(c, sys, .phone, words, sys.t("Show the call"), .success)) {
-        self.openGroupCall(false);
+        if (room.is_call) self.showCall(true) else self.openGroupCall(false);
         c.changed = true;
     }
 }
@@ -6024,8 +6111,7 @@ fn viewPages(
         }
         if (self.rtc) |*host| {
             if (host.viewDock(c, system, side_w, wallMs(io))) |id| {
-                self.goToRoom(id);
-                self.showCall(true);
+                self.returnToCall(id);
                 c.changed = true;
             }
         }

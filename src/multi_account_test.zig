@@ -878,6 +878,8 @@ test "a call rings in every account, and only one at a time has the devices" {
         }
     }.call);
     try app.open(bobs);
+    try press(&app.tester, "Show the call");
+    app.frame();
     try expectEqual(.idle, workspace.rtc.?.session.machine.state);
     var notes: usize = 0;
     for (app.tester.ctx.nodes.items) |node| {

@@ -614,7 +614,9 @@ test "rtc_rooms: the menu of a Space creates a call room, which every list marks
     try expect(std.mem.find(u8, body, "\"type\":\"m.room.encryption\"") == null);
     try expectEqual(1, app.hub.count("PUT /_matrix/client/v3/rooms/%21space%3Amatrix.test/state/m.space.child/"));
 
-    // It opens with its lobby. Nothing is sent or captured before Join.
+    try waitCallRow(&app, "Standup");
+    try expect(ws.show_messages and !ws.calls.is_lent);
+    try press(&app, "Show the call");
     const join = try waitFor(&app, "Join");
     try expect(join.enabled);
     try expect(app.tester.hasText("Nobody is in the call"));
@@ -641,6 +643,41 @@ test "rtc_rooms: the menu of a Space creates a call room, which every list marks
     try waitCallRow(&app, "Standup");
     // At rest there is nothing to wait for.
     try expectEqual(.idle, ws.rtc.?.session.machine.state);
+}
+
+test "rtc_rooms: a connected voice room shows the roster beside chat and can reopen the grid" {
+    var fake: Fake = .{ .allocator = gpa };
+    defer fake.deinit();
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    ws.calls.opener = .{ .ctx = &fake, .open = Fake.open };
+    ws.side_panel_open = false;
+    const other = "!other:matrix.test";
+    try addRoom(&app, other, false, "{\"room_version\":\"11\"}", "{\"name\":\"Other\"}");
+    const id = "!voice:matrix.test";
+    try addRoom(&app, id, false, "{\"room_version\":\"11\",\"type\":\"org.matrix.msc3401.call\"}", "{\"name\":\"Standup\"}");
+    try waitCallRow(&app, "Standup");
+    try app.open(id);
+    try press(&app, "Show the call");
+    _ = try waitFor(&app, "Join");
+    // Simulate the connection without a live call server.
+    ws.rtc.?.session.machine.state = .connected;
+    app.frame();
+    try expect(ws.show_messages and app.tester.hasText("Invite to voice"));
+    try expect(app.tester.hasText("0:00"));
+    try press(&app, "Show the call");
+    app.frame();
+    try expect(!ws.show_messages);
+    try app.open(other);
+    try press(&app, "Return to the call in Standup, Nobody is in the call");
+    try expect(!ws.show_messages and std.mem.eql(u8, id, ws.selected.?));
+    ws.settings.compact_sidebar = true;
+    app.frame();
+    try expect(app.tester.hasText("0:00"));
+    try press(&app, "Invite to voice");
+    try expect(std.mem.eql(u8, id, ws.invite.room.?));
 }
 
 test "rtc_rooms: any room of three can have a call, and shows one that others began" {
@@ -770,6 +807,7 @@ test "rtc_rooms: an encrypted call room refuses in both languages, and signing o
         try std.Io.sleep(io, .fromMilliseconds(5), .awake);
     } else return error.Timeout;
 
+    ws.settings.calls.open_voice_view = true;
     try app.open(secret);
     const texts = [_][3]Text{
         .{ "Join", "Calls in encrypted rooms are not available yet. Zatrix does not join them without end-to-end encryption.", "Cancel" },

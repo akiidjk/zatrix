@@ -17,6 +17,7 @@ pub const Choices = struct {
     camera: Devices.Id = .{},
     /// A video call starts without the own video.
     camera_off: bool = false,
+    open_voice_view: bool = false,
     ringtone: bool = true,
     /// Hides the addresses of this device from the other side.
     relay_only: bool = false,
@@ -61,6 +62,7 @@ pub fn view(c: *ui.Context, sys: design.System, choices: *Choices, calls: ?*Cont
         const card = design.sectionCard(c, sys);
         defer card.end();
         ui.text(c, sys.t("Calls"), .{ .size = sys.size(.title), .weight = .semibold });
+        _ = design.toggle(c, sys, sys.t("Open voice rooms in call view instead of chat"), &choices.open_voice_view);
         _ = design.toggle(c, sys, sys.t("Start video calls with the camera off"), &choices.camera_off);
         _ = design.toggle(c, sys, sys.t("Ring for incoming calls"), &choices.ringtone);
         _ = design.toggle(c, sys, sys.t("Always use a relay"), &choices.relay_only);

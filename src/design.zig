@@ -1483,7 +1483,7 @@ pub fn statusBanner(
     ui.spacer(c);
     var acted = false;
     if (action_label) |lbl| {
-        const btn = ui.div(c).px(10).py(4).rounded(sys.radius_sm).bg(tc.solid).center().hover(tc.solid.mix(tc.on_solid, 0.14)).control();
+        const btn = ui.div(c).px(10).py(6).rounded(sys.radius_sm).bg(tc.solid).center().hover(tc.solid.mix(tc.on_solid, 0.14)).control();
         ui.text(c, lbl, .{ .size = sys.size(.caption), .weight = .semibold, .color = tc.on_solid });
         btn.end();
         if (c.interact(btn.index, .{ .focusable = true }).clicked) acted = true;
@@ -1999,7 +1999,7 @@ pub fn roomRow(c: *ui.Context, sys: System, room_row: RoomRow) void {
         const top = ui.div(c).row().wFull().itemsCenter().gap(6);
         defer top.end();
         if (it.encrypted) icon(c, .lock, 11, tk.lock);
-        if (it.call != null) RtcRoomBadge.icon(c, .call_room, 13, tk.on_surface_variant);
+        if (it.call) |summary| RtcRoomBadge.icon(c, .call_room, 13, if (summary.joined_locally) toneColors(sys, .success).fg else tk.on_surface_variant);
         ui.text(c, it.title, .{
             .size = sys.size(.body),
             .weight = if (has_count or it.marked or it.selected) .semibold else .medium,
