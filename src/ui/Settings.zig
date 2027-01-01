@@ -305,11 +305,12 @@ pub fn view(
         const nav = ui.div(c).column().w(230).hFull().bg(tk.surface_low).p(10).gap(4);
         self.viewSearch(c, sys);
         // Only the pages scroll, so that the sign-out stays in view in a low window.
-        const pages = ui.div(c).column().wFull().grow().scrollY().gap(4);
+        // The rows are low enough for all of them to show at the usual height, 720.
+        const pages = ui.div(c).column().wFull().grow().scrollY().gap(2);
         for (all_tabs) |t| {
             ui.key(c, c.print("stab:{s}", .{@tagName(t)}));
             const active = self.tab == t;
-            var item = ui.div(c).row().wFull().px(10).py(8).gap(9).itemsCenter().rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
+            var item = ui.div(c).row().wFull().px(10).py(5).gap(9).itemsCenter().rounded(sys.radius).bg(if (active) tk.surface_high else tk.surface_low).hover(tk.surface_high).control();
             if (active) item = item.border(tk.outline_variant).borderW(1);
             design.icon(c, t.iconKind(), 15, if (active) sys.theme.text else tk.on_surface_variant);
             ui.text(c, sys.tr(t.shortLabel()), .{ .size = sys.size(.body), .weight = if (active) .semibold else .medium, .color = if (active) sys.theme.text else tk.on_surface_variant });

@@ -445,6 +445,19 @@ test "the search of the settings gives way to a page that is asked for, and leav
     try expect(!t.ctx.edits.contains(wide) and !t.ctx.edits.contains(narrow));
 }
 
+test "each page of the settings is in view beside the search, with room for the taller text of other systems" {
+    var p: Preview = undefined;
+    try p.start(1040, 700);
+    defer p.deinit();
+    p.shortcut(settings_key);
+    const settings = &p.state.workspace.settings;
+    for (Settings.all_tabs) |tab| {
+        errdefer std.debug.print("{t}\n", .{tab});
+        try p.click(tab.shortLabel());
+        try expect(settings.tab == tab);
+    }
+}
+
 test "the connection is a tab of the settings, from wherever it is asked for" {
     var p: Preview = undefined;
     try p.start(1040, 720);
