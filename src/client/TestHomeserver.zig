@@ -642,16 +642,20 @@ fn removeDevices(self: *TestHomeserver, user: Text, body: Value) !TestServer.Rep
     return empty;
 }
 
-/// The Space and the rooms it lists, all on one page.
+/// The Space and the rooms it lists (including nested sub-spaces), all on one page.
 fn hierarchy(self: *TestHomeserver, space: Text) !TestServer.Reply {
     const a = self.arena.allocator();
     var ids: std.ArrayList(Text) = .empty;
     try ids.append(a, space);
-    next: for (self.state.items) |event| {
-        if (!std.mem.eql(u8, event.room, space) or !std.mem.eql(u8, event.value.object.get("type").?.string, "m.space.child")) continue;
-        const child = event.value.object.get("state_key").?.string;
-        for (ids.items) |known| if (std.mem.eql(u8, known, child)) continue :next;
-        if (self.stateContent(space, "m.space.child", child).?.object.count() > 0) try ids.append(a, child);
+    var head: usize = 0;
+    while (head < ids.items.len) : (head += 1) {
+        const parent = ids.items[head];
+        next: for (self.state.items) |event| {
+            if (!std.mem.eql(u8, event.room, parent) or !std.mem.eql(u8, event.value.object.get("type").?.string, "m.space.child")) continue;
+            const child = event.value.object.get("state_key").?.string;
+            for (ids.items) |known| if (std.mem.eql(u8, known, child)) continue :next;
+            if (self.stateContent(parent, "m.space.child", child).?.object.count() > 0) try ids.append(a, child);
+        }
     }
     var page: std.ArrayList(Value) = .empty;
     for (ids.items) |id| {

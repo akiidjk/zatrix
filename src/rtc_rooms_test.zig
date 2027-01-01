@@ -680,6 +680,109 @@ test "rtc_rooms: a connected voice room shows the roster beside chat and can reo
     try expect(std.mem.eql(u8, id, ws.invite.room.?));
 }
 
+test "rtc_rooms: voice roster participants open profile on click and support local mute/unmute from context menu" {
+    var fake: Fake = .{ .allocator = gpa };
+    defer fake.deinit();
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const ws = &app.state.workspace;
+    const t = &app.tester;
+    ws.calls.opener = .{ .ctx = &fake, .open = Fake.open };
+    ws.side_panel_open = false;
+    const other = "!other:matrix.test";
+    const bob = "@bob:matrix.test";
+    try addRoom(&app, other, false, "{\"room_version\":\"11\"}", "{\"name\":\"Other\"}");
+    const id = "!voice:matrix.test";
+    try addRoom(&app, id, false, "{\"room_version\":\"11\",\"type\":\"org.matrix.msc3401.call\"}", "{\"name\":\"Standup\"}");
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        const of = &app.hub.rooms.items[app.hub.rooms.items.len - 1];
+        of.members = try std.mem.concat(app.hub.arena.allocator(), Text, &.{ of.members, &.{bob} });
+    }
+    try app.hub.setState(id, "m.room.member", bob, bob, "{\"membership\":\"join\"}");
+    try app.hub.setState(id, "m.room.power_levels", "", alice, "{\"users\":{\"@alice:matrix.test\":100,\"@bob:matrix.test\":0},\"kick\":50,\"ban\":50}");
+    try app.hub.setState(other, "m.room.power_levels", "", alice, "{\"users\":{\"@alice:matrix.test\":0},\"kick\":50,\"ban\":50}");
+    try waitCallRow(&app, "Standup");
+    try app.open(id);
+    try press(&app, "Show the call");
+    _ = try waitFor(&app, "Join");
+
+    // Simulate a connected session with Bob present in the voice roster.
+    const session = &ws.rtc.?.session;
+    session.machine.state = .connected;
+    try session.participants.append(session.allocator, .{
+        .identity = try session.allocator.dupe(u8, "@bob:matrix.test:DEV"),
+        .user_id = try session.allocator.dupe(u8, bob),
+        .seen_ms = 0,
+    });
+    session.participants.items[0].tracks.set(.microphone, 1);
+    app.frame();
+
+    // Switch to another room (where Alice has no kick/ban power) so we prove voice roster actions
+    // use the voice room's permissions and composer eligibility.
+    try app.open(other);
+    app.frame();
+
+    // Right-click Bob in the voice roster -> voice room's Kick/Ban/Mention are available, plus Mute for me.
+    const bob_row = (try waitFor(&app, "bob")).rect;
+    t.secondaryClick(bob_row.x + 8, bob_row.y + 8);
+    app.frame();
+    _ = try waitFor(&app, "Remove from room…");
+    _ = try waitFor(&app, "Ban…");
+    _ = try waitFor(&app, "Mention");
+    try press(&app, "Mute for me");
+    try expect(session.isPeerMuted(bob));
+    _ = try waitFor(&app, "bob, muted for you");
+
+    const bob_muted = (try waitFor(&app, "bob, muted for you")).rect;
+    t.secondaryClick(bob_muted.x + 8, bob_muted.y + 8);
+    app.frame();
+    try press(&app, "Unmute for me");
+    try expect(!session.isPeerMuted(bob));
+
+    // Mention from the voice roster while another room is selected switches to the voice room's chat composer.
+    const bob_mention = (try waitFor(&app, "bob")).rect;
+    t.secondaryClick(bob_mention.x + 8, bob_mention.y + 8);
+    app.frame();
+    try press(&app, "Mention");
+    app.frame();
+    app.frame();
+    try expectEqualStrings(id, ws.selected.?);
+    try expectEqualStrings("@bob:matrix.test ", ws.drafts.get(id).?.buffer.text());
+
+    // Mention from the voice roster while that voice room is already selected but hidden behind
+    // Space Overview restores the timeline and room pane.
+    ws.main_view = .space_overview;
+    ws.show_room = false;
+    app.frame();
+    const bob_overview = (try waitFor(&app, "bob")).rect;
+    t.secondaryClick(bob_overview.x + 8, bob_overview.y + 8);
+    app.frame();
+    try press(&app, "Mention");
+    app.frame();
+    try expect(ws.main_view == .timeline and ws.show_room);
+
+    // Switch back to Other and test self mic mute and left-click profile card.
+    try app.open(other);
+    app.frame();
+    try expect(session.microphone);
+    const me_row = (try waitFor(&app, "alice")).rect;
+    t.secondaryClick(me_row.x + 8, me_row.y + 8);
+    app.frame();
+    try press(&app, "Mute microphone");
+    try expect(!session.microphone);
+
+    // Left-click Bob in the voice roster switches to the voice room and opens Bob's moderation/profile card.
+    const bob_click = (try waitFor(&app, "bob")).rect;
+    t.click(bob_click.x + 8, bob_click.y + 8);
+    app.frame();
+    app.frame();
+    try expectEqualStrings(id, ws.selected.?);
+    try expectEqualStrings(bob, ws.moderation.member.?);
+}
+
 test "rtc_rooms: any room of three can have a call, and shows one that others began" {
     var fake: Fake = .{ .allocator = gpa };
     defer fake.deinit();

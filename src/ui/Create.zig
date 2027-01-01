@@ -427,9 +427,10 @@ fn viewRooms(self: *Create, c: *ui.Context, sys: design.System, env: Env, space:
         ui.key(c, c.print("add:{s}", .{room.id}));
         const row = ui.div(c).row().wFull().itemsCenter().gap(10);
         defer row.end();
-        design.roomIcon(c, sys, room.encrypted, room.is_call, 14);
+        design.roomIcon(c, sys, false, room.is_call, 14);
         const title = ui.div(c).column().grow().minW(0);
         ui.text(c, design.clip(room.title), .{ .size = sys.size(.body), .weight = .medium, .truncate = .ellipsis });
+        if (room.encrypted) ui.access.describe(c, title.index, .{ .role = .static_text, .label = c.print("{s}{s}", .{ design.clip(room.title), sys.t(", Encrypted") }) });
         title.end();
         const add = ui.button(c, sys.t("Add"), .{ .variant = .secondary, .size = sys.size(.label), .disabled = self.running != null or !env.is_live, .focusable = true });
         if (add.clicked) {

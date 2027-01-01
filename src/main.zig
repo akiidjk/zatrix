@@ -4963,7 +4963,16 @@ test "a lock marks what is encrypted, and nothing says that a room is not" {
     tester.ctx.changed = true;
     tester.settle(0.2);
     try std.testing.expect(textRect(&tester, "Encrypted", main_area) == null and !tester.hasText("Unencrypted"));
-    try std.testing.expect(labelRect(&tester, "Encrypted", main_area) != null);
+    // Space Overview omits the standalone padlock icon while keeping ", Encrypted" in the row button label.
+    try std.testing.expect(labelRect(&tester, "Encrypted", main_area) == null);
+    elements.clearRetainingCapacity();
+    try ui.access.tree(&tester.ctx, arena.allocator(), &elements);
+    for (elements.items) |element| {
+        if (element.role == .button and element.rect.x >= main_area and std.mem.find(u8, element.label, "Engineering") != null) {
+            try std.testing.expect(std.mem.find(u8, element.label, "Encrypted") != null);
+            break;
+        }
+    } else return error.MissingRow;
 }
 
 test "the bell opens what is new in all rooms, mentions first, and an entry opens its room" {

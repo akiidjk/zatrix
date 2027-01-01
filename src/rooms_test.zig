@@ -820,9 +820,11 @@ test "sub-spaces show as collapsible categories in the sidebar, keep their order
     try app.clickLabel("Show Team, 1");
     try expect(sidebarText(t, "Chat") != null);
 
-    // The category "+" button creates a room inside that sub-space.
-    try app.clickLabel("New room in Team");
-    try expect(ws.create.is_open and ws.create.kind == .room);
+    // The category "+" button opens the full CreateMenu for that sub-space (rooms, voice/video rooms, sub-spaces, etc.).
+    try app.clickLabel("Create or join in Team");
+    try expect(t.hasText("New room in this Space") and t.hasText("New voice and video room in this Space") and t.hasText("New sub-space in this Space"));
+    try app.click("New voice and video room in this Space");
+    try expect(ws.create.is_open and ws.create.kind == .call);
     try expectEqualStrings(team_space, ws.create.space.?);
     app.escape();
 
@@ -1143,4 +1145,279 @@ test "sub-space categories support keyboard fold skipping, unread rollups, empty
     }.ready);
     app.frame();
     try expect(labelled(&app, "Back to ParentA") != null);
+}
+
+test "personal sections act as symlinks inside Spaces with sub-spaces, rooms can drag between sub-spaces, and SpaceOverview indents the tree" {
+    var app: App = undefined;
+    try app.start(alice, "{}");
+    defer app.deinit();
+    const t = &app.tester;
+    const ws = &app.state.workspace;
+    const team_space = "!team:matrix.test";
+    const cda_space = "!cda:matrix.test";
+    const board_room = "!board:matrix.test";
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        try app.hub.rooms.append(app.hub.arena.allocator(), .{ .id = board_room, .encrypted = false, .members = &.{alice} });
+    }
+    try app.hub.setState(board_room, "m.room.create", "", alice, "{\"room_version\":\"11\"}");
+    try app.hub.setState(board_room, "m.room.member", alice, alice, "{\"membership\":\"join\"}");
+    try app.hub.setState(board_room, "m.room.name", "", alice, "{\"name\":\"Board\"}");
+    try app.hub.setState(room, "m.room.name", "", alice, "{\"name\":\"Lobby\"}");
+    try app.hub.setState(other, "m.room.name", "", alice, "{\"name\":\"Chat\"}");
+    try addSpace(&app);
+    try addSpaceWith(&app, team_space, "{\"name\":\"Team\"}", &.{other});
+    try addSpaceWith(&app, cda_space, "{\"name\":\"CDA\"}", &.{board_room});
+    try app.hub.setState(space, "m.space.child", room, alice, "{\"via\":[\"matrix.test\"],\"order\":\"a\"}");
+    try app.hub.setState(space, "m.space.child", team_space, alice, "{\"via\":[\"matrix.test\"],\"order\":\"b\"}");
+    try app.hub.setState(space, "m.space.child", cda_space, alice, "{\"via\":[\"matrix.test\"],\"order\":\"c\"}");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            for (x.state.workspace.worker.rooms.spaces) |s| {
+                if (std.mem.eql(u8, s.id, space) and s.children.len == 3 and s.reachable.len >= 5) return true;
+            }
+            return false;
+        }
+    }.ready);
+
+    try app.click("G");
+    const countSidebar = struct {
+        fn of(tester: *ui.Tester, text: Text) usize {
+            var n: usize = 0;
+            for (tester.ctx.nodes.items) |node| {
+                if (node.content != .text or !std.mem.eql(u8, node.content.text.str, text)) continue;
+                const rect = tester.ctx.rects.get(node.id) orelse continue;
+                if (rect.x < 330) n += 1;
+            }
+            return n;
+        }
+    }.of;
+    const sidebarRect = struct {
+        fn of(tester: *ui.Tester, text: Text) ?ui.Rect {
+            for (tester.ctx.nodes.items) |node| {
+                if (node.content != .text or !std.mem.eql(u8, node.content.text.str, text)) continue;
+                const rect = tester.ctx.rects.get(node.id) orelse continue;
+                if (rect.x < 330) return rect;
+            }
+            return null;
+        }
+    }.of;
+
+    const sidebarRectAfter = struct {
+        fn of(tester: *ui.Tester, text: Text, min_y: f32) ?ui.Rect {
+            for (tester.ctx.nodes.items) |node| {
+                if (node.content != .text or !std.mem.eql(u8, node.content.text.str, text)) continue;
+                const rect = tester.ctx.rects.get(node.id) orelse continue;
+                if (rect.x < 330 and rect.y > min_y) return rect;
+            }
+            return null;
+        }
+    }.of;
+    const dragBetween = struct {
+        fn run(tester: *ui.Tester, from: ui.Rect, to: ui.Rect) void {
+            tester.moveTo(from.x + 10, from.y + 8);
+            tester.down(from.x + 10, from.y + 8);
+            tester.settle(0.05);
+            tester.move(from.x + 10, from.y + 18);
+            tester.settle(0.05);
+            tester.move(to.x + 20, to.y + 10);
+            tester.settle(0.05);
+            tester.up();
+            tester.settle(0.05);
+        }
+    }.run;
+
+    // Empty private sections are hidden inside the Space.
+    try expect(sidebarRect(t, "Favourites") == null and sidebarRect(t, "Low priority") == null);
+
+    // Favouriting Chat shows it in Favourites AND keeps it in Team (symlink behavior).
+    try menu(&app, "Chat");
+    try app.click("Favourited");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            for (x.state.workspace.worker.rooms.items) |r| if (std.mem.eql(u8, r.id, other) and r.favourite) return true;
+            return false;
+        }
+    }.ready);
+    app.frame();
+    try expect(sidebarRect(t, "Favourites") != null);
+    try expectEqual(2, countSidebar(t, "Chat"));
+    try expect(labelled(&app, "Fold Team, 1") != null);
+
+    // Low priority also acts as a symlink without removing Board from CDA.
+    try menu(&app, "Board");
+    try app.click("Low priority");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            for (x.state.workspace.worker.rooms.items) |r| if (std.mem.eql(u8, r.id, board_room) and r.low_priority) return true;
+            return false;
+        }
+    }.ready);
+    app.frame();
+    try expect(sidebarRect(t, "Low priority") != null);
+    try expectEqual(2, countSidebar(t, "Board"));
+    try expect(labelled(&app, "Fold CDA, 1") != null);
+
+    // Alt+Down navigates across symlinked rooms without trapping in a cycle: Chat -> Lobby -> Board -> Chat.
+    try app.open(other);
+    app.frame();
+    try expectEqualStrings(other, ws.selected.?);
+    for ([_]Text{ room, board_room, other }) |expected| {
+        _ = t.shortcut(.{ .key = ui.Shortcut.down, .alt = true });
+        app.frame();
+        app.frame();
+        try expectEqualStrings(expected, ws.selected.?);
+    }
+
+    // Add a third sub-space (Ops) and also link Chat into Ops to verify multi-Space memberships are preserved.
+    const ops_space = "!ops:matrix.test";
+    try addSpaceWith(&app, ops_space, "{\"name\":\"Ops\"}", &.{other});
+    try app.hub.setState(space, "m.space.child", ops_space, alice, "{\"via\":[\"matrix.test\"],\"order\":\"d\"}");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            for (x.state.workspace.worker.rooms.spaces) |s| {
+                if (std.mem.eql(u8, s.id, ops_space) and s.lists(other)) return true;
+            }
+            return false;
+        }
+    }.ready);
+    app.frame();
+
+    // If linking into CDA fails, Team is NOT unlinked.
+    const team_rect_fail = labelled(&app, "Fold Team, 1") orelse return error.MissingSubSpace;
+    const chat_in_team_fail = sidebarRectAfter(t, "Chat", team_rect_fail.y) orelse return error.MissingRoom;
+    const cda_rect_fail = labelled(&app, "Fold CDA, 1") orelse return error.MissingSubSpace;
+    {
+        app.hub.mutex.lockUncancelable(io);
+        app.hub.fault = .{
+            .match = "PUT " ++ rooms_path ++ "%21cda%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test",
+            .status = "403 Forbidden",
+            .body = "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"denied\"}",
+        };
+        app.hub.mutex.unlock(io);
+    }
+    dragBetween(t, chat_in_team_fail, cda_rect_fail);
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            return x.hub.count("PUT " ++ rooms_path ++ "%21cda%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 1 and
+                x.state.workspace.pending_unlinks.count() == 0;
+        }
+    }.ready);
+    try expectEqual(0, app.hub.count("PUT " ++ rooms_path ++ "%21team%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test"));
+
+    // Drag Chat from Team onto CDA: links Chat into CDA, unlinks ONLY Team, and preserves Ops membership.
+    const team_rect = labelled(&app, "Fold Team, 1") orelse return error.MissingSubSpace;
+    const chat_in_team = sidebarRectAfter(t, "Chat", team_rect.y) orelse return error.MissingRoom;
+    const cda_rect = labelled(&app, "Fold CDA, 1") orelse return error.MissingSubSpace;
+    dragBetween(t, chat_in_team, cda_rect);
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            return x.hub.count("PUT " ++ rooms_path ++ "%21cda%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 2 and
+                x.hub.count("PUT " ++ rooms_path ++ "%21team%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 1;
+        }
+    }.ready);
+    try expectEqual(0, app.hub.count("PUT " ++ rooms_path ++ "%21ops%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test"));
+
+    // Wait for sync to deliver both the CDA link and the deferred Team unlink, then drag
+    // favourited Chat from CDA onto parent Rooms: moves its Space membership to Org (unlinking
+    // CDA) while keeping its Favourite tag intact.
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            var in_cda = false;
+            var in_team = false;
+            for (x.state.workspace.worker.rooms.spaces) |s| {
+                if (std.mem.eql(u8, s.id, cda_space)) in_cda = s.lists(other);
+                if (std.mem.eql(u8, s.id, team_space)) in_team = s.lists(other);
+            }
+            return in_cda and !in_team and labelled(x, "Fold CDA, 2") != null;
+        }
+    }.ready);
+    const cda_after = labelled(&app, "Fold CDA, 2") orelse return error.MissingSubSpace;
+    const chat_in_cda = sidebarRectAfter(t, "Chat", cda_after.y) orelse return error.MissingRoom;
+    const rooms_heading = labelled(&app, "Fold Rooms, 1") orelse return error.MissingRoom;
+
+    // If the parent Space is not writable, dragging favourited Chat from CDA onto Rooms is
+    // rejected and must NOT strip its personal Favourite tag.
+    try app.hub.setState(space, "m.room.power_levels", "", alice, "{\"users\":{\"@alice:matrix.test\":0}}");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            for (x.state.workspace.worker.rooms.spaces) |s| {
+                if (std.mem.eql(u8, s.id, space)) return !s.can_add;
+            }
+            return false;
+        }
+    }.ready);
+    app.frame();
+    dragBetween(t, chat_in_cda, rooms_heading);
+    app.frame();
+    try expectEqual(0, app.hub.count("PUT " ++ rooms_path ++ "%21space%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test"));
+    try expectEqual(0, app.hub.count("DELETE /_matrix/client/v3/user/%40alice%3Amatrix.test/rooms/%21other%3Amatrix.test/tags/m.favourite"));
+
+    // Restore write permission on parent Space and verify the move to parent Rooms succeeds.
+    try app.hub.setState(space, "m.room.power_levels", "", alice, "{\"users\":{\"@alice:matrix.test\":100}}");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            for (x.state.workspace.worker.rooms.spaces) |s| {
+                if (std.mem.eql(u8, s.id, space)) return s.can_add;
+            }
+            return false;
+        }
+    }.ready);
+    app.frame();
+    dragBetween(t, chat_in_cda, rooms_heading);
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            return x.hub.count("PUT " ++ rooms_path ++ "%21space%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 1 and
+                x.hub.count("PUT " ++ rooms_path ++ "%21cda%3Amatrix.test/state/m.space.child/%21other%3Amatrix.test") == 3;
+        }
+    }.ready);
+    try expectEqual(0, app.hub.count("DELETE /_matrix/client/v3/user/%40alice%3Amatrix.test/rooms/%21other%3Amatrix.test/tags/m.favourite"));
+
+    // Encrypted rooms in the Add-existing-room picker still expose ", Encrypted" to screen readers.
+    const vault_room = "!vault:matrix.test";
+    {
+        app.hub.mutex.lockUncancelable(io);
+        defer app.hub.mutex.unlock(io);
+        try app.hub.rooms.append(app.hub.arena.allocator(), .{ .id = vault_room, .encrypted = true, .members = &.{alice} });
+    }
+    try app.hub.setState(vault_room, "m.room.create", "", alice, "{\"room_version\":\"11\"}");
+    try app.hub.setState(vault_room, "m.room.encryption", "", alice, "{\"algorithm\":\"m.megolm.v1.aes-sha2\"}");
+    try app.hub.setState(vault_room, "m.room.member", alice, alice, "{\"membership\":\"join\"}");
+    try app.hub.setState(vault_room, "m.room.name", "", alice, "{\"name\":\"Vault\"}");
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            for (x.state.workspace.worker.rooms.items) |r| if (std.mem.eql(u8, r.id, vault_room) and r.encrypted and std.mem.eql(u8, r.title, "Vault")) return true;
+            return false;
+        }
+    }.ready);
+    try app.clickLabel("Create or join in Team");
+    try app.click("Add an existing room");
+    app.frame();
+    try expect(labelled(&app, "Vault, Encrypted") != null);
+    try app.click("Done");
+
+    // Space Overview shows nested rooms indented to the right of their parent sub-space.
+    try app.clickLabel("Space overview");
+    try app.waitText("Rooms in this Space");
+    const mainTextX = struct {
+        fn of(tester: *ui.Tester, text: Text) ?f32 {
+            for (tester.ctx.nodes.items) |node| {
+                if (node.content != .text or !std.mem.eql(u8, node.content.text.str, text)) continue;
+                const rect = tester.ctx.rects.get(node.id) orelse continue;
+                if (rect.x > 330) return rect.x;
+            }
+            return null;
+        }
+    }.of;
+    try wait(&app, struct {
+        fn ready(x: *App) bool {
+            return mainTextX(&x.tester, "Board") != null and mainTextX(&x.tester, "Lobby") != null;
+        }
+    }.ready);
+    const cda_x = mainTextX(t, "CDA") orelse return error.MissingSubSpace;
+    const board_x = mainTextX(t, "Board") orelse return error.MissingRoom;
+    const lobby_x = mainTextX(t, "Lobby") orelse return error.MissingRoom;
+    try expect(board_x > cda_x);
+    try expect(lobby_x <= cda_x + 1);
 }

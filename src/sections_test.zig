@@ -185,7 +185,8 @@ test "low priority goes below everything, and ends being a favourite" {
     try menu(&app, "Aardvark");
     // The heading of the list has that name too.
     try app.clickLabel("Low priority");
-    try expect(listed(&app, "Aardvark").?.y < listed(&app, "Low priority").?.y);
+    // While Low priority is empty, it is hidden; Aardvark moved back under Rooms.
+    try expect(listed(&app, "Low priority") == null and listed(&app, "Aardvark").?.y > listed(&app, "Rooms").?.y);
     app.hub.hold_request.store(false, .release);
     try wait(&app, struct {
         fn ready(x: *App) bool {
@@ -261,13 +262,19 @@ test "a room goes into a new section, others can join it, and it stays until it 
         try expect(t.hasText("Now in Work/Ops 1"));
         try choose(&app, "Rooms");
     }
-    try expect(listed(&app, "Work/Ops 1") != null and listed(&app, "Zebra").?.y < listed(&app, "Work/Ops 1").?.y);
+    // Empty private sections stay hidden once their last room leaves.
+    try expect(listed(&app, "Work/Ops 1") == null);
     try wait(&app, struct {
         fn ready(x: *App) bool {
             return synced(x, room).tags.len + synced(x, other).tags.len == 0;
         }
     }.ready);
     try expectEqual(1, app.hub.count("DELETE " ++ tags_path));
+    // Re-add a room via Move to so the section shows again and can be deleted.
+    try menu(&app, "Aardvark");
+    try app.click("Move to");
+    try app.clickLabel("Work/Ops 1");
+    try wait(&app, quiet);
     try app.clickLabel("More about Work/Ops 1");
     try choose(&app, "Delete section");
     try expect(t.hasText("Delete section?"));
@@ -287,12 +294,12 @@ test "a section is made from the menu of the list, is kept in the account, and i
     app.frame();
     t.key(.enter);
     app.frame();
-    try expect(listed(&app, "Plans") != null);
+    // Empty private sections stay hidden in the sidebar until a room is put in them.
+    try expect(listed(&app, "Plans") == null);
     try expectEqual(0, app.hub.count("/tags/"));
 
     // It is in the account, not on this device.
     try wait(&app, quiet);
-    try expect(listed(&app, "Plans") != null);
     try expectEqual((@TypeOf(ws.settings.sections){}).created, ws.settings.sections.created);
 
     try menu(&app, "Aardvark");
@@ -406,6 +413,12 @@ test "a room is dragged to other sections and back, and a heading to another pla
     try wait(&app, quiet);
     try expect(!synced(&app, other).favourite and synced(&app, other).tags.len == 0);
 
+    // Put Aardvark back in Work so the heading is visible for reordering and language checks.
+    try grab(&app, "Aardvark");
+    try carry(&app, "Work");
+    letGo(&app);
+    try wait(&app, quiet);
+
     // The name that the user gave is not translated, even when the app has such a text.
     app.state.workspace.settings.language = .it;
     app.frame();
@@ -420,7 +433,7 @@ test "a room is dragged to other sections and back, and a heading to another pla
     try expect(listed(&app, "Rooms").?.y > listed(&app, "Work").?.y);
 }
 
-test "an empty section says so and takes a room, and stays when its last room leaves" {
+test "empty private sections stay hidden until a room is dragged, then take it and hide again when empty" {
     var app: App = undefined;
     try start(&app);
     defer app.deinit();
@@ -428,37 +441,28 @@ test "an empty section says so and takes a room, and stays when its last room le
     const hint = "No rooms yet. Drag one here.";
     try expect(ws.settings.sections.create("u.Work"));
     app.frame();
-    // So do the others, and those that only sort rooms take one too.
+    // Private sections (Favourites, Low priority, custom Work) stay hidden while empty; Direct messages stays at Home.
     try expect(listed(&app, "No direct messages yet") != null);
-    const top = listed(&app, "Favourites").?.y;
-    try expect(listed(&app, hint).?.y > top and listed(&app, "Low priority").?.y > listed(&app, "Work").?.y);
-    for ([_]Text{ "Favourites", "Low priority" }) |name| try app.click(name);
-    try expect(listed(&app, hint).?.y > listed(&app, "Work").?.y);
-    // Folded, it is only a heading. Nothing empty is in what a search found.
-    try app.click("Work");
-    try expect(listed(&app, "Work") != null and listed(&app, hint) == null);
-    try app.click("Work");
-    ws.query.set("aard");
-    app.frame();
-    try expect(listed(&app, "Work") == null and listed(&app, "Favourites") == null and listed(&app, "Direct messages") == null and listed(&app, "Aardvark") != null);
-    ws.query.set("");
-    app.frame();
+    try expect(listed(&app, "Favourites") == null and listed(&app, "Low priority") == null and listed(&app, "Work") == null);
 
+    // Dragging a room reveals them as passing drop targets.
     try grab(&app, "Aardvark");
-    try carry(&app, hint);
-    try expect(isMarked(&app, hint) and isMarked(&app, "Work"));
+    try expect(listed(&app, "Favourites") != null and listed(&app, "Low priority") != null and listed(&app, "Work") != null);
+    try carry(&app, "Work");
+    try expect(isMarked(&app, "Work"));
     letGo(&app);
     try expect(listed(&app, hint) == null and listed(&app, "Aardvark").?.y > listed(&app, "Work").?.y);
+    try expect(listed(&app, "Favourites") == null and listed(&app, "Low priority") == null);
     try wait(&app, quiet);
 
-    // This one comes from another device.
+    // This one comes from another device; moving its last room away hides it cleanly.
     try setAccountData(&app, "user/%40alice%3Amatrix.test/rooms/%21room%3Amatrix.test/tags/u.Plans", "{}");
     try app.waitText("Plans");
     try expect(!ws.settings.sections.isCreated("u.Plans"));
     try menu(&app, "Zebra");
     try app.click("Favourited");
     try wait(&app, quiet);
-    try expect(listed(&app, "Plans") != null and listed(&app, hint) != null);
+    try expect(listed(&app, "Plans") == null and listed(&app, "Favourites") != null);
 }
 
 test "a row has its menu and its notifications at hand under the pointer, also in a compact list" {
@@ -510,8 +514,10 @@ test "the sections of Element have its names and order, and changes of either cl
     defer app.deinit();
     const ws = &app.state.workspace;
     const tag_path = "user/%40alice%3Amatrix.test/rooms/%21other%3Amatrix.test/tags/" ++ element_tag ++ "one";
+    const room_tag_path = "user/%40alice%3Amatrix.test/rooms/%21room%3Amatrix.test/tags/" ++ element_tag ++ "two";
     // The room has the tag before anything says what it is.
     try setAccountData(&app, tag_path, "{\"order\":0}");
+    try setAccountData(&app, room_tag_path, "{\"order\":0}");
     try setAccountData(&app, "user/%40alice%3Amatrix.test/rooms/%21other%3Amatrix.test/tags/u.later", "{}");
     try app.waitText("later");
     try expect(!app.tester.hasText(element_tag ++ "one"));
@@ -526,11 +532,11 @@ test "the sections of Element have its names and order, and changes of either cl
     try expect(listed(&app, "Zulu").?.y < listed(&app, "Alpha").?.y);
     try expect(listed(&app, "Aardvark").?.y > listed(&app, "Alpha").?.y);
 
-    // Moved here, for Element.
+    // Moved here, for Element. Alpha becomes empty and hides.
     try menu(&app, "Aardvark");
     try app.click("Move to");
     try choose(&app, "Zulu");
-    try expect(listed(&app, "Aardvark").?.y < listed(&app, "Alpha").?.y);
+    try expect(listed(&app, "Alpha") == null and listed(&app, "Aardvark").?.y > listed(&app, "Zulu").?.y);
     try wait(&app, quiet);
     try expectEqual(1, app.hub.count("PUT " ++ tags_path ++ element_tag ++ "two"));
     try expectEqual(1, app.hub.count("DELETE " ++ tags_path ++ element_tag ++ "one"));
@@ -604,10 +610,18 @@ test "a refused section goes away again with its room, and an old one becomes on
     app.frame();
     app.tester.key(.enter);
     app.frame();
+    try expect(listed(&app, "Plans") == null);
+    try grab(&app, "Aardvark");
     try expect(listed(&app, "Plans") != null);
+    app.tester.key(.escape);
+    letGo(&app);
     app.hub.hold_request.store(false, .release);
     try wait(&app, quiet);
-    try expect(listed(&app, "Plans") == null and ws.action_notice != null);
+    try expect(ws.action_notice != null);
+    try grab(&app, "Aardvark");
+    try expect(listed(&app, "Plans") == null);
+    app.tester.key(.escape);
+    letGo(&app);
 }
 
 test "tags of other clients: only those of the user are sections, in a fixed order" {
@@ -769,7 +783,7 @@ test "a room is marked as a direct chat by hand, and what other clients listed s
     try expect(listed(&app, "Zebra").?.y > listed(&app, "Rooms").?.y);
 }
 
-test "a new section shows also where a filter or a Space would leave it out" {
+test "a new section clears a filter and appears as a drop target when dragging" {
     var app: App = undefined;
     try start(&app);
     defer app.deinit();
@@ -786,7 +800,14 @@ test "a new section shows also where a filter or a Space would leave it out" {
     app.frame();
     app.tester.key(.enter);
     app.frame();
+    try expect(ws.room_filter == .all and ws.query.text().len == 0);
+    // Empty private section stays hidden until a room is dragged.
+    try expect(listed(&app, "Plans") == null);
+    try app.clickLabel("Home");
+    try grab(&app, "Aardvark");
     try expect(listed(&app, "Plans") != null and app.tester.hasText("No rooms yet. Drag one here."));
+    app.tester.key(.escape);
+    letGo(&app);
 }
 
 test "the rooms stay in place when the connection is ready, so that a click hits the one it was for" {

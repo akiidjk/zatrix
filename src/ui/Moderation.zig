@@ -126,6 +126,8 @@ replacement: ?[]u8 = null,
 op: ?Op = null,
 /// Hash of the focus the worker was told last.
 focused: u64 = 0,
+/// Hash of the room ID last requested from the worker.
+focused_room: u64 = 0,
 /// Action ID of the focus request for the current room, so a stale snapshot from an earlier room switch is ignored.
 room_focus_id: u64 = 0,
 notice: ?struct { control: Control, text: Text } = null,
@@ -183,6 +185,7 @@ pub fn roomChanged(self: *Moderation) void {
     self.role_info = null;
     self.drop();
     self.focused = 0;
+    self.focused_room = 0;
 }
 
 fn drop(self: *Moderation) void {
@@ -253,27 +256,37 @@ fn isEdited(self: *Moderation) bool {
 
 /// Tells the worker what to check, when that changed.
 pub fn focus(self: *Moderation, worker: *Inbox.Worker, room: Text) void {
-    // The menu says what the user may do too.
+    // The menu says what the user may do too (including in a sidebar voice room).
     const user = self.member orelse self.person_menu.user;
+    const target = if (self.member == null) (self.person_menu.room orelse room) else room;
+    const room_hash = hashOf(target);
     var hash: std.hash.Wyhash = .init(1);
-    hash.update(room);
+    hash.update(target);
     hash.update(&.{ 0, @intFromBool(self.bans_open), @intFromBool(user != null) });
     hash.update(user orelse "");
     const next = hash.final();
     if (next == self.focused) return;
-    const is_new_room = self.focused == 0;
-    if (worker.submit(.{ .focus_moderation = .{ .room_id = room, .user_id = user, .bans = self.bans_open } })) |id| {
+    const is_new_room = self.focused == 0 or self.focused_room != room_hash;
+    if (worker.submit(.{ .focus_moderation = .{ .room_id = target, .user_id = user, .bans = self.bans_open } })) |id| {
         self.focused = next;
-        if (is_new_room) self.room_focus_id = id;
+        if (is_new_room) {
+            self.focused_room = room_hash;
+            self.room_focus_id = id;
+        }
     }
+}
+
+/// The synced permissions of `room`. Null until the worker checked it.
+pub fn stateFor(self: *const Moderation, worker: *const Inbox.Worker, room: Text) ?*const Client.State {
+    if (worker.rooms.moderation_focus_id < self.room_focus_id) return null;
+    const found = &(worker.rooms.moderation orelse return null);
+    return if (std.mem.eql(u8, found.room_id, room)) found else null;
 }
 
 /// The synced permissions of the shown room. Null until the worker checked it.
 pub fn state(self: *const Moderation) ?*const Client.State {
     const env = self.env orelse return null;
-    if (env.worker.rooms.moderation_focus_id < self.room_focus_id) return null;
-    const found = &(env.worker.rooms.moderation orelse return null);
-    return if (std.mem.eql(u8, found.room_id, env.room)) found else null;
+    return self.stateFor(env.worker, env.room);
 }
 
 /// Takes a completed moderation action. False for any other, which the caller keeps.

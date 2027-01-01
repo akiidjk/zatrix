@@ -136,6 +136,8 @@ member_id: ?[]u8 = null,
 media: MediaEngine.SessionId = 0,
 last_media: MediaEngine.SessionId = 0,
 participants: std.ArrayList(Participant) = .empty,
+/// Remote user IDs locally muted by this user during the current call.
+muted_peers: std.StringHashMapUnmanaged(void) = .empty,
 local: std.EnumArray(TrackKind, ?TrackId) = .initFill(null),
 microphone: bool = true,
 camera: bool = false,
@@ -162,6 +164,8 @@ pub fn deinit(self: *RtcSession) void {
     self.roster.deinit();
     self.keys.deinit();
     self.participants.deinit(self.allocator);
+    self.clearMutedPeers();
+    self.muted_peers.deinit(self.allocator);
     self.devices.deinit(self.allocator);
     promoted(self.allocator, &self.device_arena).deinit();
     promoted(self.allocator, &self.arena).deinit();
@@ -250,7 +254,32 @@ fn forget(self: *RtcSession) void {
     self.found = null;
     if (self.member_id) |id| self.allocator.free(id);
     self.member_id = null;
+    self.clearMutedPeers();
     self.roster.setOwn(null) catch unreachable; // It copies nothing.
+}
+
+fn clearMutedPeers(self: *RtcSession) void {
+    var iter = self.muted_peers.keyIterator();
+    while (iter.next()) |key| self.allocator.free(key.*);
+    self.muted_peers.clearRetainingCapacity();
+}
+
+pub fn isPeerMuted(self: *const RtcSession, user_id: Text) bool {
+    return self.muted_peers.contains(user_id);
+}
+
+pub fn setPeerMuted(self: *RtcSession, user_id: Text, muted: bool) void {
+    if (muted) {
+        if (self.muted_peers.contains(user_id)) return;
+        const copy = self.allocator.dupe(u8, user_id) catch return;
+        self.muted_peers.put(self.allocator, copy, {}) catch {
+            self.allocator.free(copy);
+            return;
+        };
+    } else if (self.muted_peers.fetchRemove(user_id)) |removed| {
+        self.allocator.free(removed.key);
+    } else return;
+    self.trust() catch {};
 }
 
 fn submit(self: *RtcSession, command: MediaEngine.Command) MediaEngine.Error!void {
@@ -590,7 +619,9 @@ fn trust(self: *RtcSession) Allocator.Error!void {
         }
         shares = shares or member != null and participant.tracks.get(.screen) != null;
         for (std.enums.values(TrackKind)) |kind| {
-            const wanted = member != null and participant.tracks.get(kind) != null and (kind == .microphone or participant.visible.contains(kind));
+            const wanted = member != null and participant.tracks.get(kind) != null and
+                (kind != .microphone or !self.isPeerMuted(member.?.sender)) and
+                (kind == .microphone or participant.visible.contains(kind));
             if (wanted == participant.subscribed.contains(kind)) continue;
             // It is tried again with the next frame.
             self.submit(.{ .set_subscription = .{ .session = self.media, .participant = participant.identity, .kind = kind, .subscribed = wanted } }) catch continue;
